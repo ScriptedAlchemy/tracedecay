@@ -49,6 +49,7 @@ const firstFolder = paths => {
 // Streets keep permanent places hundreds of units inland, and a case walks there from the quay at walking speed.
 // Each case therefore opens the project it is about instead of walking on from the previous one.
 const cases = {
+  worktree: 'a surveyed worktree has a two-way landing independent of the current checkout’s imports',
   crossing: 'a walk crosses into another project on foot and opens it at its root',
   hall: 'a project hall returns to the folder gate and visits another project',
   refusal: 'a refused visit leaves the walker in place, and a reload keeps only each scope’s resident',
@@ -64,12 +65,25 @@ describe('installed project travel', { concurrency: Math.max(1, Math.floor(avail
   }, t => travel(t, id));
 });
 
+function worktreeTour() {
+  const paths = ['main.ts', 'routes.ts'];
+  const links = [['main.ts', 'routes.ts']];
+  return { projects: [
+    { id: 'orchard', label: 'Orchard', resident: 'Gardener', paths, links, sources: {
+      'main.ts': "import { route } from './routes';\nexport const path = route;\n",
+      'routes.ts': "export const route = '/orchard';\n",
+    } },
+    { id: 'grove', label: 'Grove', paths, links },
+  ] };
+}
+
 async function travel(t, id) {
   const evidence = evidenceRoot && join(evidenceRoot, id);
-  const world = worldsFile ? JSON.parse(await readFile(worldsFile, 'utf8')) : builtInTour;
-  assert.ok(world.projects.length >= 3, 'A tour needs three projects.');
+  const linked = id === 'worktree';
+  const world = linked ? worktreeTour() : worldsFile ? JSON.parse(await readFile(worldsFile, 'utf8')) : builtInTour;
+  if (!linked) assert.ok(world.projects.length >= 3, 'A tour needs three projects.');
   const [origin, second, third] = world.projects;
-  const routes = tourWorkshops(world);
+  const routes = linked ? new Map() : tourWorkshops(world);
   const folders = routes.get(origin);
   const refusedPlace = world.listedOnly?.[0];
   // A walk must reach its gate within this time, by a held key or guided. Both advance by a bounded step per
@@ -91,14 +105,22 @@ async function travel(t, id) {
     cwd, input, encoding: 'utf8', maxBuffer: 1 << 28,
     env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
   }).trim();
+  const commit = (root, message) => git(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '-qm', message]);
   const planted = new Map();
   for (const project of world.projects) {
     const root = join(scratch, 'worlds', project.id);
+    if (linked && project === second) {
+      const primary = planted.get(origin.id);
+      git(primary.root, ['worktree', 'add', '-q', '-b', 'sprout', root]);
+      planted.set(project.id, { root, head: primary.head });
+      continue;
+    }
     await mkdir(root, { recursive: true });
     git(root, ['init', '-q', '-b', 'main', '--template=']);
     plant(git, root, project);
     git(root, ['checkout-index', '-a', '-q']);
-    git(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', project.label]);
+    commit(root, project.label);
     planted.set(project.id, { root, head: git(root, ['rev-parse', 'HEAD']) });
   }
 
@@ -1023,6 +1045,85 @@ async function travel(t, id) {
 
       /** Each tour returns the projects it surveyed throughout, whose whole graph is then checked, and the files it entered. */
       const tours = {
+        async worktree() {
+          const current = await openPage(origin);
+          const primary = planted.get(origin.id);
+          const other = planted.get(second.id);
+          const checkout = sha256(JSON.stringify([environmentId, other.root]));
+          assert.notEqual(checkout, current.checkoutId);
+          const landing = JSON.stringify(['checkout', checkout]);
+          const address = JSON.stringify(['path', checkout, '']);
+          const source = JSON.stringify(['path', current.checkoutId, 'main.ts']);
+          const card = street$.getByRole('region', { name: 'Checkout landing' });
+          const back = button('Walk back to worktree landing', street$);
+          const into = button('Walk into worktree · Grove', card);
+          const refresh = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+
+          // Withdraw the import before asking the other project for its own copy of the same street.
+          await walkTo(source);
+          const link = street$.locator('summary').filter({ hasText: 'routes.ts · Code link' });
+          await link.getByText('Imports from', { exact: true }).waitFor();
+          const before = await renderedGate({ address: source });
+          await writeFile(join(primary.root, 'main.ts'), "export const path = '/orchard';\n");
+          git(primary.root, ['add', 'main.ts']);
+          commit(primary.root, 'Inline the route');
+          const head = git(primary.root, ['rev-parse', 'HEAD']);
+          assert.notEqual(head, other.head);
+          await refresh();
+          await street$.getByText('No verified link in this view', { exact: true }).waitFor();
+          assert.equal(await link.count(), 0);
+          assert.deepEqual((await renderedGate({ address: source })).foundation, before.foundation);
+          await button('Return to square', street$).click();
+
+          // First admit the other street through its own project. A matching Git tip alone grants no entry.
+          await walkTo(projectRoad(second));
+          const since = calls.length;
+          await button('Walk into Grove', gate).click();
+          await back.waitFor({ timeout: strideMs });
+          const read = mapReads(since, second, 'project-map', '')[0];
+          assert.equal(read.route, 'project-navigation');
+          const survey = read.result.value;
+          assert.deepEqual([survey.checkoutId, survey.head, survey.branch], [checkout, other.head, 'sprout']);
+          const entrance = await renderedGate({ address });
+          await back.tap();
+          await into.waitFor({ timeout: strideMs });
+          await card.getByText('Linked worktree · sprout', { exact: true }).waitFor();
+          const shore = await renderedGate({ address: landing });
+          assert.notDeepEqual(shore.foundation, entrance.foundation);
+          await into.click();
+          await back.waitFor({ timeout: strideMs });
+          const entered = await renderedGate({ address });
+          await back.click();
+          await into.waitFor({ timeout: strideMs });
+          const returned = await renderedGate({ address: landing });
+          for (const pose of [shore, entered, returned]) {
+            assert.equal(pose.scene, entrance.scene);
+            assert.equal(pose.actor, entrance.actor);
+          }
+          assert.deepEqual(entered.foundation, entrance.foundation);
+          assert.deepEqual(returned.foundation, shore.foundation);
+          assert.equal(visits.length, 0);
+          assert.ok(calls.slice(since).some(call => call.operationId === 'project-graph' &&
+            call.scope.projectId === second.id && call.input.checkoutId === checkout && call.input.head === other.head));
+
+          // A branch rename changes only the linked landing's title. Neither checkout changes revision.
+          git(other.root, ['branch', '-m', 'bloom']);
+          await refresh();
+          await button('Return to square', street$).click();
+          const renamed = footpath.getByRole('option', { name: 'Linked worktree · bloom · grove', exact: true });
+          assert.equal(await renamed.getAttribute('value'), landing);
+          await walkTo(landing);
+          await card.getByText('Linked worktree · bloom', { exact: true }).waitFor();
+          assert.deepEqual((await renderedGate({ address: landing })).foundation, shore.foundation);
+          await button('Return to square', street$).click();
+          await walkTo(source);
+          await street$.getByText('No verified link in this view', { exact: true }).waitFor();
+          assert.deepEqual((await renderedGate({ address: source })).foundation, before.foundation);
+          assert.equal(git(other.root, ['rev-parse', 'HEAD']), other.head);
+          assert.equal(git(primary.root, ['rev-parse', 'HEAD']), head);
+          return { surveyed: [origin, second], entered: [], withdrawn: { head, checkoutId: current.checkoutId } };
+        },
+
         async crossing() {
           const originRoot = await startInPanel();
           const places = await page.evaluate(() => window.tourPlaces());
@@ -1377,13 +1478,21 @@ async function travel(t, id) {
       };
 
       const tour = async () => {
-        const { surveyed: whole, entered } = await tours[id]();
+        const { surveyed: whole, entered, withdrawn } = await tours[id]();
         await t.waitFor(() => assert.ok(calls.every(call => call.result)), { timeout: 20_000 });
         const graphs = calls.filter(call => call.operationId === 'checkout-graph' || call.operationId === 'project-graph');
         assert.deepEqual(graphs.filter(call => !world.projects.some(project => project.id === call.scope.projectId))
           .map(call => call.scope.projectId), [], 'every graph read belongs to a planted project');
         for (const project of world.projects) {
-          const own = graphs.filter(call => call.scope.projectId === project.id);
+          let own = graphs.filter(call => call.scope.projectId === project.id);
+          if (withdrawn && project === origin) {
+            const revised = own.filter(call => call.input.head === withdrawn.head);
+            checkGraphReads({ id: project.id, paths: project.paths, head: withdrawn.head, links: [] }, revised);
+            for (const call of revised) assert.equal(call.input.checkoutId, withdrawn.checkoutId);
+            assert.ok(revised.some(({ result: { value } }) => !value.coverage.truncated &&
+              value.coverage.filesIndexed === project.paths.length), 'the revised sample covers both files');
+            own = own.filter(call => call.input.head !== withdrawn.head);
+          }
           // A tour declares every relation of the projects it surveyed throughout. Another project's streets
           // load while the walker passes, so only the reads that happened are checked.
           const complete = whole.includes(project);
