@@ -468,6 +468,7 @@ jobs:
           if-no-files-found: error
 
   installed-companion:
+    # t3-companion-release.yml requires both of these jobs by name.
     name: Installed T3 companion without network (${{ matrix.target }})
     needs: native-search
     # Each target needs only its own artifact, so one failed target must not hide the other.
@@ -530,7 +531,8 @@ jobs:
           name: ${{ env.RELEASE_CANDIDATE == 'true' && format('companion-{0}-{1}', github.run_attempt, matrix.target) || format('tracedecay-t3-{0}-{1}', matrix.target, github.sha) }}
           path: ${{ runner.temp }}/verified
 
-      - name: Install the companion, restart T3 and isolate projects without network access
+      - name: Install the companion, restart its T3 runtime host and isolate projects offline
+        # offline.sh blocks every process on Linux, but only Node on Windows.
         run: |
           companion="$RUNNER_TEMP/verified/companion"
           installed="$RUNNER_TEMP/installed"
@@ -542,7 +544,10 @@ jobs:
           export T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$installed/plugin-artifacts"
           xargs bash "$offline" bash .github/tools/remote-canary/node-test.sh \
             < .github/tools/remote-canary/tests/installed-offline.txt
-          echo "Companion $pin installed, restarted and queried without network access" >> "$GITHUB_STEP_SUMMARY"
+          scope='any process'
+          if [[ "$RUNNER_OS" == Windows ]]; then scope='Node only'; fi
+          echo "Companion $pin installed, restarted in the T3 runtime host and queried. Outside network blocked for: $scope" \
+            >> "$GITHUB_STEP_SUMMARY"
 
   companion-candidate:
     name: Assemble the qualified T3 release candidate

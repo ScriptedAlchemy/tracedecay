@@ -17,23 +17,32 @@ probe() {
 
 if [[ $1 == --isolated ]]; then
   shift
-  # The address needs no DNS, so a failed lookup cannot pass as a block.
-  status=0
-  probe "${OFFLINE_ADDRESS:?}" || status=$?
-  case $status in
-    3) exec "$@" ;;
-    0) echo 'The command can still reach the network.' >&2 ;;
-    *) echo "The network probe failed with exit code $status." >&2 ;;
-  esac
-  exit 1
+  # The address needs no DNS, so a failed lookup cannot pass as a block. Every
+  # attempt must fail, so one dropped connection cannot pass as a block either.
+  for _ in 1 2 3; do
+    status=0
+    probe "${OFFLINE_ADDRESS:?}" || status=$?
+    case $status in
+      3) ;;
+      0) echo 'The command can still reach the network.' >&2; exit 1 ;;
+      *) echo "The network probe failed with exit code $status." >&2; exit 1 ;;
+    esac
+  done
+  exec "$@"
 fi
 
 if [[ ${RUNNER_ENVIRONMENT:-} != github-hosted ]]; then
   echo 'This changes network rules. Run it only on a disposable GitHub-hosted runner.' >&2
   exit 2
 fi
-OFFLINE_ADDRESS=$(probe github.com | tr -d '\r') ||
-  { echo 'No network before the block, so the block proves nothing.' >&2; exit 1; }
+# Retry only a failed connection. A broken probe stops at once.
+for delay in 0 5 15; do
+  sleep "$delay"
+  status=0
+  OFFLINE_ADDRESS=$(probe github.com | tr -d '\r') || status=$?
+  ((status == 3)) || break
+done
+((status == 0)) || { echo 'No network before the block, so the block proves nothing.' >&2; exit 1; }
 export OFFLINE_ADDRESS
 
 case "$RUNNER_OS" in

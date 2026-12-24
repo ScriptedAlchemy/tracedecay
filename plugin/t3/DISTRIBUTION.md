@@ -313,26 +313,50 @@ inventory, descriptor and native resources. Search and symbols must succeed in
 two isolated projects. The macOS job also runs the installed T3 host and browser
 journeys, including keyboard and touch. Linux and Windows install the selected
 inventory from the local source directory and repeat the native smoke on the
-result. Those runners keep network access and do not restart T3. Native checks
-on them cover the worker running under Electron. They do not launch or render a
-signed Desktop app.
+result. Those producer jobs keep network access and restart nothing. Their
+native checks cover the worker running under Electron. They do not launch or
+render a signed Desktop app.
 
 The **Installed T3 companion without network** jobs cover offline installation
 and restart on Linux x64 glibc and Windows x64. Each starts on a new runner and
 has no engine build of its own. In a release run it downloads the same artifact
-that assembly consumes. `.github/tools/remote-canary/offline.sh` then blocks
-outside network access. Linux uses a separate network namespace for every
-process. Windows uses a firewall rule for Node's outbound traffic, so other
-programs such as Git keep their access. The script fails unless a connection to
-one address works before the block and fails inside it. T3 recovers an
-interrupted install, restarts with the source gone, and keeps projects and
-checkouts apart. These jobs run the T3 server from source. They read no
-published package and upgrade no earlier release.
+that assembly consumes. `.github/tools/remote-canary/offline.sh` then limits
+network access, and the limit differs by target:
 
-Download the candidate from the successful assembly job for that run and
-attempt. Keep the source revision, SDK revision, runtime receipts, and
-assembled bytes together for recovery. The artifact is a staging input. Keep
-its reviewed companion SHA-256 in the publisher's authenticated release record.
+- On Linux the command and all its child processes run in a network namespace
+  that has only loopback.
+- On Windows a firewall rule blocks outbound traffic from the Node executable
+  only. That covers the T3 CLI, the runtime host and the engine worker. Git and
+  every other program keep their access, so a Windows pass does not show that
+  the whole machine worked offline.
+
+The script fails unless a connection to one address works before the block and
+every attempt fails inside it. Only the connection before the block is retried
+after a failure.
+
+The T3 CLI, run from source, recovers an interrupted install. Each restart is a
+new Node process that loads T3's feature runtime from source over the same
+profile and database. The installer test shuts down the companion's publisher
+before its last restart. Other tests check that projects and checkouts stay
+apart. This runtime host is not the full T3 server. The jobs do not start that
+server, connect a client to it or start a Desktop app. They read no published
+package and upgrade no earlier release.
+
+**T3 companion release** reads the jobs of the chosen run's latest attempt and
+refuses the candidate unless both offline jobs succeeded there. A successful run
+from before those jobs existed is refused. `stage` and `verify-hosted` cannot
+see Actions jobs, so check them yourself before staging a candidate by hand:
+
+```sh
+gh api "repos/ScriptedAlchemy/tracedecay/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+  --jq '.jobs[] | select(.name | startswith("Installed T3 companion")) | [.name, .conclusion] | @tsv'
+```
+
+Expect one `success` line each for `linux-x64-glibc` and `win32-x64`. Download
+the candidate from the successful assembly job for that run and attempt. Keep
+the source revision, SDK revision, runtime receipts, and assembled bytes
+together for recovery. The artifact is a staging input. Keep its reviewed
+companion SHA-256 in the publisher's authenticated release record.
 
 Three checks have different authority:
 
@@ -412,12 +436,14 @@ only its own target's files. npm never lets a published version change and
 records which workflow run built it. Packing the same candidate again with the
 same npm gives the same bytes. If they differ, publication stops.
 
-1. Dispatch **TraceDecay T3 remotes** on `master`. Wait for all four jobs. This
-   uploads Actions artifacts, which anyone signed in to GitHub can download.
+1. Dispatch **TraceDecay T3 remotes** on `master`. Wait for all six jobs:
+   three producers, two offline installs and the assembly. This uploads Actions
+   artifacts, which anyone signed in to GitHub can download.
 2. Dispatch **T3 companion release** with that commit, the run ID and
-   `mode: dry-run`. It merges the three targets, checks every Node and Electron
-   receipt, packs the npm packages and rehearses them on each target. It
-   publishes nothing. The run summary shows the pin entry.
+   `mode: dry-run`. It requires both offline jobs in that run, merges the three
+   targets, checks every Node and Electron receipt, packs the npm packages and
+   rehearses them on each target. It publishes nothing. The run summary shows
+   the pin entry.
 3. Commit that entry to the end of `companion-pins.json` through a reviewed
    pull request. The file is public from then on.
 4. Dispatch the workflow again with the same commit and run ID and

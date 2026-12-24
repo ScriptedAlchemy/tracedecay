@@ -51,7 +51,7 @@ test('two projects share one installed companion and keep separate workers acros
     assert.equal(available, true);
     const query = (scope, input) => runtime.invoke({
       pluginId, releaseId, hostApiVersion, generation, operationId: 'code-query', operationVersion: '1',
-      requestId: scope.projectId + '-' + input.operation, scope, input, deadlineMs: 30_000,
+      requestId: [scope.projectId, input.operation, input.text ?? 'outline'].join('-'), scope, input, deadlineMs: 30_000,
     }, host.principal).pipe(Effect.map(result => result.value));
     const digests = yield* Effect.forEach(rows, ({ scope, name, directory }) => Effect.gen(function* () {
       const outline = yield* query(scope, { operation: 'symbols', filePath: path });
@@ -61,9 +61,18 @@ test('two projects share one installed companion and keep separate workers acros
       assert.deepEqual(outline.sourceDigests.find(row => row.path === path), { path, digest, verified: true });
       return digest;
     }), { concurrency: 'unbounded' });
-    for (const [index, { scope }] of rows.entries()) {
+    for (const [index, { scope, name, directory }] of rows.entries()) {
+      // An empty search must not pass as isolation, so each project first finds its own symbol.
+      const own = yield* query(scope, { operation: 'search', text: name, limit: 20 });
+      assert.equal(own.checkoutPath, directory);
+      assert.ok(own.matches.some(match => match.symbol.name === name && match.symbol.path === path),
+        'A search missed the project\'s own symbol.');
+      const searched = own.sourceDigests.find(row => row.path === path);
+      assert.equal(searched?.verified, true);
+      assert.equal(searched.digest, digests[index]);
       const peer = rows[1 - index].name;
       const search = yield* query(scope, { operation: 'search', text: peer, limit: 20 });
+      assert.equal(search.checkoutPath, directory);
       assert.ok(!search.matches.some(match => match.symbol.name === peer), 'A search returned the other project\'s symbol.');
     }
     const statuses = (yield* host.Workers.FeatureProjectWorkers).statuses();
