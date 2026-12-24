@@ -231,6 +231,19 @@ export async function withVillageHost(t, visit, links = {}) {
       await execute(sink.write({ events: events.advanced }));
       await waitForRoster(row => row.requests.some(entry => entry.owner.requestId === request.requestId));
     };
+    const addNeighbour = async (id, title) => {
+      await execute(sink.write({ events: [host.threadCreated({ projectId, threadId: id }, { title })] }));
+      await waitForRoster(row => row.threadId === id && row.actors.some(actor => actor.name === title));
+    };
+    const renameNeighbour = async (id, title) => {
+      const thread = await execute(projection.getThread(id));
+      await execute(sink.write({ events: [{
+        id: 'neighbour-renamed', type: 'thread.metadata-updated', threadId: id,
+        occurredAt: DateTime.makeUnsafe('2026-12-12T08:00:15Z'),
+        payload: { ...thread, title },
+      }] }));
+      await waitForRoster(row => row.threadId === id && row.actors.some(actor => actor.name === title));
+    };
     const moveToLinkedWorktree = async () => {
       const thread = await execute(projection.getThread(threadId));
       await execute(sink.write({ events: [{
@@ -260,7 +273,7 @@ export async function withVillageHost(t, visit, links = {}) {
       assert.equal(analysis.selection, 'symbol');
       assert.deepEqual(analysis.symbols, [{ path, line: target.line, name: target.name, sha256: target.sha256 }]);
       return visit({
-        scope, workspaceRoot, otherRoot, destination, release, entry: active, read, advance, expire,
+        scope, workspaceRoot, otherRoot, destination, release, entry: active, read, advance, expire, addNeighbour, renameNeighbour,
         target, planted, request, requestStatus, readProjection, moveToLinkedWorktree, permissions: host.principal.scopes,
         readFileAt: input => execute(source.readFile(input)),
         membership: ids => execute(projection.getThreadLinkMetadata(ids)),

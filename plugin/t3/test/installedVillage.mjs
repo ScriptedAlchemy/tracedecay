@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { AuthOrchestrationReadScope, ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from '@t3tools/contracts';
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope, ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from '@t3tools/contracts';
 import { withVillageHost } from './installedVillageHost.mjs';
 import { hostFixture, openPanel } from './openPanel.mjs';
 import { ownProcessTest } from './ownProcess.mjs';
@@ -112,6 +112,78 @@ async function openThreadPanel(t, host, readSource, readOperation) {
   return { page, touch, errors, reads };
 }
 
+villageTest('adjacent installed panels follow their own thread as the project roster changes', async t => {
+  await withVillageHost(t, async host => {
+    const { scope, destination, release } = host;
+    const neighbour = { ...scope, threadId: 'neighbour' };
+    const remote = dirname(join(destination, 'public', release.artifacts.web.entry));
+    const page = await openPanel(t, { remote, presence: true, pageOptions: {
+      viewport: { width: 2400, height: 960 }, reducedMotion: 'reduce',
+    } });
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addStyleTag({ content: '#root { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }' });
+    await page.exposeFunction('readRoster', (input, requested) => {
+      assert.deepEqual(requested, { type: 'project', environmentId: scope.environmentId, projectId: scope.projectId });
+      return host.read('squad', input);
+    });
+    // Supply the host signal even before this panel's actor is observed. The remote
+    // must independently withhold the marker until its project roster catches up.
+    await page.evaluate(scopes => {
+      const listeners = new Set();
+      const activity = { subscribe(refresh) {
+        listeners.add(refresh);
+        return () => listeners.delete(refresh);
+      } };
+      window.refreshRoster = () => { for (const refresh of listeners) refresh(); };
+      const client = {
+        commandAvailability: () => ({ available: false }),
+        async invoke(_identity, operation, input, options) {
+          if (operation.localId !== 'squad') return { ok: false, code: 'forbidden', retryable: false };
+          return { ok: true, value: await window.readRoster(input, options.scope) };
+        },
+      };
+      for (const scope of scopes) {
+        window.addPresenceColumn(scope);
+        document.querySelector('[data-chat-column] input').setAttribute('aria-label', scope.threadId);
+      }
+      return window.mountPresence(client, scopes.map(scope => ({
+        scope, activity, actions: { openResource: () => ({ status: 'unavailable' }) },
+      })), 'library');
+    }, [scope, neighbour]);
+    const panels = page.locator('.td-town');
+    const lead = panels.first();
+    const next = panels.nth(1);
+    for (const panel of [lead, next]) await panel.locator('canvas[data-level]').waitFor();
+    const editor = owner => page.getByRole('textbox', { name: owner.threadId, exact: true });
+    const marker = page.locator('.td-town-operator');
+    const expectOwner = async (panel, label) => {
+      await panel.locator('.td-town-operator').filter({ hasText: label }).waitFor();
+      assert.equal(await marker.count(), 1);
+    };
+    await editor(scope).pressSequentially('abc');
+    await expectOwner(lead, 'composing · Lead');
+    await editor(neighbour).focus();
+    await marker.waitFor({ state: 'detached' });
+    await lead.locator('canvas[data-level]:not([data-operator])').waitFor();
+    assert.equal(await next.locator('canvas[data-operator]').count(), 0);
+
+    await host.addNeighbour(neighbour.threadId, 'Archivist');
+    await page.evaluate(() => window.refreshRoster());
+    await expectOwner(next, 'here · Archivist');
+    await host.renameNeighbour(neighbour.threadId, 'Curator');
+    await page.evaluate(() => window.refreshRoster());
+    await expectOwner(next, 'here · Curator');
+    assert.equal(await editor(neighbour).evaluate(node => node === document.activeElement), true);
+    await page.keyboard.type('xyz');
+    await expectOwner(next, 'composing · Curator');
+    await editor(scope).focus();
+    await expectOwner(lead, 'here · Lead');
+    await next.locator('canvas[data-level]:not([data-operator])').waitFor();
+    assert.deepEqual(errors, []);
+  });
+});
+
 villageTest('installed village enters a file and method, verifies source and restores request focus in the fixture host', async t => {
   for (const name of ['T3CODE_FEATURE_PLUGINS', 'T3CODE_PLUGIN_ARTIFACT_STORE', 'T3CODE_PLUGIN_ARTIFACT_LOCK',
     'T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE'])
@@ -216,6 +288,27 @@ villageTest('installed village enters a file and method, verifies source and res
       await here.waitFor({ state: 'attached' });
       await page.keyboard.type('x');
       await typing.waitFor({ state: 'attached' });
+      await here.waitFor({ state: 'attached' });
+      // Leave the same editor focused while T3 withdraws and restores observation.
+      for (const change of ['operate', 'read', 'connection']) {
+        const removed = change === 'operate' ? AuthOrchestrationOperateScope : AuthOrchestrationReadScope;
+        const setAvailable = available => change === 'connection'
+          ? page.evaluate(value => window.setPanelConnected(value), available)
+          : page.evaluate(scopes => window.setPermissions(scopes),
+            available ? permissions : permissions.filter(scope => scope !== removed));
+        await page.keyboard.type('abc');
+        await typing.waitFor({ state: 'attached' });
+        await setAvailable(false);
+        await typing.waitFor({ state: 'detached' });
+        await page.keyboard.type('d');
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        assert.equal(await here.count() + await typing.count(), 0, change);
+        assert.equal(await editor.evaluate(node => node === document.activeElement), true);
+        await setAvailable(true);
+        await here.waitFor({ state: 'attached' });
+        await page.keyboard.type('e');
+        await typing.waitFor({ state: 'attached' });
+      }
       await here.waitFor({ state: 'attached' });
       await editor.evaluate(node => { node.parentElement.dataset.chatProjectId = 'other'; });
       await here.waitFor({ state: 'detached' });
