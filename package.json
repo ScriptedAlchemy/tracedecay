@@ -7,6 +7,7 @@
   },
   "devDependencies": {
     "@commitlint/cli": "^21.2.1",
-    "effect": "4.2.2"
+    "effect": "4.2.2",
+    "tla": "0.0.22"
   }
 }
