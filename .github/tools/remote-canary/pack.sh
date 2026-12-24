@@ -4,7 +4,7 @@ set -euo pipefail
 : "${T3_ROOT:?Set T3_ROOT to the pinned host checkout}"
 : "${GITHUB_SHA:?Set GITHUB_SHA to the TraceDecay build revision}"
 : "${T3_PIN_SHA:?Set T3_PIN_SHA to the T3 build revision}"
-: "${T3_PR_LENS_DIST:?Set T3_PR_LENS_DIST to the PR Lens web remote built from that host}"
+: "${T3_PR_LENS_DIST:?Set T3_PR_LENS_DIST to the PR Lens web remote built against that host}"
 [[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ && $T3_PIN_SHA =~ ^[0-9a-f]{40}$ ]]
 mkdir "$1"
 out=$(cd "$1" && pwd)

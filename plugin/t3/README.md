@@ -87,10 +87,14 @@ dashboard/node_modules/.bin/tsc -p plugin/t3
 T3_ROOT="$T3_ROOT" node --test plugin/t3/test/panel.test.mjs
 ```
 
-To verify PR Lens against the emitted native remote, build the host's `@t3tools/plugin-pr-lens` federation package and run this test after a TraceDecay build with `--engine`.
+To verify PR Lens against the emitted native remote, build `@t3tools/plugin-pr-lens` in [t3-plugins](https://github.com/ScriptedAlchemy/t3-plugins) against the same T3 API and run this test after a TraceDecay build with `--engine`.
 
 ```sh
-T3_ROOT="$T3_ROOT" T3_PR_LENS_DIST="$T3_ROOT/packages/plugin-pr-lens/dist/federation/web" \
+# T3_PLUGINS_ROOT points to the t3-plugins checkout with dependencies installed.
+(cd "$T3_ROOT" && node scripts/t3-api/build.ts)
+builder="$PWD/.github/tools/remote-canary/build-pr-lens.py"
+(cd "$T3_PLUGINS_ROOT" && python3 "$builder" "$T3_ROOT/apps/server/dist/client/federation/t3_api")
+T3_ROOT="$T3_ROOT" T3_PR_LENS_DIST="$T3_PLUGINS_ROOT/plugins/pr-lens/dist/web" \
   node --test plugin/t3/test/prLens.test.mjs
 ```
 

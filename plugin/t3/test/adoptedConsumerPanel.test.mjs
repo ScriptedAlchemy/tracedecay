@@ -12,8 +12,9 @@ const skip = !root && 'T3_ROOT is not set';
 
 async function load() {
   const web = createRequire(join(root, 'apps/web/package.json'));
-  const ts = createRequire(join(root, 'package.json'))(join(root, 'node_modules/.pnpm/node_modules/typescript'));
-  const { JSDOM } = createRequire(resolve(import.meta.dirname, '../../../dashboard/package.json'))('jsdom');
+  const dashboard = createRequire(resolve(import.meta.dirname, '../../../dashboard/package.json'));
+  const ts = dashboard('typescript-compiler');
+  const { JSDOM } = dashboard('jsdom');
   // One React for the panel, the plugin API context and react-dom, resolved before hooks apply.
   const react = new Map(['react', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'react-dom', 'react-dom/client']
     .map(specifier => [specifier, pathToFileURL(web.resolve(specifier)).href]));

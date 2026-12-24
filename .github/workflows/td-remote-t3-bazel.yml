@@ -29,7 +29,8 @@ permissions:
   contents: read
 
 env:
-  T3_PIN_SHA: 384bc804a1b78d464bc6bc588b1110a2b6c35a12
+  T3_PIN_SHA: c06f35c44f874f48d47c31900f211994880a27d8
+  T3_PLUGINS_PIN_SHA: 38e3537b7ca5fa5daad89d8e8e957c859f1c9d3f
   RELEASE_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'ScriptedAlchemy/tracedecay' }}
 
 # Other labels get their own group, so they cannot cancel a requested run.
@@ -63,10 +64,19 @@ jobs:
           path: t3code
           persist-credentials: false
 
-      - name: Verify both inputs
+      - name: Check out the pinned PR Lens source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ScriptedAlchemy/t3-plugins
+          ref: ${{ env.T3_PLUGINS_PIN_SHA }}
+          path: t3-plugins
+          persist-credentials: false
+
+      - name: Verify the canary inputs
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git -C "$T3_ROOT" rev-parse HEAD)" = "$T3_PIN_SHA"
+          test "$(git -C t3-plugins rev-parse HEAD)" = "$T3_PLUGINS_PIN_SHA"
           test -f plugin/t3/build.mjs
           test -f crates/tracedecay-engine-node/BUILD.bazel
           echo "TraceDecay $GITHUB_SHA and T3 $T3_PIN_SHA"
@@ -107,7 +117,7 @@ jobs:
           test "$(node -p 'process.versions.node')" = "$(node -p 'require("./package.json").engines.node')"
           pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \
             --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context... \
-            --filter @t3tools/desktop --filter @t3tools/plugin-pr-lens...
+            --filter @t3tools/desktop
 
       - name: Pack the portable feature SDK and build only from its archive
         working-directory: t3code
@@ -136,12 +146,18 @@ jobs:
           node plugin/t3/build.mjs "$T3_ROOT" --prepare
           bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release-candidate.test.mjs
 
-      - name: Build the PR Lens remote from the pinned host
-        working-directory: t3code/packages/plugin-pr-lens
+      - name: Build the plugin API from the pinned host
+        working-directory: t3code
+        run: node scripts/t3-api/build.ts --output "$RUNNER_TEMP/t3-api"
+
+      - name: Build PR Lens against the pinned host API
+        working-directory: t3-plugins
         run: |
-          node_modules/.bin/rslib build --config rslib.web.config.ts
-          test -s dist/federation/web/mf-manifest.json
-          echo "T3_PR_LENS_DIST=$PWD/dist/federation/web" >> "$GITHUB_ENV"
+          test "pnpm@$(pnpm --version)" = "$(node -p 'require("./package.json").packageManager')"
+          pnpm install --frozen-lockfile --filter t3-plugins --filter @t3tools/plugin-pr-lens...
+          python3 ../.github/tools/remote-canary/build-pr-lens.py "$RUNNER_TEMP/t3-api"
+          test -s plugins/pr-lens/dist/web/mf-manifest.json
+          echo "T3_PR_LENS_DIST=$PWD/plugins/pr-lens/dist/web" >> "$GITHUB_ENV"
 
       - name: Verify the shared village and repository journeys
         working-directory: dashboard
@@ -240,7 +256,7 @@ jobs:
           fi
           bash .github/tools/remote-canary/pack.sh "$RUNNER_TEMP/canary" "${candidate[@]}"
           {
-            echo "TraceDecay $GITHUB_SHA with T3 $T3_PIN_SHA"
+            echo "TraceDecay $GITHUB_SHA with T3 $T3_PIN_SHA and PR Lens $T3_PLUGINS_PIN_SHA"
             echo
             echo "Manifest SHA-256 $(cat "$RUNNER_TEMP/canary/manifest.sha256")"
             echo

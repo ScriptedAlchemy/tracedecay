@@ -8,9 +8,13 @@ import * as SecureRandom from 'effect/crypto/SecureRandom';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Option from 'effect/Option';
+import { identity } from '../src/schema.ts';
 import { serverImports } from './fixtureHost.mjs';
 
-/** Codes from newer hosts. The pinned schema rejects them, so set the string after construction. */
+// Opt in only the test plugin. Both the task port and the provider ledger check this setting.
+const pluginGeneration = { [identity.pluginId]: { enabled: true } };
+
+/** Include unknown future refusal codes that the pinned schema cannot construct. */
 export function refusal(code) {
   const error = new FeatureGenerationError({ code: 'unavailable', retryable: false });
   Object.defineProperty(error, 'code', { value: code, enumerable: true });
@@ -22,10 +26,12 @@ export function refusal(code) {
 export async function generationWorker(instanceId, generate, refuse = Effect.void, options) {
   const { load } = serverImports();
   const { TextGenerators } = await load('textGeneration/TextGenerators');
+  const runner = Object.assign(
+    request => request.beforeDispatch.pipe(Effect.andThen(Effect.suspend(() => generate(request)))),
+    { checkConfig: refuse },
+  );
   const generators = Layer.succeed(TextGenerators, {
-    featureRunner: (id, { admit, beforeSend }) => Effect.succeed(id === instanceId
-      ? request => refuse.pipe(Effect.andThen(admit), Effect.andThen(beforeSend ?? Effect.void), Effect.andThen(Effect.suspend(() => generate(request))))
-      : undefined),
+    featureRunner: id => Effect.succeed(id === instanceId ? runner : undefined),
   });
   return drainGeneration(generators, options?.maxEffects, options?.beforeCommit);
 }
@@ -33,6 +39,7 @@ export async function generationWorker(instanceId, generate, refuse = Effect.voi
 // `beforeCommit` runs after a task has finished and before T3 commits its result.
 export async function drainGeneration(generators, maxEffects = 4, beforeCommit) {
   const { load } = serverImports();
+  const { layerTest, ServerSettingsService } = await load('serverSettings');
   const Worker = await load('orchestration-v2/EffectWorker');
   const Generation = await load('plugins/GenerationPort');
   const { FeatureProviders } = await load('textGeneration/FeatureProviders');
@@ -43,7 +50,9 @@ export async function drainGeneration(generators, maxEffects = 4, beforeCommit) 
     const commits = beforeCommit ? { ...host, completeTask: input => Effect.andThen(beforeCommit(input), host.completeTask(input)) } : host;
     const finalizations = yield* FinalizationContributions;
     const providers = yield* Effect.serviceOption(FeatureProviders);
+    const settings = yield* Effect.serviceOption(ServerSettingsService);
     const dependencies = Layer.mergeAll(Layer.succeedContext(yield* Effect.context()), generators,
+      Option.isSome(settings) ? Layer.empty : layerTest({ pluginGeneration }),
       Option.isSome(providers) ? Layer.empty : Layer.mock(FeatureProviders)({
         models: () => Effect.succeed([]),
         generate: () => Effect.die('Unexpected provider dispatch'),
@@ -78,12 +87,14 @@ export async function providerLayer(stores, selection, generate, otherModels = [
     }) },
     textGeneration: { generateFeature: generate },
   };
-  return Layer.merge(
+  const settings = layerTest({ pluginGeneration, providerInstances: { [instanceId]: { driver, enabled: true, config: {} } } });
+  return Layer.mergeAll(
+    settings,
     Layer.succeed(TextGenerators, { featureRunner: () => Effect.die('Unexpected HTTP generator lookup') }),
     providers.layer.pipe(Layer.provide(Layer.mergeAll(
       crypto.layer,
       config.layerTest(process.cwd(), { prefix: 'tracedecay-feature-providers-' }),
-      layerTest({ providerInstances: { [instanceId]: { driver, enabled: true, config: {} } } }),
+      settings,
       Layer.succeed(ProviderInstanceRegistry, {
         listInstances: Effect.succeed([instance]),
         getInstance: id => Effect.succeed(id === instanceId ? instance : undefined),
