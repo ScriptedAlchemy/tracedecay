@@ -40,7 +40,7 @@ const requireTransaction = (db: DatabaseSync) =>
   db.isTransaction ? Effect.void : Effect.fail(fail('unavailable'));
 
 // `false` means no ledger exists. Any other table under the ledger's name fails.
-const ledgerPresent = Effect.fn('TraceDecay.captureLedgerPresent')(function* (db: DatabaseSync) {
+export const ledgerPresent = Effect.fn('TraceDecay.captureLedgerPresent')(function* (db: DatabaseSync) {
   const found = yield* database(() =>
     db.prepare('SELECT sql FROM sqlite_schema WHERE name=?').all(ledger));
   if (!found.length) return false;

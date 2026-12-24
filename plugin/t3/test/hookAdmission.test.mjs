@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, readFileSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
+import { captureHook } from '../src/core/providerHook.ts';
 import { checkoutIdentity } from '../src/core/standaloneIdentity.ts';
 import { captureHistory, conversationHistory } from '../src/standaloneHistory.ts';
 import { installStandalone, runCli } from './standaloneFixture.mjs';
@@ -411,7 +412,7 @@ test('a pending hook can follow several short writers past its first wait', asyn
 
   const result = await pending;
   assert.equal(result.status, 0, JSON.stringify(result));
-  assert.equal(result.receipt.runId, 'Stop:cursor:' + (grant.cursor + 5));
+  assert.equal(result.receipt.runId.split(':hook:')[0], 'Stop:cursor:' + (grant.cursor + 5));
   assert.equal(result.receipt.cursor, grant.cursor + 6);
   assert.equal(conversation(session, 'capture-status').cursor, result.receipt.cursor);
   assert.deepEqual(recalled(conversation, session, 'after all handoffs'), [result.receipt.runId]);
@@ -644,4 +645,408 @@ test('interrupting an admitted capture before commit rolls back its cursor and r
   await assert.rejects(Effect.runPromise(Effect.scoped(captureHistory(history, session, Effect.succeed(root),
     admit('after-revoke')))), { reason: 'denied' });
   assert.deepEqual(admitted, [grant.cursor, grant.cursor]);
+});
+
+// Stop the installed process at actual module load and SQLite boundaries.
+// The journal and the history use distinct connections.
+const killHook = 'data:text/javascript,' + encodeURIComponent(`
+import { registerHooks, syncBuiltinESMExports } from 'node:module';
+const stop = () => process.kill(process.pid, 'SIGKILL');
+const phase = process.env.TD_KILL_PHASE;
+registerHooks({ load(url, context, next) {
+  if (phase === 'loading' && url.endsWith('/hook.mjs')) stop();
+  return next(url, context);
+}});
+const sqlite = process.getBuiltinModule('node:sqlite');
+const { DatabaseSync } = sqlite;
+sqlite.DatabaseSync = class extends DatabaseSync {
+  constructor(file, ...rest) {
+    super(file, ...rest);
+    this.history = file.pathname === process.env.TRACEDECAY_HOOK_HISTORY;
+    this.markers = file.pathname === process.env.TRACEDECAY_HOOK_HISTORY + '.hooks';
+  }
+  exec(sql) {
+    try {
+      const result = super.exec(sql);
+      if (this.history && phase === 'rotate' && sql === 'END')
+        super.exec("UPDATE tracedecay_capture SET revision=lower(hex(randomblob(32)))");
+      if (this.markers && phase === 'creating' && sql.startsWith('CREATE TABLE pending')) stop();
+      // The marker is saved. Keep every later journal access busy.
+      if (this.history && phase?.startsWith('busy') && sql === 'END') {
+        globalThis.holder = new DatabaseSync(process.env.TRACEDECAY_HOOK_HISTORY + '.hooks');
+        globalThis.holder.exec('BEGIN IMMEDIATE');
+      }
+      if (this.history && phase?.endsWith('committed') && sql === 'COMMIT') stop();
+      return result;
+    } catch (error) {
+      if (this.history && phase === 'waiting' && sql === 'BEGIN IMMEDIATE' && error.errcode === 5) stop();
+      throw error;
+    }
+  }
+};
+syncBuiltinESMExports();
+`);
+
+test('a killed hook leaves one visible loss only after consent and before commit', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'interrupted-deliveries' };
+  const grant = conversation(session, 'capture-grant');
+  const event = { ...base, session_id: session.sessionId, last_assistant_message: 'private missing reply' };
+  const kill = async phase => {
+    const result = await deliver({ ...event, turn_id: phase }, undefined, undefined, undefined,
+      { NODE_OPTIONS: '--import ' + killHook, TD_KILL_PHASE: phase });
+    assert.equal(result.status, null, phase);
+  };
+  await kill('loading');
+  assert.equal(existsSync(history + '.hooks'), false);
+  await kill('committed');
+  const writer = new DatabaseSync(history);
+  try {
+    writer.exec('BEGIN IMMEDIATE');
+    await kill('waiting');
+    await kill('waiting');
+  } finally {
+    writer.close();
+  }
+  const bytes = readFileSync(history + '.hooks');
+  for (const secret of [event.last_assistant_message, session.sessionId, grant.consentRevision, 'Stop:id:waiting',
+    createHash('sha256').update(event.last_assistant_message).digest('hex')]) assert.equal(bytes.includes(secret), false);
+  const next = await deliver({ ...event, turn_id: 'next', last_assistant_message: 'next reply' });
+  assert.equal(next.receipt.cursor, grant.cursor + 3);
+  const status = conversation(session, 'capture-status');
+  assert.equal(status.gaps.length, 1);
+  assert.equal(status.gaps[0].gap, 'source-unavailable');
+  assert.match(status.gaps[0].runId, /^hook-lost:/);
+  assert.deepEqual(conversation(session, 'handoff').gaps, status.gaps);
+  assert.deepEqual(recalled(conversation, session, 'private missing reply'), ['Stop:id:committed']);
+  assert.equal((await deliver({ ...event, turn_id: 'later' })).receipt.cursor, next.receipt.cursor + 1);
+});
+
+test('a busy journal cannot move an in-flight hook to a replacement grant', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'rotation' };
+  const grant = conversation(session, 'capture-grant');
+  const event = { ...base, session_id: session.sessionId };
+  const saved = await deliver({ ...event, turn_id: 'initial' });
+  const journal = new DatabaseSync(history + '.hooks');
+  try {
+    journal.exec('BEGIN IMMEDIATE');
+    const refused = await deliver({ ...event, turn_id: 'old-grant' }, undefined, undefined, undefined,
+      { NODE_OPTIONS: '--import ' + killHook, TD_KILL_PHASE: 'rotate' });
+    assert.deepEqual(refused, { status: 1, receipt: { state: 'denied' } });
+    const renewed = conversation(session, 'capture-grant');
+    assert.equal(renewed.state, 'enabled');
+    assert.deepEqual(conversation(session, 'capture-status'), renewed);
+  } finally {
+    journal.close();
+  }
+  const current = conversation(session, 'capture-status');
+  assert.notEqual(current.consentRevision, grant.consentRevision);
+  assert.equal(current.cursor, saved.receipt.cursor);
+});
+
+test('revocation and erasure discard abandoned hook deliveries before regrant', async t => {
+  const { root, history, conversation, deliver, base } = await fixture(t);
+  for (const operation of ['capture-revoke', 'erase']) {
+    const session = { provider: 'codex', sessionId: 'abandoned-' + operation };
+    conversation(session, 'capture-grant');
+    const event = { ...base, session_id: session.sessionId };
+    const { cursor } = (await deliver({ ...event, turn_id: 'saved' })).receipt;
+    await loseDelivery(history, deliver, event);
+    const busy = new DatabaseSync(history + '.hooks');
+    try {
+      busy.exec('BEGIN IMMEDIATE');
+      const checkout = Effect.succeed((await Effect.runPromise(checkoutIdentity(root))).checkoutId);
+      const committed = operation === 'erase' ? { erased: 1 } : { state: 'disabled', cursor };
+      assert.deepEqual(await Effect.runPromise(Effect.scoped(conversationHistory(history,
+        { ...session, operation }, checkout))), { ...committed, markerCleanup: 'pending' });
+      assert.equal(conversation(session, 'capture-status').state, 'disabled');
+      assert.equal(pendingMarkers(history), 1);
+    } finally {
+      busy.close();
+    }
+    // The runs are already erased, so a repeated erase only finishes the cleanup.
+    assert.deepEqual(conversation(session, operation), operation === 'erase' ? { erased: 0 } : { state: 'disabled', cursor });
+    assert.equal(pendingMarkers(history), 0);
+    const grant = conversation(session, 'capture-grant');
+    assert.equal((await deliver({ ...event, turn_id: 'next' })).receipt.cursor, grant.cursor + 1);
+  }
+});
+
+// Runs `release` once, at the first statement that finds the database busy.
+const onBusy = (t, statement, release) => {
+  const { exec } = DatabaseSync.prototype;
+  let released = false;
+  const mock = t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    try {
+      return exec.call(this, sql);
+    } catch (error) {
+      if (!released && error.errcode === 5 && sql === statement) {
+        released = true;
+        release();
+      }
+      throw error;
+    }
+  });
+  return () => {
+    mock.mock.restore();
+    return released;
+  };
+};
+
+// The hook has read consent and written its marker, and still holds its read
+// lock on the history until the file TD_GATE exists.
+const pauseAfterMarker = 'data:text/javascript,' + encodeURIComponent(`
+import { existsSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const sqlite = process.getBuiltinModule('node:sqlite');
+const { DatabaseSync } = sqlite;
+const gate = process.env.TD_GATE;
+sqlite.DatabaseSync = class extends DatabaseSync {
+  exec(sql) {
+    if (sql === 'END') {
+      writeFileSync(gate + '.reached', '');
+      const sleep = new Int32Array(new SharedArrayBuffer(4));
+      while (!existsSync(gate)) Atomics.wait(sleep, 0, 0, 10);
+    }
+    return super.exec(sql);
+  }
+};
+syncBuiltinESMExports();
+`);
+
+test('withdrawal waits for an overlapping hook, then denies it and clears its marker', async t => {
+  const { root, scratch, history, conversation, deliver, base } = await fixture(t);
+  const checkout = Effect.succeed((await Effect.runPromise(checkoutIdentity(root))).checkoutId);
+  for (const operation of ['capture-revoke', 'erase']) {
+    const session = { provider: 'codex', sessionId: 'overlapping-' + operation };
+    conversation(session, 'capture-grant');
+    const event = { ...base, session_id: session.sessionId };
+    const { cursor } = (await deliver({ ...event, turn_id: 'saved' })).receipt;
+    const gate = join(scratch, 'gate-' + operation);
+    let answered;
+    const overlapping = deliver({ ...event, turn_id: 'overlapping', last_assistant_message: 'after withdrawal' },
+      undefined, undefined, undefined, { NODE_OPTIONS: '--import ' + pauseAfterMarker, TD_GATE: gate })
+      .then(answer => answered = answer);
+    while (!existsSync(gate + '.reached')) {
+      assert.equal(answered, undefined, 'the hook answered before it wrote its marker');
+      await new Promise(done => setTimeout(done, 10));
+    }
+    assert.equal(pendingMarkers(history), 1);
+    const restore = onBusy(t, 'COMMIT', () => writeFileSync(gate, ''));
+    let result;
+    try {
+      result = await Effect.runPromise(Effect.scoped(conversationHistory(history, { ...session, operation }, checkout)));
+    } finally {
+      writeFileSync(gate, '');
+      assert.equal(restore(), true, 'the hook made COMMIT busy');
+    }
+    assert.deepEqual(result, operation === 'erase' ? { erased: 1 } : { state: 'disabled', cursor });
+    assert.deepEqual(await overlapping, { status: 1, receipt: { state: 'denied' } });
+    assert.equal(pendingMarkers(history), 0);
+    assert.deepEqual(conversation(session, 'capture-status'), { state: 'disabled', cursor });
+    const db = new DatabaseSync(history, { readOnly: true });
+    try {
+      assert.equal(db.prepare("SELECT count(*) AS n FROM tracedecay_exchanges WHERE runId='Stop:id:overlapping'").get().n, 0);
+    } finally {
+      db.close();
+    }
+  }
+});
+
+test('withdrawal waits for a hook that is briefly using the journal', async t => {
+  const { root, history, conversation, deliver, base } = await fixture(t);
+  const checkout = Effect.succeed((await Effect.runPromise(checkoutIdentity(root))).checkoutId);
+  for (const operation of ['capture-revoke', 'erase']) {
+    const session = { provider: 'codex', sessionId: 'short-journal-' + operation };
+    conversation(session, 'capture-grant');
+    const event = { ...base, session_id: session.sessionId };
+    const { cursor } = (await deliver({ ...event, turn_id: 'saved' })).receipt;
+    await loseDelivery(history, deliver, event);
+    const busy = new DatabaseSync(history + '.hooks');
+    t.after(() => busy.isOpen && busy.close());
+    busy.exec('BEGIN IMMEDIATE');
+    const restore = onBusy(t, 'PRAGMA secure_delete=ON; BEGIN IMMEDIATE', () => busy.close());
+    const result = await Effect.runPromise(Effect.scoped(conversationHistory(history, { ...session, operation }, checkout)));
+    assert.equal(restore(), true, 'the first cleanup found the journal busy');
+    assert.deepEqual(result, operation === 'erase' ? { erased: 1 } : { state: 'disabled', cursor });
+    assert.equal(pendingMarkers(history), 0);
+  }
+});
+
+test('a withdrawal that cannot commit answers conflict and changes nothing', async t => {
+  const { root, history, conversation, deliver, base } = await fixture(t);
+  const checkout = Effect.succeed((await Effect.runPromise(checkoutIdentity(root))).checkoutId);
+  const session = { provider: 'codex', sessionId: 'uncommitted' };
+  conversation(session, 'capture-grant');
+  const event = { ...base, session_id: session.sessionId, last_assistant_message: 'kept reply' };
+  const { runId } = (await deliver({ ...event, turn_id: 'saved' })).receipt;
+  await loseDelivery(history, deliver, event);
+  const before = conversation(session, 'capture-status');
+  const reader = new DatabaseSync(history, { readOnly: true });
+  t.after(() => reader.isOpen && reader.close());
+  for (const operation of ['capture-revoke', 'erase']) {
+    reader.exec('BEGIN; SELECT * FROM tracedecay_capture');
+    await assert.rejects(Effect.runPromise(Effect.scoped(conversationHistory(history,
+      { ...session, operation }, checkout))), { reason: 'conflict' });
+    reader.exec('ROLLBACK');
+    assert.deepEqual(conversation(session, 'capture-status'), before);
+    assert.deepEqual(recalled(conversation, session, 'kept reply'), [runId]);
+    assert.equal(pendingMarkers(history), 1);
+  }
+  reader.close();
+  assert.deepEqual(conversation(session, 'erase'), { erased: 1 });
+  assert.equal(pendingMarkers(history), 0);
+});
+
+test('an expired marker or a journal moved with its history cannot create a gap', async t => {
+  const { root, history, scratch, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'moved-history' };
+  const grant = conversation(session, 'capture-grant');
+  const event = { ...base, session_id: session.sessionId };
+  const interrupt = async () => {
+    const writer = new DatabaseSync(history);
+    try {
+      writer.exec('BEGIN IMMEDIATE');
+      const result = await deliver(event, undefined, undefined, undefined,
+        { NODE_OPTIONS: '--import ' + killHook, TD_KILL_PHASE: 'waiting' });
+      assert.equal(result.status, null);
+    } finally {
+      writer.close();
+    }
+  };
+  await interrupt();
+  const journal = new DatabaseSync(history + '.hooks');
+  try {
+    assert.equal(journal.prepare('UPDATE pending SET started=0').run().changes, 1);
+  } finally {
+    journal.close();
+  }
+  assert.equal((await deliver({ ...event, turn_id: 'after-expiry' })).receipt.cursor, grant.cursor + 1);
+  await interrupt();
+  const moved = join(scratch, 'moved.sqlite');
+  renameSync(history, moved);
+  renameSync(history + '.hooks', moved + '.hooks');
+  const next = await Effect.runPromise(Effect.scoped(captureHook(root, moved, session.provider,
+    Buffer.from(JSON.stringify({ ...event, turn_id: 'after-move' })))));
+  assert.equal(next.cursor, grant.cursor + 2);
+});
+
+const dying = phase => ({ NODE_OPTIONS: '--import ' + killHook, TD_KILL_PHASE: phase });
+const loseDelivery = async (history, deliver, event) => {
+  const writer = new DatabaseSync(history);
+  try {
+    writer.exec('BEGIN IMMEDIATE');
+    assert.equal((await deliver(event, undefined, undefined, undefined, dying('waiting'))).status, null);
+  } finally {
+    writer.close();
+  }
+};
+const pendingMarkers = history => {
+  const journal = new DatabaseSync(history + '.hooks', { readOnly: true });
+  try {
+    return journal.prepare('SELECT count(*) AS n FROM pending').get().n;
+  } finally {
+    journal.close();
+  }
+};
+
+test('a journal whose creation was cut off blocks neither withdrawal nor later markers', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'cut-off-journal' };
+  const event = { ...base, session_id: session.sessionId };
+  for (const operation of ['capture-revoke', 'erase']) {
+    conversation(session, 'capture-grant');
+    await rm(history + '.hooks', { force: true });
+    assert.equal((await deliver(event, undefined, undefined, undefined, dying('creating'))).status, null);
+    assert.equal(statSync(history + '.hooks').size, 0);
+    conversation(session, operation);
+    assert.equal(conversation(session, 'capture-status').state, 'disabled');
+    assert.equal(pendingMarkers(history), 0);
+  }
+  const grant = conversation(session, 'capture-grant');
+  await rm(history + '.hooks');
+  assert.equal((await deliver(event, undefined, undefined, undefined, dying('creating'))).status, null);
+  await loseDelivery(history, deliver, { ...event, turn_id: 'lost' });
+  assert.equal((await deliver({ ...event, turn_id: 'next' })).receipt.cursor, grant.cursor + 2);
+  assert.equal(conversation(session, 'capture-status').gaps.length, 1);
+});
+
+test('erasing a history that lost its consent ledger succeeds and discards its markers', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'lost-ledger' };
+  conversation(session, 'capture-grant');
+  const event = { ...base, session_id: session.sessionId };
+  assert.equal((await deliver({ ...event, turn_id: 'saved' })).status, 0);
+  await loseDelivery(history, deliver, { ...event, turn_id: 'lost' });
+  assert.equal(pendingMarkers(history), 1);
+  const damaged = new DatabaseSync(history);
+  try {
+    damaged.exec('DROP TABLE tracedecay_capture');
+  } finally {
+    damaged.close();
+  }
+  assert.deepEqual(conversation(session, 'erase'), { erased: 1 });
+  assert.equal(pendingMarkers(history), 0);
+});
+
+test('a journal that turns busy neither loses an event without a native ID nor reports it lost', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'busy-journal' };
+  const grant = conversation(session, 'capture-grant');
+  const { turn_id, ...event } = { ...base, session_id: session.sessionId };
+  const saved = await deliver({ ...event, last_assistant_message: 'saved while busy' },
+    undefined, undefined, undefined, dying('busy'));
+  assert.equal(saved.status, 0, JSON.stringify(saved));
+  assert.equal(saved.receipt.cursor, grant.cursor + 1);
+  assert.equal((await deliver({ ...event, last_assistant_message: 'committed while busy' },
+    undefined, undefined, undefined, dying('busy-committed'))).status, null);
+  assert.equal(pendingMarkers(history), 2, 'neither delivery could remove its marker');
+  assert.equal((await deliver(event)).receipt.cursor, grant.cursor + 3);
+  assert.equal(conversation(session, 'capture-status').gaps, undefined);
+  assert.equal(pendingMarkers(history), 0);
+  assert.deepEqual(recalled(conversation, session, 'saved while busy'), [saved.receipt.runId]);
+  assert.equal(recalled(conversation, session, 'committed while busy').length, 1);
+  // An event that really was lost is still reported once.
+  await loseDelivery(history, deliver, event);
+  assert.equal((await deliver(event)).receipt.cursor, grant.cursor + 5);
+  assert.equal(conversation(session, 'capture-status').gaps.length, 1);
+});
+
+test('sending an event without a native ID again keeps the gap of the lost delivery', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'anonymous-resend' };
+  const grant = conversation(session, 'capture-grant');
+  const { turn_id, ...event } = { ...base, session_id: session.sessionId, last_assistant_message: 'same reply' };
+  await loseDelivery(history, deliver, event);
+  // Until another hook is delivered, nothing reports the last loss.
+  assert.deepEqual(conversation(session, 'capture-status'), grant);
+  const first = await deliver(event);
+  assert.equal(first.receipt.cursor, grant.cursor + 2);
+  const second = await deliver(event);
+  assert.equal(second.receipt.cursor, grant.cursor + 3);
+  assert.equal(conversation(session, 'capture-status').gaps.length, 1);
+  assert.deepEqual(recalled(conversation, session, 'same reply').sort(),
+    [first.receipt.runId, second.receipt.runId].sort());
+});
+
+test('saving a lost native event later removes its gap', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'sent-again' };
+  const grant = conversation(session, 'capture-grant');
+  const event = { ...base, session_id: session.sessionId, last_assistant_message: 'other reply' };
+  const late = { ...event, turn_id: 'late', last_assistant_message: 'late reply' };
+  await loseDelivery(history, deliver, late);
+  await loseDelivery(history, deliver, { ...event, turn_id: 'never' });
+  assert.equal((await deliver({ ...event, turn_id: 'next' })).receipt.cursor, grant.cursor + 3);
+  const { gaps } = conversation(session, 'capture-status');
+  assert.equal(gaps.length, 2);
+  assert.equal((await deliver(late)).receipt.cursor, grant.cursor + 4);
+  const remaining = conversation(session, 'capture-status').gaps;
+  assert.equal(remaining.length, 1, 'only the event that was never saved stays lost');
+  assert.ok(gaps.some(({ runId }) => runId === remaining[0].runId));
+  assert.deepEqual(conversation(session, 'handoff').gaps, remaining);
+  assert.deepEqual(recalled(conversation, session, 'late reply'), ['Stop:id:late']);
+  assert.equal((await deliver({ ...event, turn_id: 'after' })).receipt.cursor, grant.cursor + 5);
+  assert.deepEqual(conversation(session, 'capture-status').gaps, remaining);
 });

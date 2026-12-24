@@ -310,9 +310,48 @@ native ID is then looked up once, without waiting for the history, until 4.3
 seconds after the start. If another delivery already saved it, the hook answers
 `stale`. Otherwise, or if the lookup does not finish, it answers `conflict`.
 
-On a heavily overloaded machine a hook can give up, or be stopped by its host,
-before it saves the event. The event is then not saved, nothing sends it again,
-and the history does not show a gap for it yet.
+After verifying the checkout and reading consent, a hook leaves a private
+SQLite journal beside the history with the suffix `.hooks`. It contains only
+random IDs, grant-salted file and event identifiers, a sequence number, a process ID and a time.
+No message or message digest enters the journal. The next successful hook
+for the same grant checks abandoned deliveries against committed run IDs,
+including redactions. Each missing event advances the cursor once and appears
+as a `source-unavailable` gap with a `hook-lost:` run ID. If the same native
+event is saved later under that grant, the save redacts its gap. An event
+without a native ID carries its journal identifier in its run ID, so a saved
+event is recognized even if the journal was busy. `capture-status`
+lists up to 24 such gaps. `handoff` includes them in its usual recent window.
+
+Replacing a grant invalidates its old markers immediately. If cleanup is
+busy, the command still returns the new enabled grant. Moving or replacing the
+file breaks the binding.
+
+`capture-revoke`, `erase` and an import that applies an erasure also remove the
+markers. They wait up to two seconds for overlapping hooks to let them commit,
+then up to two more to clear the journal. The answer tells you what happened:
+
+| Answer | Consent and runs | Markers | What to do |
+| --- | --- | --- | --- |
+| The usual result | Committed | Removed | Nothing |
+| The usual result with `"markerCleanup": "pending"` | Committed. No hook can record under the old grant | Some may remain. They hold no message text and cannot create a gap | Send `capture-revoke` again later |
+| `conflict` | Unchanged. Capture may still be enabled | Unchanged | Send the same request again. An import can also conflict with a live revision, which a retry does not fix |
+
+Keep the `erased` count from the first result. A repeated `erase` counts only
+runs it erases itself, so it normally answers `0`. If cleanup stays pending
+while no hook runs, check that the `.hooks` file is a private regular file.
+
+An event without a native ID cannot be matched to an earlier attempt. Sending
+it again always creates a new run. If the first attempt was saved, the history
+holds the event twice. If it was lost or answered `conflict`, its gap can still
+appear and stays after the second attempt is saved.
+
+Only a later successful hook under the same grant turns a marker into a gap.
+If the last delivery of a session is lost, `capture-status` and `handoff` do not
+show it. The journal keeps the newest 256 deliveries across all sessions in the
+history and drops entries older than a day on access, so a marker can also
+disappear before such a hook runs. A process stopped during startup before consent can be read, an
+exclusive writer blocking that read, an unavailable journal, or a reused
+process ID can leave a loss undetected. Hooks do not retry lost events.
 
 ### Session reads
 

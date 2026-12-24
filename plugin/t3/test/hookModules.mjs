@@ -21,6 +21,7 @@ export const hookSourceModules = [
   'src/historyExport.ts',
   'src/historyFile.ts',
   'src/historyImport.ts',
+  'src/hookMarkers.ts',
   'src/lcm/plan.ts',
   'src/lcm/read.ts',
   'src/lcm/standalone.ts',

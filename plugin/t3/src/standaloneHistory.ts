@@ -6,7 +6,8 @@ import * as Option from 'effect/Option';
 import * as Schedule from 'effect/Schedule';
 import * as Schema from 'effect/Schema';
 import { captureGapRequest, conversationFrameBytes, decodeHistoryBody, type EvidenceGapBody } from './historyArchive.ts';
-import { advanceCapture, captureRequest, checkCapture, ensureCaptureSchema, handleCaptureRequest, requireCaptureLedger } from './historyCapture.ts';
+import { advanceCapture, captureRequest, checkCapture, ensureCaptureSchema, handleCaptureRequest, ledgerPresent, requireCaptureLedger } from './historyCapture.ts';
+import { abandonedHooks, forgetWithdrawn, lostRunId, markHook, removeHooks, type Marker } from './hookMarkers.ts';
 import { exportHistory, exportRequest } from './historyExport.ts';
 import {
   exchangeTable, historyFileKey, historySql as database, openHistoryFile, recentIndex, requireStandaloneHistory, signalInvalidation,
@@ -93,6 +94,20 @@ const loadRun = Effect.fn('TraceDecay.loadConversationRun')(function* (
 const findRun = (db: DatabaseSync, scope: string, runId: string) => database(() =>
   db.prepare('SELECT runId, revision, record FROM tracedecay_exchanges WHERE scope=? AND runId=?').get(scope, runId));
 
+// Saving an event ends the loss reported for it under the same grant.
+const supersedeLoss = Effect.fn('TraceDecay.supersedeHookLoss')(function* (
+  db: DatabaseSync, scope: string, consentRevision: string, runId: string,
+) {
+  const row = yield* findRun(db, scope, lostRunId(consentRevision, runId));
+  if (!row || row.record === null) return;
+  const lost = yield* loadRun(scope, row);
+  const { changes } = yield* database(() => db.prepare(
+    'UPDATE tracedecay_exchanges SET revision=?, record=NULL WHERE scope=? AND runId=? AND revision=?')
+    .run(hash([scope, lost.runId, { previous: lost.revision }]), scope, lost.runId, lost.revision));
+  if (changes !== 1) return yield* stale();
+  yield* signalInvalidation(db, scope, 'redact');
+});
+
 const applyRequest = Effect.fn('TraceDecay.applyHistoryRequest')(function* (
   db: DatabaseSync, scope: string, input: StandaloneHistoryRequest,
 ) {
@@ -103,6 +118,12 @@ const applyRequest = Effect.fn('TraceDecay.applyHistoryRequest')(function* (
     case 'capture-revoke': {
       yield* requireCaptureLedger(db);
       const state = yield* handleCaptureRequest(db, scope, input);
+      if (input.operation === 'capture-status' && state.state === 'enabled') {
+        const rows = yield* database(() => db.prepare(`SELECT runId, revision, record FROM tracedecay_exchanges
+          WHERE scope=? AND runId GLOB 'hook-lost:*' AND record IS NOT NULL ORDER BY sequence DESC LIMIT 24`).all(scope));
+        const gaps = (yield* Effect.forEach(rows, row => loadRun(scope, row))).filter(isGap).map(evidenceGap);
+        if (gaps.length) return { state: state.state, consentRevision: state.revision, cursor: state.cursor, gaps };
+      }
       return state.state === 'enabled'
         ? { state: state.state, consentRevision: state.revision, cursor: state.cursor }
         : state;
@@ -166,6 +187,7 @@ const applyRequest = Effect.fn('TraceDecay.applyHistoryRequest')(function* (
     return { runId, revision, redacted: true };
   }
   if (capturing) {
+    yield* supersedeLoss(db, scope, input.consentRevision, runId);
     const cursor = yield* advanceCapture(db, scope, input.consentRevision, input.cursor);
     return 'gap' in body ? { state: 'evidence-gap', ...evidenceGap({ runId, revision, body }), cursor }
       : { runId, revision, sources: citations({ runId, revision, body }), published: false, cursor };
@@ -181,6 +203,10 @@ const waitForLock = <A, E, R>(effect: Effect.Effect<A, E, R>, until?: number) =>
     while: error => isConflict(error) && performance.now() < until,
     schedule: backoff,
   }));
+
+// How long a withdrawal waits for overlapping hooks, once at its own COMMIT and
+// once more to clear their markers.
+const withdrawalWaitMs = 2_000;
 
 type CaptureSession = { readonly provider: string; readonly sessionId: string };
 const enabledCapture = Effect.fn('TraceDecay.enabledCapture')(function* (
@@ -199,12 +225,15 @@ const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* 
     readonly create: boolean;
     readonly write: boolean;
     readonly waitUntil?: number;
+    /** Retry a busy COMMIT for this long, counted from the first attempt. */
+    readonly commitWaitMs?: number;
     readonly replay?: { readonly scope: string; readonly session: CaptureSession; readonly runId: string };
   },
   project: string, checkout: Effect.Effect<string, E>,
   body: (db: DatabaseSync) => Effect.Effect<A, B, R>,
   capture?: {
     readonly identity: string | null;
+    readonly beforeWait: (db: DatabaseSync, identity: string) => Effect.Effect<void, ConversationError>;
     readonly retry: (error: unknown, committed?: Effect.Effect<boolean, ConversationError>) =>
       Effect.Effect<boolean, ConversationError>;
   },
@@ -240,6 +269,7 @@ const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* 
       yield* database(() => db.exec('PRAGMA cache_spill = OFF'));
     const begin = database(() => db.exec('BEGIN IMMEDIATE'));
     if (capture) {
+      yield* capture.beforeWait(db, identity);
       // SQLite data_version is comparable only on the same connection.
       let previous = yield* database(dataVersion);
       const committed = database(dataVersion).pipe(
@@ -266,7 +296,7 @@ const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* 
         (yield* database(dataVersion)) !== initial) return yield* stale();
     // The history can be replaced while COMMIT waits for a reader.
     if (write) yield* database(() => db.exec('COMMIT')).pipe(Effect.tapError(() => verifyIdentity));
-  }), options.waitUntil);
+  }), options.commitWaitMs === undefined ? options.waitUntil : performance.now() + options.commitWaitMs);
   return result;
 });
 
@@ -283,9 +313,15 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
   }
   const create = input.operation === 'capture-grant' || input.operation === 'import';
   const capturing = input.operation === 'record' || input.operation === 'capture-gap';
-  const write = create || input.operation === 'capture-revoke' || capturing ||
-    input.operation === 'publish' || input.operation === 'redact' || input.operation === 'erase';
-  return yield* historyTransaction(file, { create, write }, project, checkout, db => Effect.gen(function* () {
+  const withdrawing = input.operation === 'capture-revoke' || input.operation === 'erase' ||
+    (input.operation === 'import' && input.archive.scopeErased === true);
+  const write = create || withdrawing || capturing || input.operation === 'publish' || input.operation === 'redact';
+
+  // A hook reads consent and writes its marker under one read lock, which makes
+  // this COMMIT busy. Waiting for it lets the sweep below see that marker.
+  const result = yield* historyTransaction(file, {
+    create, write, ...(withdrawing && { commitWaitMs: withdrawalWaitMs }),
+  }, project, checkout, db => Effect.gen(function* () {
     if ((create || input.operation === 'erase') && !(yield* database(() =>
       db.prepare("SELECT 1 FROM sqlite_schema WHERE name='tracedecay_exchanges'").get()))) {
       yield* ensureCaptureSchema(db);
@@ -293,10 +329,32 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
     }
     return yield* applyRequest(db, scope, input);
   }));
+  if (input.operation === 'capture-grant' || withdrawing) {
+    const sweep = Effect.scoped(Effect.gen(function* () {
+      if (!(yield* database(() => lstatSync(file + '.hooks', { throwIfNoEntry: false })))) return;
+      const { db, verifyIdentity } = yield* openHistoryFile(file, { create: false, write: false, busyTimeoutMs: 0 });
+      yield* database(() => db.exec('BEGIN'));
+      // A history can be erased after its consent ledger was lost.
+      const consent = yield* ledgerPresent(db);
+      yield* verifyIdentity;
+      yield* forgetWithdrawn(file, consent ? db : undefined);
+      yield* database(() => db.exec('COMMIT'));
+    }));
+    // The request has committed, so a cleanup error must not replace its result.
+    // An error would read as a refusal and lose the count of erased runs. A
+    // withdrawal reports the markers it left. A new grant ignores them.
+    const cleaned = yield* waitForLock(sweep, withdrawing ? performance.now() + withdrawalWaitMs : undefined).pipe(
+      Effect.as(true),
+      Effect.catch(() => Effect.logDebug('Hook cleanup deferred').pipe(Effect.as(false))));
+    if (withdrawing && !cleaned) return { ...result, markerCleanup: 'pending' as const };
+  }
+  return result;
 });
 
-/** Runs while the writer lock is held. */
-export type CaptureAdmission = (state: { readonly cursor: number; readonly consentRevision: string }) => unknown;
+/** Runs while the writer lock is held. `delivery` marks an event without a native ID. */
+export type CaptureAdmission = (state: {
+  readonly cursor: number; readonly consentRevision: string; readonly delivery?: string;
+}) => unknown;
 
 export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <E>(
   file: string, session: CaptureSession,
@@ -305,6 +363,7 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
   deadline = performance.now() + 16_000,
   // A native event ID to look for after giving up, and when to stop looking.
   saved?: { readonly runId: string; readonly answerBy: number },
+  hook?: { readonly nativeRunId: string | undefined },
 ) {
   const project = yield* checkout;
   const stat = database(() => lstatSync(file, { bigint: true, throwIfNoEntry: false }));
@@ -336,16 +395,62 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
     create: false, write: true, waitUntil: Math.min(performance.now() + 2_000, deadline),
     ...(replayRunId && { replay: { scope, session, runId: replayRunId } }),
   };
+  let originalGrant: string | undefined;
+  let marker: Marker | undefined;
+  let recovered = new Set<string>();
+  const beforeWait = (db: DatabaseSync, identity: string) => Effect.gen(function* () {
+    if (!hook || originalGrant !== undefined) return;
+    // Keep the consent snapshot pinned until the marker is visible to a revoker.
+    yield* database(() => db.exec('BEGIN'));
+    const state = yield* enabledCapture(db, scope, session);
+    originalGrant = state.revision;
+    if (!hook.nativeRunId || !(yield* findRun(db, scope, hook.nativeRunId))) {
+      const after = yield* database(() => db.prepare(
+        'SELECT coalesce(max(sequence), 0) AS n FROM tracedecay_exchanges WHERE scope=?').get(scope)?.n);
+      if (typeof after !== 'number' || !Number.isSafeInteger(after)) return yield* invalidRecord();
+      marker = yield* markHook(file, identity, state.revision, hook.nativeRunId, after).pipe(
+        Effect.catch(() => Effect.logDebug('Hook journal unavailable').pipe(Effect.as(undefined))));
+    }
+    yield* database(() => db.exec('END'));
+  });
   const attempt = historyTransaction(file, options, project, checkout, db => Effect.gen(function* () {
     const state = yield* enabledCapture(db, scope, session);
-    const input = yield* decodeRequest(admit({ cursor: state.cursor, consentRevision: state.revision }))
+    if (originalGrant !== undefined && originalGrant !== state.revision)
+      return yield* new ConversationError({ reason: 'denied' });
+    let cursor = state.cursor;
+    // An earlier attempt rolled back its gaps, so their markers must stay.
+    recovered = new Set();
+    if (marker) {
+      const abandoned = yield* abandonedHooks(file, marker).pipe(
+        Effect.catch(() => Effect.logDebug('Hook journal unavailable').pipe(Effect.as(undefined))));
+      if (abandoned?.events.size) {
+        recovered = abandoned.events;
+        const missing = new Set([...recovered].map(event => 'hook-lost:' + event));
+        yield* database(() => {
+          for (const row of db.prepare('SELECT runId FROM tracedecay_exchanges WHERE scope=? AND sequence>?')
+            .iterate(scope, abandoned.since)) {
+            if (typeof row.runId !== 'string') throw invalidRecord();
+            missing.delete(lostRunId(state.revision, row.runId));
+            if (!missing.size) break;
+          }
+        });
+        for (const runId of missing) {
+          if (yield* findRun(db, scope, runId)) continue;
+          yield* applyRequest(db, scope, { ...session, operation: 'capture-gap', runId, revision: null,
+            cursor, consentRevision: state.revision, gap: 'source-unavailable' });
+          cursor++;
+        }
+      }
+    }
+    const input = yield* decodeRequest(admit({ cursor, consentRevision: state.revision,
+      ...(marker && !hook?.nativeRunId && { delivery: marker.event }) }))
       .pipe(Effect.mapError(invalidInput));
     admitted = true;
     if ((input.operation !== 'record' && input.operation !== 'capture-gap') ||
         input.provider !== session.provider || input.sessionId !== session.sessionId ||
         (replayRunId !== undefined && input.runId !== replayRunId)) return yield* invalidInput();
     return yield* applyRequest(db, scope, input);
-  }), { identity: expectedIdentity, retry });
+  }), { identity: expectedIdentity, retry, beforeWait });
   // Another delivery of the same event may have taken the lock and saved it.
   // Then this one answers `stale`, as it would have with the lock. The check
   // only reads: it neither waits on a busy file, nor takes the writer lock, nor
@@ -377,6 +482,8 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
   }));
   return yield* Effect.scoped(attempt).pipe(
     Effect.retry({ while: error => retry(error), schedule: backoff }),
+    Effect.tap(() => marker ? removeHooks(file, marker, recovered).pipe(
+      Effect.catch(() => Effect.logDebug('Hook cleanup deferred'))) : Effect.void),
     // Consent, schema and input were accepted, so only the write itself failed.
     Effect.mapError(error => admitted && error instanceof ConversationError && error.reason === 'unavailable'
       ? storageFailed() : error),
