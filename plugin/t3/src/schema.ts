@@ -59,6 +59,7 @@ const fileObservation = Schema.Struct({
   previousPath: Schema.optionalKey(Schema.String), refused: Schema.optionalKey(Schema.Literal(true)),
   revision: Schema.optionalKey(Schema.String), action: Schema.optionalKey(Schema.String),
   additions: Schema.optionalKey(Schema.Int), deletions: Schema.optionalKey(Schema.Int),
+  provider: Schema.optionalKey(nullable),
 });
 const actor = Schema.Struct({
   childThreadId: Schema.optionalKey(Schema.String),
@@ -72,7 +73,7 @@ const actor = Schema.Struct({
     id: Schema.String, at: Schema.String,
     kind: Schema.Literals(['command', 'test', 'file_search', 'web_search', 'message']),
     status: Schema.Literals(['completed', 'failed', 'cancelled', 'interrupted']),
-    checkoutId: nullable, exitCode: Schema.optionalKey(Schema.Int),
+    checkoutId: nullable, exitCode: Schema.optionalKey(Schema.Int), provider: Schema.optionalKey(nullable),
     fileAccess: Schema.optionalKey(Schema.Struct({
       kind: Schema.Literals(['read', 'search']), paths: Schema.Array(Schema.String),
     })),
@@ -125,9 +126,13 @@ const sequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const ReplayGap = Schema.Struct({ afterSequence: sequence, throughSequence: sequence });
 export type ReplayGap = typeof ReplayGap.Type;
 
+/** Raise this when saved rows need a rebuild. The worker's version would also delete its cache. */
+export const rowFormat = 1;
 export const Checkpoint = Schema.Struct({
   type: Schema.Literal('checkpoint'),
   cache: Schema.String,
+  // Absent while any saved row can still call every earlier edit the current provider's.
+  rowFormat: Schema.optionalKey(sequence),
   cursor: Schema.NullOr(Schema.String),
   watermark: Schema.optionalKey(sequence),
   lastReplayGap: Schema.optionalKey(ReplayGap),

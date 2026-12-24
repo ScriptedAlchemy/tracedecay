@@ -120,6 +120,7 @@ const latestCompaction = Effect.fn('TraceDecay.latestCompaction')(function* (
 
 const maxRunPages = 4;
 const decodeRun = Schema.decodeUnknownResult(Schema.fromJsonString(OrchestrationV2RunJson));
+const decodeSubagent = Schema.decodeUnknownResult(Schema.fromJsonString(OrchestrationV2SubagentJson));
 
 /**
  * How an idle thread's last run ended. T3 renumbers a queued run that starts after newer ones and keeps its ID, so
@@ -286,6 +287,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   source: FeatureEvidence['Service'], threadId: ThreadId,
   project?: Pick<FeatureEvidenceWorkspace['scope'], 'environmentId' | 'projectId'>,
   history?: ThreadHistory,
+  /** Reads another thread of the same project. A native subagent's delegation is recorded on its parent. */
+  siblingThread?: (id: ThreadId) => Effect.Effect<FeatureEvidence['Service'], FeatureEvidenceError>,
 ) {
   const workspace = yield* source.readWorkspace;
   const { scope, revision, watermark, threadTitle, threadDeleted, projectDeleted, threadArchived } = workspace;
@@ -308,17 +311,17 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   };
   const jsonFor = Effect.fn('TraceDecay.jsonFor')(function* (
     kind: FeatureEvidenceKind, id: string, select?: (prefix: FeatureEvidenceRecord) => boolean,
-    expectedCharacters?: number, expectedRecordRevision?: string,
+    expectedCharacters?: number, expectedRecordRevision?: string, from = { source, revision },
   ) {
     let offset: number | null = 0;
     let json = '';
     let characters: number | undefined;
     do {
       const limit: number = offset === 0 && select ? itemHeaderCharacters : 8192;
-      const chunk: FeatureEvidenceRecord = yield* source.readRecord({
-        kind, id, revision, offset, limit,
+      const chunk: FeatureEvidenceRecord = yield* from.source.readRecord({
+        kind, id, revision: from.revision, offset, limit,
       });
-      if (chunk.revision !== revision || (expectedRecordRevision !== undefined &&
+      if (chunk.revision !== from.revision || (expectedRecordRevision !== undefined &&
         recordRevision(chunk) !== expectedRecordRevision)) return yield* new FeatureEvidenceError({ reason: 'stale' });
       if (offset === 0 && expectedCharacters !== undefined && chunk.characters !== expectedCharacters) {
         gaps.add(`Some ${kind} records did not match their source identity.`);
@@ -623,6 +626,60 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       : 'Checkout history is incomplete. The checkout for some observations could not be verified.');
     return null;
   });
+  const runRecords = new Map<string, OrchestrationV2Run | null>();
+  const readRun = Effect.fn('TraceDecay.readRun')(function* (id: string) {
+    const known = runRecords.get(id);
+    if (known !== undefined) return known;
+    const json = yield* jsonFor('run', id).pipe(
+      Effect.catch(error => error.reason === 'not-found' ? Effect.succeed(null) : Effect.fail(error)));
+    const decoded = json === null ? undefined : decodeRun(json);
+    const run = decoded && Result.isSuccess(decoded) && decoded.success.id === id && decoded.success.threadId === threadId
+      ? decoded.success : null;
+    runRecords.set(id, run);
+    return run;
+  });
+  const origin = thread?.lineage.relationshipToParent === 'subagent' && thread.forkedFrom?.type === 'node'
+    ? { parentId: thread.lineage.parentThreadId, taskId: thread.forkedFrom.nodeId } : undefined;
+  // The delegation that created this thread, or null if the parent's own record cannot confirm it.
+  const delegation = yield* Effect.cached(Effect.gen(function* () {
+    if (!siblingThread || !origin || origin.parentId === null) return null;
+    const parent = yield* siblingThread(origin.parentId);
+    const owner = yield* parent.readWorkspace;
+    if (owner.scope.threadId !== origin.parentId || owner.scope.environmentId !== scope.environmentId ||
+      owner.scope.projectId !== scope.projectId) return null;
+    const json = yield* jsonFor('subagent', origin.taskId, undefined, undefined, undefined,
+      { source: parent, revision: owner.revision });
+    const decoded = json === null ? undefined : decodeSubagent(json);
+    if (!decoded || Result.isFailure(decoded)) return null;
+    const task = decoded.success;
+    return task.id === origin.taskId && task.threadId === origin.parentId && task.childThreadId === threadId ? task : null;
+  }).pipe(
+    // A busy parent can change between these reads.
+    Effect.retry({ times: 2, while: error => error.reason === 'stale' }),
+    Effect.catch(error => ['not-found', 'invalid-scope', 'undeclared'].includes(error.reason)
+      ? Effect.succeed(null) : Effect.fail(error)),
+  ));
+  // The resident names the provider T3 records now, which can differ from the one that did earlier work.
+  // A restart on another provider keeps the run and can keep its provider thread, but always starts a new root
+  // node. So a run record speaks only for work under its current root, and earlier attempts stay unknown.
+  const earlierProvider = Effect.fn('TraceDecay.earlierProvider')(function* (actorId: string, item: FileItem | ToolItem) {
+    // A delegate's own record names its provider. A checkpoint does not identify a writer.
+    if (actorId !== root || item.type === 'checkpoint') return undefined;
+    // A native subagent's thread has no runs. If another account resumes the subagent, T3 replaces the provider and
+    // the start time on the delegation and records nothing here. So the delegation speaks only for work since it started.
+    if (item.runId === null && origin) {
+      const task = yield* delegation;
+      if (task?.origin !== 'app_owned') {
+        if (!task?.startedAt || !item.startedAt || DateTime.isLessThan(item.startedAt, task.startedAt)) return null;
+        return task.providerInstanceId === thread?.providerInstanceId ? undefined : task.providerInstanceId;
+      }
+    }
+    if ((yield* binding)?.usedCurrentProvider(item)) return undefined;
+    const rootNodeId = item.nodeId === null ? undefined : byNode.get(item.nodeId)?.rootNodeId;
+    const run = item.runId === null || rootNodeId === undefined ? null : yield* readRun(item.runId);
+    if (run === null || run.rootNodeId !== rootNodeId) return null;
+    return run.providerInstanceId === thread?.providerInstanceId ? undefined : run.providerInstanceId;
+  });
   const activity = yield* toolActivity(source, threadId, revision, nodes, gaps);
   const tools = yield* readHistory('finished-tools', 'tool', isToolItemType, decodeToolItem, previousHistory?.tools, nextHistory.tools);
   const omittedEdits: number[] = [];
@@ -634,7 +691,9 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       if (actorId === null) continue;
       // A declined edit is not activity, so it cannot leave a hole in the activity history.
       const unread = new Set<string>();
-      const declined = fileObservations(item, workspace, yield* observationCheckout(actorId, item, unread), unread);
+      const provider = yield* earlierProvider(actorId, item);
+      const declined = fileObservations(item, workspace, yield* observationCheckout(actorId, item, unread), unread)
+        .map(row => ({ ...row, ...(provider !== undefined && { provider }) }));
       refusalsByActor.set(actorId, [...refusalsByActor.get(actorId) ?? [], ...declined]);
       continue;
     }
@@ -654,9 +713,11 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       } else incompleteActors.add(actorId);
     }
     if (observations.length === 0) continue;
+    const provider = yield* earlierProvider(actorId, item);
+    const attributed = observations.map(row => ({ ...row, ...(provider !== undefined && { provider }) }));
     const previous = filesByActor.get(actorId);
-    if (previous) previous.push(...observations);
-    else filesByActor.set(actorId, observations);
+    if (previous) previous.push(...attributed);
+    else filesByActor.set(actorId, attributed);
   }
   for (const observations of filesByActor.values()) observations.sort(fileOrder);
   const refusals = (actorId: string) => {
@@ -678,9 +739,11 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     for (const gap of toolGaps) gaps.add(gap);
     if (!observed || toolGaps.size) incompleteActors.add(actorId);
     if (!observed) continue;
+    const provider = yield* earlierProvider(actorId, item);
+    const attributed = { ...observed, ...(provider !== undefined && { provider }) };
     const previous = toolsByActor.get(actorId);
-    if (previous) previous.push(observed);
-    else toolsByActor.set(actorId, [observed]);
+    if (previous) previous.push(attributed);
+    else toolsByActor.set(actorId, [attributed]);
   }
   for (const observations of toolsByActor.values()) observations.sort(toolOrder);
   const rootFiles = filesByActor.get(root);

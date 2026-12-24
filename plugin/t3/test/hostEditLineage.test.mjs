@@ -10,7 +10,7 @@ import { worker } from '../src/release.ts';
 import { fixtureHost } from './fixtureHost.mjs';
 
 // A provider transfer replaces the thread record. Earlier work must not follow it into the
-// current checkout, and the resident names only the provider T3 currently records.
+// current checkout or take the name of the provider T3 records now.
 const transitions = [
   ['moved checkout', 'thread.metadata-updated', 'codex'],
   ['provider transfer into another checkout', 'thread.provider-switched', 'claude'],
@@ -80,8 +80,11 @@ for (const [label, type, provider] of transitions) test(
       assert.equal(after.checkout.digest, digest(worktree));
       assert.notEqual(before.checkout.id, after.checkout.id);
       for (const [original, history] of [[before.files, after.files], [before.tools, after.tools]]) {
-        assert.deepEqual(history.find(row => row.id === original[0].id), { ...original[0], checkoutId: null });
-        assert.equal(history.find(row => row.id !== original[0].id).checkoutId, after.checkout.id);
+        assert.deepEqual(history.find(row => row.id === original[0].id),
+          { ...original[0], checkoutId: null, ...(provider !== 'codex' && { provider: 'codex' }) });
+        const current = history.find(row => row.id !== original[0].id);
+        assert.equal(current.checkoutId, after.checkout.id);
+        assert.ok(!Object.hasOwn(current, 'provider'));
       }
       assert.match(result.gaps.join(' '), /checkout.*could not be verified/i);
       assert.doesNotMatch(JSON.stringify(result), /private patch|pnpm test/);

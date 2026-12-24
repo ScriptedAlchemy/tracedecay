@@ -440,6 +440,8 @@ export interface FileObservation {
   readonly previousPath?: string;
   readonly additions?: number;
   readonly deletions?: number;
+  /** Set when the resident's current provider is not known to have done this. `null` when T3 cannot show which one did. */
+  readonly provider?: string | null;
 }
 
 export interface ToolObservation {
@@ -448,6 +450,8 @@ export interface ToolObservation {
   readonly kind: 'command' | 'test' | 'file_search' | 'web_search' | 'message';
   readonly status: 'completed' | 'failed' | 'cancelled' | 'interrupted';
   readonly checkoutId: string | null;
+  /** Set when the resident's current provider is not known to have done this. `null` when T3 cannot show which one did. */
+  readonly provider?: string | null;
   readonly exitCode?: number;
   readonly fileAccess?: {
     readonly kind: 'read' | 'search';

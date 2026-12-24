@@ -140,9 +140,9 @@ export function retained(moments: readonly Moment[], current: readonly Moment[])
 export function signature(record: Observation) {
   const { actor, owner, kind } = record;
   if (kind === 'tool') {
-    const { checkoutId, id, at, kind: activity, status, exitCode, fileAccess } = record.tool;
+    const { checkoutId, id, at, kind: activity, status, exitCode, fileAccess, provider } = record.tool;
     const paths = fileAccess && [...new Set(fileAccess.paths)].sort();
-    return JSON.stringify([actor, owner, kind, checkoutId, id, at, activity, status, exitCode, fileAccess?.kind, paths]);
+    return JSON.stringify([actor, owner, kind, checkoutId, id, at, activity, status, exitCode, fileAccess?.kind, paths, { provider }]);
   }
   const { file } = record;
   return JSON.stringify([
@@ -160,6 +160,7 @@ export function signature(record: Observation) {
     file.kind,
     file.additions,
     file.deletions,
+    { provider: file.provider },
   ]);
 }
 

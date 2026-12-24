@@ -35,6 +35,25 @@ interface Observation {
   thread: string;
 }
 
+// A row without a provider belongs to the resident as its own thread's record named it. That can differ from the
+// provider the merged resident shows. A checkpoint does not identify a writer.
+function credited<Row extends FileObservation | ToolObservation>(row: Row, { actor }: Observation, shown: string): Row {
+  return row.provider !== undefined || row.kind === 'checkpoint' || actor.provider === shown
+    ? row : { ...row, provider: actor.provider };
+}
+
+/** Rows saved before attribution called all of the thread's work its current provider's. Until T3 is read again, nobody is named. */
+export function withoutAttribution(thread: ThreadSummary): ThreadSummary {
+  const unnamed = <Row extends { readonly provider?: string | null }>(row: Row): Row =>
+    row.provider === undefined ? { ...row, provider: null } : row;
+  return { ...thread, actors: thread.actors.map(actor => actor.id !== threadKey(thread.threadId) ? actor : {
+    ...actor,
+    ...(actor.files && { files: actor.files.map(row => row.kind === 'checkpoint' ? row : unnamed(row)) }),
+    ...(actor.refusals && { refusals: actor.refusals.map(unnamed) }),
+    ...(actor.tools && { tools: actor.tools.map(unnamed) }),
+  }) };
+}
+
 function newer(a: Observation, b: Observation) {
   if (a.watermark !== b.watermark) return a.watermark > b.watermark;
   const left = a.actor.endedAt ?? a.actor.startedAt ?? '';
@@ -101,6 +120,8 @@ export function squadForProject(
     const { threadId: _threadId, checkout: _checkout, work: _work, files: _files, refusals: _refusals, tools: _tools, lastRun: _lastRun, ...profile } = actor;
     const owner = threadOwners.get(id);
     const { checkout, work, settled, quiet, lastRun } = owner?.actor ?? {};
+    // T3 keeps a delegation's original provider after the delegated thread moves to another one.
+    const provider = owner?.actor.provider ?? actor.provider;
     // A delegation keeps the result it returned. What the same thread did since is newer, whichever thread was read last.
     const own = owner?.actor;
     const since = own?.status != null ? own
@@ -109,17 +130,17 @@ export function squadForProject(
       Date.parse(since.endedAt ?? since.startedAt ?? '') > Date.parse(reported.endedAt) ? since : reported;
     const [files, refusals] = [filesByActor, refusalsByActor].map(byActor => {
       const observations = byActor.get(id);
-      return observations && Array.from(observations.values(), ({ file }) => file).sort(fileOrder);
+      return observations && Array.from(observations.values(), ({ file, source }) => credited(file, source, provider)).sort(fileOrder);
     });
     const outcomes = toolsByActor.get(id);
-    const tools = outcomes && Array.from(outcomes.values(), ({ tool }) => tool).sort(toolOrder);
+    const tools = outcomes && Array.from(outcomes.values(), ({ tool, source }) => credited(tool, source, provider)).sort(toolOrder);
     // A task can outlive its execution node. Preserve the canonical thread
     // relationship when the task's display ancestry is no longer available.
     const lineage = actor.link === 'missing_parent' && owner?.actor.link === 'linked' ? owner.actor : actor;
     const missing = lineage.parentId !== null && !profiles.has(lineage.parentId);
     if (missing) reasons.add('A parent is outside the loaded project.');
     actors.push({
-      ...profile,
+      ...profile, provider,
       ...(owner && { threadId: owner.thread }),
       ...(quiet && !current.status && { quiet }), ...(settled && { settled }),
       ...(lastRun && { lastRun }), ...(checkout && { checkout }), ...(work && { work }), ...(files && { files }),
