@@ -2457,7 +2457,7 @@ fn resolve_file_references(
         // These languages reach a method only through a receiver or its type, so
         // `uint64(size)`, `set()` or `drop(guard)` never means a same-named
         // method in this file.
-        let excludes_methods = matches!(language, "go" | "python" | "rust")
+        let excludes_methods = matches!(language, "go" | "php" | "python" | "rust")
             && reference.reference_kind == EdgeKind::Calls
             && !reference.reference_name.contains(['.', ':']);
         let from = by_node_id

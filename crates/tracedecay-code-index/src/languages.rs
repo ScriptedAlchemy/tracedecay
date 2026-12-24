@@ -292,14 +292,15 @@ impl StaticLanguageRegistry {
             // function expressions and imported Effect.fn wrappers.
             // Every language moved once more when call names became bounded
             // and parser work limited, since either can change a file's rows.
+            // Nested call attribution also changes Kotlin, Lua, PHP, Scala and Swift.
             let extractor_revision = match language.as_str() {
                 "rust" => 22,
                 "typescript" => 19,
                 "svelte" | "astro" => 15,
                 "go" => 11,
                 "java" => 9,
-                "ruby" | "protobuf" | "python" => 8,
-                "sql" | "dart" | "kotlin" | "csharp" => 7,
+                "ruby" | "protobuf" | "python" | "kotlin" => 8,
+                "sql" | "dart" | "csharp" | "lua" | "php" | "scala" | "swift" => 7,
                 "c" | "cpp" | "metal" | "objc" | "glsl" | "pascal" | "qbasic" | "quickbasic" => 7,
                 _ => 6,
             };

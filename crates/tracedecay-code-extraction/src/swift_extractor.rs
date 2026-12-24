@@ -7,7 +7,7 @@ use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::local_node_id;
 use crate::complexity::{SWIFT_COMPLEXITY, count_complexity};
-use crate::traversal::find_direct_child_by_kind;
+use crate::traversal::{CallOwner, OwnerBindings, ShadowedCallNames, find_direct_child_by_kind};
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
     Visibility,
@@ -798,7 +798,7 @@ impl SwiftExtractor {
             });
         }
 
-        Self::extract_call_sites(state, node, &id);
+        Self::extract_owned_calls(state, node, &id);
 
         Self::extract_annotations_from_modifiers(state, node, &id);
     }
@@ -860,7 +860,7 @@ impl SwiftExtractor {
             });
         }
 
-        Self::extract_call_sites(state, node, &id);
+        Self::extract_owned_calls(state, node, &id);
 
         Self::extract_annotations_from_modifiers(state, node, &id);
     }
@@ -1156,8 +1156,99 @@ impl SwiftExtractor {
         Some(comments.join("\n"))
     }
 
-    /// Recursively find call nodes inside a given node and create unresolved Calls references.
-    fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, fn_node_id: &str) {
+    fn extract_owned_calls(state: &mut ExtractionState, owner: TsNode<'_>, id: &str) {
+        let mut bindings = OwnerBindings::default();
+        Self::collect_bindings(state, owner, &mut bindings);
+        bindings.record_enclosing_members(owner, |ancestor, members| {
+            Self::record_members(state, ancestor, members);
+        });
+        Self::extract_call_sites(state, owner, CallOwner::new(id, &bindings));
+    }
+
+    /// Record the properties that `node`, the body of a type, declares.
+    fn record_members(state: &ExtractionState, node: TsNode<'_>, members: &mut ShadowedCallNames) {
+        if !matches!(node.kind(), "class_body" | "enum_class_body") {
+            return;
+        }
+        let mut cursor = node.walk();
+        for property in node.named_children(&mut cursor) {
+            if property.kind() != "property_declaration" {
+                continue;
+            }
+            // `var first, second: () -> Void` declares one pattern per name.
+            let mut patterns = property.walk();
+            for pattern in property.children_by_field_name("name", &mut patterns) {
+                if let Some(name) = find_direct_child_by_kind(pattern, "simple_identifier") {
+                    members.record(state.node_text(name));
+                }
+            }
+        }
+    }
+
+    /// Record the names bound under `node`. Members of a local type are
+    /// reached through that type, so they bind no name here.
+    fn collect_bindings(state: &ExtractionState, node: TsNode<'_>, bindings: &mut OwnerBindings) {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            let name = child
+                .child_by_field_name("name")
+                .filter(|name| matches!(name.kind(), "simple_identifier" | "type_identifier"));
+            match child.kind() {
+                "class_declaration" | "protocol_declaration" => {
+                    if let Some(name) = name {
+                        bindings.definitions.record(state.node_text(name));
+                    }
+                    continue;
+                }
+                "function_declaration" => {
+                    if let Some(name) = name {
+                        bindings.definitions.record(state.node_text(name));
+                    }
+                }
+                "parameter" | "lambda_parameter" | "capture_list_item" => {
+                    if let Some(name) = name {
+                        bindings.values.record(state.node_text(name));
+                    }
+                }
+                "pattern" => {
+                    if let Some(name) = find_direct_child_by_kind(child, "simple_identifier") {
+                        bindings.values.record(state.node_text(name));
+                    }
+                }
+                _ => {}
+            }
+            // `if let`, `guard let` and `while let` bind without a pattern node.
+            let mut bound = child.walk();
+            for name in child.children_by_field_name("bound_identifier", &mut bound) {
+                bindings.values.record(state.node_text(name));
+            }
+            Self::collect_bindings(state, child, bindings);
+        }
+    }
+
+    /// Whether a call may be recorded. A member call keeps only its method
+    /// name, so inside a local function it needs `self` as its receiver and a
+    /// name that is no property of the enclosing type.
+    fn admits_call(state: &ExtractionState, call: TsNode<'_>, owner: CallOwner<'_>) -> bool {
+        let Some(callee) = call.named_child(0) else {
+            return false;
+        };
+        if callee.kind() == "simple_identifier" {
+            return !owner.hides(state.node_text(callee));
+        }
+        !owner.in_local_function
+            || callee.kind() == "navigation_expression"
+                && callee
+                    .child_by_field_name("target")
+                    .is_some_and(|target| target.kind() == "self_expression")
+                && Self::extract_callee_name(state, call)
+                    .is_some_and(|name| !owner.hides_member(&name))
+    }
+
+    /// Recursively find call nodes inside a given node and create unresolved
+    /// Calls references. A local function is not a graph symbol, so its calls
+    /// belong to the enclosing function.
+    fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, owner: CallOwner<'_>) {
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
             loop {
@@ -1167,9 +1258,11 @@ impl SwiftExtractor {
                         // Extract the callee name. In Swift tree-sitter, a call_expression
                         // has the function being called as its first child.
                         let callee_name = Self::extract_callee_name(state, child);
-                        if let Some(name) = callee_name {
+                        if let Some(name) = callee_name
+                            && Self::admits_call(state, child, owner)
+                        {
                             state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: fn_node_id.to_string(),
+                                from_node_id: owner.id.to_string(),
                                 reference_name: name,
                                 reference_kind: EdgeKind::Calls,
                                 line: child.start_position().row as u32,
@@ -1179,15 +1272,15 @@ impl SwiftExtractor {
                                 argument_count: None,
                             });
                         }
-                        Self::extract_call_sites(state, child, fn_node_id);
+                        Self::extract_call_sites(state, child, owner);
                     }
-                    // Skip nested definitions to avoid polluting call sites.
-                    "function_declaration"
-                    | "init_declaration"
-                    | "class_declaration"
-                    | "protocol_declaration" => {}
+                    "function_declaration" => {
+                        Self::extract_call_sites(state, child, owner.local_function());
+                    }
+                    // Members of a local type belong to that type.
+                    "init_declaration" | "class_declaration" | "protocol_declaration" => {}
                     _ => {
-                        Self::extract_call_sites(state, child, fn_node_id);
+                        Self::extract_call_sites(state, child, owner);
                     }
                 }
                 if !cursor.goto_next_sibling() {

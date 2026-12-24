@@ -192,7 +192,7 @@ impl PhpExtractor {
         Self::extract_annotations(state, node, &id);
 
         if let Some(body) = find_direct_child_by_kind(node, "compound_statement") {
-            Self::extract_call_sites(state, body, &id);
+            Self::extract_owned_calls(state, body, &id);
         }
     }
 
@@ -260,7 +260,7 @@ impl PhpExtractor {
         Self::extract_annotations(state, node, &id);
 
         if let Some(body) = find_direct_child_by_kind(node, "compound_statement") {
-            Self::extract_call_sites(state, body, &id);
+            Self::extract_owned_calls(state, body, &id);
         }
     }
 
@@ -993,8 +993,44 @@ impl PhpExtractor {
             .join("\n")
     }
 
-    /// Recursively find call nodes inside a given node and create unresolved Calls references.
-    fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, fn_node_id: &str) {
+    /// Credit the calls in `body` to `owner_id`.
+    fn extract_owned_calls(state: &mut ExtractionState, body: TsNode<'_>, owner_id: &str) {
+        let mut local_functions = Vec::new();
+        Self::collect_local_functions(state, body, &mut local_functions);
+        Self::extract_call_sites(state, body, owner_id, &local_functions);
+    }
+
+    /// Record the name of every function declared under `node`.
+    fn collect_local_functions<'s>(
+        state: &ExtractionState<'s>,
+        node: TsNode<'_>,
+        names: &mut Vec<&'s str>,
+    ) {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            if child.kind() == "function_definition"
+                && let Some(name) = child.child_by_field_name("name")
+            {
+                names.push(state.node_text(name));
+            }
+            Self::collect_local_functions(state, child, names);
+        }
+    }
+
+    /// Recursively find call nodes inside a given node and create unresolved
+    /// Calls references. A local function's calls belong to the enclosing symbol.
+    ///
+    /// A bare call to one of `local_functions` is withheld: that function is not
+    /// a graph symbol, and the file may hold an unrelated one of its name. PHP
+    /// matches function names without regard to ASCII case. Only a bare name can
+    /// mean a local function: variables carry a `$`, and a method is reached
+    /// through its receiver or class.
+    fn extract_call_sites(
+        state: &mut ExtractionState,
+        node: TsNode<'_>,
+        fn_node_id: &str,
+        local_functions: &[&str],
+    ) {
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
             loop {
@@ -1002,7 +1038,12 @@ impl PhpExtractor {
                 match child.kind() {
                     "function_call_expression" => {
                         // The first child is the callee (function name or expression).
-                        if let Some(callee) = child.named_child(0) {
+                        if let Some(callee) = child.named_child(0)
+                            && !(callee.kind() == "name"
+                                && local_functions
+                                    .iter()
+                                    .any(|name| name.eq_ignore_ascii_case(state.node_text(callee))))
+                        {
                             let callee_name = state.node_text(callee);
                             state.unresolved_refs.push(UnresolvedRef {
                                 from_node_id: fn_node_id.to_string(),
@@ -1015,7 +1056,7 @@ impl PhpExtractor {
                                 argument_count: None,
                             });
                         }
-                        Self::extract_call_sites(state, child, fn_node_id);
+                        Self::extract_call_sites(state, child, fn_node_id, local_functions);
                     }
                     "method_call_expression" | "nullsafe_method_call_expression" => {
                         // method_call_expression: object -> name -> arguments
@@ -1035,7 +1076,7 @@ impl PhpExtractor {
                                 argument_count: None,
                             });
                         }
-                        Self::extract_call_sites(state, child, fn_node_id);
+                        Self::extract_call_sites(state, child, fn_node_id, local_functions);
                     }
                     "static_call_expression" => {
                         // ClassName::method()
@@ -1054,12 +1095,17 @@ impl PhpExtractor {
                                 argument_count: None,
                             });
                         }
-                        Self::extract_call_sites(state, child, fn_node_id);
+                        Self::extract_call_sites(state, child, fn_node_id, local_functions);
                     }
-                    // Skip nested function/class definitions to avoid polluting call sites.
-                    "function_definition" | "class_declaration" => {}
+                    "function_definition" => {
+                        if let Some(body) = child.child_by_field_name("body") {
+                            Self::extract_call_sites(state, body, fn_node_id, local_functions);
+                        }
+                    }
+                    // Members of a local class belong to that class.
+                    "class_declaration" => {}
                     _ => {
-                        Self::extract_call_sites(state, child, fn_node_id);
+                        Self::extract_call_sites(state, child, fn_node_id, local_functions);
                     }
                 }
                 if !cursor.goto_next_sibling() {

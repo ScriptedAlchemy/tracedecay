@@ -42,6 +42,7 @@ mod json;
 mod kotlin;
 #[cfg(feature = "lang-lean")]
 mod lean;
+mod local_function_calls;
 #[cfg(feature = "lang-lua")]
 mod lua;
 #[cfg(feature = "lang-markdown")]
