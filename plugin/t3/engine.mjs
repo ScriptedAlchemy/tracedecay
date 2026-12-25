@@ -88,12 +88,6 @@ function repository(path) {
 // A checkout that is gone or replaced is null. A slow Git process proves neither, so its timeout is passed on.
 const lookup = path => repository(path).pipe(Effect.catchIf(error => !timedOutError(error), () => Effect.succeed(null)));
 
-export async function repositoryIdentity(path, signal = new AbortController().signal) {
-  const checkout = await Effect.runPromise(repository(path), { signal });
-  if (!checkout) throw new Error('Unavailable checkout');
-  return checkout.projectId;
-}
-
 function sameCommonDirectory(a, b) {
   return a.projectId === b.projectId;
 }

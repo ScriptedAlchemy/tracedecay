@@ -57,19 +57,6 @@ function identity(root: Stamp, common: Stamp): CheckoutIdentity {
   return { projectId, checkoutId, root: root.path, commonDirectory: common.path };
 }
 
-// Aborting `signal` interrupts the read like scope interruption does, killing
-// any running Git process.
-const abortable = <A, E>(effect: Effect.Effect<A, E>, signal: AbortSignal | undefined) => {
-  if (!signal) return effect;
-  const aborted = Effect.callback<never>(resume => {
-    const abort = () => resume(Effect.interrupt);
-    if (signal.aborted) return abort();
-    signal.addEventListener('abort', abort, { once: true });
-    return Effect.sync(() => signal.removeEventListener('abort', abort));
-  });
-  return Effect.raceFirst(effect, aborted);
-};
-
 const directoryId = (value: Stamp) => `${value.dev}:${value.ino}:${value.birthtimeNs}`;
 
 // Git refuses a gitfile larger than this, so its bytes need not be compared.
@@ -130,7 +117,7 @@ const topology = Effect.fn('TraceDecay.checkoutTopology')(function* (named: stri
   return { ...identity(after, directory), rootIdentity: directoryId(after), commonIdentity: directoryId(directory) };
 });
 
-const read = Effect.fn('TraceDecay.checkoutIdentity')(function* (argument: string) {
+export const checkoutIdentity = Effect.fn('TraceDecay.checkoutIdentity')(function* (argument: string) {
   if (isCheckoutArgument(argument)) {
     const found = yield* topology(resolve(argument)).pipe(
       Effect.catch(error => error instanceof CheckoutIdentityError ? Effect.fail(error) : Effect.succeed(null)));
@@ -142,8 +129,6 @@ const read = Effect.fn('TraceDecay.checkoutIdentity')(function* (argument: strin
   const checkout = yield* resolveCheckout(argument);
   return yield* changed(checkout.root);
 });
-
-export const checkoutIdentity = (root: string, signal?: AbortSignal) => abortable(read(root), signal);
 
 // A running session already admitted its checkout, so a refusal reads as a
 // change. A slow Git process fails with its own timeout instead.

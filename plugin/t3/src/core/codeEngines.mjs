@@ -121,7 +121,7 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
   });
 
   return {
-    runNative, index, indexDirectory, temporary, peek, release, retain,
+    runNative, index, indexDirectory, temporary, peek, release,
     releaseWhere: predicate => Effect.flatMap(ScopedCache.entries(slots), entries =>
       Effect.forEach(entries.filter(([, slot]) => predicate(slot)), ([root]) => release(root), { discard: true })),
   };
