@@ -81,3 +81,30 @@ it('keeps the actual civic button clear of a growing overview title and a pendin
   unmount();
   expect(disconnect).toHaveBeenCalledOnce();
 });
+
+it('hides a crowded file label until it fits at its own door', () => {
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.matches('.td-town-viewport')) return new DOMRect(0, 0, 390, 700);
+    if (this.matches('.td-town-tools')) return new DOMRect(10, 500, 140, 60);
+    return new DOMRect(0, 0, 90, 42);
+  });
+  const map = (top: number) => <div className="td-town">
+    <div className="td-town-viewport">
+      <div className="td-town-tools"><button>Walk</button></div>
+      <button className="td-town-gate" data-file="" style={{ left: 100, top: 370 }}>first.ts</button>
+      <button className="td-town-gate" data-file="" style={{ left: 100, top }}>second.ts</button>
+      <CivicLabels />
+    </div>
+  </div>;
+  const { rerender } = render(map(430));
+  const file = screen.getByText('second.ts');
+  file.focus();
+  for (const top of [490, 390, 660]) {
+    rerender(map(top));
+    expect(file.classList.contains('td-town-gate-offscreen')).toBe(true);
+    expect(document.activeElement).toBe(screen.getByText('Walk'));
+    rerender(map(430));
+    expect(file.classList.contains('td-town-gate-offscreen')).toBe(false);
+    expect(file.style.translate).toMatch(/^0px(?: 0px)?$/);
+  }
+});

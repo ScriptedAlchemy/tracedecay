@@ -43,8 +43,8 @@ function checkMap(name, map) {
     const where = `${name}: the label of ${path}`;
     assert.ok([label.pinError, label.shift, label.distance].every(Number.isFinite), `${where} has invalid coordinates`);
     assert.ok(label.pinError < slack, `${where} is anchored ${label.pinError} pixels from its door`);
-    assert.ok(label.shift <= 112, `${where} moved ${label.shift} pixels to clear obstacles`);
-    assert.ok(label.distance < 112 + slack, `${where} is ${label.distance} pixels from its door`);
+    assert.equal(label.shift, 0, `${where} moved ${label.shift} pixels to clear obstacles`);
+    assert.ok(label.distance < slack, `${where} is ${label.distance} pixels from its door`);
   }
 }
 /** Every door both maps show has one address, on the same drawn ground. */

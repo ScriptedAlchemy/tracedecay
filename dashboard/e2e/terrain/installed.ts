@@ -75,8 +75,7 @@ const installedTerrain = {
       const at = ground.at({ x: Math.floor((1 + p.x) * ground.width / 2), y: Math.floor((1 - p.y) * ground.height / 2) });
       // coastalMap hangs a gate's label a tenth of a unit above its ground, from the middle of its top edge.
       const pin = gate.clone().setY(gate.y + .1).project(camera), label = labels.get(path);
-      // CivicLabels translates the button to avoid controls and other labels.
-      // Measure its visible position and undo only that translation to check the map pin.
+      // Measure the rendered file label separately from its projected pin to catch any relocation.
       let placement = null;
       if (label) {
         const rect = label.getBoundingClientRect();

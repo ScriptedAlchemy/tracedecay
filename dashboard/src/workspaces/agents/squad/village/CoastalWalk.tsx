@@ -1248,6 +1248,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
       const rejoin = location.bookmark.free ? 'Back to road, then walk to ' + name : undefined;
       return <button type="button" className="td-town-work td-town-gate" key={tag.key}
         style={{ left: tag.x, top: tag.y }} aria-label={rejoin ?? 'Walk to ' + name} title={rejoin ?? name}
+        data-file={plot.entry && !plot.gateway ? '' : undefined}
         data-folder={plot.gateway ? '' : undefined}
         onFocus={() => setNamed(tag.key)} onBlur={() => setNamed(current => current === tag.key ? undefined : current)}
         onClick={() => {
