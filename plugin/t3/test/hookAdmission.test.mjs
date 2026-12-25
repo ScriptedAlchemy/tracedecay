@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -28,8 +28,8 @@ async function fixture(t) {
   const history = join(scratch, 'observations.sqlite');
   const root = join(scratch, 'checkout');
   execFileSync('git', ['init', '-q', '--template=', root], { env: installed.env });
-  const conversation = (session, operation, fields = {}) => runCli(installed, scratch, 'conversation',
-    [root, '--history', history, '--conversation'], { input: JSON.stringify({ ...session, operation, ...fields }) });
+  const conversation = (session, operation, fields = {}, file = history) => runCli(installed, scratch, 'conversation',
+    [root, '--history', file, '--conversation'], { input: JSON.stringify({ ...session, operation, ...fields }) });
   // Native hosts start one process per event and may run several at once.
   const deliver = (event, signal, hook, clock, env) => new Promise((done, failed) => {
     const args = hook ? hook.command.split(' ').slice(1) : [root, '--history', history, '--hook', 'codex'];
@@ -942,14 +942,83 @@ const loseDelivery = async (history, deliver, event) => {
     writer.close();
   }
 };
-const pendingMarkers = history => {
+const markers = history => {
   const journal = new DatabaseSync(history + '.hooks', { readOnly: true });
   try {
-    return journal.prepare('SELECT count(*) AS n FROM pending').get().n;
+    return journal.prepare('SELECT id, grantKey, owner, event FROM pending').all();
   } finally {
     journal.close();
   }
 };
+
+const pendingMarkers = history => markers(history).length;
+
+test('pending identity follows the native event even when its message changes', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'same-native-event' };
+  const grant = conversation(session, 'capture-grant');
+  const event = { ...base, session_id: session.sessionId, turn_id: 'repeated' };
+  await loseDelivery(history, deliver, { ...event, last_assistant_message: 'first text' });
+  await loseDelivery(history, deliver, { ...event, last_assistant_message: 'second text' });
+  assert.deepEqual(conversation(session, 'capture-status'), grant);
+  const pending = markers(history);
+  assert.equal(pending.length, 2);
+  const [first, second] = pending;
+  assert.notEqual(first.id, second.id);
+  assert.equal(second.grantKey, first.grantKey);
+  assert.equal(second.owner, first.owner);
+  assert.equal(second.event, first.event);
+  await loseDelivery(history, deliver, { ...event, turn_id: 'other', last_assistant_message: 'first text' });
+  assert.equal(pendingMarkers(history), 3);
+  assert.equal(new Set(markers(history).map(marker => marker.event)).size, 2);
+});
+
+test('a history replaced by a copy with the same grant does not inherit its markers', async t => {
+  const { history, scratch, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'copied-history' };
+  const grant = conversation(session, 'capture-grant');
+  const event = { ...base, session_id: session.sessionId };
+  await loseDelivery(history, deliver, { ...event, turn_id: 'before-copy' });
+  const [before] = markers(history);
+  const copy = join(scratch, 'copy.sqlite');
+  copyFileSync(history, copy);
+  const { ino } = statSync(history, { bigint: true });
+  renameSync(copy, history);
+  assert.notEqual(statSync(history, { bigint: true }).ino, ino);
+  assert.deepEqual(conversation(session, 'capture-status'), grant);
+  await loseDelivery(history, deliver, { ...event, turn_id: 'after-copy' });
+  assert.equal(pendingMarkers(history), 1);
+  const [after] = markers(history);
+  assert.equal(after.grantKey, before.grantKey);
+  assert.notEqual(after.owner, before.owner);
+  assert.notEqual(after.event, before.event);
+  assert.equal((await deliver({ ...event, turn_id: 'next' })).receipt.cursor, grant.cursor + 2);
+  assert.deepEqual(conversation(session, 'capture-status').gaps.map(({ runId }) => runId), ['hook-lost:' + after.event]);
+});
+
+test('imported erasure clears pending markers once and preserves a later grant on replay', async t => {
+  const { history, scratch, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'imported-erasure' };
+  const source = join(scratch, 'source.sqlite');
+  conversation(session, 'capture-grant', {}, source);
+  conversation(session, 'erase', {}, source);
+  const { archive } = conversation(session, 'export', {}, source);
+  assert.equal(archive.scopeErased, true);
+  const event = { ...base, session_id: session.sessionId };
+  conversation(session, 'capture-grant');
+  await loseDelivery(history, deliver, { ...event, turn_id: 'before-erase' });
+  assert.equal(pendingMarkers(history), 1);
+  conversation(session, 'import', { archive });
+  assert.equal(conversation(session, 'capture-status').state, 'disabled');
+  assert.equal(pendingMarkers(history), 0);
+  const fresh = conversation(session, 'capture-grant');
+  await loseDelivery(history, deliver, { ...event, turn_id: 'after-erase' });
+  const pending = markers(history);
+  assert.equal(pending.length, 1);
+  conversation(session, 'import', { archive });
+  assert.deepEqual(conversation(session, 'capture-status'), fresh);
+  assert.deepEqual(markers(history), pending);
+});
 
 test('a journal whose creation was cut off blocks neither withdrawal nor later markers', async t => {
   const { history, conversation, deliver, base } = await fixture(t);
