@@ -352,17 +352,24 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
   return result;
 });
 
-/** Runs while the writer lock is held. `delivery` marks an event without a native ID. */
+/**
+ * Runs while the writer lock is held. `delivery` marks an event without a native ID.
+ * `gap` is the revision of the evidence gap saved for this native event, if any. A
+ * delivery with the missing text records it over that revision. Saved text and
+ * redactions have no such revision, so they stay as they are.
+ */
 export type CaptureAdmission = (state: {
-  readonly cursor: number; readonly consentRevision: string; readonly delivery?: string;
+  readonly cursor: number; readonly consentRevision: string; readonly delivery?: string; readonly gap: string | null;
 }) => unknown;
 
 export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <E>(
   file: string, session: CaptureSession,
   checkout: Effect.Effect<string, E>,
-  { nativeRunId, replay, deadline = performance.now() + 16_000, answerBy }: {
+  { nativeRunId, replay, hasText = false, deadline = performance.now() + 16_000, answerBy }: {
     readonly nativeRunId: string | undefined;
     readonly replay?: boolean;
+    /** A gap saved for this event does not count as saving this delivery. */
+    readonly hasText?: boolean;
     /** When to stop waiting for other writers, on this process's clock. */
     readonly deadline?: number;
     /** When to stop checking whether a competing hook saved this native event. */
@@ -447,7 +454,10 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
         }
       }
     }
+    const saved = nativeRunId === undefined ? undefined : yield* findRun(db, scope, nativeRunId);
+    const run = saved && saved.record !== null ? yield* loadRun(scope, saved) : undefined;
     const input = yield* decodeRequest(admit({ cursor, consentRevision: state.revision,
+      gap: run && isGap(run) ? run.revision : null,
       ...(marker && !nativeRunId && { delivery: marker.event }) }))
       .pipe(Effect.mapError(invalidInput));
     admitted = true;
@@ -475,7 +485,7 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
       if (!enabled) return 'withdrawn' as const;
       const row = yield* findRun(db, scope, runId);
       if (!row) return undefined;
-      if (row.record !== null) yield* loadRun(scope, row);
+      if (row.record !== null && isGap(yield* loadRun(scope, row)) && hasText) return undefined;
       yield* database(() => db.exec('COMMIT'));
       return row.revision as string;
     });

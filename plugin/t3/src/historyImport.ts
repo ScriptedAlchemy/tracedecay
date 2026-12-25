@@ -51,6 +51,10 @@ function isMaskedCopy(copy: HistoryBody, full: HistoryBody) {
   }) && (copy.summary === null || full.summary === null ? copy.summary === full.summary : matchesMasked(copy.summary, full.summary));
 }
 
+// A corrected delivery records its text over the gap saved for the same event.
+const fillsGap = (body: HistoryBody, gap: HistoryBody, revision: string) =>
+  'gap' in gap && !('gap' in body) && body.previous === revision;
+
 interface Row { readonly revision: string; readonly record: string | null }
 const readRow = (db: DatabaseSync, scope: string, runId: string) => sql(() => {
   const row = db.prepare('SELECT revision, record FROM tracedecay_exchanges WHERE scope=? AND runId=?')
@@ -63,6 +67,7 @@ const readRow = (db: DatabaseSync, scope: string, runId: string) => sql(() => {
 
 type Write =
   | { readonly kind: 'insert'; readonly runId: string; readonly revision: string; readonly record: string | null }
+  | { readonly kind: 'fill'; readonly runId: string; readonly revision: string; readonly record: string | null; readonly from: string }
   | { readonly kind: 'tombstone'; readonly runId: string; readonly from: string };
 
 const markScopeErased = (db: DatabaseSync, scope: string) => sql(() => {
@@ -100,7 +105,7 @@ const importArchive = Effect.fn('TraceDecay.importHistoryArchive')(function* (
   db: DatabaseSync, scope: string, input: Extract<ImportRequest, { operation: 'import' }>,
 ) {
   if (input.archive.scope !== scope) return yield* fail('denied');
-  const counts: { inserted: number; tombstoned: number; unchanged: number; suppressed: number; masked?: number } =
+  const counts: { inserted: number; tombstoned: number; unchanged: number; suppressed: number; masked?: number; filled?: number } =
     { inserted: 0, tombstoned: 0, unchanged: 0, suppressed: 0 };
   const writes: Write[] = [];
   const { archive } = input;
@@ -128,7 +133,11 @@ const importArchive = Effect.fn('TraceDecay.importHistoryArchive')(function* (
       counts.tombstoned++;
     } else {
       const body = yield* liveBody(scope, runId, local.revision, local.record, 'invalid-record');
-      if (local.revision === revision || isMaskedCopy(incoming, body)) counts.unchanged++;
+      if (local.revision === revision || isMaskedCopy(incoming, body) || fillsGap(body, incoming, revision)) counts.unchanged++;
+      else if (fillsGap(incoming, body, local.revision)) {
+        writes.push({ kind: 'fill', runId, revision, record, from: local.revision });
+        counts.filled = (counts.filled ?? 0) + 1;
+      }
       // The stored copy stays as it is. The archive still holds the original.
       else if (isMaskedCopy(body, incoming)) counts.masked = (counts.masked ?? 0) + 1;
       else return yield* fail('conflict');
@@ -148,6 +157,9 @@ const importArchive = Effect.fn('TraceDecay.importHistoryArchive')(function* (
     const { changes } = yield* sql(() => write.kind === 'insert'
       ? db.prepare('INSERT INTO tracedecay_exchanges(scope, runId, revision, record) VALUES (?,?,?,?)')
         .run(scope, write.runId, write.revision, write.record)
+      : write.kind === 'fill'
+      ? db.prepare('UPDATE tracedecay_exchanges SET revision=?, record=? WHERE scope=? AND runId=? AND revision=?')
+        .run(write.revision, write.record, scope, write.runId, write.from)
       : db.prepare('UPDATE tracedecay_exchanges SET revision=?, record=NULL WHERE scope=? AND runId=? AND revision=?')
         .run(erasure(scope, write.runId, write.from), scope, write.runId, write.from));
     if (changes !== 1) return yield* fail('stale');
