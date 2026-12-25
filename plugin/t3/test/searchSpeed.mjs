@@ -12,7 +12,6 @@ const alone = ['state', 'error', 'thread read', 'truncate', 'entries', 'file', '
   'is json', 'read', 'thread', 'useState', 'no such name'];
 const seconds = ms => (ms / 1000).toFixed(1) + ' s';
 const plain = text => text.toLowerCase().replaceAll(' ', '');
-const cpuSince = start => { const { user, system } = process.cpuUsage(start); return (user + system) / 1000; };
 
 /** Runs in a process of its own, so nothing is warm. */
 async function measure({ mode, plugin, addon, checkout, text }) {
@@ -27,22 +26,18 @@ async function measure({ mode, plugin, addon, checkout, text }) {
       id: `${symbol.path}:${symbol.startLine} ${symbol.name}` }));
     return { text, ms: performance.now() - from, state: answer.state, rows };
   };
-  const from = performance.now(), cpu = process.cpuUsage();
-  const result = {};
+  const from = performance.now(), result = {};
   if (mode === 'together') {
     // One reader answers one question at a time, so later ones wait.
     result.first = [];
     for (const text of together) result.first.push({ ...await search(text), at: performance.now() - from });
-    result.cpu = cpuSince(cpu);
-    const again = process.cpuUsage();
     result.again = [];
     for (const text of together) result.again.push(await search(text));
-    result.againCpu = cpuSince(again);
   } else if (mode === 'deadline') {
     result.tries = [];
     do result.tries.push(await search(text)); while (!result.tries.at(-1).rows.length && result.tries.length < 10);
   } else {
-    Object.assign(result, await search(text), { cpu: cpuSince(cpu) });
+    Object.assign(result, await search(text));
   }
   result.peakMiB = process.resourceUsage().maxRSS / 1024;
   await reader.close();
@@ -50,7 +45,7 @@ async function measure({ mode, plugin, addon, checkout, text }) {
 }
 
 if (process.argv[2] === '--measure') {
-  process.stdout.write(JSON.stringify(await measure(JSON.parse(process.argv[3]))), () => process.exit(0));
+  process.stdout.write(JSON.stringify(await measure(JSON.parse(process.argv[3]))) + '\n', () => process.exit(0));
 } else {
   const [checkout, ...readers] = process.argv.slice(2);
   if (!checkout || !readers.length || !readers.every(row => row.split('=').length === 3)) {
@@ -60,14 +55,20 @@ if (process.argv[2] === '--measure') {
   const named = readers.map(row => { const [label, plugin, addon] = row.split('='); return { label, plugin, addon, checkout: resolve(checkout) }; });
   // T3 Code runs its worker with four threads for file and native work.
   const { UV_THREADPOOL_SIZE: _, ...env } = process.env;
-  const run = async input => JSON.parse((await promisify(execFile)(process.execPath, [import.meta.filename, '--measure', JSON.stringify(input)],
-    { env, maxBuffer: 1 << 26 })).stdout);
+  // The shell adds up the time of everything that ran in it, Git and the start of Node included.
+  const run = async input => {
+    const { stdout } = await promisify(execFile)('/bin/sh', ['-c', '"$@" && times', 'sh', process.execPath, import.meta.filename, '--measure', JSON.stringify(input)],
+      { env, maxBuffer: 1 << 26 });
+    const [row, , children] = stdout.trim().split('\n');
+    const cpu = children.trim().split(/\s+/).reduce((sum, time) => { const [, m, s] = /^(\d+)m([\d.]+)s$/.exec(time); return sum + m * 60 + Number(s); }, 0);
+    return { ...JSON.parse(row), cpu: cpu * 1000 };
+  };
   console.log(`${platform()} ${availableParallelism()} cores, load ${loadavg()[0].toFixed(1)}, Node ${process.version}`);
   console.log('\nFour searches sent at once to a cold reader, then the same again:');
   for (const reader of named) {
-    const { first, cpu, again, againCpu, peakMiB } = await run({ ...reader, mode: 'together' });
-    console.log(`  ${reader.label}: ${first.map(row => `${row.text} after ${seconds(row.at)}`).join(', ')}. CPU ${seconds(cpu)}`);
-    console.log(`  ${reader.label} again: ${again.map(row => seconds(row.ms)).join(', ')}. CPU ${seconds(againCpu)}. Peak ${Math.round(peakMiB)} MiB`);
+    const { first, cpu, again, peakMiB } = await run({ ...reader, mode: 'together' });
+    console.log(`  ${reader.label}: ${first.map(row => `${row.text} after ${seconds(row.at)}`).join(', ')}`);
+    console.log(`  ${reader.label} again: ${again.map(row => seconds(row.ms)).join(', ')}. CPU of both rounds ${seconds(cpu)}. Peak ${Math.round(peakMiB)} MiB`);
   }
   console.log('\nEach search alone and cold:');
   const totals = new Map(named.map(({ label }) => [label, { ms: 0, cpu: 0, worst: 0 }]));
