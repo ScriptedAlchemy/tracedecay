@@ -751,6 +751,27 @@ test('nobody reads the roster, so 100 changes read no thread, and the next reade
   void done.catch(() => {});
 });
 
+test('rows saved by version 42 stay, and only what changed since is read again', { timeout: 30_000 }, async () => {
+  const ids = Array.from({ length: 70 }, (_, i) => 'thread-' + String(i).padStart(3, '0'));
+  const store = workerStore();
+  await store.run(ids);
+  // Version 42 saved these fields and no scan position.
+  const { type, cache, rowFormat: format, cursor, watermark } = checkpointOf(store);
+  const v42 = { type, cache, rowFormat: format, cursor, watermark };
+  assert.deepEqual(checkpointOf(store), v42, 'a finished checkpoint has not changed its shape');
+  const reads = [], window = at => ({ cursor: 'checkpoint-2', completeness: 'complete', items: at === 'checkpoint-1' ? [changed(ids[3])] : [] });
+  await store.run(ids, undefined, { threadSource: counted(reads), window });
+  assert.deepEqual(reads, [ids[3]]);
+  // It stopped in its first scan. The rows stay readable, and the scan starts over because nothing says how far it got.
+  reads.length = 0;
+  store.records.set('checkpoint', { ...v42, cursor: null });
+  let first;
+  await store.run(ids, undefined, { threadSource: counted(reads), onWindow: async () => { first ??= await readSquadPage(store); } });
+  assert.notEqual(first.state, 'ready');
+  assert.ok(first.threads.length > 0);
+  assert.deepEqual(reads, ids);
+});
+
 test('a reader who leaves during a scan stops it, and the next one continues it', { timeout: 30_000 }, async () => {
   const ids = Array.from({ length: 130 }, (_, i) => 'thread-' + String(i).padStart(3, '0'));
   const scope = projectKey({ environmentId: 'environment', projectId: 'leaves' });
