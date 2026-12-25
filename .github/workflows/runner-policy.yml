@@ -5,8 +5,8 @@
 # the allowlist it is judged by.
 #
 # It is its own workflow because the rest of SDK conformance builds and tests
-# the SDK, which a workflow edit does not change. Adopting a new standard
-# GitHub-hosted label therefore takes two changes: add it to
+# the SDK, which a workflow edit does not change. Adopting a new runner
+# therefore takes two changes. Add its selector to
 # scripts/check-github-hosted-runners.py first, then use it, because the base
 # revision's allowlist decides what a pull request may select.
 name: Runner policy

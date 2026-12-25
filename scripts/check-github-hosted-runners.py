@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Require standard GitHub-hosted runners for every Actions job."""
+"""Restrict Actions to GitHub-hosted runners and the owner's Mac for ARM64 jobs."""
 
 from __future__ import annotations
 
@@ -39,10 +39,34 @@ LITERAL_RUNNER_EXPRESSION = re.compile(
     r"&&\s*'([^']+)'\s*\|\|\s*'([^']+)'\s*\}\}"
 )
 RELEASE_WORKFLOWS = frozenset({"release.yml", "release-beta.yml"})
+OWNER_MAC = (
+    "github.repository == 'ScriptedAlchemy/tracedecay' && "
+    "github.actor_id == github.repository_owner_id && "
+    "(github.event_name == 'workflow_dispatch' || "
+    "(github.event_name == 'pull_request' && "
+    "github.event.pull_request.user.id == github.repository_owner_id && "
+    "github.event.pull_request.head.repo.full_name == github.repository)) && "
+    "'tracedecay-m1-pro'"
+)
+
+# Validate the entire selector. Neither a caller nor a release manifest can
+# supply the private label directly, even for a job that also runs on macOS.
+MAC_JOBS = {
+    ("ci.yml", "macos-test"): OWNER_MAC + " || 'macos-26'",
+    ("td-remote-t3-bazel.yml", "integration"): OWNER_MAC + " || 'macos-26'",
+    ("incremental-index-benchmark.yml", "compare-releases"):
+        "matrix.target == 'aarch64-macos' && (" + OWNER_MAC + " || 'macos-26') || 'ubuntu-latest'",
+    ("t3-companion-rehearsal.yml", "rehearse"):
+        "matrix.target == 'darwin-arm64' && " + OWNER_MAC + " || fromJSON(matrix.runner)",
+    **{
+        (workflow, "build"): "matrix.name == 'aarch64-macos' && " + OWNER_MAC + " || matrix.runner"
+        for workflow in RELEASE_WORKFLOWS
+    },
+}
 
 
 class PolicyViolation(ValueError):
-    """A workflow can route work outside the standard GitHub-hosted fleet."""
+    """A workflow can route work outside the approved runners."""
 
 
 def require_hosted_label(label: object, authority: str) -> None:
@@ -101,7 +125,11 @@ def validate_workflow(path: Path) -> None:
             raise PolicyViolation(
                 f"{authority} uses runner labels/groups instead of one hosted label"
             )
-        if "${{" not in runner:
+        mac = MAC_JOBS.get((path.name, name))
+        if mac and runner == "${{ " + mac + " }}":
+            if "fromJSON(matrix.runner)" in mac:
+                inline_matrix_runners(job, authority)
+        elif "${{" not in runner:
             require_hosted_label(runner, authority)
         elif runner == RELEASE_MATRIX_EXPRESSION and path.name in RELEASE_WORKFLOWS:
             # The shared release manifest is validated independently.
@@ -137,9 +165,9 @@ def main() -> None:
     try:
         validate_repository(args.root.resolve())
     except (OSError, json.JSONDecodeError, yaml.YAMLError, PolicyViolation) as error:
-        print(f"GitHub-hosted runner policy violation: {error}", file=sys.stderr)
+        print(f"Runner policy violation: {error}", file=sys.stderr)
         raise SystemExit(1) from error
-    print("all Actions jobs use standard GitHub-hosted runners")
+    print("all Actions jobs use approved runners")
 
 
 if __name__ == "__main__":
