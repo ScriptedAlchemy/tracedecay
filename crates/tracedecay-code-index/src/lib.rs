@@ -43,6 +43,9 @@ pub mod test_attribution;
 pub mod unmounted_files;
 
 pub use self::intake::CodeIndexIntake;
+pub use tracedecay_code_extraction::{
+    ImportNamespaceV1, LanguageRegistry as ParserRegistry, name_sites,
+};
 
 use self::languages::LanguageRegistry;
 

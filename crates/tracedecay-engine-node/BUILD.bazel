@@ -24,7 +24,7 @@ rust_shared_library(
     deps = all_crate_deps(normal = True) + ["//crates/tracedecay-code-index:tracedecay-code-index__-default_-live-source__d4903ff1abc", "//crates/tracedecay-domain:tracedecay-domain", "//crates/tracedecay-memory-ranking:tracedecay-memory-ranking", "//crates/tracedecay-process-resources:tracedecay-process-resources", ":build_script_build"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(normal = True),
-    rustc_flags = perf_rustc_flags(1),
+    rustc_flags = perf_rustc_flags(2),
     crate_features = [],
 )
 

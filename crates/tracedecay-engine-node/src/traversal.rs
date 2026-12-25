@@ -48,7 +48,8 @@ impl Follow {
                 edge.kind,
                 RelationEdgeKindV1::Contains | RelationEdgeKindV1::Annotates
             ),
-            Self::Everything => true,
+            // An attribute on a declaration is part of it, not a use of it.
+            Self::Everything => edge.kind != RelationEdgeKindV1::Annotates,
         }
     }
 
@@ -68,6 +69,9 @@ pub(crate) enum Evidence<'a> {
         start: u64,
         name: Option<&'a str>,
         module: bool,
+        /// The file only passes the name on, as `export { name } from` does, or
+        /// takes no more than its type.
+        forwards: bool,
     },
     Membership,
 }

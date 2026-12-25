@@ -28,6 +28,16 @@ pub(crate) struct SourceFile {
     path_rank: Option<u32>,
 }
 
+impl SourceFile {
+    /// The path and the text, unless the file is too large.
+    pub(crate) fn into_text(self) -> Option<(String, String)> {
+        match self.input {
+            SourceInput::Read(text) => Some((self.path, text)),
+            _ => None,
+        }
+    }
+}
+
 enum SourceInput {
     TooLarge,
     Read(String),

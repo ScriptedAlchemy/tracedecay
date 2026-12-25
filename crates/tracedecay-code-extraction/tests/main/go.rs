@@ -791,3 +791,27 @@ type Many = []Base
         ]
     );
 }
+
+#[test]
+fn a_variable_hides_the_package_of_its_name_to_the_end_of_its_block() {
+    let source = "package b\n\nimport (\n\t\"ex.com/m/rows\"\n\tshort \"ex.com/m/other\"\n)\n\n\
+        func use(items []int) {\n\
+        \trows, err := rows.Before()\n\
+        \trows.Hidden(err)\n\
+        \tif short := short.Kept(); short != nil {\n\t\tshort.HiddenToo()\n\t}\n\
+        \tshort.After()\n\
+        }\n\n\
+        func param(short int) { short.Parameter(); rows.Free() }\n";
+    let calls = GoExtractor
+        .extract_artifact("b/b.go", source)
+        .result
+        .unresolved_refs
+        .into_iter()
+        .filter(|call| call.reference_kind == EdgeKind::Calls)
+        .map(|call| call.reference_name)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        calls,
+        ["rows.Before", "short.Kept", "short.After", "rows.Free"]
+    );
+}

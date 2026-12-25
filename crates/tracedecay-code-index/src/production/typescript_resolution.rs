@@ -36,7 +36,8 @@ use super::CodeIndexProductionErrorV1;
 use super::resolution_view::ResolutionMemoryChangeV1;
 use super::resolution_view::{ResolutionFileFactsV1, ResolutionFileV1, SymbolsByNameV1};
 use crate::chunks::{
-    CodeIndexImportEvidenceV1, is_typescript_family, relation_target_kind_is_compatible,
+    CodeIndexImportEvidenceV1, is_module_constant, is_typescript_family,
+    relation_target_kind_is_compatible,
 };
 use crate::lineage::LineageSymbolRecordV1;
 
@@ -1372,7 +1373,10 @@ fn defined_symbols(
         .into_iter()
         .flatten()
         .filter(|(index, symbol)| {
-            *index == file_index && relation_target_kind_is_compatible(kind, &symbol.kind)
+            *index == file_index
+                && (relation_target_kind_is_compatible(kind, &symbol.kind)
+                    || kind == RelationEdgeKindV1::Calls
+                        && is_module_constant(&symbol.kind, &symbol.qualified_name))
         })
         .collect())
 }

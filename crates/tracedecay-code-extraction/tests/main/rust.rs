@@ -916,6 +916,27 @@ fn rebound(builders: Vec<Builder>, pair: (Builder, Builder), maybe: Option<Build
 }
 
 #[test]
+fn a_rust_local_hides_an_item_only_after_its_own_statement() {
+    let source = r#"
+fn run() {
+    { let inner = 1; inner(); }
+    inner();
+    let pool = pool();
+    let Ok(lane) = lane() else { return lane() };
+    pool();
+    lane();
+    let each = |job| job();
+    for job in job() { job(); }
+    each();
+}
+"#;
+    let result = RustExtractor.extract_artifact("shadow.rs", source).result;
+    let mut names = call_names(&result, "run");
+    names.sort();
+    assert_eq!(names, ["inner", "job", "lane", "pool"]);
+}
+
+#[test]
 fn test_rust_trait_impl() {
     let source = r#"
 trait Greet {

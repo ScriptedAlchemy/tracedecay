@@ -142,6 +142,9 @@ opt-level = 2
 [profile.perf.package.tracedecay-domain]
 opt-level = 2
 
+[profile.perf.package.tracedecay-engine-node]
+opt-level = 2
+
 [profile.perf.package.tracedecay-graph-db]
 opt-level = 2
 

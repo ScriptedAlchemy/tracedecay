@@ -330,7 +330,7 @@ test('SIGINT during a code query closes the reader and exits 130 with a cancelle
     [`src/file${index}.ts`, `export function f${index}() { return f${(index + 1) % 1500}(); }\n`])));
   const child = spawn(process.execPath, [
     '--import', new URL('./standaloneQuerySignal.mjs', import.meta.url).href,
-    cli, root, '--project-code', JSON.stringify({ operation: 'status' }),
+    cli, root, '--project-code', JSON.stringify({ operation: 'callers', symbol: { name: 'f1', filePath: 'src/file1.ts' } }),
   ], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
   const exited = once(child, 'exit');
   let stdout = '';
@@ -341,7 +341,7 @@ test('SIGINT during a code query closes the reader and exits 130 with a cancelle
   const [code, signal] = await exited;
   assert.equal(signal, null, 'the CLI handles SIGINT instead of dying from it');
   // A run that finished before the signal is a valid success; otherwise it is cancelled.
-  if (code === 0) assert.equal(JSON.parse(stdout).operation, 'status');
+  if (code === 0) assert.equal(JSON.parse(stdout).operation, 'callers');
   else {
     assert.equal(code, 130);
     assert.deepEqual(JSON.parse(stdout), { state: 'cancelled' });

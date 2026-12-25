@@ -1951,8 +1951,17 @@ impl RustExtractor {
                     "token_tree" => {
                         Self::extract_calls_in_token_tree(state, child, fn_node_id);
                     }
-                    // Skip nested function definitions. They are handled separately.
-                    "function_item" => {}
+                    // A function declared in a body has no symbol of its own.
+                    // Its calls belong to the function around it. What types
+                    // its receivers have is not known here.
+                    "function_item" => {
+                        Self::extract_call_sites(
+                            state,
+                            child,
+                            fn_node_id,
+                            &ReceiverTypes::default(),
+                        );
+                    }
                     _ => {
                         Self::extract_call_sites(state, child, fn_node_id, receivers);
                     }
@@ -2390,17 +2399,24 @@ impl RustExtractor {
         }
     }
 
-    /// Import rows are file-scoped, so a local binding makes the same bare
-    /// call name ambiguous for its whole owning function. Withhold that call
-    /// rather than claiming statement-level resolution the artifact lacks.
+    /// A call of a name that a local binds is no call of the item with that
+    /// name. A `let` binds from its end to the end of its block, so
+    /// `let pool = pool();` still calls the item.
     fn suppress_shadowed_calls(
         state: &mut ExtractionState<'_>,
         function: TsNode<'_>,
         fn_node_id: &str,
     ) {
-        let mut shadows = ShadowedCallNames::default();
+        let mut shadows = Vec::new();
         Self::collect_shadowed_names(state, function, function, &mut shadows);
-        shadows.retain_unshadowed_calls(&mut state.unresolved_refs, fn_node_id);
+        state.unresolved_refs.retain(|reference| {
+            let site = Point::new(reference.line as usize, reference.column as usize);
+            reference.from_node_id != fn_node_id
+                || reference.reference_kind != EdgeKind::Calls
+                || !shadows.iter().any(|(scope, names)| {
+                    scope.contains(&site) && names.contains(&reference.reference_name)
+                })
+        });
     }
 
     /// A `use` inside a block binds its names for that whole block, nested
@@ -2690,22 +2706,41 @@ impl RustExtractor {
         state: &ExtractionState<'_>,
         node: TsNode<'_>,
         function: TsNode<'_>,
-        shadows: &mut ShadowedCallNames,
+        shadows: &mut Vec<(std::ops::Range<Point>, ShadowedCallNames)>,
     ) {
-        if matches!(
-            node.kind(),
-            "parameter" | "let_declaration" | "for_expression"
-        ) && let Some(pattern) = node.child_by_field_name("pattern")
+        let binding = match node.kind() {
+            // A closure records its own parameters below.
+            "parameter" => node
+                .parent()
+                .and_then(|list| list.parent())
+                .filter(|owner| *owner == function || owner.kind() == "function_item")
+                .map(|owner| ("pattern", owner.start_position(), owner)),
+            // A function declared in a block is known in all of it.
+            "function_item" if node != function => {
+                let scope = node.parent().unwrap_or(function);
+                Some(("name", scope.start_position(), scope))
+            }
+            "let_declaration" => Some((
+                "pattern",
+                node.end_position(),
+                node.parent().unwrap_or(function),
+            )),
+            "for_expression" => Some((
+                "pattern",
+                node.child_by_field_name("body")
+                    .unwrap_or(node)
+                    .start_position(),
+                node,
+            )),
+            "closure_expression" => Some(("parameters", node.start_position(), node)),
+            _ => None,
+        };
+        if let Some((field, start, scope)) = binding
+            && let Some(pattern) = node.child_by_field_name(field)
         {
-            record_binding_pattern(pattern, state.source, shadows);
-        }
-        if node.kind() == "closure_expression"
-            && let Some(parameters) = node.child_by_field_name("parameters")
-        {
-            record_binding_pattern(parameters, state.source, shadows);
-        }
-        if node != function && node.kind() == "function_item" {
-            return;
+            let mut names = ShadowedCallNames::default();
+            record_binding_pattern(pattern, state.source, &mut names);
+            shadows.push((start..scope.end_position(), names));
         }
         let mut cursor = node.walk();
         if cursor.goto_first_child() {

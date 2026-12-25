@@ -122,13 +122,7 @@ impl GoExtractor {
         }
     }
 
-    /// One import row per spec: a package bound under its alias or its
-    /// default name, a dot import as a glob, and a blank import as a load.
-    fn import_evidence(
-        state: &mut ExtractionState,
-        imports: &mut Vec<ExtractedImportEvidenceV1>,
-        declaration: TsNode<'_>,
-    ) {
+    fn import_specs(declaration: TsNode<'_>) -> Vec<TsNode<'_>> {
         let mut specs = Vec::new();
         let mut cursor = declaration.walk();
         for child in declaration.named_children(&mut cursor) {
@@ -145,7 +139,17 @@ impl GoExtractor {
                 _ => {}
             }
         }
-        for spec in specs {
+        specs
+    }
+
+    /// One import row per spec: a package bound under its alias or its
+    /// default name, a dot import as a glob, and a blank import as a load.
+    fn import_evidence(
+        state: &mut ExtractionState,
+        imports: &mut Vec<ExtractedImportEvidenceV1>,
+        declaration: TsNode<'_>,
+    ) {
+        for spec in Self::import_specs(declaration) {
             let Some(path) = spec.child_by_field_name("path") else {
                 continue;
             };
@@ -1624,18 +1628,11 @@ impl GoExtractor {
         fn_node_id: &str,
     ) {
         fn collect(node: TsNode<'_>, source: &[u8], shadows: &mut ShadowedCallNames) {
-            let field = match node.kind() {
-                // A parameter list inside a function type names nothing here.
-                "function_type" => return,
-                "parameter_declaration"
-                | "variadic_parameter_declaration"
-                | "var_spec"
-                | "const_spec" => Some("name"),
-                "short_var_declaration" | "range_clause" | "receive_statement" => Some("left"),
-                "type_switch_statement" => Some("alias"),
-                _ => None,
-            };
-            if let Some(field) = field {
+            // A parameter list inside a function type names nothing here.
+            if node.kind() == "function_type" {
+                return;
+            }
+            if let Some(field) = binding_field(node.kind()) {
                 let mut cursor = node.walk();
                 for binding in node.children_by_field_name(field, &mut cursor) {
                     record_binding_pattern(binding, source, shadows);
@@ -1649,6 +1646,79 @@ impl GoExtractor {
         let mut shadows = ShadowedCallNames::default();
         collect(function, state.source, &mut shadows);
         shadows.retain_unshadowed_calls(&mut state.unresolved_refs, fn_node_id);
+        Self::suppress_hidden_packages(state, function, fn_node_id);
+    }
+
+    /// A variable named like an imported package hides that package from there to
+    /// the end of its block, so `url.Parse()` is then a method of the variable.
+    fn suppress_hidden_packages(
+        state: &mut ExtractionState,
+        function: TsNode<'_>,
+        fn_node_id: &str,
+    ) {
+        let root = std::iter::successors(Some(function), TsNode::parent)
+            .last()
+            .unwrap_or(function);
+        let mut cursor = root.walk();
+        let packages = root
+            .named_children(&mut cursor)
+            .filter(|child| child.kind() == "import_declaration")
+            .flat_map(Self::import_specs)
+            .filter_map(|spec| {
+                Some(match spec.child_by_field_name("name") {
+                    Some(name) => state.node_text(name).to_owned(),
+                    None => go_default_package_name(
+                        state
+                            .node_text(spec.child_by_field_name("path")?)
+                            .trim_matches(['"', '`']),
+                    )
+                    .to_owned(),
+                })
+            })
+            .collect::<std::collections::HashSet<_>>();
+        let mut hidden = Vec::new();
+        let mut open = vec![function];
+        while let Some(node) = open.pop() {
+            let field = binding_field(node.kind());
+            if let Some(field) = field.filter(|_| !packages.is_empty()) {
+                let mut names = ShadowedCallNames::default();
+                let mut cursor = node.walk();
+                for binding in node.children_by_field_name(field, &mut cursor) {
+                    record_binding_pattern(binding, state.source, &mut names);
+                }
+                let scope = std::iter::successors(node.parent(), TsNode::parent).find(|above| {
+                    let kind = above.kind();
+                    kind == "block"
+                        || kind == "func_literal"
+                        || matches!(kind, "function_declaration" | "method_declaration")
+                        || kind.ends_with("_case")
+                        || matches!(kind, "if_statement" | "for_statement" | "select_statement")
+                        || kind.ends_with("_switch_statement")
+                });
+                let end = scope.unwrap_or(function).end_position();
+                hidden.extend(
+                    packages
+                        .iter()
+                        .filter(|package| names.contains(package))
+                        .map(|package| (package, node.end_position(), end)),
+                );
+            }
+            let mut cursor = node.walk();
+            open.extend(node.named_children(&mut cursor));
+        }
+        if hidden.is_empty() {
+            return;
+        }
+        state.unresolved_refs.retain(|call| {
+            let at = tree_sitter::Point::new(call.line as usize, call.column as usize);
+            call.from_node_id != fn_node_id
+                || !hidden.iter().any(|(package, from, to)| {
+                    *from <= at
+                        && at < *to
+                        && call.reference_name.split_once('.').map(|(name, _)| name)
+                            == Some(package.as_str())
+                })
+        });
     }
 
     /// Recursively find `call_expression` nodes inside a given node and create
@@ -1731,6 +1801,18 @@ impl crate::LanguageExtractor for GoExtractor {
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
         GoExtractor::extract_tree(file_path, source, tree, scope)
+    }
+}
+
+/// The field that holds the names a statement or parameter binds.
+fn binding_field(kind: &str) -> Option<&'static str> {
+    match kind {
+        "parameter_declaration" | "variadic_parameter_declaration" | "var_spec" | "const_spec" => {
+            Some("name")
+        }
+        "short_var_declaration" | "range_clause" | "receive_statement" => Some("left"),
+        "type_switch_statement" => Some("alias"),
+        _ => None,
     }
 }
 

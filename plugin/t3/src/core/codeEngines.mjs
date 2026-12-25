@@ -61,35 +61,42 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
   });
   const release = root => ScopedCache.invalidate(slots, root);
   const peek = root => Effect.map(ScopedCache.getOption(slots, root), Option.getOrUndefined);
-  let generation = 0;
+  let generations = 0;
+  // A graph of the files that an outline just answered from is no new generation.
+  // Nor is the next graph of one question, which nobody has seen an answer from.
+  const generation = (slot, { fingerprint }, further) =>
+    slot.current && (further || slot.current.fingerprint === fingerprint) ? slot.current.generation : ++generations;
 
   const retain = root => ScopedCache.get(slots, root);
   const runNative = (slot, use) => drain(() => slot.start(use), slot.cancel);
   // An engine whose first index never published has nothing to keep.
   const releaseUnpublished = (effect, { root }) => Effect.onError(effect, () => Effect.flatMap(peek(root), slot =>
     slot && !slot.current ? release(root) : Effect.void));
-  const indexDirectory = Effect.fn('TraceDecay.indexDirectory')(function* (checkout, snapshot) {
-    const slot = yield* retain(checkout.root);
-    const { files, head, fingerprint, declarations, listed, failed, oversized, limited } = snapshot;
-    const indexedAt = yield* Clock.currentTimeMillis;
-    const supported = files.filter(file => file.language);
-    const coverage = { filesIndexed: supported.length, filesUnsupported: files.length - supported.length,
-      filesPartial: supported.filter(file => file.partial).length };
-    slot.current = { checkout, agent: true, directoryOnly: true, declarations, fingerprint, roster: roster(snapshot),
-      generation: ++generation, indexedAt, indexed: { headCommit: head, coverage }, listed, failed, oversized, limited,
-      indexedLanguages: [...new Set(supported.map(file => file.language))].sort(),
-      stats: { nodes: supported.reduce((total, file) => total + file.names.length, 0), edges: 0,
-        files: supported.length, lastUpdated: indexedAt } };
-    return slot.current;
-  }, releaseUnpublished);
-  const index = Effect.fn('TraceDecay.indexSample')(function* (checkout, snapshot, selector) {
+  // The engine keeps its last graph while an outline answers a search.
+  const graphOf = ({ current }) => current?.outline ? current.graph : current;
+  const outline = Effect.fn('TraceDecay.outlineSample')(function* (checkout, snapshot, selector) {
     const clock = yield* Clock.Clock;
     const slot = yield* retain(checkout.root);
-    const { current } = slot;
+    yield* runNative(slot, async engine => {
+      const { files, symbols, coverage, partialPaths } = await engine.outline(
+        rankedSources(snapshot.files).map(({ path, source }) => ({ path, source })), snapshot.head);
+      const indexedAt = clock.currentTimeMillisUnsafe(), graph = graphOf(slot);
+      slot.current = { ...selector, checkout, outline: { files, symbols, relations: [], imports: [], unresolved: [] },
+        graph, indexed: { headCommit: snapshot.head, coverage, partialPaths },
+        indexedAt, generation: generation(slot, snapshot), fingerprint: snapshot.fingerprint, roster: roster(snapshot), pending: 0,
+        indexedLanguages: [...new Set(files.map(file => file.language))].sort(),
+        stats: { nodes: symbols.length, edges: 0, files: files.length, lastUpdated: indexedAt } };
+    });
+    return slot;
+  }, releaseUnpublished);
+  const index = Effect.fn('TraceDecay.indexSample')(function* (checkout, snapshot, selector, further = false) {
+    const clock = yield* Clock.Clock;
+    const slot = yield* retain(checkout.root);
+    const current = graphOf(slot);
     const changed = [], unchanged = [];
     const unread = new Set(current?.indexed.coverage.notRead?.map(file => file.path));
     for (const { path, source, sha, pathRank } of rankedSources(snapshot.files)) {
-      if (!current?.directoryOnly && !unread.has(path) && current?.roster.get(path) === sha) unchanged.push({ path, digest: 'sha256:' + sha, pathRank });
+      if (!unread.has(path) && current?.roster.get(path) === sha) unchanged.push({ path, digest: 'sha256:' + sha, pathRank });
       else changed.push({ path, source, pathRank });
     }
     // Record the roster and selector together on native promotion. An
@@ -98,15 +105,16 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
       const indexed = await (unchanged.length
         ? engine.indexRetained(changed, unchanged, snapshot.head)
         : engine.index(changed, snapshot.head));
-      slot.current = { ...selector, checkout, indexed, indexedAt: clock.currentTimeMillisUnsafe(), generation: ++generation,
+      slot.current = { ...selector, checkout, indexed, indexedAt: clock.currentTimeMillisUnsafe(), generation: generation(slot, snapshot, further),
         fingerprint: snapshot.fingerprint, roster: roster(snapshot) };
     });
     return slot;
   }, releaseUnpublished);
 
   const temporary = (root, use) => Effect.flatMap(peek(root), retained => {
-    // A name index owns no sealed graph for beginSample to suspend.
-    const slot = retained?.current?.directoryOnly ? undefined : retained;
+    // An outline owns no sealed graph for beginSample to suspend.
+    const graph = retained && graphOf(retained);
+    const slot = graph ? retained : undefined;
     return Effect.acquireUseRelease(
       Effect.sync(() => {
         if (!slot) return openSlot(open, root);
@@ -121,7 +129,7 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
   });
 
   return {
-    runNative, index, indexDirectory, temporary, peek, release,
+    runNative, index, outline, temporary, peek, release,
     releaseWhere: predicate => Effect.flatMap(ScopedCache.entries(slots), entries =>
       Effect.forEach(entries.filter(([, slot]) => predicate(slot)), ([root]) => release(root), { discard: true })),
   };
