@@ -279,6 +279,8 @@ struct Reader<'a> {
     line_start: bool,
     /// Only blanks stand before this line's first token when this is zero.
     indent: usize,
+    /// Where the last line that was asked for starts and ends.
+    line: (usize, usize),
 }
 
 /// Calls `found` with every identifier in `source` and how it stands there.
@@ -307,6 +309,7 @@ pub(crate) fn identifiers<'a>(path: &str, source: &'a str, mut found: impl FnMut
         last: Token::Start,
         line_start: true,
         indent: 0,
+        line: (1, 0),
     };
     reader.run(&mut found);
 }
@@ -360,11 +363,16 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn line_end(&self, from: usize) -> usize {
-        self.bytes[from..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map_or(self.bytes.len(), |length| from + length)
+    /// Bundled code is one long line, so look for its end only once.
+    fn line_end(&mut self, from: usize) -> usize {
+        if !(self.line.0..=self.line.1).contains(&from) {
+            let length = self.bytes[from..].iter().position(|byte| *byte == b'\n');
+            self.line = (
+                from,
+                length.map_or(self.bytes.len(), |length| from + length),
+            );
+        }
+        self.line.1
     }
 
     fn comment(&mut self, found: &mut impl FnMut(&'a str, u32)) {
@@ -388,7 +396,8 @@ impl<'a> Reader<'a> {
             Token::Text => false,
         };
         let (mut end, mut class) = (self.at + 1, false);
-        while begins && end < self.bytes.len() && self.bytes[end] != b'\n' {
+        let limit = self.bytes.len().min(end + TEMPLATE);
+        while begins && end < limit && self.bytes[end] != b'\n' {
             match self.bytes[end] {
                 b'\\' => end += 1,
                 b'[' => class = true,
