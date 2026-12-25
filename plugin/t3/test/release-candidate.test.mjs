@@ -494,10 +494,21 @@ test('a packed candidate has reproducible packages and is reviewed again after a
     assert.deepEqual(JSON.parse((await verify(outputs[0])).stdout), { ...opened, source: outputs[0] });
     assert.deepEqual((await readdir(root)).filter(name => name.startsWith('.companion-')), []);
 
-    // The publishing job compares the packages it received with their pin.
+    // The publishing job compares the packages it received with their pin. It reads the pins beside its
+    // script, so give a copy its own. The committed ones already name this release once it is published.
+    const automation = join(root, 'automation');
+    for (const path of ['plugin/t3/companion-release.mjs', 'scripts/publish-npm-packages.mjs'])
+      await cp(join(import.meta.dirname, '../../..', path), join(automation, path));
+    const publish = (...releases) => writeFile(join(automation, 'plugin/t3/companion-pins.json'), JSON.stringify({ format: 1, releases }));
     const compare = directory => run(process.execPath,
-      [join(import.meta.dirname, '../companion-release.mjs'), 'compare', pinFile, directory]);
+      [join(automation, 'plugin/t3/companion-release.mjs'), 'compare', pinFile, directory]);
+    await publish();
     assert.match((await compare(outputs[0])).stdout, /^pinned=false\npin=\{.*\}\nprevious=\npackages=.*darwin-arm64.*win32-x64/);
+    await publish(pin);
+    assert.match((await compare(outputs[0])).stdout, /^pinned=true\n/);
+    await publish({ ...pin, traceDecayRevision: 'f'.repeat(40) });
+    await assert.rejects(compare(outputs[0]), /names a different traceDecayRevision/);
+    await publish();
     await writeFile(join(outputs[1], file('linux-x64-glibc')), 'other bytes');
     await assert.rejects(compare(outputs[1]), /linux-x64-glibc package differs from its pin/);
   });
