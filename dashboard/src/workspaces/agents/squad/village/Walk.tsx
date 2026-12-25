@@ -880,7 +880,7 @@ export function GuidedWalk({
       </div>
       {characters.map(({ role, actorId, name, threadId, requests, action, status, visit, doing = [], placed, matches, others }) => (
         <button key={actorId} type="button" data-character={role} data-status={status}
-          aria-description={residentStatusLabels[status]}
+          aria-description={status === 'active' && doing.length ? doing.join(' · ') : residentStatusLabels[status]}
           title={(visit ? [visit.reason, visit.path, ''].filter(part => part !== undefined).join(' · ') : '') +
             (action ? operatorLabels[action] + ' · ' : '') + [name, residentStatusLabels[status], ...doing, threadId].join(' · ') +
               (matches ? ` · Last search matched ${matches} files. A sign marks each one on the loaded streets.` : '')}

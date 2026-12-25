@@ -109,7 +109,16 @@
 .td-walk [data-character][data-status='failed'] small { color: #ffac9c; }
 .td-walk [data-character][data-status='request'] small { color: #ffdb75; }
 .td-walk [data-character][data-status='stopped'] small { color: #ffc98a; }
-.td-walk button[data-character] small[data-work] { color: #fff3d6; }
+.td-walk button[data-character] small[data-work] {
+  color: #fff3d6;
+  /* Give short activities a second line while keeping long file names bounded. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
 .td-walk-work {
   position: absolute;
   top: 74px;

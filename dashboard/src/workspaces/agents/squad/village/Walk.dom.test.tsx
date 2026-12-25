@@ -412,6 +412,9 @@ it('opens the character’s own agent details and retires the label when the thr
     expect(visitResident).toHaveBeenLastCalledWith(person.actor.id);
   }
   expect(screen.queryByRole('button', { name: /rabbit/ })).toBeNull();
+  const leading = { ...gate, active: [{ id: 'task', kind: 'subagent', actorId: gate.actor.id, label: 'Review', status: 'running' }] };
+  rerender(<GuidedWalk {...props} residents={() => [leading]} visitResident={visitResident} />);
+  expect(screen.getByRole('button', { name: /gate · gate/ }).getAttribute('aria-description')).toBe('Waiting for 1 agent');
   const stalled = { ...gate, actor: { ...gate.actor, status: 'failed' } };
   rerender(<GuidedWalk {...props} residents={() => [stalled]} visitResident={visitResident} />);
   const button = screen.getByRole('button', { name: /gate · gate/ });
