@@ -100,14 +100,19 @@ jobs:
 
       - name: Build the native engine and verify its contract
         run: |
-          bazel build --config=ci //crates/tracedecay-engine-node:addon
-          test -s "$TRACEDECAY_ENGINE_ADDON"
-          bash .github/tools/remote-canary/node-test.sh crates/tracedecay-engine-node/tests/*.cjs
           bazel test --config=ci --test_output=errors \
             //crates/tracedecay-memory-ranking:unit_test \
             //crates/tracedecay-process-resources:unit_test
           bazel test --config=ci --test_output=errors \
             --test_filter=production::memory_store::tests //crates/tracedecay-code-index:unit_test
+          # Releases ship this engine, so a dispatched run builds it optimized. Build it last:
+          # later steps read bazel-bin, which follows the latest Bazel command.
+          flags=(--config=ci)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then flags=(--config=dist --config=ci); fi
+          bazel build "${flags[@]}" //crates/tracedecay-engine-node:addon
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then [[ "$(readlink bazel-bin)" == *-opt/bin ]]; fi
+          test -s "$TRACEDECAY_ENGINE_ADDON"
+          bash .github/tools/remote-canary/node-test.sh crates/tracedecay-engine-node/tests/*.cjs
 
       - uses: ./.github/actions/setup-pnpm
 
@@ -405,8 +410,13 @@ jobs:
           BAZEL_CONFIG: ${{ matrix.bazel-config }}
           BAZEL_JOBS: ${{ matrix.bazel-jobs }}
         run: |
-          bazel build --config="$BAZEL_CONFIG" --jobs="$BAZEL_JOBS" //crates/tracedecay-engine-node:addon
-          bin=$(bazel info --config="$BAZEL_CONFIG" bazel-bin | tr -d '\r')
+          # Releases ship this engine, so a dispatched run builds it optimized. The Windows CI
+          # config turns C++ optimization off, so it cannot be combined with dist.
+          flags=(--config="$BAZEL_CONFIG")
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then flags=(--config=dist --config=ci); fi
+          bazel build "${flags[@]}" --jobs="$BAZEL_JOBS" //crates/tracedecay-engine-node:addon
+          bin=$(bazel info "${flags[@]}" bazel-bin | tr -d '\r')
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then [[ "$bin" == *-opt[/\\]bin ]]; fi
           if [[ "$RUNNER_OS" == Windows ]]; then bin=$(cygpath -m "$bin"); fi
           addon="$bin/crates/tracedecay-engine-node/tracedecay_engine_node.node"
           pin=$(node -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1])).digest("hex"))' "$addon")
