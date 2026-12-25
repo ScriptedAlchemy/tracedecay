@@ -5,7 +5,8 @@ import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import * as Effect from 'effect/Effect';
 
 const windows = process.platform === 'win32';
-const maxOutputBytes = 8 * 1024 * 1024;
+// The list of a checkout with 125,000 files takes 10 MB.
+const maxOutputBytes = 128 * 1024 * 1024;
 
 // Git for Windows puts launchers in cmd and bin, and in mingw64/bin once Git itself
 // has moved to ucrt64. A launcher runs Git as a second process and does not stop

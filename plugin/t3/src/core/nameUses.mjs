@@ -5,8 +5,8 @@
 import { posix } from 'node:path';
 import * as Effect from 'effect/Effect';
 
-const script = /\.(?:d\.)?[cm]?[jt]sx?$/;
-const scriptFamily = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/;
+const script = /\.(?:d\.)?[cm]?[jt]sx?$/i;
+const scriptFamily = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i;
 const families = [
   { name: 'script', test: path => scriptFamily.test(path) },
   { name: 'rust', test: path => path.endsWith('.rs') },
@@ -39,19 +39,18 @@ export function manifestsFor(path, listed) {
 
 // `import x from`, `export * from`, `import('…')`, `require('…')` and bare imports.
 const specifier = /(\bexport\b[^;'"]*?\bfrom|\bfrom|\bimport|\bimport\s*\(|\brequire\s*\()\s*(['"])([^'"\n]+)\2/g;
-function specifiers(path, source) {
-  const dir = posix.dirname(path);
-  return Array.from(source.matchAll(specifier), ([, keyword, , text]) => ({
-    forwards: keyword.startsWith('export'), text,
-    file: /^\.\.?(?:\/|$)/.test(text) ? posix.join(dir, text).replace(script, '').replace(/\/$/, '') : undefined,
-  }));
-}
+const target = (path, text) => ({ text, file: /^\.\.?(?:\/|$)/.test(text) ?
+  posix.join(posix.dirname(path), text.replace(/[?#].*$/, '')).replace(script, '').replace(/\/$/, '') : undefined });
+const specifiers = (path, source) => Array.from(source.matchAll(specifier), ([, keyword, , text]) =>
+  ({ forwards: keyword.startsWith('export'), ...target(path, text) }));
+// `* as name from '…'`, `import('…')` and `require('…')` bring in all of a module.
+const wholeModule = /\*\s*as\s+[\w$]+\s+from\s*(['"])([^'"\n]+)\1|\b(?:import|require)\s*\(\s*(['"`])([^'"`\n]+)\3\s*\)/g;
 
 const listExports = source => Array.from(source.matchAll(/\bexport\s*\{([^}]*)\}(?!\s*from)/g), ([, list]) => list);
 
 /** Whether an import can lead to one of a growing set of files. */
 function destinations(packageOf) {
-  const files = new Set(), names = new Set(), packages = new Set();
+  const files = new Set(), names = new Set(), packages = new Set(), folders = new Set();
   return {
     add(path) {
       const file = path.replace(scriptFamily, '').replace(/\.d$/, '');
@@ -61,7 +60,10 @@ function destinations(packageOf) {
       }
       const name = packageOf(path);
       if (name) packages.add(name);
+      if (posix.basename(file) === 'index') folders.add(posix.dirname(file));
     },
+    /** Whether `.` or `..` can lead here, which names nothing. */
+    beside: path => folders.size > 0 && foldersAbove(path).take(4).some(dir => folders.has(dir.slice(0, -1) || '.')),
     /** The last part of every path that leads here. */
     tails: () => new Set([...names, ...Array.from(packages, name => posix.basename(name))]),
     // An alias such as `~/thread` keeps the file's own name at its end.
@@ -70,6 +72,8 @@ function destinations(packageOf) {
       Number(packages.has(text.split('/', text.startsWith('@') ? 2 : 1).join('/'))),
   };
 }
+
+const longestWord = text => text.split(/[^\w$]+/).reduce((a, b) => b.length > a.length ? b : a);
 
 /** Whether another file can name this declaration at all. */
 function leavesFile({ name, visibility, kind }, source) {
@@ -92,47 +96,51 @@ const scriptUses = Effect.fn('TraceDecay.scriptUses')(function* (wanted, { searc
   const outside = [];
   for (const row of wanted) if (leavesFile(row, (yield* read(row.path)) ?? '')) outside.push(row);
   if (!outside.length) return { files: [], support: [] };
-  const mentions = search(outside.map(row => row.name));
+  const named = new Set(outside.map(row => row.name)), homes = new Set(outside.map(row => row.path));
+  const mentions = search([...named]), whole = new Set(), near = new Set();
+  const listsOne = new RegExp(`(?<![\\w$])(?:${[...named].map(RegExp.escape).join('|')})(?![\\w$])`);
+  const to = destinations(packageOf), imports = new Map(), barrels = new Set(), asked = new Set();
   // An export under another name is used by that name. A default export can be
   // used by any, so look for the name of its file.
-  const others = new Set(), named = new Set(outside.map(row => row.name));
-  const homes = new Map(outside.map(row => [row.path, row.name]));
-  for (const path of mentions) {
-    const source = keep(path) || homes.has(path) ? yield* read(path) : undefined;
-    if (!source?.includes('export')) continue;
-    const file = posix.basename(path).replace(scriptFamily, '');
+  const renames = (path, source) => {
+    const file = posix.basename(path).replace(scriptFamily, ''), others = [];
     for (const [, list] of source.matchAll(/\bexport\s*(?:type\s*)?\{([^}]*)\}/g))
-      for (const [, name, other] of list.matchAll(/([\w$]+)\s+as\s+([\w$]+)/g)) if (named.has(name)) others.add(other === 'default' ? file : other);
+      for (const [, name, other] of list.matchAll(/([\w$]+)\s+as\s+([\w$]+)/g)) if (named.has(name)) others.push(other === 'default' ? file : other);
     const [, main] = /\bexport\s+default\s+(?:async\s+)?(?:function\*?\s+|class\s+)?([\w$]+)/.exec(source) ?? [];
-    if (homes.has(path) && named.has(main)) others.add(file);
+    if (homes.has(path) && named.has(main)) others.push(file);
+    if (others.length) for (const path of search(others)) mentions.add(path);
+  };
+  for (const path of homes) {
+    to.add(path);
+    renames(path, (yield* read(path)) ?? '');
   }
-  if (others.size) for (const path of search([...others])) mentions.add(path);
-  const imports = new Map();
-  for (const path of new Set([...mentions, ...stars])) {
-    if (!keep(path)) continue;
-    const source = yield* read(path);
-    if (!source) continue;
-    const rows = specifiers(path, source);
-    // `import { name } from` and a later `export { name }` forward it too.
-    if (mentions.has(path) && listExports(source).some(list => outside.some(row => new RegExp(`\\b${RegExp.escape(row.name)}\\b`).test(list))))
-      for (const row of rows) row.forwards = true;
-    imports.set(path, rows);
-  }
-  const to = destinations(packageOf);
-  const targets = new Set(outside.map(row => row.path));
-  for (const path of targets) to.add(path);
-  const barrels = new Set();
-  for (let size = -1; size !== barrels.size;) {
-    size = barrels.size;
+  for (let size = -1; size !== mentions.size + asked.size + barrels.size;) {
+    size = mentions.size + asked.size + barrels.size;
+    // Many files can hold a common name. Read those that also hold the name of a module that leads here.
+    const tails = [...to.tails()].filter(name => !asked.has(name));
+    for (const name of tails) asked.add(name);
+    for (const path of search(tails.map(longestWord).filter(Boolean))) near.add(path);
+    // `import * as rows from` with `export { rows }`, or `export const all = { rows }`, forwards a module without
+    // naming what is in it. The index marks such a file by the names of its modules.
+    for (const path of search(tails.map(name => 'whole module ' + name))) whole.add(path);
+    for (const path of new Set([...mentions, ...stars, ...whole])) {
+      if (imports.has(path) || homes.has(path) || !keep(path) || !(near.has(path) || to.beside(path))) continue;
+      const source = (yield* read(path)) ?? '', rows = specifiers(path, source);
+      // `import { name } from` and a later `export { name }` forward it too.
+      if ((whole.has(path) && /\bexport\b/.test(source) && /\*\s*as\b/.test(source)) || listExports(source).some(list => listsOne.test(list)))
+        for (const row of rows) row.forwards = true;
+      imports.set(path, rows);
+      renames(path, source);
+    }
     for (const [path, rows] of imports) {
-      if (barrels.has(path) || targets.has(path) || !rows.some(row => row.forwards && to.leads(row))) continue;
+      if (barrels.has(path) || !rows.some(row => row.forwards && to.leads(row))) continue;
       barrels.add(path);
       to.add(path);
     }
   }
   const files = [], direct = [];
   for (const [path, rows] of imports) {
-    if (!mentions.has(path) || targets.has(path)) continue;
+    if (!mentions.has(path)) continue;
     const lead = Math.max(0, ...rows.map(to.leads));
     if (lead) files.push(path);
     if (lead > 1) direct.push(path);
@@ -202,12 +210,12 @@ function lookup(words, test) {
   return { holding, search: names => new Set(holding(names).values().flatMap(found => found)) };
 }
 
-/** Which imports lead to one of these files, and the names that such an import can end with. */
+/** Which files bring in all of one of these modules, and the names that such an import can end with. */
 export const leadsTo = Effect.fn('TraceDecay.leadsTo')(function* (paths, { listed, read }) {
   const names = yield* packageNames(paths.map(path => ({ path })), { listed, read });
   const to = destinations(path => names.get(nearest(path, 'package.json', listed)));
   for (const path of paths) to.add(path);
-  return { names: to.tails(), from: (path, source) => specifiers(path, source).some(to.leads) };
+  return { names: to.tails(), from: (path, source) => source.matchAll(wholeModule).some(([, , text, , loaded]) => to.leads(target(path, text ?? loaded))) };
 });
 
 /**
