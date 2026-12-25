@@ -5,7 +5,7 @@ import { avenueOffset, avenuePitch, laneSpacing } from './avenue.ts';
 import { districtRoute, laneBend, regionStreet, setback, terraceBend } from './coastalDistrict.ts';
 import { landCoast, landRows, type LandClaim } from './landClaims.ts';
 import sample from './placementSample.json';
-import { bandSpan, laneZ, sharedRegions, shoreLane } from './worldPlan.ts';
+import { bandSpan, laneZ, sharedRegions } from './worldPlan.ts';
 
 // People learn where a file stands. This project was laid out once, under the
 // first layout, and every later release has to lay it out the same. When this

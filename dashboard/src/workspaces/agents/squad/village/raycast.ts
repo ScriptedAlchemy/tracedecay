@@ -13,30 +13,6 @@ function branch(items: Item[]): Branch {
   return { box, children: [branch(items.slice(0, middle)), branch(items.slice(middle))] };
 }
 
-/**
- * Prune a finished static model. Rebuild after descendant, vertex or instance
- * edits; moving the model or its ancestors needs no rebuild.
- */
-export function staticRaycastBounds(root: T.Object3D) {
-  root.updateWorldMatrix(true, true);
-  const measured = new Set<T.BufferGeometry>();
-  root.traverse(part => {
-    if (!(part instanceof T.Mesh)) return;
-    if (!measured.has(part.geometry)) {
-      part.geometry.computeBoundingBox();
-      part.geometry.computeBoundingSphere();
-      measured.add(part.geometry);
-    }
-    if (part instanceof T.InstancedMesh || part instanceof T.SkinnedMesh) {
-      part.computeBoundingBox();
-      part.computeBoundingSphere();
-    }
-  });
-  const inverse = new T.Matrix4(), ray = new T.Ray();
-  const bounds = new T.Box3().setFromObject(root).applyMatrix4(inverse.copy(root.matrixWorld).invert());
-  root.raycast = caster => ray.copy(caster.ray).applyMatrix4(inverse.copy(root.matrixWorld).invert()).intersectsBox(bounds);
-}
-
 /** Preserve Three.js hit semantics while avoiding a scan of every garden/roof instance. */
 export function indexedRaycast(mesh: T.InstancedMesh<T.BufferGeometry, T.Material>) {
   const local = new T.Raycaster(), world = new T.Matrix4();

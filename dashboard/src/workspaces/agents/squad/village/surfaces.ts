@@ -149,23 +149,6 @@ export function surface(kind: SurfaceKind, vertexColors = false) {
   return material;
 }
 
-/** Keep flush grout behind its paving in the depth buffer, without moving the walk surface. */
-export function recessedSurface(kind: SurfaceKind) {
-  const key = `recessed:${kind}` as const;
-  const prior = materials.get(key);
-  if (prior) return prior;
-  const source = surface(kind), material = source.clone();
-  material.name = source.name + '-recessed';
-  material.onBeforeCompile = source.onBeforeCompile;
-  material.customProgramCacheKey = source.customProgramCacheKey;
-  material.polygonOffset = true;
-  material.polygonOffsetFactor = 1;
-  material.polygonOffsetUnits = 1;
-  materials.set(key, material);
-  shared.add(material);
-  return material;
-}
-
 /** Retexture model parts while retaining their colours, image labels and light. */
 export function finishSurface(root: T.Object3D, kind: SurfaceKind,
   include: (mesh: T.Mesh<T.BufferGeometry, T.Material>) => boolean = () => true) {

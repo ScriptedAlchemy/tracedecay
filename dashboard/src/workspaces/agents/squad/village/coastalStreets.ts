@@ -3,7 +3,7 @@ import { buildingCharacter } from './buildingCharacter.ts';
 import { squadHash } from '../layout.ts';
 import { streetStyle, type DistrictSite, onLane } from './coastalDistrict.ts';
 import type { WorldRoute } from './worldmap.ts';
-import { ball, batch, box, dispose, group, panel, point, shape } from './models.ts';
+import { ball, batch, box, dispose, group, panel, point } from './models.ts';
 import { streetKit, type Facades, type StreetKit } from './streetKit.ts';
 import { townLot } from './townLot.ts';
 import { brush } from './paint.ts';

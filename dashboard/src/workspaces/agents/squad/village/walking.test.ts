@@ -1,10 +1,44 @@
-import { Box3, BoxGeometry, Group, Mesh, MeshBasicMaterial, Sphere, Triangle, Vector3 } from 'three';
+import { Box3, BoxGeometry, Group, Mesh, MeshBasicMaterial, Sphere, Triangle, Vector3,
+  type BufferGeometry, type Object3D } from 'three';
 import { OBB } from 'three/examples/jsm/math/OBB.js';
 import { describe, expect, it } from 'vitest';
-import { markFloorDetail, rectangularGround, walkingObstacles, walkStep, walkSurface,
+import { isFloorDetail, markFloorDetail, obstacleBox, walkStep, walkSurface,
   type GroundFace, type WalkObstacle, type WalkPose } from './walking.ts';
 
 const pose = (x = 0, z = 0): WalkPose => ({ x, y: 0, z, bearing: 0, tilt: 0 });
+
+// Collect before instancing so a distant building cannot turn a whole batch's
+// bounding box into an invisible wall. The world transform includes rotation and scale.
+function walkingObstacles(root: Object3D) {
+  root.updateWorldMatrix(true, true);
+  const boxes: WalkObstacle[] = [];
+  const measured = new Set<BufferGeometry>();
+  function visit(part: Object3D) {
+    if (isFloorDetail(part)) return;
+    if (part instanceof Mesh) {
+      // Repeated trim and roof pieces share geometry; each placement still gets
+      // its own obstacle, and every new collection refreshes changed vertices.
+      if (!measured.has(part.geometry)) {
+        part.geometry.computeBoundingBox();
+        measured.add(part.geometry);
+      }
+      if (part.geometry.boundingBox) {
+        boxes.push(obstacleBox(part.geometry.boundingBox, part.matrixWorld));
+      }
+    }
+    for (const child of part.children) visit(child);
+  }
+  visit(root);
+  return boxes;
+}
+
+function rectangularGround(x: number, z: number, width: number, depth: number, y = 0): GroundFace[] {
+  const a = new Vector3(x - width / 2, y, z - depth / 2);
+  const b = new Vector3(x + width / 2, y, z - depth / 2);
+  const c = new Vector3(x + width / 2, y, z + depth / 2);
+  const d = new Vector3(x - width / 2, y, z + depth / 2);
+  return [[a, b, c], [a, c, d]];
+}
 
 // An intentionally unindexed reference uses Three's triangle barycentrics and
 // checks every obstacle. It does not share the production bucket selection.

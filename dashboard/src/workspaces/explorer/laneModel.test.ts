@@ -9,13 +9,11 @@ import {
 import type { EnvelopeResult } from '../../data/query/envelope.ts';
 import {
   browseLane,
-  laneAnswered,
   laneEvidence,
   laneFromScope,
   laneFromSourceProgress,
   laneFromTransport,
   laneHits,
-  lanePending,
   laneStateDetail,
   laneStateKind,
   runIsTerminal,

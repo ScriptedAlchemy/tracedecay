@@ -4,13 +4,11 @@ import {
   districtPlaces, districtRoute, regionStreet, streetFork, streetStyle, surveySize, type DistrictSite,
 } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
-import { landTable } from './landTable.testHelper.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { dispose, v } from './models.ts';
 import { streetKit } from './streetKit.ts';
 import { walkCourse } from './threadTravel.ts';
 import { advance } from './walkRoad.ts';
-import { claimLand } from './worldPlan.ts';
 import { WALK_EYE_HEIGHT } from './walking.ts';
 
 const project = { id: 'lib', label: 'Library', group: 'Local' };

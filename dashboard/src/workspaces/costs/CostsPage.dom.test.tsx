@@ -214,7 +214,7 @@ describe('CostsPage provider spend attribution', () => {
     expect(codex.getAttribute('aria-pressed')).toBe('true');
     expect(document.querySelector('[data-costs-selection]')?.getAttribute('data-costs-selection')).toBe('codex');
     // The ledger row carries the same selection: one selection, seen twice.
-    const table = screen.getByRole('region', { name: 'Provider spend detail table' });
+    screen.getByRole('region', { name: 'Provider spend detail table' });
     expect(document.querySelector('tr[data-provider="codex"]')?.getAttribute('data-selected')).toBe('true');
     expect(document.querySelector('tr[data-provider="claude"]')?.getAttribute('data-selected')).toBeNull();
 

@@ -173,7 +173,7 @@ it('streams a large project in and out within the page budget and restores the s
 
 it('stops reading at the quay and keeps loaded doors after a failed read', async () => {
   const flaky = checkout('flaky', ['a/one.ts', 'a/two.ts', 'b/three.ts']);
-  const { view, stand, sites } = await world(new Map([['harbor', harbor], ['flaky', flaky]]), 'harbor');
+  const { view, sites } = await world(new Map([['harbor', harbor], ['flaky', flaky]]), 'harbor');
   expect(flaky.read).toHaveBeenCalledTimes(1); // Only this test's own root read.
   flaky.read.mockRejectedValue(new Error('refused'));
   const gate = sites().find(site => site.project?.id === 'flaky')!.key;
