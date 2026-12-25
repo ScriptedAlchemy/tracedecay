@@ -100,7 +100,6 @@ export function summarize(rows) {
 }
 
 const span = ({ n, median, min, max }) => n === 1 ? round(median) : `${round(median)} (${round(min)} to ${round(max)})`;
-const whole = ({ min, max }) => min === max ? String(min) : `${min} to ${max}`;
 const cpuNote = tick => 'Linux counts CPU ' + (Number.isFinite(tick) ? `in ${round(tick, 0)} ms steps` : 'in coarse steps') +
   ', separately for user and system time in each process. A single read can be wrong by several steps, so treat small differences in these means as noise.';
 

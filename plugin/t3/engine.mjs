@@ -2,7 +2,7 @@ import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { constants, lstatSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
-import { access, lstat, opendir, readlink } from 'node:fs/promises';
+import { access, lstat, readlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, extname, isAbsolute, join, posix, resolve } from 'node:path';
 import * as Clock from 'effect/Clock';

@@ -5,7 +5,7 @@ import { PluginOperationJson } from '@t3tools/contracts';
 import { FeatureDomainPlan, FeatureTaskContext, validateFeatureDomainImplementation } from '@t3tools/plugin-api/feature-domain';
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureGeneration } from '@t3tools/plugin-api/feature-generation';
-import { FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageWriter } from '@t3tools/plugin-api/feature-project-storage';
+import { FeatureProjectStorage, FeatureProjectStorageWriter } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';

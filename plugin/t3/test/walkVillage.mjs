@@ -108,7 +108,6 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   await capture('00-square');
   await hold('ArrowUp', 'Gate', advance);
   assert.equal(await address(), folder);
-  const folderGate = await sign.getAttribute('title');
   await capture('00-folder-gate');
   // Nothing opens a folder. Step on under its gate to the files inside.
   assert.equal(await button('Enter folder', walk).count(), 0);
