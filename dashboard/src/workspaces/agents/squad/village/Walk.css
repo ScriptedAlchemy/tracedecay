@@ -93,6 +93,8 @@
   /* Keep the whole button on the street even as the camera projects its center near an edge. */
   translate: clamp(0px, var(--character-x, 50cqi) - 50%, 100cqi - 100%) -100%;
   max-width: min(26cqi, 180px);
+  white-space: normal;
+  overflow-wrap: anywhere;
   min-height: 26px;
   padding: 3px 9px;
   border: 1px solid #ffe1a486;

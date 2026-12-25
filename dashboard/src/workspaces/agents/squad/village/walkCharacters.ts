@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { squadHash } from '../layout.ts';
 import { creature } from './creatures.ts';
-import { labelRises } from './labelStack.ts';
+import { placeLabels } from './labelStack.ts';
 import { dispose, v } from './models.ts';
 import { residentTravel, stepResident } from './residentTravel.ts';
 import type { springTraveller } from './springCast.ts';
@@ -27,7 +27,7 @@ const livelyRange = 22;
 const workReach = 1.4;
 /** Panels over the street that a name must not cover. */
 // Narrow layouts use display: contents for the navigation row. Measure the actual targets.
-const panels = '.td-coast-card, .td-walk-action, .td-walk-work, .td-walk-sign :is(button, select), .td-walk-actions button';
+const panels = '.td-coast-card, .td-walk-action, .td-walk-work, .td-walk-sign :is(button, select), .td-walk-actions button, .td-symbol-open, .td-walk-enter';
 
 export function walkCharacters(
   scene: T.Scene,
@@ -205,17 +205,24 @@ export function walkCharacters(
     // Threads at one door stand close together. Read every size before moving any label.
     if (!shown.length) return;
     const frame = shown[0]!.button.offsetParent ?? canvas, origin = frame.getBoundingClientRect();
-    const rises = labelRises(shown.map(({ button, x, y }) => {
+    const boxes = shown.map(({ button, x, y }) => {
       const { offsetWidth: width, offsetHeight: height } = button;
       return { left: Math.min(Math.max(0, x * frame.clientWidth - width / 2), frame.clientWidth - width), bottom: y * frame.clientHeight, width, height };
-    }), Array.from(viewport!.querySelectorAll(panels), panel => {
+    });
+    const obstacles = Array.from(viewport!.querySelectorAll(panels), panel => {
       const { left, bottom, width, height } = panel.getBoundingClientRect();
       return { left: left - origin.left, bottom: bottom - origin.top, width, height };
-    }));
+    }).filter(panel => panel.width && panel.height);
+    const positions = placeLabels(boxes, obstacles, frame.clientWidth, frame.clientHeight,
+      shown.findIndex(({ button }) => button.dataset.character === 'traveller'));
     shown.forEach(({ button, x, y }, i) => {
-      button.hidden = rises[i] === undefined;
-      button.style.setProperty('--character-x', x * 100 + 'cqi');
-      button.style.top = rises[i] ? `calc(${y * 100}% - ${rises[i]}px)` : y * 100 + '%';
+      const position = positions[i], box = boxes[i]!;
+      button.hidden = !position;
+      if (!position) return;
+      const center = position.left === box.left ? x : (position.left + box.width / 2) / frame.clientWidth;
+      const rise = box.bottom - position.bottom;
+      button.style.setProperty('--character-x', center * 100 + 'cqi');
+      button.style.top = rise ? `calc(${y * 100}% - ${rise}px)` : y * 100 + '%';
     });
   }
   return {

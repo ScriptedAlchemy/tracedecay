@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { labelRises } from './labelStack.ts';
+import { labelRises, placeLabels } from './labelStack.ts';
 
 it('raises labels that share a door above each other and leaves the rest alone', () => {
   // The measured boxes of a crowded door: the player, two threads beside it, and one down the street.
@@ -30,4 +30,21 @@ it('keeps a raised name out of the top edge when a navigation button occupies th
   const label = { left: 120, bottom: 104, width: 90, height: 48 };
   const button = { left: 148, bottom: 52, width: 110, height: 36 };
   expect(labelRises([label, label], [button])).toEqual([0, undefined]);
+});
+
+it.each([320, 360, 390, 460])('finds room beside a busy door at %ipx without covering controls', width => {
+  const player = { left: width / 2 - 40, bottom: 126, width: 80, height: 48 };
+  const resident = { ...player, bottom: 145, height: 94 };
+  const controls = [
+    { left: 0, bottom: 48, width, height: 48 },
+    { left: 0, bottom: 210, width: 115, height: 60 },
+    { left: width - 115, bottom: 210, width: 115, height: 60 },
+  ];
+  expect(labelRises([player, resident], controls)[0]).toBeUndefined();
+  const [name, busy] = placeLabels([player, resident], controls, width, 600, 0);
+  expect(busy).toEqual(resident);
+  expect(name!.bottom).toBe(player.bottom);
+  expect(name!.left >= resident.left + resident.width || name!.left + name!.width <= resident.left).toBe(true);
+  expect(name!.left).toBeGreaterThanOrEqual(0);
+  expect(name!.left + name!.width).toBeLessThanOrEqual(width);
 });

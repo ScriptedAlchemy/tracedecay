@@ -61,14 +61,15 @@ it('raises the label of the thread behind when two stand at one door', () => {
   const before = labels[1]!.style.top;
   projects.getBoundingClientRect = () => new DOMRect(470, frontBottom - 137, 100, 44);
   cast.labels(canvas, new OrthographicCamera(-5, 5, 5, -5, .1, 10));
-  expect(labels[1]!.hidden).toBe(true);
+  expect(labels[1]!.hidden).toBe(false);
+  expect(labels[1]!.style.top).not.toBe(before);
   expect(labels[0]!.hidden).toBe(false);
   sign.remove();
   cast.labels(canvas, new OrthographicCamera(-5, 5, 5, -5, .1, 10));
   expect(labels[1]!.style.top).toBe(before);
   expect(labels[1]!.hidden).toBe(false);
   // A file card, or the note of what the player just sent, hides a name that would lie on it.
-  for (const name of ['td-coast-card', 'td-walk-action']) {
+  for (const name of ['td-coast-card', 'td-walk-action', 'td-symbol-open', 'td-walk-enter']) {
     const panel = document.createElement('section');
     panel.className = name;
     panel.getBoundingClientRect = () => ({ left: 300, bottom: 800, width: 400, height: 800 }) as DOMRect;

@@ -185,8 +185,9 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
         const { buttons, labels } = await walk.evaluate(root => {
           const boxes = selector => [...root.querySelectorAll(selector)].filter(node => node.checkVisibility())
             .map(node => ({ name: node.innerText, ...node.getBoundingClientRect().toJSON() }));
-          return { buttons: boxes('.td-walk-sign button'), labels: boxes('[data-character]') };
+          return { buttons: boxes('.td-walk-sign button, .td-symbol-open, .td-walk-enter'), labels: boxes('[data-character]') };
         });
+        assert.ok(await walk.locator('[data-character="traveller"]').isVisible(), `missing player at ${width}px`);
         assert.ok(buttons.some(button => button.name === 'Return to square'));
         for (const label of labels) for (const button of buttons)
           assert.ok(label.right <= button.left || button.right <= label.left || label.bottom <= button.top || button.bottom <= label.top,
