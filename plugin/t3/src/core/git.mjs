@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { lstatSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 import * as Effect from 'effect/Effect';
 
@@ -15,6 +15,17 @@ export function windowsGit() {
   }
   throw new Error('Git for Windows must be on the execution host PATH.');
 }
+
+// /usr/bin/git on macOS is a launcher. It asks xcrun for the Git of the selected
+// developer directory on every start, which takes longer than most reads here.
+// Start that Git directly, by its real path as the launcher does, because Git finds
+// its helpers from it. Without a selected directory, the launcher finds one.
+export function macosGit(developerDirectory = '/var/db/xcode_select_link') {
+  const executable = join(developerDirectory, 'usr/bin/git');
+  return lstatSync(executable, { throwIfNoEntry: false })?.isFile() ? realpathSync(executable) : 'git';
+}
+
+const findGit = { win32: windowsGit, darwin: macosGit }[process.platform] ?? (() => 'git');
 
 export function captureProcess(executable, args, { cwd, env, input, timeoutMs, maxBuffer }) {
   return Effect.callback(resume => {
@@ -67,7 +78,7 @@ export const git = (cwd, args, { patterns, timeoutMs = 5000, maxBuffer = maxOutp
     GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: windows ? 'NUL' : '/dev/null',
   };
   const input = patterns === undefined ? undefined : patterns.join('\n') + '\n';
-  return Effect.try(() => windows ? windowsGit() : 'git').pipe(
+  return Effect.try(() => findGit()).pipe(
     Effect.flatMap(executable => captureProcess(executable, ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
       cwd, env, input, timeoutMs, maxBuffer,
     })),

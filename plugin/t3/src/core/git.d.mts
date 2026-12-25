@@ -1,6 +1,7 @@
 import type * as Effect from 'effect/Effect';
 
 export function windowsGit(): string;
+export function macosGit(developerDirectory?: string): string;
 
 type ProcessError = Error & { code?: number | string; stdout?: string; stderr?: string };
 
