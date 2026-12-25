@@ -1,5 +1,6 @@
 plugin/t3/test/backgroundConsumer.test.mjs
 plugin/t3/test/captureEvidence.test.mjs
+plugin/t3/test/checkModels.test.mjs
 plugin/t3/test/checkoutRoot.test.mjs
 plugin/t3/test/checkoutRootRepos.test.mjs
 plugin/t3/test/citation.test.mjs

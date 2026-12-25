@@ -1,0 +1,163 @@
+// Checks every *.tla.ts model, then breaks each one on purpose. A rule that
+// survives its fault proves nothing, and neither does an action that never runs.
+//
+// `<name>.faults.mjs` beside `<name>.tla.ts` lists the faults:
+// `export default [{ name, file, find, replace, breaks }]`. `file` is relative
+// to the faults file and is the model or a source file it imports. `find` occurs
+// there exactly once, and `breaks` names the rule that must then fail. The
+// changed text is checked from memory, so the checkout is never written.
+//
+// A model and what it imports must use relative imports with an extension.
+// Only type imports may name a package.
+//
+// Run `node plugin/t3/tla/checkModels.mjs [directory...]`.
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
+import { basename, dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { inspect } from 'node:util';
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
+
+const MODEL = '.tla.ts';
+const FAULTS = '.faults.mjs';
+const IMPORT = /(?:\bfrom|\bimport)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g;
+
+const isFile = path => statSync(path, { throwIfNoEntry: false })?.isFile() === true;
+
+/** The model, every file it reaches by relative imports, and the manifests above them. */
+function sourcesOf(model) {
+  const files = new Map();
+  const add = path => {
+    if (files.has(path)) return;
+    const text = readFileSync(path, 'utf8');
+    files.set(path, text);
+    if (basename(path) === 'package.json') return;
+    for (let directory = dirname(path); directory !== dirname(directory); directory = dirname(directory)) {
+      if (isFile(join(directory, 'package.json'))) add(join(directory, 'package.json'));
+    }
+    for (const [, specifier] of text.matchAll(IMPORT)) {
+      const target = resolve(dirname(path), specifier);
+      // TypeScript source may be imported by the name of the JavaScript it becomes.
+      for (const candidate of [target, target.replace(/\.js$/, '.ts')]) {
+        if (isFile(candidate)) add(candidate);
+      }
+    }
+  };
+  add(model);
+  return files;
+}
+
+async function faultsOf(model) {
+  const path = model.slice(0, -MODEL.length) + FAULTS;
+  if (!isFile(path)) throw new Error(`has no faults file ${basename(path)}`);
+  const faults = (await import(pathToFileURL(path))).default;
+  if (!Array.isArray(faults) || !faults.length) throw new Error(`${basename(path)} lists no faults`);
+  for (const fault of faults) {
+    const missing = ['name', 'file', 'find', 'replace', 'breaks'].filter(key => typeof fault?.[key] !== 'string');
+    if (missing.length) throw new Error(`a fault in ${basename(path)} lacks ${missing.join(', ')}`);
+  }
+  return faults;
+}
+
+/** The report of a model that could not be checked at all. */
+const broken = why => ({ caught: 0, total: 0, problems: [why] });
+
+async function verify(model) {
+  const { check, compile } = await import('tla');
+  const sources = sourcesOf(model);
+  const run = async files => check({
+    ...await compile({ fileName: model, source: files.get(model), files }),
+    workers: 1,
+  });
+  const report = { states: undefined, caught: 0, total: 0, problems: [] };
+
+  const faults = await faultsOf(model);
+  report.total = faults.length;
+  const result = await run(sources);
+  if (result.status !== 'success') {
+    const why = result.violation?.name ?? inspect(result.failure, { depth: 4 });
+    report.problems.push(`the model itself fails with ${result.status}: ${why}`);
+    return report;
+  }
+  report.states = result.distinctStates;
+  if (result.distinctStates <= 2) {
+    report.problems.push(`explores only ${result.distinctStates} state(s), so its actions never ran`);
+  }
+
+  for (const fault of faults) {
+    const fail = why => report.problems.push(`fault "${fault.name}": ${why}`);
+    const file = resolve(dirname(model), fault.file);
+    const text = sources.get(file);
+    if (text === undefined) {
+      fail(`${fault.file} is neither the model nor a file it imports`);
+      continue;
+    }
+    const parts = text.split(fault.find);
+    if (parts.length !== 2) {
+      fail(`\`find\` occurs ${parts.length - 1} times in ${fault.file}, not exactly once`);
+      continue;
+    }
+    try {
+      const changed = await run(new Map(sources).set(file, parts.join(fault.replace)));
+      if (changed.status === 'invariant-violation' && changed.violation?.name === fault.breaks) report.caught += 1;
+      else if (changed.status === 'success') fail(`not caught, ${fault.breaks} still holds`);
+      else fail(`expected ${fault.breaks} to fail, got ${changed.status} ${changed.violation?.name ?? ''}`.trimEnd());
+    } catch (error) {
+      fail(`the changed model does not run: ${error.message}`);
+    }
+  }
+  return report;
+}
+
+function inWorker(model) {
+  return new Promise(done => {
+    const failed = why => done(broken(why));
+    const worker = new Worker(new URL(import.meta.url), { workerData: { model } });
+    worker.once('message', done);
+    worker.once('error', error => failed(error.message));
+    worker.once('exit', code => failed(`the checker stopped with exit code ${code}`));
+  });
+}
+
+async function main(directories) {
+  const models = [];
+  const orphans = [];
+  for (const directory of directories) {
+    const names = readdirSync(directory).sort();
+    for (const name of names) {
+      if (name.endsWith(MODEL)) models.push(join(directory, name));
+      if (name.endsWith(FAULTS) && !names.includes(name.slice(0, -FAULTS.length) + MODEL)) {
+        orphans.push(join(directory, name));
+      }
+    }
+  }
+  const shown = path => relative(process.cwd(), path);
+  let failed = orphans.length > 0 || models.length === 0;
+  for (const path of orphans) console.log(`FAIL ${shown(path)}: no model has this name`);
+  if (!models.length) console.log(`FAIL no ${MODEL} models in ${directories.map(shown).join(', ')}`);
+
+  let next = 0;
+  const drain = async () => {
+    while (next < models.length) {
+      const model = models[next++];
+      const { states, caught, total, problems } = await inWorker(model);
+      failed ||= problems.length > 0;
+      const counts = states === undefined ? '' : ` ${states} states, ${caught}/${total} faults caught`;
+      console.log([`${problems.length ? 'FAIL' : 'ok  '} ${shown(model)}:${counts}`,
+        ...problems.map(problem => `       ${problem}`)].join('\n'));
+    }
+  };
+  await Promise.all(Array.from({ length: availableParallelism() }, drain));
+  process.exitCode = failed ? 1 : 0;
+}
+
+if (!isMainThread) {
+  verify(workerData.model).then(
+    report => parentPort.postMessage(report),
+    error => parentPort.postMessage(broken(error.message)),
+  );
+} else {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const given = process.argv.slice(2);
+  await main(given.length ? given.map(path => resolve(path)) : [here, resolve(here, '../test/model')]);
+}

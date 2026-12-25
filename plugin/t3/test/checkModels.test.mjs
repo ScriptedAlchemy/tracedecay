@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+const runner = join(import.meta.dirname, '../tla/checkModels.mjs');
+const rule = 'export const next = (n: number) => (n < 3 ? n + 1 : n);\n';
+const model = `import { next } from './rule.ts';
+let n = 0;
+export const step = () => { n = next(n); };
+export const bounded = () => n <= 3;
+`;
+const fault = { name: 'the guard is one late', file: 'rule.ts', find: 'n < 3', replace: 'n < 4', breaks: 'bounded' };
+const faults = (...list) => `export default ${JSON.stringify(list)};\n`;
+
+/** Runs the real runner on a directory holding these files, and says whether it left them alone. */
+async function run(t, files) {
+  const directory = await mkdtemp(join(tmpdir(), 'check-models-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const [name, text] of Object.entries(files)) await writeFile(join(directory, name), text);
+  const result = spawnSync(process.execPath, [runner, directory], { encoding: 'utf8' });
+  for (const [name, text] of Object.entries(files)) assert.equal(await readFile(join(directory, name), 'utf8'), text, name);
+  return result;
+}
+
+test('a fault in an imported file is caught without changing that file', async t => {
+  const result = await run(t, { 'rule.ts': rule, 'count.tla.ts': model, 'count.faults.mjs': faults(fault) });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /count\.tla\.ts: 4 states, 1\/1 faults caught/);
+});
+
+const refused = {
+  'a model without a faults file': [{}, /has no faults file count\.faults\.mjs/],
+  'an empty faults file': [{ 'count.faults.mjs': faults() }, /lists no faults/],
+  'a fault that no rule catches': [
+    { 'count.faults.mjs': faults({ ...fault, replace: 'n < 2' }) }, /not caught, bounded still holds/],
+  'a fault that breaks another rule': [
+    { 'count.faults.mjs': faults({ ...fault, breaks: 'another' }) }, /expected another to fail, got invariant-violation bounded/],
+  'text to replace that is absent': [
+    { 'count.faults.mjs': faults({ ...fault, find: 'n < 9' }) }, /`find` occurs 0 times in rule\.ts/],
+  'text to replace that occurs twice': [
+    { 'count.faults.mjs': faults({ ...fault, find: 'number' }), 'rule.ts': `${rule}// number\n` }, /occurs 2 times/],
+  'a fault in a file the model does not import': [
+    { 'count.faults.mjs': faults({ ...fault, file: 'other.ts' }), 'other.ts': rule }, /neither the model nor a file it imports/],
+  'a model whose actions change nothing': [
+    { 'count.faults.mjs': faults(fault), 'rule.ts': 'export const next = (n: number) => n;\n' }, /explores only 1 state/],
+  'a faults file without its model': [
+    { 'count.faults.mjs': faults(fault), 'gone.faults.mjs': faults(fault) }, /gone\.faults\.mjs: no model has this name/],
+};
+
+for (const [name, [changed, message]] of Object.entries(refused)) {
+  test(`the run fails for ${name}`, async t => {
+    const result = await run(t, { 'rule.ts': rule, 'count.tla.ts': model, ...changed });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, message);
+  });
+}
