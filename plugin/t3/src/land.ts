@@ -180,14 +180,10 @@ export const keepLand = Effect.gen(function* () {
       return { before, preview, claim: preview.propose(id, files, now, more, member !== undefined) };
     });
     const { before, claim } = yield* draft;
-    let expects = claim !== before;
+    if (claim !== before) yield* everyoneHeard(coast);
     while (true) {
-      if (expects) yield* everyoneHeard(coast);
       const settled = yield* coast.lock.withPermits(1)(Effect.gen(function* () {
         const { before, preview, claim } = yield* draft;
-        // Another project can start while this one waits for the lock. It may hold the land drafted here.
-        expects = claim !== before;
-        if (expects && waitFor(coast, yield* Clock.currentTimeMillis) > 0) return;
         // An entrance stands on its own shore, so it has to know how much land that is.
         if (member && !before && files === undefined) return { refused: 'unavailable' } satisfies Settled;
         if (!written.has(record) && written.size >= maxPlaces) return { refused: 'unavailable' } satisfies Settled;
@@ -196,7 +192,13 @@ export const keepLand = Effect.gen(function* () {
         // Storage decides. The process learns of a claim only once it is durable.
         preview.adopt(id, claim);
         yield* save(record, claim, preview.mark, member);
+        // A project that started since the last wait can hold this land. Nobody has seen the claim yet, so it gives way.
+        if (claim !== before) yield* everyoneHeard(coast);
         land.adopt(id, claim);
+        if (land.get(id) !== claim) {
+          land.adopt(id, before);
+          return;
+        }
         if (next) places.set(record, { ...next, readable: true });
         for (const [id, inbox] of coast.workers) if (id !== projectId) Queue.offerUnsafe(inbox, 'coast');
         return { claim } satisfies Settled;

@@ -116,13 +116,34 @@ test('a project that starts while another one waits to settle is heard first', a
   start('old', stores.old, { archived: true, answers: new Promise(resolve => { answer = resolve; }) });
   await seconds(1);
   save();
-  await Promise.race(Object.values(claims));
   await seconds(20);
-  assert.equal(order.length, 1, 'The other newcomer waits for the land of `old`');
+  assert.deepEqual(order, [], 'Neither newcomer shows a place before `old` is heard');
   answer();
   const after = { one: await claims.one, two: await claims.two };
   apart({ ...after, old: before.old });
   for (const [name, claim] of Object.entries(after)) assert.deepEqual(await land(name), claim, 'A settled place does not move');
+});
+
+test('a new place that is still being saved gives way to land that a starting project holds', async t => {
+  for (const archived of [true, false]) {
+    const { stores, before } = await settled(t, 'old');
+    const { start, land } = await server(t);
+    let save, saving;
+    const begun = new Promise(resolve => { saving = resolve; }), saved = new Promise(resolve => { save = resolve; });
+    start('added', stores.added = empty(), { settling: () => { saving(); return saved; } });
+    const added = land('added');
+    await begun;
+    start('old', stores.old, { archived });
+    await seconds(1);
+    save();
+    apart({ added: await added, old: before.old });
+    assert.deepEqual(await land('added'), await added, 'The first place anyone saw is the one that stays');
+    // The saved record names that place too.
+    const next = await server(t);
+    next.start('added', stores.added);
+    next.start('old', stores.old, { archived });
+    assert.deepEqual(await next.land('added'), await added);
+  }
 });
 
 test('a project whose saved land cannot be read just now is waited for', async t => {

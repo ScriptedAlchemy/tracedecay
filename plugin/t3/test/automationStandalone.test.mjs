@@ -588,6 +588,30 @@ test('the CLI entry prints one typed result and its deadline interrupts and sett
   assert.deepEqual([refused.code, refused.stdout], [1, { state: 'refused', refusal: 'uncertain-unacknowledged' }]);
 });
 
+test('a scheduler that starts before the first capture grant follows the history the grant creates, and no other', { timeout: 30_000 }, async t => {
+  const s = scratch(t);
+  const { history, call } = historyFixture(s);
+  const key = { provider: 'codex', sessionId: 'first' };
+  s.configure({ jobs: [] });
+  let sends = 0;
+  const generators = { codex: { content: async () => ({ text: 'run ' + ++sends, billing: 'charged' }) } };
+  const abort = new AbortController();
+  const stopped = Effect.runPromise(standaloneAutomationProgram({ ...s.paths, history, generators }, { operation: 'tick' }, 1_000), { signal: abort.signal }).catch(() => {});
+  t.after(async () => { abort.abort(); await stopped; });
+  await sleep(300);
+  await call({ ...key, operation: 'capture-grant' });
+  s.configure();
+  for (let i = 0; sends === 0 && i < 100; i++) await sleep(100);
+  assert.equal(sends, 1, 'The scheduler kept refusing the history');
+  // The history stays bound. A copy at the same path is another one.
+  const replacement = join(s.dir, 'replacement.sqlite');
+  writeFileSync(replacement, readFileSync(history.file), { mode: 0o600 });
+  renameSync(replacement, history.file);
+  s.configure({ jobs: [nightly({ id: 'second', output: 'second.md' })] });
+  await sleep(2_500);
+  assert.equal(sends, 1);
+});
+
 test('a killed holder blocks other writers until its lease lapses, and its lost run is recovered, never repeated', { timeout: 30_000 }, async t => {
   const s = scratch(t);
   s.configure();
