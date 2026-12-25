@@ -773,15 +773,15 @@ test('revocation and erasure discard abandoned hook deliveries before regrant', 
   }
 });
 
-// Runs `release` once, at the first statement that finds the database busy.
-const onBusy = (t, statement, release) => {
+// The journal can set pragmas in the same exec call as BEGIN IMMEDIATE.
+const onBusy = (t, file, statement, release) => {
   const { exec } = DatabaseSync.prototype;
   let released = false;
   const mock = t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
     try {
       return exec.call(this, sql);
     } catch (error) {
-      if (!released && error.errcode === 5 && sql === statement) {
+      if (!released && error.errcode === 5 && this.location() === file && sql.endsWith(statement)) {
         released = true;
         release();
       }
@@ -833,7 +833,7 @@ test('withdrawal waits for an overlapping hook, then denies it and clears its ma
       await new Promise(done => setTimeout(done, 10));
     }
     assert.equal(pendingMarkers(history), 1);
-    const restore = onBusy(t, 'COMMIT', () => writeFileSync(gate, ''));
+    const restore = onBusy(t, history, 'COMMIT', () => writeFileSync(gate, ''));
     let result;
     try {
       result = await Effect.runPromise(Effect.scoped(conversationHistory(history, { ...session, operation }, checkout)));
@@ -866,7 +866,7 @@ test('withdrawal waits for a hook that is briefly using the journal', async t =>
     const busy = new DatabaseSync(history + '.hooks');
     t.after(() => busy.isOpen && busy.close());
     busy.exec('BEGIN IMMEDIATE');
-    const restore = onBusy(t, 'PRAGMA secure_delete=ON; BEGIN IMMEDIATE', () => busy.close());
+    const restore = onBusy(t, history + '.hooks', 'BEGIN IMMEDIATE', () => busy.close());
     const result = await Effect.runPromise(Effect.scoped(conversationHistory(history, { ...session, operation }, checkout)));
     assert.equal(restore(), true, 'the first cleanup found the journal busy');
     assert.deepEqual(result, operation === 'erase' ? { erased: 1 } : { state: 'disabled', cursor });
