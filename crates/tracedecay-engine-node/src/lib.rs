@@ -7,7 +7,7 @@ use napi::bindgen_prelude::{Array, AsyncTask, JsObjectValue, Object};
 use napi::{Env, Error, JsString, Result, Status, Task};
 use napi_derive::napi;
 use tracedecay_code_index::parallelism::{
-    CodeIndexWorkerRuntimeV1, EnteredCodeIndexWorkerRuntimeV1,
+    CodeIndexWorkerRuntimeV1, EnteredCodeIndexWorkerRuntimeV1, install,
 };
 use tracedecay_code_index::production::{
     CodeIndexExecutionControlV1, CodeIndexInterruptionV1, CodeIndexProductionErrorV1,
@@ -167,14 +167,11 @@ impl EngineState {
         control: &Control,
     ) -> Result<(Generation, Indexed)> {
         let _entered = self.enter_workers(CodeIndexWorkerSelectionV1::Exact { workers: 1 })?;
-        build_generation(
-            &self.scope,
-            files,
-            commit,
-            self.generation.as_ref(),
-            resident_memory(),
-            control,
-        )
+        // Stay on the worker. libuv would run each build on any of its threads,
+        // and every one of them would keep its own scratch memory.
+        let (scope, previous) = (&self.scope, self.generation.as_ref());
+        install(|| build_generation(scope, files, commit, previous, resident_memory(), control))
+            .map_err(native_error)?
     }
 }
 
@@ -187,9 +184,8 @@ fn resident_memory() -> &'static Arc<ProcessResidentMemoryV1> {
 }
 
 impl Drop for EngineState {
-    // The last owner runs this: `close()`, or the job it interrupted. glibc
-    // keeps freed index pages in per-thread arenas, so an idle host would hold
-    // its largest build until exit.
+    // The last owner runs this: `close()`, or the job it interrupted. An idle
+    // host would otherwise hold its largest build until exit.
     fn drop(&mut self) {
         let indexed = self.runtime.take().is_some();
         self.generation = None;
@@ -516,11 +512,8 @@ pub struct IndexJob {
     commit: Option<CommitId>,
 }
 
-impl Task for IndexJob {
-    type Output = Indexed;
-    type JsValue = Indexed;
-
-    fn compute(&mut self) -> Result<Self::Output> {
+impl IndexJob {
+    fn build(&mut self) -> Result<Indexed> {
         let job = &self.job;
         let (mut engine, next, indexed) = job.control.run(|| {
             let mut engine = job.engine.lock().map_err(native_error)?;
@@ -533,6 +526,19 @@ impl Task for IndexJob {
         })?;
         engine.generation = Some(next);
         Ok(indexed)
+    }
+}
+
+impl Task for IndexJob {
+    type Output = Indexed;
+    type JsValue = Indexed;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let indexed = self.build();
+        // glibc keeps the pages this job freed for later allocations. A failed
+        // build frees as much as a published one.
+        let _ = release_process_allocator_memory_v1();
+        indexed
     }
 
     fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
