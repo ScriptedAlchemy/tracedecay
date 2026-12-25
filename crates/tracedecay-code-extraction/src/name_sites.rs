@@ -1003,11 +1003,10 @@ mod tests {
             Export::Private
         );
         assert_eq!(look("a.c", "int it(void) { return 0; }").0, public);
-        assert_eq!(
+        assert!(
             look("A.java", "class A {\n@Bean\nprivate void it() {}\n}")
                 .1
-                .contains("Bean"),
-            true
+                .contains("Bean")
         );
         assert_eq!(look("a.zig", "fn it() {}").0, public);
     }

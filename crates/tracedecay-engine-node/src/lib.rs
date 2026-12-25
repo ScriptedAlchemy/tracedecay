@@ -389,6 +389,7 @@ impl CodeEngine {
     #[napi(
         ts_args_type = "operation: string, depth: number, sources: Array<{ path: string; source: string }>, root: string, others: Array<string>, path?: string, name?: string, filter?: { line?: number; ranges?: Array<{ start: number; end: number }>; to?: { path?: string; name: string; line?: number } }"
     )]
+    #[allow(clippy::too_many_arguments)]
     pub fn account(
         &self,
         operation: JsString<'_>,

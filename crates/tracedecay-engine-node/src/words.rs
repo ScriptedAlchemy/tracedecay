@@ -397,9 +397,7 @@ pub(crate) fn read(path: &Path) -> Contents {
 
 fn decode(bytes: Vec<u8>) -> Contents {
     let wide = |unit: fn([u8; 2]) -> u16| {
-        let units = bytes[2..]
-            .chunks_exact(2)
-            .map(|pair| unit([pair[0], pair[1]]));
+        let units = bytes[2..].as_chunks::<2>().0.iter().copied().map(unit);
         char::decode_utf16(units)
             .map(|next| next.unwrap_or(char::REPLACEMENT_CHARACTER))
             .collect()
