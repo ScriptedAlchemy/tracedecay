@@ -28,6 +28,7 @@ import { standaloneAutomationCli, standaloneAutomationProgram } from './src/stan
 import { makeSourceLookup, readCheckoutFile } from './src/core/codeSource.ts';
 import { makeReadPolicy } from './src/core/readPolicy.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
+import { hookProviders } from './src/core/hookProviders.ts';
 import { describeOperations, operations, options, usageText } from './src/core/cliOperations.ts';
 import { openEditorSources } from './src/core/lspSource.ts';
 import { standaloneCommand } from './src/core/standaloneServerInfo.ts';
@@ -518,7 +519,26 @@ export const standaloneAutomation = asPromise(options => {
 const conversationInput = signal => readStdin(signal, conversationFrameBytes, invalidInput);
 
 const streams = { stdout: process.stdout, stderr: process.stderr };
-const usage = message => runCli(Effect.fail(new UsageError({ message: 'Usage: ' + message })), streams);
+// Hosts can still hold hooks the Rust application registered. They read exit
+// status 2, a usage error, as a decision to block the prompt or the stop.
+const retiredHook = /^hook-[a-z-]+$/;
+const usage = message => retiredHook.test(process.argv[2])
+  ? runCli(Effect.fail({ reason: 'retired-command', diagnostic: { recovery: 'The Rust application registered this hook. ' +
+    'This version does not have the command, so nothing was recorded. Remove this hook from the host, then register the current one. See ' +
+    'https://github.com/ScriptedAlchemy/tracedecay/blob/master/docs/USER-GUIDE.md#upgrade-from-the-rust-application' } }),
+  { ...streams, stdout: process.stderr })
+  : runCli(Effect.fail(new UsageError({ message: 'Usage: ' + message })), streams);
+
+// Only the host knows whether it runs its hooks. The cursor counts what arrived.
+function captureNotice({ operation, provider }, { cursor }) {
+  const unverified = provider === 'codex'
+    ? 'Codex hook registration and trust are unverified. Review disabled or modified hooks in /hooks and compare'
+    : 'Whether the host runs its hooks is unverified. Compare';
+  const silent = operation === 'capture-status' && cursor === 0
+    ? ' No event has been recorded for this session. If it has finished a turn since the grant, its hooks do not reach this history. ' +
+      'Check that the host runs them, finds tracedecay on its PATH and sets TRACEDECAY_HOOK_HISTORY to this file.' : '';
+  return `Capture consent is enabled. ${unverified} the capture-status cursor before and after a turn.${silent}`;
+}
 
 async function main() {
   let parsed;
@@ -591,11 +611,9 @@ async function main() {
       const frame = yield* Effect.tryPromise({ try: conversationInput, catch: invalidInput });
       const request = yield* decodeHistoryFrame(frame);
       const result = yield* conversation({ root, history, request });
-      if (request.provider === 'codex' && result.state === 'enabled' &&
-          (request.operation === 'capture-grant' || request.operation === 'capture-status')) {
-        console.warn('Capture consent is enabled. Codex hook registration and trust are unverified. ' +
-          'Review disabled or modified hooks in /hooks and compare the capture-status cursor before and after a turn.');
-      }
+      if (hookProviders.includes(request.provider) && result.state === 'enabled' &&
+          (request.operation === 'capture-grant' || request.operation === 'capture-status'))
+        console.warn(captureNotice(request, result));
       return result;
     });
     return runCli(Effect.scoped(program), streams);

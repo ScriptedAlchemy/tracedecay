@@ -304,6 +304,7 @@ nor its recovery text quotes the event.
 | `storage-failed` | The accepted event could not be written | Yes, after checking free space and file access |
 | `cancelled` | The host stopped the hook | Yes. `stale` then means it had already committed |
 | `stale` | The event is already recorded, or the history changed meanwhile | Check `capture-status` first |
+| `retired-command` | The Rust application registered this hook. [Remove it](../../docs/USER-GUIDE.md#upgrade-from-the-rust-application) | No |
 | `denied`, `invalid-input` | No consent for this session and checkout, or an event this provider does not send | No |
 
 Hosts kill most hooks after five seconds. A hook stops waiting for other writers
