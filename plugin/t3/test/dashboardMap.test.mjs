@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
-import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { closeSync, constants, existsSync, openSync, statSync } from 'node:fs';
+import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, describe, test } from 'node:test';
+import { setTimeout as pause } from 'node:timers/promises';
+import { gunzipSync } from 'node:zlib';
 import * as Effect from 'effect/Effect';
+import { bundleWorker } from '../bundleWorker.mjs';
 import { dashboardLand, defaultMapFile } from '../src/core/dashboardLand.ts';
 import { installDashboard, installStandalone, isolatedHome, openDashboard } from './standaloneFixture.mjs';
 
@@ -22,6 +25,8 @@ before(async () => {
   scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-dashboard-map-')));
   install = await installStandalone(scratch);
   await installDashboard(install);
+  // The shipped worker. Its source also loads modules that the staged files leave out.
+  await writeFile(join(install.root, 'plugin/t3/engine.mjs'), await bundleWorker({ externalEffect: true }));
 });
 after(async () => {
   await rm(scratch, { recursive: true, force: true });
@@ -75,7 +80,7 @@ async function world(t, names) {
       }
       return found;
     };
-    return { ...dashboard, rows, projects, grant, place, files, async map() {
+    return { ...dashboard, ask, rows, projects, grant, place, files, async map() {
       const map = {};
       for (const name of Object.keys(rows)) map[name] = { ...await place(name), files: await files(name) };
       return map;
@@ -386,5 +391,196 @@ describe('the saved map', { concurrency: 3 }, () => {
     assert.ok(size < 80 * 1024 * 1024, String(size));
     for (let i = 0; i < 3; i++) await add8(i);
     assert.ok(statSync(file).size <= size * 1.02);
+  });
+});
+
+/**
+ * Two linked worktrees of one repository, `left` and `right`. They hold the
+ * same paths, and every body names its own side.
+ */
+async function worktrees(t) {
+  const made = await world(t, ['left']);
+  const { temp, roots, git, launch } = made;
+  roots.right = join(temp, 'right');
+  const pipe = name => join(temp, name + '.pipe');
+  const source = side => `export function ${side}Only(value: unknown) { return value; }\n`;
+  git('left', 'config', 'extensions.worktreeConfig', 'true');
+  git('left', 'worktree', 'add', '-q', '-b', 'topic', roots.right);
+  for (const side of ['left', 'right']) {
+    const files = {
+      'src/app.ts': `import { ${side}Only } from './part.ts';\nexport function entry() { return ${side}Only(1); }\n`,
+      'src/part.ts': source(side), 'data.bin': Buffer.from([0, 1]),
+      ...Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`note${i}.md`, side])),
+    };
+    await mkdir(join(roots[side], 'src'));
+    for (const [path, body] of Object.entries(files)) await writeFile(join(roots[side], path), body);
+    await symlink(temp, join(roots[side], 'outside'));
+    git(side, 'add', '.');
+    git(side, 'commit', '-qm', 'one side');
+    git(side, 'config', '--worktree', 'core.excludesFile', pipe(side));
+  }
+  const dashboard = await launch('left', ['right']);
+  const { ask, request, rows } = dashboard;
+  const paths = ['src/app.ts', 'src/part.ts'];
+  const body = { path: 'src/part.ts', startLine: 1, endLine: 1 };
+  const inputs = head => ({ directory: { directory: '', offset: 0, branches: false }, routes: { head, paths },
+    file: { head, ...body }, places: { head, path: 'src/app.ts' }, land: {} });
+  /** One answer about a worktree, without the time it was given. */
+  const see = async (side, name, head) => {
+    const { observedAt, ...answer } = await ask(name, { ...rows[side], ...inputs(head)[name] });
+    assert.deepEqual([answer.projectId, answer.checkoutId], [rows[side].projectId, rows[side].checkoutId]);
+    if (name !== 'places') return answer;
+    const room = Buffer.from(answer.data, 'base64');
+    return { ...answer, data: (answer.gzip ? gunzipSync(room) : room).toString() };
+  };
+  const view = async side => {
+    const answers = { directory: await see(side, 'directory') };
+    for (const name of ['routes', 'file', 'places', 'land']) answers[name] = await see(side, name, answers.directory.head);
+    return answers;
+  };
+  /**
+   * Starts a request and returns once it waits halfway through reading `side`,
+   * after its first access check. Only that worktree excludes files by this
+   * pipe, and Git cannot open a pipe that nobody writes to. The returned
+   * function lets Git go on and gives the late answer.
+   */
+  const hold = async (side, start) => {
+    execFileSync('mkfifo', [pipe(side)]);
+    let early;
+    const answer = start().finally(() => { early = true; });
+    const listing = new RegExp(`^\\s*${dashboard.pid}\\s.*--exclude-standard`, 'm');
+    while (!listing.test(execFileSync('ps', ['-axo', 'ppid=,args='], { encoding: 'utf8' }))) {
+      if (early) assert.fail('The answer did not wait: ' + JSON.stringify(await answer));
+      await pause(5);
+    }
+    return async () => {
+      assert.ok(!early, 'The read was still held');
+      const opened = pipe(side) + '.open';
+      await rename(pipe(side), opened);
+      // This fails unless Git is waiting at the other end.
+      closeSync(openSync(opened, constants.O_WRONLY | constants.O_NONBLOCK));
+      await rm(opened);
+      return answer;
+    };
+  };
+  return { ...made, dashboard, ask, request, rows, paths, body, inputs, source, see, view, hold };
+}
+const denied = { status: 403, body: { state: 'denied' } }, stale = { status: 409, body: { state: 'stale' } };
+
+describe('two worktrees of one repository', { concurrency: 3, skip: !posix && 'A read is held by a pipe' }, () => {
+  test('pages, routes and sources belong to the worktree they name, and to its revision', async t => {
+    const { roots, git, ask, request, rows, paths, body, source, view } = await worktrees(t);
+    assert.equal(rows.left.projectId, rows.right.projectId);
+    assert.notEqual(rows.left.checkoutId, rows.right.checkoutId);
+    const both = { left: await view('left'), right: await view('right') };
+    for (const [side, other] of [['left', 'right'], ['right', 'left']]) {
+      const { directory: page, routes, file } = both[side], at = rows[side], { head } = page;
+      assert.doesNotMatch(JSON.stringify(both[side]), new RegExp(other));
+
+      assert.equal(head, git(side, 'rev-parse', 'HEAD').trim());
+      const count = git(side, 'ls-files').trim().split('\n').length;
+      assert.deepEqual([page.entries.length, page.coverage], [12, { files: count, entries: page.total, partial: false }]);
+      const last = await ask('directory', { ...at, directory: '', branches: false, ...page.next });
+      assert.deepEqual([last.generation, last.head, last.next], [page.generation, head, null]);
+      assert.equal(new Set([...page.entries, ...last.entries].map(entry => entry.path)).size, page.total);
+      // The place reached in one worktree is not a place in the other.
+      assert.deepEqual(await request('directory', { ...rows[other], directory: '', branches: false, ...page.next }), stale);
+
+      const nodes = new Map(routes.nodes.map(node => [node.id, node]));
+      const symbol = file.symbols.find(row => row.qualifiedName === `src/part.ts::${side}Only`);
+      const roads = routes.edges.map(({ source, target, kind, authority }) => [nodes.get(source).path, nodes.get(target).path, target === symbol.id, kind, authority]);
+      assert.deepEqual(roads.sort(), [
+        ['src/app.ts', 'src/part.ts', false, 'imports', 'module_resolved'],
+        ['src/app.ts', 'src/part.ts', true, 'calls', 'name_resolved'],
+        ['src/app.ts', 'src/part.ts', true, 'imports', 'name_resolved'],
+      ]);
+      assert.equal(routes.head, head);
+      // Static evidence only: no field holds an agent, a journey or a run.
+      assert.deepEqual(Object.keys(routes).sort(),
+        ['buildings', 'checkoutId', 'coverage', 'edges', 'generation', 'head', 'nodes', 'projectId', 'state']);
+      assert.ok(routes.coverage.limitations.some(text => /do not record agent travel/.test(text)));
+      for (const query of [{ head: both[other].directory.head }, { head, generation: both[other].routes.generation }])
+        assert.deepEqual(await request('routes', { ...at, paths, ...query }), stale);
+      assert.deepEqual(await request('routes', { ...at, head, paths: ['data.bin'] }), { status: 409, body: { state: 'unavailable' } });
+
+      assert.deepEqual([file.text, file.digest, symbol.startLine, symbol.endLine, file.coverage.state],
+        [source(side), createHash('sha256').update(source(side)).digest('hex'), 1, 1, 'indexed']);
+      const door = { ...body, head, digest: file.digest };
+      for (const { id: edgeId } of routes.edges) {
+        const route = { paths, head, generation: routes.generation, edgeId };
+        assert.equal((await ask('file', { ...at, ...door, route })).text, source(side));
+        // A road leads only to its own end, and only in its own worktree.
+        assert.deepEqual(await request('file', { ...at, ...door, path: 'src/app.ts', digest: undefined, route }), stale);
+        assert.deepEqual(await request('file', { ...rows[other], ...body, head: both[other].directory.head, route: { ...route, head: both[other].directory.head } }), stale);
+      }
+      for (const [path, state, reason] of [['data.bin', 'unsupported', 'binary'], ['outside', 'boundary', 'outside'], ['gone.ts', 'boundary', 'missing']])
+        assert.partialDeepStrictEqual(await ask('file', { ...at, ...body, head, path }), { state, reason, path });
+    }
+    // An edit without a commit keeps the revision, so the generation has to refuse it.
+    const { directory: { head }, routes: { generation } } = both.right;
+    await writeFile(join(roots.right, 'src/part.ts'), source('edited'));
+    assert.deepEqual(await request('routes', { ...rows.right, head, paths, generation }), stale);
+    assert.deepEqual(await view('left'), both.left);
+  });
+
+  test('switching projects while a read waits, and editing its file, mixes nothing', async t => {
+    const { roots, rows, request, paths, body, source, see, view, hold } = await worktrees(t);
+    const left = await view('left'), right = await view('right');
+    const { head } = right.directory, at = rows.right;
+    let edits = 0;
+    const cases = {
+      directory: [{ directory: 'src', offset: 0, branches: false }, answer => answer.entries.some(entry => entry.path === `src/edit${edits}.ts`)],
+      places: [{ head, path: 'src/part.ts' }, answer => Buffer.from(answer.data, 'base64').includes(`edit${edits}Only`)],
+      file: [{ head, ...body }, answer => answer.text === source('edit' + edits)],
+      // These name the bytes that the page already shows.
+      'file with its digest': [{ head, ...body, digest: right.file.digest }],
+      'routes with their generation': [{ head, paths, generation: right.routes.generation }],
+    };
+    for (const [name, [input, current]] of Object.entries(cases)) await t.test(name, async () => {
+      await writeFile(join(roots.right, 'src/part.ts'), source('right'));
+      const [method] = name.split(' ');
+      const release = await hold('right', () => request(method, { ...at, ...input }));
+      // The other worktree answers meanwhile, exactly as before.
+      assert.deepEqual(await see('left', method, left.directory.head), left[method]);
+      edits++;
+      await writeFile(join(roots.right, 'src/part.ts'), source('edit' + edits));
+      await writeFile(join(roots.right, `src/edit${edits}.ts`), '');
+      const late = await release();
+      if (!current) return assert.deepEqual(late, stale);
+      assert.equal(late.status, 200, JSON.stringify(late.body));
+      assert.deepEqual([late.body.projectId, late.body.checkoutId], [at.projectId, at.checkoutId]);
+      assert.ok(current(late.body), 'The late answer holds the edit: ' + JSON.stringify(late.body));
+      assert.doesNotMatch(JSON.stringify(late.body) + Buffer.from(late.body.data ?? '', 'base64'), /left/);
+      assert.deepEqual(await view('left'), left);
+    });
+  });
+
+  test('access withdrawn while a read waits leaves only a refusal', async t => {
+    const { dashboard, rows, request, inputs, see, view, hold } = await worktrees(t);
+    const left = await view('left'), right = await view('right');
+    const { head } = right.directory, at = rows.right;
+    const cases = { ...inputs(head), land: { more: true } };
+    const names = Object.keys(cases);
+    for (const [i, name] of names.entries()) await t.test(name, async () => {
+      await dashboard.grant({ right: 'active' });
+      const release = await hold('right', () => request(name, { ...at, ...cases[name] }));
+      // Archiving a row and removing it both withdraw the checkout.
+      await dashboard.grant(i % 2 ? {} : { right: 'archived' });
+      assert.deepEqual(Object.keys(await dashboard.projects()), ['left']);
+      // Its settled land does not wait for the land that is being counted.
+      assert.deepEqual(await see('left', name, left.directory.head), left[name]);
+      assert.deepEqual(await release(), denied);
+      for (const other of names) assert.deepEqual(await request(other, { ...at, ...cases[other] }), denied);
+      assert.deepEqual(await view('left'), left);
+      // Nothing that the refused read worked out was kept, such as more land.
+      await dashboard.grant({ right: 'active' });
+      assert.deepEqual(await view('right'), right);
+    });
+    await t.test('the list of projects', async () => {
+      const release = await hold('left', () => request('projects', {}));
+      await dashboard.grant({ right: 'archived' });
+      const { status, body } = await release();
+      assert.deepEqual([status, body.map(row => row.label)], [200, ['left']]);
+    });
   });
 });

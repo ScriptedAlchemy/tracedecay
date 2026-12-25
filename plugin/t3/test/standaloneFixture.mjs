@@ -148,6 +148,6 @@ export async function openDashboard(t, { cli, env }, scratch, args, { shell } = 
       headers: { Origin: url.origin, Authorization: 'Bearer ' + url.hash.slice(1), 'Content-Type': 'application/json' } });
     return { status: response.status, body: await response.json() };
   };
-  return { request, close, page: () => fetch(url.origin).then(response => response.text()),
+  return { pid: child.pid, request, close, page: () => fetch(url.origin).then(response => response.text()),
     notices: () => stderr.split('\n').filter(Boolean).map(row => JSON.parse(row)) };
 }
