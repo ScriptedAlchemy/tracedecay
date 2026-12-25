@@ -547,8 +547,9 @@ uses in-memory text for open documents, including new files. It checks path
 policy before reading an editor buffer. Closing the document returns future
 queries to the saved file. A changed revision or lost update can yield
 `ContentModified` (−32801). After a ranged change, send the full text again.
-Restart the session after an oversized notification. File reads can return
-`RequestFailed` (−32803) with `policy` set to `ignored`, `outside` or `missing`.
+Restart the session after an oversized notification or one that is not valid
+JSON-RPC. File reads can return `RequestFailed` (−32803) with `policy` set to
+`ignored`, `outside` or `missing`.
 Use `$/cancelRequest` to interrupt a query. Send `shutdown` followed by
 `exit` for a successful exit. An early `exit` returns status 1.
 

@@ -142,6 +142,25 @@ export function dashboardLand(
 ) {
   const sources = (['map', 'history'] as const).flatMap(role => files[role] === undefined ? [] : [{ role, file: files[role] }]);
   const failed = new Set<Role>();
+  /**
+   * What the map file held when it refused a save, by record: the places under
+   * '', the lots of a repository under its map. The copy in --history is ahead
+   * for as long as the map file still holds that. After any other save the map
+   * file wins, or this dashboard would undo what another one saved there.
+   */
+  const refused = new Map<string, string | undefined>();
+  const inOrder = (stores: readonly Store[], record: string, held: (store: Store) => string | undefined) => {
+    const behind = (store: Store) => !store.commit ||
+      store.role === 'map' && refused.has(record) && refused.get(record) === held(store);
+    return [...stores].sort((a, b) => Number(behind(a)) - Number(behind(b)));
+  };
+  /** Remember a map file that missed a save, unless it had already fallen out of step with what was saved. */
+  const noteRefusal = (stores: readonly Store[], kept: ReadonlySet<Store>, record: string, held: (store: Store) => string | undefined) => {
+    const map = stores.find(({ role }) => role === 'map');
+    if (!map) return;
+    if (kept.has(map)) refused.delete(record);
+    else if (stores[0] && held(stores[0]) === held(map)) refused.set(record, held(map));
+  };
   // Checkouts of one process would otherwise compete for the writer lock.
   const turn = Semaphore.makeUnsafe(1);
 
@@ -183,18 +202,17 @@ export function dashboardLand(
         if (Option.isSome(identity)) opened.add(identity.value);
         if (store) stores.push(store);
       }
-      // A file that cannot be written falls behind the one that can.
-      return yield* work(stores.sort((a, b) => Number(failed.has(a.role)) - Number(failed.has(b.role))));
+      return yield* work(stores);
     })).pipe(
       Effect.retry({ while: error => error.reason === 'conflict' || error.reason === 'stale',
         times: 40, schedule: Schedule.spaced(50).pipe(Schedule.jittered) }),
       turn.withPermits(1));
-  /** Whether any file now holds the change. */
+  /** The files that now hold the change. */
   const save = Effect.fn('TraceDecay.saveMap')(function* (stores: readonly Store[], change: (store: Store) => void) {
-    let kept = false;
+    const kept = new Set<Store>();
     for (const store of stores) if (store.commit) {
       const written = sql(() => { store.db.exec(decisionTable); change(store); }).pipe(Effect.andThen(store.commit), Effect.as(true));
-      kept = (yield* unlessUsable(store.role, written, Effect.succeed(false))) || kept;
+      if (yield* unlessUsable(store.role, written, Effect.succeed(false))) kept.add(store);
     }
     return kept;
   });
@@ -202,20 +220,23 @@ export function dashboardLand(
     db.prepare(`INSERT INTO tracedecay_decisions (project, revision, path, record) VALUES (?,?,?,?)
       ON CONFLICT (project, revision) DO UPDATE SET record=excluded.record`).run(landProject, revision, path, record);
 
+  const placesIn = ({ places }: Store) => JSON.stringify([...places]);
   /** Plan against the places saved now. Places this dashboard serves go last, as the most recently opened. */
-  const settle = (plan: (saved: SavedLand) => SavedLand) => locked(stores => Effect.gen(function* () {
+  const settle = (plan: (saved: SavedLand) => SavedLand) => locked(files => Effect.gen(function* () {
+    const stores = inOrder(files, '', placesIn);
     const planned = [...plan(stores.reduce((known, { places }) => keepShown(known, places), nothing))];
     // Members of an opened folder join while the dashboard runs.
     const own = new Set(checkouts.map(({ placeId }) => placeId));
     const mine = planned.filter(([id]) => own.has(id)), others = planned.filter(([id]) => !own.has(id));
     const places = [...others.slice(Math.max(0, planned.length - placesLimit)), ...mine];
-    yield* save(stores, store => {
+    const kept = yield* save(stores, store => {
       const record = JSON.stringify({ ...store.whole, format: 1, places: places.map(([id, place]) => {
         const [, saved, ...rest] = store.rows?.get(id) ?? [];
         return [id, claimOver(saved, place), ...rest];
       }) });
       if (store.record !== record) put(store.db, placesRevision, '', record);
     });
+    noteRefusal(stores, kept, '', placesIn);
     return new Map(places) as SavedLand;
   }));
 
@@ -227,16 +248,17 @@ export function dashboardLand(
   const opened = new Set<string>();
   /** The lots that stand, and the files whose own copy can be read and so replaced. */
   const savedLots = Effect.fn('TraceDecay.savedLots')(function* (stores: readonly Store[], mapId: string) {
-    const readable: Store[] = [];
-    let saved: Lots | undefined;
+    const held = new Map<Store, Lots | undefined>();
     for (const store of stores) {
       const lots = yield* unlessUsable(store.role, Effect.map(readLots(store.db, mapId, worktrees.get(mapId) ?? []), Option.fromNullishOr), Effect.succeed(undefined));
       if (!lots) continue;
-      readable.push(store);
-      saved ??= Option.getOrUndefined(lots);
+      held.set(store, Option.getOrUndefined(lots));
     }
+    const stampOf = (store: Store) => held.get(store)?.stamp;
+    const readable = inOrder([...held.keys()], mapId, stampOf);
+    const saved = readable.map(store => held.get(store)).find(lots => lots !== undefined);
     const mine = unwritten.get(mapId);
-    return { saved, readable, lots: mine && mine.from === saved?.stamp ? mine.lots : saved };
+    return { saved, readable, stampOf, lots: mine && mine.from === saved?.stamp ? mine.lots : saved };
   });
   const putLots = (db: DatabaseSync, mapId: string, record: string) => {
     const { newest } = db.prepare('SELECT max(revision) AS newest FROM tracedecay_decisions WHERE project=?').get(landProject)!;
@@ -263,11 +285,12 @@ export function dashboardLand(
        * have changed since. The caller plans again from the ones that stand.
        */
       save: (mapId: string, map: LastingMap, base: string | undefined, signal: AbortSignal) => Effect.runPromise(locked(stores => Effect.gen(function* () {
-        const { saved, readable, lots } = yield* savedLots(stores, mapId);
+        const { saved, readable, stampOf, lots } = yield* savedLots(stores, mapId);
         if (lots?.stamp !== base && lots?.stamp !== map.stamp) return false;
         const record = packMap(map);
         const kept = yield* save(readable, ({ db }) => putLots(db, mapId, record));
-        if (kept) unwritten.delete(mapId);
+        noteRefusal(readable, kept, mapId, stampOf);
+        if (kept.size) unwritten.delete(mapId);
         else unwritten.set(mapId, { from: saved?.stamp, lots: { stamp: map.stamp, map } });
         return true;
       })), { signal }),

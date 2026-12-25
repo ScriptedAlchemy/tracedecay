@@ -18,7 +18,7 @@ import { dashboardLand, defaultMapFile } from './src/core/dashboardLand.ts';
 import { dashboardProjectMethods } from './src/core/dashboardProjectData.mjs';
 import { openDashboardProjects } from './src/core/dashboardProjects.ts';
 import { checkoutIdentity, verifyQueryCheckout } from './src/core/standaloneIdentity.ts';
-import { acquireQueryReader, openStandaloneQuerySession } from './src/core/standaloneQuerySession.ts';
+import { acquireQueryReader, openRetained, openStandaloneQuerySession } from './src/core/standaloneQuerySession.ts';
 import { deadlineMs } from './src/core/deadline.ts';
 import { makeReads, standaloneReads } from './src/core/readLimits.ts';
 import { runCli, UsageError } from './src/core/exitStatus.ts';
@@ -145,8 +145,9 @@ const openSessions = 8;
 export const checkoutSessions = Effect.fn('TraceDecay.checkoutSessions')(function* (projects, saved, budget) {
   const owner = yield* Effect.scope;
   const sessions = new Map();
-  const open = Effect.fn('TraceDecay.openCheckoutSession')(function* (root) {
-    const { checkoutId, mapId, git, projectFolder } = projects.checkouts.findLast(row => row.root === root);
+  const open = Effect.fn('TraceDecay.openCheckoutSession')(function* ({ root, checkoutId }) {
+    // Repositories can take turns at one path, and one that returns keeps its row.
+    const { mapId, git, projectFolder } = projects.checkouts.find(row => row.checkoutId === checkoutId);
     const held = sessions.get(root);
     sessions.delete(root);
     if (held?.checkoutId === checkoutId) {
@@ -159,7 +160,9 @@ export const checkoutSessions = Effect.fn('TraceDecay.checkoutSessions')(functio
     const scope = yield* Scope.fork(owner);
     const session = { checkoutId, scope, active: 0 };
     session.use = yield* Scope.provide(openStandaloneQuerySession({ root, reads, ...(git
-      ? { open: options => openStandaloneQueries({ ...options, projectFolder, ...(cache && { cache }) }) }
+      ? { open: options => openStandaloneQueries({ ...options, projectFolder, ...(cache && { cache }) }).pipe(
+        // Another repository can take the path after this one was authorized.
+        Effect.filterOrFail(queries => queries.checkoutId === checkoutId, unavailable)) }
       : { open: () => openFolderQueries({ root, checkoutId, cache, projectFolder }), verify: () => Effect.void }) }), scope);
     sessions.set(root, session);
     for (const [path, { active, scope }] of sessions) {
@@ -172,8 +175,8 @@ export const checkoutSessions = Effect.fn('TraceDecay.checkoutSessions')(functio
   });
   const opening = Semaphore.makeUnsafe(1);
   // Each project has its own queue, so a slow read in one never delays another.
-  return (root, use) => Effect.acquireUseRelease(
-    opening.withPermit(Effect.tap(open(root), session => Effect.sync(() => { session.active++; }))),
+  return (place, use) => Effect.acquireUseRelease(
+    opening.withPermit(Effect.tap(open(place), session => Effect.sync(() => { session.active++; }))),
     session => session.use(use), session => Effect.sync(() => { session.active--; }));
 });
 
@@ -186,12 +189,9 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
   const editorSources = editor && (yield* openEditorSources(options.root, workspaceRoot, editor));
   const readFile = options?.readSource ?? readFileBytes;
   const evidence = checkEvidence({ checkoutPath: workspaceRoot, readFile: editorSources?.evidence(readFile) ?? readFile });
-  const owner = yield* Effect.scope;
-  const reader = yield* Effect.cached(Scope.provide(
+  const reader = yield* openRetained(
     openReader({ workspaceRoot, projectId: checkoutId, projectFolder: options.projectFolder }, editorSources?.documents, options.cache)
-      .pipe(Effect.tap(() => verifyQueryCheckout(workspaceRoot, checkoutId))),
-    owner,
-  ));
+      .pipe(Effect.tap(() => verifyQueryCheckout(workspaceRoot, checkoutId))));
   const query = input => Effect.flatMap(reader, execute => execute(input));
   const worldAddress = { environmentId: 'standalone', checkoutId: identity(JSON.stringify(['standalone', workspaceRoot])) };
   const unanswered = unansweredAt(workspaceRoot);
@@ -637,7 +637,7 @@ async function main() {
       // Symbol lookups and saved decisions belong to a checkout, which a folder is not.
       const { source, projectCode, fileImpact, remember } = projects.main.git ? yield* openClient(
         { root, ...(history !== undefined && { history }), deadlineMs: budget },
-        use => useReader(projects.main.root, use),
+        use => useReader(projects.main, use),
       ) : {};
       const run = operation => {
         const invoke = asPromise(({ input }) => reads.within('dashboard', operation(input)));

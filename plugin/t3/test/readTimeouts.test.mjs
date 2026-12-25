@@ -100,6 +100,17 @@ test('a reader whose first checkout lookup was slow binds its checkout on the ne
     assert.equal(place.state, 'page');
   });
 
+test('standalone queries whose reader met a slow Git open it again on the next read',
+  { skip: process.platform === 'win32', timeout: 90_000 }, async t => {
+    const { root, heldLookup } = await checkout(t);
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const reader = yield* openStandaloneQueries({ root });
+      const survey = reader.survey({ directory: '', offset: 0, branches: false });
+      assert.equal((yield* heldLookup(Effect.flip(survey))).reason, 'unavailable');
+      assert.equal((yield* survey).count, 1);
+    })));
+  });
+
 test('a room that outlasts the whole read budget is a timeout, not a thrown deadline', async t => {
   const { root, head } = await checkout(t);
   const reader = createReader({ projectId: 'late', workspaceRoot: root }, nativeAddon, undefined, { deadlineMs: 1 });
