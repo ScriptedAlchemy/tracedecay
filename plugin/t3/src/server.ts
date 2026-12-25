@@ -278,14 +278,16 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     readable = true;
   });
   const savedThreads = Effect.fn('TraceDecay.savedThreads')(function* () {
-    const rows: { id: ThreadId; interrupted: boolean }[] = [];
+    const rows: { id: ThreadId; interrupted: boolean; sequence: number }[] = [];
     let after: FeatureProjectStoragePage['nextCursor'];
     do {
       const page: FeatureProjectStoragePage = yield* storage.list(collection.localId, {
         prefix: PREFIX, limit: 64, ...(after && { cursor: after }),
       });
       for (const { key, value } of page.records) rows.push({ id: key.slice(PREFIX.length) as ThreadId,
-        interrupted: JSON.stringify(value).includes(interruptedScanGap) });
+        interrupted: JSON.stringify(value).includes(interruptedScanGap),
+        // The last part of a thread's revision is the event that changed it last.
+        sequence: Number(/\d+$/.exec(String((value as { revision?: unknown }).revision))?.[0] ?? 0) });
       after = page.complete ? undefined : page.nextCursor;
     } while (after);
     return rows;
@@ -354,22 +356,16 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     /** The last thread, in T3's order, that an earlier attempt at this scan saved. */
     readonly after?: string;
   };
-  const running = Effect.fn('TraceDecay.running')(function* (ids: readonly ThreadId[]) {
-    const found: ThreadId[] = [];
-    for (const id of ids) {
-      if (yield* unattended) break;
-      const page = yield* readTurn.withPermits(1)(evidence.thread(id).pipe(
-        Effect.flatMap(thread => thread.query({ kind: 'run', activeOnly: true, limit: 1 })),
-        Effect.timeoutOption(maxReadMs), Effect.option));
-      if (Option.isSome(page) && Option.isSome(page.value) && page.value.value.items.length) found.push(id);
-    }
-    return found;
-  });
+  const isRunning = (id: ThreadId) => readTurn.withPermits(1)(evidence.thread(id).pipe(
+    Effect.flatMap(thread => thread.query({ kind: 'run', activeOnly: true, limit: 1 })),
+    Effect.map(page => page.items.length > 0), Effect.timeoutOrElse({ duration: maxReadMs, orElse: () => Effect.succeed(false) }),
+    Effect.orElseSucceed(() => false)));
 
   /** Read and save every thread of the window. False when the last reader left before that. */
   const advance = Effect.fn('TraceDecay.advance')(function* ({ page, members, after: resumed }: Window, windowAt: number) {
     const rebuild = page.completeness === 'resync-required';
     const present: ThreadId[] = [];
+    let candidates: ThreadId[] = [];
     if (rebuild) {
       histories.clear();
       scans.clear();
@@ -377,9 +373,9 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       if (resumed === undefined) {
         unread.clear();
         rescans.clear();
-        // Departed threads go first, so the first commit already drops them.
-        if (readable) for (const { id } of yield* savedThreads()) members.set(id, 'removed');
       }
+      const savedRows = readable ? yield* savedThreads() : [];
+      if (resumed === undefined) for (const { id } of savedRows) members.set(id, 'removed');
       // A thread that departed after the first attempt began has a change event behind its cursor.
       let batch = yield* context.worktrees({ limit: 64, ...(resumed && { afterThreadId: resumed as ThreadId }) });
       while (true) {
@@ -388,10 +384,13 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
         batch = yield* context.worktrees({ limit: 64, afterThreadId: batch.nextThreadId! });
       }
       for (const id of present) members.delete(id);
-      for (const id of yield* running(present)) members.set(id, 'present');
-      for (const id of present) if (!members.has(id)) members.set(id, 'present');
+      // Threads without a row are new. Among the others, the one that changed last is the likeliest to run.
+      const sequences = new Map(savedRows.map(({ id, sequence }) => [id, sequence]));
+      const changedAt = (id: ThreadId) => sequences.get(id) ?? Infinity;
+      candidates = present.toSorted((a, b) => changedAt(a) === changedAt(b) ? 0 : changedAt(b) - changedAt(a));
     }
-    const departed = rebuild ? [...members].filter(([, membership]) => membership === 'removed').map(([id]) => id) : [];
+    const departed = rebuild ? [...members.keys()] : [];
+    for (const id of present) members.set(id, 'present');
     const changed = members.size > 0;
     const started = yield* nowMs;
     for (const [id, { dueAt }] of unread) if (dueAt <= started && !members.has(id)) members.set(id, 'present');
@@ -405,6 +404,8 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     let reset = rebuild && !readable;
     const clearing = reset;
     let bytes = 0, savedAt = started;
+    /** Somebody waits for an unsaved row, or its thread is running. */
+    let urgent = false;
     /** When each thread of this pass was read, and which of those reads are not saved yet. */
     const readAt = new Map<string, number>(), unsaved = new Map<string, number>();
     let ordered = 0, after = resumed;
@@ -421,6 +422,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       reset = false;
       changes = [];
       bytes = 0;
+      urgent = false;
       savedAt = yield* nowMs;
       for (const [id, at] of unsaved) settleWants(demand, at, wanted => wanted === id);
       unsaved.clear();
@@ -433,23 +435,34 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     // progress so a restart does not replay the window or hit a pruned cursor.
     if (!rebuild && members.size === 0 && cursor === page.cursor) return true;
     const queue = members.entries();
+    let dropped = 0, checked = 0;
     while (true) {
       if (yield* unattended) {
         if (changes.length || rebuild) yield* save(checkpointChange(null, position()));
         return false;
       }
       const asked = wanted();
+      // A long scan shows these rows before it goes on.
+      if (rebuild && changes.length && (urgent && asked === undefined || (yield* nowMs) - savedAt > saveScanMs))
+        yield* save(checkpointChange(null, position()));
       let id: ThreadId, membership: 'present' | 'removed' = 'present';
-      if (asked !== undefined && members.get(asked) !== 'removed') id = asked;
-      else {
+      if (asked !== undefined && members.get(asked) !== 'removed') {
+        id = asked;
+        urgent = true;
+      } else if (dropped < departed.length) {
+        // Departed threads go before the others, so the first commit already drops them.
+        id = departed[dropped++]!;
+        membership = 'removed';
+      } else if (checked < candidates.length) {
+        id = candidates[checked++]!;
+        if (readAt.has(id) || !(yield* isRunning(id))) continue;
+        urgent = true;
+      } else {
         const next = queue.next();
         if (next.done) break;
         [id, membership] = next.value;
         if (readAt.has(id)) continue;
       }
-      // Whoever asked sees these rows before the rest of a long scan.
-      if (rebuild && changes.length && (unsaved.size && asked === undefined && demand.wants.size || (yield* nowMs) - savedAt > saveScanMs))
-        yield* save(checkpointChange(null, position()));
       const key = PREFIX + id;
       let change: Change = { type: 'delete', key };
       const scan = scans.get(id);

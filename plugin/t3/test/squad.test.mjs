@@ -837,6 +837,16 @@ test('running threads are read before the others', async () => {
   };
   await store.run(ids, undefined, { threadSource });
   assert.deepEqual(reads, ['c', 'a', 'b', 'd']);
+  assert.deepEqual(store.commits[0].changes.filter(row => row.type === 'put').map(row => row.key), ['checkpoint', 'thread/c'], 'and shown at once');
+
+  // After a long absence, the search for running threads begins with new ones and those that changed last.
+  const asked = [], back = workerStore();
+  await back.run(ids);
+  for (const [id, sequence] of [['a', 5], ['b', 9], ['c', 1]]) back.records.set('thread/' + id, { ...back.records.get('thread/' + id), revision: 'core:2:' + sequence });
+  back.records.delete('thread/d');
+  await back.run(ids, undefined, { window: () => ({ cursor: 'later', completeness: 'resync-required', items: [] }),
+    threadSource: id => { const source = sourceFor(id); return { ...source, query: query => { if (query.kind === 'run' && query.revision === undefined) asked.push(id); return source.query(query); } }; } });
+  assert.deepEqual(asked, ['d', 'b', 'a', 'c']);
 });
 
 test('a scan starts over when T3 deleted the changes it still owed', async () => {
