@@ -224,13 +224,19 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
       await checkNavigation();
       const places = await page.evaluate(ids => ids.map(id => window.workers()[id].at), crowd);
       for (const [i, a] of places.entries()) for (const b of places.slice(i + 1)) assert.ok(apart(a, b) > .8, 'two threads stand in one place');
-      const labels = await walk.locator('[data-character]:visible').evaluateAll(all => all.map(label => {
-        const { left, right, top, bottom } = label.getBoundingClientRect();
-        return { name: label.innerText, left, right, top, bottom };
-      }));
-      const card = await walk.locator('.td-coast-card').evaluate(panel => panel.getBoundingClientRect().toJSON());
-      for (const { name, left, right, top, bottom } of labels)
-        assert.ok(right <= card.left || card.right <= left || bottom <= card.top || card.bottom <= top, `“${name}” covers the file card`);
+      // New words can make a label taller. The next drawn frame moves the others out of its way.
+      const { labels, card } = await t.waitFor(async () => {
+        const labels = await walk.locator('[data-character]:visible').evaluateAll(all => all.map(label => {
+          const { left, right, top, bottom } = label.getBoundingClientRect();
+          return { name: label.innerText, left, right, top, bottom };
+        }));
+        const card = await walk.locator('.td-coast-card').evaluate(panel => panel.getBoundingClientRect().toJSON());
+        for (const { name, left, right, top, bottom } of labels)
+          assert.ok(right <= card.left || card.right <= left || bottom <= card.top || card.bottom <= top, `“${name}” covers the file card`);
+        for (const [i, a] of labels.entries()) for (const b of labels.slice(i + 1))
+          assert.ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, `“${a.name}” covers “${b.name}”`);
+        return { labels, card };
+      }, { timeout: 5_000 });
       const labelled = id => labels.some(({ name }) => name.includes('Agent ' + id));
       assert.ok(labelled('tests') && crowd.filter(labelled).length >= 2, 'the player and two threads are in view');
       // The end of the line can stand below the edge of a wide view, or behind the card on a phone.
@@ -243,8 +249,6 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
         assert.ok(behind || Math.abs(x) > .9 || Math.abs(y) > .9 || Math.abs(z) >= 1, `${id} is in view at ${px}, ${py} without a label`);
         t.diagnostic(`${id} stands ${behind ? 'behind the card' : 'outside the view'}`);
       }
-      for (const [i, a] of labels.entries()) for (const b of labels.slice(i + 1))
-        assert.ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, `“${a.name}” covers “${b.name}”`);
       if (evidence) await page.screenshot({ path: join(evidence, `${width}-shared.png`) });
 
       // The proven edit puts its author at that declaration's bench and at no other.

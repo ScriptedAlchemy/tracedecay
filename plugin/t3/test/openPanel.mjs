@@ -74,7 +74,7 @@ export async function openPanel(t, {
     import { createTestFederationHost } from ${JSON.stringify(join(web, 'test/federationHost.ts'))};
     import { loadHostRemote } from ${JSON.stringify(join(web, 'src/federation/host.ts'))};
     import { FeatureClientProvider } from '@t3tools/plugin-api/feature-client';
-    import { createElement } from 'react';
+    import { createElement, useLayoutEffect } from 'react';
     import { createRoot } from 'react-dom/client';
     ${presenceImports}
     const bounds = document.createElement('style');
@@ -83,12 +83,22 @@ export async function openPanel(t, {
     createTestFederationHost();
     const root = createRoot(document.getElementById('root'));
     ${presenceMounts}
+    const opening = [];
+    function Opened({ children }) {
+      useLayoutEffect(() => { for (const resolve of opening.splice(0)) resolve(); });
+      return children;
+    }
     window.mount = async (client, props, kind = 'workspace.panel') => {
       const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
       const { Component } = uiPlugin.contributions.find(item => item.kind === kind);
-      root.render(createElement(FeatureClientProvider, { client }, createElement(Component, props)));
+      // Until React commits, the page being replaced still answers every query.
+      await new Promise(resolve => {
+        opening.push(resolve);
+        root.render(createElement(Opened, null,
+          createElement(FeatureClientProvider, { client }, createElement(Component, props))));
+      });
     };
-    window.unmount = () => root.render(null);
+    window.unmount = () => root.render(createElement(Opened));
   `);
   const host = join(root, 'host');
   const config = await configureHost?.({ web, require, root });
