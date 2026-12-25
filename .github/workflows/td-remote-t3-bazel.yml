@@ -29,7 +29,7 @@ permissions:
   contents: read
 
 env:
-  T3_PIN_SHA: 54831c7a768c46c92e1764487b6fb6be0c63f62f
+  T3_PIN_SHA: b5b98a5c2872562348539477e75725d436beb056
   T3_PLUGINS_PIN_SHA: 38e3537b7ca5fa5daad89d8e8e957c859f1c9d3f
   RELEASE_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'ScriptedAlchemy/tracedecay' }}
 
@@ -128,13 +128,8 @@ jobs:
 
       - name: Pack the portable feature SDK and build only from its archive
         working-directory: t3code
-        # The pinned exporter omits two declaration sources that its own packer reads. Add them
-        # while packing, then restore the checkout. Drop the patch once a pinned T3 includes them.
         run: |
-          patch=../.github/tools/remote-canary/feature-sdk-declarations.patch
-          git apply "$patch"
           node scripts/pack-feature-sdk.ts "$RUNNER_TEMP/feature-sdk-archive" --revision "$T3_PIN_SHA"
-          git apply --reverse "$patch"
           git diff --exit-code
           node scripts/check-feature-sdk-archive.ts "$RUNNER_TEMP"/feature-sdk-archive/*.tgz
           (cd "$RUNNER_TEMP/feature-sdk-archive" && shasum -a 256 -c SHA256SUMS)
