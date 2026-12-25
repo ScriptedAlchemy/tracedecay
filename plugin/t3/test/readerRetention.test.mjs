@@ -52,7 +52,7 @@ async function fixture(t) {
           });
         }
         this.indexed++;
-        return {};
+        return { coverage: { notRead: [] } };
       }
       indexRetained() { return this.index(); }
       async impact() {
