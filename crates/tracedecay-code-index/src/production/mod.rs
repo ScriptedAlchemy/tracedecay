@@ -1452,24 +1452,44 @@ impl CodeIndexPublishedGenerationV1 {
         let files = self
             .files
             .iter()
-            .map(|file| (file.logical_path(), file.language()))
+            .enumerate()
+            .map(|(index, file)| (file.logical_path(), (index, file.language())))
             .collect::<HashMap<_, _>>();
+        let language = |row: &CodeIndexImportEvidenceV1| {
+            files.get(row.logical_path.as_str()).map(|(_, name)| *name)
+        };
+        let rust = self
+            .imports
+            .iter()
+            .any(|row| language(row) == Some("rust"))
+            .then(|| RustFileIndexV1::new(&self.files))
+            .transpose()?;
         let python = self
             .imports
             .iter()
-            .any(|row| files.get(row.logical_path.as_str()) == Some(&"python"))
+            .any(|row| language(row) == Some("python"))
             .then(|| module_resolution::ModuleImportIndexV1::new(&self.files))
             .transpose()?;
         Ok(self.imports.iter().map(move |binding| {
             lexical_page_source::checkpoint(control)?;
+            let importer = files.get(binding.logical_path.as_str());
+            if let Some(rust) = &rust
+                && let Some(&(index, "rust")) = importer
+            {
+                // Most Rust imports name other crates, which are not indexed. Say
+                // nothing about those.
+                let target = rust_import_target(&self.files, rust, &names, index, binding)?;
+                return Ok(target.map(|(index, symbol)| ResolvedImport {
+                    path: Some(self.files[index].authority.logical_path.as_str()),
+                    symbol: Some(symbol),
+                }));
+            }
             if let Some(index) = &python
-                && files.get(binding.logical_path.as_str()) == Some(&"python")
+                && matches!(importer, Some((_, "python")))
             {
                 return index.python_import_target(binding).map(Some);
             }
-            if !files
-                .get(binding.logical_path.as_str())
-                .is_some_and(|language| crate::chunks::is_typescript_family(language))
+            if !importer.is_some_and(|(_, language)| crate::chunks::is_typescript_family(language))
             {
                 return Ok(None);
             }

@@ -294,15 +294,16 @@ impl StaticLanguageRegistry {
             // and parser work limited, since either can change a file's rows.
             // Nested call attribution also changes Kotlin, Lua, PHP, Scala and Swift.
             // Every language moved again when a file over the facts budget kept
-            // what fits instead of nothing.
+            // what fits instead of nothing. Rust, TypeScript and JSON moved again
+            // when more calls found their declaration across files.
             let extractor_revision = match language.as_str() {
-                "rust" => 23,
-                "typescript" => 20,
-                "svelte" | "astro" => 16,
+                "rust" => 24,
+                "typescript" => 21,
+                "svelte" | "astro" => 17,
                 "go" => 12,
                 "java" => 10,
                 "ruby" | "protobuf" | "python" | "kotlin" | "lua" | "scala" | "swift" => 9,
-                "sql" | "dart" | "csharp" | "php" => 8,
+                "json" | "sql" | "dart" | "csharp" | "php" => 8,
                 "c" | "cpp" | "metal" | "objc" | "glsl" | "pascal" | "qbasic" | "quickbasic" => 8,
                 _ => 7,
             };
@@ -494,7 +495,7 @@ mod tests {
         assert!(rust.stable_member_spans);
         assert!(rust.capabilities.extraction);
         assert_eq!(rust.root_markers, vec!["Cargo.toml".to_owned()]);
-        assert_eq!(rust.extractor_revision.as_str(), "extractor.rust.v23");
+        assert_eq!(rust.extractor_revision.as_str(), "extractor.rust.v24");
 
         assert_eq!(
             registry

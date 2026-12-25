@@ -989,10 +989,10 @@ mod tests {
         // non-callable struct targets; v22 bounds call names and parser work.
         // The revision is part of the batch identity, so the pinned digest
         // moves with it.
-        assert_eq!(descriptor.extractor_revision.as_str(), "extractor.rust.v23");
+        assert_eq!(descriptor.extractor_revision.as_str(), "extractor.rust.v24");
         assert_eq!(
             extraction.batch().rows_digest.as_str(),
-            "sha256:630ca2ac0e86fbd0fcab963e3ac9d48249ae2f44a316e17d88412c6063fa87fc"
+            "sha256:ab260cde2ace0baf500674a04059d9ad769fb71223e50162e048d8623e5e8a26"
         );
     }
 

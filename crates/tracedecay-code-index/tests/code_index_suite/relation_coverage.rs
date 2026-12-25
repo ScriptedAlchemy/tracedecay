@@ -740,6 +740,7 @@ fn rust_reexports_preserve_import_sites_and_real_calls() {
     assert_eq!(
         callers_and_references(&graph, "runtime/src/workflow/schema.rs::install_schema"),
         [
+            "runtime/src/lib.rs::workflow",
             "runtime/src/workflow.rs::open",
             "runtime/src/workflow.rs::schema",
             "store/src/lib.rs::start",
@@ -820,7 +821,7 @@ fn rust_caller_keys_preserve_physical_truncation_when_import_owners_are_hidden()
             Arc::new(NeverCancelled),
         )
         .unwrap();
-    assert_eq!(raw.per_seed[0].len(), 3);
+    assert_eq!(raw.per_seed[0].len(), 4);
     let cost = CodeGraphReadCostMeter::start();
     let callable = graph
         .reader
@@ -849,5 +850,5 @@ fn rust_caller_keys_preserve_physical_truncation_when_import_owners_are_hidden()
         "import owner kinds come from the admitted catalog, not entity reads"
     );
     assert_eq!(receipt.point_reads.graph_staging, 0);
-    assert_eq!(receipt.catalog_symbols, 1);
+    assert_eq!(receipt.catalog_symbols, 2);
 }
