@@ -1,8 +1,10 @@
 import { act, renderHook } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
-import { expect, it, vi } from 'vitest';
-import type { Checkout, MapQuery, RepositorySurvey } from '../model.ts';
+import { afterEach, expect, it, vi } from 'vitest';
+import { SupersededReadError, type Checkout, type MapQuery, type RepositorySurvey } from '../model.ts';
 import { useSurvey } from './useSurvey.ts';
+
+afterEach(() => { vi.useRealTimers(); });
 
 const original: Checkout = { id: 'main-worktree', branch: 'main', name: 'Main' };
 
@@ -65,4 +67,69 @@ it.each([
   } finally {
     vi.useRealTimers();
   }
+});
+
+/** The survey of one checkout. Each read stays open until the test answers it. */
+async function openSurvey() {
+  vi.useFakeTimers();
+  const replies: { resolve: (page: RepositorySurvey) => void; reject: (error: Error) => void }[] = [];
+  const read = vi.fn((_query: MapQuery, _signal: AbortSignal) =>
+    new Promise<RepositorySurvey>((resolve, reject) => { replies.push({ resolve, reject }); }));
+  const view = renderHook(({ files }) => useSurvey(read, files, original, 'thread'), { initialProps: { files: '0' } });
+  const wait = (ms = 300) => act(() => vi.advanceTimersByTimeAsync(ms));
+  await wait();
+  return { ...view, read, wait, change: (files: string) => view.rerender({ files }),
+    answer: (index: number, path: string) => act(async () => replies[index]!.resolve(map(original, path))),
+    refuse: (index: number, error: Error) => act(async () => replies[index]!.reject(error)) };
+}
+
+it('finishes a read while agents keep changing files, then reads once more', async () => {
+  const { result, read, wait, change, answer } = await openSurvey();
+  for (const files of ['1', '2', '3']) {
+    change(files);
+    await wait(1000);
+  }
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(read.mock.lastCall![1].aborted).toBe(false);
+  await answer(0, 'before.ts');
+  // Shown at once, but not as the current state of the checkout.
+  expect(result.current.value?.entries[0]!.path).toBe('before.ts');
+  expect(result.current.busy).toBe(true);
+  await wait();
+  expect(read).toHaveBeenCalledTimes(2);
+  await answer(1, 'after.ts');
+  expect(result.current).toMatchObject({ busy: false, value: { entries: [{ path: 'after.ts' }] } });
+  await wait(60_000);
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it('reads again after adopting a page that was asked for before the latest file event', async () => {
+  const { result, read, wait, change, answer } = await openSurvey();
+  await answer(0, 'root.ts');
+  const { reader } = result.current.nearby!, query = { directory: 'src', offset: 0, branches: false };
+  const lookup = reader.read(query, new AbortController().signal);
+  change('1');
+  await wait();
+  await answer(2, 'root.ts');
+  expect(result.current.busy).toBe(false);
+  await answer(1, 'src/old.ts');
+  const page = await lookup;
+  act(() => result.current.nearby!.adopt(query, page));
+  expect(result.current).toMatchObject({ busy: true, value: { entries: [{ path: 'src/old.ts' }] } });
+  await wait();
+  expect(read).toHaveBeenCalledTimes(4);
+  expect(read.mock.lastCall![0]).toEqual(query);
+});
+
+it('keeps the street when a newer read takes over, and reads again', async () => {
+  const { result, read, wait, answer, refuse } = await openSurvey();
+  await answer(0, 'root.ts');
+  act(() => result.current.refresh());
+  await wait();
+  await refuse(1, new SupersededReadError('Directory read superseded.'));
+  expect(result.current).toMatchObject({ error: false, value: { entries: [{ path: 'root.ts' }] } });
+  await wait();
+  expect(read).toHaveBeenCalledTimes(3);
+  await refuse(2, new Error('refused'));
+  expect(result.current).toMatchObject({ error: true, value: undefined });
 });

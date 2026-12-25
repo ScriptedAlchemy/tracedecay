@@ -7,6 +7,7 @@ import {
   type DashboardEnvelopeV1,
   type SettingsPayloadV1,
 } from '../../contracts/generated.ts';
+import { transportFailure } from '../../data/query/transportFailure.ts';
 import { usePayload } from '../../data/query/usePayload.ts';
 import type { PayloadResult } from '../../data/query/payload.ts';
 import {
@@ -17,6 +18,7 @@ import {
   type ScopeWritability,
 } from '../../data/scope/store.ts';
 import { cn } from '../../ui/cn';
+import { ReadFailure } from '../../ui/ReadFailure.tsx';
 import { PayloadBoundary } from '../../ui/ReadSection.tsx';
 import { WorkspaceHeader } from '../../ui/instrument.tsx';
 import { EffectiveConfigTable, type SectionGroup } from './EffectiveConfigTable.tsx';
@@ -38,6 +40,8 @@ import {
 } from './settingsModel.ts';
 import { effectiveRows, filterEffectiveRows, type EffectiveRow } from './settingsRows.ts';
 import { SectionsRail } from './SettingsSections.tsx';
+
+type SettingsRead = PayloadResult<DashboardEnvelopeV1<SettingsPayloadV1>>;
 
 /**
  * Settings: effective configuration with direct, revision-checked editing.
@@ -68,27 +72,46 @@ export function SettingsPage() {
     DashboardEnvelopeV1Schema(SettingsPayloadV1Schema),
   );
   const readUrl = scopedUrl(scope, '/api/settings');
+  // The editor holds unsaved drafts and unresolved writes, and it lives as long
+  // as the settings are drawn. A daemon that did not answer says nothing about
+  // them, so the last reading stays. Any answer replaces it, including a
+  // refusal: settings this reader may no longer see must not stay on screen.
+  const [lastAnswer, setLastAnswer] = useState<{
+    readUrl: string;
+    result: SettingsRead;
+  } | null>(null);
+  const failure = transportFailure(settings.data);
+  if (
+    settings.data !== undefined &&
+    failure === null &&
+    (lastAnswer?.readUrl !== readUrl || lastAnswer.result !== settings.data)
+  ) {
+    setLastAnswer({ readUrl, result: settings.data });
+  }
+  const lastReading =
+    lastAnswer?.readUrl === readUrl && lastAnswer.result.outcome === 'ok'
+      ? lastAnswer.result
+      : null;
+  const held = failure === null ? null : lastReading;
   const queryKey = useMemo(() => scopedQueryKey(scope, ['settings'], '/api/settings'), [scope]);
   const publishApplied = useCallback(
     async (savedScope: SettingsScope, payload: SettingsPayloadV1) => {
       // A read started before PATCH may still carry the prior value. Cancel it
       // before publishing the response; the normal post-save read follows.
       await client.cancelQueries({ queryKey, exact: true });
-      client.setQueryData<PayloadResult<DashboardEnvelopeV1<SettingsPayloadV1>>>(
-        queryKey,
-        (current) => {
-          if (current?.outcome !== 'ok') return current;
-          return {
-            ...current,
-            data: {
-              ...current.data,
-              payload: settingsPayloadWithAppliedScope(current.data.payload, payload, savedScope),
-            },
-          };
-        },
-      );
+      client.setQueryData<SettingsRead>(queryKey, (current) => {
+        const shown = transportFailure(current) === null ? current : lastReading;
+        if (shown?.outcome !== 'ok') return current;
+        return {
+          ...shown,
+          data: {
+            ...shown.data,
+            payload: settingsPayloadWithAppliedScope(shown.data.payload, payload, savedScope),
+          },
+        };
+      });
     },
-    [client, queryKey],
+    [client, queryKey, lastReading],
   );
   // Project and ordinary user writes are addressed through the project gateway.
   // The ProfileSessions worker resource deliberately is not.
@@ -113,7 +136,14 @@ export function SettingsPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <PayloadBoundary title="Settings" pending={settings.isPending} result={settings.data}>
+      {held ? (
+        <ReadFailure
+          band
+          label="Settings could not be read again, so these are the last values read"
+          detail={failure}
+        />
+      ) : null}
+      <PayloadBoundary title="Settings" pending={settings.isPending} result={held ?? settings.data}>
         {(envelope) => (
           <SettingsSurface
             key={readUrl}

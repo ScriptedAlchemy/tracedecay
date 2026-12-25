@@ -730,6 +730,106 @@ describe('SettingsPage direct settings editing', () => {
     expect(saveReadout()).toBe('none');
   });
 
+  it('keeps an unsaved edit on screen while the daemon cannot be read', async () => {
+    let reply: () => Response = () => jsonResponse(settings());
+    vi.stubGlobal('fetch', vi.fn(async () => reply()));
+    const user = userEvent.setup();
+    const { client } = renderSettings();
+    await openEditor(user, MAX_FILE_SIZE);
+    await user.clear(proposal(MAX_FILE_SIZE));
+    await user.type(proposal(MAX_FILE_SIZE), '2097152');
+
+    for (const [fail, reason] of [
+      [() => { throw new TypeError('connection refused'); }, /the daemon is unreachable/],
+      [() => jsonResponse({}, 502), /HTTP 502/],
+    ] as const) {
+      reply = fail;
+      await act(() => client.invalidateQueries({ queryKey: ['settings'] }));
+      expect((await screen.findByText(/these are the last values read/)).textContent).toMatch(reason);
+      expect((proposal(MAX_FILE_SIZE) as HTMLInputElement).value).toBe('2097152');
+    }
+
+    reply = () => jsonResponse(settings());
+    await act(() => client.invalidateQueries({ queryKey: ['settings'] }));
+    await waitFor(() => expect(screen.queryByText(/these are the last values read/)).toBeNull());
+    expect((proposal(MAX_FILE_SIZE) as HTMLInputElement).value).toBe('2097152');
+    expect(saveReadout()).toBe('unsaved');
+  });
+
+  it.each([
+    [401, 'unauthorized'],
+    [403, 'denied'],
+  ] as const)('removes the settings after HTTP %i, and a later outage does not bring them back', async (status, state) => {
+    let reply: () => Response = () => jsonResponse(settings());
+    vi.stubGlobal('fetch', vi.fn(async () => reply()));
+    const { client } = renderSettings();
+    await findRow(MAX_FILE_SIZE);
+
+    reply = () => jsonResponse({}, status);
+    await act(() => client.invalidateQueries({ queryKey: ['settings'] }));
+    await waitFor(() => expect(document.querySelector(`[data-state="${state}"]`)).toBeTruthy());
+    expect(document.querySelector('[role="row"][data-key]')).toBeNull();
+
+    reply = () => { throw new TypeError('connection refused'); };
+    await act(() => client.invalidateQueries({ queryKey: ['settings'] }));
+    await waitFor(() => expect(document.querySelector('[data-state="offline"]')).toBeTruthy());
+    expect(document.querySelector('[role="row"][data-key]')).toBeNull();
+  });
+
+  it('keeps an uncertain write unresolved when the requested reload fails', async () => {
+    let reachable = true;
+    vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'PATCH') reachable = false;
+      if (!reachable) throw new TypeError('connection lost');
+      return jsonResponse(settings());
+    }));
+    const user = userEvent.setup();
+    renderSettings();
+    await openEditor(user, MAX_FILE_SIZE);
+    await user.clear(proposal(MAX_FILE_SIZE));
+    await user.type(proposal(MAX_FILE_SIZE), '2097152');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByText(/The connection was lost while saving/);
+
+    await user.click(screen.getByRole('button', { name: 'Load current values' }));
+    await screen.findByText(/these are the last values read/);
+    expect(screen.getByText(/The connection was lost while saving/)).toBeTruthy();
+    expect(saveReadout()).toBe('uncertain');
+  });
+
+  it('takes the current values when an edit made against older ones is discarded', async () => {
+    let current = settings();
+    const patches: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'PATCH') {
+        patches.push(JSON.parse(String(init.body)));
+        current = updatedSettings('rev-44');
+        return jsonResponse(projectPatchResponse(current));
+      }
+      return jsonResponse(current);
+    }));
+    const user = userEvent.setup();
+    const { client } = renderSettings();
+    await openEditor(user, MAX_FILE_SIZE);
+    await user.clear(proposal(MAX_FILE_SIZE));
+    await user.type(proposal(MAX_FILE_SIZE), '8192');
+
+    current = updatedSettings('rev-43');
+    const project = settingsBody(current)['project'] as Record<string, unknown>;
+    (project['config'] as Record<string, unknown>)['max_file_size'] = 4096;
+    await act(() => client.invalidateQueries({ queryKey: ['settings'] }));
+    await waitFor(() => expect(within(row(MAX_FILE_SIZE)).getByText('4,096')).toBeTruthy());
+
+    await user.click(screen.getByRole('button', { name: 'Discard changes' }));
+    expect((proposal(MAX_FILE_SIZE) as HTMLInputElement).value).toBe('4096');
+
+    await user.clear(proposal(MAX_FILE_SIZE));
+    await user.type(proposal(MAX_FILE_SIZE), '2097152');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByText('Project settings saved');
+    expect(patches).toEqual([expect.objectContaining({ expected_revision_id: 'rev-43' })]);
+  });
+
   it('locks both configuration_batch scopes when the effect is withdrawn, and says why', async () => {
     const calls: string[] = [];
     vi.stubGlobal(

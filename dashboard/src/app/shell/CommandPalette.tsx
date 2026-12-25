@@ -105,15 +105,21 @@ export function CommandPalette({
                 // read through the shared authority rather than compared here,
                 // so a row that omits the field stays unresolved, the daemon
                 // marks it optional, and absent is not "no".
-                selectProject(
-                  project.project_id,
-                  project.label,
-                  activationFor({
-                    state: 'measured',
-                    label: project.label,
-                    isActive: project.is_active ?? null,
-                  }),
-                );
+                // The project already in scope keeps its own activation: its
+                // registry entry settled that, and the listing is a separate
+                // read that can be older.
+                const current = useScope.getState().scope;
+                if (current.kind !== 'project' || current.projectId !== project.project_id) {
+                  selectProject(
+                    project.project_id,
+                    project.label,
+                    activationFor({
+                      state: 'measured',
+                      label: project.label,
+                      isActive: project.is_active ?? null,
+                    }),
+                  );
+                }
                 navigate(scopedWorkspacePath(useScope.getState().scope, 'brain'));
                 onOpenChange(false);
               },

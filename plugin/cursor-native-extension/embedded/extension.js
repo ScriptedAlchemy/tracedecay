@@ -26964,8 +26964,7 @@ class CursorLanguageController {
     session;
     reconcile() {
         return this.enqueue(async ()=>{
-            await this.session?.stop();
-            this.session = undefined;
+            await this.stopSession();
             if (this.disposed) {
                 return;
             }
@@ -26985,10 +26984,17 @@ class CursorLanguageController {
     }
     stop() {
         this.disposed = true;
-        return this.enqueue(async ()=>{
-            await this.session?.stop();
-            this.session = undefined;
-        });
+        return this.enqueue(()=>this.stopSession());
+    }
+    // A client that fails to stop is finished all the same. The next folder must still get its own.
+    async stopSession() {
+        const { session } = this;
+        this.session = undefined;
+        try {
+            await session?.stop();
+        } catch (error) {
+            console.error("TraceDecay language server did not stop cleanly", error);
+        }
     }
     dispose() {
         void this.stop();

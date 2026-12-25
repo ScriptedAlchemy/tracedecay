@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveFixture } from '../../../stories/fixtures/data.ts';
@@ -240,6 +240,61 @@ describe('Code diagnostics controls', () => {
     ).toBe(true);
   });
 
+  it('keeps the refreshed snapshot when a read taken before it lands late', async () => {
+    const quiet = snapshot({ engines: [engine('rust', 'ready')], coverage: verifiedCoverage() });
+    let landOlderRead: (() => void) | undefined;
+    let reads = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        if (init?.method === 'POST') {
+          return jsonResponse(
+            snapshot({
+              engines: [engine('rust', 'ready')],
+              summary: {
+                total_errors: 2,
+                total_warnings: 0,
+                pending_refreshes: 0,
+                last_refresh_age_seconds: 1,
+              },
+            }),
+          );
+        }
+        reads += 1;
+        if (reads > 1) await new Promise<void>((resolve) => { landOlderRead = resolve; });
+        return jsonResponse(quiet);
+      }),
+    );
+    const client = renderPanel();
+    await screen.findByText(/the latest verified publications report no diagnostics/i);
+    void client.invalidateQueries();
+    await waitFor(() => expect(landOlderRead).toBeDefined());
+    await userEvent.click(screen.getByRole('button', { name: /refresh every analyzer engine/i }));
+    await waitFor(() => expect(screen.getByText('2')).toBeTruthy());
+
+    await act(async () => {
+      landOlderRead?.();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(screen.getByText('2')).toBeTruthy();
+  });
+
+  it('reports a lost reply as unknown rather than as nothing applied', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        if (init?.method === 'POST') throw new TypeError('connection reset');
+        return jsonResponse(snapshot({ engines: [engine('rust', 'ready')] }));
+      }),
+    );
+    renderPanel();
+    await userEvent.click(
+      await screen.findByRole('button', { name: /refresh every analyzer engine/i }),
+    );
+    expect(await screen.findByText(/whether this control was applied is unknown/)).toBeTruthy();
+    expect(screen.queryByText(/nothing was applied/)).toBeNull();
+  });
+
   it('refreshes one language through its own route', async () => {
     const calls: string[] = [];
     vi.stubGlobal(
@@ -402,4 +457,5 @@ function renderPanel() {
       <CodeDiagnostics />
     </QueryClientProvider>,
   );
+  return client;
 }

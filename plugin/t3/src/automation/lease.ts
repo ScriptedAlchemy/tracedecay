@@ -59,7 +59,7 @@ export const acquireAutomationLease = Effect.fn('TraceDecay.acquireAutomationLea
       const queue = yield* SummaryQueue;
       yield* queue.verifyOwner(options.historyOwner);
     }
-    yield* recoverAutomation({ nowMs: yield* now });
+    yield* recoverAutomation({ nowMs: yield* now }).pipe(Effect.provideService(AutomationLeaseOwner, owner));
 
     const renew = now.pipe(
       Effect.flatMap(nowMs => ledger.renewLease(owner, nowMs, leaseTtlMs)),

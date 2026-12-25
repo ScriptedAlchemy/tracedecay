@@ -9,7 +9,12 @@ import {
   useSyncExternalStore,
 } from 'react';
 import type { ReactNode } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import {
+  useQueryClient,
+  type InvalidateOptions,
+  type QueryClient,
+  type QueryFilters,
+} from '@tanstack/react-query';
 import {
   connectEvents,
   eventProjectId,
@@ -26,6 +31,7 @@ import {
 } from '../query/projectRegistry.ts';
 import { codeIndexFreshnessQueryKey } from '../query/codeIndexFreshness.ts';
 import type { EnvelopeResult } from '../query/envelope.ts';
+import { transportFailure } from '../query/transportFailure.ts';
 import type { CodeIndexFreshnessPayloadV1 } from '../../contracts/generated.ts';
 import { scopeKey } from '../scope/store.ts';
 
@@ -115,26 +121,16 @@ export function EventsProvider({ children, url }: { children: ReactNode; url?: s
     let stopped = false;
 
     const invalidate = (keys: ReadonlyArray<readonly string[]>): Array<Promise<void>> =>
-      keys.map((queryKey) => {
-        const filters = queryKey.length === 0 ? undefined : { queryKey: [...queryKey] };
-        // React Query replaces pending refetches only when data is cached.
-        // Replace an uncached read synchronously too, so an older snapshot
-        // cannot satisfy both the canonical refresh and a later stream event.
-        void queryClient.cancelQueries(
-          {
-            ...filters,
-            type: 'active',
-            fetchStatus: 'fetching',
-            predicate: (query) => query.state.data === undefined,
-          },
-          { silent: true },
-        );
-        return queryClient.invalidateQueries(filters, { throwOnError: true });
-      });
+      keys.map((queryKey) =>
+        replaceReads(queryClient, queryKey.length === 0 ? undefined : { queryKey: [...queryKey] }, {
+          throwOnError: true,
+        }),
+      );
 
     function startCanonicalRefresh(keys: ReadonlyArray<ReadonlyArray<string>>): void {
       const token = reducer.beginReseed();
-      void refreshFailure(invalidate(keys)).then((failure) => {
+      void refreshFailure(invalidate(keys)).then((rejection) => {
+        const failure = rejection ?? unreadReason(queryClient);
         if (failure === null) reducer.commitReseed(token);
         else reducer.abortReseed(token, failure);
         // If a signal arrived while that was in flight, the commit superseded
@@ -195,7 +191,7 @@ export function EventsProvider({ children, url }: { children: ReactNode; url?: s
           activeProjectId,
         );
         if (scopes.length === 0) return;
-        void queryClient.invalidateQueries({
+        void replaceReads(queryClient, {
           predicate: (query) => isGraphReadIn(query.queryKey, scopes),
         });
       }),
@@ -206,6 +202,40 @@ export function EventsProvider({ children, url }: { children: ReactNode; url?: s
       <RenderClockContext.Provider value={stream?.clock ?? null}>{children}</RenderClockContext.Provider>
     </EventsContext.Provider>
   );
+}
+
+/**
+ * Invalidate reads and replace the ones in flight.
+ *
+ * React Query replaces pending refetches only when data is cached. Replace an
+ * uncached read too, so a snapshot older than the signal cannot satisfy it.
+ */
+function replaceReads(
+  client: QueryClient,
+  filters?: Pick<QueryFilters, 'queryKey' | 'predicate'>,
+  options?: InvalidateOptions,
+): Promise<void> {
+  void client.cancelQueries(
+    {
+      ...filters,
+      type: 'active',
+      fetchStatus: 'fetching',
+      predicate: (query) =>
+        query.state.data === undefined && (filters?.predicate?.(query) ?? true),
+    },
+    { silent: true },
+  );
+  return client.invalidateQueries(filters, options);
+}
+
+/** Why a settled refresh left a view without a reading. The fetchers resolve
+ * with a transport failure, so no invalidation rejects when the daemon is away. */
+function unreadReason(client: QueryClient): string | null {
+  for (const query of client.getQueryCache().findAll({ type: 'active' })) {
+    const reason = transportFailure(query.state.data);
+    if (reason !== null) return reason;
+  }
+  return null;
 }
 
 /** The canonical whole-projection refresh: every query, no key filter. */

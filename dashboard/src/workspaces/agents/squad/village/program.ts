@@ -181,6 +181,11 @@ async function inflateProgram(blob: Blob, signal: AbortSignal) {
   }
 }
 
+/** The file no longer has the contents or revision that were asked for. */
+export class ChangedPlaceError extends Error {
+  override name = 'ChangedPlaceError';
+}
+
 export async function readPlace(
   read: NonNullable<ProjectWork['readPlaces']>, address: CheckoutAddress & { path: string; digest?: string },
   signal: AbortSignal,
@@ -192,7 +197,7 @@ export async function readPlace(
     signal.throwIfAborted();
     const page = await read(generation ? { ...address, generation, offset } : address, signal);
     signal.throwIfAborted();
-    if (page.state === 'stale') throw new Error('The checkout changed. Refresh the directory and choose the symbol again.');
+    if (page.state === 'stale') throw new ChangedPlaceError('The checkout changed. Refresh the directory and choose the symbol again.');
     if (page.state === 'unavailable' && page.cause) throw new Error(refusals[page.cause]);
     if (page.state !== 'page' || page.checkoutId !== address.checkoutId || page.head !== address.head ||
         page.offset !== offset || (generation && (page.generation !== generation || page.gzip !== gzip)))
@@ -217,6 +222,6 @@ export async function readPlace(
   const index = directoryFor(program, generation);
   const file = index.files.get(address.path);
   if (!file || program.revision !== address.head || (address.digest && file.digest !== address.digest))
-    throw new Error('The symbol has changed since the search. Search again.');
+    throw new ChangedPlaceError('The symbol has changed since the search. Search again.');
   return index;
 }

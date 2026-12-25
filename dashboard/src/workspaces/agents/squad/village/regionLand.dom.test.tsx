@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ProjectTravel, TravelPlace } from '../model.ts';
-import { landCoast } from './landClaims.ts';
+import { landCoast, landRows } from './landClaims.ts';
 import { forgetRegions, useRegionLand } from './regionLand.ts';
 
 const project = (id: string): TravelPlace => ({ id, label: id, group: 'g', generation: id + '-1' });
@@ -60,4 +60,61 @@ it('publishes the land of many checkouts together', async () => {
   expect(result.current.table.land.size).toBe(13);
   // One for the project, one for all twelve, and the first render.
   expect(renders()).toBeLessThanOrEqual(4);
+});
+
+/** A host that keeps a settled place and adds an annex only for `more`. */
+function annexHost() {
+  const coast = landCoast();
+  const answer = (id: string, more?: boolean) => {
+    if (more || !coast.get(id)) coast.adopt(id, coast.propose(id, 10, 0, more));
+    return coast.get(id)!;
+  };
+  const read = vi.fn<NonNullable<ProjectTravel['readLand']>>(async (id, { more }) => answer(id, more));
+  const places = [project('home'), project('orchard')];
+  const open = () => renderHook(({ active }) => useRegionLand(places, active, read, 0), { initialProps: { active: 'home' } });
+  const rows = (view: ReturnType<typeof open>) => landRows(view.result.current.table.land.get('orchard') ?? []);
+  const settle = (ms = 1000) => act(() => vi.advanceTimersByTimeAsync(ms));
+  return { read, answer, open, rows, settle, annexes: () => coast.get('orchard')!.land.length - 1 };
+}
+
+it('gets an annex that was asked for while the place was still being read', async () => {
+  const { read, open, rows, settle, annexes } = annexHost();
+  const first = open();
+  await settle();
+  first.unmount();
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; }), reply = read.getMockImplementation()!;
+  read.mockImplementationOnce(async (...query) => { await held; return reply(...query); });
+  const view = open(), before = rows(view);
+  act(() => { view.result.current.claim('orchard', before + 1); });
+  release();
+  await settle();
+  expect(rows(view)).toBeGreaterThan(before);
+  expect(annexes()).toBe(1);
+});
+
+it.each(['request', 'reply'])('asks again for an annex after a lost %s and adds only one', async lost => {
+  const { read, answer, open, rows, settle, annexes } = annexHost(), view = open();
+  await settle();
+  const before = rows(view);
+  read.mockImplementationOnce(async (id, { more }) => {
+    if (lost === 'reply') answer(id, more);
+    throw new Error('lost');
+  });
+  act(() => { view.result.current.claim('orchard', before + 1); });
+  await settle(11_000);
+  expect(rows(view)).toBeGreaterThan(before);
+  expect(annexes()).toBe(1);
+});
+
+it('still gets an annex when another project is opened before the answer', async () => {
+  const { read, open, rows, settle, annexes } = annexHost(), view = open();
+  await settle();
+  const before = rows(view);
+  read.mockImplementationOnce(() => new Promise(() => {}));
+  act(() => { view.result.current.claim('orchard', before + 1); });
+  view.rerender({ active: 'orchard' });
+  await settle();
+  expect(rows(view)).toBeGreaterThan(before);
+  expect(annexes()).toBe(1);
 });

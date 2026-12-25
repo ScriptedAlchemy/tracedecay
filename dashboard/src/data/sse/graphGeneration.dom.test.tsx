@@ -64,6 +64,9 @@ function pulse(revision: number) {
 let generation = 'gen-1';
 let freshnessFetches = 0;
 let graphFetches = 0;
+let shownGeneration: string | undefined;
+/** Holds the first graph answer back, as a slow daemon would. */
+let graphGate: Promise<void> | null = null;
 
 function Reads() {
   useQuery({
@@ -82,14 +85,17 @@ function Reads() {
       };
     },
   });
-  useQuery({
+  const graph = useQuery({
     queryKey: ['graph', 'overview', SCOPE],
-    queryFn: () => {
+    queryFn: async () => {
       graphFetches += 1;
-      return { generation };
+      const answer = { generation };
+      if (graphFetches === 1) await graphGate;
+      return answer;
     },
     staleTime: 60_000,
   });
+  shownGeneration = graph.data?.generation;
   return null;
 }
 
@@ -109,6 +115,8 @@ beforeEach(() => {
   generation = 'gen-1';
   freshnessFetches = 0;
   graphFetches = 0;
+  shownGeneration = undefined;
+  graphGate = null;
 });
 
 afterEach(() => {
@@ -147,5 +155,29 @@ describe('graph reads follow sealed code-index generations', () => {
     // Pulses on the sparse lane never escalated to a whole-cache refresh.
     const registry = client.getQueryCache().findAll({ queryKey: ['projects'] });
     expect(registry.every((query) => query.state.dataUpdateCount + query.state.errorUpdateCount <= 1)).toBe(true);
+  });
+
+  it('replaces a first graph read that was still in flight when the generation sealed', async () => {
+    let land!: () => void;
+    graphGate = new Promise((resolve) => { land = resolve; });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <EventsProvider url="/api/events">
+          <Reads />
+        </EventsProvider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+    await waitFor(() => expect(graphFetches).toBe(1));
+
+    generation = 'gen-2';
+    await emitPulses(FakeEventSource.instances[0]!, 10);
+    await act(async () => {
+      land();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await waitFor(() => expect(shownGeneration).toBe('gen-2'));
+    expect(graphFetches).toBe(2);
   });
 });

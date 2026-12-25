@@ -10,7 +10,7 @@ import { scopedUrl, type DashboardScope } from '../../data/scope/store.ts';
 import type {
   GraphQuery, IndexedAddress, IndexedSurvey, MapQuery, ProjectWork, RepositoryEntry, RepositoryGraph,
 } from './squad/model.ts';
-import { SourceVerificationError } from './squad/model.ts';
+import { SourceVerificationError, SupersededReadError } from './squad/model.ts';
 import { standaloneReview } from './standaloneReview.ts';
 import { districtSurvey, inStreetOrder, neighbourhood, type DistrictSurvey } from '../../../scripts/bramblewick-index/districts.mjs';
 import { surveySize } from './squad/village/coastalDistrict.ts';
@@ -49,6 +49,9 @@ function currentReading<T>(scope: ProjectScope, result: EnvelopeResult<T>): Dash
   }
   return envelope;
 }
+
+const sameIndex = (a: IndexIdentity, b: IndexIdentity) =>
+  a.worktree_id === b.worktree_id && a.revision === b.revision && a.graph_generation === b.graph_generation;
 
 function checkIdentity(envelope: DashboardEnvelopeV1<unknown>, identity: IndexIdentity, catalog?: Catalog) {
   if (!identity.worktree_id || !identity.revision || !identity.graph_generation ||
@@ -234,7 +237,8 @@ export function makeStandaloneProjectWork(scope: DashboardScope) {
   const review = standaloneReview(scope);
   let current: Catalog | undefined;
   let plan: { checkout: string; revision: string; survey: DistrictSurvey } | undefined;
-  let request = 0;
+  // Reads overlap. `settled` is the newest one that has answered.
+  let request = 0, settled = 0;
 
   function match(query: GraphQuery | IndexedAddress) {
     if (!current || current.identity.worktree_id !== query.checkoutId || current.identity.revision !== query.head ||
@@ -259,7 +263,9 @@ export function makeStandaloneProjectWork(scope: DashboardScope) {
         const entries = indexedEntries([...catalog.files.keys()]);
         const { count, matching } = surveyEntries(entries, query);
         const revision = JSON.stringify([catalog.identity.worktree_id, catalog.identity.revision, catalog.identity.graph_generation]);
-        if (reading !== request) throw new Error('Directory read superseded.');
+        // An older read still counts when the newer answer described the same index.
+        if (reading < settled && !(current && sameIndex(current.identity, catalog.identity)))
+          throw new SupersededReadError('Directory read superseded.');
         if (!query.directory) {
           const checkout = catalog.identity.worktree_id;
           const previous = plan?.checkout === checkout ? plan.survey : undefined;
@@ -286,9 +292,13 @@ export function makeStandaloneProjectWork(scope: DashboardScope) {
           largest: [], tips: [], changes: [],
         };
         current = catalog;
+        settled = Math.max(settled, reading);
         return survey;
       } catch (error) {
-        if (reading === request && !signal.aborted) current = undefined;
+        if (reading > settled && !signal.aborted) {
+          settled = reading;
+          current = undefined;
+        }
         throw error;
       }
     },

@@ -43,8 +43,7 @@ class CursorLanguageController implements vscode.Disposable {
 
   public reconcile(): Promise<void> {
     return this.enqueue(async () => {
-      await this.session?.stop();
-      this.session = undefined;
+      await this.stopSession();
 
       if (this.disposed) {
         return;
@@ -75,10 +74,18 @@ class CursorLanguageController implements vscode.Disposable {
 
   public stop(): Promise<void> {
     this.disposed = true;
-    return this.enqueue(async () => {
-      await this.session?.stop();
-      this.session = undefined;
-    });
+    return this.enqueue(() => this.stopSession());
+  }
+
+  // A client that fails to stop is finished all the same. The next folder must still get its own.
+  private async stopSession(): Promise<void> {
+    const { session } = this;
+    this.session = undefined;
+    try {
+      await session?.stop();
+    } catch (error) {
+      console.error("TraceDecay language server did not stop cleanly", error);
+    }
   }
 
   public dispose(): void {

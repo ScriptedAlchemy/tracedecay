@@ -243,6 +243,27 @@ describe("AutomationsPage scheduler control", () => {
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
   });
 
+  it("does not claim the scheduler is unchanged when the reply to a pause is lost", async () => {
+    useScope.getState().selectProject("p1", "Clock shop", "active");
+    let paused = false;
+    stubAutomation({
+      status: () => jsonResponse(scheduler({ paused })),
+      pause: () => {
+        paused = true;
+        throw new TypeError("connection reset");
+      },
+    });
+    renderAutomations();
+    await userEvent.click(await screen.findByRole("button", { name: "Pause scheduler" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Confirm pause for Clock shop (p1)" }));
+
+    expect(await screen.findByText(/whether the scheduler changed is unknown/)).toBeTruthy();
+    expect(screen.queryByText(/was not changed/)).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "Resume scheduler" }).disabled).toBe(false),
+    );
+  });
+
   it("requires a named project and clears confirmation when permission changes", async () => {
     const fetchMock = stubAutomation();
     renderAutomations();

@@ -360,6 +360,21 @@ describe('CommandPalette keyboard operation', () => {
     });
   });
 
+  it('keeps the settled activation when the project already in scope is chosen again', async () => {
+    const user = userEvent.setup();
+    useScope.getState().selectProject('proj-active', 'Production', 'active');
+    // The listing is a separate read, here older than the registry entry.
+    stubListing(listing([registryEntry('proj-active', 'Production', false)]));
+    const { findByRole } = renderPalette();
+    await findByRole('option', { name: /Production/ });
+
+    await user.keyboard('Production');
+    await waitFor(() => expect(activeOptionLabel()).toBe('Production'));
+    await user.keyboard('{Enter}');
+
+    expect(useScope.getState().scope).toMatchObject({ projectId: 'proj-active', activation: 'active' });
+  });
+
   it('marks a keyboard-selected non-active project read-only, naming the remedy', async () => {
     const user = userEvent.setup();
     stubListing(listing([registryEntry('proj-other', 'Scratch', false)]));

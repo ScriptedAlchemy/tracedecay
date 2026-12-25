@@ -1,5 +1,6 @@
 import { act, render, waitFor } from '@testing-library/react';
-import { MemoryRouter, useSearchParams } from 'react-router';
+import { lazy, type ComponentType } from 'react';
+import { createMemoryRouter, MemoryRouter, Outlet, RouterProvider, useSearchParams } from 'react-router';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ScopeUrlSync } from './UrlSync.tsx';
 import { scopeWritable, useScope, type RegistryReading } from './store.ts';
@@ -138,5 +139,37 @@ describe('ScopeUrlSync', () => {
     });
     mount('/knowledge');
     await waitFor(() => expect(useScope.getState().scope).toEqual({ kind: 'all' }));
+  });
+
+  it.each([
+    ['clears a project picked together with the page', '/settings', '/code?scope=proj_a&scopeLabel=Alpha'],
+    ['clears the project a page is opened under', '/settings?scope=proj_a&scopeLabel=Alpha', '/code?scope=proj_a&scopeLabel=Alpha'],
+  ])('%s while that page is still loading', async (_name, start, target) => {
+    let load!: (module: { default: ComponentType }) => void;
+    const chunk = new Promise<{ default: ComponentType }>((resolve) => { load = resolve; });
+    const Code = lazy(() => chunk);
+    const router = createMemoryRouter(
+      [{
+        element: <><ScopeUrlSync /><Outlet /></>,
+        children: [
+          { path: '/settings', element: <p>settings page</p> },
+          { path: '/code', element: <Code /> },
+        ],
+      }],
+      { initialEntries: [start] },
+    );
+    const view = render(<RouterProvider router={router} />);
+    await act(async () => {
+      useScope.getState().selectProject('proj_a', 'Alpha');
+      await router.navigate(target);
+    });
+    expect(view.getByText('settings page')).toBeTruthy();
+
+    await act(async () => useScope.getState().selectAllProjects());
+    await act(async () => load({ default: () => <p>code page</p> }));
+
+    expect(await view.findByText('code page')).toBeTruthy();
+    expect(router.state.location.pathname + router.state.location.search).toBe('/code');
+    expect(useScope.getState().scope).toEqual({ kind: 'all' });
   });
 });

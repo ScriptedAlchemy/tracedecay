@@ -342,7 +342,8 @@ it.each(['same checkout', 'different actor', 'different digest', 'withheld diges
     page = { ...projectMap(entries), observedAt: 2 };
     if (change === 'different actor') page = projectMap([entry('replacement.ts')]);
     view.rerender(viewFor(after));
-    expect(readMap.mock.calls[0]![1].aborted).toBe(true);
+    // Only another reader or checkout gives up a read. A file event in the same checkout asks once more.
+    expect(readMap.mock.calls[0]![1].aborted).toBe(change !== 'same checkout');
     if (change !== 'same checkout') {
       expect(walk.dataset.zone).toBe('Market square');
       expect(walk.dataset.road).toBe('hall');
@@ -1837,6 +1838,59 @@ it.each(['revision', 'denied', 'manual'])('stays put after a %s look-up of a fol
   expect(walk.dataset.follow).toBeUndefined();
   expect(walk.dataset.road).toBe('hall');
   expect(!!ui.queryByText('That folder’s gate could not be verified.')).toBe(reason !== 'manual');
+});
+
+it('keeps a newer destination when the look-up of a folder’s gate answers late', async () => {
+  const read = gardenPages(), orchard = surveyPages('orchard', ['pear.ts']);
+  let finish!: (page: RepositorySurvey) => void, returning = false;
+  let walkInto!: (place: { id: string; label: string; group: string; generation: string }) => void;
+  const pending = new Promise<RepositorySurvey>(resolve => { finish = resolve; });
+  const places = ['garden', 'orchard'].map(id => ({ id, label: id, group: 'team', generation: id }));
+  render(<SquadView model={live} selectedId={null} onSelect={vi.fn()}
+    projectWork={{ startOnFoot: true, readMap: async query => returning && !query.directory ? pending : read(query) }}
+    projectTravel={{ title: 'Garden', picker: null, places, currentId: 'garden', visit: vi.fn(),
+      readRegion: async (_, { directory, offset }) => orchard.page(directory, offset),
+      walkPicker: walk => { walkInto = place => walk(place); return null; } }} />);
+  const walk = await standingWalk();
+  await within(walk).findByRole('option', { name: 'README.ts' });
+  await standAt(walk, 'garden');
+  await standAtLoaded(walk, 'garden/rose.ts');
+  walkTo(walk, 'ArrowDown');
+  chooseFootpath(walk, 'Guild hall · Projects');
+  walkTo(walk, 'ArrowUp');
+  returning = true;
+  fireEvent.click(within(walk).getByRole('button', { name: 'Parent folder' }));
+  await act(async () => walkInto(places[1]!));
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  await act(async () => finish(garden.page('')));
+  runFrames(3);
+  expect(walk.dataset.road).toBe(JSON.stringify(['path', 'orchard-tree', '']));
+  expect(within(walk).queryByText('That folder’s gate could not be verified.')).toBeNull();
+});
+
+it('refuses a folder’s gate from a revision older than the street on show', async () => {
+  const later = surveyPages('garden', ['README.ts', 'garden/rose.ts', 'garden/tulip.ts', 'garden/shed/spade.ts', 'maps/old/north/sea.ts']);
+  const read = gardenPages();
+  let finish!: (page: RepositorySurvey) => void, returning = false, moved = false;
+  const pending = new Promise<RepositorySurvey>(resolve => { finish = resolve; });
+  const walk = await openGarden(async query => returning && !query.directory ? pending
+    : moved ? { ...later.page(query.directory, query.offset), head: 'next' } : read(query));
+  await standAt(walk, 'garden');
+  await standAtLoaded(walk, 'garden/rose.ts');
+  walkTo(walk, 'ArrowDown');
+  chooseFootpath(walk, 'Guild hall · garden');
+  walkTo(walk, 'ArrowUp');
+  returning = true;
+  fireEvent.click(within(walk).getByRole('button', { name: 'Parent folder' }));
+  moved = true;
+  fireEvent(document, new Event('visibilitychange'));
+  const tulip = () => mounted.sites.some(site => site.entry?.path === 'garden/tulip.ts');
+  await waitFor(() => expect(tulip()).toBe(true));
+  await act(async () => finish(garden.page('')));
+  runFrames(3);
+  expect(tulip()).toBe(true);
+  expect(walk.dataset.road).toBe('hall');
+  expect(within(walk).getByText('That folder’s gate could not be verified.')).toBeTruthy();
 });
 
 it('gives up the look-up of a folder’s gate when the page moves to another project', async () => {

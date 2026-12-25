@@ -5,7 +5,14 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
-import { makeRunLedger } from '../src/automation/runLedger.ts';
+import * as Fiber from 'effect/Fiber';
+import * as Layer from 'effect/Layer';
+import * as Logger from 'effect/Logger';
+import { AutomationConfig, ContentGenerator, SummaryGenerator } from '../src/automation/contracts.ts';
+import { makeAutomationControl } from '../src/automation/control.ts';
+import { makeRunLedger, RunLedger } from '../src/automation/runLedger.ts';
+import { automationStoreLayer, runAutomation } from '../src/automation/runtime.ts';
+import { SummaryQueue } from '../src/automation/summaryQueue.ts';
 
 const reserve = (ledger, runId) => ledger.reserve({ runId, taskKey: 'user_job:' + runId, trigger: 'explicit', backend: 'codex', paid: true, nowMs: 1 });
 
@@ -52,3 +59,57 @@ test('a commit refused past the retry budget leaves nothing behind and the conne
     assert.equal((yield* ledger.inFlight()).length, 1);
   })));
 });
+
+// The store refuses the outcome and then its cleanup, so the pass ends with its work still open.
+for (const [moment, expected] of [
+  ['a summary before its dispatch', { state: 'current', failureCode: null }],
+  ['a summary after its answer', { state: 'uncertain', failureCode: 'interrupted' }],
+  ['a file job after its delivery', { status: 'indeterminate', code: 'interrupted' }],
+]) for (const entrance of ['commands', 'the foreground scheduler']) {
+  test(`a lock that outlasts a pass strands ${moment} only until the next pass of ${entrance}`, { timeout: 30_000 }, async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'td-automation-locks-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const file = join(dir, 'automation.sqlite');
+    const key = { provider: 'codex', sessionId: 'locked' };
+    const isJob = moment.startsWith('a file job');
+    const jobs = isJob ? [{ id: 'daily', enabled: true, schedule: { kind: 'interval', everyMs: 3_600_000 }, output: 'daily.md', paid: true }] : [];
+    let lock, locked = false, sent = 0;
+    const hold = () => { if (!locked) { locked = true; lock = reader(file); } };
+    const send = Effect.sync(() => { sent++; if (moment !== 'a summary before its dispatch') hold(); return { text: 'Written', billing: 'charged' }; });
+    const services = Layer.mergeAll(
+      automationStoreLayer({ file, outputRoot: join(dir, 'out') }),
+      Layer.succeed(AutomationConfig, {
+        settings: Effect.succeed({ enabled: true, backend: 'codex', paidGeneration: 'allowed' }),
+        job: () => Effect.succeed(jobs[0] ?? null), summaryConsent: () => Effect.succeed(true),
+      }),
+      Layer.succeed(ContentGenerator, { generate: () => send }),
+      Layer.succeed(SummaryGenerator, { prepare: () => Effect.succeed({
+        binding: 'approved', publish: () => Effect.void,
+        assertCurrent: Effect.sync(() => { if (moment === 'a summary before its dispatch') hold(); }),
+        dispatch: ({ beforeDispatch }) => beforeDispatch.pipe(Effect.andThen(send)),
+      }) }),
+    );
+    const found = isJob
+      ? RunLedger.use(ledger => ledger.records('user_job:daily')).pipe(Effect.map(([run]) => ({ status: run?.status, code: run?.failure?.code })))
+      : SummaryQueue.use(queue => queue.read(key)).pipe(Effect.map(({ state, failureCode }) => ({ state, failureCode })));
+    const options = { owner: 'holder', leaseTtlMs: 60_000, summaryLimit: 8, jobs: Effect.succeed(jobs) };
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      if (!isJob) yield* SummaryQueue.use(queue => queue.observe(key, 4));
+      if (entrance === 'commands') {
+        const control = yield* makeAutomationControl(options);
+        assert.equal((yield* Effect.flip(control.execute({ operation: 'tick' }))).reason, 'busy');
+        lock.release();
+        assert.deepEqual(yield* found, isJob ? { status: 'reserved', code: undefined } : { state: 'claimed', failureCode: null });
+        yield* control.execute({ operation: 'tick' });
+      } else {
+        const release = Logger.make(({ message }) => { if (String(message).includes('tick failed')) lock.release(); });
+        const scheduler = yield* runAutomation({ ...options, tickEveryMs: 50 }).pipe(
+          Effect.provideService(Logger.CurrentLoggers, new Set([release])), Effect.forkChild);
+        for (let i = 0; i < 400 && (yield* found)[isJob ? 'status' : 'state'] !== expected[isJob ? 'status' : 'state']; i++) yield* Effect.sleep(20);
+        yield* Fiber.interrupt(scheduler);
+      }
+      assert.deepEqual(yield* found, expected);
+      assert.equal(sent, 1);
+    })).pipe(Effect.provide(services)));
+  });
+}

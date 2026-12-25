@@ -180,22 +180,29 @@ export const keepLand = Effect.gen(function* () {
       return { before, preview, claim: preview.propose(id, files, now, more, member !== undefined) };
     });
     const { before, claim } = yield* draft;
-    if (claim !== before) yield* everyoneHeard(coast);
-    return yield* coast.lock.withPermits(1)(Effect.gen(function* () {
-      const { before, preview, claim } = yield* draft;
-      // An entrance stands on its own shore, so it has to know how much land that is.
-      if (member && !before && files === undefined) return { refused: 'unavailable' } satisfies Settled;
-      if (!written.has(record) && written.size >= maxPlaces) return { refused: 'unavailable' } satisfies Settled;
-      const next = member && { map: member.map ?? held?.map, checkout: member.unsure ? held?.checkout : member.checkout };
-      if (claim === before && held?.map === next?.map && held?.checkout === next?.checkout) return { claim } satisfies Settled;
-      // Storage decides. The process learns of a claim only once it is durable.
-      preview.adopt(id, claim);
-      yield* save(record, claim, preview.mark, member);
-      land.adopt(id, claim);
-      if (next) places.set(record, { ...next, readable: true });
-      for (const [id, inbox] of coast.workers) if (id !== projectId) Queue.offerUnsafe(inbox, 'coast');
-      return { claim } satisfies Settled;
-    }));
+    let expects = claim !== before;
+    while (true) {
+      if (expects) yield* everyoneHeard(coast);
+      const settled = yield* coast.lock.withPermits(1)(Effect.gen(function* () {
+        const { before, preview, claim } = yield* draft;
+        // Another project can start while this one waits for the lock. It may hold the land drafted here.
+        expects = claim !== before;
+        if (expects && waitFor(coast, yield* Clock.currentTimeMillis) > 0) return;
+        // An entrance stands on its own shore, so it has to know how much land that is.
+        if (member && !before && files === undefined) return { refused: 'unavailable' } satisfies Settled;
+        if (!written.has(record) && written.size >= maxPlaces) return { refused: 'unavailable' } satisfies Settled;
+        const next = member && { map: member.map ?? held?.map, checkout: member.unsure ? held?.checkout : member.checkout };
+        if (claim === before && held?.map === next?.map && held?.checkout === next?.checkout) return { claim } satisfies Settled;
+        // Storage decides. The process learns of a claim only once it is durable.
+        preview.adopt(id, claim);
+        yield* save(record, claim, preview.mark, member);
+        land.adopt(id, claim);
+        if (next) places.set(record, { ...next, readable: true });
+        for (const [id, inbox] of coast.workers) if (id !== projectId) Queue.offerUnsafe(inbox, 'coast');
+        return { claim } satisfies Settled;
+      }));
+      if (settled) return settled;
+    }
   });
 
   const inbox = yield* Queue.unbounded<Census | 'coast'>();

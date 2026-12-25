@@ -269,7 +269,7 @@ function controlFailure(result: SchedulerControlResult | undefined): string | nu
   if (result === undefined || result.outcome === 'ok') return null;
   switch (result.outcome) {
     case 'offline':
-      return 'The daemon did not answer, so the scheduler was not changed.';
+      return 'The daemon did not answer, so whether the scheduler changed is unknown.';
     case 'unauthorized':
       return 'The daemon accepted no identity for the change, so the scheduler was not changed.';
     case 'denied':

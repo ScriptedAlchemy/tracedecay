@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Checkout, MapQuery, ProjectWork, RepositoryEntry, RepositorySurvey } from '../model.ts';
+import { SupersededReadError, type Checkout, type MapQuery, type ProjectWork, type RepositoryEntry, type RepositorySurvey } from '../model.ts';
 import type { Gateway } from './quarter.ts';
 
 export interface Plot {
@@ -10,22 +10,37 @@ export interface Plot {
   gateway?: Gateway;
 }
 
+const settleDelay = 300;
 const root: MapQuery = { directory: '', offset: 0, branches: false };
 type SurveyReader = { read: NonNullable<ProjectWork['readMap']> };
 type SurveyResult = { reader: SurveyReader; value: RepositorySurvey };
 export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?: Checkout, actorId?: string) {
-  const reader = useMemo<SurveyReader | undefined>(() => read ? { read } : undefined,
+  // How many file events had been seen when each page was asked for, and when the page on show was.
+  const events = useRef(0);
+  const [askedAt] = useState(() => new WeakMap<RepositorySurvey, number>());
+  const answered = useRef(0);
+  const reader = useMemo<SurveyReader | undefined>(() => read ? {
+    async read(query, signal) {
+      const at = events.current;
+      const value = await read(query, signal);
+      askedAt.set(value, at);
+      return value;
+    },
+  } : undefined,
     [read, actorId, checkout?.id, checkout?.branch, checkout?.digest]);
   const [query, go] = useState(root);
   const adopted = useRef<MapQuery | null>(null);
   const cancel = useRef<() => void>(undefined);
+  const touch = useRef<() => void>(undefined);
   const [revision, refresh] = useState(0);
   const [data, save] = useState<SurveyResult & { query: MapQuery }>();
   const [rootData, saveRoot] = useState<SurveyResult>();
   const [project, saveProject] = useState<{ reader: SurveyReader; id: string; branch: string | null }>();
   const [status, setStatus] = useState<{ reader: SurveyReader; query: MapQuery; state: 'busy' | 'error' }>();
   function accept(reader: SurveyReader, next: MapQuery, value: RepositorySurvey) {
-    setStatus(undefined);
+    answered.current = askedAt.get(value) ?? -1;
+    // A page from before the latest file event is shown, but another read of it is already due.
+    setStatus(answered.current === events.current ? undefined : { reader, query: next, state: 'busy' });
     save({ reader, query: next, value });
     if (!next.branches && !next.search) {
       saveRoot({ reader, value });
@@ -41,44 +56,63 @@ export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?
     saveProject(undefined);
   }, [reader]);
   useEffect(() => {
-    setStatus(undefined);
+    // An adopted page can be older than the latest file event. It is read again soon, not in two minutes.
+    const adoption = adopted.current === query, current = adoption && answered.current === events.current;
+    adopted.current = null;
+    setStatus(adoption && !current && reader ? { reader, query, state: 'busy' } : undefined);
     if (!reader) return;
     const activeReader = reader;
     let active: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout>;
+    let reading = false, soon = false;
     function schedule(delay: number) {
       clearTimeout(timer);
+      soon = delay <= settleDelay;
       if (document.hidden) return;
       timer = setTimeout(async () => {
         active?.abort();
         const controller = (active = new AbortController());
+        const at = events.current;
+        reading = true;
+        soon = false;
         setStatus({ reader: activeReader, query, state: 'busy' });
         try {
           const value = await activeReader.read(query, controller.signal);
           if (!controller.signal.aborted) accept(activeReader, query, value);
-        } catch {
-          if (!controller.signal.aborted) {
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          answered.current = error instanceof SupersededReadError ? -1 : at;
+          if (answered.current >= 0) {
             save(undefined);
             saveRoot(undefined);
             setStatus({ reader: activeReader, query, state: 'error' });
           }
         } finally {
-          if (!controller.signal.aborted) schedule(120000);
+          if (!controller.signal.aborted) {
+            reading = false;
+            schedule(answered.current === events.current ? 120000 : settleDelay);
+          }
         }
       }, delay);
     }
     const show = () => schedule(0);
     document.addEventListener('visibilitychange', show);
-    schedule(adopted.current === query ? 120000 : 300);
-    adopted.current = null;
+    schedule(current ? 120000 : settleDelay);
+    // A busy project changes files faster than a large survey is read. Finish the read under way, then read again.
+    touch.current = () => { if (!reading && !soon) schedule(settleDelay); };
     cancel.current = () => {
       active?.abort();
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', show);
       cancel.current = undefined;
+      touch.current = undefined;
     };
     return cancel.current;
-  }, [reader, query, revision, files]);
+  }, [reader, query, revision]);
+  useEffect(() => {
+    events.current++;
+    touch.current?.();
+  }, [files]);
   const current = status?.reader === reader && status?.query === query ? status.state : undefined;
   return {
     query,

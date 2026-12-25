@@ -44,3 +44,27 @@ describe('ActivationField subscription', () => {
   });
 });
 
+
+describe('ActivationField decay', () => {
+  it('fades a strike from its first tick, however long the field was dark', () => {
+    const field = new ActivationField({ halfLifeMs: 100 });
+    field.strike(['a'], 1);
+    field.tick(1_000);
+    expect(field.tick(3_000)).toBe(false);
+
+    field.strike(['a'], 1);
+    expect(field.tick(60_000)).toBe(true);
+    expect(field.heatOf('a')).toBe(1);
+    field.tick(60_100);
+    expect(field.heatOf('a')).toBe(0.5);
+  });
+
+  it('keeps a new strike while older heat fades over the same gap', () => {
+    const field = new ActivationField({ halfLifeMs: 100 });
+    field.strike(['old'], 1);
+    field.tick(1_000);
+    field.strike(['new'], 1);
+    field.tick(1_100);
+    expect([field.heatOf('old'), field.heatOf('new')]).toEqual([0.5, 1]);
+  });
+});

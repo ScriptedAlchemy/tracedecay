@@ -121,8 +121,11 @@ export function useSettingsEditor({
           withFieldValue(state.draft, binding, authorityValue(state.authority, binding)),
         ),
       );
+      // Reads that arrived while this scope was edited were held back. Offer the
+      // current one again, so discarding the edit does not restore older values.
+      dispatch({ type: 'authority_observed', authority });
     },
-    [state],
+    [state, authority],
   );
 
   const save = useCallback((scope: SettingsScope) => {

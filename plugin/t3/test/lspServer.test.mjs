@@ -229,6 +229,38 @@ test('an oversized message is refused without buffering it and later answers are
   }
 });
 
+test('a change that cannot be read withholds later answers, and an unreadable request does not', async t => {
+  const { root } = await checkout(t);
+  const uri = pathToFileURL(join(root, 'src/a.ts')).href;
+  const text = 'export const a = 1;\n';
+  const opened = async () => {
+    const lsp = serve(t, root, (stage, use) => use({ projectCode: () => Effect.succeed({ nodes: [], sourceDigests: [
+      { path: 'src/a.ts', verified: true, digest: createHash('sha256').update(text).digest('hex') }] }) }));
+    await lsp.request('initialize', initialize(root));
+    lsp.notify('textDocument/didOpen', { textDocument: { uri, version: 1, text } });
+    return lsp;
+  };
+  const change = { jsonrpc: '2.0', method: 'textDocument/didChange',
+    params: { textDocument: { uri, version: 2 }, contentChanges: [{ text: '// caf\u00e9\n' }] } };
+  const notUtf8 = Buffer.from(JSON.stringify(change), 'latin1');
+  for (const [reason, body, refused] of [
+    ['parse', notUtf8, true],
+    ['batch', JSON.stringify([change]), true],
+    ['bad-version', JSON.stringify({ ...change, jsonrpc: undefined }), true],
+    ['not-object', JSON.stringify({ ...change, method: undefined }), true],
+    // A document change has no id, so nothing that changes a buffer was lost.
+    ['bad-version', JSON.stringify({ jsonrpc: '1.0', id: 90, method: 'x' }), false],
+    ['bad-id', JSON.stringify({ jsonrpc: '2.0', id: {}, method: 'x' }), false],
+  ]) {
+    const lsp = await opened();
+    lsp.input.write(Buffer.concat([Buffer.from(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n`), Buffer.from(body)]));
+    await lsp.until(entry => entry.error?.data?.reason === reason, 'refusing the message');
+    const answer = await lsp.request('textDocument/documentSymbol', { textDocument: { uri } });
+    if (refused) assert.deepEqual([answer.error?.code, answer.error?.data], [-32801, { state: 'unsynchronized' }], reason);
+    else assert.deepEqual(answer.result, [], reason);
+  }
+});
+
 test('a buffer changed while a request runs invalidates the pending answer', async t => {
   const { root } = await checkout(t);
   const uri = pathToFileURL(join(root, 'src/a.ts')).href;
