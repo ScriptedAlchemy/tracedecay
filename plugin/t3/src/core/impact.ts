@@ -1,9 +1,9 @@
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { sha256Hex as sha } from './hex.ts';
 import { relativePath as path } from './path.ts';
 
-const sha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 const revision = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
 export const ImpactQuery = Schema.Struct({
   path, symbol: Schema.optionalKey(Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(256))),

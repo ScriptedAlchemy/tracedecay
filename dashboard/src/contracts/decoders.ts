@@ -52,13 +52,9 @@ import type {
   ApplicationProblemRecord,
   ApplicationUnavailableClassV1,
   AuthorityReceipt,
-  AuthorizedRoot,
-  AuthorizedScopeSet,
   AutomaticFactReceipt,
   AutomaticFactReceiptsPayloadV1,
   AutomaticFactState,
-  AutomationCommittedReceiptV1,
-  AutomationExternalEffectReceiptV1,
   AutomationJob,
   AutomationJobsPayloadV1,
   AutomationOutcomesPayloadV1,
@@ -71,13 +67,9 @@ import type {
   AutomationRunArtifactsPayloadV1,
   AutomationRunLedgerCompletenessV1,
   AutomationRunLedgerRecord,
-  AutomationRunProblemV1,
-  AutomationRunResultV1,
   AutomationRunRowV1,
   AutomationRunsPayloadV1,
   AutomationRunStatus,
-  AutomationRunSummaryV1,
-  AutomationRunTerminalV1,
   AutomationSchedulerAvailabilityV1,
   AutomationSchedulerStatusV1,
   AutomationSettingsPayloadV1,
@@ -86,7 +78,6 @@ import type {
   AutomationTaskStatusV1,
   AutomationTaskV1,
   AutomationTrigger,
-  BrainId,
   BudgetClass,
   CallChainMeasurementV1,
   CallChainStepV1,
@@ -262,10 +253,6 @@ import type {
   FactArmCoverageV1,
   FactAssertionId,
   FactCategoryV1,
-  FactCommitDispositionV1,
-  FactCommitOwnerV1,
-  FactCommitReceiptV1,
-  FactEventId,
   FactId,
   FactMatchArmV1,
   FactMatchesMeasurementV1,
@@ -273,13 +260,8 @@ import type {
   FactOutcomeVerdict,
   FactSearchGraphCoverageV1,
   FactSearchGraphDegradationV1,
-  FactStoreCurateRequestV1,
   FactStoreCurateResultV1,
   FactStoreCurateStateV1,
-  FeedbackCoverageV1,
-  FeedbackObservationDenominatorsV1,
-  FeedbackObservationReadModelV1,
-  FeedbackObservationWatermarkV1,
   FeedbackProximityAccessKindV1,
   FeedbackProximityCloneHandleV1,
   FeedbackProximityConflictDifferenceV1,
@@ -292,14 +274,7 @@ import type {
   FeedbackProximityReadRequestV1,
   FeedbackProximityReadResultV1,
   FeedbackProximityRelationV1,
-  FeedbackRejectedArgumentGroupV1,
   FeedbackScopeV1,
-  FeedbackSystemMetricDenominatorV1,
-  FeedbackSystemMetricKindV1,
-  FeedbackSystemMetricUnavailableReasonV1,
-  FeedbackSystemMetricUnitV1,
-  FeedbackSystemMetricV1,
-  FeedbackSystemQualityReadModelV1,
   FileOccurrenceId,
   FreshnessState,
   GitOidV1,
@@ -310,7 +285,6 @@ import type {
   GraphLargestFileV1,
   GraphLimitsV1,
   GraphNeighborsPayloadV1,
-  GraphNodePayloadV1,
   GraphNodeV1,
   GraphOverviewPayloadV1,
   GraphPathPayloadV1,
@@ -366,34 +340,6 @@ import type {
   ManagedSupportFile,
   ManifestDigest,
   MemoryAlgebraStatusV1,
-  MemoryAutomationCurationAddDispositionV1,
-  MemoryAutomationCurationLinkDispositionV1,
-  MemoryAutomationCurationMergeV1,
-  MemoryAutomationCurationOperationEffectV1,
-  MemoryAutomationCurationReceiptV1,
-  MemoryAutomationCurationRelationKindV1,
-  MemoryAutomationCurationRelationProvenanceV1,
-  MemoryAutomationCurationRelationV1,
-  MemoryAutomationCurationRemoveDispositionV1,
-  MemoryAutomationCurationResultV1,
-  MemoryAutomationFactConflictSourceV1,
-  MemoryAutomationFactConflictValidationV1,
-  MemoryAutomationFactDedupeValidationV1,
-  MemoryAutomationFactDispositionV1,
-  MemoryAutomationFactEffectV1,
-  MemoryAutomationFactEvidenceItemV1,
-  MemoryAutomationFactEvidenceSourceSpanV1,
-  MemoryAutomationFactEvidenceTrustBucketV1,
-  MemoryAutomationFactEvidenceTrustV1,
-  MemoryAutomationFactEvidenceV1,
-  MemoryAutomationFactInputDigestV1,
-  MemoryAutomationFactNearestMatchV1,
-  MemoryAutomationFactReceiptV1,
-  MemoryAutomationFactRequestV1,
-  MemoryAutomationFactStateV1,
-  MemoryAutomationFactTargetV1,
-  MemoryAutomationFactValidationStatusV1,
-  MemoryAutomationFactValidationV1,
   MemoryCategoryCountV1,
   MemoryDerivedScanV1,
   MemoryEntityRowV1,
@@ -440,14 +386,8 @@ import type {
   MetricValueV1,
   MultiRootCapabilityV1,
   MultiRootContinuationV1,
-  MultiRootExecuteRequestV1,
-  MultiRootOperationV1,
   MultiRootQueryPageV1_for_AnyValue,
   MultiRootQueryReadModelV1,
-  MultiRootScopeSetCasRequestV1,
-  MultiRootScopeSetCasResultV1,
-  MultiRootScopeSetCasStatusV1,
-  MultiRootScopeSetReadRequestV1,
   NodeRefV1,
   NodeSessionsMeasurementV1,
   ObservabilityHorizonV1,
@@ -461,8 +401,6 @@ import type {
   PageCursor,
   PageState,
   PayloadAccessState,
-  PayloadDigestV1,
-  PayloadReferenceV1,
   PerformanceComparisonReadModelV1,
   PolicyDecisionRef,
   PreviewResult,
@@ -485,7 +423,6 @@ import type {
   ProjectSettingsPatchResponseV1,
   ProjectSettingsPayloadV1,
   ProjectsPayloadV1,
-  ProvenanceId,
   ProviderId,
   ProviderLatencyReadModelV1,
   ProviderUsageCoverageV1,
@@ -499,8 +436,6 @@ import type {
   ReachabilityMeasurementV1,
   ReconciliationState,
   RefId,
-  RegisteredRootLocatorV1,
-  RegisteredRootSelectorV1,
   RejectedArgumentAnalyticsV1,
   RejectedArgumentErrorClassV1,
   RejectedArgumentGroupV1,
@@ -542,10 +477,6 @@ import type {
   RootScopeOutcomeV1_for_Nullable_string,
   RunId,
   SafeDiagnostic,
-  SanitizationReceiptId,
-  SanitizationReceiptRefV1,
-  SanitizationReceiptV1,
-  SanitizerDispositionV1,
   SavingsAccountingSummaryV1,
   SavingsLedgerSummaryV1,
   SavingsModelDayRowV1,
@@ -572,13 +503,11 @@ import type {
   ScopeSetId,
   ScopeSetRevision,
   ScopeUnavailableReasonV1,
-  SensitivityV1,
   SessionId,
   SessionRetrievalBudgetStageV1,
   SettingsAvailabilityV1,
   SettingsPayloadV1,
   SettingsValidationIssueV1,
-  SharedProfileStoreLocatorV1,
   SignificantTableGrowthSampleV1,
   SimilarCoverageV1,
   SimilarFamilyV1,
@@ -629,16 +558,13 @@ import type {
   TokenPairV1,
   UnmountedFileV1,
   UseCaseId,
-  UserProfileId,
   UserSettingsPatch,
   UserSettingsPayloadV1,
   UtcMicros,
   VerifiedDirectoryFileV1,
   VerifiedDirectoryMeasurementV1,
-  VerifiedDirectoryParamsV1,
   VerifiedFileCallV1,
   VerifiedFileMeasurementV1,
-  VerifiedFileParamsV1,
   VerifiedFileSymbolV1,
   VerifiedFileUnresolvedCallV1,
   VersionSettingsPayloadV1,
@@ -1245,37 +1171,6 @@ export const AuthorityReceiptSchema: z.ZodObject<{
   revalidated_at: z.lazy(() => UtcMicrosSchema),
 }).strict();
 
-/** One exact application scope paired with its registered physical locator.
-
-The scope remains the identity authority. The locator is retained only so
-a later read or restart can reopen the exact registered root without an
-active-graph or CWD fallback. */
-export const AuthorizedRootSchema: z.ZodObject<{
-  locator: z.ZodType<RegisteredRootLocatorV1 | null, unknown>;
-  scope: z.ZodType<ResolvedScope, unknown>;
-}, z.core.$strict> = z.object({
-  locator: z.union([z.lazy(() => RegisteredRootLocatorV1Schema), z.null()]),
-  scope: z.lazy(() => ResolvedScopeSchema),
-}).strict();
-
-/** Immutable canonical set of exact roots admitted by their existing request
-contexts. A registered locator participates only as frozen reopening
-evidence; its paired [`ResolvedScope`](crate::context::ResolvedScope) remains
-the root identity authority. */
-export const AuthorizedScopeSetSchema: z.ZodObject<{
-  actor_id: z.ZodType<ActorId, unknown>;
-  digest: z.ZodType<ManifestDigest, unknown>;
-  revision: z.ZodType<ScopeSetRevision, unknown>;
-  roots: z.ZodType<Array<AuthorizedRoot>, unknown>;
-  scope_set_id: z.ZodType<ScopeSetId, unknown>;
-}, z.core.$strict> = z.object({
-  actor_id: z.lazy(() => ActorIdSchema),
-  digest: z.lazy(() => ManifestDigestSchema),
-  revision: z.lazy(() => ScopeSetRevisionSchema),
-  roots: z.array(z.lazy(() => AuthorizedRootSchema)),
-  scope_set_id: z.lazy(() => ScopeSetIdSchema),
-}).strict();
-
 export const AutomaticFactReceiptSchema: z.ZodObject<{
   add_fact_request: z.ZodType<ProjectMemoryFactAddRequest, unknown>;
   applied_fact_id: z.ZodOptional<z.ZodType<string | null, unknown>>;
@@ -1314,31 +1209,6 @@ export const AutomaticFactReceiptsPayloadV1Schema: z.ZodObject<{
 });
 
 export const AutomaticFactStateSchema: z.ZodEnum<{ "applied": "applied"; "quarantined": "quarantined" }> = z.enum(["applied", "quarantined"]);
-
-export const AutomationCommittedReceiptV1Schema: z.ZodType<AutomationCommittedReceiptV1, unknown> = z.discriminatedUnion("kind", [z.object({
-  kind: z.literal("automatic_fact"),
-  receipt: z.lazy(() => MemoryAutomationFactReceiptV1Schema),
-}).strict(), z.object({
-  kind: z.literal("curation"),
-  receipt: z.lazy(() => MemoryAutomationCurationReceiptV1Schema),
-}).strict(), z.object({
-  kind: z.literal("skill_writing"),
-  receipt: z.lazy(() => AutomationExternalEffectReceiptV1Schema),
-}).strict(), z.object({
-  kind: z.literal("user_job_delivery"),
-  receipt: z.lazy(() => AutomationExternalEffectReceiptV1Schema),
-}).strict()]);
-
-/** Payload-free identity of one committed non-memory automation effect. */
-export const AutomationExternalEffectReceiptV1Schema: z.ZodObject<{
-  manifest_digest: z.ZodType<ManifestDigest, unknown>;
-  run_id: z.ZodType<RunId, unknown>;
-  task_key: z.ZodType<string, unknown>;
-}, z.core.$strict> = z.object({
-  manifest_digest: z.lazy(() => ManifestDigestSchema),
-  run_id: z.lazy(() => RunIdSchema),
-  task_key: z.string(),
-}).strict();
 
 export const AutomationJobSchema: z.ZodObject<{
   cooldown_secs: z.ZodOptional<z.ZodType<number | null, unknown>>;
@@ -1544,48 +1414,6 @@ export const AutomationRunLedgerRecordSchema: z.ZodObject<{
   validation_report: z.unknown().optional(),
 });
 
-/** Canonical admitted problem for one automation run.
-
-The generic application receipt binds the outer operation. The ordered
-receipts retain the exact canonical memory effects needed to reconcile a
-partial terminal without inventing an endpoint-specific payload. */
-export const AutomationRunProblemV1Schema: z.ZodObject<{
-  committed_outer_result: z.ZodOptional<z.ZodType<AutomationRunResultV1 | null, unknown>>;
-  committed_receipts: z.ZodType<Array<AutomationCommittedReceiptV1>, unknown>;
-  problem: z.ZodType<ApplicationProblemEnvelope, unknown>;
-  request_digest: z.ZodType<ManifestDigest, unknown>;
-  run_id: z.ZodType<RunId, unknown>;
-  scope: z.ZodType<ResolvedScope, unknown>;
-  task: z.ZodType<AutomationTaskV1, unknown>;
-}, z.core.$strict> = z.object({
-  committed_outer_result: z.union([z.lazy(() => AutomationRunResultV1Schema), z.null()]).optional(),
-  committed_receipts: z.array(z.lazy(() => AutomationCommittedReceiptV1Schema)),
-  problem: z.lazy(() => ApplicationProblemEnvelopeSchema),
-  request_digest: z.lazy(() => ManifestDigestSchema),
-  run_id: z.lazy(() => RunIdSchema),
-  scope: z.lazy(() => ResolvedScopeSchema),
-  task: z.lazy(() => AutomationTaskV1Schema),
-}).strict();
-
-/** Durable terminal payload for one admitted automation run.
-
-An empty receipt list is valid for completed or skipped zero-effect runs.
-Partial effects are represented only by an application problem carrying a
-non-empty committed effect receipt. */
-export const AutomationRunResultV1Schema: z.ZodObject<{
-  committed_receipts: z.ZodType<Array<AutomationCommittedReceiptV1>, unknown>;
-  request_digest: z.ZodType<ManifestDigest, unknown>;
-  run_id: z.ZodType<RunId, unknown>;
-  task: z.ZodType<AutomationTaskV1, unknown>;
-  terminal: z.ZodType<AutomationRunTerminalV1, unknown>;
-}, z.core.$strict> = z.object({
-  committed_receipts: z.array(z.lazy(() => AutomationCommittedReceiptV1Schema)),
-  request_digest: z.lazy(() => ManifestDigestSchema),
-  run_id: z.lazy(() => RunIdSchema),
-  task: z.lazy(() => AutomationTaskV1Schema),
-  terminal: z.lazy(() => AutomationRunTerminalV1Schema),
-}).strict();
-
 /** One ledger record as the run-history row. `task_key` is the exact per-job
 identity (`user_job:<id>`). */
 export const AutomationRunRowV1Schema: z.ZodObject<{
@@ -1646,27 +1474,6 @@ export const AutomationRunsPayloadV1Schema: z.ZodObject<{
 });
 
 export const AutomationRunStatusSchema: z.ZodEnum<{ "failed": "failed"; "queued": "queued"; "running": "running"; "skipped": "skipped"; "succeeded": "succeeded" }> = z.enum(["failed", "queued", "running", "skipped", "succeeded"]);
-
-export const AutomationRunSummaryV1Schema: z.ZodObject<{
-  accepted_count: z.ZodType<number, unknown>;
-  rejected_count: z.ZodType<number, unknown>;
-  reviewed_count: z.ZodType<number, unknown>;
-  skipped_count: z.ZodType<number, unknown>;
-}, z.core.$strict> = z.object({
-  accepted_count: z.number().int().min(0),
-  rejected_count: z.number().int().min(0),
-  reviewed_count: z.number().int().min(0),
-  skipped_count: z.number().int().min(0),
-}).strict();
-
-export const AutomationRunTerminalV1Schema: z.ZodType<AutomationRunTerminalV1, unknown> = z.discriminatedUnion("status", [z.object({
-  status: z.literal("completed"),
-  summary: z.lazy(() => AutomationRunSummaryV1Schema),
-}).strict(), z.object({
-  reason: z.lazy(() => AutomationSkipReasonV1Schema),
-  status: z.literal("skipped"),
-  summary: z.lazy(() => AutomationRunSummaryV1Schema),
-}).strict()]);
 
 /** Closed availability vocabulary for the scheduler status reading.
 
@@ -1746,9 +1553,6 @@ export const AutomationTaskStatusV1Schema: z.ZodObject<{
 export const AutomationTaskV1Schema: z.ZodEnum<{ "combined_review": "combined_review"; "memory_curator": "memory_curator"; "session_reflector": "session_reflector"; "skill_writer": "skill_writer"; "user_job": "user_job" }> = z.enum(["combined_review", "memory_curator", "session_reflector", "skill_writer", "user_job"]);
 
 export const AutomationTriggerSchema: z.ZodEnum<{ "application": "application"; "dashboard": "dashboard"; "host_receipt": "host_receipt"; "manual_cli": "manual_cli"; "manual_mcp": "manual_mcp"; "scheduler": "scheduler" }> = z.enum(["application", "dashboard", "host_receipt", "manual_cli", "manual_mcp", "scheduler"]);
-
-/** Strongly typed canonical identity: `BrainId`. */
-export const BrainIdSchema: z.ZodType<string, unknown> = z.string();
 
 /** Bounded elapsed-work classification supplied by a retriever. */
 export const BudgetClassSchema: z.ZodEnum<{ "approaching_limit": "approaching_limit"; "exhausted": "exhausted"; "within_budget": "within_budget" }> = z.enum(["approaching_limit", "exhausted", "within_budget"]);
@@ -3984,34 +3788,6 @@ export const FactAssertionIdSchema: z.ZodType<string, unknown> = z.string();
 
 export const FactCategoryV1Schema: z.ZodEnum<{ "code_area": "code_area"; "decision": "decision"; "general": "general"; "project": "project"; "tool": "tool"; "user_pref": "user_pref" }> = z.enum(["code_area", "decision", "general", "project", "tool", "user_pref"]);
 
-export const FactCommitDispositionV1Schema: z.ZodEnum<{ "committed": "committed"; "idempotent_replay": "idempotent_replay" }> = z.enum(["committed", "idempotent_replay"]);
-
-export const FactCommitOwnerV1Schema: z.ZodType<FactCommitOwnerV1, unknown> = z.discriminatedUnion("kind", [z.object({
-  kind: z.literal("profile"),
-}).strict(), z.object({
-  kind: z.literal("project"),
-  project_id: z.lazy(() => ProjectIdSchema),
-}).strict()]);
-
-export const FactCommitReceiptV1Schema: z.ZodObject<{
-  active_assertion_id: z.ZodType<FactAssertionId | null, unknown>;
-  committed_event_ids: z.ZodType<Array<FactEventId>, unknown>;
-  disposition: z.ZodType<FactCommitDispositionV1, unknown>;
-  fact_id: z.ZodType<FactId, unknown>;
-  last_event_id: z.ZodType<FactEventId, unknown>;
-  owner: z.ZodType<FactCommitOwnerV1, unknown>;
-}, z.core.$strict> = z.object({
-  active_assertion_id: z.union([z.lazy(() => FactAssertionIdSchema), z.null()]),
-  committed_event_ids: z.array(z.lazy(() => FactEventIdSchema)),
-  disposition: z.lazy(() => FactCommitDispositionV1Schema),
-  fact_id: z.lazy(() => FactIdSchema),
-  last_event_id: z.lazy(() => FactEventIdSchema),
-  owner: z.lazy(() => FactCommitOwnerV1Schema),
-}).strict();
-
-/** Strongly typed canonical identity: `FactEventId`. */
-export const FactEventIdSchema: z.ZodType<string, unknown> = z.string();
-
 /** Strongly typed canonical identity: `FactId`. */
 export const FactIdSchema: z.ZodType<string, unknown> = z.string();
 
@@ -4101,18 +3877,6 @@ export const FactSearchGraphCoverageV1Schema: z.ZodType<FactSearchGraphCoverageV
 
 export const FactSearchGraphDegradationV1Schema: z.ZodEnum<{ "budget_exhausted": "budget_exhausted"; "conflict": "conflict"; "deadline_exceeded": "deadline_exceeded"; "unavailable": "unavailable" }> = z.enum(["budget_exhausted", "conflict", "deadline_exceeded", "unavailable"]);
 
-/** Closed public launcher for the automatic Memory Curator.
-
-Run identity, task selection, operations, proposals, approval, and apply
-authority are deliberately absent and rejected by `deny_unknown_fields`. */
-export const FactStoreCurateRequestV1Schema: z.ZodObject<{
-  fact_review_limit: z.ZodType<number, unknown>;
-  min_confidence_millionths: z.ZodType<number, unknown>;
-}, z.core.$strict> = z.object({
-  fact_review_limit: z.number().refine(Number.isInteger).min(1).max(1000),
-  min_confidence_millionths: z.number().refine(Number.isInteger).min(0).max(1000000),
-}).strict();
-
 /** Receipt of one admitted automatic curation.
 
 The curator runs on the daemon after this receipt is returned. Its terminal
@@ -4132,60 +3896,6 @@ export const FactStoreCurateResultV1Schema: z.ZodObject<{
 
 /** Lifecycle state a `fact_store_curate` receipt reports. */
 export const FactStoreCurateStateV1Schema: z.ZodLiteral<"started"> = z.literal("started");
-
-export const FeedbackCoverageV1Schema: z.ZodEnum<{ "capped": "capped"; "known": "known"; "partial": "partial"; "sampled": "sampled"; "stale": "stale"; "unknown": "unknown" }> = z.enum(["capped", "known", "partial", "sampled", "stale", "unknown"]);
-
-export const FeedbackObservationDenominatorsV1Schema: z.ZodObject<{
-  delayed: z.ZodType<number, unknown>;
-  dropped: z.ZodType<number, unknown>;
-  eligible: z.ZodType<number, unknown>;
-  emitted: z.ZodType<number, unknown>;
-  incomplete_boots: z.ZodType<number, unknown>;
-  persisted: z.ZodType<number, unknown>;
-  retention_dropped: z.ZodType<number, unknown>;
-}, z.core.$strict> = z.object({
-  delayed: z.number().int().min(0),
-  dropped: z.number().int().min(0),
-  eligible: z.number().int().min(0),
-  emitted: z.number().int().min(0),
-  incomplete_boots: z.number().int().min(0),
-  persisted: z.number().int().min(0),
-  retention_dropped: z.number().int().min(0),
-}).strict();
-
-export const FeedbackObservationReadModelV1Schema: z.ZodObject<{
-  coverage: z.ZodType<FeedbackCoverageV1, unknown>;
-  denominators: z.ZodType<FeedbackObservationDenominatorsV1, unknown>;
-  event_counts: z.ZodType<Record<string, number>, unknown>;
-  first_observed_at: z.ZodType<UtcMicros | null, unknown>;
-  last_observed_at: z.ZodType<UtcMicros | null, unknown>;
-  rejected_argument_groups: z.ZodType<Array<FeedbackRejectedArgumentGroupV1>, unknown>;
-  schema_version: z.ZodType<number, unknown>;
-  system_quality: z.ZodType<FeedbackSystemQualityReadModelV1, unknown>;
-  total_count: z.ZodType<number, unknown>;
-  watermark: z.ZodType<FeedbackObservationWatermarkV1, unknown>;
-}, z.core.$strict> = z.object({
-  coverage: z.lazy(() => FeedbackCoverageV1Schema),
-  denominators: z.lazy(() => FeedbackObservationDenominatorsV1Schema),
-  event_counts: z.record(z.string(), z.number().int().min(0)),
-  first_observed_at: z.union([z.lazy(() => UtcMicrosSchema), z.null()]),
-  last_observed_at: z.union([z.lazy(() => UtcMicrosSchema), z.null()]),
-  rejected_argument_groups: z.array(z.lazy(() => FeedbackRejectedArgumentGroupV1Schema)),
-  schema_version: z.number().refine(Number.isInteger).min(0).max(65535),
-  system_quality: z.lazy(() => FeedbackSystemQualityReadModelV1Schema),
-  total_count: z.number().int().min(0),
-  watermark: z.lazy(() => FeedbackObservationWatermarkV1Schema),
-}).strict();
-
-export const FeedbackObservationWatermarkV1Schema: z.ZodObject<{
-  observed_through: z.ZodType<UtcMicros | null, unknown>;
-  producer_boot_id: z.ZodType<ManifestDigest | null, unknown>;
-  producer_sequence: z.ZodType<number | null, unknown>;
-}, z.core.$strict> = z.object({
-  observed_through: z.union([z.lazy(() => UtcMicrosSchema), z.null()]),
-  producer_boot_id: z.union([z.lazy(() => ManifestDigestSchema), z.null()]),
-  producer_sequence: z.number().int().min(0).nullable(),
-}).strict();
 
 export const FeedbackProximityAccessKindV1Schema: z.ZodEnum<{ "read": "read"; "write": "write" }> = z.enum(["read", "write"]);
 
@@ -4332,22 +4042,6 @@ export const FeedbackProximityRelationV1Schema: z.ZodType<FeedbackProximityRelat
   warning_class: z.lazy(() => ProximityWarningClassV1Schema),
 }).strict()]);
 
-/** One surface × operation × argument × error-class cell projected from
-dispatcher rejection source events. */
-export const FeedbackRejectedArgumentGroupV1Schema: z.ZodObject<{
-  argument: z.ZodType<RejectedArgumentNameV1, unknown>;
-  count: z.ZodType<number, unknown>;
-  error_class: z.ZodType<RejectedArgumentErrorClassV1, unknown>;
-  operation: z.ZodType<string, unknown>;
-  surface: z.ZodType<RejectedArgumentSurfaceV1, unknown>;
-}, z.core.$strict> = z.object({
-  argument: z.lazy(() => RejectedArgumentNameV1Schema),
-  count: z.number().int().min(0),
-  error_class: z.lazy(() => RejectedArgumentErrorClassV1Schema),
-  operation: z.string(),
-  surface: z.lazy(() => RejectedArgumentSurfaceV1Schema),
-}).strict();
-
 /** Exact repository scope used for a feedback evaluation. A path, current
 working directory, repository display name, or mutable branch label is not
 a substitute for this identity. */
@@ -4363,42 +4057,6 @@ export const FeedbackScopeV1Schema: z.ZodObject<{
   project_id: z.lazy(() => ProjectIdSchema),
   repository_id: z.lazy(() => RepositoryIdSchema),
   worktree_id: z.lazy(() => WorktreeIdSchema),
-}).strict();
-
-export const FeedbackSystemMetricDenominatorV1Schema: z.ZodEnum<{ "eligible_observations": "eligible_observations"; "eligible_source_families": "eligible_source_families"; "latency_samples": "latency_samples"; "outcome_observations": "outcome_observations"; "relevance_labels": "relevance_labels"; "returned_and_omitted_items": "returned_and_omitted_items"; "revocation_observations": "revocation_observations"; "stack_transition_observations": "stack_transition_observations" }> = z.enum(["eligible_observations", "eligible_source_families", "latency_samples", "outcome_observations", "relevance_labels", "returned_and_omitted_items", "revocation_observations", "stack_transition_observations"]);
-
-export const FeedbackSystemMetricKindV1Schema: z.ZodEnum<{ "coverage": "coverage"; "denial": "denial"; "diversity": "diversity"; "latency": "latency"; "omission": "omission"; "relevance": "relevance"; "revocation_propagation": "revocation_propagation"; "stack_transitions": "stack_transitions"; "staleness": "staleness" }> = z.enum(["coverage", "denial", "diversity", "latency", "omission", "relevance", "revocation_propagation", "stack_transitions", "staleness"]);
-
-export const FeedbackSystemMetricUnavailableReasonV1Schema: z.ZodEnum<{ "no_diversity_observations": "no_diversity_observations"; "no_eligible_observations": "no_eligible_observations"; "no_latency_samples": "no_latency_samples"; "no_outcome_observations": "no_outcome_observations"; "no_relevance_labels": "no_relevance_labels"; "no_revocation_observations": "no_revocation_observations"; "no_stack_transition_observations": "no_stack_transition_observations"; "no_truncation_observations": "no_truncation_observations" }> = z.enum(["no_diversity_observations", "no_eligible_observations", "no_latency_samples", "no_outcome_observations", "no_relevance_labels", "no_revocation_observations", "no_stack_transition_observations", "no_truncation_observations"]);
-
-export const FeedbackSystemMetricUnitV1Schema: z.ZodEnum<{ "microseconds": "microseconds"; "ratio": "ratio"; "transitions": "transitions" }> = z.enum(["microseconds", "ratio", "transitions"]);
-
-export const FeedbackSystemMetricV1Schema: z.ZodObject<{
-  coverage: z.ZodType<FeedbackCoverageV1, unknown>;
-  denominator: z.ZodType<number | null, unknown>;
-  denominator_population: z.ZodType<FeedbackSystemMetricDenominatorV1, unknown>;
-  metric: z.ZodType<FeedbackSystemMetricKindV1, unknown>;
-  numerator: z.ZodType<number | null, unknown>;
-  unavailable_reason: z.ZodType<FeedbackSystemMetricUnavailableReasonV1 | null, unknown>;
-  unit: z.ZodType<FeedbackSystemMetricUnitV1, unknown>;
-  value: z.ZodType<number | null, unknown>;
-}, z.core.$strict> = z.object({
-  coverage: z.lazy(() => FeedbackCoverageV1Schema),
-  denominator: z.number().int().min(0).nullable(),
-  denominator_population: z.lazy(() => FeedbackSystemMetricDenominatorV1Schema),
-  metric: z.lazy(() => FeedbackSystemMetricKindV1Schema),
-  numerator: z.number().int().min(0).nullable(),
-  unavailable_reason: z.union([z.lazy(() => FeedbackSystemMetricUnavailableReasonV1Schema), z.null()]),
-  unit: z.lazy(() => FeedbackSystemMetricUnitV1Schema),
-  value: z.number().nullable(),
-}).strict();
-
-export const FeedbackSystemQualityReadModelV1Schema: z.ZodObject<{
-  metrics: z.ZodType<Array<FeedbackSystemMetricV1>, unknown>;
-  schema_version: z.ZodType<number, unknown>;
-}, z.core.$strict> = z.object({
-  metrics: z.array(z.lazy(() => FeedbackSystemMetricV1Schema)),
-  schema_version: z.number().refine(Number.isInteger).min(0).max(65535),
 }).strict();
 
 /** Strongly typed canonical identity: `FileOccurrenceId`. */
@@ -4484,12 +4142,6 @@ export const GraphNeighborsPayloadV1Schema: z.ZodObject<{
   edges_by_kind: z.array(z.lazy(() => GraphKindCountV1Schema)),
   limit: z.number().int(),
   node_id: z.string(),
-});
-
-export const GraphNodePayloadV1Schema: z.ZodObject<{
-  node: z.ZodType<GraphNodeV1, unknown>;
-}> = z.object({
-  node: z.lazy(() => GraphNodeV1Schema),
 });
 
 export const GraphNodeV1Schema: z.ZodObject<{
@@ -5353,288 +5005,6 @@ export const MemoryAlgebraStatusV1Schema: z.ZodObject<{
   name: z.string(),
 }).strict();
 
-export const MemoryAutomationCurationAddDispositionV1Schema: z.ZodEnum<{ "added": "added"; "near_duplicate": "near_duplicate"; "possible_conflict": "possible_conflict" }> = z.enum(["added", "near_duplicate", "possible_conflict"]);
-
-export const MemoryAutomationCurationLinkDispositionV1Schema: z.ZodEnum<{ "already_linked": "already_linked"; "linked": "linked" }> = z.enum(["already_linked", "linked"]);
-
-export const MemoryAutomationCurationMergeV1Schema: z.ZodObject<{
-  commit_receipts: z.ZodType<Array<FactCommitReceiptV1>, unknown>;
-  content_updated: z.ZodType<boolean, unknown>;
-  deleted_loser_fact_ids: z.ZodType<Array<FactId>, unknown>;
-  input_digest: z.ZodType<string, unknown>;
-  operation_id: z.ZodType<ProvenanceId, unknown>;
-  winner_fact_id: z.ZodType<FactId, unknown>;
-}, z.core.$strict> = z.object({
-  commit_receipts: z.array(z.lazy(() => FactCommitReceiptV1Schema)),
-  content_updated: z.boolean(),
-  deleted_loser_fact_ids: z.array(z.lazy(() => FactIdSchema)),
-  input_digest: z.string(),
-  operation_id: z.lazy(() => ProvenanceIdSchema),
-  winner_fact_id: z.lazy(() => FactIdSchema),
-}).strict();
-
-export const MemoryAutomationCurationOperationEffectV1Schema: z.ZodType<MemoryAutomationCurationOperationEffectV1, unknown> = z.discriminatedUnion("kind", [z.object({
-  closest_fact_id: z.union([z.lazy(() => FactIdSchema), z.null()]),
-  commit: z.union([z.lazy(() => FactCommitReceiptV1Schema), z.null()]),
-  disposition: z.lazy(() => MemoryAutomationCurationAddDispositionV1Schema),
-  fact_id: z.lazy(() => FactIdSchema),
-  kind: z.literal("add"),
-  similarity_millionths: z.number().refine(Number.isInteger).min(0).nullable(),
-}).strict(), z.object({
-  commit: z.union([z.lazy(() => FactCommitReceiptV1Schema), z.null()]),
-  disposition: z.lazy(() => MemoryAutomationCurationLinkDispositionV1Schema),
-  kind: z.literal("link_facts"),
-  relation: z.lazy(() => MemoryAutomationCurationRelationV1Schema),
-  source_fact_id: z.lazy(() => FactIdSchema),
-  target_fact_id: z.lazy(() => FactIdSchema),
-}).strict(), z.object({
-  kind: z.literal("merge"),
-  outcome: z.lazy(() => MemoryAutomationCurationMergeV1Schema),
-}).strict(), z.object({
-  commit: z.lazy(() => FactCommitReceiptV1Schema),
-  fact_id: z.lazy(() => FactIdSchema),
-  kind: z.literal("normalize_tags"),
-}).strict(), z.object({
-  commit: z.union([z.lazy(() => FactCommitReceiptV1Schema), z.null()]),
-  disposition: z.lazy(() => MemoryAutomationCurationRemoveDispositionV1Schema),
-  kind: z.literal("remove"),
-  remaining_fact_count: z.number().int().min(0),
-  target_fact_id: z.lazy(() => FactIdSchema),
-}).strict(), z.object({
-  commit: z.lazy(() => FactCommitReceiptV1Schema),
-  fact_id: z.lazy(() => FactIdSchema),
-  kind: z.literal("update"),
-  trust_delta_millionths: z.number().refine(Number.isInteger),
-}).strict()]);
-
-export const MemoryAutomationCurationReceiptV1Schema: z.ZodObject<{
-  canonical_digest: z.ZodType<ManifestDigest, unknown>;
-  receipt: z.ZodType<MemoryAutomationCurationResultV1, unknown>;
-}, z.core.$strict> = z.object({
-  canonical_digest: z.lazy(() => ManifestDigestSchema),
-  receipt: z.lazy(() => MemoryAutomationCurationResultV1Schema),
-}).strict();
-
-export const MemoryAutomationCurationRelationKindV1Schema: z.ZodEnum<{ "contradicts": "contradicts"; "derived_from": "derived_from"; "supersedes": "supersedes"; "supports": "supports" }> = z.enum(["contradicts", "derived_from", "supersedes", "supports"]);
-
-export const MemoryAutomationCurationRelationProvenanceV1Schema: z.ZodObject<{
-  sanitization_receipt: z.ZodType<SanitizationReceiptV1, unknown>;
-  source_label: z.ZodType<string, unknown>;
-}, z.core.$strict> = z.object({
-  sanitization_receipt: z.lazy(() => SanitizationReceiptV1Schema),
-  source_label: z.string(),
-}).strict();
-
-export const MemoryAutomationCurationRelationV1Schema: z.ZodObject<{
-  confidence_millionths: z.ZodType<number, unknown>;
-  evidence_fact_ids: z.ZodType<Array<FactId>, unknown>;
-  kind: z.ZodType<MemoryAutomationCurationRelationKindV1, unknown>;
-  provenance: z.ZodType<MemoryAutomationCurationRelationProvenanceV1, unknown>;
-}, z.core.$strict> = z.object({
-  confidence_millionths: z.number().refine(Number.isInteger).min(0),
-  evidence_fact_ids: z.array(z.lazy(() => FactIdSchema)),
-  kind: z.lazy(() => MemoryAutomationCurationRelationKindV1Schema),
-  provenance: z.lazy(() => MemoryAutomationCurationRelationProvenanceV1Schema),
-}).strict();
-
-export const MemoryAutomationCurationRemoveDispositionV1Schema: z.ZodEnum<{ "already_removed": "already_removed"; "not_found": "not_found"; "removed": "removed" }> = z.enum(["already_removed", "not_found", "removed"]);
-
-export const MemoryAutomationCurationResultV1Schema: z.ZodObject<{
-  accepted_operations: z.ZodType<number, unknown>;
-  automation_run_id: z.ZodType<RunId, unknown>;
-  changed_fact_ids: z.ZodType<Array<FactId>, unknown>;
-  facts_added: z.ZodType<number, unknown>;
-  facts_linked: z.ZodType<number, unknown>;
-  facts_merged: z.ZodType<number, unknown>;
-  facts_removed: z.ZodType<number, unknown>;
-  facts_updated: z.ZodType<number, unknown>;
-  input_digest: z.ZodType<string, unknown>;
-  normalized_tags: z.ZodType<number, unknown>;
-  operation_effects: z.ZodType<Array<MemoryAutomationCurationOperationEffectV1>, unknown>;
-  operation_id: z.ZodType<ProvenanceId, unknown>;
-  owner: z.ZodType<FactCommitOwnerV1, unknown>;
-  replay_event_id: z.ZodType<FactEventId | null, unknown>;
-  replay_fact_id: z.ZodType<FactId | null, unknown>;
-}, z.core.$strict> = z.object({
-  accepted_operations: z.number().int().min(0),
-  automation_run_id: z.lazy(() => RunIdSchema),
-  changed_fact_ids: z.array(z.lazy(() => FactIdSchema)),
-  facts_added: z.number().int().min(0),
-  facts_linked: z.number().int().min(0),
-  facts_merged: z.number().int().min(0),
-  facts_removed: z.number().int().min(0),
-  facts_updated: z.number().int().min(0),
-  input_digest: z.string(),
-  normalized_tags: z.number().int().min(0),
-  operation_effects: z.array(z.lazy(() => MemoryAutomationCurationOperationEffectV1Schema)),
-  operation_id: z.lazy(() => ProvenanceIdSchema),
-  owner: z.lazy(() => FactCommitOwnerV1Schema),
-  replay_event_id: z.union([z.lazy(() => FactEventIdSchema), z.null()]),
-  replay_fact_id: z.union([z.lazy(() => FactIdSchema), z.null()]),
-}).strict();
-
-export const MemoryAutomationFactConflictSourceV1Schema: z.ZodLiteral<"apply_time_add_fact_diff"> = z.literal("apply_time_add_fact_diff");
-
-export const MemoryAutomationFactConflictValidationV1Schema: z.ZodObject<{
-  note: z.ZodType<string, unknown>;
-  source: z.ZodType<MemoryAutomationFactConflictSourceV1, unknown>;
-}, z.core.$strict> = z.object({
-  note: z.string(),
-  source: z.lazy(() => MemoryAutomationFactConflictSourceV1Schema),
-}).strict();
-
-export const MemoryAutomationFactDedupeValidationV1Schema: z.ZodObject<{
-  near_duplicate_threshold: z.ZodType<number, unknown>;
-  nearest: z.ZodType<MemoryAutomationFactNearestMatchV1 | null, unknown>;
-}, z.core.$strict> = z.object({
-  near_duplicate_threshold: z.number(),
-  nearest: z.union([z.lazy(() => MemoryAutomationFactNearestMatchV1Schema), z.null()]),
-}).strict();
-
-export const MemoryAutomationFactDispositionV1Schema: z.ZodEnum<{ "already_applied": "already_applied"; "applied": "applied"; "quarantined": "quarantined" }> = z.enum(["already_applied", "applied", "quarantined"]);
-
-export const MemoryAutomationFactEffectV1Schema: z.ZodType<MemoryAutomationFactEffectV1, unknown> = z.discriminatedUnion("state", [z.object({
-  assertion_id: z.lazy(() => FactAssertionIdSchema),
-  event_id: z.lazy(() => FactEventIdSchema),
-  fact_id: z.lazy(() => FactIdSchema),
-  state: z.literal("applied"),
-  target: z.lazy(() => MemoryAutomationFactTargetV1Schema),
-}).strict(), z.object({
-  reason: z.string(),
-  state: z.literal("quarantined"),
-}).strict()]);
-
-export const MemoryAutomationFactEvidenceItemV1Schema: z.ZodObject<{
-  category: z.ZodType<FactCategoryV1, unknown>;
-  content: z.ZodType<string, unknown>;
-  entities: z.ZodOptional<z.ZodType<Array<string> | null, unknown>>;
-  reason: z.ZodType<string, unknown>;
-  source_span: z.ZodType<MemoryAutomationFactEvidenceSourceSpanV1, unknown>;
-  tags: z.ZodOptional<z.ZodType<Array<string> | null, unknown>>;
-  trust: z.ZodType<MemoryAutomationFactEvidenceTrustV1, unknown>;
-}, z.core.$strict> = z.object({
-  category: z.lazy(() => FactCategoryV1Schema),
-  content: z.string(),
-  entities: z.array(z.string()).nullable().optional(),
-  reason: z.string(),
-  source_span: z.lazy(() => MemoryAutomationFactEvidenceSourceSpanV1Schema),
-  tags: z.array(z.string()).nullable().optional(),
-  trust: z.lazy(() => MemoryAutomationFactEvidenceTrustV1Schema),
-}).strict();
-
-export const MemoryAutomationFactEvidenceSourceSpanV1Schema: z.ZodObject<{
-  message_id: z.ZodOptional<z.ZodType<string | null, unknown>>;
-  node_id: z.ZodOptional<z.ZodType<string | null, unknown>>;
-  session_id: z.ZodOptional<z.ZodType<string | null, unknown>>;
-  store_id: z.ZodOptional<z.ZodType<number | null, unknown>>;
-}, z.core.$strict> = z.object({
-  message_id: z.string().nullable().optional(),
-  node_id: z.string().nullable().optional(),
-  session_id: z.string().nullable().optional(),
-  store_id: z.number().int().nullable().optional(),
-}).strict();
-
-export const MemoryAutomationFactEvidenceTrustBucketV1Schema: z.ZodEnum<{ "high": "high"; "low": "low"; "medium": "medium" }> = z.enum(["high", "low", "medium"]);
-
-export const MemoryAutomationFactEvidenceTrustV1Schema: z.ZodType<number | MemoryAutomationFactEvidenceTrustBucketV1, unknown> = z.union([z.number(), z.lazy(() => MemoryAutomationFactEvidenceTrustBucketV1Schema)]);
-
-export const MemoryAutomationFactEvidenceV1Schema: z.ZodObject<{
-  evidence_hash: z.ZodOptional<z.ZodType<string | null, unknown>>;
-  item: z.ZodOptional<z.ZodType<MemoryAutomationFactEvidenceItemV1 | null, unknown>>;
-  validation: z.ZodOptional<z.ZodType<MemoryAutomationFactValidationV1 | null, unknown>>;
-}, z.core.$strict> = z.object({
-  evidence_hash: z.string().nullable().optional(),
-  item: z.union([z.lazy(() => MemoryAutomationFactEvidenceItemV1Schema), z.null()]).optional(),
-  validation: z.union([z.lazy(() => MemoryAutomationFactValidationV1Schema), z.null()]).optional(),
-}).strict();
-
-/** Store-owned raw SHA-256 input digest. This intentionally has no algorithm
-prefix because the canonical fact command does not expose one. */
-export const MemoryAutomationFactInputDigestV1Schema: z.ZodType<string, unknown> = z.string();
-
-export const MemoryAutomationFactNearestMatchV1Schema: z.ZodObject<{
-  canonical_fact_id: z.ZodType<FactId, unknown>;
-  category: z.ZodType<FactCategoryV1, unknown>;
-  score: z.ZodType<number, unknown>;
-}, z.core.$strict> = z.object({
-  canonical_fact_id: z.lazy(() => FactIdSchema),
-  category: z.lazy(() => FactCategoryV1Schema),
-  score: z.number(),
-}).strict();
-
-/** Exact public projection of one canonical automatic-fact authority result. */
-export const MemoryAutomationFactReceiptV1Schema: z.ZodObject<{
-  apply_id: z.ZodType<ProvenanceId, unknown>;
-  automation_run_id: z.ZodType<RunId, unknown>;
-  canonical_digest: z.ZodType<ManifestDigest, unknown>;
-  disposition: z.ZodType<MemoryAutomationFactDispositionV1, unknown>;
-  effect: z.ZodType<MemoryAutomationFactEffectV1, unknown>;
-  evidence: z.ZodType<MemoryAutomationFactEvidenceV1, unknown>;
-  owner: z.ZodType<FactCommitOwnerV1, unknown>;
-  recorded_at_micros: z.ZodType<UtcMicros, unknown>;
-  request: z.ZodType<MemoryAutomationFactRequestV1, unknown>;
-  state: z.ZodType<MemoryAutomationFactStateV1, unknown>;
-}, z.core.$strict> = z.object({
-  apply_id: z.lazy(() => ProvenanceIdSchema),
-  automation_run_id: z.lazy(() => RunIdSchema),
-  canonical_digest: z.lazy(() => ManifestDigestSchema),
-  disposition: z.lazy(() => MemoryAutomationFactDispositionV1Schema),
-  effect: z.lazy(() => MemoryAutomationFactEffectV1Schema),
-  evidence: z.lazy(() => MemoryAutomationFactEvidenceV1Schema),
-  owner: z.lazy(() => FactCommitOwnerV1Schema),
-  recorded_at_micros: z.lazy(() => UtcMicrosSchema),
-  request: z.lazy(() => MemoryAutomationFactRequestV1Schema),
-  state: z.lazy(() => MemoryAutomationFactStateV1Schema),
-}).strict();
-
-export const MemoryAutomationFactRequestV1Schema: z.ZodObject<{
-  actor: z.ZodType<ActorId | null, unknown>;
-  category: z.ZodType<FactCategoryV1, unknown>;
-  content: z.ZodType<string, unknown>;
-  default_trust_millionths: z.ZodType<number, unknown>;
-  entities: z.ZodType<Array<string>, unknown>;
-  input_digest: z.ZodType<MemoryAutomationFactInputDigestV1, unknown>;
-  metadata: z.ZodType<Record<string, unknown>, unknown>;
-  operation_id: z.ZodType<ProvenanceId, unknown>;
-  sanitization_receipt: z.ZodType<SanitizationReceiptV1, unknown>;
-  source_label: z.ZodType<string | null, unknown>;
-  tags: z.ZodType<Array<string>, unknown>;
-}, z.core.$strict> = z.object({
-  actor: z.union([z.lazy(() => ActorIdSchema), z.null()]),
-  category: z.lazy(() => FactCategoryV1Schema),
-  content: z.string(),
-  default_trust_millionths: z.number().refine(Number.isInteger).min(0),
-  entities: z.array(z.string()),
-  input_digest: z.lazy(() => MemoryAutomationFactInputDigestV1Schema),
-  metadata: z.record(z.string(), z.unknown()),
-  operation_id: z.lazy(() => ProvenanceIdSchema),
-  sanitization_receipt: z.lazy(() => SanitizationReceiptV1Schema),
-  source_label: z.string().nullable(),
-  tags: z.array(z.string()),
-}).strict();
-
-export const MemoryAutomationFactStateV1Schema: z.ZodEnum<{ "applied": "applied"; "quarantined": "quarantined" }> = z.enum(["applied", "quarantined"]);
-
-export const MemoryAutomationFactTargetV1Schema: z.ZodObject<{
-  fact_id: z.ZodType<FactId, unknown>;
-  owner: z.ZodType<FactCommitOwnerV1, unknown>;
-}, z.core.$strict> = z.object({
-  fact_id: z.lazy(() => FactIdSchema),
-  owner: z.lazy(() => FactCommitOwnerV1Schema),
-}).strict();
-
-export const MemoryAutomationFactValidationStatusV1Schema: z.ZodLiteral<"accepted"> = z.literal("accepted");
-
-export const MemoryAutomationFactValidationV1Schema: z.ZodObject<{
-  conflict: z.ZodType<MemoryAutomationFactConflictValidationV1, unknown>;
-  dedupe: z.ZodType<MemoryAutomationFactDedupeValidationV1, unknown>;
-  status: z.ZodType<MemoryAutomationFactValidationStatusV1, unknown>;
-}, z.core.$strict> = z.object({
-  conflict: z.lazy(() => MemoryAutomationFactConflictValidationV1Schema),
-  dedupe: z.lazy(() => MemoryAutomationFactDedupeValidationV1Schema),
-  status: z.lazy(() => MemoryAutomationFactValidationStatusV1Schema),
-}).strict();
-
 export const MemoryCategoryCountV1Schema: z.ZodObject<{
   category: z.ZodType<string, unknown>;
   count: z.ZodType<number, unknown>;
@@ -6324,41 +5694,6 @@ export const MultiRootContinuationV1Schema: z.ZodObject<{
   scope_set_digest: z.lazy(() => ManifestDigestSchema),
 }).strict();
 
-/** External federated request bound to one persisted scope-set revision and
-digest. Query/order digests and root generations are server-derived. */
-export const MultiRootExecuteRequestV1Schema: z.ZodObject<{
-  continuation: z.ZodType<MultiRootContinuationV1 | null, unknown>;
-  operation: z.ZodType<MultiRootOperationV1, unknown>;
-  page: z.ZodType<number, unknown>;
-  scope_set_digest: z.ZodType<ManifestDigest, unknown>;
-  scope_set_id: z.ZodType<ScopeSetId, unknown>;
-  scope_set_revision: z.ZodType<ScopeSetRevision, unknown>;
-}, z.core.$strict> = z.object({
-  continuation: z.union([z.lazy(() => MultiRootContinuationV1Schema), z.null()]),
-  operation: z.lazy(() => MultiRootOperationV1Schema),
-  page: z.number().int().min(0),
-  scope_set_digest: z.lazy(() => ManifestDigestSchema),
-  scope_set_id: z.lazy(() => ScopeSetIdSchema),
-  scope_set_revision: z.lazy(() => ScopeSetRevisionSchema),
-}).strict();
-
-/** Closed federated read families. The family is typed while its existing
-operation-specific request remains the canonical JSON payload owned by that
-application surface. */
-export const MultiRootOperationV1Schema: z.ZodType<MultiRootOperationV1, unknown> = z.discriminatedUnion("kind", [z.object({
-  kind: z.literal("feedback"),
-  request: z.unknown(),
-}), z.object({
-  kind: z.literal("git"),
-  request: z.unknown(),
-}), z.object({
-  kind: z.literal("impact"),
-  request: z.unknown(),
-}), z.object({
-  kind: z.literal("query"),
-  request: z.unknown(),
-})]);
-
 /** Federated page preserving each root outcome and aggregate partial truth. */
 export const MultiRootQueryPageV1_for_AnyValueSchema: z.ZodObject<{
   aggregate: z.ZodType<ScopeOutcome_for_Array_of_AnyValue, unknown>;
@@ -6380,35 +5715,6 @@ export const MultiRootQueryPageV1_for_AnyValueSchema: z.ZodObject<{
 continuation and per-root truthfulness invariant, so the API does not
 reconstruct or flatten it. */
 export const MultiRootQueryReadModelV1Schema: z.ZodType<MultiRootQueryPageV1_for_AnyValue, unknown> = z.lazy(() => MultiRootQueryPageV1_for_AnyValueSchema);
-
-/** Canonical external selector for creating or updating an authorized scope
-set. Every member names one exact registered root; project-only selection
-cannot silently widen to an active or first-mounted graph. */
-export const MultiRootScopeSetCasRequestV1Schema: z.ZodObject<{
-  expected_revision: z.ZodType<ScopeSetRevision | null, unknown>;
-  roots: z.ZodType<Array<RegisteredRootSelectorV1>, unknown>;
-  scope_set_id: z.ZodType<ScopeSetId, unknown>;
-}, z.core.$strict> = z.object({
-  expected_revision: z.union([z.lazy(() => ScopeSetRevisionSchema), z.null()]),
-  roots: z.array(z.lazy(() => RegisteredRootSelectorV1Schema)),
-  scope_set_id: z.lazy(() => ScopeSetIdSchema),
-}).strict();
-
-export const MultiRootScopeSetCasResultV1Schema: z.ZodObject<{
-  scope_set: z.ZodType<AuthorizedScopeSet | null, unknown>;
-  status: z.ZodType<MultiRootScopeSetCasStatusV1, unknown>;
-}, z.core.$strict> = z.object({
-  scope_set: z.union([z.lazy(() => AuthorizedScopeSetSchema), z.null()]),
-  status: z.lazy(() => MultiRootScopeSetCasStatusV1Schema),
-}).strict();
-
-export const MultiRootScopeSetCasStatusV1Schema: z.ZodEnum<{ "applied": "applied"; "conflict": "conflict" }> = z.enum(["applied", "conflict"]);
-
-export const MultiRootScopeSetReadRequestV1Schema: z.ZodObject<{
-  scope_set_id: z.ZodType<ScopeSetId, unknown>;
-}, z.core.$strict> = z.object({
-  scope_set_id: z.lazy(() => ScopeSetIdSchema),
-}).strict();
 
 export const NodeRefV1Schema: z.ZodObject<{
   file_path: z.ZodType<string, unknown>;
@@ -6555,17 +5861,6 @@ export const PageStateSchema: z.ZodObject<{
 }).strict();
 
 export const PayloadAccessStateSchema: z.ZodEnum<{ "ambiguous": "ambiguous"; "deleted": "deleted"; "eligible": "eligible"; "quarantined": "quarantined"; "redacted": "redacted"; "retention_expired": "retention_expired"; "unavailable": "unavailable" }> = z.enum(["ambiguous", "deleted", "eligible", "quarantined", "redacted", "retention_expired", "unavailable"]);
-
-/** Strongly typed canonical identity: `PayloadDigestV1`. */
-export const PayloadDigestV1Schema: z.ZodType<string, unknown> = z.string();
-
-export const PayloadReferenceV1Schema: z.ZodObject<{
-  byte_len: z.ZodType<number, unknown>;
-  digest: z.ZodType<PayloadDigestV1, unknown>;
-}, z.core.$strict> = z.object({
-  byte_len: z.number().int().min(0),
-  digest: z.lazy(() => PayloadDigestV1Schema),
-}).strict();
 
 export const PerformanceComparisonReadModelV1Schema: z.ZodObject<{
   baseline_build: z.ZodType<string | null, unknown>;
@@ -6871,9 +6166,6 @@ export const ProjectsPayloadV1Schema: z.ZodObject<{
   truncated: z.boolean().nullable(),
 });
 
-/** Strongly typed canonical identity: `ProvenanceId`. */
-export const ProvenanceIdSchema: z.ZodType<string, unknown> = z.string();
-
 /** Strongly typed canonical identity: `ProviderId`. */
 export const ProviderIdSchema: z.ZodType<string, unknown> = z.string();
 
@@ -7011,29 +6303,6 @@ export const ReconciliationStateSchema: z.ZodEnum<{ "failed": "failed"; "pending
 
 /** Strongly typed canonical identity: `RefId`. */
 export const RefIdSchema: z.ZodType<string, unknown> = z.string();
-
-/** Exact registered root locator retained with an authorized scope.
-
-`canonical_root` is routing evidence for the already-resolved
-[`ResolvedScope`]. It cannot replace or manufacture that scope identity. */
-export const RegisteredRootLocatorV1Schema: z.ZodObject<{
-  canonical_root: z.ZodType<string, unknown>;
-  profile: z.ZodType<SharedProfileStoreLocatorV1, unknown>;
-  project_id: z.ZodType<ProjectId, unknown>;
-}, z.core.$strict> = z.object({
-  canonical_root: z.string(),
-  profile: z.lazy(() => SharedProfileStoreLocatorV1Schema),
-  project_id: z.lazy(() => ProjectIdSchema),
-}).strict();
-
-/** Exact registered-root selector accepted by scope-set CAS. */
-export const RegisteredRootSelectorV1Schema: z.ZodObject<{
-  project_id: z.ZodType<ProjectId, unknown>;
-  root: z.ZodType<string, unknown>;
-}, z.core.$strict> = z.object({
-  project_id: z.lazy(() => ProjectIdSchema),
-  root: z.string(),
-}).strict();
 
 /** Frequency and rate projection for dispatcher rejected-argument observations.
 
@@ -7406,36 +6675,6 @@ export const SafeDiagnosticSchema: z.ZodObject<{
   code: z.string(),
   message: z.string(),
 }).strict();
-
-/** Strongly typed canonical identity: `SanitizationReceiptId`. */
-export const SanitizationReceiptIdSchema: z.ZodType<string, unknown> = z.string();
-
-/** Reference to a capture-owned sanitization receipt.
-
-Receipt references are the explicit boundary between untrusted wire data and
-the proof-carrying text types below. They do not claim that the domain crate
-ran a sanitizer; the capture layer owns issuance and persistence of receipts. */
-export const SanitizationReceiptRefV1Schema: z.ZodObject<{
-  receipt_id: z.ZodType<SanitizationReceiptId, unknown>;
-  sanitizer_version: z.ZodType<ComponentVersion, unknown>;
-}, z.core.$strict> = z.object({
-  receipt_id: z.lazy(() => SanitizationReceiptIdSchema),
-  sanitizer_version: z.lazy(() => ComponentVersionSchema),
-}).strict();
-
-export const SanitizationReceiptV1Schema: z.ZodObject<{
-  disposition: z.ZodType<SanitizerDispositionV1, unknown>;
-  payload: z.ZodType<PayloadReferenceV1 | null, unknown>;
-  receipt: z.ZodType<SanitizationReceiptRefV1, unknown>;
-  sensitivity: z.ZodType<SensitivityV1, unknown>;
-}, z.core.$strict> = z.object({
-  disposition: z.lazy(() => SanitizerDispositionV1Schema),
-  payload: z.union([z.lazy(() => PayloadReferenceV1Schema), z.null()]),
-  receipt: z.lazy(() => SanitizationReceiptRefV1Schema),
-  sensitivity: z.lazy(() => SensitivityV1Schema),
-}).strict();
-
-export const SanitizerDispositionV1Schema: z.ZodEnum<{ "accepted": "accepted"; "quarantined": "quarantined"; "redacted": "redacted"; "rejected": "rejected" }> = z.enum(["accepted", "quarantined", "redacted", "rejected"]);
 
 export const SavingsAccountingSummaryV1Schema: z.ZodObject<{
   available: z.ZodType<boolean, unknown>;
@@ -7832,8 +7071,6 @@ export const ScopeSetRevisionSchema: z.ZodType<number, unknown> = z.number().int
 /** Typed explanation for a root that could not return usable data. */
 export const ScopeUnavailableReasonV1Schema: z.ZodEnum<{ "authority_unavailable": "authority_unavailable"; "root_missing": "root_missing"; "store_unavailable": "store_unavailable" }> = z.enum(["authority_unavailable", "root_missing", "store_unavailable"]);
 
-export const SensitivityV1Schema: z.ZodEnum<{ "non_sensitive": "non_sensitive"; "secret": "secret"; "sensitive": "sensitive"; "unclassified": "unclassified" }> = z.enum(["non_sensitive", "secret", "sensitive", "unclassified"]);
-
 /** Strongly typed canonical identity: `SessionId`. */
 export const SessionIdSchema: z.ZodType<string, unknown> = z.string();
 
@@ -7880,20 +7117,6 @@ export const SettingsValidationIssueV1Schema: z.ZodObject<{
   field: z.string(),
   message: z.string(),
 });
-
-/** Logical and verified physical identity of the shared Profile shard.
-
-Brain and profile IDs select the shard; the verified store locator binds its
-physical store. Lease incarnations and authority epochs remain runtime fences. */
-export const SharedProfileStoreLocatorV1Schema: z.ZodObject<{
-  brain_id: z.ZodType<BrainId, unknown>;
-  profile_id: z.ZodType<UserProfileId, unknown>;
-  store_id: z.ZodType<string, unknown>;
-}, z.core.$strict> = z.object({
-  brain_id: z.lazy(() => BrainIdSchema),
-  profile_id: z.lazy(() => UserProfileIdSchema),
-  store_id: z.string(),
-}).strict();
 
 /** One significant table-growth sample exposed to the dashboard. */
 export const SignificantTableGrowthSampleV1Schema: z.ZodObject<{
@@ -8560,9 +7783,6 @@ export const UnmountedFileV1Schema: z.ZodObject<{
 /** Stable, canonical catalog identity for `UseCaseId`. */
 export const UseCaseIdSchema: z.ZodType<string, unknown> = z.string();
 
-/** Strongly typed canonical identity: `UserProfileId`. */
-export const UserProfileIdSchema: z.ZodType<string, unknown> = z.string();
-
 /** Profile-scoped settings patch accepted by `PATCH /api/settings/user`. */
 export const UserSettingsPatchSchema: z.ZodObject<{
   expected_revision_id: z.ZodType<string, unknown>;
@@ -8633,18 +7853,6 @@ export const VerifiedDirectoryMeasurementV1Schema: z.ZodObject<{
   worktree_id: z.string(),
 });
 
-export const VerifiedDirectoryParamsV1Schema: z.ZodObject<{
-  after: z.ZodType<string | null, unknown>;
-  directory: z.ZodType<string, unknown>;
-  graph_generation: z.ZodType<string | null, unknown>;
-  worktree_id: z.ZodType<string | null, unknown>;
-}> = z.object({
-  after: z.string().nullable(),
-  directory: z.string(),
-  graph_generation: z.string().nullable(),
-  worktree_id: z.string().nullable(),
-});
-
 export const VerifiedFileCallV1Schema: z.ZodObject<{
   authority: z.ZodType<EdgeAuthorityV1, unknown>;
   evidence_span: z.ZodType<SourceSpan, unknown>;
@@ -8683,14 +7891,6 @@ export const VerifiedFileMeasurementV1Schema: z.ZodObject<{
   symbols: z.array(z.lazy(() => VerifiedFileSymbolV1Schema)),
   unresolved_calls: z.array(z.lazy(() => VerifiedFileUnresolvedCallV1Schema)),
   worktree_id: z.string(),
-});
-
-export const VerifiedFileParamsV1Schema: z.ZodObject<{
-  include_source: z.ZodType<boolean, unknown>;
-  path: z.ZodType<string, unknown>;
-}> = z.object({
-  include_source: z.boolean(),
-  path: z.string(),
 });
 
 export const VerifiedFileSymbolV1Schema: z.ZodObject<{

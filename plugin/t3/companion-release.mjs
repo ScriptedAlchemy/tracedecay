@@ -12,7 +12,7 @@ const pinsFile = join(import.meta.dirname, 'companion-pins.json');
 export const npmRegistry = 'https://registry.npmjs.org/';
 const maxPackageBytes = 256 * 1024 * 1024;
 const downloadTimeoutMs = 10 * 60_000;
-const npmCli = process.env.TD_NPM_CLI ?? join(dirname(process.execPath), process.platform === 'win32'
+export const npmCli = process.env.TD_NPM_CLI ?? join(dirname(process.execPath), process.platform === 'win32'
   ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
 
 export const advertisedTargets = ['darwin-arm64', 'linux-x64-glibc', 'win32-x64'];
@@ -28,14 +28,14 @@ export const packageFile = (releaseId, target) => `tracedecay-t3-companion-${tar
 const packageUrl = (registry, releaseId, target) => new URL(
   `${packageName(target)}/-/t3-companion-${target}-${packageVersion(releaseId)}.tgz`, registry);
 
-const pinShape = {
+export const pinShape = {
   releaseId: /^tracedecay-v[1-9][0-9]*$/,
   traceDecayRevision: /^[a-f0-9]{40}$/,
   companionSha256: /^[a-f0-9]{64}$/,
 };
 const integrityShape = /^sha512-[A-Za-z0-9+/]{86}==$/;
 const fieldsOf = value => Object.keys(value ?? {}).sort().join();
-const matches = (value, pattern) => typeof value === 'string' && pattern.test(value);
+export const matches = (value, pattern) => typeof value === 'string' && pattern.test(value);
 
 export function checkedPin(pin) {
   if (fieldsOf(pin) !== [...Object.keys(pinShape), 'packages'].sort().join()

@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { expect, it, vi } from 'vitest';
 import { batch, bevelBox, box, dispose, group, panel, shape, v } from './models.ts';
-import { finishSurface, recessedSurface, surface } from './surfaces.ts';
+import { finishSurface, surface } from './surfaces.ts';
 
 it('keeps crafted edges inside the original footprint with outward contact faces', () => {
   const root = new T.Group();
@@ -124,28 +124,6 @@ it('keeps shared profiles alive when one model leaves the world and releases its
   expect(new T.Raycaster(v(0, 0, 2), v(0, 0, -1)).intersectObject(second)).not.toHaveLength(0);
   first.geometry.removeEventListener('dispose', sharedReleased);
   dispose(remaining);
-});
-
-it('shares a recessed grout finish without changing contact height or releasing its grain', () => {
-  const root = new T.Group(), stone = surface('stone'), grout = recessedSurface('stone');
-  expect(recessedSurface('stone')).toBe(grout);
-  expect(grout.bumpMap).toBe(stone.bumpMap);
-  expect(grout.onBeforeCompile).toBe(stone.onBeforeCompile);
-  expect(grout.customProgramCacheKey()).toBe(stone.customProgramCacheKey());
-  expect(grout.polygonOffset && grout.polygonOffsetFactor > 0 && grout.polygonOffsetUnits > 0).toBe(true);
-  expect(stone.polygonOffset).toBe(false);
-  box(root, grout, 0, 0, 0, 1, 0.1, 1);
-  root.updateMatrixWorld(true);
-  const hit = new T.Raycaster(v(0, 1, 0), v(0, -1, 0)).intersectObject(root, true)[0]!;
-  expect(hit.point.y).toBeCloseTo(0.05, 6);
-  const released = vi.fn(), textureReleased = vi.fn();
-  grout.addEventListener('dispose', released);
-  grout.bumpMap!.addEventListener('dispose', textureReleased);
-  dispose(root);
-  expect(released).not.toHaveBeenCalled();
-  expect(textureReleased).not.toHaveBeenCalled();
-  grout.removeEventListener('dispose', released);
-  grout.bumpMap!.removeEventListener('dispose', textureReleased);
 });
 
 it('shares grain across vertex-painted earth while retaining instance tint and resource ownership', () => {

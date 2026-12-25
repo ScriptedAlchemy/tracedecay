@@ -176,7 +176,7 @@ jobs:
         working-directory: dashboard
         run: |
           node_modules/.bin/tsc --noEmit
-          node_modules/.bin/vitest run src/workspaces/agents/squad src/workspaces/agents/standaloneWorld.test.ts --maxWorkers=2
+          node_modules/.bin/vitest run src/workspaces/agents/squad --maxWorkers=2
 
       - name: Verify graph, checkout lifetime and source ownership
         run: |
@@ -226,8 +226,7 @@ jobs:
         run: |
           bash .github/tools/remote-canary/node-test.sh \
             plugin/t3/test/*[Rr]eplay*.test.mjs plugin/t3/test/canonicalFeedCoverage.test.mjs \
-            plugin/t3/test/generationModel.test.mjs plugin/t3/test/backgroundConsumerSchedule.test.mjs \
-            plugin/t3/test/modelReviewHost.test.mjs plugin/t3/test/decisionSearch.test.mjs \
+            plugin/t3/test/generationModel.test.mjs plugin/t3/test/modelReviewHost.test.mjs plugin/t3/test/decisionSearch.test.mjs \
             plugin/t3/test/curationAssist.test.mjs plugin/t3/test/curation.test.mjs \
             plugin/t3/test/finalization.test.mjs plugin/t3/test/context.test.mjs \
             plugin/t3/test/contextPolicy.test.mjs plugin/t3/test/deliveryRecovery.test.mjs \

@@ -2,7 +2,7 @@ import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { constants, lstatSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
-import { access, lstat, opendir, readlink } from 'node:fs/promises';
+import { access, lstat, readlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, extname, isAbsolute, join, posix, resolve } from 'node:path';
 import * as Clock from 'effect/Clock';
@@ -11,6 +11,7 @@ import * as Stream from 'effect/Stream';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
+import { staticAuthorities } from '../../dashboard/scripts/bramblewick-index/callLink.mjs';
 import { inStreetOrder, neighbourhood } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
 import { mustGiveUp, nameIn, placeOn } from './src/core/lastingMap.mjs';
 import { homeOf, MapAsk, mapDesk } from './src/core/mapDesk.mjs';
@@ -55,7 +56,6 @@ const staleSurvey = Object.freeze({ state: 'stale' });
 // selector. Values are the default depths of their walks.
 const walkDepths = new Map([['symbols', 1], ['callers', 1], ['callees', 1], ['references', 1],
   ['impact', 3], ['tests', 3], ['affected', 3], ['path', 6]]);
-const staticAuthorities = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']);
 function validates(schema) {
   const decode = Schema.decodeUnknownOption(schema, { onExcessProperty: 'error' });
   return input => Option.isSome(decode(input));

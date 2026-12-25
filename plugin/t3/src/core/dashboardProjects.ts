@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve, sep } from 'node:path';
@@ -6,7 +5,7 @@ import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { physicalPath } from './checkoutRoot.ts';
 import { checkoutMembers, folderCensus, proveMember, submodulePaths, withheldCheckouts, type MemberRow } from './memberCheckouts.mjs';
-import { checkoutIdentity, queryCheckout, type CheckoutIdentity } from './standaloneIdentity.ts';
+import { checkoutIdentity, digest, queryCheckout, type CheckoutIdentity } from './standaloneIdentity.ts';
 
 const state = Schema.Literals(['active', 'archived']);
 const registry = Schema.fromJsonString(Schema.Array(Schema.Struct({
@@ -47,12 +46,11 @@ const registryBytes = 65_536;
 const placeIdentity = (root: string) => Effect.tryPromise({
   try: async () => {
     const { ino, birthtimeNs } = await lstat(root, { bigint: true });
-    return createHash('sha256').update(JSON.stringify(['place', root, String(ino), String(birthtimeNs)])).digest('hex');
+    return digest(['place', root, String(ino), String(birthtimeNs)]);
   },
   catch: () => new DashboardProjectError({ reason: 'unavailable' }),
 });
 
-const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 // A folder without Git is known by its physical directory, as a checkout is.
 const folderPlace = (named: string) => Effect.tryPromise({
   try: async (): Promise<Place | null> => {

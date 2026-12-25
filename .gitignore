@@ -42,15 +42,11 @@ __pycache__/
 .factstore_baseline_count
 
 # transient Playwright/axe verification output (screenshots and findings).
-# Shipped-state baselines live in dashboard/audit-baselines/ and stay tracked.
 dashboard/.*-axe/
 .superpowers/
 
-# mockup screenshot output; regenerate with each mockup's shoot.mjs / qa-drive.mjs
-mockups/**/shots/
-
-# Operator TraceDecay profile snapshots must never be committed (real global.db /
-# hook analytics / session IDs). Concept HUD may recreate this path locally only.
+# A local copy of the removed concept app can still hold operator profile snapshots
+# (real global.db, hook analytics, session IDs). They must never be committed.
 mockups/ui-concept-v2/app/profile-pack/
 
 .target.durable-directory.lock

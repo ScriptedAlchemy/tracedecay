@@ -54,7 +54,7 @@ jobs:
 
   # Bazel reruns only the actions whose inputs changed, but every Bazel job
   # still pays a hosted runner, Bazel setup, analysis, and, without a warm
-  # cache, a cold build (a Renovate mockup bump ran Clippy for 53 minutes).
+  # cache, a cold build (a Renovate dependency bump ran Clippy for 53 minutes).
   # Pull requests confined to paths no Bazel target or Bazel-backed step
   # reads skip those jobs; scripts/ci-change-scope.py holds the allowlist
   # and fails closed. Pushes and dispatches always run everything.

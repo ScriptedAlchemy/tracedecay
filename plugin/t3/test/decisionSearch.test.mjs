@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { PluginOperationJson } from '@t3tools/contracts';
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import {
-  FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageWriter,
+  FeatureProjectStorage, FeatureProjectStorageError,
 } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureDomainReadError, FeatureInvocation } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';

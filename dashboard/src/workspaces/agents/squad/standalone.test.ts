@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { resolveFixture } from '../../../../stories/fixtures/data.ts';
 import {
   AnalyticsSubagentTreePayloadV1Schema,
   DashboardEnvelopeV1Schema,
 } from '../../../contracts/generated.ts';
 import type { DashboardScope } from '../../../data/scope/store.ts';
 import { standaloneSquad } from './standalone.ts';
+import { subagentTreeFixture } from './standaloneFixture.ts';
 
 const envelope = DashboardEnvelopeV1Schema(AnalyticsSubagentTreePayloadV1Schema)
-  .parse(resolveFixture('/api/plugins/analytics/subagent-tree'));
+  .parse(subagentTreeFixture());
 const project: DashboardScope = {
   kind: 'project', projectId: 'project-one', label: 'Project one', activation: 'selected',
 };

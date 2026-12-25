@@ -15,7 +15,6 @@ import * as Schema from 'effect/Schema';
 import { hostedSummary, hostedSummaryReader, hostedSummaryStorage } from '../src/lcm/hosted.ts';
 import { hostedSummaryHistory } from '../src/lcm/history.ts';
 import { hostedSummaryCollection, maxSummarySteps } from '../src/lcm/hostedDefinition.ts';
-import { scopeKey } from '../src/lcm/hostedEvidence.ts';
 import { summarySchemaBytes } from '../src/lcm/hostedWorkflow.ts';
 import { summaryHandoff } from '../src/lcm/transition.ts';
 import { refusal } from './generationFixture.mjs';

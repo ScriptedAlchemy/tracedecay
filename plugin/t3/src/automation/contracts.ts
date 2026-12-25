@@ -79,6 +79,7 @@ export const SummaryUsage = Schema.Struct({
   outputTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 }).check(Schema.makeFilter(value => value.inputTokens !== undefined || value.outputTokens !== undefined));
 export type SummaryUsage = typeof SummaryUsage.Type;
+export const decodeUsage = Schema.decodeUnknownEffect(SummaryUsage, { onExcessProperty: 'error' });
 
 export const RunRecord = Schema.Struct({
   runId: Schema.String,
