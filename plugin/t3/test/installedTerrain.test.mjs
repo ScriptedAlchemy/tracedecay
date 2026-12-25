@@ -130,17 +130,17 @@ test('the installed map stays on its ground when the panel is resized and mounte
         return map;
       };
       /** Walk to the visited door from the square and open the map there, as a visitor does. */
-      const openMap = async () => {
+      const openMap = async (doors = []) => {
         const walk = page.getByRole('group', { name: 'Walk Bramblewick' });
         await walk.waitFor();
-        await page.waitForFunction(() => [...document.querySelectorAll('[aria-label="Village footpath"] option')]
-          .some(option => option.value.startsWith('["path"')));
-        // The walk is disabled until its coast stands. Keys pressed before that are dropped.
-        await page.locator('.td-walk:not([aria-disabled="true"])').waitFor();
-        // A page opened again walks back to the door it closed at, which replaces the square's controls.
+        // A page opened again walks back to the door it closed at. The square's list of doors is only there in passing.
         if (checkoutId) await page.waitForFunction(key =>
           document.querySelector('.td-walk[data-zone="Gate"]:not([data-follow="walking"])')?.dataset.road === key,
         JSON.stringify(['path', checkoutId, visited]));
+        else await page.waitForFunction(() => [...document.querySelectorAll('[aria-label="Village footpath"] option')]
+          .some(option => option.value.startsWith('["path"')));
+        // The walk is disabled until its coast stands. Keys pressed before that are dropped.
+        await page.locator('.td-walk:not([aria-disabled="true"])').waitFor();
         await walk.getByText('Find file', { exact: true }).click();
         await walk.getByRole('textbox', { name: 'Project file path' }).fill(visited);
         await walk.getByRole('button', { name: 'Walk to file' }).click();
@@ -149,6 +149,12 @@ test('the installed map stays on its ground when the panel is resized and mounte
           return key?.startsWith('["path"') && JSON.parse(key)[2] === path && key;
         }, visited).then(handle => handle.jsonValue());
         checkoutId = JSON.parse(road)[1];
+        // A page opened again reads its streets again. Its map is whole once they are back.
+        await page.waitForFunction(paths => {
+          const listed = new Set([...document.querySelectorAll('[aria-label="Walk to another door"] option')]
+            .flatMap(({ value }) => value.startsWith('["path"') ? [JSON.parse(value)[2]] : []));
+          return paths.every(path => listed.has(path));
+        }, doors.map(({ path }) => path).filter(path => path !== visited));
         await walk.focus();
         await settled(() => page.keyboard.press('m'));
       };
@@ -203,7 +209,7 @@ test('the installed map stays on its ground when the panel is resized and mounte
         await page.evaluate(() => window.unmount());
         await canvas.waitFor({ state: 'detached' });
         await mount();
-        await openMap();
+        await openMap(first.doors);
         assert.equal(await canvas.count(), 1);
         assert.ok(await canvas.evaluate((canvas, old) => canvas !== old && !old.isConnected, old), 'a new canvas draws the map');
         const reopened = await read('reopened');
