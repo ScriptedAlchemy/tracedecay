@@ -24,7 +24,8 @@ import { WorkerMapReply, workerMapSelection } from './core/survey.ts';
 // A map is a head and its parts. Parts are named by their content and written
 // first. Replacing the head switches to them in one commit, so a crash leaves
 // the map that was saved before. `writing:` marks a save that needs several
-// commits; the parts of one that never finished are removed at the next start.
+// commits; the parts of one that never finished are removed by the next save of
+// that map or at the next start.
 type Json = typeof PluginOperationJson.Type;
 type Change = FeatureProjectStorageCommit['changes'][number];
 type Unkept = NonNullable<typeof workerMapSelection.Type['unkept']>;
@@ -97,8 +98,27 @@ const readCatalogue = Effect.fn('TraceDecay.readMapCatalogue')(function* (desk: 
   return desk.catalogue;
 });
 
+/** Remove the parts that no head names and the mark of the save that left them. Returns the new revision. */
+const clearRemains = Effect.fn('TraceDecay.clearMapRemains')(function* (id: string, head: unknown, revision: number, generation: string) {
+  const writer = yield* FeatureProjectStorageWriter;
+  const needed = new Set(head === undefined || problemOf(head) ? [] : partsOf(head).map(part => partKey(id, part)));
+  const parts = yield* listAll(partKey(id, ''));
+  if (parts.revision !== revision) return yield* failed('conflict');
+  // A newer release may name its parts in fields this one cannot read.
+  const own = head === undefined || !problemOf(head);
+  const keys = [...(own ? parts.records.map(({ key }) => key).filter(key => !needed.has(key)) : []), markKey(id)];
+  let current = revision;
+  for (let at = 0; at < keys.length; at += commitChanges) {
+    const [first, ...others] = keys.slice(at, at + commitChanges).map(key => ({ type: 'delete', key } as const));
+    ({ revision: current } = yield* writer.commit(mapCollection.localId, {
+      mutationId: `${generation}.map.${current}`, expectedRevision: current, changes: [first!, ...others] }));
+  }
+  return current;
+});
+
 /** Save one longer map. Nothing is replaced unless storage still holds the map it grew from. */
 const commitMap = Effect.fn('TraceDecay.commitMap')(function* (desk: Desk, stamp: string, generation: string) {
+  const storage = yield* FeatureProjectStorage;
   const writer = yield* FeatureProjectStorageWriter;
   const change = Option.getOrUndefined(decodeChanges(yield* files(() => readJson(desk.directory, changesFile(stamp)))));
   if (!change || stampIn(change.head) !== stamp) return 'again' as const;
@@ -133,7 +153,9 @@ const commitMap = Effect.fn('TraceDecay.commitMap')(function* (desk: Desk, stamp
     if (batch.length >= commitChanges) batches.push(batch.splice(0));
     batches.push([...batch, { type: 'delete', key: markKey(id) }]);
   }
-  let current = revision;
+  // This save ends by deleting the mark, which is all that names what an earlier unfinished one left.
+  const marked = yield* storage.read(mapCollection.localId, markKey(id));
+  let current = marked.record && marked.revision === revision ? yield* clearRemains(id, held, revision, generation) : revision;
   for (const changes of batches) {
     const [first, ...others] = changes;
     if (!first) continue;
@@ -148,24 +170,13 @@ const commitMap = Effect.fn('TraceDecay.commitMap')(function* (desk: Desk, stamp
 /** Remove what an interrupted save left behind. A finished map names every part it needs. */
 const sweep = Effect.gen(function* () {
   const { generation } = yield* FeatureProjectWorker;
-  const writer = yield* FeatureProjectStorageWriter;
   const marks = yield* listAll('writing:');
   if (!marks.records.length) return;
   const heads = yield* listAll('map:');
   let { revision } = heads;
   for (const mark of marks.records) {
-    const id = mark.key.slice(8), head = heads.records.find(({ key }) => key === headKey(id))?.value;
-    const needed = new Set(head === undefined || problemOf(head) ? [] : partsOf(head).map(part => partKey(id, part)));
-    const parts = yield* listAll(partKey(id, ''));
-    if (parts.revision !== revision) return;
-    // A newer release may name its parts in fields this one cannot read.
-    const own = head === undefined || !problemOf(head);
-    const keys = [...(own ? parts.records.map(({ key }) => key).filter(key => !needed.has(key)) : []), mark.key];
-    for (let at = 0; at < keys.length; at += commitChanges) {
-      const [first, ...others] = keys.slice(at, at + commitChanges).map(key => ({ type: 'delete', key } as const));
-      ({ revision } = yield* writer.commit(mapCollection.localId, {
-        mutationId: `${generation}.map.${revision}`, expectedRevision: revision, changes: [first!, ...others] }));
-    }
+    const id = mark.key.slice(8);
+    revision = yield* clearRemains(id, heads.records.find(({ key }) => key === headKey(id))?.value, revision, generation);
   }
 });
 

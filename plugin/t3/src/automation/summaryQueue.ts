@@ -9,6 +9,7 @@ import {
   AutomationError, Billing, SummaryAnswer, SummaryUsage,
   type SummaryClaim, type SummaryEntry, type SummaryKey, type SummaryOutcome, type SummaryState,
 } from './contracts.ts';
+import { requireLease } from './runLedger.ts';
 import { openAutomationStore, sql, transactions } from './sqlite.ts';
 
 type SourceChange = { readonly newestSourceId: number; readonly erasedFromSourceId: number };
@@ -57,6 +58,11 @@ export interface SummaryQueueShape {
   readonly abandonedClaims: () => Effect.Effect<readonly SummaryEntry[], AutomationError>;
   /** Releases an abandoned claim: undispatched work returns to `pending`, dispatched work becomes `uncertain`. */
   readonly releaseAbandoned: (key: SummaryKey, claimId: string) => Effect.Effect<SummaryEntry, AutomationError>;
+  /**
+   * Releases every abandoned claim and returns how many. The lease is checked in the same transaction,
+   * so a holder that lost it cannot release a claim of its successor.
+   */
+  readonly recover: () => Effect.Effect<number, AutomationError>;
   readonly nextRetryAtMs: () => Effect.Effect<number | null, AutomationError>;
   /** `pending` and `retryable` entries after `afterQueueId`, in queue order, with their keyset cursor. */
   readonly listQueued: (afterQueueId: number, limit: number) => Effect.Effect<
@@ -188,6 +194,24 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
     yield* sql(() => db.prepare(`UPDATE summary_queue SET state='unavailable', claimId=NULL, dispatchedAtMs=NULL,
       failureCode=?, nextAttemptAtMs=0, billing=?, generation=generation+1 WHERE provider=? AND sessionId=?`)
       .run(code, saved?.answer.billing ?? current.billing, key.provider, key.sessionId));
+    return yield* required(key);
+  });
+  const abandonedClaims = () => sql(() => db.prepare(`SELECT ${columns} FROM summary_queue WHERE state='claimed' ORDER BY queueId`).all())
+    .pipe(Effect.flatMap(rows => Effect.forEach(rows, entry)));
+  const releaseIn = (key: SummaryKey, claimId: string) => Effect.gen(function* () {
+    const current = yield* required(key);
+    if (current.state !== 'claimed' || current.claimId !== claimId) return yield* fail('stale');
+    const dispatched = current.dispatchedAtMs !== null;
+    if (dispatched && (yield* readAnswer(claimOf(current))) !== null) return current;
+    if (dispatched) yield* sql(() => db.prepare(
+      "UPDATE summary_receipts SET disposition='uncertain', billing='uncertain' WHERE claimId=?",
+    ).run(claimId));
+    yield* sql(() => db.prepare(`UPDATE summary_queue SET state=?, claimId=NULL, dispatchedAtMs=NULL,
+      failureCode=CASE WHEN ? THEN 'interrupted' ELSE failureCode END,
+      billing=CASE WHEN ? THEN 'uncertain' ELSE billing END,
+      acknowledgedAtMs=CASE WHEN ? THEN NULL ELSE acknowledgedAtMs END, invalidatedFromSourceId=NULL,
+      generation=generation+1 WHERE provider=? AND sessionId=?`)
+      .run(dispatched ? 'uncertain' : 'pending', +dispatched, +dispatched, +dispatched, key.provider, key.sessionId));
     return yield* required(key);
   });
 
@@ -449,23 +473,14 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
       return yield* required(key);
     })),
     invalidate: (key, change) => transaction(invalidateIn(key, change)),
-    abandonedClaims: () => sql(() => db.prepare(`SELECT ${columns} FROM summary_queue WHERE state='claimed' ORDER BY queueId`).all())
-      .pipe(Effect.flatMap(rows => Effect.forEach(rows, entry))),
-    releaseAbandoned: (key, claimId) => transaction(Effect.gen(function* () {
-      const current = yield* required(key);
-      if (current.state !== 'claimed' || current.claimId !== claimId) return yield* fail('stale');
-      const dispatched = current.dispatchedAtMs !== null;
-      if (dispatched && (yield* readAnswer(claimOf(current))) !== null) return current;
-      if (dispatched) yield* sql(() => db.prepare(
-        "UPDATE summary_receipts SET disposition='uncertain', billing='uncertain' WHERE claimId=?",
-      ).run(claimId));
-      yield* sql(() => db.prepare(`UPDATE summary_queue SET state=?, claimId=NULL, dispatchedAtMs=NULL,
-        failureCode=CASE WHEN ? THEN 'interrupted' ELSE failureCode END,
-        billing=CASE WHEN ? THEN 'uncertain' ELSE billing END,
-        acknowledgedAtMs=CASE WHEN ? THEN NULL ELSE acknowledgedAtMs END, invalidatedFromSourceId=NULL,
-        generation=generation+1 WHERE provider=? AND sessionId=?`)
-        .run(dispatched ? 'uncertain' : 'pending', +dispatched, +dispatched, +dispatched, key.provider, key.sessionId));
-      return yield* required(key);
+    abandonedClaims,
+    releaseAbandoned: (key, claimId) => transaction(releaseIn(key, claimId)),
+    recover: () => transaction(Effect.gen(function* () {
+      yield* requireLease(db);
+      let released = 0;
+      for (const claimed of yield* abandonedClaims())
+        if ((yield* releaseIn(claimed, claimed.claimId!)).state !== 'claimed') released++;
+      return released;
     })),
     nextRetryAtMs: () => sql(() => db.prepare(`SELECT MIN(nextAttemptAtMs) AS next FROM summary_queue WHERE state='retryable'
       OR (state='claimed' AND EXISTS(SELECT 1 FROM summary_receipts WHERE claimId=summary_queue.claimId AND answer IS NOT NULL))`).get())

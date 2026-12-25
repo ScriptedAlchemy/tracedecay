@@ -1,3 +1,4 @@
+import type { DatabaseSync } from 'node:sqlite';
 import * as Clock from 'effect/Clock';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
@@ -56,6 +57,11 @@ export interface RunLedgerShape {
   readonly read: (runId: string) => Effect.Effect<RunRecord | null, AutomationError>;
   /** Reservations without a terminal outcome, oldest first. */
   readonly inFlight: () => Effect.Effect<readonly RunRecord[], AutomationError>;
+  /**
+   * Settles every open reservation as `indeterminate` and returns how many. The lease is checked in the
+   * same transaction, so a holder that lost it cannot close a run of its successor.
+   */
+  readonly recover: (nowMs: number) => Effect.Effect<number, AutomationError>;
   /** Records the operator's acceptance of one indeterminate outcome. */
   readonly acknowledge: (runId: string, nowMs: number) => Effect.Effect<RunRecord, AutomationError>;
   /**
@@ -87,6 +93,17 @@ const decodeRecord = Schema.decodeUnknownEffect(RunRecord);
 
 const fail = (reason: AutomationError['reason']) => Effect.fail(new AutomationError({ reason }));
 
+const checkLeaseIn = (db: DatabaseSync, owner: string) => Effect.gen(function* () {
+  const nowMs = yield* Clock.currentTimeMillis;
+  const live = yield* sql(() => db.prepare("SELECT 1 FROM automation_lease WHERE name='scheduler' AND owner=? AND expiresAtMs>?")
+    .get(owner, nowMs));
+  if (!live) return yield* fail('stale');
+});
+
+/** Fences the caller's transaction to the current lease holder. */
+export const requireLease = (db: DatabaseSync) => Effect.flatMap(AutomationLeaseOwner,
+  owner => owner === null ? Effect.void : checkLeaseIn(db, owner));
+
 /** Opens the durable run ledger. The file is created on first use with owner-only access. */
 export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(function* (file: string, readOnly = false) {
   const db = yield* openAutomationStore(file, readOnly);
@@ -104,17 +121,12 @@ export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(functio
   const write = (record: RunRecord, inFlight: boolean, expectInFlight: boolean) => sql(() =>
     db.prepare('UPDATE automation_runs SET record=?, inFlight=? WHERE runId=? AND inFlight=?')
       .run(JSON.stringify(record), inFlight ? 1 : 0, record.runId, expectInFlight ? 1 : 0).changes);
-  const checkLease = (owner: string) => Effect.gen(function* () {
-    const nowMs = yield* Clock.currentTimeMillis;
-    const live = yield* sql(() => db.prepare("SELECT 1 FROM automation_lease WHERE name='scheduler' AND owner=? AND expiresAtMs>?")
-      .get(owner, nowMs));
-    if (!live) return yield* fail('stale');
-  });
+  const inFlight = () => sql(() => db.prepare('SELECT record FROM automation_runs WHERE inFlight=1 ORDER BY sequence').all())
+    .pipe(Effect.flatMap(rows => Effect.forEach(rows, row)));
 
   const ledger: RunLedgerShape = {
     reserve: input => transaction(Effect.gen(function* () {
-      const owner = yield* AutomationLeaseOwner;
-      if (owner !== null) yield* checkLease(owner);
+      yield* requireLease(db);
       const existing = yield* readOne(input.runId);
       if (existing) {
         if (existing.taskKey !== input.taskKey) return yield* fail('denied');
@@ -155,8 +167,14 @@ export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(functio
     admissionRecords: (taskKey, backend) => sql(() => db.prepare(admissionRecordsSql).all({ $task: taskKey, $backend: backend }))
       .pipe(Effect.flatMap(rows => Effect.forEach(rows, row))),
     read: readOne,
-    inFlight: () => sql(() => db.prepare('SELECT record FROM automation_runs WHERE inFlight=1 ORDER BY sequence').all())
-      .pipe(Effect.flatMap(rows => Effect.forEach(rows, row))),
+    inFlight,
+    recover: nowMs => transaction(Effect.gen(function* () {
+      yield* requireLease(db);
+      const open = yield* inFlight();
+      for (const record of open) if ((yield* write({ ...record, status: 'indeterminate', completedAtMs: nowMs,
+        failure: { code: 'interrupted', retryable: false }, receipt: null }, false, true)) !== 1) return yield* fail('stale');
+      return open.length;
+    })),
     acknowledge: (runId, nowMs) => transaction(Effect.gen(function* () {
       const current = yield* readOne(runId);
       if (!current) return yield* fail('denied');
@@ -172,7 +190,7 @@ export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(functio
         ON CONFLICT(name) DO UPDATE SET owner=excluded.owner, expiresAtMs=excluded.expiresAtMs`).run(owner, nowMs + ttlMs));
       return { takeover: held !== undefined && held.owner !== owner };
     })),
-    checkLease,
+    checkLease: owner => checkLeaseIn(db, owner),
     renewLease: (owner, nowMs, ttlMs) => transaction(Effect.gen(function* () {
       const changed = yield* sql(() => db.prepare("UPDATE automation_lease SET expiresAtMs=? WHERE name='scheduler' AND owner=?")
         .run(nowMs + ttlMs, owner).changes);

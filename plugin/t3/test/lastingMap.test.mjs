@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { districtSurvey } from '../../../dashboard/scripts/bramblewick-index/districts.mjs';
 import { createWorker } from '../engine.mjs';
-import { changesTo, nameIn, namesOwner, openMap, packMap, placeOn, resembles, stampOf, unpackMap } from '../src/core/lastingMap.mjs';
+import { changesTo, nameIn, namesOwner, openMap, packMap, partsOf, placeOn, resembles, stampOf, unpackMap } from '../src/core/lastingMap.mjs';
 import { memberKey } from '../src/core/repositoryMark.mjs';
 import { mapNotice, noteMap } from '../src/mapNotice.ts';
 import { headsIn, mapHost, noRecords } from './mapHost.mjs';
@@ -309,6 +309,29 @@ test('a save that stops at any commit leaves the map that was there, and its rem
     assert.deepEqual([...records.rows].sort(), [...start.rows].sort());
   }
   assert.ok(stop > 4, `a map of several commits, ${stop - 2}`);
+});
+
+test('a save that storage cut short leaves nothing behind once a later one is finished', async t => {
+  const { add, repository, launch } = await world(t);
+  const root = await repository('one', files('src', 4)), records = noRecords();
+  const partKeys = () => [...records.rows.keys()].filter(key => key.startsWith('part:')).map(key => key.split(':')[2]).sort();
+  let left = Infinity;
+  const t3 = await launch(root, records, { before: () => left-- <= 0 ? 'storage' : undefined });
+  const before = await t3.lots();
+  await add(root, Array.from({ length: 4000 }, (_, i) => `lib/d${i}/a.ts`));
+  left = 2;
+  assert.equal((await t3.page()).unkept, 'storage');
+  assert.ok([...records.rows.keys()].some(key => key.startsWith('writing:')) && partKeys().length > 0);
+  // Other files give the next save other parts.
+  await rename(join(root, 'lib'), join(root, '../lib'));
+  await add(root, Array.from({ length: 4000 }, (_, i) => `other/e${i}/a.ts`));
+  left = Infinity;
+  t.mock.method(Date, 'now', (now => () => now() + 60_000)(Date.now));
+  assert.equal((await t3.page()).unkept, undefined);
+  assertKept(before, await t3.lots());
+  t.mock.restoreAll();
+  assert.deepEqual(partKeys(), [...partsOf(only(records).head)].sort());
+  assert.ok(![...records.rows.keys()].some(key => key.startsWith('writing:')));
 });
 
 test('full storage opens the world, says so and keeps the saved map', async t => {
