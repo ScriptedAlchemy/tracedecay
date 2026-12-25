@@ -1680,7 +1680,7 @@ function projectReport(checkoutPath, operation, languages, snapshot, current) {
     ? ['Indexed declaration names across Git-listed sources. Nodes count distinct names per file. No relation graph was built.']
     : [
       'Only a bounded sample of Git-listed source files is analyzed. Freshness compares the sampled roster and HEAD.' +
-        (current?.declarations?.size ? ` Declaration hints for ${current.declarations.size} files are cached separately.` : ''),
+        (operation === 'status' && current?.declarations?.size ? ` Declaration hints for ${current.declarations.size} files are cached separately.` : ''),
       'Static relations may miss or misresolve shadowed names. Test reachability does not establish execution.',
       'Unresolved sites belong to the returned declarations. They do not establish edges to the selection.',
       'Declaration spans use TraceDecay symbol anchors. Export flags reflect extractor public visibility.',
