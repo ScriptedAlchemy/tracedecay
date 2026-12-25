@@ -233,6 +233,7 @@ fn is_generated(source: &str) -> bool {
     })
 }
 
+/// The text of a file. Nothing when it exists and cannot be read.
 fn read(path: &Path) -> Option<String> {
     let mut options = std::fs::File::options();
     options.read(true);
@@ -248,11 +249,25 @@ fn read(path: &Path) -> Option<String> {
         options.custom_flags(FLAGS);
     }
     let mut text = Vec::new();
-    std::io::Read::read_to_end(&mut options.open(path).ok()?, &mut text).ok()?;
-    if text.contains(&0) {
-        return None;
+    match options
+        .open(path)
+        .and_then(|mut file| std::io::Read::read_to_end(&mut file, &mut text))
+    {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+        // UTF-16, which no parser reads either.
+        Ok(_) if text.starts_with(&[0xff, 0xfe]) || text.starts_with(&[0xfe, 0xff]) => {
+            return None;
+        }
+        // Data, not source.
+        Ok(_) if text.contains(&0) => return Some(String::new()),
+        Ok(_) => {}
     }
-    String::from_utf8(text).ok()
+    // An old encoding spoils a comment, not the names around it.
+    Some(match String::from_utf8(text) {
+        Ok(text) => text,
+        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+    })
 }
 
 /// One thread's share of a refresh.
@@ -350,9 +365,12 @@ impl Reader<'_> {
                 .duration_since(changed)
                 .is_ok_and(|age| age >= SETTLING)
         });
-        // A link or a file that is no text holds no names, and that is known.
+        if metadata.is_none_or(|metadata| !metadata.is_file()) {
+            // A link leads to a file with its own row, or out of the checkout.
+            return Some((row, Some(String::new())));
+        }
         let small = stamp.size <= MAX_FILE_BYTES;
-        Some((row, small.then(|| read(&file).unwrap_or_default())))
+        Some((row, if small { read(&file) } else { None }))
     }
 }
 
@@ -402,15 +420,18 @@ impl Words {
             row.words = words.and_then(|words| self.share(words));
             checkout.files.insert(key, row);
         }
-        let mut left_out = 0;
+        let mut left_out = Vec::new();
         let (sizes, files) = paths
             .iter()
-            .map(|path| {
+            .zip(0..)
+            .map(|(path, at)| {
                 let Some(row) = checkout.files.get_mut(&self.keys.hash_one(path)) else {
                     return (0, None);
                 };
                 row.seen = checkout.turn;
-                left_out += u32::from(row.words.is_none());
+                if row.words.is_none() {
+                    left_out.push(at);
+                }
                 let size = u32::try_from(row.stamp.size).unwrap_or(u32::MAX);
                 (size, row.words.clone())
             })
@@ -726,9 +747,7 @@ pub struct WordView {
     /// How many files were read for this view.
     #[napi(readonly)]
     pub changed: u32,
-    /// How many files are too large to read or found no room.
-    #[napi(readonly)]
-    pub left_out: u32,
+    left_out: Vec<u32>,
     /// About how much memory the whole index holds.
     #[napi(readonly)]
     pub bytes: f64,
@@ -750,6 +769,12 @@ impl WordView {
 
 #[napi]
 impl WordView {
+    /// The files that are too large, cannot be read or found no room.
+    #[napi]
+    pub fn left_out(&self) -> Uint32Array {
+        self.left_out.clone().into()
+    }
+
     /// The size of each listed file in bytes.
     #[napi]
     pub fn sizes(&self) -> Uint32Array {

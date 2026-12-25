@@ -20,6 +20,7 @@ use tracedecay_process_resources::resident_memory::{
     ResidentMemoryReservationV1,
 };
 
+use crate::accounts::{Account, account};
 use crate::capture::{Capture, PreparedFile, SourceFile, capture};
 use crate::facts::{self, Facts, Syntax};
 use crate::selector::{GenerationIndex, Query, Reached, Selection, Summary};
@@ -497,8 +498,29 @@ impl Generation {
 
     pub(crate) fn reached(&self, query: &Query, control: &Control) -> Result<Vec<Reached>> {
         match &self.sealed {
-            Some(sealed) => sealed.index.reached(query, control),
+            Some(sealed) => Ok(sealed
+                .index
+                .reached(query, control)?
+                .0
+                .into_iter()
+                .map(|(_, row)| row)
+                .collect()),
             None => Ok(Vec::new()),
+        }
+    }
+
+    pub(crate) fn account(
+        &self,
+        query: &Query,
+        sources: &[(String, String)],
+        control: &Control,
+    ) -> Result<Account> {
+        match &self.sealed {
+            Some(sealed) => account(&sealed.index, &self.prepared, query, sources, control),
+            None => Ok(Account {
+                truncated: true,
+                ..Account::default()
+            }),
         }
     }
 

@@ -20,6 +20,7 @@ use tracedecay_process_resources::resident_memory::{
     release_process_allocator_memory_v1,
 };
 
+mod accounts;
 mod capture;
 mod facts;
 mod generation;
@@ -29,6 +30,7 @@ mod tokens;
 mod traversal;
 mod words;
 
+use accounts::Account;
 use capture::{
     DiscoveryFile, MAX_PATH_BYTES, SourceFile, owned_string, source_files, validate_path,
 };
@@ -378,6 +380,31 @@ impl CodeEngine {
         Ok(AsyncTask::new(ReachedJob {
             job: self.start()?,
             query,
+        }))
+    }
+
+    /// What the answer of a `selectProjectCodeV1` walk cannot prove. `sources`
+    /// holds the text of the indexed files.
+    #[napi(
+        ts_args_type = "operation: string, depth: number, sources: Array<{ path: string; source: string }>, path?: string, name?: string, filter?: { line?: number; ranges?: Array<{ start: number; end: number }>; to?: { path?: string; name: string; line?: number } }"
+    )]
+    pub fn account(
+        &self,
+        operation: JsString<'_>,
+        depth: u32,
+        sources: Array<'_>,
+        path: Option<JsString<'_>>,
+        name: Option<JsString<'_>>,
+        filter: Option<Object<'_>>,
+    ) -> Result<AsyncTask<AccountJob>> {
+        let query = project_query(operation, 1, depth, path, name, filter)?;
+        Ok(AsyncTask::new(AccountJob {
+            job: self.start()?,
+            query,
+            sources: source_files(sources, None)?
+                .into_iter()
+                .filter_map(SourceFile::into_text)
+                .collect(),
         }))
     }
 
@@ -768,6 +795,26 @@ impl Task for ReachedJob {
     fn compute(&mut self) -> Result<Self::Output> {
         self.job
             .read(|generation, control| generation.reached(&self.query, control))
+    }
+
+    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct AccountJob {
+    job: Job,
+    query: Query,
+    sources: Vec<(String, String)>,
+}
+
+impl Task for AccountJob {
+    type Output = Account;
+    type JsValue = Account;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        self.job
+            .read(|generation, control| generation.account(&self.query, &self.sources, control))
     }
 
     fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {

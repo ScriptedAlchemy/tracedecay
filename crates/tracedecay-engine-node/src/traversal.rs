@@ -48,7 +48,8 @@ impl Follow {
                 edge.kind,
                 RelationEdgeKindV1::Contains | RelationEdgeKindV1::Annotates
             ),
-            Self::Everything => true,
+            // An attribute on a declaration is part of it, not a use of it.
+            Self::Everything => edge.kind != RelationEdgeKindV1::Annotates,
         }
     }
 

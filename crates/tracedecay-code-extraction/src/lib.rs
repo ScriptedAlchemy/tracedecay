@@ -34,6 +34,7 @@ pub mod depth;
 mod extraction_artifact;
 mod grammar_limits;
 pub mod incremental;
+pub mod name_sites;
 pub(crate) mod observe;
 pub mod parsed_extraction;
 pub mod source_mask;

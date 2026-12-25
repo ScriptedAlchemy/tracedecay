@@ -468,7 +468,25 @@ impl GenerationIndex {
         Some(self.anchors[symbol].as_ref()?.file)
     }
 
-    fn file(&self, path: &str) -> Option<usize> {
+    /// A Rust method that no trait declares. Only its name or a value of its
+    /// type leads to it.
+    pub(crate) fn is_inherent_rust_method(&self, id: usize) -> bool {
+        let symbols = &self.sealed.symbols().symbols;
+        let row = &symbols[id];
+        let Some((owner, _)) = row.qualified_name.rsplit_once("::") else {
+            return false;
+        };
+        row.kind == "method"
+            && !owner.contains(" as ")
+            && self
+                .location(id)
+                .is_some_and(|(path, _)| path.ends_with(".rs"))
+            && !symbols
+                .iter()
+                .any(|other| other.kind == "trait" && other.qualified_name == owner)
+    }
+
+    pub(crate) fn file(&self, path: &str) -> Option<usize> {
         self.sealed
             .snapshot()
             .files
@@ -568,10 +586,16 @@ impl GenerationIndex {
     /// Every declaration a query's walk arrives at, starting declarations
     /// included. An answer shows at most 200 rows, and the next names to look
     /// for must not depend on which ones fit.
-    pub(crate) fn reached(&self, query: &Query, control: &Control) -> Result<Vec<Reached>> {
+    /// Each comes with its ordinal. Also says whether the walk stopped at its limit.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn reached(
+        &self,
+        query: &Query,
+        control: &Control,
+    ) -> Result<(Vec<(usize, Reached)>, bool)> {
         // A route is searched from its end, where few declarations lead.
         let selector = query.to.as_ref().unwrap_or(&query.selector);
-        let (seeds, _) =
+        let (seeds, seeds_total) =
             self.candidates(selector, query.ranges.as_deref(), VISIT_LIMIT, control)?;
         let follow = if query.operation == Operation::Impact {
             Follow::Dependencies
@@ -614,20 +638,23 @@ impl GenerationIndex {
                 continue;
             };
             let row = &self.sealed.symbols().symbols[id];
-            rows.push(Reached {
-                unresolved: unresolved
-                    .get(row.simple_name.as_str())
-                    .copied()
-                    .unwrap_or_default(),
-                path: path.to_owned(),
-                name: row.simple_name.clone(),
-                qualified_name: row.qualified_name.clone(),
-                kind: row.kind.clone(),
-                visibility: row.visibility.clone(),
-                hop: u32::try_from(graph.route(&walk, node).len()).map_err(native_error)?,
-            });
+            rows.push((
+                id,
+                Reached {
+                    unresolved: unresolved
+                        .get(row.simple_name.as_str())
+                        .copied()
+                        .unwrap_or_default(),
+                    path: path.to_owned(),
+                    name: row.simple_name.clone(),
+                    qualified_name: row.qualified_name.clone(),
+                    kind: row.kind.clone(),
+                    visibility: row.visibility.clone(),
+                    hop: u32::try_from(graph.route(&walk, node).len()).map_err(native_error)?,
+                },
+            ));
         }
-        Ok(rows)
+        Ok((rows, walk.truncated || seeds_total > VISIT_LIMIT))
     }
 
     /// The first `limit` matching declarations in source order, and the total.
