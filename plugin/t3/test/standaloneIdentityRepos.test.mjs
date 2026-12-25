@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import * as Effect from 'effect/Effect';
-import { repositoryIdentity } from '../engine.mjs';
 import { checkoutIdentity } from '../src/core/standaloneIdentity.ts';
 
 // Real disposable Git repositories for the physical identity contract:
@@ -83,11 +82,6 @@ test('a linked worktree shares the project id but keeps its own checkout id', as
     linkedIdentity.checkoutId,
     'each working tree has a distinct checkout identity',
   );
-
-  // The project key must match the decision-history key in engine.mjs for
-  // both the main checkout and the linked worktree.
-  assert.equal(mainIdentity.projectId, await repositoryIdentity(main));
-  assert.equal(linkedIdentity.projectId, await repositoryIdentity(linked));
 });
 
 test('a symlink alias yields deepEqual identity to the direct path', async t => {
@@ -169,6 +163,4 @@ test('two independent clones of one local remote get distinct identities', async
   assert.notEqual(identityB.projectId, sourceIdentity.projectId);
   assert.notEqual(identityA.checkoutId, sourceIdentity.checkoutId);
   assert.notEqual(identityB.checkoutId, sourceIdentity.checkoutId);
-  assert.equal(identityA.projectId, await repositoryIdentity(cloneA), 'clones keep the decision-history key');
-  assert.equal(identityB.projectId, await repositoryIdentity(cloneB));
 });

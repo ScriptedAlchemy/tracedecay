@@ -39,9 +39,14 @@ test('the OpenCode plugin forwards only owned boundaries and distinct calls to t
   const installed = await installStandalone(scratch, { withAddon: false });
   await chmod(installed.cli, 0o755);
   await symlink(installed.cli, join(scratch, 'tracedecay'));
-  const original = process.env;
-  process.env = { ...installed.env, PATH: scratch + delimiter + installed.env.PATH, TRACEDECAY_HOOK_HISTORY: history };
-  t.after(() => { process.env = original; });
+  const original = { ...process.env };
+  // The spawned CLI inherits the native environment on macOS.
+  const useEnvironment = env => {
+    for (const key of Object.keys(process.env)) if (env[key] === undefined) delete process.env[key];
+    for (const [key, value] of Object.entries(env)) if (value !== undefined) process.env[key] = value;
+  };
+  t.after(() => useEnvironment(original));
+  useEnvironment({ ...installed.env, PATH: scratch + delimiter + installed.env.PATH, TRACEDECAY_HOOK_HISTORY: history });
 
   let after;
   const drained = Promise.withResolvers();
@@ -87,7 +92,7 @@ test('the OpenCode plugin forwards only owned boundaries and distinct calls to t
   t.after(dispose);
   await drained.promise;
   assert.equal(unownedCursor, 0);
-  assert.equal(errors.mock.callCount(), 0);
+  assert.deepEqual(errors.mock.calls.map(call => call.arguments), []);
   await after({ ...tool, location: { directory: scratch }, id: 'foreign-tool' });
   await after(tool);
   await after({ ...tool, messageID: 'new-message' });
@@ -175,7 +180,8 @@ test('a replay is checked against the active grant and verified record before ad
   const { history, checkout, conversation, deliver } = await fixture(t);
   const { runId } = await deliver(tool);
   const admitted = [];
-  const replay = check => run(captureHistory(history, session, check, state => admitted.push(state), runId));
+  const replay = check => run(captureHistory(history, session, check, { nativeRunId: runId, replay: true },
+    state => admitted.push(state)));
   await assert.rejects(replay(checkout), { reason: 'stale' });
   let checks = 0;
   const revoke = Effect.gen(function* () {

@@ -359,12 +359,16 @@ export type CaptureAdmission = (state: {
 
 export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <E>(
   file: string, session: CaptureSession,
-  checkout: Effect.Effect<string, E>, admit: CaptureAdmission, replayRunId?: string,
-  // When to stop waiting for other writers, on this process's clock.
-  deadline = performance.now() + 16_000,
-  // A native event ID to look for after giving up, and when to stop looking.
-  saved?: { readonly runId: string; readonly answerBy: number },
-  hook?: { readonly nativeRunId: string | undefined },
+  checkout: Effect.Effect<string, E>,
+  { nativeRunId, replay, deadline = performance.now() + 16_000, answerBy }: {
+    readonly nativeRunId: string | undefined;
+    readonly replay?: boolean;
+    /** When to stop waiting for other writers, on this process's clock. */
+    readonly deadline?: number;
+    /** When to stop checking whether a competing hook saved this native event. */
+    readonly answerBy?: number;
+  },
+  admit: CaptureAdmission,
 ) {
   const project = yield* checkout;
   const stat = database(() => lstatSync(file, { bigint: true, throwIfNoEntry: false }));
@@ -392,6 +396,7 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
     return performance.now() < options.waitUntil;
   });
   const scope = hash([project, session.provider, session.sessionId]);
+  const replayRunId = replay ? nativeRunId : undefined;
   const options = {
     create: false, write: true, waitUntil: Math.min(performance.now() + 2_000, deadline),
     ...(replayRunId && { replay: { scope, session, runId: replayRunId } }),
@@ -400,16 +405,16 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
   let marker: Marker | undefined;
   let recovered = new Set<string>();
   const beforeWait = (db: DatabaseSync, identity: string) => Effect.gen(function* () {
-    if (!hook || originalGrant !== undefined) return;
+    if (originalGrant !== undefined) return;
     // Keep the consent snapshot pinned until the marker is visible to a revoker.
     yield* database(() => db.exec('BEGIN'));
     const state = yield* enabledCapture(db, scope, session);
     originalGrant = state.revision;
-    if (!hook.nativeRunId || !(yield* findRun(db, scope, hook.nativeRunId))) {
+    if (!nativeRunId || !(yield* findRun(db, scope, nativeRunId))) {
       const after = yield* database(() => db.prepare(
         'SELECT coalesce(max(sequence), 0) AS n FROM tracedecay_exchanges WHERE scope=?').get(scope)?.n);
       if (typeof after !== 'number' || !Number.isSafeInteger(after)) return yield* invalidRecord();
-      marker = yield* markHook(file, identity, state.revision, hook.nativeRunId, after).pipe(
+      marker = yield* markHook(file, identity, state.revision, nativeRunId, after).pipe(
         Effect.catch(() => Effect.logDebug('Hook journal unavailable').pipe(Effect.as(undefined))));
     }
     yield* database(() => db.exec('END'));
@@ -444,7 +449,7 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
       }
     }
     const input = yield* decodeRequest(admit({ cursor, consentRevision: state.revision,
-      ...(marker && !hook?.nativeRunId && { delivery: marker.event }) }))
+      ...(marker && !nativeRunId && { delivery: marker.event }) }))
       .pipe(Effect.mapError(invalidInput));
     admitted = true;
     if ((input.operation !== 'record' && input.operation !== 'capture-gap') ||
@@ -488,10 +493,11 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
     // Consent, schema and input were accepted, so only the write itself failed.
     Effect.mapError(error => admitted && error instanceof ConversationError && error.reason === 'unavailable'
       ? storageFailed() : error),
-    Effect.catchIf(error => saved !== undefined && isConflict(error), error => Effect.gen(function* () {
-      const left = saved!.answerBy - performance.now();
+    Effect.catchIf(isConflict, error => Effect.gen(function* () {
+      if (nativeRunId === undefined || answerBy === undefined) return yield* Effect.fail(error);
+      const left = answerBy - performance.now();
       if (left <= 0) return yield* Effect.fail(error);
-      const found = yield* savedElsewhere(saved!.runId).pipe(
+      const found = yield* savedElsewhere(nativeRunId).pipe(
         Effect.timeoutOption(left), Effect.map(Option.getOrUndefined), Effect.orElseSucceed(() => undefined));
       // Without consent a hook is denied, whether or not it has the lock.
       if (found === 'withdrawn') return yield* new ConversationError({ reason: 'denied' });

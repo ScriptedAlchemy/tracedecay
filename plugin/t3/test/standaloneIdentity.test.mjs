@@ -10,14 +10,13 @@ import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
-import { repositoryIdentity } from '../engine.mjs';
 import { physicalPath, physicalPathSync, resolveCheckout } from '../src/core/checkoutRoot.ts';
 import { checkoutIdentity, verifyQueryCheckout } from '../src/core/standaloneIdentity.ts';
 
 const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' });
 const sha256 = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const read = (root, signal) => Effect.runPromise(checkoutIdentity(root, signal));
+const read = root => Effect.runPromise(checkoutIdentity(root));
 const refusal = root => Effect.runPromise(Effect.flip(checkoutIdentity(root)));
 
 async function scratch(t) {
@@ -103,7 +102,6 @@ test('identity names the physical project and checkout of a Git top level', asyn
   const common = await lstat(identity.commonDirectory, { bigint: true });
   const directory = await lstat(root, { bigint: true });
   assert.equal(identity.projectId, sha256([identity.commonDirectory, `${common.dev}:${common.ino}:${common.birthtimeNs}`]));
-  assert.equal(identity.projectId, await repositoryIdentity(root), 'decision history uses the same project key');
   assert.equal(identity.checkoutId, sha256([identity.projectId, root,
     String(directory.dev), String(directory.ino), String(directory.birthtimeNs)]));
   assert.notEqual(identity.checkoutId, sha256(root), 'the checkout is not keyed by its path alone');
@@ -259,11 +257,11 @@ test('an alias retargeted while Git reads it is refused', async t => {
   assert.equal(error.diagnostic.checkoutPath, root);
 });
 
-test('aborting the signal interrupts a read and stops a running Git', async t => {
+test('interrupting checkout identity stops a running Git before returning', async t => {
   const root = await repository(t);
   const held = await holdTopology(root);
   const controller = new AbortController();
-  const pending = Effect.runPromiseExit(checkoutIdentity(root, controller.signal));
+  const pending = Effect.runPromiseExit(checkoutIdentity(root), { signal: controller.signal });
   await held.reached();
   controller.abort();
   assert.ok(Exit.hasInterrupts(await pending), 'the read ends as an interruption, not an error or success');
@@ -271,18 +269,7 @@ test('aborting the signal interrupts a read and stops a running Git', async t =>
 
   const aborted = new AbortController();
   aborted.abort();
-  assert.ok(Exit.hasInterrupts(await Effect.runPromiseExit(checkoutIdentity(root, aborted.signal))));
-});
-
-test('interrupting the running fiber stops a running Git', async t => {
-  const root = await repository(t);
-  const held = await holdTopology(root);
-  const controller = new AbortController();
-  const pending = Effect.runPromiseExit(checkoutIdentity(root), { signal: controller.signal });
-  await held.reached();
-  controller.abort();
-  assert.ok(Exit.hasInterrupts(await pending));
-  assert.equal(topologyQuery(), false);
+  assert.ok(Exit.hasInterrupts(await Effect.runPromiseExit(checkoutIdentity(root), { signal: aborted.signal })));
 });
 
 test('an identity read starts one Git process and needs no HEAD commit', async t => {

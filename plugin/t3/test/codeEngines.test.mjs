@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Fiber from 'effect/Fiber';
 import * as Scope from 'effect/Scope';
-import { makeCodeEngines, ownCodeEngines, retainedCheckouts } from '../src/core/codeEngines.mjs';
+import { makeCodeEngines, ownCodeEngines } from '../src/core/codeEngines.mjs';
 import { nativeAddon } from './engineResources.mjs';
 
 const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
@@ -40,35 +41,42 @@ function engines(t, options) {
   return { ...owner, ...observed, run: effect => Effect.runSync(effect) };
 }
 
-test('the owner retains two checkouts and evicts the least recently used before opening another', t => {
+const checkout = { root: '/a' };
+function sample(name, functions = 1) {
+  const source = Array.from({ length: functions }, (_, i) => 'pub fn ' + name + (i || '') + '() {}\n').join('');
+  return { fingerprint: name, files: [{ path: 'lib.rs', sha: createHash('sha256').update(source).digest('hex'), source }] };
+}
+const indexCheckout = (pool, root) => Effect.runPromise(pool.index({ root }, sample('fixture')));
+
+test('the owner retains two checkouts and evicts the least recently used before opening another', async t => {
   const { engines: pool, run, log, alive } = engines(t);
-  assert.equal(retainedCheckouts, 2);
-  const a = run(pool.retain('/a'));
-  run(pool.retain('/b'));
+  const a = await indexCheckout(pool, '/a');
+  await indexCheckout(pool, '/b');
   assert.equal(run(pool.peek('/a')), a);
-  assert.equal(run(pool.retain('/a')), a);
-  run(pool.retain('/c'));
+  assert.equal(await indexCheckout(pool, '/a'), a);
+  await indexCheckout(pool, '/c');
   assert.deepEqual(log, [['open', '/a'], ['open', '/b'], ['cancel', '/b'], ['close', '/b'], ['open', '/c']]);
   assert.equal(run(pool.peek('/b')), undefined);
   assert.equal(alive.size, 2);
 });
 
-test('peeking never opens an engine and a refused open is not retained', t => {
+test('peeking never opens an engine and a refused open is not retained', async t => {
   const refuse = new Set(['/broken']);
   const { engines: pool, run, opened } = engines(t, { refuse });
   assert.equal(run(pool.peek('/a')), undefined);
-  assert.throws(() => run(pool.retain('/broken')), { code: 'InvalidArg' });
+  await assert.rejects(indexCheckout(pool, '/broken'), { code: 'InvalidArg' });
+  assert.equal(run(pool.peek('/broken')), undefined);
   refuse.clear();
-  const slot = run(pool.retain('/broken'));
-  assert.equal(slot.engine, opened[0]);
+  const slot = await indexCheckout(pool, '/broken');
+  assert.equal(run(pool.peek('/broken')), slot);
   assert.equal(opened.length, 1);
 });
 
-test('release and predicate release close only the selected checkouts', t => {
+test('release and predicate release close only the selected checkouts', async t => {
   const { engines: pool, run, log } = engines(t);
-  run(pool.retain('/a')).current = { keep: true };
-  run(pool.retain('/b')).current = { keep: false };
-  run(pool.releaseWhere(({ current }) => !current.keep));
+  await indexCheckout(pool, '/a');
+  await indexCheckout(pool, '/b');
+  run(pool.releaseWhere(({ current }) => current.checkout.root === '/b'));
   assert.deepEqual(log.slice(2), [['cancel', '/b'], ['close', '/b']]);
   run(pool.release('/a'));
   run(pool.release('/a'));
@@ -77,9 +85,9 @@ test('release and predicate release close only the selected checkouts', t => {
 });
 
 test('closing the owner cancels and closes every retained engine exactly once', async t => {
-  const { engines: pool, run, close, log } = engines(t);
-  run(pool.retain('/a'));
-  run(pool.retain('/b'));
+  const { engines: pool, close, log } = engines(t);
+  await indexCheckout(pool, '/a');
+  await indexCheckout(pool, '/b');
   await close();
   await close();
   assert.deepEqual(log.slice(2).sort(), [['cancel', '/a'], ['cancel', '/b'], ['close', '/a'], ['close', '/b']].sort());
@@ -87,8 +95,8 @@ test('closing the owner cancels and closes every retained engine exactly once', 
 
 test('a temporary engine leaves retained checkouts warm and closes after its read', async t => {
   const { engines: pool, run, log } = engines(t);
-  run(pool.retain('/a'));
-  run(pool.retain('/b'));
+  await indexCheckout(pool, '/a');
+  await indexCheckout(pool, '/b');
   const value = await Effect.runPromise(pool.temporary('/c', native => Effect.gen(function* () {
     yield* native(engine => engine.index([{ path: 'lib.rs', source: 'pub fn sampled() {}' }]));
     return yield* native(engine => engine.impact('lib.rs'));
@@ -103,8 +111,7 @@ test('a temporary engine leaves retained checkouts warm and closes after its rea
 
 test('invalidating a checkout during a sample leaves the replacement generation alone', async t => {
   const { engines: pool, log } = engines(t);
-  const checkout = { root: '/a' };
-  const index = name => pool.index(checkout, { files: [{ path: 'lib.rs', source: 'pub fn ' + name + '() {}', sha: name }] });
+  const index = name => pool.index(checkout, sample(name));
   await Effect.runPromise(index('original'));
   const replacement = await Effect.runPromise(pool.temporary('/a', () =>
     Effect.andThen(pool.release('/a'), index('replacement'))));
@@ -113,9 +120,6 @@ test('invalidating a checkout during a sample leaves the replacement generation 
   assert.equal(result.symbols[0].name, 'replacement');
 });
 
-const checkout = { root: '/a' };
-const sample = (name, functions = 1) => ({ fingerprint: name, files: [{ path: 'lib.rs', sha: name,
-  source: Array.from({ length: functions }, (_, i) => 'pub fn ' + name + (i || '') + '() {}\n').join('') }] });
 const published = pool => Effect.gen(function* () {
   const slot = yield* pool.peek(checkout.root);
   const { generation, symbols: [{ name }] } = yield* pool.runNative(slot, engine => engine.impact('lib.rs'));
@@ -234,13 +238,16 @@ test('an aborted caller signal interrupts a temporary read', async t => {
   assert.deepEqual(log, [['open', '/c'], ['cancel', '/c'], ['close', '/c']]);
 });
 
-test('a scope supplied by the caller owns the engines it retains', t => {
+test('a scope supplied by the caller owns the engines it retains', async t => {
   const { log, open } = observe(t);
   const scope = Effect.runSync(Scope.make());
   const pool = Effect.runSync(Scope.provide(makeCodeEngines({ capacity: 1, open }), scope));
-  Effect.runSync(pool.retain('/a'));
-  Effect.runSync(pool.retain('/b'));
-  Effect.runSync(Scope.close(scope, Exit.void));
+  try {
+    await indexCheckout(pool, '/a');
+    await indexCheckout(pool, '/b');
+  } finally {
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+  }
   assert.deepEqual(log, [['open', '/a'], ['cancel', '/a'], ['close', '/a'],
     ['open', '/b'], ['cancel', '/b'], ['close', '/b']]);
 });

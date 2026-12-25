@@ -149,12 +149,13 @@ export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
   // A legacy OpenCode ID can itself be any digest or sequence-prefixed string.
   const nativeRunId = nativeId && runId((provider === 'opencode' ? 'member:' : 'id:') + nativeId);
   const retained = message && isRetainableMessage(message.text) ? message : undefined;
-  return yield* captureHistory(file, session, checkout, ({ cursor, consentRevision, delivery }) => {
+  return yield* captureHistory(file, session, checkout, {
+    nativeRunId, replay: provider === 'opencode', deadline: lastWaitMs, answerBy: answerByMs,
+  }, ({ cursor, consentRevision, delivery }) => {
     const run = { ...session, runId: nativeRunId ?? runId(anonymousRun(cursor, delivery)), revision: null, cursor, consentRevision };
     const record = retained && { ...run, operation: 'record', messages: [retained] };
     const gap = !message ? 'source-unavailable' :
       message.text.length > maxMessageCharacters || record ? 'source-truncated' : 'source-withheld';
     return record && validRecord(record) ? record : { ...run, operation: 'capture-gap', gap };
-  }, provider === 'opencode' ? nativeRunId : undefined, lastWaitMs,
-  nativeRunId === undefined ? undefined : { runId: nativeRunId, answerBy: answerByMs }, { nativeRunId });
+  });
 });
