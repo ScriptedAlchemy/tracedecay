@@ -21,7 +21,8 @@ The command `tracedecay . --mcp` exposes the standalone code queries with their 
      tracedecay . --history "$TRACEDECAY_HOOK_HISTORY" --conversation
    ```
 
-   `enabled` describes consent. The cursor advances when history commits an
+   `enabled` describes consent. If no event has ever arrived, the command says
+   so on stderr. The cursor advances when history commits an
    observation, including an evidence gap. Use `recall` with `target: "messages"`
    to check for the delivered prompt and final response. A manual delivery
    can advance the same cursor without running Codex.
