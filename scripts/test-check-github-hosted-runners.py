@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Behavioral tests for the GitHub-hosted runner and credential policy.
+"""Behavioral tests for the runner and credential policy.
 
 The unit tests exercise one policy implementation. The repository self-checks
 read this repository's own workflows, so CI runs them against proposed trees
@@ -77,6 +77,40 @@ class GitHubHostedRunnerPolicyTests(unittest.TestCase):
 
     def test_rejects_custom_runner_label(self) -> None:
         self.assert_rejected("jobs:\n  test:\n    runs-on: tracedecay-linux-64core\n")
+
+    def test_mac_is_limited_to_owner_code_in_an_approved_job(self) -> None:
+        job = "jobs:\n  macos-test:\n    runs-on: "
+        selector = "${{ " + self.policy.OWNER_MAC + " || 'macos-26' }}"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_repository(root, job + selector)
+            self.policy.validate_repository(root)
+        self.assert_rejected(job + "tracedecay-m1-pro")
+        self.assert_rejected(job.replace("macos-test", "other") + selector)
+        for condition in (
+            "github.repository == 'ScriptedAlchemy/tracedecay'",
+            "github.actor_id == github.repository_owner_id",
+            "github.event.pull_request.user.id == github.repository_owner_id",
+            "github.event.pull_request.head.repo.full_name == github.repository",
+        ):
+            with self.subTest(condition=condition):
+                self.assert_rejected(job + selector.replace(condition, "true"))
+
+    def test_mac_rehearsal_still_checks_the_other_matrix_runners(self) -> None:
+        route = self.policy.MAC_JOBS[("t3-companion-rehearsal.yml", "rehearse")]
+        workflow = """jobs:
+  rehearse:
+    runs-on: ${{ ROUTE }}
+    strategy:
+      matrix:
+        include:
+          - {target: linux, runner: '"tracedecay-m1-pro"'}
+""".replace("ROUTE", route)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "t3-companion-rehearsal.yml"
+            path.write_text(workflow)
+            with self.assertRaises(self.policy.PolicyViolation):
+                self.policy.validate_workflow(path)
 
     def test_rejects_runner_group(self) -> None:
         self.assert_rejected(
