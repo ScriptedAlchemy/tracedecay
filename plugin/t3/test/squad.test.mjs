@@ -701,10 +701,12 @@ test('one unreadable thread leaves its siblings current and is read again after 
   const records = { thread: [appThread('pi')], 'turn-item': [
     { id: 'compact', type: 'compaction', threadId: 'pi', runId: 'run', status: 'completed', updatedAt: timestamp },
   ] };
-  await store.run(ids, undefined, { records });
-  const compacted = (await readSquadPage(store)).threads.filter(row => row.compaction);
-  assert.deepEqual(compacted.map(row => row.threadId), ['pi']);
-  assert.equal(compacted[0].compaction.provider, 'codex');
+  const expectedCompaction = { status: 'completed', updatedAt: timestamp, provider: 'codex' };
+  await store.run(ids, undefined, { records, onReady: async () => {
+    const compacted = (await readSquadPage(store)).threads.filter(row => row.compaction);
+    assert.deepEqual(compacted.map(row => row.threadId), ['pi']);
+    assert.deepEqual(compacted[0].compaction, expectedCompaction);
+  } });
   const change = threadId => ({ sequence: 1, subject: 'thread', eventType: 'message.updated', threadId, membership: 'present' });
   let reason = 'internal';
   const reads = [];
@@ -748,7 +750,7 @@ test('one unreadable thread leaves its siblings current and is read again after 
   await store.run(ids, undefined, { threadSource, window, onReady: async () => {
     const { threads } = await readSquadPage(store);
     assert.doesNotMatch(JSON.stringify(threads), /could not be read/);
-    assert.deepEqual(threads.find(row => row.threadId === 'pi').compaction, compacted[0].compaction);
+    assert.deepEqual(threads.find(row => row.threadId === 'pi').compaction, expectedCompaction);
   } });
   assert.deepEqual(reads, ['pi']);
   assert.equal(checkpointOf(store).unread, undefined);
