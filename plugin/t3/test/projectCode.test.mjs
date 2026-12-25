@@ -1366,6 +1366,28 @@ test('a branch that changes during a question never makes an answer complete wit
   assert.deepEqual([names(next), next.coverage.state], [['after', 'user'], 'complete']);
 });
 
+test('files that are edited during a question never make an answer complete without their callers', async t => {
+  const { root, run } = await monorepo(t, {
+    'lib/s.ts': 'export function before() {}\n',
+    'lib/u.ts': "import { before } from './s';\nexport function user() { before(); }\n",
+  });
+  const { refresh } = native.WordIndex.prototype;
+  t.after(() => { native.WordIndex.prototype.refresh = refresh; });
+  native.WordIndex.prototype.refresh = async function (...args) {
+    native.WordIndex.prototype.refresh = refresh;
+    const view = await refresh.apply(this, args);
+    await writeFile(join(root, 'lib/s.ts'), 'export function after() {}\n');
+    await writeFile(join(root, 'lib/u.ts'), "import { after } from './s';\nexport function user() { after(); }\n");
+    return view;
+  };
+  const question = { operation: 'callers', symbol: { name: 'after', filePath: 'lib/s.ts' } };
+  const { coverage } = await run(question);
+  assert.equal(coverage.state, 'partial');
+  assert.ok(coverage.limitations.includes('Files that hold one of these names changed during the search. Ask again.'));
+  const next = await run(question);
+  assert.deepEqual([names(next), next.coverage.state], [['after', 'user'], 'complete']);
+});
+
 test('a question with time reads the files that a slow one before it left out', async t => {
   const padding = ('// ' + 'x'.repeat(76) + '\n').repeat(2500), numbers = [0, 1, 2, 3];
   const { run } = await monorepo(t, {

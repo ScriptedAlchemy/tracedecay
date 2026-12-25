@@ -558,6 +558,14 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
     others: [...listed].filter(path => !source(path) && tier(path) < 2) };
 });
 
+/** Whether the files read for a proof, and the ones that hold these names, are still the same. */
+export const stillUses = Effect.fn('TraceDecay.stillUses')(function* (root, starts, names, { editorDocuments, api, memo }) {
+  const before = memo.get('words').holders(names);
+  const { head, words } = yield* openUses(root, starts, { editorDocuments, api });
+  if (words.holders(names).some((found, i) => found.size !== before[i].size || found.keys().some(path => !before[i].has(path)))) return false;
+  return yield* stillSample(root, head, [...memo.values()].filter(file => file?.stamp));
+});
+
 /**
  * The files a walk needs: where it starts, then for each round of declarations
  * it has reached, the files that can use them. `memo` keeps each round's search

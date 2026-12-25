@@ -113,7 +113,8 @@ the answer `partial`, and the first notes say why.
 
 Only `callers`, `references`, `impact`, `tests`, `affected` and `path` can be
 `complete`, and only within the depth of the question. HEAD has to stay
-the same from before the files are listed until the proof ends, or the question is `unavailable`. Every condition has to hold:
+the same from before the files are listed until the proof ends, or the question is `unavailable`. If a file
+that holds one of the names was edited meanwhile, the answer is `partial`. Every condition has to hold:
 
 | What could hide a use | Condition | Otherwise the note says |
 | --- | --- | --- |
