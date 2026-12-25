@@ -509,16 +509,16 @@ const summarizeCompletedRun = defineFeatureTask({
     }).pipe(Effect.retry(claim.attempt < hostedSummaryTask.maxAttempts ? whileMoving : whileMovingLast));
     const { workspace, run } = evidenceView;
     occupied = blocks(evidenceView.activity);
-    if (run.completedAt === null || run.status !== payload.status ||
+    const { status } = payload;
+    if (run.completedAt === null || run.status !== status ||
         DateTime.toEpochMillis(run.requestedAt) < Date.parse(enabledSince) ||
         DateTime.toEpochMillis(run.completedAt) !== completedAt ||
         run.ordinal === state.publication?.ordinal ||
-        // A waiting run, or one with paid steps, joins the history behind a newer publication.
-        (run.ordinal < (state.publication?.ordinal ?? 0) && !queued && !recovered)) return settled();
+        // A completed run joins the history behind a newer publication. T3 can start the newer task first.
+        (run.ordinal < (state.publication?.ordinal ?? 0) && status !== 'completed')) return settled();
 
     const runPointer = { runId: run.id, ordinal: run.ordinal };
     const skipped = (reason: SkipReason, issue?: State['generationIssue']) => endRun(run.ordinal, reason, { ...(issue && { issue }) });
-    const { status } = payload;
     if (status !== 'completed') {
       if (occupied && !(yield* refresh)) return yield* new FeatureEvidenceError({ reason: 'stale' });
       const reported = (from: State) => emptyPlan(reportRun(from, { ...runPointer, status }));
