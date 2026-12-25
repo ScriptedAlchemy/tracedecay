@@ -97,8 +97,9 @@ export const ProjectCodeQueryResult = Schema.Struct({
 }).check(queryResultSize, Schema.makeFilter(result => {
   if ((result.operation === 'path') !== (result.pathSearch !== undefined))
     return 'Path search details must appear exactly for a path operation.';
-  if (result.operation !== 'freshness' && !['ready', 'partial'].includes(result.index.state))
-    return 'Only freshness can report a stale or unindexed generation.';
+  if (result.operation !== 'freshness' && !['ready', 'partial'].includes(result.index.state) &&
+      !(result.operation === 'status' && result.index.state === 'unindexed'))
+    return 'Only freshness can report a stale generation, and only it and status an unindexed one.';
   if (result.coverage.state === 'complete' || result.index.state === 'ready' ?
       result.coverage.state !== 'complete' || result.index.state !== 'ready' || result.coverage.resultLimitReached :
       result.coverage.state !== (result.index.state === 'unindexed' ? 'unavailable' : result.index.state))

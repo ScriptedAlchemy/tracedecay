@@ -7,14 +7,10 @@ establishes a caller or a step on a route to a test.
 ## What the counts cover
 
 On a fresh reader, `status` builds the graph when the sources fit the context
-sample. For a larger checkout it indexes declaration names in batches instead.
-In that case `coverage.filesIndexed` counts files parsed for names, `stats.nodes`
-counts distinct names per file and `stats.edges` is zero. The coverage note
-identifies that scope. A file over 1 MiB is reported as a failed input. The name
-index admits up to 32,768 files and 128 MiB of source per checkout. Coverage
-reports when either bound cuts the scan short.
+sample. In a larger checkout it answers `unindexed` at once and reads no file,
+because the first question decides which files matter.
 
-A focused query can run first. When matching files would exceed the graph
+When the files that match a query would exceed the graph
 budget, the reader checks their declarations before ranking them. A comment
 that looks like a definition can no longer displace a parsed exact match.
 The reader reuses unchanged name lists across queries, then verifies the
@@ -25,7 +21,8 @@ files with cached name hints separately. The two counts overlap.
 ### The word index
 
 The addon keeps an index of the identifiers in every source file of a checkout.
-It answers which files hold a name, so no question scans the checkout. The first
+Before an answer is called complete, it also takes in the words of all other text
+files. It answers which files hold a name, so no question scans the checkout. The first
 question reads each listed file once. Later questions compare the size, times and
 inode of each listed file, and read only files that changed. Files written less
 than two seconds before a question are read again, because a second change within

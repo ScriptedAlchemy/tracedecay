@@ -209,7 +209,7 @@ const discover = Effect.fn('TraceDecay.discoverDeclarations')(function* (
   root, paths, previous, editorDocuments, parse, unfinished, enough, phase, own,
 ) {
   const files = new Map();
-  let ours, batch = [], window = [], size = 0, failed = 0, oversized = 0, bytes = 0, limited = false, stopped = false;
+  let ours, batch = [], window = [], size = 0, failed = 0, bytes = 0, limited = false, stopped = false;
   const flush = Effect.fn(function* (next) {
     for (const row of batch.length ? yield* parse(batch) : []) {
       const file = Object.assign(files.get(row.path), row);
@@ -225,10 +225,7 @@ const discover = Effect.fn('TraceDecay.discoverDeclarations')(function* (
     const document = editorDocuments?.get(path);
     if (document) return Effect.succeed({ path, source: document.text, sha: document.digest, size: document.size, editor: true });
     const cached = previous?.get(path) ?? unfinished?.get(path);
-    const read = readSource(root, path, { cached }).pipe(Effect.catch(error => {
-      if (error.code === 'EFBIG') oversized++;
-      return Effect.succeed(null);
-    }));
+    const read = readSource(root, path, { cached }).pipe(Effect.orElseSucceed(() => null));
     return cached?.stamp ? Effect.promise(() => retainedSourceHint(root, path, maxSourceBytes, cached))
       .pipe(Effect.flatMap(hint => hint ? Effect.succeed(hint) : read)) : read;
   };
@@ -267,7 +264,7 @@ const discover = Effect.fn('TraceDecay.discoverDeclarations')(function* (
     }
   }
   if (parse && !stopped) yield* flush();
-  return { files, failed, oversized, limited, stopped, bytes };
+  return { files, failed, limited, stopped, bytes };
 });
 
 function fingerprint(root, head, files) {
@@ -287,7 +284,7 @@ const exceeds = Effect.fn(function* (root, paths, limit, editorDocuments, known)
 
 export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   root, path, { other, compare = false, partial = false, terms, retained, visiblePaths, placeExtensions, editorDocuments,
-    inventory, withParser, own, unfinished, api },
+    withParser, own, unfinished, api },
 ) {
   const asked = yield* Clock.currentTimeMillis;
   const include = placeExtensions ? name => name === path || placeExtensions.has(placeSuffix(name)) : source;
@@ -321,15 +318,6 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   const head = yield* readHead(root);
   const scan = (candidates, enough, phase) => parse =>
     discover(root, candidates, retained?.declarations, editorDocuments, parse, parse && unfinished, enough, phase, own);
-  const captureDirectory = Effect.fn(function* () {
-    const read = scan([...paths]);
-    const { files: declarations, failed, oversized, limited } = yield* (compare ? read() : withParser(read));
-    if (names !== (yield* listing)) return null;
-    const files = [...declarations.values()];
-    return { files, head, fingerprint: fingerprint(root, head, files), listed: listed.size, failed, oversized, limited,
-      declarations, directoryOnly: true };
-  });
-  if (inventory && (retained?.directoryOnly || paths.size > sample.context.files)) return yield* captureDirectory();
   const words = terms?.literals?.length && !visiblePaths && paths.size > sample.context.files
     ? yield* openWords(api, root, paths, editorDocuments) : undefined;
   const hints = words ? findFiles(words, terms, Boolean(placeExtensions)) : {};
@@ -498,7 +486,6 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   // The index can still name files of a folder that became another checkout.
   if (own) files = yield* own(files);
   if (own && !compare && [path, other].some(name => name && !files.some(file => file.path === name))) return null;
-  if (inventory && files.length + failed < paths.size) return yield* captureDirectory();
   return { files, head, fingerprint: fingerprint(root, head, files), declarations, limited,
     omitted: paths.size - files.length, listed: listed.size, candidates: candidates.length, failed,
     tier, relevant: { matched, omitted: relevantOmitted, generated: omittedTiers[1], vendored: omittedTiers[2],
@@ -518,7 +505,7 @@ const listCheckout = Effect.fn('TraceDecay.listCheckout')(function* (root) {
 
 /** Whether a checkout holds more sources than one sample reads. */
 export const largerThanSample = Effect.fn('TraceDecay.largerThanSample')(function* (root, memo) {
-  const listing = yield* listCheckout(root);
+  const listing = memo.get('listing') ?? (yield* listCheckout(root));
   memo.set('listing', listing);
   return [...listing.cached, ...listing.others].filter(source).length > sample.context.files;
 });

@@ -1042,10 +1042,14 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     let walk = walks ? (inspect || retained?.walk?.key === walkKey ? retained.walk :
       { key: walkKey, starts: [...new Set([path, other].filter(Boolean))], rounds: [] }) : undefined;
     const memo = new Map(), prove = proveIn(root);
+    // Nobody has asked about this checkout yet. Counting its declarations would mean parsing all of it.
+    if (inspect && !retained?.agent && (yield* largerThanSample(root, memo))) {
+      const { cached, others } = memo.get('listing');
+      return projectReport(checkoutPath, code.operation, languages, { listed: cached.length + others.length, failed: 0, head: yield* readHead(root) });
+    }
     const sampleWalk = walk => captureWalk(root, walk, { retained, editorDocuments, own, memo, api });
     let snapshot = walk && (inspect || (yield* largerThanSample(root, memo))) ? yield* sampleWalk(walk) : (walk = undefined, yield* capture(root, path, { other, compare, partial: code?.operation === 'search' && input.partial === true, terms,
       api, unfinished: code && unfinishedNames(checkout),
-      inventory: inspect && (retained?.directoryOnly || (!compare && !retained?.agent)),
       withParser: code ? withParser : undefined,
       retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths, editorDocuments, own }));
     if (graph && snapshot && graph.head !== (snapshot.head ?? null)) return unavailableGraph(graph, 'stale');
@@ -1058,22 +1062,13 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) {
       return graph ? unavailableGraph(graph, 'unavailable', snapshot?.listed, snapshot?.candidates === 0) : code ? unavailable : yield* unavailableImpact(root, path);
     }
-    if (snapshot.directoryOnly) {
-      if (!(yield* confirmSample(snapshot.head, snapshot.files))) return unavailable;
-      const current = retained?.directoryOnly && retained.fingerprint === snapshot.fingerprint
-        ? Object.assign(retained, { declarations: snapshot.declarations, listed: snapshot.listed, failed: snapshot.failed,
-          oversized: snapshot.oversized, limited: snapshot.limited })
-        : yield* engines.indexDirectory(checkout, snapshot);
-      unfinishedNames(checkout).clear();
-      return projectReport(checkoutPath, code.operation, languages, snapshot, current);
-    }
-    if (graph && retained?.agent && (retained.directoryOnly || retained.outline || retained.fingerprint !== snapshot.fingerprint)) {
+    if (graph && retained?.agent && (retained.outline || retained.fingerprint !== snapshot.fingerprint)) {
       return yield* readMapSample(checkout, graph, snapshot, retained, confirmSample);
     }
     // A search shows declarations only, so it needs no graph. When one sample holds
     // the whole checkout, the next question can use that graph.
     const outlined = Boolean(inspect ? retained?.outline : code?.operation === 'search' && snapshot.omitted > 0);
-    let reused = !retained?.directoryOnly && retained?.fingerprint === snapshot.fingerprint && Boolean(retained.outline) === outlined;
+    let reused = retained?.fingerprint === snapshot.fingerprint && Boolean(retained.outline) === outlined;
     let sampleSelector = graph ? undefined : { agent: true, path, other, terms, declarations: snapshot.declarations,
       limited: snapshot.limited, listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant, leftOut: snapshot.leftOut, walk };
     let slot = reused ? previous : yield* (outlined ? engines.outline : engines.index)(checkout, snapshot, sampleSelector);
@@ -1852,17 +1847,14 @@ function projectReport(checkoutPath, operation, languages, snapshot, current, de
   }
   const stale = indexed && snapshot.fingerprint !== current.fingerprint;
   const relevant = stale ? current.relevant : snapshot.relevant;
-  const limitations = current?.directoryOnly
-    ? ['Indexed declaration names across Git-listed sources. Nodes count distinct names per file. No relation graph was built.']
-    : [
-      (relevant?.rounds ? 'Only files that can use the selected declaration are analyzed. Freshness compares those files and HEAD.' :
-        'Only a bounded sample of Git-listed source files is analyzed. Freshness compares the sampled roster and HEAD.') +
-        (operation === 'status' && current?.declarations?.size ? ` Declaration hints for ${current.declarations.size} files are cached separately.` : ''),
-      'Static relations may miss or misresolve shadowed names. Test reachability does not establish execution.',
-      'Unresolved sites belong to the returned declarations. They do not establish edges to the selection.',
-      'Declaration spans use TraceDecay symbol anchors. Export flags reflect extractor public visibility.',
-    ];
-  if (!indexed) limitations.push('This worker has no retained generation for this checkout.');
+  const limitations = !indexed ? ['Nothing is indexed yet. The first question about this checkout reads the files that it needs.'] : [
+    (relevant?.rounds ? 'Only files that can use the selected declaration are analyzed. Freshness compares those files and HEAD.' :
+      'Only a bounded sample of Git-listed source files is analyzed. Freshness compares the sampled roster and HEAD.') +
+      (operation === 'status' && current.declarations?.size ? ` Declaration hints for ${current.declarations.size} files are cached separately.` : ''),
+    'Static relations may miss or misresolve shadowed names. Test reachability does not establish execution.',
+    'Unresolved sites belong to the returned declarations. They do not establish edges to the selection.',
+    'Declaration spans use TraceDecay symbol anchors. Export flags reflect extractor public visibility.',
+  ];
   if (stale) limitations.push('The checkout differs from the retained generation.');
   if (coverage?.filesPartial) limitations.push(partialExtraction(coverage.filesPartial, indexed.partialPaths, current));
   if (coverage?.edgeAbstentions) limitations.push(coverage.edgeAbstentions + ' parser relations could not be bound.');
@@ -1871,9 +1863,7 @@ function projectReport(checkoutPath, operation, languages, snapshot, current, de
   const notRead = coverage?.notRead ?? [];
   const filesFailed = (stale ? current.failed : snapshot.failed) + notRead.length;
   limitations.push(...unreadLimitations({ notRead }));
-  const { oversized, limited } = stale ? current : snapshot;
-  if (oversized) limitations.push(`${oversized} source ${oversized === 1 ? 'file' : 'files'} exceeded the 1 MiB per-file limit.`);
-  if (limited) limitations.push('Declaration discovery reached its input budget. Some source files were omitted.');
+  if ((stale ? current : snapshot).limited) limitations.push('Declaration discovery reached its input budget. Some source files were omitted.');
   const leftOut = stale ? current.leftOut : snapshot.leftOut;
   if (leftOut) limitations.push(`${leftOut} source ${leftOut === 1 ? 'file is' : 'files are'} too large, unreadable or found no room in the word index.`);
   const walk = walkCoverage(relevant, depth);
