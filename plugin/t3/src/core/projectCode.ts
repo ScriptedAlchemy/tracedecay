@@ -57,7 +57,8 @@ const reference = Schema.Struct({
   line: positive, column: count, candidates: rows(text, 20),
 });
 const coverage = Schema.Struct({
-  state: Schema.Literals(['partial', 'stale', 'unavailable']),
+  // An answer can be complete although the index holds only the files it needed.
+  state: Schema.Literals(['complete', 'partial', 'stale', 'unavailable']),
   catalogRevision: text, relationSemantics: Schema.Literal('static-candidates'),
   columnEncoding: Schema.Literal('utf16-code-units'),
   languages: rows(name, 64), indexedLanguages: Schema.optionalKey(rows(name, 64)),
@@ -97,6 +98,7 @@ export const ProjectCodeQueryResult = Schema.Struct({
     return 'Path search details must appear exactly for a path operation.';
   if (result.operation !== 'freshness' && result.index.state !== 'partial')
     return 'Only freshness can report a stale or unindexed generation.';
-  if (result.coverage.state !== (result.index.state === 'unindexed' ? 'unavailable' : result.index.state))
+  if (result.coverage.state === 'complete' ? result.index.state !== 'partial' || result.coverage.resultLimitReached :
+      result.coverage.state !== (result.index.state === 'unindexed' ? 'unavailable' : result.index.state))
     return 'Coverage state must agree with the index state.';
 }));

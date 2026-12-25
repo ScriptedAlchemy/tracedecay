@@ -63,7 +63,9 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
   const peek = root => Effect.map(ScopedCache.getOption(slots, root), Option.getOrUndefined);
   let generations = 0;
   // A graph of the files that an outline just answered from is no new generation.
-  const generation = (slot, { fingerprint }) => slot.current?.fingerprint === fingerprint ? slot.current.generation : ++generations;
+  // Nor is the next graph of one question, which nobody has seen an answer from.
+  const generation = (slot, { fingerprint }, further) =>
+    slot.current && (further || slot.current.fingerprint === fingerprint) ? slot.current.generation : ++generations;
 
   const retain = root => ScopedCache.get(slots, root);
   const runNative = (slot, use) => drain(() => slot.start(use), slot.cancel);
@@ -101,7 +103,7 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
         files: supported.length, lastUpdated: indexedAt } };
     return slot.current;
   }, releaseUnpublished);
-  const index = Effect.fn('TraceDecay.indexSample')(function* (checkout, snapshot, selector) {
+  const index = Effect.fn('TraceDecay.indexSample')(function* (checkout, snapshot, selector, further = false) {
     const clock = yield* Clock.Clock;
     const slot = yield* retain(checkout.root);
     const current = graphOf(slot);
@@ -117,7 +119,7 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
       const indexed = await (unchanged.length
         ? engine.indexRetained(changed, unchanged, snapshot.head)
         : engine.index(changed, snapshot.head));
-      slot.current = { ...selector, checkout, indexed, indexedAt: clock.currentTimeMillisUnsafe(), generation: generation(slot, snapshot),
+      slot.current = { ...selector, checkout, indexed, indexedAt: clock.currentTimeMillisUnsafe(), generation: generation(slot, snapshot, further),
         fingerprint: snapshot.fingerprint, roster: roster(snapshot) };
     });
     return slot;

@@ -22,7 +22,7 @@ use tracedecay_process_resources::resident_memory::{
 
 use crate::capture::{Capture, PreparedFile, SourceFile, capture};
 use crate::facts::{self, Facts, Syntax};
-use crate::selector::{GenerationIndex, Query, Selection, Summary};
+use crate::selector::{GenerationIndex, Query, Reached, Selection, Summary};
 use crate::traversal::{Direction, Follow, Graph, Node};
 use crate::{Control, Scope, native_error, production_error};
 
@@ -492,6 +492,13 @@ impl Generation {
         match &self.sealed {
             Some(sealed) => sealed.index.select(&self.prepared, query, control),
             None => Ok(Selection::empty(Summary::default(), query.operation)),
+        }
+    }
+
+    pub(crate) fn reached(&self, query: &Query, control: &Control) -> Result<Vec<Reached>> {
+        match &self.sealed {
+            Some(sealed) => sealed.index.reached(query, control),
+            None => Ok(Vec::new()),
         }
     }
 

@@ -69,7 +69,7 @@ test('a saved edit changes the source digest and the next read indexes a new gen
     assert.notEqual(digest(result.after), digest(result.before));
     assert.equal(result.after.index.generation, result.before.index.generation + 1);
     assert.deepEqual(names(result.after), ['greet', 'caller']);
-    assert.equal(result.after.coverage.state, 'partial');
+    assert.equal(result.after.coverage.state, 'complete');
   });
 
 test('a thread bound to a linked worktree reads that checkout, never the main generation',
@@ -213,7 +213,7 @@ test('a project registered through a symlink retains its public checkout path fo
         const result = yield* query(input);
         assert.equal(result.checkoutPath, workspaceRoot);
         assert.equal(result.index.headCommit, head);
-        assert.equal(result.coverage.state, 'partial');
+        assert.equal(result.coverage.state, input.operation === 'callers' ? 'complete' : 'partial');
         if (input.operation === 'callers') assert.deepEqual(names(result), ['greet', 'caller']);
       }
     }));

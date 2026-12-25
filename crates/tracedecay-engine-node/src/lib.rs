@@ -34,7 +34,7 @@ use capture::{
 };
 use facts::{Facts, Syntax};
 use generation::{Generation, Impact, Indexed, Outline, build_generation, outline};
-use selector::{Operation, Query, Selection, Selector};
+use selector::{Operation, Query, Reached, Selection, Selector};
 
 const RUNNING: u8 = 0;
 const CANCELLED: u8 = 1;
@@ -353,54 +353,29 @@ impl CodeEngine {
         name: Option<JsString<'_>>,
         filter: Option<Object<'_>>,
     ) -> Result<AsyncTask<SelectJob>> {
-        let operation = match owned_string(operation, 16)?.as_str() {
-            "status" => Operation::Status,
-            "symbols" => Operation::Symbols,
-            "callers" => Operation::Callers,
-            "callees" => Operation::Callees,
-            "references" => Operation::References,
-            "impact" => Operation::Impact,
-            "tests" => Operation::Tests,
-            "affected" => Operation::Affected,
-            "path" => Operation::Path,
-            _ => return Err(invalid_input("unsupported project-code selection")),
-        };
-        let mut query = Query {
-            operation,
-            selector: selector(path, name, None)?,
-            to: None,
-            ranges: None,
-            member: None,
-            limit: limit as usize,
-            depth,
-        };
-        if let Some(filter) = filter {
-            query.selector.line = filter.get_named_property("line")?;
-            query.ranges = filter.get_named_property("ranges")?;
-            query.to = filter
-                .get_named_property::<Option<Object<'_>>>("to")?
-                .map(|to| {
-                    selector(
-                        to.get_named_property("path")?,
-                        to.get_named_property("name")?,
-                        to.get_named_property("line")?,
-                    )
-                })
-                .transpose()?;
-            query.member = filter
-                .get_named_property::<Option<Object<'_>>>("member")?
-                .map(|pattern| -> Result<_> {
-                    Ok((
-                        owned_string(pattern.get_named_property("exact")?, 1536)?,
-                        owned_string(pattern.get_named_property("suffix")?, 1536)?,
-                    ))
-                })
-                .transpose()?;
-        }
-        if !valid_query(&query) {
-            return Err(invalid_input("invalid bounded project-code selector"));
-        }
+        let query = project_query(operation, limit, depth, path, name, filter)?;
         Ok(AsyncTask::new(SelectJob {
+            job: self.start()?,
+            query,
+        }))
+    }
+
+    /// The declarations that a `selectProjectCodeV1` walk arrives at. For a
+    /// `path`, the ones that lead to its end.
+    #[napi(
+        ts_args_type = "operation: string, limit: number, depth: number, path?: string, name?: string, filter?: { line?: number; member?: { exact: string; suffix: string }; ranges?: Array<{ start: number; end: number }>; to?: { path?: string; name: string; line?: number } }"
+    )]
+    pub fn reached(
+        &self,
+        operation: JsString<'_>,
+        limit: u32,
+        depth: u32,
+        path: Option<JsString<'_>>,
+        name: Option<JsString<'_>>,
+        filter: Option<Object<'_>>,
+    ) -> Result<AsyncTask<ReachedJob>> {
+        let query = project_query(operation, limit, depth, path, name, filter)?;
+        Ok(AsyncTask::new(ReachedJob {
             job: self.start()?,
             query,
         }))
@@ -662,6 +637,64 @@ fn selector(
     Ok(Selector { path, name, line })
 }
 
+fn project_query(
+    operation: JsString<'_>,
+    limit: u32,
+    depth: u32,
+    path: Option<JsString<'_>>,
+    name: Option<JsString<'_>>,
+    filter: Option<Object<'_>>,
+) -> Result<Query> {
+    let operation = match owned_string(operation, 16)?.as_str() {
+        "status" => Operation::Status,
+        "symbols" => Operation::Symbols,
+        "callers" => Operation::Callers,
+        "callees" => Operation::Callees,
+        "references" => Operation::References,
+        "impact" => Operation::Impact,
+        "tests" => Operation::Tests,
+        "affected" => Operation::Affected,
+        "path" => Operation::Path,
+        _ => return Err(invalid_input("unsupported project-code selection")),
+    };
+    let mut query = Query {
+        operation,
+        selector: selector(path, name, None)?,
+        to: None,
+        ranges: None,
+        member: None,
+        limit: limit as usize,
+        depth,
+    };
+    if let Some(filter) = filter {
+        query.selector.line = filter.get_named_property("line")?;
+        query.ranges = filter.get_named_property("ranges")?;
+        query.to = filter
+            .get_named_property::<Option<Object<'_>>>("to")?
+            .map(|to| {
+                selector(
+                    to.get_named_property("path")?,
+                    to.get_named_property("name")?,
+                    to.get_named_property("line")?,
+                )
+            })
+            .transpose()?;
+        query.member = filter
+            .get_named_property::<Option<Object<'_>>>("member")?
+            .map(|pattern| -> Result<_> {
+                Ok((
+                    owned_string(pattern.get_named_property("exact")?, 1536)?,
+                    owned_string(pattern.get_named_property("suffix")?, 1536)?,
+                ))
+            })
+            .transpose()?;
+    }
+    if !valid_query(&query) {
+        return Err(invalid_input("invalid bounded project-code selector"));
+    }
+    Ok(query)
+}
+
 fn valid_query(query: &Query) -> bool {
     let Query {
         operation,
@@ -716,6 +749,25 @@ impl Task for SelectJob {
     fn compute(&mut self) -> Result<Self::Output> {
         self.job
             .read(|generation, control| generation.select(&self.query, control))
+    }
+
+    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct ReachedJob {
+    job: Job,
+    query: Query,
+}
+
+impl Task for ReachedJob {
+    type Output = Vec<Reached>;
+    type JsValue = Vec<Reached>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        self.job
+            .read(|generation, control| generation.reached(&self.query, control))
     }
 
     fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {

@@ -55,7 +55,7 @@ test('warm selectors return bounded native rows and rebuild after an equal-lengt
   const cold = await run(calls);
   assert.deepEqual(names(cold), ['greet', 'caller']);
   assert.equal(cold.coverage.filesIndexed, 64);
-  assert.equal(cold.coverage.state, 'partial');
+  assert.equal(cold.coverage.state, 'complete');
   assert.equal(cold.edges.length, 1);
   assert.equal(cold.edges[0].column, 'export function caller() { return '.length);
   assert.equal(cold.stats.nodes, 498);
@@ -182,7 +182,8 @@ test('freshness finds a new caller in a previously skipped file without rebuildi
   const first = await run(calls);
   assert.deepEqual(names(first), ['greet']);
   assert.equal(first.index.headCommit, head);
-  assert.equal(first.coverage.filesSkipped, 1);
+  // Only a file that can hold the call is read.
+  assert.equal(first.coverage.filesSkipped, 64);
   assert.deepEqual((await run(freshness)).index, first.index);
   assert.deepEqual(await run(calls), first);
 
@@ -208,7 +209,7 @@ test('freshness finds a new caller in a previously skipped file without rebuildi
   assert.equal(update.mock.callCount(), 1);
   const [added, shared] = update.mock.calls[0].arguments;
   assert.deepEqual(added.map(row => row.path), ['zz.ts']);
-  assert.equal(shared.length, 63);
+  assert.equal(shared.length, 1);
 });
 
 test('a changed selector admits a distant file with unchanged HEAD and reuses the shared sample', async t => {

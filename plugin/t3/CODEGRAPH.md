@@ -58,7 +58,8 @@ without seeming to declare it, they are read with the first group. Coverage says
 when a better match may be in a file that was left out.
 
 A search shows declarations only, so the engine lists them without resolving calls
-and imports between files.
+and imports between files. When one sample holds the whole checkout, it builds the
+graph instead, which later questions share.
 
 The kind of a file decides only its place in this order:
 
@@ -78,7 +79,51 @@ vendored, and that a match may be among them.
 A deadline does not throw this work away. The parsed names stay for 15 minutes,
 also when the standalone server closes the reader.
 
-### How a large answer is cut
+### Which files a question about uses reads
+
+`callers`, `references`, `impact`, `tests`, `affected` and `path` follow uses of
+a declaration. In a checkout too large for one sample the reader does not guess
+which nearby files matter. It asks the word index, and goes on step by step:
+
+1. Read the file of the declaration.
+2. Ask the engine which declarations the walk has reached so far.
+3. Look up the files that hold their names, or the other names they are exported
+   under. Keep a file only if one of its imports, a barrel, a package name, its
+   crate or its module can lead to the declaration. The engine still has to
+   resolve every use before it becomes an edge.
+4. Add the files that such a path runs through: barrels, enclosing Rust modules,
+   `package.json`, `tsconfig.json`, `Cargo.toml` and `go.mod`. Index the result,
+   and repeat from step 2 until the depth is reached or no name is new.
+
+One walk reads at most 400 files and 2,560 KiB. Once it is full it takes no
+further step. It also stops growing 11 seconds after the question, because T3 waits 18 seconds for a reply. Files close to the
+declaration come first. The next question about the same declaration goes on from the same
+walk, whatever its operation. Vendored folders are searched only for a
+declaration inside one of them.
+
+### When an answer is complete
+
+`coverage.state` is `complete` when every listed source file that can use a
+declaration within the depth was read, every use of those names was bound, and
+the answer shows every relation. `index.state` stays `partial`, because the index
+holds only the files of this question. Otherwise the state is `partial` and
+`coverage.limitations` starts with what can be missing:
+
+- files left out by a limit, or the time running out
+- calls such as `value.close()` in files that were not read, because the type of
+  `value` is not known. This affects most methods.
+- uses of the name that could not be bound to a declaration
+- for `references` and `impact`, files that name a declaration without a use that
+  could be identified, such as a dynamic import
+- for `references` and `impact`, constants, since only calls of a constant are
+  followed and not reads of its value
+- for `impact`, files that use a declaration outside any function, since what
+  depends on those is not followed
+- files that did not parse in full
+
+Uses that exist only at run time, such as reflection, are never visible.
+`search`, `symbols`, `callees`, `dependencies`, `status` and `freshness` always
+report `partial`.
 
 An answer can be at most 64 KiB. To keep every relation, the reader first drops
 unresolved calls that belong to the returned declarations, then repeated call
@@ -302,6 +347,10 @@ explains each difference using the numbered rules below.
    within the depth limit (six hops by default), `pathSearch.found` is false.
    The route has no nodes or edges. TraceDecay still cites both selected files
    and their verified digests. CodeGraph omits those citations.
+6. **Imports of a whole file.** `impact` follows an import of a file only when
+   the file's own top level depends on the declaration. When a function in that
+   file uses it, only what reaches that function depends on it. CodeGraph follows
+   every file import.
 
 ## Preserved evidence
 
@@ -313,7 +362,7 @@ explains each difference using the numbered rules below.
 - `references` includes a `contains` edge from the file to the declaration.
   File membership has no token position. The import edge points to the binding.
 - `impact` follows incoming dependencies, including named bindings and resolved
-  file imports, to a default depth of three. Both survive call removal.
+  file imports (6), to a default depth of three. Both survive call removal.
   Containment and annotations do not propagate impact.
 - `dependencies` includes the related file node, its declarations, and one node
   per top-level import statement. The statement span covers all its bindings.
@@ -347,7 +396,7 @@ again on the next generation (`after`). That makes 29 compared pairs. The
 | before:callees | none | preservation | |
 | before:imports | none | preservation | |
 | before:imported-by | none | preservation | |
-| before:impact | unresolved | intentional new contract | unresolved: new contract (4) |
+| before:impact | edges, unresolved | intentional new contract | edges: new contract, no import of the whole `use.ts` (6). unresolved: new contract (4) |
 | before:tests | unresolved | intentional new contract | unresolved: new contract (4) |
 | before:affected | edges, groups | legacy defect | groups: defect, file `use.ts` grouped as a caller (1). edges: new contract, chain edge `reaches` to `invoke` supporting the reported test (3) |
 | before:path | none | preservation | |

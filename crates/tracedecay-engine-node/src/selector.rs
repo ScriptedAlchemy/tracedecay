@@ -141,6 +141,19 @@ pub struct MemberCalls {
     pub truncated: bool,
 }
 
+/// A declaration that a walk arrives at, `hop` steps from where it started.
+#[napi(object, object_from_js = false)]
+pub struct Reached {
+    pub path: String,
+    pub name: String,
+    pub qualified_name: String,
+    pub kind: String,
+    pub visibility: String,
+    pub hop: u32,
+    /// Uses of this name in the sample that no declaration could be bound to.
+    pub unresolved: u32,
+}
+
 struct Source<'a> {
     bytes: &'a [u8],
     lines: Vec<usize>,
@@ -552,6 +565,71 @@ impl GenerationIndex {
         Ok(render.result)
     }
 
+    /// Every declaration a query's walk arrives at, starting declarations
+    /// included. An answer shows at most 200 rows, and the next names to look
+    /// for must not depend on which ones fit.
+    pub(crate) fn reached(&self, query: &Query, control: &Control) -> Result<Vec<Reached>> {
+        // A route is searched from its end, where few declarations lead.
+        let selector = query.to.as_ref().unwrap_or(&query.selector);
+        let (seeds, _) =
+            self.candidates(selector, query.ranges.as_deref(), VISIT_LIMIT, control)?;
+        let follow = if query.operation == Operation::Impact {
+            Follow::Dependencies
+        } else {
+            Follow::Calls
+        };
+        let mut graph = Graph::collect(
+            self,
+            Direction::Incoming,
+            follow,
+            None,
+            |id| self.selectable(id).is_some(),
+            control,
+        )?;
+        let walk = graph.walk(
+            seeds.into_iter().map(Node::Symbol),
+            follow,
+            query.depth,
+            VISIT_LIMIT,
+            None,
+            control,
+        )?;
+        let calls = !matches!(query.operation, Operation::References | Operation::Impact);
+        let mut unresolved = HashMap::<&str, u32>::new();
+        for row in self.unbound(control) {
+            let row = row?;
+            if calls && row.kind != RelationEdgeKindV1::Calls {
+                continue;
+            }
+            let name = row.reference_name.as_str();
+            // `value.name()` can use a function too, through a namespace.
+            let name = name.rsplit(['.', ':']).next().unwrap_or(name);
+            *unresolved.entry(name).or_default() += 1;
+        }
+        let mut rows = Vec::with_capacity(walk.visited.len());
+        for &node in &walk.visited {
+            control.checkpoint()?;
+            let Node::Symbol(id) = node else { continue };
+            let Some((path, _)) = self.location(id) else {
+                continue;
+            };
+            let row = &self.sealed.symbols().symbols[id];
+            rows.push(Reached {
+                unresolved: unresolved
+                    .get(row.simple_name.as_str())
+                    .copied()
+                    .unwrap_or_default(),
+                path: path.to_owned(),
+                name: row.simple_name.clone(),
+                qualified_name: row.qualified_name.clone(),
+                kind: row.kind.clone(),
+                visibility: row.visibility.clone(),
+                hop: u32::try_from(graph.route(&walk, node).len()).map_err(native_error)?,
+            });
+        }
+        Ok(rows)
+    }
+
     /// The first `limit` matching declarations in source order, and the total.
     fn candidates(
         &self,
@@ -704,6 +782,7 @@ impl<'a> Render<'a> {
                 start,
                 name,
                 module,
+                ..
             } => {
                 let authority = if module {
                     "module_resolved"
@@ -802,6 +881,22 @@ impl<'a> Render<'a> {
             .map(|(id, row)| (row.logical_path.as_str(), id))
             .collect::<HashMap<_, _>>();
         let short = |name: &&str| name.encode_utf16().count() <= 512;
+        // A file that only forwards names uses none of them itself. Whoever
+        // imports one through it has an edge to the declaration.
+        let mut uses = index
+            .anchors
+            .iter()
+            .flatten()
+            .map(|anchor| anchor.file)
+            .collect::<HashSet<_>>();
+        uses.extend(
+            index
+                .sealed
+                .imports()
+                .iter()
+                .filter(|row| !row.is_public)
+                .filter_map(|row| files.get(row.logical_path.as_str())),
+        );
         let mut statements = HashSet::new();
         for import in facts::imports(index, self.prepared, true, self.control)? {
             let import = import?;
@@ -825,6 +920,7 @@ impl<'a> Render<'a> {
                         start: row.span.start_byte,
                         name,
                         module: false,
+                        forwards: row.is_public,
                     },
                 });
             }
@@ -833,6 +929,7 @@ impl<'a> Render<'a> {
                 && statements.insert((source, statement.start_byte))
                 && let Some(&target) = import.target_path.and_then(|path| files.get(path))
                 && target != source
+                && uses.contains(&target)
             {
                 graph.insert(Edge {
                     source: Node::File(source),
@@ -841,6 +938,7 @@ impl<'a> Render<'a> {
                         start: statement.start_byte,
                         name: Some(row.module_specifier.as_str()).filter(short),
                         module: true,
+                        forwards: false,
                     },
                 });
             }
@@ -879,7 +977,21 @@ impl<'a> Render<'a> {
                 self.control,
             )?;
             self.result.truncated |= walk.truncated;
-            for edge in walk.edges {
+            // A file that imports the module may never use the declaration, so
+            // it takes room only after the uses.
+            let module = |edge: &usize| {
+                matches!(
+                    graph.edge(*edge).evidence,
+                    Evidence::Import { module: true, .. }
+                )
+            };
+            let edges = if operation == Operation::Impact {
+                self.top_level(&graph, id, walk.edges)
+            } else {
+                walk.edges
+            };
+            let (modules, uses): (Vec<_>, Vec<_>) = edges.into_iter().partition(module);
+            for edge in uses.into_iter().chain(modules) {
                 self.connect(&graph, edge)?;
             }
         }
@@ -888,6 +1000,64 @@ impl<'a> Render<'a> {
         }
         self.references(id)?;
         Ok(true)
+    }
+
+    /// Drops imports of a whole file whose own top level does not depend on the
+    /// declaration. When only a function in that file uses it, whoever imports
+    /// the file for something else does not depend on it.
+    fn top_level(&self, graph: &Graph<'a>, id: usize, edges: Vec<usize>) -> Vec<usize> {
+        let used_within = edges
+            .iter()
+            .filter_map(|&edge| {
+                let Edge {
+                    source: Node::Symbol(source),
+                    target,
+                    ..
+                } = graph.edge(edge)
+                else {
+                    return None;
+                };
+                Some((self.index.file_of(source)?, target))
+            })
+            .collect::<HashSet<_>>();
+        let mut kept = HashSet::from([Node::Symbol(id)]);
+        let mut open = HashSet::new();
+        // The walk lists an edge only after the one that reached its target.
+        edges
+            .into_iter()
+            .filter(|&edge| {
+                let Edge {
+                    source,
+                    target,
+                    evidence,
+                } = graph.edge(edge);
+                let (module, forwards) = match evidence {
+                    Evidence::Import {
+                        module, forwards, ..
+                    } => (module, forwards),
+                    _ => (false, false),
+                };
+                if !kept.contains(&target) || module && !open.contains(&target) {
+                    return false;
+                }
+                kept.insert(source);
+                // A lazy import of its own module says nothing about its top level.
+                // Nor does a re-export: whoever imports the name through it has an
+                // edge to the declaration.
+                let own = |file| match target {
+                    Node::File(target) => target == file,
+                    Node::Symbol(target) => self.index.file_of(target) == Some(file),
+                };
+                if let Node::File(file) = source
+                    && !own(file)
+                    && !forwards
+                    && (module || !used_within.contains(&(file, target)))
+                {
+                    open.insert(source);
+                }
+                true
+            })
+            .collect()
     }
 
     // A top-level declaration has no containing symbol. Its file is the place

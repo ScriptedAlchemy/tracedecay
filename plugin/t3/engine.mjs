@@ -26,7 +26,7 @@ import { acquireReader, readerIdleTime } from './src/core/standaloneQuerySession
 import { physicalPath, physicalPathSync } from './src/core/checkoutRoot.ts';
 import { git } from './src/core/git.mjs';
 import { readFileChange, readProposal } from './src/core/fileChange.mjs';
-import { capture, digest, extensions, logicalPath, nameScorer, placeSuffix, readHead, readSource, sample, searchTerms,
+import { capture, captureWalk, digest, extensions, largerThanSample, logicalPath, nameScorer, placeSuffix, readHead, readSource, sample, searchTerms,
   source, stillSample, testPath, verified } from './src/core/workerSources.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
@@ -56,8 +56,11 @@ const staleSurvey = Object.freeze({ state: 'stale' });
 // selector. Values are the default depths of their walks.
 const walkDepths = new Map([['symbols', 1], ['callers', 1], ['callees', 1], ['references', 1],
   ['impact', 3], ['tests', 3], ['affected', 3], ['path', 6]]);
-// Walks that follow uses outward from a declaration.
+// Walks that follow uses outward from a declaration, round by round.
 const followed = new Set(['callers', 'references', 'impact', 'tests', 'affected', 'path']);
+// One round looks for at most this many names. A walk plans to finish in time
+// for the reply, which T3 awaits for 18 seconds.
+const roundNames = 400, walkMs = 11_000;
 const staticAuthorities = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']);
 function validates(schema) {
   const decode = Schema.decodeUnknownOption(schema, { onExcessProperty: 'error' });
@@ -977,6 +980,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
 
   const readCheckout = Effect.fn('TraceDecay.readCheckout')(function* (checkout, checkoutPath, input, confirmSample, registeredRoot) {
     // A linked worktree of the project has the same repositories inside it.
+    const asked = yield* Clock.currentTimeMillis;
     const withheld = yield* withheldCheckouts(projectFolder,
       projectFolder === workspaceRoot && checkout.root !== registeredRoot ? checkout.root : undefined);
     const own = files => ownSample(checkout.root, files, withheld);
@@ -1029,11 +1033,20 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       const scan = native => use(files => native(engine => engine.declarationNames(files)));
       return previous ? scan(work => engines.runNative(previous, work)) : engines.temporary(root, scan);
     };
-    const snapshot = yield* capture(root, path, { other, compare, partial: code?.operation === 'search' && input.partial === true, terms,
+    // A walk starts from its own file and follows names from there. A small
+    // checkout fits in one sample, and a bare name has to be found first.
+    const walks = code && (inspect ? retained?.walk !== undefined : followed.has(code.operation) && path && (!code.to || other));
+    // Every question about one declaration goes on from the last one's walk.
+    const walkKey = code && JSON.stringify([code.filePath, code.lineRanges, code.symbol, code.from, code.to]);
+    let walk = walks ? (inspect || retained?.walk?.key === walkKey ? retained.walk :
+      { key: walkKey, starts: [...new Set([path, other].filter(Boolean))], rounds: [] }) : undefined;
+    const memo = new Map();
+    const sampleWalk = walk => captureWalk(root, walk, { retained, editorDocuments, own, memo, api });
+    let snapshot = walk && (inspect || (yield* largerThanSample(root, memo))) ? yield* sampleWalk(walk) : (walk = undefined, yield* capture(root, path, { other, compare, partial: code?.operation === 'search' && input.partial === true, terms,
       api, unfinished: code && unfinishedNames(checkout),
       inventory: inspect && (retained?.directoryOnly || (!compare && !retained?.agent)),
       withParser: code ? withParser : undefined,
-      retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths, editorDocuments, own });
+      retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths, editorDocuments, own }));
     if (graph && snapshot && graph.head !== (snapshot.head ?? null)) return unavailableGraph(graph, 'stale');
     // A map may warm the engine before the first code query. Its visible
     // paths are not a project code roster to compare against a wider sample.
@@ -1056,18 +1069,28 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     if (graph && retained?.agent && (retained.directoryOnly || retained.outline || retained.fingerprint !== snapshot.fingerprint)) {
       return yield* readMapSample(checkout, graph, snapshot, retained, confirmSample);
     }
-    // A search shows declarations only, so it needs no graph.
-    const outlined = code?.operation === 'search' || Boolean(inspect && retained?.outline);
-    const reused = !retained?.directoryOnly && retained?.fingerprint === snapshot.fingerprint && (outlined || !retained.outline);
-    const sampleSelector = graph ? undefined : { agent: true, path, other, terms, declarations: snapshot.declarations,
-      limited: snapshot.limited, listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant, leftOut: snapshot.leftOut };
-    const slot = reused ? previous : yield* (outlined ? engines.outline : engines.index)(checkout, snapshot, sampleSelector);
+    // A search shows declarations only, so it needs no graph. When one sample holds
+    // the whole checkout, the next question can use that graph.
+    const outlined = Boolean(inspect ? retained?.outline : code?.operation === 'search' && snapshot.omitted > 0);
+    let reused = !retained?.directoryOnly && retained?.fingerprint === snapshot.fingerprint && Boolean(retained.outline) === outlined;
+    let sampleSelector = graph ? undefined : { agent: true, path, other, terms, declarations: snapshot.declarations,
+      limited: snapshot.limited, listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant, leftOut: snapshot.leftOut, walk };
+    let slot = reused ? previous : yield* (outlined ? engines.outline : engines.index)(checkout, snapshot, sampleSelector);
     // The retained sample holds these names from here on.
     if (code) unfinishedNames(checkout).clear();
-    const { current } = slot;
     const native = use => engines.runNative(slot, use);
+    let built = !reused;
+    const walked = code && followed.has(code.operation) && (walk || (!graph && !path && snapshot.omitted > 0))
+      ? yield* followWalk({ code, asked, key: walkKey, walk, sampled: snapshot, native, sampleWalk, index: next => {
+        const further = built;
+        built = true;
+        return engines.index(checkout, next.snapshot, { ...sampleSelector, relevant: next.snapshot.relevant, walk: next.walk }, further);
+      } }) : undefined;
+    if (walked?.slot) ({ slot, snapshot } = walked), reused = false;
+    if (walked) sampleSelector = { ...sampleSelector, relevant: snapshot.relevant, walk: walked.walk };
+    const { current } = slot;
     // Identical samples can have distinct selectors. Refresh follows the most recent one.
-    if (reused && sampleSelector) Object.assign(current, sampleSelector);
+    if ((reused || walked) && sampleSelector) Object.assign(current, sampleSelector);
     const verifySnapshot = verified(root, snapshot, confirmSample).pipe(Effect.tap(checked => Effect.sync(() => {
       // The retained hint contains no raw source. Render only from checked bytes.
       current.sourceStamps = checked && new Map(checked.files.filter(file => !file.editor).map(({ path, sha, size, stamp }) =>
@@ -1112,6 +1135,11 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
             const [method] = value.symbols;
             const language = value.files.find(file => file.path === method.path)?.language;
             member = memberPattern(method, language, value.memberCalls.sameNameCount);
+            // The sample holds the files that can use this method, not every method of its name.
+            if (member && snapshot.rustDeclarations?.(method.name) > 1) {
+              member = undefined;
+              value = { ...value, memberCalls: { ...value.memberCalls, sameNameCount: 2 } };
+            }
             if (member) value = yield* page();
           }
           return value;
@@ -1120,7 +1148,12 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         let selection = yield* select(limit);
         if (untraced && selection.state === 'matched') selection = { ...yield* select(limit = 1), truncated: true };
         const census = generationCensus(selection.summary, current.indexedAt);
-        const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, ...census });
+        const depth = walkDepth(code);
+        const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, ...census }, depth);
+        const followsUses = followed.has(code.operation) && ['matched', 'not-required'].includes(selection.state);
+        const complete = followsUses && !untraced &&
+          reportGaps(report, { selection, rows: walked?.rows ?? (yield* native(reachedBy(code))), stopped: walked?.walk?.stopped, depth, snapshot,
+            partial: current.indexed.coverage.filesPartial });
         if (selection.unresolvedImports) report.coverage.limitations.push(unresolvedImports);
         if (untraced) report.coverage.limitations.push(untracedTests);
         if (code.operation === 'affected' || code.operation === 'impact') report.coverage.limitations.push(
@@ -1129,14 +1162,16 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         if (!checked) return unavailable;
         while (limit > 0) {
           const rendered = fitAnswer(renderSelection(selection, report, checked, limit,
-            code.depth ?? walkDepths.get(code.operation)));
+            code.depth ?? walkDepths.get(code.operation)), complete);
+          // T3 accepts 16 notes. The ones that say what is missing come first.
+          if (rendered.coverage) rendered.coverage.limitations = rendered.coverage.limitations.slice(0, 16);
           const size = Buffer.byteLength(JSON.stringify(rendered));
           if (size <= resultBytes) {
             Object.assign(current, census);
             return rendered;
           }
           // The rows shown can be far fewer than the limit allows.
-          const shown = Math.min(limit, Math.max(rendered.nodes.length, rendered.edges.length));
+          const shown = Math.min(limit, Math.max(rendered.nodes.length, rendered.edges.length, rendered.selection.candidates.length));
           limit = Math.min(limit - 1, Math.floor(shown * resultBytes / size * 0.98));
           if (limit > 0) selection = yield* select(limit);
         }
@@ -1174,6 +1209,57 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const coverage = factsCoverage(impact.coverage, moduleFacts ?? {});
     return bounded({ state: 'ready', ...impact, coverage, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0].sha,
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
+  });
+
+  // Ask the engine which declarations the walk has reached, add the files that
+  // can use them, and repeat until the depth or the names run out.
+  const followWalk = Effect.fn('TraceDecay.followWalk')(function* ({ code, asked, key: walkKey, walk, sampled, native, sampleWalk, index }) {
+    const depth = walkDepth(code);
+    const key = row => JSON.stringify([row.path, row.qualifiedName]);
+    const seen = new Set(walk?.rounds.flat().map(key));
+    let slot, snapshot, rows, stopped = 'names', rate = walk?.rate ?? 0, size = 0;
+    // Files that found no room leave none for another round. Its rebuild would add next to nothing.
+    const full = () => (walk?.bytes ?? Infinity) >= sample.walk.bytes && (snapshot ?? sampled).relevant?.rounds?.some(round => round.omitted);
+    // Each round reaches at least one hop further.
+    for (let round = 0; round <= depth; round++) {
+      rows = yield* native(reachedBy(code));
+      if (!walk) {
+        const origins = [...new Set(rows.filter(row => row.hop === 0).map(row => row.path))];
+        // Several declarations answer to the name. The caller has to choose one first.
+        if (rows.filter(row => row.hop === 0).length !== 1) return undefined;
+        walk = { key: walkKey, starts: [...origins, ...(code.operation === 'path' && code.from.filePath ? [code.from.filePath] : [])], rounds: [] };
+      }
+      if (code.operation === 'path' && rows.some(row => row.name === code.from.name && (!code.from.filePath || row.path === code.from.filePath))) { stopped = undefined; break; }
+      const fresh = rows.filter(row => row.hop < depth && !seen.has(key(row)) && !row.name.startsWith('<')).slice(0, roundNames);
+      if (!fresh.length || full()) { stopped = undefined; break; }
+      for (const row of fresh) seen.add(key(row));
+      // A rebuild costs about as much per byte as the last one did.
+      const affordable = Effect.map(Clock.currentTimeMillis, now => now > asked + walkMs ? 0 : rate ? (asked + walkMs - now) / rate : Infinity);
+      const bytes = yield* affordable;
+      if (bytes <= size) { stopped = 'time'; break; }
+      let next = { ...walk, bytes, rounds: [...walk.rounds, fresh.map(({ path, name, qualifiedName, kind, visibility }) =>
+        ({ path, name, qualifiedName, kind, visibility }))] };
+      let grown = yield* sampleWalk(next);
+      if (!grown) break;
+      // Finding the files took time too. Take as many as there is still time for.
+      const now = yield* affordable;
+      if (now < grown.files.reduce((total, file) => total + file.size, 0)) {
+        if (now <= size) { stopped = 'time'; break; }
+        next = { ...next, bytes: now };
+        grown = yield* sampleWalk(next);
+        if (!grown) break;
+      }
+      walk = next;
+      const before = snapshot?.fingerprint;
+      snapshot = grown;
+      size = grown.files.reduce((total, file) => total + file.size, 0);
+      if (grown.fingerprint === before) continue;
+      const began = yield* Clock.currentTimeMillis;
+      slot = yield* index({ snapshot, walk });
+      // Small samples mostly measure the fixed cost.
+      if (size > sample.context.bytes) walk.rate = rate = ((yield* Clock.currentTimeMillis) - began) / size;
+    }
+    return { slot, snapshot, rows, walk: { ...walk, stopped } };
   });
 
   // Panning to a different sample must not replace the agent's retained index
@@ -1688,7 +1774,61 @@ function generationCensus({ nodes, edges, files, indexedLanguages, pending }, la
   return { stats: { nodes, edges, files, lastUpdated }, indexedLanguages, pending };
 }
 
-function projectReport(checkoutPath, operation, languages, snapshot, current) {
+const walkDepth = code => code.operation === 'references' ? 1 : code.depth ?? walkDepths.get(code.operation);
+/** Asks the engine which declarations a question's walk has reached. */
+const reachedBy = code => engine => {
+  const selector = code.symbol ?? code.from ?? code;
+  return engine.reached(code.operation, 1, walkDepth(code), selector.filePath, selector.name,
+    { line: selector.line, ranges: code.lineRanges, to: code.to && { path: code.to.filePath, name: code.to.name, line: code.to.line } });
+};
+
+/** Names what can be missing from an answer that follows uses. Returns true when nothing is. */
+function reportGaps(report, { selection, rows, stopped, depth, snapshot, partial }) {
+  const { coverage } = report, gaps = [];
+  const missing = 'Callers or tests may be missing.';
+  const { omitted, untyped } = walkCoverage(snapshot.relevant, depth) ?? { omitted: snapshot.omitted, untyped: 0 };
+  if (stopped) gaps.push((stopped === 'time' ? `Time ran out after ${walkMs / 1000} seconds, before every use was followed. ` :
+    'More declarations were reached than one answer follows. ') + missing);
+  if (untyped) gaps.push(`${untyped} source ${untyped === 1 ? 'file calls' : 'files call'} a method of the same name on a value whose type is not known here. ` +
+    'Those files were not read. ' + missing);
+  const unbound = new Map(rows.filter(row => row.hop < depth && row.unresolved).map(row => [row.name, row.unresolved]));
+  if (unbound.size) {
+    const names = [...unbound.keys()], count = names.reduce((sum, name) => sum + unbound.get(name), 0);
+    gaps.push(`${count} ${count === 1 ? 'use' : 'uses'} of the name ${names.slice(0, 5).map(name => name.slice(0, 64)).join(', ')}` +
+      `${names.length > 5 ? ` and ${names.length - 5} more` : ''} could not be bound to a declaration. ` + missing);
+  }
+  if (report.operation === 'impact' && depth > 1) {
+    const within = new Set(selection.symbols.map(row => row.path));
+    const outside = selection.nodes.filter(id => id.startsWith('file:') && !within.has(id.slice(5))).length;
+    if (outside) gaps.push(`${outside} ${outside === 1 ? 'file uses' : 'files use'} these declarations outside any function. ` +
+      'What depends on such a file was not followed.');
+  }
+  if (!rows.length) gaps.push('No declaration stands there, so nothing was followed.');
+  // Reads of a value, dynamic imports and the like leave a name in a file without a relation.
+  if (['references', 'impact'].includes(report.operation)) {
+    const constants = [...new Set(rows.filter(row => row.kind === 'const' && row.hop < depth).map(row => row.name.slice(0, 64)))];
+    if (constants.length) gaps.push(`Only calls of a constant are followed, not reads of its value: ${constants.slice(0, 5).join(', ')}${constants.length > 5 ? ', …' : ''}.`);
+    const placed = new Set([...rows, ...selection.symbols].map(row => row.path));
+    const silent = (snapshot.relevant?.rounds ?? []).slice(0, depth).flatMap(round => round.read)
+      .filter(path => !placed.has(path) && !selection.nodes.includes('file:' + path));
+    if (silent.length) gaps.push(`${silent.length} ${silent.length === 1 ? 'file mentions' : 'files mention'} one of these names without a use ` +
+      `that could be identified: ${silent.slice(0, 3).map(shortPath).join(', ')}${silent.length > 3 ? ', …' : ''}.`);
+  }
+  const complete = !gaps.length && !omitted && !coverage.filesFailed && !snapshot.limited && !snapshot.oversized &&
+    !partial;
+  coverage.limitations.splice(0, 1, ...gaps, complete ? 'Every listed source file that can use these declarations was analyzed. ' +
+    'Uses that only exist at run time, such as reflection, are not visible.' : coverage.limitations[0]);
+  return complete;
+}
+
+/** What a walk left out within `depth` steps. A deeper question may have gone further. */
+function walkCoverage(relevant, depth = Infinity) {
+  if (!relevant?.rounds) return;
+  const sum = key => relevant.rounds.slice(0, depth).reduce((total, round) => total + round[key], 0);
+  return { matched: sum('matched'), omitted: sum('omitted'), untyped: sum('untyped') };
+}
+
+function projectReport(checkoutPath, operation, languages, snapshot, current, depth) {
   const indexed = current?.indexed;
   const coverage = indexed?.coverage;
   const changed = [];
@@ -1699,10 +1839,12 @@ function projectReport(checkoutPath, operation, languages, snapshot, current) {
     }
   }
   const stale = indexed && snapshot.fingerprint !== current.fingerprint;
+  const relevant = stale ? current.relevant : snapshot.relevant;
   const limitations = current?.directoryOnly
     ? ['Indexed declaration names across Git-listed sources. Nodes count distinct names per file. No relation graph was built.']
     : [
-      'Only a bounded sample of Git-listed source files is analyzed. Freshness compares the sampled roster and HEAD.' +
+      (relevant?.rounds ? 'Only files that can use the selected declaration are analyzed. Freshness compares those files and HEAD.' :
+        'Only a bounded sample of Git-listed source files is analyzed. Freshness compares the sampled roster and HEAD.') +
         (operation === 'status' && current?.declarations?.size ? ` Declaration hints for ${current.declarations.size} files are cached separately.` : ''),
       'Static relations may miss or misresolve shadowed names. Test reachability does not establish execution.',
       'Unresolved sites belong to the returned declarations. They do not establish edges to the selection.',
@@ -1720,9 +1862,12 @@ function projectReport(checkoutPath, operation, languages, snapshot, current) {
   const { oversized, limited } = stale ? current : snapshot;
   if (oversized) limitations.push(`${oversized} source ${oversized === 1 ? 'file' : 'files'} exceeded the 1 MiB per-file limit.`);
   if (limited) limitations.push('Declaration discovery reached its input budget. Some source files were omitted.');
-  const relevant = stale ? current.relevant : snapshot.relevant;
   const leftOut = stale ? current.leftOut : snapshot.leftOut;
   if (leftOut) limitations.push(`${leftOut} source ${leftOut === 1 ? 'file is' : 'files are'} too large to search or found no room in the name index.`);
+  const walk = walkCoverage(relevant, depth);
+  if (walk?.omitted) limitations.push(`${walk.omitted} of ${walk.matched} source files matching the query were not analyzed. ` +
+    `An answer reads at most ${sample.walk.files} files and ${sample.walk.bytes / 1024} KiB. Callers or tests may be missing.`);
+  if (relevant?.vendoredFolders) limitations.push('Vendored folders were not searched. Name one of their files to follow its uses there.');
   if (relevant?.omitted) {
     const { omitted, matched, generated, vendored } = relevant;
     limitations.push((relevant.full
@@ -2164,8 +2309,9 @@ function omitUnresolved({ operation, coverage }) {
 const unresolvedShown = 'Some unresolved calls were left out to make room for the relations.';
 
 // Give up the least useful bytes first, so relations are the last thing cut.
-function fitAnswer(result) {
+function fitAnswer(result, complete) {
   if (!result.nodes) return result;
+  if (complete && !result.coverage.resultLimitReached) result.coverage.state = 'complete';
   const size = () => Buffer.byteLength(JSON.stringify(result));
   let excess = size() - resultBytes;
   if (excess <= 0) return result;

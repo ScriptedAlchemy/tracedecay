@@ -48,7 +48,7 @@ test('selected host and direct reader agree on changed declarations, callers and
         const digest = createHash('sha256').update(bytes).digest('hex');
         assert.equal(impact.digest, digest);
         assert.deepEqual(result.sourceDigests.find(row => row.path === path), { path, digest, verified: true });
-        assert.equal(result.coverage.state, 'partial');
+        assert.equal(result.coverage.state, 'complete');
         const entry = id => {
           const { name, path, startLine: line } = result.nodes.find(node => node.id === id);
           return { name, path, line };

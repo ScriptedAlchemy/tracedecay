@@ -142,7 +142,7 @@ test('isolated standalone and selected host agree on bounded graph, changes and 
       assert.deepEqual(affectedEvidence(local), affectedEvidence(hosted));
       assert.equal(local.index.generation, 1);
       assert.equal(hosted.coverage.relationSemantics, 'static-candidates');
-      assert.equal(hosted.coverage.state, 'partial');
+      assert.equal(hosted.coverage.state, 'complete');
       assert.deepEqual(hosted.sourceDigests.find(row => row.path === path),
         { path, digest: hash(bytes), verified: true });
       assert.ok(hosted.symbolGroups.some(group => group.tests.some(id =>

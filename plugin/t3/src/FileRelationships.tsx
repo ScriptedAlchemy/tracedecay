@@ -54,9 +54,13 @@ async function sourceDigest(text: string) {
 }
 
 function sameCheckout(view: Result, baseline: Result) {
-  return view.index.state === 'partial' && view.coverage.state === 'partial' &&
+  return view.index.state === 'partial' && ['partial', 'complete'].includes(view.coverage.state) &&
     view.checkoutPath === baseline.checkoutPath && view.index.indexedCommit === baseline.index.indexedCommit &&
     view.index.headCommit === baseline.index.headCommit;
+}
+
+function latest(a: Result, b: Result) {
+  return b.index.generation > a.index.generation ? b : a;
 }
 
 function sameGeneration(view: Result, baseline: Result) {
@@ -127,7 +131,7 @@ function Relationships({ scope, path, text, workspaceRevision }: {
   // The host hints at reported mutations. The retained index must also be checked for edits
   // from outside the active thread or for a generation advanced by another query.
   const { environmentId, projectId, threadId } = scope;
-  const baseline = callers ?? definitions;
+  const baseline = callers && tests ? latest(callers, tests) : definitions;
   useLayoutEffect(() => {
     const element = details.current;
     const document = element?.ownerDocument;
@@ -215,13 +219,13 @@ function Relationships({ scope, path, text, workspaceRevision }: {
     );
     if (!definitions) return clearResults('stale');
     // A name query can admit distant callers beyond the file outline's sample.
-    // The declaration must still identify the same source. Both relationship
-    // answers and every subsequent freshness check must share one generation.
+    // The declaration must still identify the same source. Looking for tests can
+    // read more files than looking for callers, so the last generation covers both.
     const focused = called.value;
     if (focused.index.state === 'unindexed' || reached.value.index.state === 'unindexed')
       return clearResults('unindexed');
     const expanded = sameCheckout(focused, definitions) && focused.index.generation > definitions.index.generation;
-    if ((!expanded && !sameGeneration(focused, definitions)) || !sameGeneration(reached.value, focused))
+    if ((!expanded && !sameGeneration(focused, definitions)) || !sameCheckout(reached.value, focused))
       return clearResults('stale');
     const source = definitions.sourceDigests.find(row => row.path === path);
     for (const view of [focused, reached.value]) {
@@ -232,7 +236,7 @@ function Relationships({ scope, path, text, workspaceRevision }: {
       if (view.selection.state !== 'matched' || view.selection.candidates[0]?.id !== symbol.id)
         return clearResults('stale');
     }
-    const next = await validate(client, scope, focused, signal);
+    const next = await validate(client, scope, latest(focused, reached.value), signal);
     if (signal.aborted) return;
     if (next !== 'ready') return clearResults(next);
     setCallers(called.value);

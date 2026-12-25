@@ -6,6 +6,7 @@ import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { git } from './git.mjs';
+import { manifestsFor, usesOf } from './nameUses.mjs';
 import { codePath, maxSourceBytes } from './path.ts';
 import { openWords, wordParts } from './wordIndex.mjs';
 
@@ -14,7 +15,7 @@ export const placeSuffix = path => (posix.extname(path).slice(1) || posix.basena
 export const sample = Object.freeze({
   context: { files: 64, bytes: 512 * 1024 },
   relevant: { files: 256, bytes: maxSourceBytes },
-  // The files that hold the matches an answer shows.
+  // The files that use a declaration, over every hop of one walk.
   walk: { files: 400, bytes: 2.5 * maxSourceBytes },
   // A caller that shows what is missing gets the best answer found by then.
   scanMs: 9000,
@@ -503,4 +504,103 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     tier, relevant: { matched, omitted: relevantOmitted, generated: omittedTiers[1], vendored: omittedTiers[2],
       full: Boolean(needed), named: Boolean(hints.bound) && !unread, seems: doubtful.some(name => uses.has(name)), timedOut },
     leftOut: words?.leftOut, rustDeclarations: words?.rustDeclarations };
+});
+
+const listCheckout = Effect.fn('TraceDecay.listCheckout')(function* (root) {
+  const [cached, others] = yield* Effect.all([['--cached'], ['--others', '--exclude-standard']].map(which =>
+    Effect.map(git(root, ['ls-files', '-z', ...which]), text => text.split('\0').filter(name => name && logicalPath(name)))), { concurrency: 2 });
+  return { cached, others };
+});
+
+/** Whether a checkout holds more sources than one sample reads. */
+export const largerThanSample = Effect.fn('TraceDecay.largerThanSample')(function* (root, memo) {
+  const listing = yield* listCheckout(root);
+  memo.set('listing', listing);
+  return [...listing.cached, ...listing.others].filter(source).length > sample.context.files;
+});
+
+/**
+ * The files a walk needs: where it starts, then for each round of declarations
+ * it has reached, the files that can use them. `memo` keeps each round's search
+ * for the rest of one query.
+ */
+export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
+  root, { starts, rounds, bytes = Infinity }, { retained, editorDocuments, own, api, memo = new Map() },
+) {
+  const once = Effect.fn(function* (key, read) {
+    if (!memo.has(key)) memo.set(key, yield* read());
+    return memo.get(key);
+  });
+  const { cached, others } = yield* once('listing', () => listCheckout(root));
+  const listed = new Set([...cached, ...others]);
+  for (const [name, document] of editorDocuments ?? []) document ? listed.add(name) : listed.delete(name);
+  if (starts.some(path => !listed.has(path))) return null;
+  const head = yield* readHead(root);
+  const roots = starts.map(path => copiedPackage(path, listed)).filter(Boolean);
+  const tier = path => {
+    const vendored = copiedPackage(path, listed);
+    return vendored ? (roots.includes(vendored) ? 0 : 2) : Number(generatedName.test(path));
+  };
+  const texts = memo;
+  const load = Effect.fn(function* (path) {
+    if (texts.has(path)) return texts.get(path);
+    const document = editorDocuments?.get(path);
+    const file = document ? { path, source: document.text, size: document.size, sha: document.digest, editor: true } :
+      yield* readSource(root, path).pipe(Effect.orElseSucceed(() => null));
+    texts.set(path, file);
+    return file;
+  });
+  const project = path => source(path) && listed.has(path) && tier(path) < 2;
+  const copies = roots.length ? false : [...listed].some(path => copiedPackage(path, listed));
+  const words = yield* once('words', () => openWords(api, root, [...listed].filter(project), editorDocuments));
+  const context = { listed, words, keep: project, read: path => load(path).pipe(Effect.map(file => file?.source)) };
+  const steps = (a, b) => {
+    const from = dirname(a).split('/'), to = dirname(b).split('/');
+    let common = 0;
+    while (common < from.length && from[common] === to[common]) common++;
+    return from.length + to.length - 2 * common;
+  };
+  // Each file belongs to the first round that needs it.
+  const order = new Map(starts.map(path => [path, undefined]));
+  const tally = [], matching = new Set();
+  for (const round of rounds) {
+    const { files, direct, support, untyped } = yield* once(round, () => usesOf(round, context));
+    const row = { matched: 0, omitted: 0, untyped, read: [] };
+    tally.push(row);
+    const near = new Map(files.map(path => [path, Math.min(...round.map(row => steps(path, row.path)))]));
+    for (const path of [...round.map(({ path }) => path), ...support]) if (!order.has(path)) order.set(path, row);
+    for (const path of [...files].sort((a, b) => tier(a) - tier(b) || direct.has(b) - direct.has(a) || near.get(a) - near.get(b) || (a < b ? -1 : 1))) {
+      if (order.has(path)) continue;
+      row.matched++;
+      matching.add(path);
+      order.set(path, row);
+    }
+  }
+  let files = [], size = 0, failed = 0;
+  const taken = new Set();
+  const take = Effect.fn(function* (path, required) {
+    if (taken.has(path)) return true;
+    const file = yield* load(path);
+    if (!file) { failed++; return false; }
+    if (!required && (files.length >= sample.walk.files || size + file.size > Math.min(bytes, sample.walk.bytes))) return false;
+    taken.add(path);
+    files.push(file);
+    size += file.size;
+    return true;
+  });
+  for (const [path, row] of order) {
+    if (!(yield* take(path, !row))) {
+      if (!row) return null;
+      row.omitted++;
+      continue;
+    }
+    if (row && matching.has(path)) row.read.push(path);
+    for (const manifest of manifestsFor(path, listed)) yield* take(manifest, true);
+  }
+  if (own) files = yield* own(files);
+  if (starts.some(path => !files.some(file => file.path === path))) return null;
+  return { files, head, fingerprint: fingerprint(root, head, files), declarations: retained?.declarations, limited: false, tier,
+    omitted: listed.size - files.length, listed: listed.size, candidates: order.size, failed,
+    leftOut: words.leftOut, rustDeclarations: words.rustDeclarations,
+    relevant: { rounds: tally, vendoredFolders: copies } };
 });

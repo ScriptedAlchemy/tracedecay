@@ -125,7 +125,7 @@ test('project queries preserve native symbol and call evidence, UTF-16 locations
   assert.deepEqual(names(await run({ operation: 'callees', symbol: { name: 'caller' } })), ['caller', 'greet']);
   const impact = await run({ operation: 'impact', symbol });
   assert.deepEqual(names(impact), ['greet', 'caller', 'use.ts', 'reaches', 'reach.test.ts']);
-  assert.deepEqual(impact.edges.map(edge => edge.kind), ['calls', 'imports', 'calls', 'imports', 'imports']);
+  assert.deepEqual(impact.edges.map(edge => edge.kind), ['calls', 'imports', 'calls', 'imports']);
   const route = { operation: 'path', from: { name: 'reaches' }, to: symbol };
   assert.equal((await run({ ...route, depth: 1 })).pathSearch.found, false);
   const found = await run(route);
@@ -818,7 +818,8 @@ test('name-only queries extract a late declaration when earlier mentions fill th
   const caller = calls.nodes.find(node => node.name === 'directCaller' && node.path === 'a-caller.ts');
   assert.ok(calls.edges.some(edge => edge.source === caller?.id && edge.target === declaration.id &&
     edge.kind === 'calls' && edge.evidenceGrade === 'static-candidate'));
-  assert.equal(calls.coverage.state, 'partial');
+  // The files left out do not hold the name.
+  assert.equal(calls.coverage.state, 'complete');
   assert.ok(calls.coverage.filesSkipped > 0);
 
   await writeFile(join(root, symbol.filePath), 'export function renamed() {}\n');
@@ -1071,8 +1072,10 @@ test('callers and importers beyond the old 64-file sample stay in one fresh rost
   assert.equal(stale.index.state, 'stale');
   assert.deepEqual(stale.index.changedPaths, [late]);
   const next = await run({ operation: 'callers', symbol, limit: 200 });
-  assert.equal(next.index.generation, tests.index.generation + 1);
+  assert.ok(next.index.generation > tests.index.generation);
   assert.equal(names(next).includes('c89'), false);
+  // The same question again starts from the walk that answered it.
+  assert.deepEqual(await run({ operation: 'callers', symbol, limit: 200 }), next);
 });
 
 test('large matching sources yield to the byte budget and the omission is reported', async t => {
@@ -1082,7 +1085,7 @@ test('large matching sources yield to the byte budget and the omission is report
   await Promise.all([
     ...Array.from({ length: 70 }, (_, i) => writeFile(join(root, 'fill', 'f' + i + '.ts'),
       'export function filler' + i + '() {}\n')),
-    ...Array.from({ length: 5 }, (_, i) => writeFile(join(root, 'big', 'm' + i + '.ts'),
+    ...Array.from({ length: 14 }, (_, i) => writeFile(join(root, 'big', 'm' + i + '.ts'),
       'import { greet } from "../src/defs";\nexport function big' + i + '() { greet(); }\n' + padding)),
     writeFile(join(root, 'zfar', 'late.ts'), 'import { greet } from "../src/defs";\nexport function late() { greet(); }\n'),
   ]);
@@ -1090,10 +1093,10 @@ test('large matching sources yield to the byte budget and the omission is report
   assert.ok(names(callers).includes('late'));
   assert.ok(names(callers).includes('caller'));
   const bigs = names(callers).filter(name => name.startsWith('big'));
-  assert.ok(bigs.length >= 1 && bigs.length < 5);
+  assert.ok(bigs.length >= 1 && bigs.length < 14);
   assert.equal(callers.coverage.state, 'partial');
   const omission = callers.coverage.limitations.find(text => text.includes('matching the query were not analyzed'));
-  assert.match(omission, new RegExp('^' + (5 - bigs.length) + ' of 7 source files'));
+  assert.match(omission, new RegExp('^' + (14 - bigs.length) + ' of 16 source files'));
   const status = await run({ operation: 'status' });
   assert.ok(status.coverage.limitations.includes(omission));
   await writeFile(join(root, 'zfar', 'late.ts'), 'export function late() {}\n');
@@ -1102,7 +1105,7 @@ test('large matching sources yield to the byte budget and the omission is report
   assert.ok(stale.coverage.limitations.includes(omission));
 });
 
-test('a large checkout finds an untracked caller in another folder', async t => {
+test('a walk in a large checkout finds an untracked caller in another folder', async t => {
   const { root, run, git } = await fixture(t);
   // Populate only the Git index, like a checkout with an absent vendor tree.
   const blob = git('-C', root, 'hash-object', '-w', symbol.filePath).toString().trim();
@@ -1114,13 +1117,135 @@ test('a large checkout finds an untracked caller in another folder', async t => 
   await writeFile(join(root, 'client/remote.ts'),
     'import { greet } from "../src/defs";\nexport function outside() { greet(); }\n');
   const callers = await run({ operation: 'callers', symbol });
-  assert.equal(callers.coverage.state, 'partial');
+  assert.equal(callers.coverage.state, 'complete');
+  assert.ok(callers.coverage.limitations.some(text => text.startsWith('Vendored folders were not searched')));
+  // The caller sits outside the folder of the declaration and is not tracked yet.
   assert.deepEqual(names(callers).sort(), ['caller', 'greet', 'outside']);
   const path = await run({ operation: 'path', from: { name: 'outside', filePath: 'client/remote.ts' }, to: symbol });
   assert.equal(path.pathSearch.found, true);
   assert.deepEqual(names(path), ['outside', 'greet']);
   await writeFile(join(root, symbol.filePath), 'export function replacement() {}\n');
   assert.deepEqual((await run({ operation: 'freshness' })).index.changedPaths, [symbol.filePath]);
+});
+
+// More sources than one sample holds, so every file read has to be found.
+async function monorepo(t, files) {
+  const made = await fixture(t);
+  const all = { ...Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`filler/f${i}.ts`, `export const filler${i} = ${i};\n`])), ...files };
+  for (const [path, text] of Object.entries(all)) {
+    await mkdir(join(made.root, path, '..'), { recursive: true });
+    await writeFile(join(made.root, path), text);
+  }
+  return made;
+}
+
+test('a walk crosses packages, barrels and several hops', async t => {
+  const exports = { '.': './src/index.ts', './deep/thing-name': './src/deep/thingName.ts',
+    ...Object.fromEntries(Array.from({ length: 900 }, (_, i) => [`./unused/${i}`, `./src/unused/${i}.ts`])) };
+  const { run } = await monorepo(t, {
+    'packages/core/package.json': JSON.stringify({ name: '@acme/core', exports }, null, 2),
+    'packages/core/src/index.ts': "export * from './deep/thingName';\n",
+    'packages/core/src/deep/thingName.ts': 'const make = f => f;\nexport function target() {}\nexport const built = make(target);\n',
+    'apps/one/use.ts': "import { target } from '@acme/core';\nexport function direct() { target(); }\n",
+    'apps/two/use.ts': "import { target } from '@acme/core/deep/thing-name';\nexport function byPath() { target(); }\n",
+    'apps/two/far.ts': "import { byPath } from './use';\nexport function second() { byPath(); }\n",
+    'apps/two/far.test.ts': "import { second } from './far';\ntest('reaches', () => { second(); });\n",
+    'apps/two/beside.ts': "import { nothing } from './use';\nexport function beside() { nothing(); }\n",
+    'apps/two/built.ts': "import { built } from '@acme/core';\nexport function usesConstant() { built(); }\n",
+    // The same name from elsewhere, and a local that hides the import.
+    'apps/three/other.ts': "import { target } from 'elsewhere';\nexport function unrelated() { target(); }\n",
+    'apps/three/hidden.test.ts': "import { target } from '@acme/core';\ntest('hides it', () => wrap(() => { const target = () => 1; target(); }));\n",
+  });
+  const thing = { name: 'target', filePath: 'packages/core/src/deep/thingName.ts' };
+  const callers = await run({ operation: 'callers', symbol: thing });
+  assert.deepEqual(names(callers).sort(), ['byPath', 'direct', 'target']);
+  // Each round of a walk builds a graph, but one question makes one generation.
+  assert.equal(callers.index.generation, 1);
+  assert.ok(callers.coverage.filesIndexed < 20);
+  assert.deepEqual(names(await run({ operation: 'callers', symbol: { ...thing, name: 'built' } })).sort(), ['built', 'usesConstant']);
+  const tests = await run({ operation: 'tests', symbol: thing });
+  assert.deepEqual(groupNames(tests, 'tests'), ['reaches']);
+  const impact = names(await run({ operation: 'impact', symbol: thing }));
+  assert.ok(['direct', 'byPath', 'second', 'reaches'].every(name => impact.includes(name)));
+  assert.equal(impact.includes('unrelated'), false);
+  // This file imports `use.ts` for something that never reaches the target.
+  assert.equal(impact.includes('beside.ts'), false);
+  const path = await run({ operation: 'path', from: { name: 'reaches', filePath: 'apps/two/far.test.ts' }, to: thing });
+  assert.deepEqual(names(path), ['reaches', 'second', 'byPath', 'target']);
+  const affected = await run({ operation: 'affected', filePath: thing.filePath, lineRanges: [{ start: 2, end: 2 }] });
+  assert.deepEqual([groupNames(affected, 'callers').sort(), groupNames(affected, 'tests')], [['byPath', 'direct'], ['reaches']]);
+  const nowhere = await run({ operation: 'affected', filePath: thing.filePath, lineRanges: [{ start: 900, end: 900 }] });
+  assert.equal(nowhere.coverage.state, 'partial');
+});
+
+test('impact stops at a file that loads itself or only forwards the name, and names the constants whose reads it cannot follow', async t => {
+  const { run } = await monorepo(t, {
+    'lib/base.ts': 'export function base() {}\nexport const limit = 5;\n',
+    'app/page.ts': "import { base, limit } from '../lib/base';\nexport class Own {}\nexport function page() { base(); new Own(); return limit; }\nexport const again = () => import('./page');\nexport const plain = 1;\n",
+    'app/plain.ts': "import { plain } from './page';\nexport const shown = [plain];\n",
+    'app/facade.ts': "export { base } from '../lib/base';\nexport const label = 'facade';\n",
+    'app/through.ts': "import { base } from './facade';\nexport function through() { base(); }\n",
+    'app/labels.ts': "import { label } from './facade';\nexport const labels = [label];\n",
+    'app/make.ts': "import { Own } from './page';\nclass Local {}\nexport function make() { return [new Own(), new Local()]; }\n",
+  });
+  const impact = await run({ operation: 'impact', symbol: { name: 'base', filePath: 'lib/base.ts' } });
+  assert.ok(['page', 'through', 'facade.ts'].every(name => names(impact).includes(name)));
+  assert.ok(!names(impact).includes('plain.ts') && !names(impact).includes('labels.ts'));
+  const reads = await run({ operation: 'references', symbol: { name: 'limit', filePath: 'lib/base.ts' } });
+  assert.equal(reads.coverage.state, 'partial');
+  assert.ok(reads.coverage.limitations.some(text => text === 'Only calls of a constant are followed, not reads of its value: limit.'));
+  // Two classes made in one function are two uses.
+  assert.deepEqual(names(await run({ operation: 'callers', symbol: { name: 'Own', filePath: 'app/page.ts' } })).sort(), ['Own', 'make', 'page']);
+});
+
+test('an answer that follows uses says when it is complete and what can be missing', async t => {
+  const { root, run } = await monorepo(t, {
+    'lib/a.ts': 'export function used() {}\nexport class Box { open() {} }\n',
+    'lib/barrel.ts': "import { used } from './a';\nexport { used };\n",
+    'app/one.ts': "import * as lib from '../lib/barrel';\nexport function one() { lib.used(); }\n",
+    'app/box.ts': 'export function other(box) { box.open(); }\n',
+    'lib/menu.ts': 'function Popup() {}\nfunction Bar() {}\nexport { Popup as Dropdown };\nexport default Bar;\n',
+    'app/menu.ts': "import Anything, { Dropdown } from '../lib/menu';\nexport function menu() { Dropdown(); Anything(); }\n",
+  });
+  const of = name => ({ operation: 'callers', symbol: { name, filePath: 'lib/a.ts' } });
+  const said = (answer, text) => answer.coverage.limitations.some(row => row.includes(text));
+  const complete = await run(of('used'));
+  assert.deepEqual(names(complete), ['used', 'one']);
+  assert.equal(complete.coverage.state, 'complete');
+  assert.ok(said(complete, 'Every listed source file that can use these declarations was analyzed.'));
+  for (const name of ['Popup', 'Bar'])
+    assert.deepEqual(names(await run({ operation: 'callers', symbol: { name, filePath: 'lib/menu.ts' } })), [name, 'menu']);
+  const method = await run(of('open'));
+  assert.equal(method.coverage.state, 'partial');
+  assert.ok(said(method, '1 source file calls a method of the same name on a value whose type is not known here.'));
+  await writeFile(join(root, 'app/two.ts'), "import { used } from '../lib/a';\nexport function two() { [{ used }][0].used(); }\n");
+  const unbound = await run(of('used'));
+  assert.equal(unbound.coverage.state, 'partial');
+  assert.ok(said(unbound, '1 use of the name used could not be bound to a declaration. Callers or tests may be missing.'));
+  // A deeper question goes on from the same walk, so both answers share one index.
+  const tests = await run({ operation: 'tests', symbol: of('used').symbol });
+  assert.equal((await run(of('used'))).index.generation, tests.index.generation);
+});
+
+test('a Rust walk follows a module re-export and refuses a method name that is not unique', async t => {
+  const { root, run } = await monorepo(t, {
+    'crates/core/Cargo.toml': '[package]\nname = "acme-core"\n',
+    'crates/core/src/lib.rs': 'mod build;\npub mod user;\n',
+    'crates/core/src/build/mod.rs': 'mod bound;\npub(crate) use bound::{limit, other};\n',
+    'crates/core/src/build/bound.rs': 'pub(crate) fn limit() {}\npub(crate) fn other() {}\npub struct Rows;\nimpl Rows { pub fn next(&self) {} }\n',
+    'crates/core/src/user.rs': 'use crate::build::limit;\npub fn caller(rows: crate::build::Rows) { limit(); rows.next(); }\nstruct Near;\nimpl Near { fn new() -> Self { Near } }\n#[cfg(test)]\nmod tests;\n',
+    'crates/core/src/user/tests.rs': 'use super::*;\n#[test]\nfn reaches_limit() { limit(); }\n#[test]\nfn builds_near() { Near::new(); }\n',
+  });
+  const filePath = 'crates/core/src/build/bound.rs';
+  assert.deepEqual(names(await run({ operation: 'callers', symbol: { name: 'limit', filePath } })), ['limit', 'caller', 'reaches_limit']);
+  assert.deepEqual(names(await run({ operation: 'callers', symbol: { name: 'new', filePath: 'crates/core/src/user.rs' } })), ['new', 'builds_near']);
+  const next = { operation: 'callers', symbol: { name: 'next', filePath } };
+  const guesses = answer => answer.edges.filter(edge => edge.evidenceGrade === 'heuristic-candidate').length;
+  await writeFile(join(root, 'crates/core/src/user.rs'), 'use crate::build::Rows;\npub fn caller(rows: Rows) { rows.next(); }\n');
+  assert.equal(guesses(await run(next)), 1);
+  // A second method of that name, in a file this walk has no reason to read.
+  await writeFile(join(root, 'crates/core/src/cursor.rs'), 'pub struct Cursor;\nimpl Cursor { pub fn next(&self) {} }\n');
+  assert.equal(guesses(await run(next)), 0);
 });
 
 test('a line that holds a credential supplies its declaration and leaves later call sites in place', async t => {
