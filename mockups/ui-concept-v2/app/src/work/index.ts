@@ -1,1 +1,0 @@
-export { WorkPage } from "./WorkPage";

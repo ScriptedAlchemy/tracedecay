@@ -17,11 +17,11 @@ import os
 import sys
 from pathlib import Path
 
-# `mockups/` is in `.bazelignore` and read by nothing in CI. `docs/` has no
-# BUILD file, no Bazel label, and no `include_str!` reader. Repository-root
-# Markdown is read by no target either; Markdown under `plugin/**` is a Bazel
-# input (the plugin bundles glob it), so only the root qualifies.
-SKIPPABLE_DIRECTORIES = frozenset({"mockups", "docs"})
+# `docs/` has no BUILD file, no Bazel label, and no `include_str!` reader.
+# Repository-root Markdown is read by no target either; Markdown under
+# `plugin/**` is a Bazel input (the plugin bundles glob it), so only the root
+# qualifies.
+SKIPPABLE_DIRECTORIES = frozenset({"docs"})
 
 
 def path_is_skippable(path: str) -> bool:

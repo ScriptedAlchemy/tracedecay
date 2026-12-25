@@ -29,10 +29,10 @@ class ChangeScopeTests(unittest.TestCase):
     def reaches(self, changes, expected_count=None) -> bool:
         return self.scope.changed_paths_reach_bazel(changes, expected_count)
 
-    def test_mockup_only_change_skips_bazel(self) -> None:
+    def test_docs_only_change_skips_bazel(self) -> None:
         changes = [
-            ("mockups/ui-concept-v2/app/package.json", ""),
-            ("mockups/ui-concept-v2/app/package-lock.json", ""),
+            ("docs/guide.md", ""),
+            ("docs/development/notes.md", ""),
         ]
         self.assertFalse(self.reaches(changes, 2))
 
@@ -76,7 +76,7 @@ class ChangeScopeTests(unittest.TestCase):
         self.assertTrue(self.reaches([("src/a.rs", "")], None))
 
     def test_path_traversal_and_absolute_paths_run_bazel(self) -> None:
-        for path in ("docs/../crates/x.rs", "/docs/a.md", "docs//a.md", "docs\\a.md", "docs", "mockups"):
+        for path in ("docs/../crates/x.rs", "/docs/a.md", "docs//a.md", "docs\\a.md", "docs", "crates"):
             with self.subTest(path=path):
                 self.assertFalse(self.scope.path_is_skippable(path))
 
@@ -99,10 +99,10 @@ class ChangeScopeTests(unittest.TestCase):
     def test_listing_parser_keeps_previous_paths(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             listing = Path(directory) / "changes.txt"
-            listing.write_text("docs/new.md\tdocs/old.md\n\nmockups/a.js\t\n", encoding="utf-8")
+            listing.write_text("docs/new.md\tdocs/old.md\n\ndocs/a.js\t\n", encoding="utf-8")
             self.assertEqual(
                 self.scope.read_changes(listing),
-                [("docs/new.md", "docs/old.md"), ("mockups/a.js", "")],
+                [("docs/new.md", "docs/old.md"), ("docs/a.js", "")],
             )
 
 
