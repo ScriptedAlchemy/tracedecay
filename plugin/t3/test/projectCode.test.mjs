@@ -1214,6 +1214,10 @@ test('an answer that follows uses says when it is complete and what can be missi
   assert.ok(said(complete, 'Every place in the checkout that holds one of its names, in any kind of file, was looked at and explained.'));
   for (const name of ['Popup', 'Bar'])
     assert.deepEqual(names(await run({ operation: 'callers', symbol: { name, filePath: 'lib/menu.ts' } })), [name, 'menu']);
+  // A proven answer that is cut says so, and not only that it is partial.
+  const cut = await run({ operation: 'callers', symbol: { name: 'used', filePath: 'lib/a.ts' }, limit: 1 });
+  assert.equal(cut.coverage.state, 'partial');
+  assert.equal(cut.coverage.limitations[0], 'Every use was found, but not all of them fit into this answer.');
   const method = await run(of('open'));
   assert.equal(method.coverage.state, 'partial');
   assert.ok(said(method, 'app/box.ts:1 (a member of something)'));

@@ -2355,6 +2355,8 @@ function fitAnswer(result, complete) {
     Object.assign(result.coverage, { state: 'complete', filesIndexed: filesListed, filesSkipped: 0, filesUnsupported: 0, filesFailed: 0,
       pendingReferences: 0, limitations: [complete] });
     Object.assign(result, { stats: null, index: { ...result.index, state: 'ready' } });
+  } else if (complete) {
+    result.coverage.limitations = ['Every use was found, but not all of them fit into this answer.', ...result.coverage.limitations];
   }
   const size = () => Buffer.byteLength(JSON.stringify(result));
   let excess = size() - resultBytes;
