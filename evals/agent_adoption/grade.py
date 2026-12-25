@@ -59,9 +59,9 @@ ADOPTION_WEIGHTS = {
 CONDITIONS = ("native", "bare", "full", "no-hints", "no-skills", "cli-only")
 KNOWN_HOSTS = ("claude", "codex")
 
-# Distinctive fragments of the hook-injected tool hints. These MIRROR the
-# `message`/`context` strings in crates/tracedecay-policy/src/intent_catalog.rs INTENT_CATALOG: if that
-# table's wording changes, refresh these. They are chosen to be specific enough
+# Distinctive fragments of the tool hints injected by the retired Rust hooks,
+# last shipped in v1.0.0-beta.141. Stored transcripts still contain them, so
+# the list is frozen. They are chosen to be specific enough
 # that they only appear in an injected hint, never in a raw MCP tool
 # *description* or the CLAUDE.md steering block, so matching one in the
 # transcript proves the hint engine fired before the agent's first tracedecay
@@ -99,46 +99,9 @@ CH_UNPROMPTED = "unprompted"            # bare condition: no hints/skills/steeri
 CH_CLI = "cli-only"                     # plugin guidance drove supported CLI fallback
 CHANNELS = (CH_HINT, CH_SKILL, CH_STEERING, CH_UNPROMPTED, CH_CLI, CH_NONE)
 
-# HINT_SIGNATURES copies fragments of the hook messages in
-# crates/tracedecay-policy/src/intent_catalog.rs. If a message changes and its
-# signature stops matching, the grader records hint-driven adoption as
-# `steering-or-description`. run.sh runs `grade.py --check-hints` before live
-# agent calls to catch that mismatch.
-HINT_SOURCE_REL = os.path.join(
-    "crates", "tracedecay-policy", "src", "intent_catalog.rs"
-)
-
 # The optional repeated-query hint is its own MCP result text block, starting
 # with HINT_PREFIX in crates/tracedecay/src/daemon/repeated_queries.rs.
 REPEATED_QUERY_HINT_PREFIX = "tracedecay_repeated_query:"
-
-
-def find_hint_source(start: str) -> Optional[str]:
-    """Walk up from `start` to find the tool-hints source, or None if absent.
-
-    Returns None (not an error) when running from a published package that ships
-    without the Rust source tree, callers decide whether that is skippable.
-    """
-    d = os.path.abspath(start)
-    while True:
-        cand = os.path.join(d, HINT_SOURCE_REL)
-        if os.path.exists(cand):
-            return cand
-        parent = os.path.dirname(d)
-        if parent == d:
-            return None
-        d = parent
-
-
-def hint_signature_drift(source_text: str) -> list[str]:
-    """Return HINT_SIGNATURES that no longer appear in the tool-hints source.
-
-    Comparison is lowercased substring, the same match grade.py uses to detect
-    a hint in a transcript. A non-empty result means channel attribution would
-    misclassify hint-driven adoptions, so callers should treat it as fatal.
-    """
-    low = source_text.lower()
-    return [sig for sig in HINT_SIGNATURES if sig not in low]
 
 
 # --------------------------------------------------------------------------- #
@@ -1923,41 +1886,7 @@ def main() -> int:
         action="store_true",
         help="Only run the scenario-prompt neutrality lint; exit non-zero on violations.",
     )
-    ap.add_argument(
-        "--check-hints",
-        action="store_true",
-        help="Only verify HINT_SIGNATURES still match crates/tracedecay-policy/src/intent_catalog.rs; "
-        "exit non-zero on drift. Skips (exit 0) if the source tree is absent.",
-    )
     args = ap.parse_args()
-
-    # Hint-signature drift guard (channel attribution depends on this mirror).
-    # Standalone so run.sh can fail fast before spending live tokens.
-    if args.check_hints:
-        src = find_hint_source(here)
-        if not src:
-            print(
-                f"hint-signature check SKIPPED: {HINT_SOURCE_REL} not found "
-                "(published package without the Rust source tree).",
-            )
-            return 0
-        with open(src, errors="replace") as f:
-            drift = hint_signature_drift(f.read())
-        if drift:
-            print("HINT-SIGNATURE DRIFT DETECTED:", file=sys.stderr)
-            for sig in drift:
-                print(f"  - no longer in intent_catalog.rs: {sig!r}", file=sys.stderr)
-            print(
-                "Channel attribution would misclassify hint-driven adoptions. "
-                f"Refresh HINT_SIGNATURES in grade.py against {src}.",
-                file=sys.stderr,
-            )
-            return 1
-        print(
-            f"hint-signature check OK: all {len(HINT_SIGNATURES)} signatures "
-            f"still present in {HINT_SOURCE_REL}."
-        )
-        return 0
 
     scenarios = load_scenarios(args.scenarios)
 
