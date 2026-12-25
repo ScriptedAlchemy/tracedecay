@@ -22,7 +22,15 @@ async function configureHost({ web, require, root }) {
   ]);
   return {
     plugins: [pluginReact(), pluginQueryImports()],
-    resolve: { alias: { '~': join(web, 'src') }, dedupe: ['react', 'react-dom'] },
+    resolve: {
+      // T3's own build resolves these unexported files the same way.
+      alias: {
+        '~': join(web, 'src'),
+        '@pierre/words/core$': join(web, 'node_modules/@pierre/words/dist/core.js'),
+        '@pierre/words/wasm$': join(web, 'node_modules/@pierre/words/dist/words.wasm.mjs'),
+      },
+      dedupe: ['react', 'react-dom'],
+    },
     source: { preEntry: [fixture] },
     output: { minify: false },
     performance: { printFileSize: false },
@@ -37,6 +45,10 @@ async function configureHost({ web, require, root }) {
     },
   };
 }
+
+const projectRows = ({ scope: { environmentId, projectId }, workspaceRoot, otherRoot }) => [
+  { environmentId, id: projectId, workspaceRoot }, { environmentId, id: 'other', workspaceRoot: otherRoot },
+];
 
 function styleSourceDialog(page) {
   return page.addStyleTag({ content: `
@@ -173,7 +185,7 @@ async function openThreadPanel(t, host, readSource, readOperation) {
     return window.startVillage(options);
   }, {
     scope, workspaceRoot, permissions, projection: await host.readProjection(),
-    entry,
+    entry, projects: projectRows(host),
   });
   return { page, touch, errors, reads };
 }
@@ -455,7 +467,7 @@ villageTest('installed village enters a file and method, verifies source and res
       assert.equal(await dialog.count(), 0);
       await page.evaluate(scopes => window.setPermissions(scopes), permissions);
       checkout = host.otherRoot;
-      await page.evaluate(root => { window.project = { workspaceRoot: root }; }, checkout);
+      await page.evaluate(root => window.moveProject(root), checkout);
       await choose(definition);
       await page.getByText(/The source changed since inspection/).waitFor();
       assert.ok(linkedSource, 'The host must read the matching file in the linked checkout');
@@ -469,7 +481,7 @@ villageTest('installed village enters a file and method, verifies source and res
       await page.waitForFunction(() => window.sources.length === 4);
       assert.equal(await dialog.count(), 0);
       checkout = workspaceRoot;
-      await page.evaluate(root => { window.project = { workspaceRoot: root }; }, checkout);
+      await page.evaluate(root => window.moveProject(root), checkout);
       await choose(page.getByRole('button', { name: 'Inspect', exact: true }));
       await definition.waitFor();
       await writeFile(file, '// changed after inspection\n' + source);
@@ -683,6 +695,7 @@ async function withProjectPage(t, run) {
     await host.advance();
     const start = async () => page.evaluate(options => window.startVillage(options), {
       scope, workspaceRoot, permissions, entry, projection: await host.readProjection(), projectRelease: release,
+      projects: projectRows(host),
     });
     const button = name => page.getByRole('button', { name, exact: true });
     const activate = villageControls(page, touch);
@@ -982,6 +995,8 @@ villageTest('installed harbor follows native layers and linked issues back to th
     try {
       await walk.or(button('Walk Bramblewick')).first().waitFor();
       if (!await walk.count()) await activate(button('Walk Bramblewick'));
+      // The walk ignores Enter while the coast is opening, even if Harbor already has focus.
+      await page.locator('.td-walk:not([aria-disabled="true"])').waitFor();
       await activate(button('Harbor'));
       await picker.waitFor();
       assert.equal(await picker.locator('option').count(), 4);
@@ -1067,6 +1082,8 @@ villageTest('installed harbor counts the links that a crowded thread could not s
     try {
       await walk.or(button('Walk Bramblewick')).first().waitFor();
       if (!await walk.count()) await activate(button('Walk Bramblewick'));
+      // The walk ignores Enter while the coast is opening, even if Harbor already has focus.
+      await page.locator('.td-walk:not([aria-disabled="true"])').waitFor();
       await activate(button('Harbor'));
       await walk.getByRole('region', { name: 'Harbor pull requests' })
         .getByText('Some linked pull requests may be missing', { exact: true }).waitFor();
