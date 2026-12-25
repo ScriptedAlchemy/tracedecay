@@ -63,7 +63,7 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
   const modules = join(plugin, 'node_modules');
   // The dashboard command settles its map with the same rules the world draws.
   const village = 'dashboard/src/workspaces/agents/squad/village';
-  const mapRules = ['dashboard/scripts/bramblewick-index/districts.mjs', village + '/landClaims.ts', village + '/avenue.ts'];
+  const mapRules = ['dashboard/scripts/bramblewick-index/callLink.mjs', 'dashboard/scripts/bramblewick-index/districts.mjs', village + '/landClaims.ts', village + '/avenue.ts'];
   await Promise.all([mkdir(join(plugin, 'src/lcm'), { recursive: true }), mkdir(modules, { recursive: true }),
     mkdir(dirname(addon), { recursive: true }), mkdir(home)]);
   await Promise.all([

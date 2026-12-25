@@ -1,9 +1,9 @@
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
-import { evidenceId, forkHistoryEvent, forkVerdict, summaryPosition } from './schema.ts';
+import { sha256Hex as Digest } from '../core/hex.ts';
+import { Count, evidenceId, forkHistoryEvent, forkVerdict, Id, Revision, summaryPosition } from './schema.ts';
 
-const Id = Schema.String.check(Schema.isPattern(/^[^\s\p{Cc}]{1,256}$/u));
 const validId = Schema.is(Id);
 const recallPrefix = 'tracedecay recall-adopted ';
 export const adoptedRecallCommand = (factId: string) => recallPrefix + factId;
@@ -11,9 +11,6 @@ export const adoptedRecallId = (text: string) => {
   const id = text.startsWith(recallPrefix) ? text.slice(recallPrefix.length) : '';
   return validId(id) ? id : undefined;
 };
-const Count = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
-const Revision = Count.check(Schema.isGreaterThan(0));
-const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 const Range = Schema.Struct({ start: Count, end: Count, total: Count });
 const MessageReference = Schema.Struct({ kind: Schema.Literal('message'), threadId: Id, messageId: evidenceId,
   runId: Schema.optionalKey(evidenceId), digest: Digest });

@@ -1,5 +1,8 @@
 // What a call may claim about where it goes.
 
+/** The evidence that proves a static relation. Anything else is a guess. */
+export const staticAuthorities = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']);
+
 /**
  * Whether one edge of the engine can be real. It matches a bare name across the
  * whole file, so the name must be free in the caller and the file must declare

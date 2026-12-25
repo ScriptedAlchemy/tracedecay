@@ -4,6 +4,7 @@ import { FeatureProjectStorageCursor, FeatureProjectStorageError } from '@t3tool
 import * as Schema from 'effect/Schema';
 import * as SchemaGetter from 'effect/SchemaGetter';
 import { ProviderChoice } from './generationModel.ts';
+import { sha256Hex, sha256Hex as memberKey } from './core/hex.ts';
 import { codePath } from './core/path.ts';
 import { joinGaps } from './stackGaps.ts';
 import { Places, RepositoryGraph, Survey, closedMember, graphInput, placesInputFor, submoduleSteps, surveyInput } from './core/survey.ts';
@@ -13,7 +14,7 @@ export { Places, RepositoryGraph, Survey };
 const nullable = Schema.NullOr(Schema.String);
 const checkout = Schema.Struct({
   id: Schema.String, name: Schema.String, branch: nullable,
-  digest: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
+  digest: Schema.optionalKey(sha256Hex),
 });
 const workIdentity = { id: Schema.String, scope: Schema.String, key: Schema.String, title: nullable };
 const linkedWork = Schema.Union([
@@ -200,7 +201,6 @@ export const projectRepositories = defineFeatureOperation({
   error: FeatureProjectStorageError,
 });
 
-const memberKey = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 /**
  * Every checkout inside a project. `key` names the place it stands at, and its
  * land is saved under it. `generation` changes with the checkout. A repository

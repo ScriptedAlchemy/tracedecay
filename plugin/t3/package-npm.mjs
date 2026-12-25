@@ -7,13 +7,12 @@ import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } fro
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { npmCli } from './companion-release.mjs';
 
 const run = promisify(execFile);
 const plugin = import.meta.dirname;
 const checkout = resolve(plugin, '../..');
 const bin = 'plugin/t3/standalone.mjs';
-const npmCli = process.env.TD_NPM_CLI ?? join(dirname(process.execPath), process.platform === 'win32'
-  ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
 
 const [tarball, output, ...rest] = process.argv.slice(2);
 if (!tarball || !output || rest.length)

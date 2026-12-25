@@ -19,6 +19,7 @@ export const maxHistoryPrevious = 23;
 export const maxHistoryMatches = 5;
 export const maxSourceExcerpt = 4_000;
 export const maxHistoryExcerpt = 8_000;
+// Effect writes a pattern into JSON Schema only with the `u` flag. The model reads this one, so `sha256Hex` will not do.
 const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const sourceIdLength = Schema.isMaxLength(512);
 const Position = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));

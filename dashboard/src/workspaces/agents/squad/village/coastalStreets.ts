@@ -13,14 +13,11 @@ import { neighbourhoodGate, waysideGate } from './neighbourhoodGate.ts';
 import { nameParts } from './fileName.ts';
 import { conduits } from './streetPipes.ts';
 import { doorstep } from './streetDistance.ts';
+import { letters } from './declarationSigns.ts';
 import type { LandShape } from './worldPlan.ts';
 import { streetTerrain, type MapBounds } from './streetTerrain.ts';
 
-const graphemes = typeof Intl.Segmenter === 'function' && new Intl.Segmenter();
-function letters(text: string) {
-  const name = text.normalize().replace(/\s+/gu, ' ').trim() || '…';
-  return graphemes ? Array.from(graphemes.segment(name), part => part.segment) : Array.from(name);
-}
+const nameLetters = (text: string) => letters(text.normalize().replace(/\s+/gu, ' ').trim() || '…');
 
 const signLimit = (site: DistrictSite) => site.warning ? 18 : 22;
 
@@ -30,7 +27,7 @@ function fit(text: string[], site: DistrictSite, suffix = '') {
   if (text.length <= limit) return text.join('') + suffix;
   const slash = text.lastIndexOf('/');
   const name = slash >= 0 && text.length - slash <= limit - 4 ? text.length - slash : 0;
-  const kind = letters(nameParts(text.join(''))[1] || ' ').length;
+  const kind = nameLetters(nameParts(text.join(''))[1] || ' ').length;
   const tail = name || (kind > 1 && kind <= limit - 4 ? kind : limit - Math.floor(limit / 2) - 1);
   return text.slice(0, limit - tail - 1).join('') + '…' + text.slice(-tail).join('') + suffix;
 }
@@ -43,7 +40,7 @@ function fitApart(text: string[], shared: number, site: DistrictSite, suffix = '
     const start = text[shared - 1] === '/' ? shared : shared - 2;
     return fit(start > 1 ? ['…', ...text.slice(start)] : text, site, suffix);
   }
-  const kind = letters(nameParts(name.join(''))[1] || ' ').slice(0, 9);
+  const kind = nameLetters(nameParts(name.join(''))[1] || ' ').slice(0, 9);
   // When the name simply ends there, the letters before its ending are the difference.
   const rest = name.slice(Math.min(parted, name.length - kind.length - 2));
   const head = Math.max(3, limit - 1 - rest.length);
@@ -60,7 +57,7 @@ export function streetSigns(sites: Iterable<DistrictSite>) {
   for (const site of sites) {
     if (site.facade) continue;
     const name = site.project?.label ?? site.landing?.label ?? site.label.split('/').at(-1)!;
-    const title = fit(letters(name), site);
+    const title = fit(nameLetters(name), site);
     const group = groups.get(title) ?? [];
     group.push(site);
     groups.set(title, group);
@@ -75,7 +72,7 @@ export function streetSigns(sites: Iterable<DistrictSite>) {
     // can then show their parent folder, or the project when it differs.
     const paths = group.map(site => site.region?.entry.path ?? site.label);
     const qualify = new Set(paths).size !== paths.length;
-    const rows = group.map((site, i) => ({ site, text: letters(qualify ? site.label : paths[i]!) }))
+    const rows = group.map((site, i) => ({ site, text: nameLetters(qualify ? site.label : paths[i]!) }))
       .sort((a, b) => a.site.key < b.site.key ? -1 : a.site.key > b.site.key ? 1 : 0);
     const first = rows[0]!.text;
     let shared = 0;
@@ -85,7 +82,7 @@ export function streetSigns(sites: Iterable<DistrictSite>) {
     for (const { site, text } of rows) {
       // A project ID can be a prefix of another (harbor, harbor-retired).
       // Keep the human name even when the distinguishing suffix is empty.
-      const sign = (suffix?: string) => site.project ? fit(letters(site.project.label + ' · ' + site.project.id), site, suffix)
+      const sign = (suffix?: string) => site.project ? fit(nameLetters(site.project.label + ' · ' + site.project.id), site, suffix)
         : identical ? fit(text, site, suffix) : fitApart(text, shared, site, suffix);
       let title = sign();
       while (taken.has(title)) title = sign(' · ' + number++);

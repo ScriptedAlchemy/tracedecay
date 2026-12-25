@@ -2,9 +2,10 @@ import type { FileView } from './program.ts';
 
 type Declaration = FileView['definitions'][number];
 const graphemes = typeof Intl.Segmenter === 'function' && new Intl.Segmenter();
+export const letters = (text: string) => graphemes ? Array.from(graphemes.segment(text), part => part.segment) : [...text];
 
 export function fit(name: string, limit: number) {
-  const chars = graphemes ? Array.from(graphemes.segment(name), part => part.segment) : Array.from(name);
+  const chars = letters(name);
   if (limit < 3) return chars.slice(0, Math.max(0, limit)).join('');
   const tail = Math.floor(limit / 3);
   return chars.length <= limit ? name : chars.slice(0, limit - tail - 1).join('') + '…' + chars.slice(-tail).join('');
