@@ -324,7 +324,11 @@ lists up to 24 such gaps. `handoff` includes them in its usual recent window.
 
 Replacing a grant invalidates its old markers immediately. If cleanup is
 busy, the command still returns the new enabled grant. Moving or replacing the
-file breaks the binding.
+file breaks the binding. Stop writers before moving a history and move its
+`.hooks` database with it. Keep each SQLite rollback journal with its database.
+Cleanup only checks the current path. If you leave the marker database behind,
+its entries can remain indefinitely. Remove the old marker files once you
+have verified that no history still uses them.
 
 `capture-revoke`, `erase` and an import that applies an erasure also remove the
 markers. They wait up to two seconds for overlapping hooks to let them commit,
@@ -332,13 +336,16 @@ then up to two more to clear the journal. The answer tells you what happened:
 
 | Answer | Consent and runs | Markers | What to do |
 | --- | --- | --- | --- |
-| The usual result | Committed | Removed | Nothing |
-| The usual result with `"markerCleanup": "pending"` | Committed. No hook can record under the old grant | Some may remain. They hold no message text and cannot create a gap | Send `capture-revoke` again later |
+| The usual result | Committed | Removed at the current path | Nothing |
+| The usual result with `"markerCleanup": "pending"` | Committed. No hook can record under the old grant | Some may remain. They hold no message text and cannot create a gap | Retry `capture-revoke` or, if erasing without a consent ledger, repeat `erase` |
 | `conflict` | Unchanged. Capture may still be enabled | Unchanged | Send the same request again. An import can also conflict with a live revision, which a retry does not fix |
 
 Keep the `erased` count from the first result. A repeated `erase` counts only
 runs it erases itself, so it normally answers `0`. If cleanup stays pending
 while no hook runs, check that the `.hooks` file is a private regular file.
+A lone `.hooks-journal` also leaves cleanup pending. Restore the matching
+marker database before retrying, or remove the orphan after confirming that
+no process needs it for recovery.
 
 An event without a native ID cannot be matched to an earlier attempt. Sending
 it again always creates a new run. If the first attempt was saved, the history
@@ -348,10 +355,11 @@ appear and stays after the second attempt is saved.
 Only a later successful hook under the same grant turns a marker into a gap.
 If the last delivery of a session is lost, `capture-status` and `handoff` do not
 show it. The journal keeps the newest 256 deliveries across all sessions in the
-history and drops entries older than a day on access, so a marker can also
-disappear before such a hook runs. A process stopped during startup before consent can be read, an
-exclusive writer blocking that read, an unavailable journal, or a reused
-process ID can leave a loss undetected. Hooks do not retry lost events.
+history. On access it drops entries older than a day or dated in the future,
+so a clock change can also discard a marker. A process stopped during startup
+before consent can be read, an exclusive writer blocking that read, a journal
+busy for more than 50 milliseconds, or a reused process ID can leave a loss
+undetected. Hooks do not retry lost events.
 
 ### Session reads
 

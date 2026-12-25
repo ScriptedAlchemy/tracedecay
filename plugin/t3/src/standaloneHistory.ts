@@ -10,7 +10,7 @@ import { advanceCapture, captureRequest, checkCapture, ensureCaptureSchema, hand
 import { abandonedHooks, forgetWithdrawn, lostRunId, markHook, removeHooks, type Marker } from './hookMarkers.ts';
 import { exportHistory, exportRequest } from './historyExport.ts';
 import {
-  exchangeTable, historyFileKey, historySql as database, openHistoryFile, recentIndex, requireStandaloneHistory, signalInvalidation,
+  exchangeTable, historyFileKey, historySql as database, openHistoryFile, privateFileIdentity, recentIndex, requireStandaloneHistory, signalInvalidation,
 } from './historyFile.ts';
 import { handleHistoryImport, importRequest, requireCompleteHistoryImport } from './historyImport.ts';
 import {
@@ -331,7 +331,8 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
   }));
   if (input.operation === 'capture-grant' || withdrawing) {
     const sweep = Effect.scoped(Effect.gen(function* () {
-      if (!(yield* database(() => lstatSync(file + '.hooks', { throwIfNoEntry: false })))) return;
+      // A missing database with a surviving rollback journal still needs cleanup.
+      if ((yield* privateFileIdentity(file + '.hooks')) === null) return;
       const { db, verifyIdentity } = yield* openHistoryFile(file, { create: false, write: false, busyTimeoutMs: 0 });
       yield* database(() => db.exec('BEGIN'));
       // A history can be erased after its consent ledger was lost.

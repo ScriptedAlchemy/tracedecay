@@ -953,6 +953,30 @@ const markers = history => {
 
 const pendingMarkers = history => markers(history).length;
 
+test('the journal bounds pending deliveries across sessions and drops future dates', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  for (const sessionId of ['first', 'second']) conversation({ provider: 'codex', sessionId }, 'capture-grant');
+  await loseDelivery(history, deliver, { ...base, session_id: 'first', turn_id: 'original' });
+  const [first] = markers(history);
+  const journal = new DatabaseSync(history + '.hooks');
+  try {
+    // Fill the first session's window without starting hundreds of hook processes.
+    const now = Date.now();
+    journal.prepare('UPDATE pending SET started=?').run(now - 1000);
+    journal.prepare(`WITH RECURSIVE slots(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM slots WHERE n<256)
+      INSERT INTO pending SELECT 'slot-' || n, grantKey, owner, lower(hex(randomblob(32))), afterSequence,
+        CASE WHEN n=256 THEN ? ELSE ? + n END, pid FROM pending CROSS JOIN slots WHERE id=?`)
+      .run(now + 86_400_000, now - 1000, first.id);
+  } finally {
+    journal.close();
+  }
+  await loseDelivery(history, deliver, { ...base, session_id: 'second', turn_id: 'latest' });
+  const pending = markers(history);
+  assert.equal(pending.length, 256);
+  assert.equal(pending.filter(row => row.owner !== first.owner).length, 1);
+  assert.ok(!pending.some(row => row.id === first.id || row.id === 'slot-256'));
+});
+
 test('pending identity follows the native event even when its message changes', async t => {
   const { history, conversation, deliver, base } = await fixture(t);
   const session = { provider: 'codex', sessionId: 'same-native-event' };
@@ -1039,6 +1063,20 @@ test('a journal whose creation was cut off blocks neither withdrawal nor later m
   await loseDelivery(history, deliver, { ...event, turn_id: 'lost' });
   assert.equal((await deliver({ ...event, turn_id: 'next' })).receipt.cursor, grant.cursor + 2);
   assert.equal(conversation(session, 'capture-status').gaps.length, 1);
+});
+
+test('withdrawal reports a stranded marker rollback journal until cleanup can finish', async t => {
+  const { history, conversation } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'orphaned-rollback' };
+  const { cursor } = conversation(session, 'capture-grant');
+  const rollback = history + '.hooks-journal';
+  writeFileSync(rollback, 'unpaired', { mode: 0o600 });
+  assert.deepEqual(conversation(session, 'capture-revoke'), { state: 'disabled', cursor, markerCleanup: 'pending' });
+  assert.equal(conversation(session, 'capture-status').state, 'disabled');
+  assert.equal(readFileSync(rollback, 'utf8'), 'unpaired');
+  assert.equal(existsSync(history + '.hooks'), false);
+  await rm(rollback);
+  assert.deepEqual(conversation(session, 'capture-revoke'), { state: 'disabled', cursor });
 });
 
 test('erasing a history that lost its consent ledger succeeds and discards its markers', async t => {

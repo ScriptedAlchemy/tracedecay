@@ -17,7 +17,8 @@ const journal = <A>(file: string, create: boolean, work: (db: DatabaseSync) => A
     const { db, verifyIdentity } = yield* openPrivateSqlite(file + '.hooks', { create, write: true, busyTimeoutMs: 50 });
     const result = yield* historySql(() => {
       if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete') throw new Error('journal mode');
-      db.exec('PRAGMA secure_delete=ON; BEGIN IMMEDIATE');
+      // Sync the directory after SQLite deletes its rollback journal, as the history does.
+      db.exec('PRAGMA secure_delete=ON; PRAGMA synchronous=EXTRA; BEGIN IMMEDIATE');
       const entries = db.prepare('SELECT sql FROM sqlite_schema').all();
       // A process stopped while creating the journal leaves a file without a schema.
       if (!entries.length) db.exec(schema);
