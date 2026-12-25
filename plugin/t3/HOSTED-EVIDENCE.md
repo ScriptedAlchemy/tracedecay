@@ -219,7 +219,7 @@ covers both setups. Set `TD_HOSTED_EVIDENCE_SIZE` to `short`, `long`, or `paged`
 The test writes synthetic events through T3, then reports evidence responses
 and confirmed cache writes before the worker returns to `awaitChange`.
 Response bytes are the UTF-8 size of the JSON values at the host API boundary.
-Record bytes count the UTF-8 body chunks returned by `readRecord`. The test
+Record bytes count the UTF-8 bodies returned by `readRecord` and `readRecords`. The test
 records process CPU time and elapsed time through publication and the first
 successful roster read. The test fails if the host leaves the record revision
 out of any finished tool header. Set `TD_HOSTED_EVIDENCE_LEGACY=1` to suppress
