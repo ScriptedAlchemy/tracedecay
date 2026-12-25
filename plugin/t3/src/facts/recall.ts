@@ -1,7 +1,7 @@
 import { FeatureContextInvocation, type FeatureContextItem } from '@t3tools/plugin-api/feature-context';
 import * as Effect from 'effect/Effect';
 import { planMemory } from '../recall/memory.ts';
-import { terms } from '../recall/rank.ts';
+import { isCjk, terms, wordTerms } from '../recall/rank.ts';
 import { excerpt, factSourceId, loadFacts, type Fact } from './host.ts';
 
 /** The whole contribution, T3's own label for each item aside. */
@@ -14,16 +14,23 @@ const common = new Set(`about after again all also and any are because been befo
 each every for from get got had has have help here how into its just let like make may more most must need new not now
 off once one only other our out over please same should some such than that the their them then there these they this
 those too two under use used uses using very want was way were what when where which while who why will with within
-without would yes yet you your`.split(/\s+/));
-const words = (text: string) => new Set(terms(text).filter(term => term.length > 2 && !common.has(term)));
-const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+without would yes yet you your
+一个 一個 不是 不要 使用 可以 因为 因為 如何 如果 应该 所以 時候 时候 没有 沒有 现在 現在 问题 需要 必要 場合 方法`.split(/\s+/));
+// Pairs that hold one of these are grammar, or straddle two words.
+const grammar = /[\p{Script=Hiragana}的了是在我你他她它们們这這那吗嗎呢吧请請把被哪怎么麼什很也就都和与與或]/u;
+const words = (text: string) => new Set(wordTerms(text).filter(term =>
+  !common.has(term) && (isCjk(term) ? term.length > 1 && !grammar.test(term) : term.length > 2)));
+const longRuns = (text: string) => terms(text).filter(term => term.length > 5 && isCjk(term));
 
 /** The facts that share enough uncommon words with the message, best first. No model and no clock takes part. */
 export function relevantFacts(message: string, facts: readonly Fact[]) {
-  const query = words(message.slice(0, messageCharacters));
+  const text = message.slice(0, messageCharacters);
+  const query = words(text);
+  const queryRuns = new Set(longRuns(text));
   if (!query.size) return [];
   const usable = facts.filter(fact => !fact.supersededBy && fact.feedback.unhelpful <= fact.feedback.helpful);
-  const documents = usable.map(fact => words([fact.statement, ...fact.tags].join(' ')));
+  const texts = usable.map(fact => [fact.statement, ...fact.tags].join(' '));
+  const documents = texts.map(words);
   const found = new Map<string, number>();
   for (const document of documents) for (const word of document) found.set(word, (found.get(word) ?? 0) + 1);
   const mass = (list: Iterable<string>) => {
@@ -35,9 +42,12 @@ export function relevantFacts(message: string, facts: readonly Fact[]) {
   const candidates = documents.map((document, index) => {
     const shared = [...query].filter(word => document.has(word));
     const hit = mass(shared);
+    const characters = new Set(shared.filter(isCjk).join('')).size;
     return {
-      queryCoverage: Math.min(1, hit / queryMass), factCoverage: hit && Math.min(1, hit / mass(document)), matches: shared.length,
-      longCjkMatch: shared.some(word => word.length > 5 && cjk.test(word)),
+      queryCoverage: Math.min(1, hit / queryMass), factCoverage: hit && Math.min(1, hit / mass(document)),
+      // Two Chinese or Japanese characters make about one word, so six do what three words do.
+      matches: shared.filter(word => !isCjk(word)).length + characters / 2,
+      longCjkMatch: longRuns(texts[index]!).some(run => queryRuns.has(run)),
       restated: message.trim() === usable[index]!.statement.trim(),
     };
   });

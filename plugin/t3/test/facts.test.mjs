@@ -28,7 +28,7 @@ testInstalled('a fact saved in one thread is recalled in another until it is for
   const host = await setupContext(t, undefined, { root, phase });
   const { run, scope } = host;
   const author = { ...scope, threadId: 'author' };
-  const trusted = { ...scope, threadId: 'trusted' };
+  const planner = { ...scope, threadId: 'planner' };
   const foreign = { ...scope, projectId: 'other-project', threadId: 'other-thread' };
   const deliver = deliverer(host);
   const db = database(host);
@@ -36,9 +36,9 @@ testInstalled('a fact saved in one thread is recalled in another until it is for
   if (phase === 0) return run(Effect.gen(function* () {
     yield* host.createProjectAt(foreign.projectId, host.checkout);
     yield* (yield* host.Sink.EventSinkV2).write({
-      events: [host.threadCreated(foreign), host.threadCreated(trusted, { runtimeMode: 'full-access' })],
+      events: [host.threadCreated(foreign), host.threadCreated(planner, { interactionMode: 'plan' })],
     });
-    for (const target of [author, trusted, foreign]) yield* host.request('open-' + target.threadId, 'Start', {}, 'start', target);
+    for (const target of [author, planner, foreign]) yield* host.request('open-' + target.threadId, 'Start', {}, 'start', target);
     const agent = yield* agents(host);
     const write = agent('author');
     const first = yield* write('fact-save', { kind: 'decision', statement, tags: ['billing'], memoryRevision: 0 }, 'save-1');
@@ -95,10 +95,6 @@ testInstalled('a fact saved in one thread is recalled in another until it is for
       const recalled = yield* deliver('edited');
       assert.ok(recalled.includes(edited) && !recalled.includes(statement), recalled);
 
-      // T3 lets only a full-access agent delete, and refuses before anything changes.
-      const refused = yield* agent('author')('fact-forget', { id, memoryRevision: 3 }, 'forget-1');
-      assert.equal(refused.error, 'capability_denied', JSON.stringify(refused));
-      assert.ok(db.dump().includes('SYNTHETIC-42988'));
       // A fact forgotten while its turn is being prepared is not sent.
       const prepared = yield* host.request('in-flight', question);
       const isCurrent = yield* Effect.cached(panel(host, author)(forgetFact, { id, memoryRevision: 3 }, 'forget-panel').pipe(
@@ -107,10 +103,13 @@ testInstalled('a fact saved in one thread is recalled in another until it is for
       assert.equal(yield* coordinator.deliver({ ...prepared, isCurrent }, Effect.succeed, () => 'uncertain'), '');
       assert.equal(yield* deliver('forgotten'), '');
 
-      const again = yield* agent('trusted')('fact-save', { kind: 'note', statement, memoryRevision: 4 }, 'save-again');
-      assert.ok((yield* deliver('saved-again')).includes(statement));
-      const deleted = yield* agent('trusted')('fact-forget', { id: again.value.id, memoryRevision: 5 }, 'forget-agent');
-      assert.deepEqual(deleted.value, { id: again.value.id, memoryRevision: 6 });
+      // An agent forgets in a supervised thread and in plan mode, and the delivered copy goes too.
+      for (const [threadId, memoryRevision] of [['author', 4], ['planner', 6]]) {
+        const again = yield* agent(threadId)('fact-save', { kind: 'note', statement, memoryRevision }, 'save-again-' + threadId);
+        assert.ok((yield* deliver('saved-again-' + threadId)).includes(statement));
+        const deleted = yield* agent(threadId)('fact-forget', { id: again.value.id, memoryRevision: memoryRevision + 1 }, 'forget-' + threadId);
+        assert.deepEqual(deleted.value, { id: again.value.id, memoryRevision: memoryRevision + 2 }, JSON.stringify(deleted));
+      }
     }));
     const stored = db.dump();
     for (const text of ['SYNTHETIC-31877', 'SYNTHETIC-42988']) assert.ok(!stored.includes(text), text + ' must be erased');
@@ -123,12 +122,74 @@ testInstalled('a fact saved in one thread is recalled in another until it is for
     const agent = (yield* agents(host))('reader');
     assert.deepEqual(items(yield* agent('memory-search', { query: 'ledger' })), []);
     assert.deepEqual(items(yield* agent('memory-search', { id })), []);
-    // A late edit under a forgotten ID is stored under a mark that hides it for good.
-    yield* panel(host, author)(editFact, { id, kind: 'note', statement: edited, tags: [], citations: [], memoryRevision: 6 }, 'late-edit');
-    yield* agent('fact-restore', { id, memoryRevision: 7 }, 'late-restore');
-    assert.deepEqual(items(yield* agent('memory-search', { superseded: true })), []);
+    const late = yield* panel(host, author)(editFact,
+      { id, kind: 'note', statement: edited, tags: [], citations: [], memoryRevision: 8 }, 'late-edit').pipe(Effect.flip);
+    assert.deepEqual([late.code, late.pluginError.reason], ['refused', 'forgotten']);
+    assert.ok(!db.dump().includes('SYNTHETIC-42988'), 'a late edit must not store the text again');
     assert.equal(yield* deliver('after-late-edit'), '');
     assert.ok((yield* deliver('foreign-after', question, foreign)).includes(foreignFact));
+  }));
+});
+
+testInstalled('a change to an unknown, forgotten or superseded fact is refused and stores nothing', options, async (t, { root }) => {
+  const host = await setupContext(t, undefined, { root });
+  const db = database(host);
+  await host.run(Effect.gen(function* () {
+    yield* host.request('open', 'Start', {}, 'start', { ...host.scope, threadId: 'author' });
+    const agent = (yield* agents(host))('author');
+    const save = (statement, memoryRevision) => agent('fact-save', { kind: 'note', statement, memoryRevision }, 'save-' + memoryRevision)
+      .pipe(Effect.map(({ value }) => value.id));
+    const standing = yield* save('Keys rotate every 90 days', 0);
+    const old = yield* save('Backups run hourly', 1);
+    const content = { kind: 'note', statement: 'Keys rotate every 7 days', tags: [], citations: [] };
+    yield* agent('fact-supersede', { id: old, memoryRevision: 2, ...content, statement: 'Backups run daily' }, 'supersede');
+    const erased = yield* save('Forget me', 3);
+    yield* agent('fact-forget', { id: erased, memoryRevision: 4 }, 'forget');
+
+    const unknown = standing.slice(0, -1) + (standing.endsWith('0') ? '1' : '0');
+    const change = { memoryRevision: 5 };
+    const vote = { ...change, revision: 1, verdict: 'helpful' };
+    const cases = [
+      ...[[unknown, 'no-such-fact'], [erased, 'forgotten']].flatMap(([id, reason]) => [
+        ['fact-edit', { id, ...change, ...content }, reason], ['fact-supersede', { id, ...change, ...content }, reason],
+        ['fact-restore', { id, ...change }, reason], ['fact-forget', { id, ...change }, reason], ['fact-feedback', { id, ...vote }, reason],
+      ]),
+      ['fact-edit', { id: old, ...change, ...content }, 'superseded'], ['fact-supersede', { id: old, ...change, ...content }, 'superseded'],
+      ['fact-feedback', { id: old, ...vote, revision: 2 }, 'superseded'], ['fact-restore', { id: standing, ...change }, 'not-superseded'],
+      ['fact-feedback', { id: standing, ...vote, revision: 2 }, 'fact-changed'],
+    ];
+    const before = db.facts('decisions');
+    for (const [index, [tool, input, reason]] of cases.entries()) {
+      const answer = yield* agent(tool, input, 'refused-' + index);
+      assert.deepEqual([answer.error, answer.pluginError?.reason], ['refused', reason], tool + ' ' + JSON.stringify(answer));
+    }
+    assert.deepEqual(db.facts('decisions'), before);
+    // Superseded text stays readable, so forgetting must still reach it.
+    assert.deepEqual((yield* agent('fact-forget', { id: old, ...change }, 'forget-old')).value, { id: old, memoryRevision: 6 });
+    assert.ok(!db.dump().includes('Backups run hourly'));
+  }));
+});
+
+testInstalled('Chinese and Japanese words match inside a longer run of text', options, async (t, { root }) => {
+  const host = await setupContext(t, undefined, { root });
+  await host.run(Effect.gen(function* () {
+    const deliver = deliverer(host);
+    yield* host.request('open', 'Start', {}, 'start', { ...host.scope, threadId: 'author' });
+    const agent = (yield* agents(host))('author');
+    const chinese = '我们的服务使用数据库连接池，配置上限为二十个连接';
+    const japanese = 'データベース接続プールの上限は二十に設定する';
+    for (const [memoryRevision, statement] of [chinese, japanese].entries())
+      yield* agent('fact-save', { kind: 'note', statement, memoryRevision }, 'save-' + memoryRevision);
+    yield* panel(host, host.scope)(setRecall, { recall: true, memoryRevision: 2 }, 'on');
+    for (const [query, expected] of [['数据库', chinese], ['库', chinese], ['データベース', japanese], ['接続', japanese]])
+      assert.deepEqual(items(yield* agent('memory-search', { query })).map(({ text }) => text), [expected], query);
+    for (const [name, message, expected] of [['zh', '请问数据库连接池的配置上限是多少？', chinese],
+      ['ja', 'データベース接続の上限はいくつですか', japanese]]) {
+      const recalled = yield* deliver(name, message);
+      assert.ok(recalled.includes(expected), recalled);
+    }
+    for (const [name, message] of [['zh-other', '请把头像组件重命名并整理一下导入'], ['ja-other', '画像の名前を変更してください']])
+      assert.equal(yield* deliver(name, message), '');
   }));
 });
 

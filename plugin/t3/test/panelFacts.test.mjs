@@ -23,6 +23,8 @@ test('emitted panel adds, finds, edits and forgets project facts and retries an 
         async command(_identity, domain, command, input, { commandId, scope }) {
           state.commands.push({ domain, command: command.localId, input, commandId, threadId: scope.threadId });
           if (state.refuse) { state.refuse = false; return { ok: false, commandId, code: 'conflict' }; }
+          if (input.id && !state.facts.some(fact => fact.id === input.id))
+            return { ok: false, commandId, code: 'refused', pluginError: { reason: 'forgotten', message: 'Forgotten.' } };
           if (!state.receipts.has(commandId)) {
             state.revision++;
             state.receipts.set(commandId, true);
@@ -96,6 +98,13 @@ test('emitted panel adds, finds, edits and forgets project facts and retries an 
     assert.deepEqual(edit.input, { id: 'a'.repeat(20), kind: 'note', statement: long + ' corrected', tags: ['old'], memoryRevision: 2,
       citations: [{ type: 'message', threadId: 'other', messageId: 'm', quote: 'quoted words' }] });
 
+    // Two Enter presses on Forget end on Cancel.
+    await results.getByRole('button', { name: 'Forget' }).focus();
+    await page.keyboard.press('Enter');
+    await page.getByRole('button', { name: 'Forget fact' }).waitFor();
+    await page.keyboard.press('Enter');
+    await page.getByRole('button', { name: 'Forget fact' }).waitFor({ state: 'detached' });
+    assert.equal((await commands()).length, 4);
     await results.getByRole('button', { name: 'Forget' }).click();
     const confirm = page.getByRole('group', { name: 'Confirm forget' });
     assert.match(await confirm.innerText(), /cannot be undone/);
@@ -112,5 +121,32 @@ test('emitted panel adds, finds, edits and forgets project facts and retries an 
     assert.deepEqual((await commands()).slice(-2).map(({ command, input }) => [command, input]), [
       ['forget-fact', { id: 'a'.repeat(20), memoryRevision: 3 }], ['set-recall', { recall: true, memoryRevision: 4 }],
     ]);
+
+    // Another conversation forgets the fact while it is open here. The list, the draft and a late save all let go of it.
+    const elsewhere = () => page.evaluate(() => { window.memory.facts = []; window.memory.revision++; });
+    const plant = () => page.evaluate(() => { window.memory.revision++; window.memory.facts = [{ id: 'd'.repeat(20), kind: 'note', tags: [],
+      statement: 'Planted fact', citations: [], revision: window.memory.revision }]; });
+    const search = page.getByRole('button', { name: 'Search', exact: true });
+    await page.getByLabel('Search project memory').fill('');
+    await plant();
+    await search.click();
+    await results.getByRole('button', { name: 'Edit' }).click();
+    await editor.fill('Planted fact, edited');
+    await elsewhere();
+    await page.getByText(/forgotten or superseded elsewhere/).waitFor();
+    await results.getByText('Planted fact').waitFor({ state: 'detached' });
+    assert.equal(await editor.count(), 0);
+    assert.equal(await page.getByLabel('Add a fact for this project').inputValue(), '');
+
+    await plant();
+    await search.click();
+    await results.getByRole('button', { name: 'Edit' }).click();
+    await editor.fill('Planted fact, edited');
+    await elsewhere();
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await page.getByText(/forgotten or superseded elsewhere/).waitFor();
+    await results.getByText('Planted fact').waitFor({ state: 'detached' });
+    assert.deepEqual(await page.evaluate(() => window.memory.facts), []);
+    assert.equal(await editor.count(), 0);
     assert.deepEqual(errors, []);
   });

@@ -170,8 +170,7 @@ In a T3 conversation, open **Code impact and decisions** in the Agents panel. Su
 | `expand-delegation` | Reads one authorized descendant’s summary, cited history, repository list or edit evidence. [Follow an edit to its run](HOSTED-EVIDENCE.md). |
 | `decision-search` | Lists project decisions without a worker. A query requests native ranking, which requires filesystem read permission. A search reads up to 16 pages of 64 records at one project revision, ranks up to 128 lexical matches and returns up to 16 results. The response marks partial coverage when a limit cuts the search short. Stored citations have unverified file freshness. |
 | `memory-search` | Searches [project facts](#project-memory) and file decisions together, or reads one fact by ID. Checking a cited file requires filesystem read permission. |
-| `fact-save`, `fact-edit`, `fact-supersede`, `fact-restore`, `fact-feedback` | Change project facts. Each call needs a command ID and the memory revision it last read. |
-| `fact-forget` | Deletes a fact for good. T3 allows it only for an agent with full access. |
+| `fact-save`, `fact-edit`, `fact-supersede`, `fact-restore`, `fact-forget`, `fact-feedback` | Change project facts, in every permission mode and without an approval prompt. Each call needs a command ID and the memory revision it last read. |
 | `thread-summary` | Reads the latest eligible cited summary of the current thread. Empty input. A read never starts generation. |
 | `thread-summary-history` | Search with `{ "query": "storage" }` or expand a cited run with `{ "runId": "…" }`. Only local reads in an authorized thread are supported. |
 | `compare-thread-activity` | Compares the local thread with one linked thread. Put the destination `environmentId` and `threadId` in the input. Each result carries its own revision and coverage. |
@@ -207,15 +206,19 @@ A fact is a decision, constraint, convention or note that belongs to the whole p
 
 In **Tools**, open **Project memory** to search facts and file decisions, or to add, edit and forget a fact. Agents use the tools listed above. **Edit** replaces the text in place and drops earlier feedback. **Supersede** saves a replacement and takes the old fact out of search and recall. **Restore** brings a superseded fact back and keeps its replacement.
 
-**Forget** is permanent. It deletes the record and erases the fact from the context T3 stored for this project's threads. A mark with the ID stays, so a late edit cannot bring the fact back. Text already sent to a model cannot be recalled. An agent without full access cannot forget a fact. It can supersede one, or you can forget it in the panel. Facts are saved as written, including any password in them.
+**Forget** is permanent. It deletes the record and erases the fact from the context T3 stored for this project's threads. A mark with the ID stays, so a late change is refused. Text already sent to a model cannot be recalled. Supersede an outdated fact instead of forgetting it, so the project keeps what it used to believe. A superseded fact can still be forgotten. Facts are saved as written, including any password in them.
 
-Every change names the memory revision its author last read. A retry with the same command ID returns the first result. A retry with a new command ID gets a conflict, so nothing is saved twice. T3 does not let an agent's command read stored records. A change to a mistyped ID therefore succeeds without touching a fact. Read the fact again to confirm a change.
+Every change names the memory revision its author last read. A retry with the same command ID returns the first result. A retry with a new command ID gets a conflict, so nothing is saved twice. A change to an unknown or forgotten ID is refused with the reason, and nothing is stored. So is an edit, a second supersede or a vote on a superseded fact.
+
+An open panel looks for changes from other conversations every five seconds. If the fact you are editing was forgotten or superseded, the panel closes the draft.
+
+Search and recall match a Chinese or Japanese word inside a longer run of text by comparing pairs of characters.
 
 Search shows the state of each citation. `matching` and `changed` compare the source now. `other-worktree` cites a different checkout. `other-thread` means only the cited thread can check the message. `unavailable` means the source is gone or cannot be read. `unchecked` means a limit was reached: one search checks up to eight files for up to five seconds.
 
 ### Automatic recall
 
-Automatic recall is off until you choose **Turn on automatic recall** for the project. T3 then adds up to four related facts, within 3,000 bytes, to a message you send from web or mobile that starts a turn. A fact must share at least three uncommon words with the message, or one long Chinese or Japanese term. No model takes part. Superseded facts, and facts with more unhelpful than helpful votes, are skipped. Long facts are cut and can be read by ID. File decisions keep their typed command.
+Automatic recall is off until you choose **Turn on automatic recall** for the project. T3 then adds up to four related facts, within 3,000 bytes, to a message you send from web or mobile that starts a turn. A fact must share at least three uncommon words with the message, or about six Chinese or Japanese characters that are not grammar. No model takes part. Superseded facts, and facts with more unhelpful than helpful votes, are skipped. Long facts are cut and can be read by ID. File decisions keep their typed command.
 
 T3 checks the collection again just before sending. If a fact was forgotten or changed meanwhile, that turn goes out without recalled facts. Send exactly `tracedecay recalled` to see T3's delivery receipts for the conversation. They name each fact by ID and revision, never by text.
 

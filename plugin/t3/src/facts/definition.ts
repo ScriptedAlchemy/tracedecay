@@ -32,7 +32,7 @@ export const maxFactBytes = 48_000;
 const fits = Schema.makeFilter((value: unknown) =>
   new TextEncoder().encode(JSON.stringify(value)).length <= maxFactBytes || `A fact is limited to ${maxFactBytes} bytes.`);
 
-/** What the collection holds. Keys carry the identity, so a command never has to read a record it replaces. */
+/** What the collection holds. The record keys carry the identity. */
 export const FactRecord = Schema.Struct({
   ...content, citations: Schema.Array(Citation).check(Schema.isMaxLength(8)),
   /** The collection revision that wrote this text, the thread it came from and when. */
@@ -54,8 +54,13 @@ export const factsCollection = { localId: 'facts', schemaVersion: 1, minimumRead
 const memoryRevision = revision.check(Schema.isLessThan(Number.MAX_SAFE_INTEGER));
 const target = { id: FactId, memoryRevision };
 const changed = Schema.Struct({ id: FactId, memoryRevision: savedRevision });
-const command = { version: '1', output: changed, error: Schema.Never } as const;
-export const saveFact = defineFeatureCommand({ ...command, localId: 'save-fact', input: Schema.Struct({
+/** Why a change named a fact it cannot change. Nothing was stored. */
+export const FactRefusal = Schema.Struct({
+  reason: Schema.Literals(['no-such-fact', 'forgotten', 'superseded', 'not-superseded', 'fact-changed', 'unsupported-host']),
+  message: Schema.String,
+});
+const command = { version: '1', output: changed, error: FactRefusal } as const;
+export const saveFact = defineFeatureCommand({ ...command, error: Schema.Never, localId: 'save-fact', input: Schema.Struct({
   ...content, tags: Schema.optionalKey(tags), citations: Schema.optionalKey(citationInputs), memoryRevision,
 }).check(fits) });
 // A replacement names every field, so leaving one out can never drop it silently.
@@ -112,10 +117,11 @@ export const searchMemory = defineFeatureOperation({
 });
 
 const tool = (localId: string, { localId: commandId, version }: { localId: string; version: string }, title: string,
-  description: string, effects: 'data' | 'host' = 'data') => ({
-  localId, access: 'command', domainId: factsDomain.localId, commandId, commandVersion: version, effects, title, description,
+  description: string) => ({
+  localId, access: 'command', domainId: factsDomain.localId, commandId, commandVersion: version, effects: 'data', title, description,
 } as const);
 const guard = 'Pass memoryRevision from memory-search or your last change. On conflict, search again before retrying.';
+const refuses = 'An ID that is unknown, forgotten or superseded is refused and nothing changes. ' + guard;
 export const factTools: readonly FeatureToolDeclaration[] = [{
   localId: searchMemory.localId, access: 'read', operationId: searchMemory.localId,
   title: 'Search project memory',
@@ -123,12 +129,12 @@ export const factTools: readonly FeatureToolDeclaration[] = [{
 }, tool('fact-save', saveFact, 'Save a project fact',
   `Save one lasting decision, constraint, convention or note for every thread in this project. Search first. ${guard} Optional citations: {type: "message", messageId, quote} with an exact quote, or {type: "file", path, worktree, digest} from the impact tool.`),
 tool('fact-edit', editFact, 'Edit a project fact',
-  `Correct a fact in place. Send the complete replacement: kind, statement, tags and citations. Earlier feedback stops counting. Use fact-supersede when the project changed its mind. ${guard}`),
+  `Correct a fact in place. Send the complete replacement: kind, statement, tags and citations. Earlier feedback stops counting. Use fact-supersede when the project changed its mind. ${refuses}`),
 tool('fact-supersede', supersedeFact, 'Supersede a project fact',
-  `Save a replacement fact and take the old one, named by id, out of search and recall. The old text stays readable. Send kind, statement, tags and citations. Returns the new id. ${guard}`),
+  `Save a replacement fact and take the old one, named by id, out of search and recall. The old text stays readable. Send kind, statement, tags and citations. Returns the new id. ${refuses}`),
 tool('fact-restore', restoreFact, 'Restore a superseded fact',
-  `Return a superseded fact to search and recall. Its replacement stays. A forgotten fact cannot be restored. ${guard}`),
+  `Return a superseded fact to search and recall. Its replacement stays. An ID that is unknown, forgotten or not superseded is refused and nothing changes. ${guard}`),
 tool('fact-forget', forgetFact, 'Forget a project fact',
-  `Permanently delete a fact and the copies T3 kept of it in recalled context. This cannot be undone. Prefer fact-supersede for a changed decision. T3 requires full access. Text already sent to a model cannot be recalled. ${guard}`, 'host'),
+  `Permanently delete a fact and the copies T3 kept of it in recalled context. This cannot be undone. Prefer fact-supersede for an outdated fact. A superseded fact can be forgotten too. Text already sent to a model cannot be recalled. An ID that is unknown or already forgotten is refused and nothing changes. ${guard}`),
 tool('fact-feedback', rateFact, 'Rate a project fact',
-  `Record whether a fact was helpful, unhelpful (misleading) or irrelevant (off-task). Pass its id and revision. Each thread has one vote per fact. Automatic recall skips a fact with more unhelpful than helpful votes. ${guard}`)];
+  `Record whether a fact was helpful, unhelpful (misleading) or irrelevant (off-task). Pass its id and revision. Each thread has one vote per fact. Automatic recall skips a fact with more unhelpful than helpful votes. An older revision is refused. ${refuses}`)];

@@ -1,6 +1,7 @@
 import { PLUGIN_OPERATION_MAX_BYTES } from '@t3tools/contracts';
 import {
-  implementFeatureDomainCommand, type FeatureDomainDecisionInput, type FeatureDomainImplementation, type FeatureDomainPlan,
+  implementFeatureDomainCommand, type FeatureDomainCommandDefinition, type FeatureDomainDecisionInput,
+  type FeatureDomainImplementation, type FeatureDomainPlan,
 } from '@t3tools/plugin-api/feature-domain';
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import {
@@ -18,16 +19,16 @@ import { citationSource, type Decision } from '../core/impact.ts';
 import { scan } from '../decisionSearch.ts';
 import { decisions } from '../impact.ts';
 import { readMessage } from '../messageRecord.ts';
-import { decisionCandidates, queryTokens } from '../recall/rank.ts';
+import { decisionCandidates, indexTerms, wordTerms } from '../recall/rank.ts';
 import { activeWorkspace, sameScope } from '../workspaceScope.ts';
 import {
-  editFact, FactRecord, factsCollection, factsDomain, forgetFact, MemoryItem, rateFact, restoreFact, saveFact, searchMemory,
+  editFact, FactRecord, type FactRefusal, factsCollection, factsDomain, forgetFact, MemoryItem, rateFact, restoreFact, saveFact, searchMemory,
   SettingsRecord, settingsKey, supersedeFact, SupersededRecord, setRecall, VoteRecord,
 } from './definition.ts';
 
 const collectionId = factsCollection.localId;
 const factKey = (id: string) => 'fact/' + id;
-// A forgotten ID stays taken. A late edit under it can never bring the fact back.
+// What is left of a forgotten fact, so that a late change can say why it was refused.
 const forgottenKey = (id: string) => 'forgotten/' + id;
 const supersededKey = (id: string) => 'superseded/' + id;
 const voteKey = (id: string, threadId: string) => `vote/${id}/${threadId}`;
@@ -37,6 +38,9 @@ export const factsStorage = {
   // T3 fails a whole page if this schema rejects one record. The reader decodes each record it uses.
   declaration: factsCollection, schema: Schema.Json, migrations: [],
 };
+
+const decodeFact = Schema.decodeUnknownOption(FactRecord);
+const decodeSuperseded = Schema.decodeUnknownOption(SupersededRecord);
 
 type Changes = FeatureProjectStorageWrite['changes'];
 const put = (key: string, value: FeatureProjectStorageJson) => ({ type: 'put', key, value } as const);
@@ -51,6 +55,33 @@ function plan<Value extends object>(
     projectWrites: [{ collectionId, mutationId, expectedRevision: memoryRevision, changes }],
   });
 }
+type Refusal = typeof FactRefusal.Type;
+/** Why the fact named by a change cannot take it, from the records that `factReads` asked for. */
+function refusal(
+  { id }: { readonly id: string }, records: FeatureDomainDecisionInput['records'], accepts: 'current' | 'superseded' | 'any',
+): Refusal | undefined {
+  if (!records) return { reason: 'unsupported-host', message: 'This T3 version cannot look up a fact before changing it. Nothing was changed. Update T3.' };
+  const [fact, superseded, forgotten] = records.map(({ record }) => record);
+  if (forgotten) return { reason: 'forgotten', message: `Fact ${id} was forgotten. Nothing was changed, and it cannot be brought back.` };
+  if (!fact) return { reason: 'no-such-fact', message: `No such fact: ${id}. Nothing was changed. Search by words to find the ID.` };
+  if (superseded && accepts === 'current') {
+    const by = Option.match(decodeSuperseded(superseded.value), { onNone: () => '', onSome: link => ' by ' + link.by });
+    return { reason: 'superseded', message: `Fact ${id} was superseded${by}. Nothing was changed. Use the current fact, or restore this one first.` };
+  }
+  if (!superseded && accepts === 'superseded')
+    return { reason: 'not-superseded', message: `Fact ${id} is not superseded, so there is nothing to restore. Nothing was changed.` };
+  return undefined;
+}
+const factReads = ({ id }: { readonly id: string }) =>
+  [factKey(id), supersededKey(id), forgottenKey(id)].map(key => ({ collectionId, key }));
+/** A change to one stored fact. T3 decides it again if the collection moves before the commit. */
+const changeFact = <Input extends { readonly id: string }, Output>(
+  definition: FeatureDomainCommandDefinition<Input, Output, Refusal>, accepts: 'current' | 'superseded' | 'any',
+  decide: (input: FeatureDomainDecisionInput<Input>) => Result.Result<FeatureDomainPlan, Refusal>,
+) => implementFeatureDomainCommand(definition, input => {
+  const refused = refusal(input.command, input.records, accepts);
+  return refused ? Result.fail(refused) : decide(input);
+}, { reads: factReads });
 const newId = ({ allocatedIds }: FeatureDomainDecisionInput) => allocatedIds[0]!.slice(-20);
 function record({ command, snapshot, logicalTime }: FeatureDomainDecisionInput<typeof saveFact.input.Type>) {
   const { threadId } = snapshot.scope;
@@ -64,29 +95,31 @@ function record({ command, snapshot, logicalTime }: FeatureDomainDecisionInput<t
 
 export const facts: FeatureDomainImplementation = {
   declaration: factsDomain, state: Schema.Struct({}), initialState: {}, events: [], tasks: [],
-  // T3 gives an agent's command neither stored records nor file access, so none of these reads before it writes.
   commands: [
     implementFeatureDomainCommand(saveFact, input => {
       const id = newId(input);
       return plan('save', input.command, { id }, [put(factKey(id), record(input))]);
     }),
-    implementFeatureDomainCommand(editFact, input => {
+    changeFact(editFact, 'current', input => {
       const { id } = input.command;
       return plan('edit', input.command, { id }, [put(factKey(id), record(input))]);
     }),
-    implementFeatureDomainCommand(supersedeFact, input => {
+    changeFact(supersedeFact, 'current', input => {
       const id = newId(input);
       return plan('supersede', input.command, { id },
         [put(factKey(id), record(input)), put(supersededKey(input.command.id), { by: id })]);
     }),
-    implementFeatureDomainCommand(forgetFact, ({ command }) => plan('forget', command, { id: command.id },
+    // Superseded text stays readable until it is forgotten, so forgetting has to reach it.
+    changeFact(forgetFact, 'any', ({ command }) => plan('forget', command, { id: command.id },
       [remove(factKey(command.id)), remove(supersededKey(command.id)), put(forgottenKey(command.id), {})],
       // Receipts hold a digest of the command and no text. Recalled context holds the statement itself.
       [{ type: 'context-source.erase', sourceId: factSourceId(command.id) }])),
-    implementFeatureDomainCommand(restoreFact, ({ command }) =>
+    changeFact(restoreFact, 'superseded', ({ command }) =>
       plan('restore', command, { id: command.id }, [remove(supersededKey(command.id))])),
-    implementFeatureDomainCommand(rateFact, ({ command: { id, revision, verdict, ...command }, snapshot }) =>
-      plan('rate', command, { id }, [put(voteKey(id, snapshot.scope.threadId), { revision, verdict })])),
+    changeFact(rateFact, 'current', ({ command: { id, revision, verdict, ...command }, snapshot, records }) =>
+      Option.exists(decodeFact(records?.[0]?.record?.value), fact => fact.revision === revision)
+        ? plan('rate', command, { id }, [put(voteKey(id, snapshot.scope.threadId), { revision, verdict })])
+        : Result.fail({ reason: 'fact-changed', message: `Fact ${id} is not at revision ${revision}. Nothing was changed. Read it again before rating it.` })),
     implementFeatureDomainCommand(setRecall, ({ command }) =>
       plan('set-recall', command, { recall: command.recall }, [put(settingsKey, { recall: command.recall })])),
   ],
@@ -96,8 +129,6 @@ export type Fact = typeof FactRecord.Type & {
   readonly id: string; readonly supersededBy: string | null;
   readonly feedback: { helpful: number; unhelpful: number; irrelevant: number };
 };
-const decodeFact = Schema.decodeUnknownOption(FactRecord);
-const decodeSuperseded = Schema.decodeUnknownOption(SupersededRecord);
 const decodeVote = Schema.decodeUnknownOption(VoteRecord);
 const decodeSettings = Schema.decodeUnknownOption(SettingsRecord);
 const maxPages = 256;
@@ -123,7 +154,7 @@ export const loadFacts = Effect.fn('TraceDecay.loadFacts')(function* () {
     complete = page.complete;
     if (!complete && !cursor) return yield* new FeatureProjectStorageError({ reason: 'invalid-record' });
   }
-  // Keys sort facts before what was forgotten. A list cut short cannot say which facts still stand.
+  // Keys sort facts before the links that supersede them. A list cut short cannot say which facts still stand.
   if (!complete) return yield* new FeatureProjectStorageError({ reason: 'unavailable' });
 
   let unreadable = 0;
@@ -139,7 +170,6 @@ export const loadFacts = Effect.fn('TraceDecay.loadFacts')(function* () {
   for (const [key, value] of records) {
     if (!key.startsWith('fact/')) continue;
     const id = key.slice('fact/'.length);
-    if (records.has(forgottenKey(id))) continue;
     const fact = decodeFact(value);
     const superseded = records.has(supersededKey(id)) ? decodeSuperseded(records.get(supersededKey(id))) : undefined;
     // An unreadable link still means superseded. Leave the fact out instead of recalling it.
@@ -210,7 +240,7 @@ export const memorySearch = implementFeatureOperation(searchMemory, Effect.fn('T
       ...known.map(fact => ({ note: fact.statement, path: fact.tags.join(' '), authoredAt: fact.savedAt, fact })),
       ...(id === undefined ? decided.items : []).map(decision => ({ ...decision, fact: undefined })),
     ].sort((a, b) => Date.parse(b.authoredAt) - Date.parse(a.authoredAt));
-    const matches = query === undefined ? all : decisionCandidates(queryTokens(query), all)
+    const matches = query === undefined ? all : decisionCandidates([...new Set(wordTerms(query))], all, indexTerms)
       ?.sort((a, b) => b.candidate.fts - a.candidate.fts).map(({ decision }) => decision);
     if (!matches) return yield* new FeatureProjectStorageError({ reason: 'invalid-record' });
 
