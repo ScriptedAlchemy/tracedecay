@@ -13,6 +13,7 @@ entry point to its tests.
 | --- | --- | --- |
 | Source, callers and tests | The reader checks checkout identity and verifies the bytes behind displayed evidence. Receiver-name suggestions cannot establish reachability. | A bounded reader owns native generations. LSP document revisions live only in the editor connection. |
 | Decisions | File impact, citation status, lexical matching, context selection and review use the same policies. | Standalone stores decisions by Git project in the selected private history file. T3 owns its project records and thread provenance. |
+| Project facts | T3 only. Search joins them with decisions. Automatic recall needs the project's opt-in and uses no model. | T3 owns the records, command receipts and delivery receipts. |
 | A file's change in Bramblewick | The worker compares exact Git blobs and working bytes. It runs none of the checkout's Git filters. | T3 adds recorded edits, linked PR checks and access. The page holds the lines only while its reads succeed. |
 | Places on the Bramblewick map | Both hosts settle a project's gate and land with the same rules. A settled place only gains an annex. | T3 stores each place with its own project, written by that project's worker. A standalone dashboard keeps places while it runs and settles its authorized checkouts in a fixed order. |
 | Conversations | Retrieval expands current, cited source revisions. A gap cannot stand in for an observed message. | Standalone binds consent and messages to the physical checkout, provider and session. T3 supplies thread events and consent. |
@@ -120,6 +121,11 @@ rebuilding the file clears those, and a plugin cannot rebuild T3's database.
 `t3 doctor` rebuilds it when it offers to reclaim database space. Backups and
 filesystem snapshots are not changed. The standalone history file has never
 held review answers.
+
+Forgetting a [project fact](README.md#project-memory) deletes its record and
+erases it from the context T3 stored for the project's threads. Command
+receipts hold a digest of a fact, never its text. The limits above on older
+copies in the database file, backups and filesystem snapshots apply here too.
 
 ### Existing installations
 

@@ -169,6 +169,9 @@ In a T3 conversation, open **Code impact and decisions** in the Agents panel. Su
 | `discover-delegation` | Finds local delegated threads. Follow `next` even when a path filter gives an empty page. |
 | `expand-delegation` | Reads one authorized descendant’s summary, cited history, repository list or edit evidence. [Follow an edit to its run](HOSTED-EVIDENCE.md). |
 | `decision-search` | Lists project decisions without a worker. A query requests native ranking, which requires filesystem read permission. A search reads up to 16 pages of 64 records at one project revision, ranks up to 128 lexical matches and returns up to 16 results. The response marks partial coverage when a limit cuts the search short. Stored citations have unverified file freshness. |
+| `memory-search` | Searches [project facts](#project-memory) and file decisions together, or reads one fact by ID. Checking a cited file requires filesystem read permission. |
+| `fact-save`, `fact-edit`, `fact-supersede`, `fact-restore`, `fact-feedback` | Change project facts. Each call needs a command ID and the memory revision it last read. |
+| `fact-forget` | Deletes a fact for good. T3 allows it only for an agent with full access. |
 | `thread-summary` | Reads the latest eligible cited summary of the current thread. Empty input. A read never starts generation. |
 | `thread-summary-history` | Search with `{ "query": "storage" }` or expand a cited run with `{ "runId": "…" }`. Only local reads in an authorized thread are supported. |
 | `compare-thread-activity` | Compares the local thread with one linked thread. Put the destination `environmentId` and `threadId` in the input. Each result carries its own revision and coverage. |
@@ -197,6 +200,26 @@ The host stores each new decision in the project `decisions` collection, separat
 Notes are saved as written, including any password in them. Thread summaries send the cited messages to the model unchanged.
 
 To remove a decision, choose **Retract decision**, check the path and note, then choose **Confirm retraction**. Cancel leaves the decision intact. A confirmed retraction removes the record, scrubs its source from stored context in the project’s existing threads and erases old command results linked to the project commit. Exact retries keep the v2 acknowledgement or report an erased result. If the outcome is unclear, use **Retry same retraction**. Starting with v8, retraction also clears assisted-review snapshots for that decision revision across threads in the same project. It cannot recall text already sent to a provider, remove independent copies in transcripts or summaries, or locate a historical receipt with no project commit.
+
+## Project memory
+
+A fact is a decision, constraint, convention or note that belongs to the whole project. It holds up to 12,000 characters, 16 tags and eight optional citations, within 48,000 bytes. A citation names a file by path, worktree and SHA-256, or quotes a message in a thread. Decisions about a file keep their own form and collection.
+
+In **Tools**, open **Project memory** to search facts and file decisions, or to add, edit and forget a fact. Agents use the tools listed above. **Edit** replaces the text in place and drops earlier feedback. **Supersede** saves a replacement and takes the old fact out of search and recall. **Restore** brings a superseded fact back and keeps its replacement.
+
+**Forget** is permanent. It deletes the record and erases the fact from the context T3 stored for this project's threads. A mark with the ID stays, so a late edit cannot bring the fact back. Text already sent to a model cannot be recalled. An agent without full access cannot forget a fact. It can supersede one, or you can forget it in the panel. Facts are saved as written, including any password in them.
+
+Every change names the memory revision its author last read. A retry with the same command ID returns the first result. A retry with a new command ID gets a conflict, so nothing is saved twice. T3 does not let an agent's command read stored records. A change to a mistyped ID therefore succeeds without touching a fact. Read the fact again to confirm a change.
+
+Search shows the state of each citation. `matching` and `changed` compare the source now. `other-worktree` cites a different checkout. `other-thread` means only the cited thread can check the message. `unavailable` means the source is gone or cannot be read. `unchecked` means a limit was reached: one search checks up to eight files for up to five seconds.
+
+### Automatic recall
+
+Automatic recall is off until you choose **Turn on automatic recall** for the project. T3 then adds up to four related facts, within 3,000 bytes, to a message you send from web or mobile that starts a turn. A fact must share at least three uncommon words with the message, or one long Chinese or Japanese term. No model takes part. Superseded facts, and facts with more unhelpful than helpful votes, are skipped. Long facts are cut and can be read by ID. File decisions keep their typed command.
+
+T3 checks the collection again just before sending. If a fact was forgotten or changed meanwhile, that turn goes out without recalled facts. Send exactly `tracedecay recalled` to see T3's delivery receipts for the conversation. They name each fact by ID and revision, never by text.
+
+Nothing learns facts automatically, curates them on a schedule or imports T3's own project memory.
 
 ## Review a decision
 
@@ -280,6 +303,7 @@ The remote exports Effect services for memory policy, fact search scoring, summa
 | --- | --- | --- |
 | Conversations, execution owners, request controls and PR links | T3 | The worker rereads the host. It can replace its entire `execution` collection. |
 | Cited decisions created in the panel | The plugin's `knowledge` command through T3 project storage | The separate `decisions` collection retains each revision, citation and originating thread ID after a thread disappears. |
+| Project facts, feedback and the recall setting | The plugin's `facts` commands through T3 project storage | The `facts` collection keeps them after a thread disappears. A release without the collection leaves it untouched. If a later release raises its minimum reader version, this one reports `incompatible`. |
 | Decision feedback and recommendations | T3 runs the plugin's commands and tasks | The project retains verdicts in `decision-feedback`. The thread's `decision-review` state holds the latest request or outcome. |
 | Cited thread summaries | T3 runs the plugin’s generation task | Reservations and publications remain in the project `summaries` collection. Only a current, verified publication is displayed. |
 | Historical fork facts and summaries | The original fork store | These records stay in their source store pending a verified import. The clean host does not open that database. |

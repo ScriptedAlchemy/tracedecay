@@ -9,6 +9,7 @@ import {
   hostedSummaryCollection, hostedSummaryDomain, hostedSummaryFinalization, hostedSummaryHistoryDefinition,
   hostedSummaryHistoryTool, hostedSummarySourceDefinition, readHostedSummary,
 } from './lcm/hostedDefinition.ts';
+import { factsCollection, factsDomain, factTools, searchMemory } from './facts/definition.ts';
 import { landCollection } from './land.ts';
 import { mapCollection } from './savedMaps.ts';
 import { comparePeerActivity, comparePeerActivityTool, readActivity, threadActivityTool } from './peerActivity.ts';
@@ -23,7 +24,7 @@ import { memoryPlanToken, memorySearchToken, summaryPlanToken, summaryReadToken 
 import { backgroundConsumerInventoryToken, backgroundConsumerPlanToken } from './backgroundConsumer.ts';
 
 export const recall = {
-  localId: 'recall', version: 3, order: 30, policy: 'optional', maxTokens: 1024,
+  localId: 'recall', version: 4, order: 30, policy: 'optional', maxTokens: 1024,
   phases: ['start', 'steer'], sessionTransition: '1',
 } as const;
 
@@ -50,8 +51,8 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     evidence: { version: '3', openIssues: true },
     projectWorkers: [projectWorker(resources), landWorker],
     projectStorage: [collection, decisions, hostedSummaryCollection, adoptionCollection.declaration, decisionFeedbackCollection,
-      decisionReviewReceiptCollection, landCollection, mapCollection],
-    domains: [decisionDomain, hostedSummaryDomain, decisionCurationDomain, decisionReviewDomain], contexts: [recall],
+      decisionReviewReceiptCollection, landCollection, mapCollection, factsCollection],
+    domains: [decisionDomain, hostedSummaryDomain, decisionCurationDomain, decisionReviewDomain, factsDomain], contexts: [recall],
     finalizations: [hostedSummaryFinalization],
     providedServices: [
       { localId: 'summary-plan', token: summaryPlanToken },
@@ -89,12 +90,12 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       localId: readHostedSummary.localId, descendantRead: true, access: 'read', operationId: readHostedSummary.localId,
       title: 'Read thread summary',
       description: 'Read the latest cited summary of this thread with empty input. Summaries require explicit opt-in. Check the state before using the result. This read never starts generation.',
-    }, discoverDelegationTool, { ...hostedSummaryHistoryTool, descendantRead: true }, threadActivityTool, comparePeerActivityTool],
+    }, discoverDelegationTool, { ...hostedSummaryHistoryTool, descendantRead: true }, threadActivityTool, comparePeerActivityTool, ...factTools],
     operations: [
       projectRepositories, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, boatChecks, readSquad, readImpact, readCode, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
       readActivity, comparePeerActivity, readHostedSummary, hostedSummarySourceDefinition,
       hostedSummaryHistoryDefinition, readDecisionCuration, readModelReview, generationModels,
-      readAdoptedDecisions, readAdoptedSummaries,
+      readAdoptedDecisions, readAdoptedSummaries, searchMemory,
     ].map(({ localId, version, scope, access }) => ({ localId, version, scope, access })),
     contributions: [
       { kind: 'workspace.panel', localId: 'agents', title: 'TraceDecay Agents', order: 30 },

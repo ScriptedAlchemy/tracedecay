@@ -11,6 +11,7 @@ import { readSymbolBench } from './residentBench.ts';
 import { readRecordedEdits } from './recordedEdits.ts';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
 import { AdoptedPanel } from './AdoptedPanel.tsx';
+import { FactsPanel } from './FactsPanel.tsx';
 import { FileRelationships } from './FileRelationships.tsx';
 import { ThreadLoom } from './loom/ThreadLoom.tsx';
 import type { ProjectSnapshot } from './loom/project.ts';
@@ -415,6 +416,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
     <div className="td-world-tools-content">
       {canInspect && <ImpactPanel scope={workspace.scope} actions={workspace.actions} inspectFile={inspect} work={current?.work ?? []} />}
       {canInspect && <SummaryPanel scope={workspace.scope} activity={workspace.activity} />}
+      {canInspect && <FactsPanel scope={workspace.scope} />}
       <AdoptedPanel scope={workspace.scope} activity={workspace.activity} />
       {canInspect && !notice && compaction && <p role="status" className="td-world-compaction">
         Provider compaction {compaction.status} · {compaction.provider ?? 'Provider unconfirmed'} · <time dateTime={compaction.updatedAt}>

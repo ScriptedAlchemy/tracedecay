@@ -2,7 +2,7 @@ import * as Schema from 'effect/Schema';
 import type { Decision } from '../core/impact.ts';
 import { scoreMatches } from '../lcm/read.ts';
 
-function terms(text: string) {
+export function terms(text: string) {
   return text.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [];
 }
 
@@ -16,7 +16,7 @@ export const DecisionQuery = Schema.String.check(Schema.isMaxLength(4096), Schem
   return count > 0 && count <= 64 && encoder.encode(value).length <= 4096;
 }));
 
-export function decisionCandidates<Item extends Decision>(tokens: readonly string[], decisions: readonly Item[]) {
+export function decisionCandidates<Item extends Pick<Decision, 'note' | 'path' | 'authoredAt'>>(tokens: readonly string[], decisions: readonly Item[]) {
   const documents = decisions.map(({ note, path }) => {
     const text = note + ' ' + path;
     const counts = new Map<string, number>();
