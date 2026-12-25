@@ -150,8 +150,6 @@ pub struct Reached {
     pub kind: String,
     pub visibility: String,
     pub hop: u32,
-    /// Uses of this name in the sample that no declaration could be bound to.
-    pub unresolved: u32,
 }
 
 struct Source<'a> {
@@ -618,18 +616,6 @@ impl GenerationIndex {
             None,
             control,
         )?;
-        let calls = !matches!(query.operation, Operation::References | Operation::Impact);
-        let mut unresolved = HashMap::<&str, u32>::new();
-        for row in self.unbound(control) {
-            let row = row?;
-            if calls && row.kind != RelationEdgeKindV1::Calls {
-                continue;
-            }
-            let name = row.reference_name.as_str();
-            // `value.name()` can use a function too, through a namespace.
-            let name = name.rsplit(['.', ':']).next().unwrap_or(name);
-            *unresolved.entry(name).or_default() += 1;
-        }
         let mut rows = Vec::with_capacity(walk.visited.len());
         for &node in &walk.visited {
             control.checkpoint()?;
@@ -641,10 +627,6 @@ impl GenerationIndex {
             rows.push((
                 id,
                 Reached {
-                    unresolved: unresolved
-                        .get(row.simple_name.as_str())
-                        .copied()
-                        .unwrap_or_default(),
                     path: path.to_owned(),
                     name: row.simple_name.clone(),
                     qualified_name: row.qualified_name.clone(),

@@ -1153,7 +1153,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, ...census }, depth);
         const followsUses = followed.has(code.operation) && ['matched', 'not-required'].includes(selection.state);
         const rows = followsUses && !untraced ? walked?.rows ?? (yield* native(reachedBy(code))) : undefined;
-        const gaps = rows && knownGaps(report, { selection, rows, stopped: walked?.walk?.stopped, depth, snapshot });
+        const gaps = rows && knownGaps(report, { selection, rows, stopped: walked?.walk?.stopped, depth, asked: code.depth, snapshot });
         const settled = rows && !gaps.length;
         if (selection.unresolvedImports) report.coverage.limitations.push(unresolvedImports);
         if (untraced) report.coverage.limitations.push(untracedTests);
@@ -1810,7 +1810,7 @@ const proven = 'This answer is complete. Every place in the checkout that holds 
 const foundRoute = 'This answer is complete. The route was found, so the rest of the checkout was not searched. There can be others.';
 
 /** Names what a walk already knows to be missing from an answer that follows uses. */
-function knownGaps(report, { selection, rows, stopped, depth, snapshot }) {
+function knownGaps(report, { selection, rows, stopped, depth, asked, snapshot }) {
   const gaps = [];
   if (stopped) gaps.push((stopped === 'time' ? `Time ran out after ${walkMs / 1000} seconds, before every use was followed. ` :
     'More declarations were reached than one answer follows. ') + 'Callers or tests may be missing.');
@@ -1821,6 +1821,10 @@ function knownGaps(report, { selection, rows, stopped, depth, snapshot }) {
     if (outside) gaps.push(`${outside} ${outside === 1 ? 'file uses' : 'files use'} these declarations outside any function. ` +
       'What depends on such a file was not followed.');
   }
+  // Tests can stand behind the last step. So can what a change reaches, unless the caller chose the number of steps.
+  const last = rows.filter(row => row.hop === depth && !testPath(row.path)).length;
+  if (last && (report.operation === 'tests' || (['impact', 'affected'].includes(report.operation) && !asked)))
+    gaps.push(`The answer goes ${depth} steps far, and ${last} ${last === 1 ? 'declaration' : 'declarations'} at the last step can have users of their own.`);
   if (!rows.length) gaps.push('No declaration stands there, so nothing was followed.');
   return gaps;
 }

@@ -88,7 +88,8 @@ which nearby files matter. It asks the word index, and goes on step by step:
 1. Read the file of the declaration.
 2. Ask the engine which declarations the walk has reached so far.
 3. Look up the files that hold their names, or the other names they are exported
-   under. Keep a file only if one of its imports, a barrel, a package name, its
+   under. A JavaScript file also has to hold the name of a module that leads
+   there, or it is not even read. Keep a file only if one of its imports, a barrel, a package name, its
    crate or its module can lead to the declaration. The engine still has to
    resolve every use before it becomes an edge.
 4. Add the files that such a path runs through: barrels, enclosing Rust modules,
@@ -104,37 +105,46 @@ declaration inside one of them.
 ### When an answer is complete
 
 `coverage.state` is `complete` only when that is proven. Finding uses proves
-nothing about the ones that were not found. So the reader looks at every place in
-the checkout that holds the name of a followed declaration, and each place needs an
-explanation: a relation that the answer shows, an import, a local variable of the
-same name, or another declaration that the name means there. Anything else makes
-the answer `partial`, and the first notes say why.
+nothing about the ones that were not found. So the rule fails safe: it does not
+list the ways in which a use can hide, but the few things that explain a mention.
 
-Only `callers`, `references`, `impact`, `tests`, `affected` and `path` can be
-`complete`, and only within the depth of the question. Every condition has to hold:
+1. **Every mention needs an explanation.** The word index holds the words of every
+   text file that Git lists: code, pages, settings, scripts, prose and vendored
+   copies. Each place where the name of a followed declaration stands, in a
+   call, a text, a comment or markup alike, has to be one of these:
+   - a relation that the engine resolved at exactly this place, or an import that
+     it resolved to a declaration;
+   - the own name of a declaration;
+   - a local variable within its scope, in TypeScript and Rust;
+   - a bare use in a file that declares the name itself at its top level;
+   - a closing tag or, when the question is about calls, only a type.
+2. **Nothing else can call the declaration.** It has no decorator, attribute or
+   annotation, apart from a few of Rust's own that call nothing. No value, base
+   class or trait leads to it. Nobody outside can import it: a package is private
+   (`"private": true`, or no name or version; `publish = false`, or no library;
+   no packaging metadata for Python), and an exported function has a user that is
+   no test. Its module is not passed on, listed or loaded as a whole.
+3. **Whatever was not seen counts as a use.** That goes for submodules, other
+   repositories inside this one, links that lead out of it, sparse checkouts,
+   unreadable files, ignored code outside the usual folders of tools, and for any
+   limit of time, files or steps.
 
-| What could hide a use | Condition | Otherwise the note says |
-| --- | --- | --- |
-| The question | It selects one declaration, or lines that hold one | the candidates, or that no declaration stands there |
-| Limits | No time, file, byte or name limit cut the walk or the answer | what was left out |
-| Files of the walk | Every file that can lead to the name was read and parsed in full | how many were left out, failed or parsed in part |
-| Calls that do not bind | No call of a followed name was left unbound in the files read, and no other file calls a method of that name | the names and counts |
-| Values | Each place in the files read is explained. A function that is passed on, stored or read is not, because whoever gets it can call it | the places |
-| Other names | No declaration is exported as a default or under another name | the names |
-| Files that were not read | A file that holds the name declares its own, or takes it from a module whose place is known. A computed `import()` or an unknown alias has no known place. In Rust, no other crate passes the crate on, and no manifest or `type` renames it | the files |
-| Dispatch | No followed declaration is a method that a trait, a base class or a value can call. A Rust method in a plain `impl` is allowed | the names |
-| Attributes | No attribute or decorator can hand the declaration to other code, as `#[napi]` does. A name in the text of an attribute counts as a use | the attributes |
-| Code without a name | From depth 2 on, no unnamed code was reached, since its users cannot be looked up | how many |
-| Code that is not indexed | No template, script without an extension, unreadable file or file over 1 MiB holds the name | the files |
-| Sparse checkouts | Every listed source file is on the disk | how many are not |
-| `references` and `impact` | No constant is read, no file loads a followed file or uses it outside any function, and the declaration's own file does not import it | the names and files |
+Everything else is `partial`. The first notes then name the open places with
+file, line and what stands there, so a caller can look at them. Many languages
+hardly ever get a complete answer. For example, a public Java method can always be
+called from elsewhere.
 
-A `path` that was found needs no proof that there is no other, so it only needs
-the first four conditions. The proof covers the files that Git lists outside
-vendored folders. Uses that exist only at run time, such as reflection or a name
-built from text, are never visible, and neither are users outside the checkout.
-`index.state` stays `partial`, because the index holds only the files of this
-question.
+Two things cannot be seen, and a complete answer says so: files that Git ignores,
+and names that code puts together at run time. The reader does look for parts of
+a name before or behind an underscore, as in `f"handle_{event}"`.
+
+A complete answer says one thing. `index.state` is `ready`, and the counts do not
+describe the files that the engine happened to read. A `path` that was found needs
+no proof that there is no other. Only `callers`, `references`, `impact`, `tests`,
+`affected` and `path` can be `complete`.
+
+`test/completeAnswers.test.mjs` asks one question about each of 283 small
+checkouts that somebody else wrote to break this rule.
 
 An answer can be at most 64 KiB. To keep every relation, the reader first drops
 unresolved calls that belong to the returned declarations, then repeated call
