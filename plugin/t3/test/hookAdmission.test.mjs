@@ -69,6 +69,7 @@ syncBuiltinESMExports();
 // Once a hook has opened the history, every Git command it starts hangs. A
 // hook that gives up on the lock runs Git again only to check a saved event.
 const gitHangsAfterOpen = 'data:text/javascript,' + encodeURIComponent(`
+import { basename } from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 const sqlite = process.getBuiltinModule('node:sqlite');
 const child = process.getBuiltinModule('node:child_process');
@@ -81,8 +82,8 @@ sqlite.DatabaseSync = class extends DatabaseSync {
     opened = true;
   }
 };
-child.execFile = (file, args, ...rest) => opened && file === 'git'
-  ? execFile('sleep', ['30'], ...rest) : execFile(file, args, ...rest);
+child.execFile = (file, args, ...rest) => opened && ['git', 'git.exe'].includes(basename(file).toLowerCase())
+  ? execFile(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], ...rest) : execFile(file, args, ...rest);
 syncBuiltinESMExports();
 `);
 

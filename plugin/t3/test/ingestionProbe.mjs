@@ -1,5 +1,6 @@
 import { subscribe } from 'node:diagnostics_channel';
 import { writeFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import { StatementSync } from 'node:sqlite';
 
 const work = { statements: 0, vmSteps: 0, git: 0, children: 0 };
@@ -15,7 +16,7 @@ for (const name of ['all', 'get', 'run']) {
 }
 subscribe('child_process', ({ process: child }) => child.once('spawn', () => {
   work.children++;
-  if (child.spawnfile === 'git') {
+  if (['git', 'git.exe'].includes(basename(child.spawnfile).toLowerCase())) {
     work.git++;
     work.firstGitMs ??= performance.now();
   }
