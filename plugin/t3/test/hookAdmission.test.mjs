@@ -25,7 +25,7 @@ async function fixture(t) {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-hook-admission-')));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const installed = await installStandalone(scratch, { withAddon: false });
-  const history = join(scratch, 'observations.sqlite');
+  const history = join(scratch, 'hook observations.sqlite');
   const root = join(scratch, 'checkout');
   execFileSync('git', ['init', '-q', '--template=', root], { env: installed.env });
   const conversation = (session, operation, fields = {}, file = history) => runCli(installed, scratch, 'conversation',
@@ -660,10 +660,11 @@ registerHooks({ load(url, context, next) {
 const sqlite = process.getBuiltinModule('node:sqlite');
 const { DatabaseSync } = sqlite;
 sqlite.DatabaseSync = class extends DatabaseSync {
-  constructor(file, ...rest) {
-    super(file, ...rest);
-    this.history = file.pathname === process.env.TRACEDECAY_HOOK_HISTORY;
-    this.markers = file.pathname === process.env.TRACEDECAY_HOOK_HISTORY + '.hooks';
+  constructor(...args) {
+    super(...args);
+    const file = this.location();
+    this.history = file === process.env.TRACEDECAY_HOOK_HISTORY;
+    this.markers = file === process.env.TRACEDECAY_HOOK_HISTORY + '.hooks';
   }
   exec(sql) {
     try {
