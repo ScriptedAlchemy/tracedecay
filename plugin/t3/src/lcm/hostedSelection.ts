@@ -1,11 +1,10 @@
 import type * as Effect from 'effect/Effect';
-import { maxSingleStepSources, maxSummarySources, type HostedSummaryRecord, type SummaryCoverage } from './hostedDefinition.ts';
+import { maxSingleStepSources, maxSummarySources, type HostedSummaryRecord } from './hostedDefinition.ts';
 import { planHostedSummary, workflowSourceBytes } from './hostedWorkflow.ts';
 import { citationKey, digest, type readRunSources, type Source } from './hostedEvidence.ts';
 
 type RunEvidence = NonNullable<Effect.Success<ReturnType<typeof readRunSources>>>;
 type SavedSources = Pick<typeof HostedSummaryRecord.Type, 'sources' | 'coverage' | 'verbatim' | 'citationFormat'>;
-type Coverage = typeof SummaryCoverage.Type;
 
 export function summaryExcerpt(text: string, end: number) {
   const split = end < text.length && (text.codePointAt(end - 1) ?? 0) > 0xffff;
@@ -118,10 +117,6 @@ function heldExcerpt(text: string, end: number) {
  *
  * Without `citationFormat` the digests and offsets describe the LF form of each message. That form is
  * checked, sliced and sent. The digest cannot show an edit that changed only line endings.
- *
- * No published release masked the text it hashed, so a changed digest is an edit. The one exception is a
- * record that counts `redactedMessages`: exactly that many whole messages may differ. It does not say which,
- * so an edit of the same length can hide behind a mask. A clipped message always has to match.
  */
 export function revalidateSummarySources(
   evidence: RunEvidence, { sources: citations, coverage, verbatim, citationFormat }: SavedSources,
@@ -133,27 +128,20 @@ export function revalidateSummarySources(
   const heldTexts = new Map(eligible.map(({ citation, text }) => [citation.itemId, text]));
   const sources: Source[] = [];
   const excerpts: Source[] = [];
-  let changed = 0;
   for (const saved of citations) {
     const full = byItem.get(saved.itemId);
     const held = heldTexts.get(saved.itemId);
     if (!full || held === undefined || saved.end > full.citation.end ||
         (sources.at(-1)?.citation.ordinal ?? -1) >= saved.ordinal) return null;
-    if (full.citation.digest !== saved.digest) {
-      if (verbatim || saved.end !== full.citation.end) return null;
-      changed++;
-    }
-    const { citation: live, text } = excerpt(full, saved.end);
-    const citation = { ...live, digest: saved.digest, key: saved.key };
-    if (citationKey(citation) !== saved.key || citationKey(saved) !== saved.key) return null;
+    if (full.citation.digest !== saved.digest) return null;
+    const { citation, text } = excerpt(full, saved.end);
+    if (citation.key !== saved.key || citationKey(saved) !== saved.key) return null;
     sources.push({ citation, text });
     excerpts.push({ citation, text: citationFormat === 'raw' ? text : heldExcerpt(held, text.length) });
   }
-  const { redactedMessages = 0 } = coverage;
-  if (changed !== redactedMessages) return null;
   if (sources[0]?.citation.messageId !== current.sources[0]?.citation.messageId ||
       sources.at(-1)?.citation.messageId !== current.sources.at(-1)?.citation.messageId) return null;
-  const liveCoverage: Coverage = { ...coverageFor(current, sources), ...(redactedMessages && { redactedMessages }) };
+  const liveCoverage = coverageFor(current, sources);
   // Summaries saved before this count was corrected also counted an omitted tool result as another
   // item. They stay valid: the saved numbers identify the summary and readers show the live ones.
   const savedCoverage = { ...liveCoverage, otherItems: liveCoverage.otherItems +
@@ -161,7 +149,7 @@ export function revalidateSummarySources(
   if (![liveCoverage, savedCoverage].some(counts => digest(counts) === digest(coverage))) return null;
   // A handoff needs every verified message, whole and from this thread's own user. The items
   // no summary can cite must all be work that `current.work` counts.
-  const complete = !liveCoverage.omittedMessages && !liveCoverage.clippedMessages && !liveCoverage.redactedMessages &&
+  const complete = !liveCoverage.omittedMessages && !liveCoverage.clippedMessages &&
     sources.every(source => source.citation.role !== 'agent' && source.citation.role !== 'tool');
   return { sources, excerpts, coverage, liveCoverage, handoff: complete ? current.work : null };
 }

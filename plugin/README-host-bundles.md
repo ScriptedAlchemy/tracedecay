@@ -42,7 +42,8 @@ printf '%s\n' '{"operation":"capture-grant","provider":"codex","sessionId":"your
   tracedecay . --history "$TRACEDECAY_HOOK_HISTORY" --conversation
 ```
 
-4. Submit a turn. Use `capture-status` with the same provider and session to check the cursor.
+4. Submit a turn. Use `capture-status` with the same provider and session to
+   [check that events arrive](#check-that-events-arrive).
    Use `recall` with `target: "messages"` to find the source IDs, then `expand` to read the cited text.
    Use `handoff` to see evidence gaps alongside published summaries.
 5. Use `capture-revoke` to stop recording. Revocation leaves earlier records in place.
@@ -53,6 +54,30 @@ For a direct delivery with a JSON receipt, use
 Host delivery omits `--history` and suppresses receipts so the host cannot treat them as model instructions.
 Kiro receives an empty JSON object on success. Failures return a nonzero exit code
 and a typed state on stderr in host mode, or stdout in receipt mode.
+
+### Check that events arrive
+
+A host can skip a hook without telling TraceDecay. Codex, for example, does not
+run a hook you have not approved, and `codex exec` prints nothing about it.
+Installing or updating a plugin can change a hook, so check again afterwards.
+
+Run `capture-status` before and after a turn. `enabled` only means that you
+granted capture. The cursor counts the events that arrived. If none ever has,
+the command says so on stderr. If the cursor stays the same after a turn
+
+- check that the host lists the TraceDecay hooks as enabled and approved
+- check that the host's `PATH` finds `tracedecay` and Node.js 26 or newer. An
+  older `node` earlier on the `PATH` stops the hook
+- check that `TRACEDECAY_HOOK_HISTORY` in the host's environment names the file
+  you granted
+- look for a hook error in the host. A hook that ran and failed prints its reason
+
+TraceDecay does not store when the last event arrived. A status check alone
+cannot show that a session which recorded events earlier has stopped.
+
+A hook that answers `retired-command` was registered by the Rust application.
+[Remove it](../docs/USER-GUIDE.md#upgrade-from-the-rust-application), then
+register the current one.
 
 ### Install the Pi extension
 

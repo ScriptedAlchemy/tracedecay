@@ -88,12 +88,6 @@ function repository(path) {
 // A checkout that is gone or replaced is null. A slow Git process proves neither, so its timeout is passed on.
 const lookup = path => repository(path).pipe(Effect.catchIf(error => !timedOutError(error), () => Effect.succeed(null)));
 
-export async function repositoryIdentity(path, signal = new AbortController().signal) {
-  const checkout = await Effect.runPromise(repository(path), { signal });
-  if (!checkout) throw new Error('Unavailable checkout');
-  return checkout.projectId;
-}
-
 function sameCommonDirectory(a, b) {
   return a.projectId === b.projectId;
 }
@@ -432,7 +426,8 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   const visible = rows
     .filter((row) => {
       if (!row.name || logicalPath(row.name))
-        return !branches || !search || [row.name, row.worktree].some(name => name?.toLowerCase().includes(search));
+        // The dashboard hides folder names, so a search there must not confirm one.
+        return !branches || !search || [row.name, standalone ? null : row.worktree].some(name => name?.toLowerCase().includes(search));
       partial = true;
       return false;
     })

@@ -195,8 +195,8 @@ importers:
         specifier: 4.2.2
         version: 4.2.2
       tla:
-        specifier: 0.0.22
-        version: 0.0.22
+        specifier: 0.0.25
+        version: 0.0.25
 
   dashboard:
     dependencies:
@@ -2228,8 +2228,8 @@ packages:
     resolution: {integrity: sha512-wXR/dYpcqKmfWpEdZjiKJOwCNFndD0DMnrW/cYjVGttEkBfVgcLFHoNrlj47mjOVic9yyNu65alsgF4NQyTa2g==}
     engines: {node: '>=12.0.0'}
 
-  tla@0.0.22:
-    resolution: {integrity: sha512-uQfnqeSJRuQrx47RytYnSRiyPpDk0AaV0y92c1+YB8H1eFX+PufhAMy5bCsnuogHrEtKE10LThpQFSq4l+pRKg==}
+  tla@0.0.25:
+    resolution: {integrity: sha512-4pRktdn5lJVjZ7phokLK6HGDwRgG6ZLIC9vDEMYgeDuf0U67zyNzXT4mC4WEMsdOdEZaMeroBlZdyAulZh8bpg==}
     hasBin: true
 
   tldts-core@7.4.18:
@@ -3993,7 +3993,7 @@ snapshots:
       fdir: 6.5.0(picomatch@4.0.7)
       picomatch: 4.0.7
 
-  tla@0.0.22:
+  tla@0.0.25:
     dependencies:
       '@typescript/typescript6': 6.0.2
 

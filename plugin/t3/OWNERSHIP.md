@@ -135,6 +135,7 @@ before retiring it. Stop its services and remove old hook registrations.
 The standalone application refuses native profiles and foreign databases.
 It leaves their bytes, receipts, tombstones and spools in place. It cannot
 read or selectively erase those records. There is no automatic import.
+See the [upgrade steps](../../docs/USER-GUIDE.md#upgrade-from-the-rust-application).
 The standalone history transfer commands cover Effect history only.
 
 ## Retired entry points

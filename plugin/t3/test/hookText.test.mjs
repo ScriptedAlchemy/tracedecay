@@ -186,5 +186,5 @@ test('a truncated frame, a refused frame and a failed write are told apart', asy
   await request({ ...session, operation: 'capture-revoke' });
   assert.equal((await deliver(frame)).reason, 'denied');
   await assert.rejects(Effect.runPromise(Effect.scoped(captureHistory(join(root, '..', 'absent.sqlite'), session,
-    Effect.succeed(checkoutId), () => assert.fail('must not be admitted')))), { reason: 'unavailable' });
+    Effect.succeed(checkoutId), { nativeRunId: undefined }, () => assert.fail('must not be admitted')))), { reason: 'unavailable' });
 });

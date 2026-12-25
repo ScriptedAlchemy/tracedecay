@@ -6,6 +6,14 @@ description: >
 runs:
   using: composite
   steps:
+    # pnpm 12 keeps its locks in /tmp/pnpm-*-<uid>, whatever TMPDIR says. The
+    # self-hosted Mac only lets a job use its own folder, so keep them there.
+    - name: Keep pnpm locks inside the job
+      if: runner.environment == 'self-hosted' && runner.os == 'macOS'
+      shell: bash
+      run: |
+        mkdir -p -m 700 "$RUNNER_TEMP/xdg-runtime"
+        echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg-runtime" >> "$GITHUB_ENV"
     - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       with:
         cache: true

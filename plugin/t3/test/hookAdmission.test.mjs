@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFileSync, existsSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -12,6 +12,7 @@ import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import { captureHook } from '../src/core/providerHook.ts';
 import { checkoutIdentity } from '../src/core/standaloneIdentity.ts';
+import { anonymousRun } from '../src/hookMarkers.ts';
 import { captureHistory, conversationHistory } from '../src/standaloneHistory.ts';
 import { installStandalone, runCli } from './standaloneFixture.mjs';
 
@@ -274,9 +275,10 @@ test('consent withdrawn or erased while the give-up check runs Git is denied, ne
   for (const operation of ['capture-revoke', 'erase']) {
     const session = { provider: 'codex', sessionId: 'withdrawn-' + operation };
     conversation(session, 'capture-grant');
-    const record = ({ cursor, consentRevision }) => ({ ...session, operation: 'record', runId: 'Stop:id:saved',
+    const runId = 'Stop:id:saved';
+    const record = ({ cursor, consentRevision }) => ({ ...session, operation: 'record', runId,
       revision: null, cursor, consentRevision, messages: [{ id: 'last_assistant_message', role: 'assistant', text: 'saved once' }] });
-    await Effect.runPromise(Effect.scoped(captureHistory(history, session, Effect.succeed(checkoutId), record)));
+    await Effect.runPromise(Effect.scoped(captureHistory(history, session, Effect.succeed(checkoutId), { nativeRunId: runId }, record)));
     const writer = new DatabaseSync(history);
     t.after(() => writer.isOpen && writer.close());
     writer.exec('BEGIN IMMEDIATE');
@@ -289,8 +291,9 @@ test('consent withdrawn or erased while the give-up check runs Git is denied, ne
       return checkoutId;
     }));
     // The delivery's deadline has passed, so it gives up at its first busy attempt.
-    const answer = await Effect.runPromise(Effect.scoped(captureHistory(history, session, checkout, record, undefined,
-      performance.now(), { runId: 'Stop:id:saved', answerBy: performance.now() + 60_000 })).pipe(Effect.flip));
+    const answer = await Effect.runPromise(Effect.scoped(captureHistory(history, session, checkout, {
+      nativeRunId: runId, deadline: performance.now(), answerBy: performance.now() + 60_000,
+    }, record)).pipe(Effect.flip));
     assert.equal(reads, 2, operation);
     assert.equal(answer.reason, 'denied', operation);
   }
@@ -347,9 +350,9 @@ test('a delivery follows successive writers through an exclusive lock and a rese
 
   const admitted = [];
   const saved = await Effect.runPromise(Effect.scoped(captureHistory(history, session, Effect.succeed(checkoutId),
-    ({ cursor, consentRevision }) => {
+    { nativeRunId: undefined }, ({ cursor, consentRevision, delivery }) => {
       admitted.push(cursor);
-      return { ...session, operation: 'record', runId: 'Stop:cursor:' + cursor, revision: null, cursor, consentRevision,
+      return { ...session, operation: 'record', runId: 'Stop:' + anonymousRun(cursor, delivery), revision: null, cursor, consentRevision,
         messages: [{ id: 'last_assistant_message', role: 'assistant', text: 'after both writers' }] };
     })));
   assert.deepEqual(admitted, [grant.cursor + 1]);
@@ -467,16 +470,17 @@ test('a pending hook follows writers that commit between journal checks', async 
   t.after(() => { clearInterval(commit); writer.close(); });
 
   const admitted = [];
+  const runId = 'Stop:id:pending';
   const saved = await Effect.runPromise(Effect.scoped(captureHistory(history, session, checkout,
-    ({ cursor, consentRevision }) => {
+    { nativeRunId: runId }, ({ cursor, consentRevision }) => {
       admitted.push(cursor);
-      return { ...session, operation: 'record', runId: 'Stop:id:pending', revision: null, cursor, consentRevision,
+      return { ...session, operation: 'record', runId, revision: null, cursor, consentRevision,
         messages: [{ id: 'last_assistant_message', role: 'assistant', text: 'after late writes' }] };
     })));
   assert.deepEqual(admitted, [grant.cursor + commits]);
   assert.equal(saved.cursor, grant.cursor + commits + 1);
   assert.equal(conversation(session, 'capture-status').cursor, saved.cursor);
-  assert.deepEqual(recalled(conversation, session, 'after late writes'), ['Stop:id:pending']);
+  assert.deepEqual(recalled(conversation, session, 'after late writes'), [runId]);
 });
 
 for (const [phase, lock] of [['initial', 'EXCLUSIVE'], ['extended', 'EXCLUSIVE'], ['extended', 'IMMEDIATE']]) {
@@ -502,8 +506,9 @@ for (const [phase, lock] of [['initial', 'EXCLUSIVE'], ['extended', 'EXCLUSIVE']
       renameSync(replacement, history);
     }, phase === 'initial' ? 100 : 2_050);
     t.after(() => clearTimeout(swap));
+    const runId = 'Stop:id:pending';
     const pending = Effect.runPromise(Effect.scoped(captureHistory(history, session, checkout,
-      ({ cursor, consentRevision }) => ({ ...session, operation: 'record', runId: 'Stop:id:pending',
+      { nativeRunId: runId }, ({ cursor, consentRevision }) => ({ ...session, operation: 'record', runId,
         revision: null, cursor, consentRevision,
         messages: [{ id: 'last_assistant_message', role: 'assistant', text: 'pending event' }] }))));
     if (phase === 'extended') setImmediate(() => {
@@ -556,11 +561,12 @@ test('a busy commit keeps the admitted observation until a short reader finishes
   t.after(() => reader.isOpen && reader.close());
   reader.exec('BEGIN; SELECT * FROM tracedecay_capture');
   const admitted = [];
+  const runId = 'PostToolUse:id:tool';
   const saved = await Effect.runPromise(Effect.scoped(captureHistory(history, session, Effect.succeed(checkoutId),
-    ({ cursor, consentRevision }) => {
+    { nativeRunId: runId }, ({ cursor, consentRevision }) => {
       admitted.push(cursor);
       if (admitted.length === 1) setImmediate(() => reader.close());
-      return { ...session, operation: 'capture-gap', runId: 'PostToolUse:id:tool',
+      return { ...session, operation: 'capture-gap', runId,
         revision: null, cursor, consentRevision, gap: 'source-unavailable' };
     })));
   assert.deepEqual(admitted, [grant.cursor]);
@@ -591,14 +597,15 @@ test('a history replaced during the last busy commit is reported as stale', asyn
   const { exec } = DatabaseSync.prototype;
   let commits = 0;
   t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
-    if (sql === 'COMMIT' && ++commits === 1) {
+    if (sql === 'COMMIT' && this.location() === history && ++commits === 1) {
       renameSync(history, original);
       renameSync(replacement, history);
     }
     return exec.call(this, sql);
   });
+  const runId = 'PostToolUse:id:tool';
   await assert.rejects(Effect.runPromise(Effect.scoped(captureHistory(history, session, checkout,
-    ({ cursor, consentRevision }) => ({ ...session, operation: 'capture-gap', runId: 'PostToolUse:id:tool',
+    { nativeRunId: runId }, ({ cursor, consentRevision }) => ({ ...session, operation: 'capture-gap', runId,
       revision: null, cursor, consentRevision, gap: 'source-unavailable' })))), { reason: 'stale' });
   assert.equal(commits, 1);
   t.mock.restoreAll();
@@ -629,22 +636,23 @@ test('interrupting an admitted capture before commit rolls back its cursor and r
     return root;
   });
   const controller = new AbortController();
-  const interrupted = Effect.runPromise(Effect.scoped(captureHistory(history, session, checkout, admit('first'))),
+  const interrupted = Effect.runPromise(Effect.scoped(captureHistory(history, session, checkout, { nativeRunId: 'first' }, admit('first'))),
     { signal: controller.signal });
   await Effect.runPromise(Deferred.await(writing));
   controller.abort();
   await assert.rejects(interrupted, /interrupt/i);
   assert.deepEqual(await execute({ ...session, operation: 'capture-status' }), grant);
-  const saved = await Effect.runPromise(Effect.scoped(captureHistory(history, session, Effect.succeed(root), admit('first'))));
+  const saved = await Effect.runPromise(Effect.scoped(
+    captureHistory(history, session, Effect.succeed(root), { nativeRunId: 'first' }, admit('first'))));
   assert.equal(saved.cursor, grant.cursor + 1);
   assert.deepEqual(admitted, [grant.cursor, grant.cursor]);
   // An admission must stay within the delivery's own session and capture operations.
   await assert.rejects(Effect.runPromise(Effect.scoped(captureHistory(history, session, Effect.succeed(root),
-    ({ cursor, consentRevision }) => ({ ...session, sessionId: 'other', operation: 'capture-gap', runId: 'x',
+    { nativeRunId: 'x' }, ({ cursor, consentRevision }) => ({ ...session, sessionId: 'other', operation: 'capture-gap', runId: 'x',
       revision: null, cursor, consentRevision, gap: 'source-unavailable' })))), { reason: 'invalid-input' });
   await execute({ ...session, operation: 'capture-revoke' });
   await assert.rejects(Effect.runPromise(Effect.scoped(captureHistory(history, session, Effect.succeed(root),
-    admit('after-revoke')))), { reason: 'denied' });
+    { nativeRunId: 'after-revoke' }, admit('after-revoke')))), { reason: 'denied' });
   assert.deepEqual(admitted, [grant.cursor, grant.cursor]);
 });
 
@@ -1158,4 +1166,106 @@ test('saving a lost native event later removes its gap', async t => {
   assert.deepEqual(recalled(conversation, session, 'late reply'), ['Stop:id:late']);
   assert.equal((await deliver({ ...event, turn_id: 'after' })).receipt.cursor, grant.cursor + 5);
   assert.deepEqual(conversation(session, 'capture-status').gaps, remaining);
+});
+
+for (const change of ['deleted', 'moved']) test(`a history ${change} after its consent was read gets no marker at the old path`, async t => {
+  const { root, scratch, history, conversation, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'gone-' + change };
+  conversation(session, 'capture-grant');
+  const { prepare } = DatabaseSync.prototype;
+  let changes = 0;
+  t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+    // The last read before the marker is written.
+    if (sql.startsWith('SELECT coalesce(max(sequence)') && this.location() === history && ++changes === 1) {
+      if (change === 'moved') renameSync(history, join(scratch, 'moved.sqlite'));
+      else rmSync(history);
+    }
+    return prepare.call(this, sql);
+  });
+  await assert.rejects(Effect.runPromise(Effect.scoped(captureHook(root, history, session.provider,
+    Buffer.from(JSON.stringify({ ...base, session_id: session.sessionId }))))));
+  assert.equal(changes, 1);
+  t.mock.restoreAll();
+  assert.equal(existsSync(history), false);
+  // An empty journal may remain. It must not describe the delivery.
+  assert.equal(pendingMarkers(history), 0);
+});
+
+test('an error after a marker commits does not report its saved event as lost', async t => {
+  const { root, history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'late-journal-error' };
+  const grant = conversation(session, 'capture-grant');
+  const { turn_id, ...event } = { ...base, session_id: session.sessionId, last_assistant_message: 'saved anyway' };
+  const { exec } = DatabaseSync.prototype;
+  let failures = 0;
+  t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    const result = exec.call(this, sql);
+    if (this.location() !== history + '.hooks') return result;
+    // The directory sync after the commit fails, and so does the later cleanup.
+    if (failures || sql === 'COMMIT') {
+      failures++;
+      if (this.isTransaction) exec.call(this, 'ROLLBACK');
+      throw Object.assign(new Error('disk I/O error'), { errcode: 1290 });
+    }
+    return result;
+  });
+  const saved = await Effect.runPromise(Effect.scoped(captureHook(root, history, session.provider, Buffer.from(JSON.stringify(event)))));
+  assert.equal(saved.cursor, grant.cursor + 1);
+  assert.ok(failures >= 1);
+  t.mock.restoreAll();
+  assert.equal(pendingMarkers(history), 1);
+  // The delivery's process has ended by the time the next hook looks.
+  const dead = spawn(process.execPath, ['-e', '']);
+  await once(dead, 'close');
+  const journal = new DatabaseSync(history + '.hooks');
+  try {
+    journal.prepare('UPDATE pending SET pid=?').run(dead.pid);
+  } finally {
+    journal.close();
+  }
+  assert.equal((await deliver({ ...event, turn_id: 'next' })).receipt.cursor, grant.cursor + 2);
+  assert.equal(conversation(session, 'capture-status').gaps, undefined);
+  assert.equal(pendingMarkers(history), 0);
+});
+
+test('the next hook of any session clears markers that a withdrawal left behind', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'withdrawn' };
+  const other = { provider: 'codex', sessionId: 'still-enabled' };
+  const waiting = { provider: 'codex', sessionId: 'also-enabled' };
+  for (const enabled of [session, other, waiting]) conversation(enabled, 'capture-grant');
+  await loseDelivery(history, deliver, { ...base, session_id: session.sessionId });
+  await loseDelivery(history, deliver, { ...base, session_id: waiting.sessionId });
+  const [first, second] = markers(history);
+  assert.notEqual(first.grantKey, second.grantKey);
+  const busy = new DatabaseSync(history + '.hooks');
+  try {
+    busy.exec('BEGIN IMMEDIATE');
+    assert.equal(conversation(session, 'capture-revoke').markerCleanup, 'pending');
+  } finally {
+    busy.close();
+  }
+  assert.equal(pendingMarkers(history), 2);
+  assert.equal((await deliver({ ...base, session_id: other.sessionId })).status, 0);
+  const left = markers(history);
+  assert.equal(left.length, 1, 'only the marker under a live grant stays');
+  assert.ok([first.id, second.id].includes(left[0].id));
+  // It still becomes a gap for its own session.
+  assert.equal((await deliver({ ...base, session_id: waiting.sessionId, turn_id: 'next' })).status, 0);
+  assert.equal(conversation(waiting, 'capture-status').gaps.length, 1);
+});
+
+test('a marker rollback journal that others can read is refused before use', { skip: process.platform === 'win32' }, async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'planted-journal' };
+  const grant = conversation(session, 'capture-grant');
+  await loseDelivery(history, deliver, { ...base, session_id: session.sessionId, turn_id: 'lost' });
+  const before = markers(history);
+  writeFileSync(history + '.hooks-journal', '');
+  chmodSync(history + '.hooks-journal', 0o644);
+  const saved = await deliver({ ...base, session_id: session.sessionId, turn_id: 'saved' });
+  assert.equal(saved.receipt.cursor, grant.cursor + 1, 'the event is saved without the journal');
+  assert.equal(readFileSync(history + '.hooks-journal', 'utf8'), '');
+  await rm(history + '.hooks-journal');
+  assert.deepEqual(markers(history), before);
 });

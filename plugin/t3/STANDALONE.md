@@ -235,6 +235,8 @@ have separate conversations. The following operations take a `runId`.
   `consentRevision` and `cursor`. Supply 1–24 unique message
   IDs with role `user` or `assistant`. Each text can have up to 24,000 UTF-16 units
   and must fit one 32,000-byte leaf including 128 bytes of framing.
+- A hook that sends a native event again with its text replaces a gap saved for
+  that event. It never replaces saved text or a redaction.
 - `capture-gap` records missing evidence under the same consent and cursor
   checks as `record`. Pass `runId`, `revision`, `consentRevision`, `cursor` and
   a `gap` of `source-unavailable`, `source-truncated` or `source-withheld`.
@@ -304,6 +306,7 @@ nor its recovery text quotes the event.
 | `storage-failed` | The accepted event could not be written | Yes, after checking free space and file access |
 | `cancelled` | The host stopped the hook | Yes. `stale` then means it had already committed |
 | `stale` | The event is already recorded, or the history changed meanwhile | Check `capture-status` first |
+| `retired-command` | The Rust application registered this hook. [Remove it](../../docs/USER-GUIDE.md#upgrade-from-the-rust-application) | No |
 | `denied`, `invalid-input` | No consent for this session and checkout, or an event this provider does not send | No |
 
 Hosts kill most hooks after five seconds. A hook stops waiting for other writers
@@ -321,13 +324,22 @@ including redactions. Each missing event advances the cursor once and appears
 as a `source-unavailable` gap with a `hook-lost:` run ID. If the same native
 event is saved later under that grant, the save redacts its gap. An event
 without a native ID carries its journal identifier in its run ID, so a saved
-event is recognized even if the journal was busy. `capture-status`
-lists up to 24 such gaps. `handoff` includes them in its usual recent window.
+event is recognized even if the journal was busy. An event lost under
+one grant and saved under a later one stays listed as a gap, because the two
+grants share no identifier. `capture-status` lists up to 24 such gaps.
+`handoff` includes them in its usual recent window.
 
 Replacing a grant invalidates its old markers immediately. If cleanup is
-busy, the command still returns the new enabled grant. Moving or replacing the
-file breaks the binding. Stop writers before moving a history and move its
-`.hooks` database with it. Keep each SQLite rollback journal with its database.
+busy, the command still returns the new enabled grant. The next hook that
+leaves a marker also removes those of every withdrawn grant, for example after
+a withdrawal was killed before its cleanup. Until then they show only times,
+process IDs and how many deliveries were pending. Someone who kept the old
+`consentRevision` could also check a guessed event ID against them. A hook
+leaves no marker if its history was deleted or moved in the meantime, but an
+empty `.hooks` file can remain.
+
+Moving or replacing the file breaks the binding. Stop writers before moving a
+history and move its `.hooks` database with it. Keep each SQLite rollback journal with its database.
 Cleanup only checks the current path. If you leave the marker database behind,
 its entries can remain indefinitely. Remove the old marker files once you
 have verified that no history still uses them.
@@ -344,7 +356,8 @@ then up to two more to clear the journal. The answer tells you what happened:
 
 Keep the `erased` count from the first result. A repeated `erase` counts only
 runs it erases itself, so it normally answers `0`. If cleanup stays pending
-while no hook runs, check that the `.hooks` file is a private regular file.
+while no hook runs, check that the `.hooks` file and any `.hooks-journal` are
+private regular files. Hooks save events but leave no markers until they are.
 A lone `.hooks-journal` also leaves cleanup pending. Restore the matching
 marker database before retrying, or remove the orphan after confirming that
 no process needs it for recovery.

@@ -84,6 +84,46 @@ test('standalone host launches and capture receipts survive fresh processes', as
     assert.deepEqual(await readFile(ledger), bytes);
   });
 
+  await t.test('capture-status says when no event has ever arrived', () => {
+    for (const provider of ['codex', 'claude']) {
+      const session = { provider, sessionId: 'silent-host' };
+      const consent = operation => {
+        const result = host(['.', '--history', history, '--conversation'], JSON.stringify({ ...session, operation }));
+        assert.equal(result.status, 0, result.stderr);
+        return result.stderr;
+      };
+      // A fresh grant has nothing to report yet. Status after a turn does.
+      assert.match(consent('capture-grant'), /unverified/);
+      assert.doesNotMatch(consent('capture-grant'), /No event/);
+      assert.match(consent('capture-status'), /No event.*PATH.*TRACEDECAY_HOOK_HISTORY/);
+      const event = { cwd: root, session_id: session.sessionId, hook_event_name: 'Stop', last_assistant_message: 'Done.' };
+      assert.equal(host(['.', '--hook', provider], JSON.stringify(event), { TRACEDECAY_HOOK_HISTORY: history }).status, 0);
+      assert.match(consent('capture-status'), /unverified/);
+      assert.doesNotMatch(consent('capture-status'), /No event/);
+      assert.equal(consent('capture-revoke'), '');
+      assert.equal(consent('capture-status'), '');
+    }
+  });
+
+  await t.test('a hook left by the Rust application is refused without blocking the host', () => {
+    // Hosts read exit status 2 as a decision to block the prompt or the stop.
+    for (const args of [['hook-codex-user-prompt-submit'], ['hook-stop'], ['hook-kimi-event', '--profile', 'x']]) {
+      const result = host(args, '{}', { TRACEDECAY_HOOK_HISTORY: history });
+      assert.equal(result.status, 1, args[0]);
+      assert.equal(result.stdout, '');
+      const { state, diagnostic } = JSON.parse(result.stderr);
+      assert.equal(state, 'retired-command');
+      assert.match(diagnostic.recovery, /Remove this hook/);
+    }
+    // A checkout may have such a name. Only a command that is refused anyway changes.
+    execFileSync('git', ['init', '-q', '--template=', join(root, 'hook-demo')], { env: installed.env });
+    const named = host(['hook-demo', '--history', history, '--conversation'],
+      JSON.stringify({ provider: 'local', sessionId: 'named', operation: 'capture-status' }));
+    assert.equal(named.status, 0, named.stderr);
+    assert.deepEqual(JSON.parse(named.stdout), { state: 'disabled', cursor: 0 });
+    assert.equal(named.stderr, '');
+  });
+
   await t.test('Pi lifecycle events record only gaps for the granted session', async () => {
     const session = { provider: 'pi', sessionId: 'pi-session' };
     const deliver = (event, session_id = session.sessionId) =>
