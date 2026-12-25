@@ -7,11 +7,12 @@ import { fileURLToPath } from 'node:url';
 // source tree that a hook may load, besides Node built-ins and effect. A new
 // import on the hook path must be added here on purpose. hookBoundary checks the
 // source, and package-standalone.mjs refuses a hook bundle that holds any other.
-export const hookSourceModules = [
-  'hook.mjs',
+export const captureModules = [
+  'hookCapture.mjs',
   'src/core/checkoutRoot.ts',
   'src/core/exitStatus.ts',
   'src/core/git.mjs',
+  'src/core/hookProviders.ts',
   'src/core/messageText.ts',
   'src/core/providerHook.ts',
   'src/core/standaloneIdentity.ts',
@@ -27,6 +28,9 @@ export const hookSourceModules = [
   'src/lcm/standaloneConversation.ts',
   'src/standaloneHistory.ts',
 ];
+// Without a history file a hook loads these alone, and not effect either.
+export const unconfiguredHookModules = ['hook.mjs', 'src/core/hookProviders.ts'];
+export const hookSourceModules = [...new Set([...unconfiguredHookModules, ...captureModules])];
 
 // A preload that writes every module URL the process resolves to TD_MODULE_LOG.
 export const moduleRecorder = 'data:text/javascript;base64,' + Buffer.from(`

@@ -4,7 +4,7 @@ import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { hookSourceModules, loadedModules, moduleRecorder } from './hookModules.mjs';
+import { hookSourceModules, loadedModules, moduleRecorder, unconfiguredHookModules } from './hookModules.mjs';
 import { installStandalone, runCli } from './standaloneFixture.mjs';
 
 const catalog = resolve(import.meta.dirname, '../../../tests/fixtures/packaged_host_events/codex.json');
@@ -24,11 +24,11 @@ async function fixture(t) {
     { input: JSON.stringify({ operation: 'capture-grant', provider: 'codex', sessionId: event.session_id }) });
   let runs = 0;
   // Runs the CLI as a host does and returns what it printed and which modules it loaded.
-  const command = (args, input = event) => {
+  const command = (args, input = event, env = { TRACEDECAY_HOOK_HISTORY: history }) => {
     const log = join(scratch, `modules-${runs++}.json`);
     const result = spawnSync(process.execPath, ['--import', moduleRecorder, installed.cli, ...args], {
       cwd: root, encoding: 'utf8', input: JSON.stringify(input), timeout: 30_000,
-      env: { ...installed.env, TRACEDECAY_HOOK_HISTORY: history, TD_MODULE_LOG: log },
+      env: { ...installed.env, ...env, TD_MODULE_LOG: log },
     });
     assert.ifError(result.error);
     return { status: result.status, stdout: result.stdout, stderr: result.stderr, modules: loadedModules(log, plugin) };
@@ -52,6 +52,26 @@ test('a hook loads only the hook modules, with or without a receipt', async t =>
   assert.equal(refused.status, 1);
   assert.equal(JSON.parse(refused.stderr).state, 'denied');
   assert.deepEqual(refused.modules, expected);
+});
+
+test('a hook without a history file refuses before it loads effect or the capture code', async t => {
+  const { root, command } = await fixture(t);
+  const expected = [...unconfiguredHookModules, 'standalone.mjs'].sort();
+  // An event larger than a pipe holds, which the host must still be able to write in full.
+  const large = { padding: 'x'.repeat(1 << 20) };
+  for (const [provider, env, input] of [['claude', {}], ['claude', {}, large], ['codex', {}], ['codex', { TRACEDECAY_HOOK_HISTORY: '' }]]) {
+    const refused = command([root, '--hook', provider], input, env);
+    assert.deepEqual([refused.status, refused.stdout], [1, '']);
+    const { state, diagnostic } = JSON.parse(refused.stderr);
+    assert.equal(state, 'denied');
+    if (provider === 'codex') assert.match(diagnostic.recovery, /set TRACEDECAY_HOOK_HISTORY/);
+    else assert.equal(diagnostic, undefined);
+    assert.deepEqual(refused.modules, expected);
+  }
+  // An unknown provider is still an invalid request, not a missing history.
+  const unknown = command([root, '--hook', 'unknown'], undefined, {});
+  assert.equal(unknown.status, 1);
+  assert.equal(JSON.parse(unknown.stderr).state, 'invalid-input');
 });
 
 test('any other use of --hook runs the full command, which reports usage errors as before', async t => {

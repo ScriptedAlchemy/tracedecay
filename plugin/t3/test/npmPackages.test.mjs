@@ -117,15 +117,15 @@ npmTest('a global install downloads one engine, runs no scripts and answers a re
   await forwardsEverything(join(modules, main, entry), join(dirname(engine), entry));
   assert.equal((await command('--help')).stdout.includes('tracedecay'), true);
   await assert.rejects(command('--no-such-option'), error => error.code === 2 && /^Usage: /.test(error.stderr));
-  // A hook loads the launcher and the engine package's hook bundle, nothing
-  // else. The launcher resolves the engine's manifest to check its version.
+  // Without a history file a hook loads the launcher and the engine package's
+  // hook bundle, nothing else. The launcher resolves the engine's manifest to check its version.
   const moduleLog = join(scratch, 'hook-modules.json');
   const hook = run(process.execPath, ['--import', moduleRecorder, join(modules, main, entry), query[0], '--hook', 'codex'],
     { ...options, env: { ...options.env, TD_MODULE_LOG: moduleLog } });
   hook.child.stdin.end('{}');
   await assert.rejects(hook, error => error.code === 1 && JSON.parse(error.stderr).state === 'denied');
   assert.deepEqual(loadedModules(moduleLog, modules),
-    [join(main, entry), relative(modules, engine), relative(modules, join(dirname(engine), 'plugin/t3/hook.mjs')), 'effect']
+    [join(main, entry), relative(modules, engine), relative(modules, join(dirname(engine), 'plugin/t3/hook.mjs'))]
       .map(path => path.replaceAll('\\', '/')).sort());
 });
 
