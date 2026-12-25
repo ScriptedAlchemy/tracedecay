@@ -1691,7 +1691,7 @@ function projectReport(checkoutPath, operation, languages, snapshot, current) {
     ];
   if (!indexed) limitations.push('This worker has no retained generation for this checkout.');
   if (stale) limitations.push('The checkout differs from the retained generation.');
-  if (coverage?.filesPartial) limitations.push(coverage.filesPartial + ' files have partial extraction.');
+  if (coverage?.filesPartial) limitations.push(partialExtraction(coverage.filesPartial, indexed.partialPaths, current));
   if (coverage?.edgeAbstentions) limitations.push(coverage.edgeAbstentions + ' parser relations could not be bound.');
   if (coverage?.testAttributionLimited) limitations.push('Native test attribution exceeded its work budget.');
   const filesListed = stale ? current.listed : snapshot.listed;
@@ -1782,13 +1782,23 @@ function factsCoverage(coverage, { notRead }) {
     notRead: [...coverage.notRead ?? [], ...notRead] } : coverage;
 }
 
+const shortPath = path => path.length > 128 ? '…' + path.slice(-127) : path;
+
+// Name the queried file first. The answer depends on it most.
+function partialExtraction(count, paths = [], { path, other }) {
+  const queried = name => name === path || name === other;
+  const named = [...paths].sort((a, b) => queried(b) - queried(a)).slice(0, 3).map(shortPath);
+  return `${count} ${count === 1 ? 'file has' : 'files have'} partial extraction, so some declarations or calls in ` +
+    `${count === 1 ? 'it' : 'them'} may be missing${named.length ? `: ${named.join(', ')}${count > named.length ? ', …' : ''}` : ''}.`;
+}
+
 // A world graph carries at most 16 limitations of 256 characters. Name a few
 // files and count the rest, so many omissions cannot invalidate the answer.
 function unreadLimitations({ notRead }) {
   const rows = notRead ?? [];
   const named = rows.length > 6 ? 5 : rows.length;
   const limitations = rows.slice(0, named).map(({ path, reason }) =>
-    `${path.length > 128 ? '…' + path.slice(-127) : path} was not read because ${reason}.`.slice(0, 256));
+    `${shortPath(path)} was not read because ${reason}.`.slice(0, 256));
   if (rows.length > named) limitations.push(`${rows.length - named} more files were not read.`);
   return limitations;
 }

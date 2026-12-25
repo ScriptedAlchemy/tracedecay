@@ -345,22 +345,24 @@ test('file limits preserve both neighboring declarations and explain omissions',
   const files = [
     { path: 'a.rs', source: 'pub fn before() {}' },
     { path: 'b.rs', source: ' '.repeat(1024 * 1024 + 1) },
-    { path: 'c.rs', source: 'fn crowded() { ' + 'unknown();\n'.repeat(9000) + '}' },
+    { path: 'c.rs', source: 'fn crowded() { ' + 'unknown();\n'.repeat(20_000) + '}' },
     { path: 'd.rs', source: 'pub fn after() {}' },
     { path: 'nested.swift', source: '/*'.repeat(5000) },
   ];
-  const { coverage } = await engine.index(files);
+  const { coverage, partialPaths } = await engine.index(files);
   assert.equal(coverage.filesListed, 5);
-  assert.equal(coverage.filesIndexed, 2);
+  assert.equal(coverage.filesIndexed, 3);
+  assert.deepEqual([coverage.filesPartial, partialPaths], [1, ['c.rs']]);
   const reasons = new Map(coverage.notRead.map(row => [row.path, row.reason]));
   assert.match(reasons.get('nested.swift'), /work limit/);
   assert.match(reasons.get('b.rs'), /1 MiB/);
-  assert.match(reasons.get('c.rs'), /facts.*budget/);
+  assert.equal(reasons.has('c.rs'), false);
   const facts = await engine.facts(false);
-  assert.deepEqual(facts.files.map(file => file.path).sort(), ['a.rs', 'd.rs']);
-  for (const name of ['before', 'after']) assert.ok(facts.symbols.some(row => row.name === name));
-  assert.equal(facts.unresolved.length, 0);
-  assert.equal((await engine.syntax('c.rs')).state, 'not-indexed');
+  assert.deepEqual(facts.files.map(file => file.path).sort(), ['a.rs', 'c.rs', 'd.rs']);
+  for (const name of ['before', 'crowded', 'after']) assert.ok(facts.symbols.some(row => row.name === name));
+  // The calls that fit are kept, from the start of the file.
+  assert.ok(facts.unresolved.length > 10_000 && facts.unresolved.length < 20_000);
+  assert.ok(Math.max(...facts.unresolved.map(row => row.startByte)) < 20_000 * 11);
 });
 
 test('deep Objective-C blocks spare neighboring files and can be repaired', async t => {
