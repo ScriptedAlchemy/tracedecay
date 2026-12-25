@@ -153,7 +153,7 @@ function Details({ scope }: { scope: Scope }) {
         </p>)}
         {item.type === 'fact' && writable && (forgetting?.id === item.id
           ? <div role="group" aria-label="Confirm forget">
-            <p>Forget this fact? This deletes it for the whole project and cannot be undone. Text already sent to a model cannot be recalled.</p>
+            <p>Forget this fact? This deletes it for the whole project and cannot be undone. Conversations where an agent saved or read it still show the text. Text already sent to a model cannot be recalled.</p>
             <button type="button" disabled={locked} onClick={() => change(forgetFact,
               { id: item.id, memoryRevision: answer.memoryRevision }, 'Fact forgotten.')}>Forget fact</button>{' '}
             <button type="button" autoFocus disabled={locked} onClick={() => setForgetting(undefined)}>Cancel</button>

@@ -135,6 +135,6 @@ tool('fact-supersede', supersedeFact, 'Supersede a project fact',
 tool('fact-restore', restoreFact, 'Restore a superseded fact',
   `Return a superseded fact to search and recall. Its replacement stays. An ID that is unknown, forgotten or not superseded is refused and nothing changes. ${guard}`),
 tool('fact-forget', forgetFact, 'Forget a project fact',
-  `Permanently delete a fact and the copies T3 kept of it in recalled context. This cannot be undone. Prefer fact-supersede for an outdated fact. A superseded fact can be forgotten too. Text already sent to a model cannot be recalled. An ID that is unknown or already forgotten is refused and nothing changes. ${guard}`),
+  `Permanently delete a fact and the copies T3 kept of it in recalled context. This cannot be undone. Prefer fact-supersede for an outdated fact. A superseded fact can be forgotten too. Conversations where a tool call saved or returned the text keep it in their history. Text already sent to a model cannot be recalled. An ID that is unknown or already forgotten is refused and nothing changes. ${guard}`),
 tool('fact-feedback', rateFact, 'Rate a project fact',
   `Record whether a fact was helpful, unhelpful (misleading) or irrelevant (off-task). Pass its id and revision. Each thread has one vote per fact. Automatic recall skips a fact with more unhelpful than helpful votes. An older revision is refused. ${refuses}`)];

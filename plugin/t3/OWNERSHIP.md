@@ -124,7 +124,9 @@ held review answers.
 
 Forgetting a [project fact](README.md#project-memory) deletes its record and
 erases it from the context T3 stored for the project's threads. Command
-receipts hold a digest of a fact, never its text. The limits above on older
+receipts hold a digest of a fact, never its text. T3's own conversation history
+keeps the text of any tool call that saved or returned the fact. The plugin
+cannot erase that history. The limits above on older
 copies in the database file, backups and filesystem snapshots apply here too.
 
 ### Existing installations

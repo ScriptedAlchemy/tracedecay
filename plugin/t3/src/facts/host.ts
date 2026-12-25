@@ -66,7 +66,7 @@ function refusal(
   if (!fact) return { reason: 'no-such-fact', message: `No such fact: ${id}. Nothing was changed. Search by words to find the ID.` };
   if (superseded && accepts === 'current') {
     const by = Option.match(decodeSuperseded(superseded.value), { onNone: () => '', onSome: link => ' by ' + link.by });
-    return { reason: 'superseded', message: `Fact ${id} was superseded${by}. Nothing was changed. Use the current fact, or restore this one first.` };
+    return { reason: 'superseded', message: `Fact ${id} was superseded${by}. Nothing was changed. Search for a current fact, or restore this one first.` };
   }
   if (!superseded && accepts === 'superseded')
     return { reason: 'not-superseded', message: `Fact ${id} is not superseded, so there is nothing to restore. Nothing was changed.` };
