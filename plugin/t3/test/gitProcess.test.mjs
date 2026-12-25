@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import childProcess from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
 import { getEventListeners } from 'node:events';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -10,7 +10,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import { TestClock } from 'effect/testing';
-import { captureProcess, runGit, windowsGit } from '../src/core/git.mjs';
+import { captureProcess, macosGit, runGit, windowsGit } from '../src/core/git.mjs';
 
 async function fixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-git-')));
@@ -185,5 +185,24 @@ test('Windows Git resolution uses the first absolute PATH entry containing git.e
   } finally {
     if (previous === undefined) delete process.env.PATH;
     else process.env.PATH = previous;
+  }
+});
+
+test('macOS Git resolution follows the selected developer directory and otherwise keeps the launcher', async t => {
+  const root = await fixture(t);
+  const link = join(root, 'xcode_select_link');
+  assert.equal(macosGit(link), 'git');
+  const directory = join(root, 'CommandLineTools');
+  await mkdir(join(directory, 'usr/bin'), { recursive: true });
+  await symlink(directory, link, 'junction');
+  assert.equal(macosGit(link), 'git');
+  await writeFile(join(directory, 'usr/bin/git'), '');
+  assert.equal(macosGit(link), join(directory, 'usr/bin/git'));
+});
+
+test('macOS starts the Git its launcher would start', { skip: process.platform !== 'darwin' }, () => {
+  for (const flag of ['--version', '--exec-path']) {
+    const answer = executable => execFileSync(executable, [flag], { env: {}, encoding: 'utf8' });
+    assert.equal(answer(macosGit()), answer('/usr/bin/git'), flag);
   }
 });
