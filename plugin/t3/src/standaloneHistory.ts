@@ -414,8 +414,7 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
       const after = yield* database(() => db.prepare(
         'SELECT coalesce(max(sequence), 0) AS n FROM tracedecay_exchanges WHERE scope=?').get(scope)?.n);
       if (typeof after !== 'number' || !Number.isSafeInteger(after)) return yield* invalidRecord();
-      marker = yield* markHook(file, identity, state.revision, nativeRunId, after).pipe(
-        Effect.catch(() => Effect.logDebug('Hook journal unavailable').pipe(Effect.as(undefined))));
+      marker = yield* markHook(file, identity, state.revision, nativeRunId, after, db);
     }
     yield* database(() => db.exec('END'));
   });
