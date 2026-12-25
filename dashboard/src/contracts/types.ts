@@ -385,19 +385,6 @@ export type AuthorityReceipt = {
   revalidated_at: UtcMicros;
 };
 
-export type AuthorizedRoot = {
-  locator: RegisteredRootLocatorV1 | null;
-  scope: ResolvedScope;
-};
-
-export type AuthorizedScopeSet = {
-  actor_id: ActorId;
-  digest: ManifestDigest;
-  revision: ScopeSetRevision;
-  roots: Array<AuthorizedRoot>;
-  scope_set_id: ScopeSetId;
-};
-
 export type AutomaticFactReceipt = {
   add_fact_request: ProjectMemoryFactAddRequest;
   applied_fact_id?: string | null | undefined;
@@ -419,30 +406,6 @@ export type AutomaticFactReceiptsPayloadV1 = {
 };
 
 export type AutomaticFactState = "applied" | "quarantined";
-
-export type AutomationCommittedReceiptV1 =
-  | {
-    kind: "automatic_fact";
-    receipt: MemoryAutomationFactReceiptV1;
-  }
-  | {
-    kind: "curation";
-    receipt: MemoryAutomationCurationReceiptV1;
-  }
-  | {
-    kind: "skill_writing";
-    receipt: AutomationExternalEffectReceiptV1;
-  }
-  | {
-    kind: "user_job_delivery";
-    receipt: AutomationExternalEffectReceiptV1;
-  };
-
-export type AutomationExternalEffectReceiptV1 = {
-  manifest_digest: ManifestDigest;
-  run_id: RunId;
-  task_key: string;
-};
 
 export type AutomationJob = {
   cooldown_secs?: number | null | undefined;
@@ -553,24 +516,6 @@ export type AutomationRunLedgerRecord = {
   validation_report?: unknown;
 };
 
-export type AutomationRunProblemV1 = {
-  committed_outer_result?: AutomationRunResultV1 | null | undefined;
-  committed_receipts: Array<AutomationCommittedReceiptV1>;
-  problem: ApplicationProblemEnvelope;
-  request_digest: ManifestDigest;
-  run_id: RunId;
-  scope: ResolvedScope;
-  task: AutomationTaskV1;
-};
-
-export type AutomationRunResultV1 = {
-  committed_receipts: Array<AutomationCommittedReceiptV1>;
-  request_digest: ManifestDigest;
-  run_id: RunId;
-  task: AutomationTaskV1;
-  terminal: AutomationRunTerminalV1;
-};
-
 export type AutomationRunRowV1 = {
   accepted_count: number;
   artifact_kinds: Array<string>;
@@ -602,24 +547,6 @@ export type AutomationRunsPayloadV1 = {
 };
 
 export type AutomationRunStatus = "failed" | "queued" | "running" | "skipped" | "succeeded";
-
-export type AutomationRunSummaryV1 = {
-  accepted_count: number;
-  rejected_count: number;
-  reviewed_count: number;
-  skipped_count: number;
-};
-
-export type AutomationRunTerminalV1 =
-  | {
-    status: "completed";
-    summary: AutomationRunSummaryV1;
-  }
-  | {
-    reason: AutomationSkipReasonV1;
-    status: "skipped";
-    summary: AutomationRunSummaryV1;
-  };
 
 export type AutomationSchedulerAvailabilityV1 = "automation_disabled" | "backend_disabled" | "backend_unconfigured" | "blocked_reset_required" | "configured" | "delegated_host" | "paused";
 
@@ -662,8 +589,6 @@ export type AutomationTaskStatusV1 = {
 export type AutomationTaskV1 = "combined_review" | "memory_curator" | "session_reflector" | "skill_writer" | "user_job";
 
 export type AutomationTrigger = "application" | "dashboard" | "host_receipt" | "manual_cli" | "manual_mcp" | "scheduler";
-
-export type BrainId = string;
 
 export type BudgetClass = "approaching_limit" | "exhausted" | "within_budget";
 
@@ -2195,28 +2120,6 @@ export type FactAssertionId = string;
 
 export type FactCategoryV1 = "code_area" | "decision" | "general" | "project" | "tool" | "user_pref";
 
-export type FactCommitDispositionV1 = "committed" | "idempotent_replay";
-
-export type FactCommitOwnerV1 =
-  | {
-    kind: "profile";
-  }
-  | {
-    kind: "project";
-    project_id: ProjectId;
-  };
-
-export type FactCommitReceiptV1 = {
-  active_assertion_id: FactAssertionId | null;
-  committed_event_ids: Array<FactEventId>;
-  disposition: FactCommitDispositionV1;
-  fact_id: FactId;
-  last_event_id: FactEventId;
-  owner: FactCommitOwnerV1;
-};
-
-export type FactEventId = string;
-
 export type FactId = string;
 
 export type FactMatchArmV1 = {
@@ -2278,11 +2181,6 @@ export type FactSearchGraphCoverageV1 =
 
 export type FactSearchGraphDegradationV1 = "budget_exhausted" | "conflict" | "deadline_exceeded" | "unavailable";
 
-export type FactStoreCurateRequestV1 = {
-  fact_review_limit: number;
-  min_confidence_millionths: number;
-};
-
 export type FactStoreCurateResultV1 = {
   request_digest: ManifestDigest;
   run_id: RunId;
@@ -2291,37 +2189,6 @@ export type FactStoreCurateResultV1 = {
 };
 
 export type FactStoreCurateStateV1 = "started";
-
-export type FeedbackCoverageV1 = "capped" | "known" | "partial" | "sampled" | "stale" | "unknown";
-
-export type FeedbackObservationDenominatorsV1 = {
-  delayed: number;
-  dropped: number;
-  eligible: number;
-  emitted: number;
-  incomplete_boots: number;
-  persisted: number;
-  retention_dropped: number;
-};
-
-export type FeedbackObservationReadModelV1 = {
-  coverage: FeedbackCoverageV1;
-  denominators: FeedbackObservationDenominatorsV1;
-  event_counts: Record<string, number>;
-  first_observed_at: UtcMicros | null;
-  last_observed_at: UtcMicros | null;
-  rejected_argument_groups: Array<FeedbackRejectedArgumentGroupV1>;
-  schema_version: number;
-  system_quality: FeedbackSystemQualityReadModelV1;
-  total_count: number;
-  watermark: FeedbackObservationWatermarkV1;
-};
-
-export type FeedbackObservationWatermarkV1 = {
-  observed_through: UtcMicros | null;
-  producer_boot_id: ManifestDigest | null;
-  producer_sequence: number | null;
-};
 
 export type FeedbackProximityAccessKindV1 = "read" | "write";
 
@@ -2434,44 +2301,12 @@ export type FeedbackProximityRelationV1 =
     warning_class: ProximityWarningClassV1;
   };
 
-export type FeedbackRejectedArgumentGroupV1 = {
-  argument: RejectedArgumentNameV1;
-  count: number;
-  error_class: RejectedArgumentErrorClassV1;
-  operation: string;
-  surface: RejectedArgumentSurfaceV1;
-};
-
 export type FeedbackScopeV1 = {
   branch_ref: string;
   head_commit_id: CommitId;
   project_id: ProjectId;
   repository_id: RepositoryId;
   worktree_id: WorktreeId;
-};
-
-export type FeedbackSystemMetricDenominatorV1 = "eligible_observations" | "eligible_source_families" | "latency_samples" | "outcome_observations" | "relevance_labels" | "returned_and_omitted_items" | "revocation_observations" | "stack_transition_observations";
-
-export type FeedbackSystemMetricKindV1 = "coverage" | "denial" | "diversity" | "latency" | "omission" | "relevance" | "revocation_propagation" | "stack_transitions" | "staleness";
-
-export type FeedbackSystemMetricUnavailableReasonV1 = "no_diversity_observations" | "no_eligible_observations" | "no_latency_samples" | "no_outcome_observations" | "no_relevance_labels" | "no_revocation_observations" | "no_stack_transition_observations" | "no_truncation_observations";
-
-export type FeedbackSystemMetricUnitV1 = "microseconds" | "ratio" | "transitions";
-
-export type FeedbackSystemMetricV1 = {
-  coverage: FeedbackCoverageV1;
-  denominator: number | null;
-  denominator_population: FeedbackSystemMetricDenominatorV1;
-  metric: FeedbackSystemMetricKindV1;
-  numerator: number | null;
-  unavailable_reason: FeedbackSystemMetricUnavailableReasonV1 | null;
-  unit: FeedbackSystemMetricUnitV1;
-  value: number | null;
-};
-
-export type FeedbackSystemQualityReadModelV1 = {
-  metrics: Array<FeedbackSystemMetricV1>;
-  schema_version: number;
 };
 
 export type FileOccurrenceId = string;
@@ -2522,10 +2357,6 @@ export type GraphNeighborsPayloadV1 = {
   edges_by_kind: Array<GraphKindCountV1>;
   limit: number;
   node_id: string;
-};
-
-export type GraphNodePayloadV1 = {
-  node: GraphNodeV1;
 };
 
 export type GraphNodeV1 = {
@@ -3031,202 +2862,6 @@ export type MemoryAlgebraStatusV1 = {
   name: string;
 };
 
-export type MemoryAutomationCurationAddDispositionV1 = "added" | "near_duplicate" | "possible_conflict";
-
-export type MemoryAutomationCurationLinkDispositionV1 = "already_linked" | "linked";
-
-export type MemoryAutomationCurationMergeV1 = {
-  commit_receipts: Array<FactCommitReceiptV1>;
-  content_updated: boolean;
-  deleted_loser_fact_ids: Array<FactId>;
-  input_digest: string;
-  operation_id: ProvenanceId;
-  winner_fact_id: FactId;
-};
-
-export type MemoryAutomationCurationOperationEffectV1 =
-  | {
-    closest_fact_id: FactId | null;
-    commit: FactCommitReceiptV1 | null;
-    disposition: MemoryAutomationCurationAddDispositionV1;
-    fact_id: FactId;
-    kind: "add";
-    similarity_millionths: number | null;
-  }
-  | {
-    commit: FactCommitReceiptV1 | null;
-    disposition: MemoryAutomationCurationLinkDispositionV1;
-    kind: "link_facts";
-    relation: MemoryAutomationCurationRelationV1;
-    source_fact_id: FactId;
-    target_fact_id: FactId;
-  }
-  | {
-    kind: "merge";
-    outcome: MemoryAutomationCurationMergeV1;
-  }
-  | {
-    commit: FactCommitReceiptV1;
-    fact_id: FactId;
-    kind: "normalize_tags";
-  }
-  | {
-    commit: FactCommitReceiptV1 | null;
-    disposition: MemoryAutomationCurationRemoveDispositionV1;
-    kind: "remove";
-    remaining_fact_count: number;
-    target_fact_id: FactId;
-  }
-  | {
-    commit: FactCommitReceiptV1;
-    fact_id: FactId;
-    kind: "update";
-    trust_delta_millionths: number;
-  };
-
-export type MemoryAutomationCurationReceiptV1 = {
-  canonical_digest: ManifestDigest;
-  receipt: MemoryAutomationCurationResultV1;
-};
-
-export type MemoryAutomationCurationRelationKindV1 = "contradicts" | "derived_from" | "supersedes" | "supports";
-
-export type MemoryAutomationCurationRelationProvenanceV1 = {
-  sanitization_receipt: SanitizationReceiptV1;
-  source_label: string;
-};
-
-export type MemoryAutomationCurationRelationV1 = {
-  confidence_millionths: number;
-  evidence_fact_ids: Array<FactId>;
-  kind: MemoryAutomationCurationRelationKindV1;
-  provenance: MemoryAutomationCurationRelationProvenanceV1;
-};
-
-export type MemoryAutomationCurationRemoveDispositionV1 = "already_removed" | "not_found" | "removed";
-
-export type MemoryAutomationCurationResultV1 = {
-  accepted_operations: number;
-  automation_run_id: RunId;
-  changed_fact_ids: Array<FactId>;
-  facts_added: number;
-  facts_linked: number;
-  facts_merged: number;
-  facts_removed: number;
-  facts_updated: number;
-  input_digest: string;
-  normalized_tags: number;
-  operation_effects: Array<MemoryAutomationCurationOperationEffectV1>;
-  operation_id: ProvenanceId;
-  owner: FactCommitOwnerV1;
-  replay_event_id: FactEventId | null;
-  replay_fact_id: FactId | null;
-};
-
-export type MemoryAutomationFactConflictSourceV1 = "apply_time_add_fact_diff";
-
-export type MemoryAutomationFactConflictValidationV1 = {
-  note: string;
-  source: MemoryAutomationFactConflictSourceV1;
-};
-
-export type MemoryAutomationFactDedupeValidationV1 = {
-  near_duplicate_threshold: number;
-  nearest: MemoryAutomationFactNearestMatchV1 | null;
-};
-
-export type MemoryAutomationFactDispositionV1 = "already_applied" | "applied" | "quarantined";
-
-export type MemoryAutomationFactEffectV1 =
-  | {
-    assertion_id: FactAssertionId;
-    event_id: FactEventId;
-    fact_id: FactId;
-    state: "applied";
-    target: MemoryAutomationFactTargetV1;
-  }
-  | {
-    reason: string;
-    state: "quarantined";
-  };
-
-export type MemoryAutomationFactEvidenceItemV1 = {
-  category: FactCategoryV1;
-  content: string;
-  entities?: Array<string> | null | undefined;
-  reason: string;
-  source_span: MemoryAutomationFactEvidenceSourceSpanV1;
-  tags?: Array<string> | null | undefined;
-  trust: MemoryAutomationFactEvidenceTrustV1;
-};
-
-export type MemoryAutomationFactEvidenceSourceSpanV1 = {
-  message_id?: string | null | undefined;
-  node_id?: string | null | undefined;
-  session_id?: string | null | undefined;
-  store_id?: number | null | undefined;
-};
-
-export type MemoryAutomationFactEvidenceTrustBucketV1 = "high" | "low" | "medium";
-
-export type MemoryAutomationFactEvidenceTrustV1 = number | MemoryAutomationFactEvidenceTrustBucketV1;
-
-export type MemoryAutomationFactEvidenceV1 = {
-  evidence_hash?: string | null | undefined;
-  item?: MemoryAutomationFactEvidenceItemV1 | null | undefined;
-  validation?: MemoryAutomationFactValidationV1 | null | undefined;
-};
-
-export type MemoryAutomationFactInputDigestV1 = string;
-
-export type MemoryAutomationFactNearestMatchV1 = {
-  canonical_fact_id: FactId;
-  category: FactCategoryV1;
-  score: number;
-};
-
-export type MemoryAutomationFactReceiptV1 = {
-  apply_id: ProvenanceId;
-  automation_run_id: RunId;
-  canonical_digest: ManifestDigest;
-  disposition: MemoryAutomationFactDispositionV1;
-  effect: MemoryAutomationFactEffectV1;
-  evidence: MemoryAutomationFactEvidenceV1;
-  owner: FactCommitOwnerV1;
-  recorded_at_micros: UtcMicros;
-  request: MemoryAutomationFactRequestV1;
-  state: MemoryAutomationFactStateV1;
-};
-
-export type MemoryAutomationFactRequestV1 = {
-  actor: ActorId | null;
-  category: FactCategoryV1;
-  content: string;
-  default_trust_millionths: number;
-  entities: Array<string>;
-  input_digest: MemoryAutomationFactInputDigestV1;
-  metadata: Record<string, unknown>;
-  operation_id: ProvenanceId;
-  sanitization_receipt: SanitizationReceiptV1;
-  source_label: string | null;
-  tags: Array<string>;
-};
-
-export type MemoryAutomationFactStateV1 = "applied" | "quarantined";
-
-export type MemoryAutomationFactTargetV1 = {
-  fact_id: FactId;
-  owner: FactCommitOwnerV1;
-};
-
-export type MemoryAutomationFactValidationStatusV1 = "accepted";
-
-export type MemoryAutomationFactValidationV1 = {
-  conflict: MemoryAutomationFactConflictValidationV1;
-  dedupe: MemoryAutomationFactDedupeValidationV1;
-  status: MemoryAutomationFactValidationStatusV1;
-};
-
 export type MemoryCategoryCountV1 = {
   category: string;
   count: number;
@@ -3630,33 +3265,6 @@ export type MultiRootContinuationV1 = {
   scope_set_digest: ManifestDigest;
 };
 
-export type MultiRootExecuteRequestV1 = {
-  continuation: MultiRootContinuationV1 | null;
-  operation: MultiRootOperationV1;
-  page: number;
-  scope_set_digest: ManifestDigest;
-  scope_set_id: ScopeSetId;
-  scope_set_revision: ScopeSetRevision;
-};
-
-export type MultiRootOperationV1 =
-  | {
-    kind: "feedback";
-    request: unknown;
-  }
-  | {
-    kind: "git";
-    request: unknown;
-  }
-  | {
-    kind: "impact";
-    request: unknown;
-  }
-  | {
-    kind: "query";
-    request: unknown;
-  };
-
 export type MultiRootQueryPageV1_for_AnyValue = {
   aggregate: ScopeOutcome_for_Array_of_AnyValue;
   continuation: MultiRootContinuationV1 | null;
@@ -3667,23 +3275,6 @@ export type MultiRootQueryPageV1_for_AnyValue = {
 };
 
 export type MultiRootQueryReadModelV1 = MultiRootQueryPageV1_for_AnyValue;
-
-export type MultiRootScopeSetCasRequestV1 = {
-  expected_revision: ScopeSetRevision | null;
-  roots: Array<RegisteredRootSelectorV1>;
-  scope_set_id: ScopeSetId;
-};
-
-export type MultiRootScopeSetCasResultV1 = {
-  scope_set: AuthorizedScopeSet | null;
-  status: MultiRootScopeSetCasStatusV1;
-};
-
-export type MultiRootScopeSetCasStatusV1 = "applied" | "conflict";
-
-export type MultiRootScopeSetReadRequestV1 = {
-  scope_set_id: ScopeSetId;
-};
 
 export type NodeRefV1 = {
   file_path: string;
@@ -3766,13 +3357,6 @@ export type PageState = {
 };
 
 export type PayloadAccessState = "ambiguous" | "deleted" | "eligible" | "quarantined" | "redacted" | "retention_expired" | "unavailable";
-
-export type PayloadDigestV1 = string;
-
-export type PayloadReferenceV1 = {
-  byte_len: number;
-  digest: PayloadDigestV1;
-};
 
 export type PerformanceComparisonReadModelV1 = {
   baseline_build: string | null;
@@ -3937,8 +3521,6 @@ export type ProjectsPayloadV1 = {
   truncated: boolean | null;
 };
 
-export type ProvenanceId = string;
-
 export type ProviderId = string;
 
 export type ProviderLatencyReadModelV1 = {
@@ -4013,17 +3595,6 @@ export type ReachabilityMeasurementV1 = {
 export type ReconciliationState = "failed" | "pending" | "reconciled";
 
 export type RefId = string;
-
-export type RegisteredRootLocatorV1 = {
-  canonical_root: string;
-  profile: SharedProfileStoreLocatorV1;
-  project_id: ProjectId;
-};
-
-export type RegisteredRootSelectorV1 = {
-  project_id: ProjectId;
-  root: string;
-};
 
 export type RejectedArgumentAnalyticsV1 = {
   coverage: MetricCoverageV1;
@@ -4248,22 +3819,6 @@ export type SafeDiagnostic = {
   code: string;
   message: string;
 };
-
-export type SanitizationReceiptId = string;
-
-export type SanitizationReceiptRefV1 = {
-  receipt_id: SanitizationReceiptId;
-  sanitizer_version: ComponentVersion;
-};
-
-export type SanitizationReceiptV1 = {
-  disposition: SanitizerDispositionV1;
-  payload: PayloadReferenceV1 | null;
-  receipt: SanitizationReceiptRefV1;
-  sensitivity: SensitivityV1;
-};
-
-export type SanitizerDispositionV1 = "accepted" | "quarantined" | "redacted" | "rejected";
 
 export type SavingsAccountingSummaryV1 = {
   available: boolean;
@@ -4506,8 +4061,6 @@ export type ScopeSetRevision = number;
 
 export type ScopeUnavailableReasonV1 = "authority_unavailable" | "root_missing" | "store_unavailable";
 
-export type SensitivityV1 = "non_sensitive" | "secret" | "sensitive" | "unclassified";
-
 export type SessionId = string;
 
 export type SessionRetrievalBudgetStageV1 = "candidate_read_exhausted" | "context_bytes" | "context_tokens" | "cursor_manifest_limit" | "estimator_version_mismatch" | "execution_work_exhausted" | "hydration_bytes" | "kernel_result_limit" | "participant_manifest_canonical_bytes" | "participant_manifest_participants" | "record_read_exhausted" | "request_candidate_bytes" | "request_context_bytes" | "request_hydration_bytes" | "request_hydration_limit" | "request_record_bytes" | "request_result_limit";
@@ -4532,12 +4085,6 @@ export type SettingsPayloadV1 = {
 export type SettingsValidationIssueV1 = {
   field: string;
   message: string;
-};
-
-export type SharedProfileStoreLocatorV1 = {
-  brain_id: BrainId;
-  profile_id: UserProfileId;
-  store_id: string;
 };
 
 export type SignificantTableGrowthSampleV1 = {
@@ -5047,8 +4594,6 @@ export type UnmountedFileV1 = {
 
 export type UseCaseId = string;
 
-export type UserProfileId = string;
-
 export type UserSettingsPatch = {
   expected_revision_id: string;
   extraction_timeout_secs?: number | null | undefined;
@@ -5088,13 +4633,6 @@ export type VerifiedDirectoryMeasurementV1 = {
   worktree_id: string;
 };
 
-export type VerifiedDirectoryParamsV1 = {
-  after: string | null;
-  directory: string;
-  graph_generation: string | null;
-  worktree_id: string | null;
-};
-
 export type VerifiedFileCallV1 = {
   authority: EdgeAuthorityV1;
   evidence_span: SourceSpan;
@@ -5115,11 +4653,6 @@ export type VerifiedFileMeasurementV1 = {
   symbols: Array<VerifiedFileSymbolV1>;
   unresolved_calls: Array<VerifiedFileUnresolvedCallV1>;
   worktree_id: string;
-};
-
-export type VerifiedFileParamsV1 = {
-  include_source: boolean;
-  path: string;
 };
 
 export type VerifiedFileSymbolV1 = {
