@@ -1376,6 +1376,57 @@ test('a branch that changes during a question never makes an answer complete wit
   assert.deepEqual([names(next), next.coverage.state], [['after', 'user'], 'complete']);
 });
 
+test('files that are edited during a question never make an answer complete without their callers', async t => {
+  const { root, run } = await monorepo(t, {
+    'package.json': '{ "private": true }\n',
+    'lib/s.ts': 'export function before() {}\n',
+    'lib/u.ts': "import { before } from './s';\nexport function user() { before(); }\n",
+  });
+  const { refresh } = native.WordIndex.prototype;
+  t.after(() => { native.WordIndex.prototype.refresh = refresh; });
+  native.WordIndex.prototype.refresh = async function (...args) {
+    native.WordIndex.prototype.refresh = refresh;
+    const view = await refresh.apply(this, args);
+    await writeFile(join(root, 'lib/s.ts'), 'export function after() {}\n');
+    await writeFile(join(root, 'lib/u.ts'), "import { after } from './s';\nexport function user() { after(); }\n");
+    return view;
+  };
+  const question = { operation: 'callers', symbol: { name: 'after', filePath: 'lib/s.ts' } };
+  const { coverage } = await run(question);
+  assert.equal(coverage.state, 'partial');
+  // The proof looks at the edited files itself, so it can name the place.
+  assert.ok(coverage.limitations[0].includes('lib/u.ts:1'), coverage.limitations[0]);
+  const next = await run(question);
+  assert.deepEqual([names(next), next.coverage.state], [['after', 'user'], 'complete']);
+});
+
+test('files that are edited while an answer is proven never make it complete', async t => {
+  const own = 'export function user() { return 1; }\n', from = "import { after } from './s';\n";
+  const { root, run } = await monorepo(t, {
+    'package.json': '{ "private": true }\n', 'lib/s.ts': 'export function after() {}\n',
+    'lib/v.ts': from + 'export function known() { after(); }\n', 'lib/u.ts': own,
+    'lib/w.ts': "function after() {}\nexport const w = () => after();\n",
+  });
+  const question = { operation: 'callers', symbol: { name: 'after', filePath: 'lib/s.ts' } };
+  assert.equal((await run(question)).coverage.state, 'complete');
+  const { account } = native.CodeEngine.prototype;
+  t.after(() => { native.CodeEngine.prototype.account = account; });
+  // One file gets the name, and the other one had it already.
+  for (const file of ['lib/u.ts', 'lib/w.ts']) {
+    native.CodeEngine.prototype.account = async function (...args) {
+      native.CodeEngine.prototype.account = account;
+      const found = await account.apply(this, args);
+      await writeFile(join(root, file), from + 'export function late() { after(); }\n');
+      return found;
+    };
+    const { coverage } = await run(question);
+    assert.equal(coverage.state, 'partial', file);
+    assert.equal(coverage.limitations[0], 'Files that hold one of these names changed during the search. Ask again.');
+    const next = await run(question);
+    assert.deepEqual([names(next).filter(name => name === 'late').length, next.coverage.state], [file === 'lib/u.ts' ? 1 : 2, 'complete']);
+  }
+});
+
 test('a question with time reads the files that a slow one before it left out', async t => {
   const padding = ('// ' + 'x'.repeat(76) + '\n').repeat(2500), numbers = [0, 1, 2, 3];
   const { run } = await monorepo(t, {

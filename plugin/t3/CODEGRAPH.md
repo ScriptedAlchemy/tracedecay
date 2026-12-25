@@ -128,7 +128,9 @@ list the ways in which a use can hide, but the few things that explain a mention
    unreadable files, ignored code outside the usual folders of tools, and for any
    limit of time, files or steps.
 4. **It is one state of the checkout.** HEAD has to stay the same from before the
-   files are listed until the proof ends, or the question is `unavailable`.
+   files are listed until the proof ends, or the question is `unavailable`. If a file
+   that the proof read, or that holds one of the names, was edited meanwhile, the
+   answer is `partial`.
 
 Everything else is `partial`. The first notes then name the open places with
 file, line and what stands there, so a caller can look at them. Many languages

@@ -9,7 +9,7 @@ import { join, posix, relative } from 'node:path';
 import * as Effect from 'effect/Effect';
 import { git } from './git.mjs';
 import { leadsTo, nearest, usesOf } from './nameUses.mjs';
-import { source, testPath } from './workerSources.mjs';
+import { source, stampsOf, testPath } from './workerSources.mjs';
 
 const mostHolders = 400, placesShown = 10;
 /** Files whose bytes can spell a name only by chance. */
@@ -19,6 +19,7 @@ const known = /(?:^|\/)(?:node_modules|bower_components|target|dist|build|out|ou
 /** Python and JavaScript that lists or runs what a module holds. */
 const reflects = { script: /\beval\s*\(|\bnew\s+Function\b/, '.py': /\b(?:globals|locals|vars|eval|exec|dir)\s*\(|__dict__|\bsys\.modules\b|\binspect\./ };
 
+export const changedMeanwhile = 'Files that hold one of these names changed during the search. Ask again.';
 const files = count => `${count} ${count === 1 ? 'file' : 'files'}`;
 const short = path => path.length > 128 ? '…' + path.slice(-127) : path;
 const list = (rows, most = 5) => rows.slice(0, most).map(short).join(', ') + (rows.length > most ? `, … and ${rows.length - most} more` : '');
@@ -79,7 +80,10 @@ const handedOn = Effect.fn('TraceDecay.modulesHandedOn')(function* (homes, barre
   const leads = yield* leadsTo([...scripts, ...barrels.filter(isScript)], { listed, read });
   const python = others.map(path => posix.basename(path) === '__init__.py' ? posix.basename(posix.dirname(path)) : posix.basename(path, '.py'));
   for (const path of holders(python)) if (path.endsWith('.py')) found.add(path);
-  for (const path of holders([...leads.names])) if (isScript(path) && leads.from(path, (yield* read(path)) ?? '')) found.add(path);
+  for (const path of holders([...leads.names])) {
+    const text = isScript(path) ? yield* read(path) : '';
+    if (text === undefined || leads.from(path, text)) found.add(path);
+  }
   return [...found];
 });
 
@@ -88,9 +92,10 @@ const handedOn = Effect.fn('TraceDecay.modulesHandedOn')(function* (homes, barre
  * declarations whose users the answer shows, `sample` the files that it read,
  * and `explain` asks the engine about every place of a name in them and in others.
  */
-export const openEnds = Effect.fn('TraceDecay.openEnds')(function* ({ root, followed, walk, sample, uses, explain, budget }) {
+export const openEnds = Effect.fn('TraceDecay.openEnds')(function* ({ root, followed, walk, sample, uses, explain, still, budget }) {
   const { listed, nested, read, tier, once, memo } = uses, gaps = [];
-  const words = yield* uses.everyWord(budget);
+  const every = yield* uses.everyWord(budget), asked = new Set();
+  const words = { ...every, holders: names => { for (const name of names) asked.add(name); return every.holders(names); } };
   if (words.pending) return [`There was no time to search ${files(words.pending)} for other uses. Ask again to continue.`];
 
   // The index knows words. The parts of a name around a `$` are words of their own.
@@ -101,7 +106,13 @@ export const openEnds = Effect.fn('TraceDecay.openEnds')(function* ({ root, foll
   const opaque = [...words.leftOut, ...words.data].filter(path => !media.test(path));
   const kind = path => tier(path) * 4 + (source(path) ? 0 : /\.(?:mdx?|txt|rst|adoc)$/i.test(path) ? 2 : 1);
   const others = [...holding, ...opaque].filter(path => !sampled.has(path)).sort((a, b) => kind(a) - kind(b) || (a < b ? -1 : 1));
-  const account = yield* explain(others.slice(0, mostHolders));
+  const looked = others.slice(0, mostHolders), stamps = yield* stampsOf(root, looked);
+  const account = yield* explain(looked);
+  // A file that cannot be read here can hold anything.
+  const matches = Effect.fn(function* (path, test) {
+    const text = yield* read(path);
+    return text === undefined || test(text);
+  });
 
   if (account.truncated) gaps.push('More declarations were reached than one walk follows.');
   const { places, declarations } = account;
@@ -139,12 +150,12 @@ export const openEnds = Effect.fn('TraceDecay.openEnds')(function* ({ root, foll
   const joints = [...new Set(parts)].map(part => [part, new RegExp(part.endsWith('_') ? `(?<!\\w)${part}(?:["'\`{$%<#]|\\s*##|\\s+\\$)` : `(?:["'\`}>\\])s]|##\\s*|\\$\\w+\\s+)${part}(?!\\w)`)]);
   const built = new Set();
   for (const [at, found] of words.holders(joints.map(([part]) => part)).entries())
-    for (const path of found.keys()) if (joints[at][1].test((yield* read(path)) ?? '')) built.add(path);
+    for (const path of found.keys()) if (yield* matches(path, text => joints[at][1].test(text))) built.add(path);
   // Markup can write `PriceTag` as `price-tag`.
   for (const tag of names.filter(name => /^[A-Z][a-z0-9]+[A-Z]/.test(name)).map(kebab)) {
     const found = words.holders(tag.split('-')).map(found => new Set(found.keys()));
     for (const path of found.reduce((a, b) => a.intersection(b)))
-      if (/\.(?:vue|html?|cshtml|razor|php|twig|erb|astro|svelte)$/i.test(path) && ((yield* read(path)) ?? '').includes('<' + tag)) built.add(path);
+      if (/\.(?:vue|html?|cshtml|razor|php|twig|erb|astro|svelte)$/i.test(path) && (yield* matches(path, text => text.includes('<' + tag)))) built.add(path);
   }
   if (built.size) gaps.push(`${files(built.size)} can put one of these names together: ${list([...built])}.`);
 
@@ -154,5 +165,6 @@ export const openEnds = Effect.fn('TraceDecay.openEnds')(function* ({ root, foll
   const whole = yield* handedOn(homes, barrels, { ...uses, words });
   if (whole.length) gaps.push(`These files pass on or list whole modules, so what they use has no name there: ${list(whole)}.`);
   gaps.push(...yield* unlisted(root, { listed, nested, links: words.links }));
+  if (!gaps.length && !(yield* still(asked, new Map(looked.map((path, i) => [path, stamps[i]]))))) gaps.push(changedMeanwhile);
   return gaps.map(gap => gap.slice(0, 2000));
 });

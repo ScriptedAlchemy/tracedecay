@@ -26,9 +26,9 @@ import { acquireReader, readerIdleTime } from './src/core/standaloneQuerySession
 import { physicalPath, physicalPathSync } from './src/core/checkoutRoot.ts';
 import { git } from './src/core/git.mjs';
 import { readFileChange, readProposal } from './src/core/fileChange.mjs';
-import { openEnds } from './src/core/proof.mjs';
+import { changedMeanwhile, openEnds } from './src/core/proof.mjs';
 import { capture, captureWalk, digest, extensions, largerThanSample, logicalPath, nameScorer, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
-  source, stillSample, testPath, verified } from './src/core/workerSources.mjs';
+  source, stillSample, stillUses, testPath, verified } from './src/core/workerSources.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
@@ -1161,7 +1161,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         if (settled && !routed) gaps.push(...yield* prove({ code, asked, rows, depth, walk: walked?.walk, files: checked.files, native, memo }));
         const complete = settled && !gaps.length;
         // The proof read files outside the sample. They have to belong to the same commit.
-        if (complete && !routed && !(yield* confirmSample(memo.get('listing').head, checked.files))) return unavailable;
+        if (settled && !routed && (complete || gaps.includes(changedMeanwhile)) &&
+          !(yield* confirmSample(memo.get('listing').head, checked.files))) return unavailable;
         report.coverage.limitations.unshift(...gaps ?? []);
         while (limit > 0) {
           const rendered = fitAnswer(renderSelection(selection, report, checked, limit,
@@ -1222,9 +1223,10 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     // The files of the answer were just read and checked. Nothing here opens them again.
     const sample = files.map(file => ({ ...file, source: file.source.toString() }));
     for (const file of sample) memo.set(file.path, file);
-    const uses = yield* openUses(root, walk?.starts ?? [...new Set(rows.filter(row => row.hop === 0).map(row => row.path))], { editorDocuments, api, memo });
+    const starts = walk?.starts ?? [...new Set(rows.filter(row => row.hop === 0).map(row => row.path))];
+    const uses = yield* openUses(root, starts, { editorDocuments, api, memo });
     const { selector, filter } = walkSelector(code);
-    return yield* openEnds({ root, followed, walk, sample, uses, budget, explain: others => native(engine => engine.account(code.operation, depth,
+    return yield* openEnds({ root, followed, walk, sample, uses, budget, still: stillUses(root, starts, uses, { editorDocuments, api }), explain: others => native(engine => engine.account(code.operation, depth,
       sample.map(({ path, source }) => ({ path, source })), root, others, selector.filePath, selector.name, filter)) });
   });
 
