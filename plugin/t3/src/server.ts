@@ -30,6 +30,7 @@ import { codeLineage } from './lineage/host.ts';
 import { delegationDiscovery } from './delegation/discover.ts';
 import { expandDelegation } from './delegation/expand.ts';
 import { decisionContext } from './context.ts';
+import { facts, factsStorage, memorySearch } from './facts/host.ts';
 import { announceLand, keepLand, landStorage, readLand } from './land.ts';
 import { keepMaps, mapStorage, readPlaced, savedMapOf } from './savedMaps.ts';
 import { decisionReview, decisionReviewReceiptStorage, modelReviewReader } from './curation/assist.ts';
@@ -933,14 +934,14 @@ const modelChoices = implementFeatureOperation(generationModels, Effect.fn('Trac
 export const featurePlugin = {
   ...identity, target: 'node',
   providedServices: [summaryPlanner, summaryReader, memoryPlanner, memorySearcher, backgroundConsumerInventoryImplementation, backgroundConsumerPlanImplementation],
-  domains: [knowledge, hostedSummary, decisionCuration, decisionReview], contexts: [decisionContext],
+  domains: [knowledge, hostedSummary, decisionCuration, decisionReview, facts], contexts: [decisionContext],
   projectStorage: [
     { declaration: collection, schema: Schema.Union([Checkpoint, ThreadSummary]), migrations: [] },
     { declaration: decisions, schema: Decision, migrations: [] },
-    hostedSummaryStorage, adoptionCollection, decisionFeedbackStorage, decisionReviewReceiptStorage, landStorage, mapStorage,
+    hostedSummaryStorage, adoptionCollection, decisionFeedbackStorage, decisionReviewReceiptStorage, landStorage, mapStorage, factsStorage,
   ],
   projectWorkers: [{ declaration: worker, run: synchronize }, { declaration: landWorker, run: announceLand }],
   activate: Effect.succeed([read, impact, orchard, inspectBoat, listProjectRepositories, listProjectMembers, projectMap, landReader, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
     codeQuery, codeRepositories, codeLineage, delegationDiscovery, expandDelegation, decisionSearch, threadActivity, peerActivity, hostedSummaryReader, hostedSummarySource,
-    hostedSummaryHistory, decisionCurationReader, modelReviewReader, modelChoices, adoptedDecisions, adoptedSummaries]),
+    hostedSummaryHistory, decisionCurationReader, modelReviewReader, modelChoices, adoptedDecisions, adoptedSummaries, memorySearch]),
 } satisfies ServerFeaturePlugin;
