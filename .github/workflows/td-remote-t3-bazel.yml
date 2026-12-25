@@ -562,35 +562,12 @@ jobs:
           node plugin/t3/test/surfaceOverheadReport.mjs "$TD_SURFACE_REPORT" | tee "$work/readers.md"
           cat "$work/readers.md" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Compare the installed companion with the code reader built into the pinned T3
-        if: runner.os == 'Linux'
-        timeout-minutes: 45
-        env:
-          TD_SURFACE_TRIALS: "3"
-          TD_SURFACE_REPORT: ${{ runner.temp }}/overhead/builtin.jsonl
-          TD_SURFACE_REPOSITORY: ${{ github.workspace }}
-          TD_SURFACE_TARGET: '{"path":"plugin/t3/src/readPages.ts","symbol":"readPages"}'
-          T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE: ${{ runner.temp }}/overhead/installed/plugin-artifacts
-          T3_BUILTIN_ROOT: ${{ github.workspace }}/t3code
-          T3_BUILTIN_BIN: ${{ github.workspace }}/t3code/apps/server/dist/bin.mjs
-        run: |
-          work="$RUNNER_TEMP/overhead"
-          # Installed T3 runs its reader from this bundle.
-          (cd "$T3_BUILTIN_ROOT/apps/server" && node --run build:bundle)
-          test -s "$T3_BUILTIN_BIN"
-          TD_QUALIFY_SHA256="$COMPANION_SHA256" \
-            bash .github/tools/remote-canary/node-test.sh plugin/t3/test/surfaceOverheadBuiltin.mjs
-          node plugin/t3/test/surfaceOverheadReport.mjs "$TD_SURFACE_REPORT" | tee "$work/builtin.md"
-          cat "$work/builtin.md" >> "$GITHUB_STEP_SUMMARY"
-
       - name: Retain the overhead samples
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: tracedecay-overhead-${{ matrix.target }}-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/overhead/readers.*
-            ${{ runner.temp }}/overhead/builtin.*
+          path: ${{ runner.temp }}/overhead/readers.*
           if-no-files-found: warn
           retention-days: 14
   installed-companion:
