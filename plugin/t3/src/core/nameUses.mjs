@@ -21,7 +21,7 @@ export function* foldersAbove(path) {
     if (dir === '.' || dir === '/') return;
   }
 }
-export const nearest = (path, name, listed) => foldersAbove(path).map(dir => dir + name).find(file => listed.has(file));
+const nearest = (path, name, listed) => foldersAbove(path).map(dir => dir + name).find(file => listed.has(file));
 
 /** The files a resolver reads to place `path`: its package, compiler settings, crate or module. */
 export function manifestsFor(path, listed) {
@@ -44,9 +44,6 @@ const target = (path, text) => ({ text, file: /^\.\.?(?:\/|$)/.test(text) ?
 const specifiers = (path, source) => Array.from(source.matchAll(specifier), ([, keyword, , text]) =>
   ({ forwards: keyword.startsWith('export'), ...target(path, text) }));
 const namespace = /\bimport\s*\*\s*as\s+([\w$]+)\s+from\s*(['"])([^'"\n]+)\2/g;
-// `* as name from '…'`, `import('…')` and `require('…')` bring in all of a module.
-const wholeModule = /\*\s*as\s+[\w$]+\s+from\s*(['"])([^'"\n]+)\1|\b(?:import|require)\s*\(\s*(['"`])([^'"`\n]+)\3\s*\)/g;
-
 const listExports = source => Array.from(source.matchAll(/\bexport\s*\{([^}]*)\}(?!\s*from)/g), ([, list]) => list);
 
 /** Whether an import can lead to one of a growing set of files. */
@@ -212,12 +209,19 @@ function lookup(words, test) {
   return { holding, search: names => new Set(holding(names).values().flatMap(found => found)) };
 }
 
-/** Which files bring in all of one of these modules, and the names that such an import can end with. */
-export const leadsTo = Effect.fn('TraceDecay.leadsTo')(function* (paths, { listed, read }) {
-  const names = yield* packageNames(paths.map(path => ({ path })), { listed, read });
-  const to = destinations(path => names.get(nearest(path, 'package.json', listed)));
-  for (const path of paths) to.add(path);
-  return { names: to.tails(), from: (path, source) => source.matchAll(wholeModule).some(([, , text, , loaded]) => to.leads(target(path, text ?? loaded))) };
+// `pub use a::name as other;` and `from a import name as other`. A walk that finds more files than this is cut anyway.
+const renames = { rust: name => new RegExp(`\\buse\\b[^;]*\\b${name}\\s+as\\s+(\\w+)`, 'g'), '.py': name => new RegExp(`\\bimport\\s*(?:\\([^)]*|[^\\n(]*)\\b${name}\\s+as\\s+(\\w+)`, 'g') };
+/** The same declarations under the names that Rust and Python files give them. */
+const renamed = Effect.fn('TraceDecay.renamedUses')(function* (wanted, { words, read, keep }) {
+  const found = [];
+  for (const row of wanted) {
+    const family = familyOf(row.path), pattern = renames[family.name]?.(RegExp.escape(row.name));
+    const holders = pattern ? [...lookup(words, family.test).search([row.name])].filter(keep) : [];
+    if (holders.length > 400) continue;
+    for (const path of holders) for (const [, name] of ((yield* read(path)) ?? '').matchAll(pattern))
+      if (name !== '_' && !found.some(other => other.name === name && other.path === row.path)) found.push({ ...row, name });
+  }
+  return found;
 });
 
 /**
@@ -226,6 +230,7 @@ export const leadsTo = Effect.fn('TraceDecay.leadsTo')(function* (paths, { liste
  */
 export const usesOf = Effect.fn('TraceDecay.usesOf')(function* (wanted, { listed, words, read, keep }) {
   const names = yield* packageNames(wanted, { listed, read });
+  wanted = [...wanted, ...yield* renamed(wanted, { words, read, keep })];
   const files = new Set(), direct = new Set(), support = new Set();
   for (const [name, rows] of Map.groupBy(wanted, row => familyOf(row.path).name)) {
     const family = familyOf(rows[0].path);

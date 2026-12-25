@@ -543,26 +543,6 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
   return { head, once, memo, listed, nested, words, everyWord, keep, read, load, tier, roots };
 });
 
-/** What the disk holds at these paths right now. */
-export const stampsOf = (root, paths) => Effect.forEach(paths, path => Effect.promise(() =>
-  lstat(join(root, path), { bigint: true }).then(sourceStamp, () => 'absent')), { concurrency: 16 });
-
-/**
- * Whether a proof still holds: each lookup finds the same files, and none of those it read has changed.
- * Only an answer that is about to be complete pays for this second look.
- */
-export const stillUses = (root, starts, uses, { editorDocuments, api }) => Effect.fn('TraceDecay.stillUses')(function* (asked, read) {
-  const known = yield* uses.everyWord();
-  // Only the words of all files matter here, so the ones of the sources need no second refresh.
-  const again = yield* openUses(root, starts, { editorDocuments, api, memo: new Map([['words', uses.words]]) });
-  const words = yield* again.everyWord(4000), names = [...asked];
-  const paths = view => [...view.holders(names).map(found => [...found.keys()]), view.leftOut, view.data, view.links];
-  if (words.pending || JSON.stringify([again.nested, paths(words)]) !== JSON.stringify([uses.nested, paths(known)])) return false;
-  const now = yield* stampsOf(root, [...read.keys()]);
-  if ([...read.values()].some((stamp, i) => stamp !== now[i])) return false;
-  return yield* stillSample(root, again.head, [...uses.memo.values()].filter(file => file?.stamp));
-});
-
 /**
  * The files a walk needs: where it starts, then for each round of declarations
  * it has reached, the files that can use them. `memo` keeps each round's search

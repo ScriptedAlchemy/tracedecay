@@ -262,95 +262,40 @@ pub(crate) fn is_minified(source: &str) -> bool {
         && source.len() / (source.bytes().filter(|byte| *byte == b'\n').count() + 1) > 400
 }
 
-static WHOLE: LazyLock<Option<[Regex; 6]>> = LazyLock::new(|| {
-    Some([
-        // `import * as name from 'module'` and `export * as name from 'module'`
-        Regex::new(r#"(import|export)\s*\*\s*as\s+([\w$]+)\s+from\s*['"]([^'"\n]+)['"]"#).ok()?,
-        // `import('module')` and `require('module')`, with what follows
-        Regex::new(r#"\b(?:import|require)\s*\(\s*['"`]([^'"`\n]+)['"`]\s*\)(\s*\.\s*[\w$]+)?"#)
-            .ok()?,
-        // `import a.module as name`
-        Regex::new(r"(?m)^\s*import\s+([\w.]+)(?:\s+as\s+(\w+))?").ok()?,
-        // `from a import module as name, other`
-        Regex::new(r"(?m)^\s*from\s+[\w.]+\s+import\s+\(?([^#\n]+)").ok()?,
-        // A path that is only known at run time.
-        Regex::new(r#"\b(?:import|require)\s*\(\s*(?:[^'"`\s)/]|`[^`]*\$\{|['"][^'"\n]*['"]\s*\+)|\bimport\.meta\.glob|\brequire\.context"#).ok()?,
-        Regex::new(r"\b(?:import_module|__import__|pkgutil|runpy|spec_from_file_location)\b").ok()?,
-    ])
-});
+/// `import * as name from 'module'`
+static NAMESPACE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"import\s*\*\s*as\s+([\w$]+)\s+from\s*['"]([^'"\n]+)['"]"#).ok());
 
-/// Marks the modules that a file hands on as a whole, by the last part of their
-/// name. Whoever gets a module can use what is in it without naming it here.
+/// Marks the modules that a file of JavaScript can export as a whole, by the last
+/// part of their name. What it passes on is not named there.
 fn whole_modules(path: &str, source: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    let Some([names, loads, plain, from, computed, listed]) = WHOLE.as_ref() else {
-        return found;
-    };
-    let tail = |module: &str| {
-        let mut parts = module.trim_end_matches('/').rsplit('/');
-        let last = parts.next().unwrap_or_default();
-        let stem = last.split('.').next().unwrap_or(last);
-        if stem == "index" {
-            parts.next().unwrap_or(stem)
-        } else {
-            stem
-        }
-        .to_owned()
-    };
+    if !is_script(path) || !source.contains("* as ") || !source.contains("export") {
+        return Vec::new();
+    }
     // The name stands somewhere without a dot behind it.
     let bare = |name: &str| {
         mentions(source, name).any(|place| {
             let line = source[..place.start].rfind('\n').map_or(0, |at| at + 1);
-            let head = source[line..place.start].trim_start();
             !source[place.end..].trim_start().starts_with('.')
-                && !["import ", "from ", "export *", "import*"]
-                    .iter()
-                    .any(|start| head.starts_with(start))
+                && !source[line..place.start].trim_start().starts_with("import")
         })
     };
-    if path.ends_with(".py") {
-        if listed.is_match(source) {
-            found.push("*".to_owned());
-        }
-        for row in plain.captures_iter(source) {
-            let module = &row[1];
-            let name = row.get(2).map_or(module, |name| name.as_str());
-            if bare(name) {
-                found.push(module.rsplit('.').next().unwrap_or(module).to_owned());
-            }
-        }
-        for row in from.captures_iter(source) {
-            for part in row[1].split(',') {
-                let mut words = part
-                    .trim_matches(['(', ')', ' ', '\\', '\r'])
-                    .split_whitespace();
-                let Some(module) = words.next() else { continue };
-                if bare(words.nth(1).unwrap_or(module)) {
-                    found.push(module.to_owned());
-                }
-            }
-        }
-    } else if is_script(path)
-        && (source.contains("import") || source.contains("require") || source.contains("* as "))
-    {
-        if computed.is_match(source) {
-            found.push("*".to_owned());
-        }
-        for row in names.captures_iter(source) {
-            if &row[1] == "export" || bare(&row[2]) {
-                found.push(tail(&row[3]));
-            }
-        }
-        for row in loads.captures_iter(source) {
-            if row.get(2).is_none() {
-                found.push(tail(&row[1]));
-            }
-        }
-    }
-    for module in &mut found {
-        module.insert_str(0, "whole module ");
-    }
-    found
+    let rows = NAMESPACE
+        .iter()
+        .flat_map(|names| names.captures_iter(source));
+    rows.filter(|row| bare(&row[1]))
+        .map(|row| {
+            let mut parts = row[2].trim_end_matches('/').rsplit('/');
+            let last = parts.next().unwrap_or_default();
+            let stem = last.split('.').next().unwrap_or(last);
+            let stem = if stem == "index" {
+                parts.next().unwrap_or(stem)
+            } else {
+                stem
+            };
+            format!("whole module {stem}")
+        })
+        .collect()
 }
 
 fn is_generated(source: &str) -> bool {

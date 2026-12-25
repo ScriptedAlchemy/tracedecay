@@ -1192,9 +1192,8 @@ test('impact stops at a file that loads itself or only forwards the name, and na
   assert.deepEqual(names(await run({ operation: 'callers', symbol: { name: 'Own', filePath: 'app/page.ts' } })).sort(), ['Own', 'make', 'page']);
 });
 
-test('an answer that follows uses says when it is complete and what can be missing', async t => {
+test('an answer that follows uses lists the mentions that it cannot explain and never says that it is complete', async t => {
   const { root, run } = await monorepo(t, {
-    'package.json': '{ "private": true }\n',
     'lib/a.ts': 'export function used() {}\nexport class Box { open() {} }\n',
     'lib/barrel.ts': "import { used } from './a';\nexport { used };\n",
     'app/one.ts': "import * as lib from '../lib/barrel';\nexport function one() { lib.used(); }\n",
@@ -1204,56 +1203,43 @@ test('an answer that follows uses says when it is complete and what can be missi
   });
   const of = name => ({ operation: 'callers', symbol: { name, filePath: 'lib/a.ts' } });
   const said = (answer, text) => answer.coverage.limitations.some(row => row.includes(text));
-  const complete = await run(of('used'));
-  assert.deepEqual(names(complete), ['used', 'one']);
-  assert.equal(complete.coverage.state, 'complete');
-  // An agent takes a partial index beside a complete answer for a reason to doubt it.
-  assert.equal(complete.index.state, 'ready');
-  assert.equal(complete.coverage.filesIndexed, complete.coverage.filesListed);
-  assert.equal(complete.coverage.limitations.length, 1);
-  assert.ok(said(complete, 'Every place in the checkout that holds one of its names, in any kind of file, was looked at and explained.'));
+  const plain = await run(of('used'));
+  assert.deepEqual(names(plain), ['used', 'one']);
+  assert.deepEqual([plain.coverage.state, plain.index.state], ['partial', 'partial']);
+  assert.match(plain.coverage.limitations[0], /^Looked at every mention of `used` in \d+ searched files\. Each is a relation .* does not prove that nothing else uses it\.$/);
+  assert.equal(plain.coverage.limitations[1], 'Not searched: files that Git ignores.');
   for (const name of ['Popup', 'Bar'])
     assert.deepEqual(names(await run({ operation: 'callers', symbol: { name, filePath: 'lib/menu.ts' } })), [name, 'menu']);
-  // A proven answer that is cut says so, and not only that it is partial.
-  const cut = await run({ operation: 'callers', symbol: { name: 'used', filePath: 'lib/a.ts' }, limit: 1 });
-  assert.equal(cut.coverage.state, 'partial');
-  assert.equal(cut.coverage.limitations[0], 'Every use was found, but not all of them fit into this answer.');
   const method = await run(of('open'));
-  assert.equal(method.coverage.state, 'partial');
   assert.ok(said(method, 'app/box.ts:1 (a member of something)'));
   await writeFile(join(root, 'app/two.ts'), "import { used } from '../lib/a';\nexport function two() { [{ used }][0].used(); }\n");
   const unbound = await run(of('used'));
-  assert.equal(unbound.coverage.state, 'partial');
   assert.ok(said(unbound, 'app/two.ts:2 (a use that is no resolved call)'));
   // A deeper question goes on from the same walk, so both answers share one index.
   const tests = await run({ operation: 'tests', symbol: of('used').symbol });
   assert.equal((await run(of('used'))).index.generation, tests.index.generation);
 });
 
-// Each row adds files to a checkout whose answer is complete. The last item is
-// what the answer then has to say, or nothing when it stays complete.
-async function claims(t, base, question, rows) {
+// Each row adds files to a checkout where every mention is explained. The last item
+// is a place that the answer then has to list, or nothing when there is still none.
+async function lists(t, base, question, rows) {
   const { root, run, git } = await monorepo(t, base);
   git('-C', root, 'add', '.');
-  const first = await run(question);
-  assert.equal(first.coverage.state, 'complete', first.coverage.limitations[0]);
-  for (const [label, files, reason] of rows) {
+  for (const [label, files, place] of [['nothing', {}], ...rows]) {
     for (const [path, text] of Object.entries(files)) {
       await mkdir(join(root, path, '..'), { recursive: true });
       await writeFile(join(root, path), text);
     }
-    const { coverage } = await run(question);
-    const told = coverage.limitations.join('\n');
-    assert.equal(coverage.state, reason ? 'partial' : 'complete', `${label}: ${told}`);
-    if (reason) assert.ok(told.includes(reason), `${label}: ${told}`);
+    const [note] = (await run(question)).coverage.limitations;
+    assert.ok(place ? note.includes(place) : note.includes(' Each is a relation '), `${label}: ${note}`);
     for (const path of Object.keys(files)) await (path in base ? writeFile(join(root, path), base[path]) : rm(join(root, path)));
   }
   return { root, run, git };
 }
 
-test('an answer is complete only when every place of the name is explained', async t => {
+test('an answer lists each place of the name that nothing explains', async t => {
   const from = "import { used } from '../lib/a';\n", question = { operation: 'callers', symbol: { name: 'used', filePath: 'lib/a.ts' } };
-  const { root, run, git } = await claims(t, {
+  const { root, run, git } = await lists(t, {
     'package.json': '{ "name": "root", "dependencies": { "outside": "^1.0.0" } }\n',
     'lib/a.ts': 'export function used() {}\n',
     'app/one.ts': from + 'export function one() { used(); }\n',
@@ -1265,8 +1251,6 @@ test('an answer is complete only when every place of the name is explained', asy
     ['a default export', { 'lib/a.ts': 'export function used() {}\nexport default used;\n' }, 'lib/a.ts:2 (a default export)'],
     ['a default export of another file', { 'app/x.ts': from + 'export default used;\n' }, 'app/x.ts:2 (a default export)'],
     ['another name that is passed on', { 'app/x.ts': "import { used as other } from '../lib/a';\nexport { other };\n" }, 'app/x.ts:2 (an export)'],
-    ['a module that is computed', { 'app/x.ts': 'export const x = path => import(path).then(lib => Object.values(lib));\n' }, 'whole modules, so what they use has no name there: app/x.ts'],
-    ['a module that is passed on', { 'app/x.ts': "import * as lib from '../lib/a';\nexport const x = Object.values(lib);\n" }, 'whole modules, so what they use has no name there: app/x.ts'],
     ['a module that is not listed', { 'app/x.ts': "import { used } from '#generated/x';\nexport function x() { used(); }\n" }, 'app/x.ts:1 (an import that was not resolved)'],
     ['the same name from a package', { 'app/x.ts': "import { used } from 'outside';\nexport function x() { used(); }\n" }, 'app/x.ts:1'],
     ['a member of something else', { 'app/x.ts': 'export function x(row) { return row.used; }\n' }, 'app/x.ts:1 (a member of something)'],
@@ -1280,21 +1264,19 @@ test('an answer is complete only when every place of the name is explained', asy
     ['a file that is too large', { 'app/x.ts': from + `used();\n// ${'-'.repeat(1024 * 1024)}\n` }, 'app/x.ts:2'],
     ['a stray zero byte', { 'app/x.ts': from + 'used("\0");\n' }, 'app/x.ts (text)'],
     ['text in an old encoding', { 'app/x.ts': Buffer.from(from + 'used(); // caf\xe9\n', 'latin1') }, 'app/x.ts:1'],
-    ['a decorator', { 'lib/a.ts': '@register\nexport function used() {}\n' }, 'used (register)'],
-    ['a package that others install', { 'package.json': '{ "name": "root", "version": "1.0.0" }\n' }, 'are exported or are entry points: used'],
-    ['no use but in a test', { 'app/one.ts': '', 'app/one.test.ts': from + 'used();\n' }, 'are exported or are entry points: used'],
-    ['code that Git ignores', { '.gitignore': 'gen/\n', 'gen/x.ts': from + 'used();\n' }, 'not searched: gen/'],
 
     ['only its type', { 'app/x.ts': from + 'export type X = ReturnType<typeof used>;\n' }],
     ['a file of that name', { 'app/used.ts': 'export const it = 1;\n', 'app/x.ts': "import { it } from './used';\nexport const x = it;\n" }],
     ['a parameter of that name', { 'app/x.ts': 'export function x(used) { return used(); }\n' }],
     ['the same name from another file', { 'app/x.ts': "import { used } from './y';\nexport const x = [used];\n", 'app/y.ts': 'export function used() {}\n' }, 'app/x.ts:1 (an import that was not resolved)'],
-    ['what an install left behind', { '.gitignore': 'node_modules\n', 'node_modules/x/index.js': 'used();\n' }],
   ]);
+  await writeFile(join(root, 'logo.png'), Buffer.from('\x89PNG\0used', 'latin1'));
+  assert.match((await run(question)).coverage.limitations[1], /ignores; 1 images, fonts, archives and the like\.$/);
+  await rm(join(root, 'logo.png'));
   // Another repository inside this one. Git lists it as one name.
   git('init', '-q', join(root, 'inner'));
   await writeFile(join(root, 'inner/x.ts'), from);
-  assert.match((await run(question)).coverage.limitations[0], /^Submodules, other repositories .* not searched: inner\/\./);
+  assert.match((await run(question)).coverage.limitations[1], /^Not searched: files that Git ignores; submodules and other repositories: inner\/\.$/);
   await rm(join(root, 'inner'), { recursive: true });
   // Whoever owns this checkout did not fetch all of its files.
   await writeFile(join(root, 'app/away.ts'), from + 'export function away() { used(); }\n');
@@ -1302,58 +1284,48 @@ test('an answer is complete only when every place of the name is explained', asy
   git('-C', root, 'update-index', '--skip-worktree', 'app/away.ts');
   await rm(join(root, 'app/away.ts'));
   const sparse = await run(question);
-  assert.equal(sparse.coverage.state, 'partial');
-  assert.ok(sparse.coverage.limitations.some(text => text.startsWith('1 file of this sparse checkout is not on the disk')));
+  assert.ok(sparse.coverage.limitations[1].includes('files that this sparse checkout leaves out: app/away.ts'));
 });
 
-test('a Rust answer is complete only when no macro, attribute, trait or other crate can hide a use', async t => {
+test('a Rust answer lists the places in macros, attributes and other crates', async t => {
   const own = 'crates/core/src/lib.rs', body = 'pub fn limit() {}\npub struct Rows;\nimpl Rows { pub fn total() {} }\npub fn outer() { fn inner() { limit(); } inner(); Rows::total(); }\n';
-  const base = { 'crates/core/Cargo.toml': '[package]\nname = "acme-core"\npublish = false\n', [own]: body,
+  const base = { 'crates/core/Cargo.toml': '[package]\nname = "acme-core"\n', [own]: body,
     'crates/app/Cargo.toml': '[package]\nname = "app"\n', 'crates/app/src/lib.rs': 'use acme_core::limit;\npub fn caller() { limit(); }\n' };
   const of = (name, operation = 'callers') => ({ operation, symbol: { name, filePath: own } });
   const extra = text => ({ [own]: body + text });
-  const { run } = await claims(t, base, of('limit'), [
+  const { root, run } = await lists(t, base, of('limit'), [
     ['a function value', extra('pub fn all() { [1].iter().map(limit); }\n'), own + ':5 (a use that is no resolved call)'],
     ['the body of a macro', extra('macro_rules! go { () => { limit() } }\n'), own + ':5'],
     ['a text in an attribute', extra('#[derive(Deserialize)]\npub struct Read { #[serde(default = "limit")] a: u8 }\n'), own + ':6'],
-    ['an attribute that registers it', { [own]: '#[napi]\n' + body }, 'without a visible relation: limit (napi)'],
     ['another name', extra('pub use self::limit as other;\n'), own + ':5'],
     ['a crate that passes it on', { 'crates/facade/Cargo.toml': '[package]\nname = "facade"\n', 'crates/facade/src/lib.rs': 'pub use acme_core::*;\n',
       'crates/user/Cargo.toml': '[package]\nname = "user"\n', 'crates/user/src/lib.rs': 'use facade::limit;\npub fn user() { limit(); }\n' }, 'crates/user/src/lib.rs:1'],
-    ['a library with a name of its own', { 'crates/core/Cargo.toml': '[package]\nname = "acme-core"\npublish = false\n[lib]\nname = "rows"\n',
+    ['a library with a name of its own', { 'crates/core/Cargo.toml': '[package]\nname = "acme-core"\n[lib]\nname = "rows"\n',
       'crates/app/src/lib.rs': 'use rows::limit;\npub fn caller() { limit(); }\n' }, 'crates/app/src/lib.rs:1'],
     ['a crate under another name', { 'crates/user/Cargo.toml': '[package]\nname = "user"\n[dependencies]\nshort = { package = "acme-core" }\n',
       'crates/user/src/lib.rs': 'use short::limit;\npub fn user() { limit(); }\n' }, 'crates/user/src/lib.rs:1'],
 
-    ['a crate that others install', { 'crates/core/Cargo.toml': '[package]\nname = "acme-core"\n' }, 'are exported or are entry points: limit'],
 
     ['a local variable', extra('pub fn local() { let limit = 1; limit; }\n')],
-    ['harmless attributes', { [own]: '#[must_use]\n#[inline]\n' + body }],
     ['an unrelated crate', { 'crates/user/Cargo.toml': '[package]\nname = "user"\n', 'crates/user/src/lib.rs': 'fn limit() {}\npub fn user() { limit(); }\n' }],
   ]);
   // The call in a function that is declared inside another belongs to the outer one.
   assert.deepEqual(names(await run(of('limit'))).sort(), ['caller', 'limit', 'outer']);
-  const total = await run(of('total'));
-  assert.equal(total.coverage.state, 'complete', total.coverage.limitations[0]);
-  // Nothing calls a type. What uses it looks different, so nobody can say that there are no users.
-  await writeFile(join(total.checkoutPath, own), body + '#[test]\nfn makes_rows() { let _ = Rows; }\n');
-  for (const operation of ['callers', 'tests']) assert.equal((await run(of('Rows', operation))).coverage.state, 'partial');
-  await writeFile(join(total.checkoutPath, own), body);
-  await writeFile(join(await run(of('limit')).then(answer => answer.checkoutPath), own), body.replace('impl Rows {', 'trait Total { fn total(); }\nimpl Total for Rows {').replace('pub fn total', 'fn total'));
-  const dispatched = await run({ operation: 'callers', symbol: { name: 'total', filePath: own, line: 4 } });
-  assert.equal(dispatched.coverage.state, 'partial');
+  // Nothing calls a type. What uses it looks different, and is listed.
+  await writeFile(join(root, own), body + '#[test]\nfn makes_rows() { let _ = Rows; }\n');
+  const [note] = (await run({ operation: 'tests', symbol: { name: 'Rows', filePath: own, line: 2 } })).coverage.limitations;
+  assert.ok(note.includes(own + ':6'), note);
   // An answer about references lists importing files, but not that a file imports from itself.
-  await writeFile(join(dispatched.checkoutPath, own), body + 'mod tests { use super::limit; }\n');
+  await writeFile(join(root, own), body + 'mod tests { use super::limit; }\n');
   const references = await run(of('limit', 'references'));
-  assert.equal(references.coverage.state, 'partial');
+  assert.ok(references.coverage.limitations[0].includes(own + ':5'));
   assert.ok(references.edges.every(edge => edge.kind !== 'annotates'));
 });
 
 const native = createRequire(import.meta.url)(nativeAddon);
 
-test('a branch that changes during a question never makes an answer complete without its callers', async t => {
+test('a branch that changes during a question never gives an answer without its callers', async t => {
   const { root, reader, run, git } = await monorepo(t, {
-    'package.json': '{ "private": true }\n',
     'lib/s.ts': 'export function before() {}\n',
     'lib/u.ts': "import { before } from './s';\nexport function user() { before(); }\n",
   });
@@ -1377,64 +1349,12 @@ test('a branch that changes during a question never makes an answer complete wit
   const question = { operation: 'callers', symbol: { name: 'after', filePath: 'lib/s.ts' } };
   assert.deepEqual(await reader.query(null, { projectCode: question }), { state: 'unavailable' });
   const next = await run(question);
-  assert.deepEqual([names(next), next.coverage.state], [['after', 'user'], 'complete']);
-});
-
-test('files that are edited during a question never make an answer complete without their callers', async t => {
-  const { root, run } = await monorepo(t, {
-    'package.json': '{ "private": true }\n',
-    'lib/s.ts': 'export function before() {}\n',
-    'lib/u.ts': "import { before } from './s';\nexport function user() { before(); }\n",
-  });
-  const { refresh } = native.WordIndex.prototype;
-  t.after(() => { native.WordIndex.prototype.refresh = refresh; });
-  native.WordIndex.prototype.refresh = async function (...args) {
-    native.WordIndex.prototype.refresh = refresh;
-    const view = await refresh.apply(this, args);
-    await writeFile(join(root, 'lib/s.ts'), 'export function after() {}\n');
-    await writeFile(join(root, 'lib/u.ts'), "import { after } from './s';\nexport function user() { after(); }\n");
-    return view;
-  };
-  const question = { operation: 'callers', symbol: { name: 'after', filePath: 'lib/s.ts' } };
-  const { coverage } = await run(question);
-  assert.equal(coverage.state, 'partial');
-  // The proof looks at the edited files itself, so it can name the place.
-  assert.ok(coverage.limitations[0].includes('lib/u.ts:1'), coverage.limitations[0]);
-  const next = await run(question);
-  assert.deepEqual([names(next), next.coverage.state], [['after', 'user'], 'complete']);
-});
-
-test('files that are edited while an answer is proven never make it complete', async t => {
-  const own = 'export function user() { return 1; }\n', from = "import { after } from './s';\n";
-  const { root, run } = await monorepo(t, {
-    'package.json': '{ "private": true }\n', 'lib/s.ts': 'export function after() {}\n',
-    'lib/v.ts': from + 'export function known() { after(); }\n', 'lib/u.ts': own,
-    'lib/w.ts': "function after() {}\nexport const w = () => after();\n",
-  });
-  const question = { operation: 'callers', symbol: { name: 'after', filePath: 'lib/s.ts' } };
-  assert.equal((await run(question)).coverage.state, 'complete');
-  const { account } = native.CodeEngine.prototype;
-  t.after(() => { native.CodeEngine.prototype.account = account; });
-  // One file gets the name, and the other one had it already.
-  for (const file of ['lib/u.ts', 'lib/w.ts']) {
-    native.CodeEngine.prototype.account = async function (...args) {
-      native.CodeEngine.prototype.account = account;
-      const found = await account.apply(this, args);
-      await writeFile(join(root, file), from + 'export function late() { after(); }\n');
-      return found;
-    };
-    const { coverage } = await run(question);
-    assert.equal(coverage.state, 'partial', file);
-    assert.equal(coverage.limitations[0], 'Files that hold one of these names changed during the search. Ask again.');
-    const next = await run(question);
-    assert.deepEqual([names(next).filter(name => name === 'late').length, next.coverage.state], [file === 'lib/u.ts' ? 1 : 2, 'complete']);
-  }
+  assert.deepEqual(names(next), ['after', 'user']);
 });
 
 test('a question with time reads the files that a slow one before it left out', async t => {
   const padding = ('// ' + 'x'.repeat(76) + '\n').repeat(2500), numbers = [0, 1, 2, 3];
   const { run } = await monorepo(t, {
-    'package.json': '{ "private": true }\n',
     'lib/base.ts': 'export function base() {}\n',
     ...Object.fromEntries(numbers.flatMap(i => [
       [`one/m${i}.ts`, `import { base } from '../lib/base';\nexport function middle${i}() { base(); }\n${padding}`],
@@ -1455,14 +1375,13 @@ test('a question with time reads the files that a slow one before it left out', 
   const tops = answer => names(answer).filter(name => /^top\d$/.test(name)).length;
   const slow = await run(question);
   assert.ok(late && tops(slow) < 4);
-  assert.equal(slow.coverage.state, 'partial');
   const next = await run(question);
-  assert.deepEqual([tops(next), next.coverage.state], [4, 'complete']);
+  assert.equal(tops(next), 4);
 });
 
 test('a declaration that becomes public is followed outside its module by the same question', async t => {
   const { root, run } = await monorepo(t, {
-    'Cargo.toml': '[package]\nname = "demo"\npublish = false\n', 'src/lib.rs': 'mod a;\nmod b;\n',
+    'Cargo.toml': '[package]\nname = "demo"\n', 'src/lib.rs': 'mod a;\nmod b;\n',
     'src/a.rs': 'fn hidden() {}\nfn near() { hidden(); }\n', 'src/b.rs': 'pub fn user() {}\n',
   });
   const question = { operation: 'callers', symbol: { name: 'hidden', filePath: 'src/a.rs' } };
@@ -1470,7 +1389,7 @@ test('a declaration that becomes public is followed outside its module by the sa
   await writeFile(join(root, 'src/a.rs'), 'pub fn hidden() {}\nfn near() { hidden(); }\n');
   await writeFile(join(root, 'src/b.rs'), 'pub fn user() { crate::a::hidden(); }\n');
   const next = await run(question);
-  assert.deepEqual([names(next).sort(), next.coverage.state], [['hidden', 'near', 'user'], 'complete']);
+  assert.deepEqual(names(next).sort(), ['hidden', 'near', 'user']);
 });
 
 test('a walk that grows past the files of an earlier answer is a new generation', async t => {

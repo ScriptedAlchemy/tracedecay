@@ -21,7 +21,7 @@ files with cached name hints separately. The two counts overlap.
 ### The word index
 
 The addon keeps an index of the identifiers in every source file of a checkout.
-Before an answer is called complete, it also takes in the words of all other text
+To list other mentions of a name, it also takes in the words of all other text
 files. It answers which files hold a name, so no question scans the checkout. The first
 question reads each listed file once. Later questions compare the size, times and
 inode of each listed file, and read only files that changed. Files written less
@@ -100,54 +100,30 @@ walk, whatever its operation. If time ran short, it reads more of the files that
 the kind or visibility of a followed declaration changed, it looks for the users of that one again. Vendored folders are searched only for a
 declaration inside one of them.
 
-### When an answer is complete
+### What an answer does not show
 
-`coverage.state` is `complete` only when that is proven. Finding uses proves
-nothing about the ones that were not found. So the rule fails safe: it does not
-list the ways in which a use can hide, but the few things that explain a mention.
+No answer about uses is `complete`. `coverage.state` is always `partial`, because
+static search cannot show that nothing else uses a declaration. Code can be loaded
+by a path that is computed, listed by a framework, or run from a script.
 
-1. **Every mention needs an explanation.** The word index holds the words of every
-   text file that Git lists: code, pages, settings, scripts, prose and vendored
-   copies. Each place where the name of a followed declaration stands, in a
-   call, a text, a comment or markup alike, has to be one of these:
-   - a relation that the engine resolved at exactly this place, or an import that
-     it resolved to a declaration;
-   - the own name of a declaration;
-   - a local variable within its scope, in TypeScript and Rust;
-   - a bare use in a file that declares the name itself at its top level;
-   - a closing tag, or only the type of a function whose calls are asked for;
-   - the path in a static import of TypeScript, which names a file.
-2. **Nothing else can call the declaration.** It has no decorator, attribute or
-   annotation, apart from a few of Rust's own that call nothing. No value, base
-   class or trait leads to it. Nobody outside can import it: a package is private
-   (`"private": true`, or no name or version; `publish = false`, or no library;
-   no packaging metadata for Python), and an exported function has a user that is
-   no test. Its module is not passed on, listed or loaded as a whole.
-3. **Whatever was not seen counts as a use.** That goes for submodules, other
-   repositories inside this one, links that lead out of it, sparse checkouts,
-   unreadable files, ignored code outside the usual folders of tools, and for any
-   limit of time, files or steps.
-4. **It is one state of the checkout.** HEAD has to stay the same from before the
-   files are listed until the proof ends, or the question is `unavailable`. If a file
-   that the proof read, or that holds one of the names, was edited meanwhile, the
-   answer is `partial`.
+A walk that left no file out also looks at the names themselves. The word index
+holds the words of every text file that Git lists: code, pages, settings, scripts,
+prose and vendored copies. The first notes list the places that name a followed
+declaration and that nothing explains, with file, line and what stands there. An
+agent can look at these places itself. A place is explained when it is:
 
-Everything else is `partial`. The first notes then name the open places with
-file, line and what stands there, so a caller can look at them. Many languages
-hardly ever get a complete answer. For example, a public Java method can always be
-called from elsewhere.
+- a relation that the engine resolved at exactly this place, or an import that it
+  resolved to a declaration;
+- the own name of a declaration;
+- a local variable within its scope, in TypeScript and Rust;
+- a bare use in a file that declares the name itself at its top level;
+- a closing tag, or only the type of a function whose calls are asked for;
+- the path in a static import of TypeScript, which names a file.
 
-Two things cannot be seen, and a complete answer says so: files that Git ignores,
-and names that code puts together at run time. The reader does look for parts of
-a name before or behind an underscore, as in `f"handle_{event}"`.
-
-A complete answer says one thing. `index.state` is `ready`, and the counts do not
-describe the files that the engine happened to read. A `path` that was found needs
-no proof that there is no other. Only `callers`, `references`, `impact`, `tests`,
-`affected` and `path` can be `complete`.
-
-`test/completeAnswers.test.mjs` asks one question about each of 283 small
-checkouts that somebody else wrote to break this rule.
+The notes also name what was not searched: files that Git ignores, submodules,
+other repositories inside this one, images and archives, files that a sparse checkout leaves out and
+files that cannot be read. `test/usesNamed.test.mjs` asks one question about each
+of 283 small checkouts, and expects each use to be shown or its place to be listed.
 
 An answer can be at most 64 KiB. To keep every relation, the reader first drops
 unresolved calls that belong to the returned declarations, then repeated call

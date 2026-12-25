@@ -69,7 +69,7 @@ test('a saved edit changes the source digest and the next read indexes a new gen
     assert.notEqual(digest(result.after), digest(result.before));
     assert.equal(result.after.index.generation, result.before.index.generation + 1);
     assert.deepEqual(names(result.after), ['greet', 'caller']);
-    assert.equal(result.after.coverage.state, 'complete');
+    assert.equal(result.after.coverage.state, 'partial');
   });
 
 test('a thread bound to a linked worktree reads that checkout, never the main generation',
@@ -139,7 +139,7 @@ test('status reads nothing before the first question and then reports its genera
       const worker = yield* workerRunning;
       const cold = yield* query({ operation: 'status' });
       assert.equal(cold.index.state, 'unindexed');
-      assert.equal(cold.coverage.filesListed, 265);
+      assert.equal(cold.coverage.filesListed, 264);
       const focused = yield* query({ operation: 'symbols', name: 'readReceipt' });
       assert.deepEqual(names(focused), ['readReceipt']);
       assert.ok(focused.sourceDigests.some(row => row.path === 'z.ts' && row.verified));
@@ -212,7 +212,7 @@ test('a project registered through a symlink retains its public checkout path fo
         const result = yield* query(input);
         assert.equal(result.checkoutPath, workspaceRoot);
         assert.equal(result.index.headCommit, head);
-        assert.equal(result.coverage.state, input.operation === 'callers' ? 'complete' : 'partial');
+        assert.equal(result.coverage.state, 'partial');
         if (input.operation === 'callers') assert.deepEqual(names(result), ['greet', 'caller']);
       }
     }));

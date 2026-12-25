@@ -26,9 +26,9 @@ import { acquireReader, readerIdleTime } from './src/core/standaloneQuerySession
 import { physicalPath, physicalPathSync } from './src/core/checkoutRoot.ts';
 import { git } from './src/core/git.mjs';
 import { readFileChange, readProposal } from './src/core/fileChange.mjs';
-import { changedMeanwhile, openEnds } from './src/core/proof.mjs';
+import { openMentions } from './src/core/mentions.mjs';
 import { capture, captureWalk, digest, extensions, largerThanSample, logicalPath, nameScorer, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
-  source, stillSample, stillUses, testPath, verified } from './src/core/workerSources.mjs';
+  source, stillSample, testPath, verified } from './src/core/workerSources.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
@@ -61,7 +61,7 @@ const walkDepths = new Map([['symbols', 1], ['callers', 1], ['callees', 1], ['re
 const followed = new Set(['callers', 'references', 'impact', 'tests', 'affected', 'path']);
 // One round looks for at most this many names. A walk plans to finish in time
 // for the reply, which T3 awaits for 18 seconds.
-const roundNames = 400, walkMs = 11_000, proofMs = 14_000;
+const roundNames = 400, walkMs = 11_000, mentionMs = 14_000;
 const staticAuthorities = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']);
 function validates(schema) {
   const decode = Schema.decodeUnknownOption(schema, { onExcessProperty: 'error' });
@@ -1041,7 +1041,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const walkKey = code && JSON.stringify([code.filePath, code.lineRanges, code.symbol, code.from, code.to]);
     let walk = walks ? (inspect ? retained.walk : retained?.walk?.key === walkKey ? resumed(retained.walk) :
       { key: walkKey, starts: [...new Set([path, other].filter(Boolean))], rounds: [] }) : undefined;
-    const memo = new Map(), prove = proveIn(root);
+    const memo = new Map(), mentions = mentionsIn(root);
     // Nobody has asked about this checkout yet. Counting its declarations would mean parsing all of it.
     if (inspect && !retained?.agent && (yield* largerThanSample(root, memo))) {
       const { head, cached, others } = memo.get('listing');
@@ -1148,25 +1148,21 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         const followsUses = followed.has(code.operation) && ['matched', 'not-required'].includes(selection.state);
         const rows = followsUses && !untraced ? walked?.rows ?? (yield* native(reachedBy(code))) : undefined;
         const gaps = rows && knownGaps(report, { selection, rows, stopped: walked?.walk?.stopped, depth, asked: code.depth, snapshot });
-        // The open places are worth a look unless the walk already left files out.
-        const settled = rows?.length && !walked?.walk?.stopped && !walkCoverage(snapshot.relevant, depth)?.omitted;
+        // Other mentions are worth a look unless the walk already left files out.
+        const followedAll = rows?.length && !walked?.walk?.stopped && !walkCoverage(snapshot.relevant, depth)?.omitted;
         if (selection.unresolvedImports) report.coverage.limitations.push(unresolvedImports);
         if (untraced) report.coverage.limitations.push(untracedTests);
         if (code.operation === 'affected' || code.operation === 'impact') report.coverage.limitations.push(
           'Import edges indicate static dependencies. Only calls establish direct callers and test paths.');
         const checked = yield* verifySnapshot;
         if (!checked) return unavailable;
-        // A route that was found needs no proof that there is no other.
-        const routed = code.operation === 'path' && selection.pathSearch?.found;
-        if (settled && !routed) gaps.push(...yield* prove({ code, asked, rows, depth, walk: walked?.walk, files: checked.files, native, memo }));
-        const complete = settled && !gaps.length;
-        // The proof read files outside the sample. They have to belong to the same commit.
-        if (settled && !routed && (complete || gaps.includes(changedMeanwhile)) &&
-          !(yield* confirmSample(memo.get('listing').head, checked.files))) return unavailable;
+        // Whoever asked for a route has it.
+        if (followedAll && !(code.operation === 'path' && selection.pathSearch?.found))
+          gaps.push(...yield* mentions({ code, asked, rows, depth, walk: walked?.walk, files: checked.files, native, memo }));
         report.coverage.limitations.unshift(...gaps ?? []);
         while (limit > 0) {
           const rendered = fitAnswer(renderSelection(selection, report, checked, limit,
-            code.depth ?? walkDepths.get(code.operation)), complete && (routed ? foundRoute : proven));
+            code.depth ?? walkDepths.get(code.operation)));
           // T3 accepts 16 notes. The ones that say what is missing come first.
           if (rendered.coverage) rendered.coverage.limitations = rendered.coverage.limitations.slice(0, 16);
           const size = Buffer.byteLength(JSON.stringify(rendered));
@@ -1215,10 +1211,10 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
   });
 
-  /** What a finished walk cannot prove. It looks at every place in the checkout that holds a followed name. */
-  const proveIn = root => Effect.fn('TraceDecay.proveUses')(function* ({ code, asked, rows, depth, walk, files, native, memo }) {
-    const budget = asked + proofMs - (yield* Clock.currentTimeMillis);
-    if (budget <= 0) return ['There was no time left to search the checkout for other uses. Ask again to continue.'];
+  /** Where else in the checkout the names of a finished walk stand. */
+  const mentionsIn = root => Effect.fn('TraceDecay.findMentions')(function* ({ code, asked, rows, depth, walk, files, native, memo }) {
+    const budget = asked + mentionMs - (yield* Clock.currentTimeMillis);
+    if (budget <= 0) return ['There was no time left to look for other mentions. Ask again to continue.'];
     const followed = rows.filter(row => row.hop < depth);
     // The files of the answer were just read and checked. Nothing here opens them again.
     const sample = files.map(file => ({ ...file, source: file.source.toString() }));
@@ -1226,7 +1222,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const starts = walk?.starts ?? [...new Set(rows.filter(row => row.hop === 0).map(row => row.path))];
     const uses = yield* openUses(root, starts, { editorDocuments, api, memo });
     const { selector, filter } = walkSelector(code);
-    return yield* openEnds({ root, followed, walk, sample, uses, budget, still: stillUses(root, starts, uses, { editorDocuments, api }), explain: others => native(engine => engine.account(code.operation, depth,
+    return yield* openMentions({ root, followed, sample, uses, budget, explain: others => native(engine => engine.account(code.operation, depth,
       sample.map(({ path, source }) => ({ path, source })), root, others, selector.filePath, selector.name, filter)) });
   });
 
@@ -1820,10 +1816,6 @@ const walkSelector = code => {
   return { selector, filter: { line: selector.line, ranges: code.lineRanges,
     to: code.to && { path: code.to.filePath, name: code.to.name, line: code.to.line } } };
 };
-const proven = 'This answer is complete. Every place in the checkout that holds one of its names, in any kind of file, was looked at and explained. ' +
-  'Two things cannot be seen: files that Git ignores, and names that code puts together at run time.';
-const foundRoute = 'This answer is complete. The route was found, so the rest of the checkout was not searched. There can be others.';
-
 /** Names what a walk already knows to be missing from an answer that follows uses. */
 function knownGaps(report, { selection, rows, stopped, depth, asked, snapshot }) {
   const gaps = [];
@@ -2347,17 +2339,8 @@ function fitMatches(result) {
 }
 
 // Give up the least useful bytes first, so relations are the last thing cut.
-function fitAnswer(result, complete) {
+function fitAnswer(result) {
   if (!result.nodes) return result;
-  // One answer states one thing. How the engine read its files says nothing about a proven answer.
-  if (complete && !result.coverage.resultLimitReached) {
-    const { filesListed } = result.coverage;
-    Object.assign(result.coverage, { state: 'complete', filesIndexed: filesListed, filesSkipped: 0, filesUnsupported: 0, filesFailed: 0,
-      pendingReferences: 0, limitations: [complete] });
-    Object.assign(result, { stats: null, index: { ...result.index, state: 'ready' } });
-  } else if (complete) {
-    result.coverage.limitations = ['Every use was found, but not all of them fit into this answer.', ...result.coverage.limitations];
-  }
   const size = () => Buffer.byteLength(JSON.stringify(result));
   let excess = size() - resultBytes;
   if (excess <= 0) return result;

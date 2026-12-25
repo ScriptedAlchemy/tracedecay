@@ -466,24 +466,6 @@ impl GenerationIndex {
         Some(self.anchors[symbol].as_ref()?.file)
     }
 
-    /// A Rust method that no trait declares. Only its name or a value of its
-    /// type leads to it.
-    pub(crate) fn is_inherent_rust_method(&self, id: usize) -> bool {
-        let symbols = &self.sealed.symbols().symbols;
-        let row = &symbols[id];
-        let Some((owner, _)) = row.qualified_name.rsplit_once("::") else {
-            return false;
-        };
-        row.kind == "method"
-            && !owner.contains(" as ")
-            && self
-                .location(id)
-                .is_some_and(|(path, _)| path.ends_with(".rs"))
-            && !symbols
-                .iter()
-                .any(|other| other.kind == "trait" && other.qualified_name == owner)
-    }
-
     pub(crate) fn file(&self, path: &str) -> Option<usize> {
         self.sealed
             .snapshot()

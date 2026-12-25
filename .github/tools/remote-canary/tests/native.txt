@@ -24,4 +24,4 @@ plugin/t3/test/standaloneLand.test.mjs
 plugin/t3/test/standaloneSource.test.mjs
 plugin/t3/test/warmRead.test.mjs
 plugin/t3/test/wordIndex.test.mjs
-plugin/t3/test/completeAnswers.test.mjs
+plugin/t3/test/usesNamed.test.mjs

@@ -57,7 +57,7 @@ const reference = Schema.Struct({
   line: positive, column: count, candidates: rows(text, 20),
 });
 const coverage = Schema.Struct({
-  // An answer can be complete although the index holds only the files it needed.
+  // No reader says `complete`: static search cannot show that there is no other use. The word stays readable.
   state: Schema.Literals(['complete', 'partial', 'stale', 'unavailable']),
   catalogRevision: text, relationSemantics: Schema.Literal('static-candidates'),
   columnEncoding: Schema.Literal('utf16-code-units'),
@@ -66,8 +66,7 @@ const coverage = Schema.Struct({
   pendingReferences: count, resultLimitReached: Schema.Boolean, limitations: rows(text, 16),
 });
 const index = Schema.Struct({
-  // `ready` stands beside a complete answer, which leaves nothing out that it needs.
-  state: Schema.Literals(['ready', 'partial', 'stale', 'unindexed']), indexedCommit: gitHead, headCommit: gitHead,
+  state: Schema.Literals(['partial', 'stale', 'unindexed']), indexedCommit: gitHead, headCommit: gitHead,
   generation: count, indexedAt: Schema.NullOr(count), changedFiles: count, changedPaths: rows(relativePath, 20),
 });
 
@@ -97,11 +96,10 @@ export const ProjectCodeQueryResult = Schema.Struct({
 }).check(queryResultSize, Schema.makeFilter(result => {
   if ((result.operation === 'path') !== (result.pathSearch !== undefined))
     return 'Path search details must appear exactly for a path operation.';
-  if (result.operation !== 'freshness' && !['ready', 'partial'].includes(result.index.state) &&
+  if (result.operation !== 'freshness' && result.index.state !== 'partial' &&
       !(result.operation === 'status' && result.index.state === 'unindexed'))
     return 'Only freshness can report a stale generation, and only it and status an unindexed one.';
-  if (result.coverage.state === 'complete' || result.index.state === 'ready' ?
-      result.coverage.state !== 'complete' || result.index.state !== 'ready' || result.coverage.resultLimitReached :
+  if (result.coverage.state === 'complete' ? result.index.state !== 'partial' || result.coverage.resultLimitReached :
       result.coverage.state !== (result.index.state === 'unindexed' ? 'unavailable' : result.index.state))
     return 'Coverage state must agree with the index state.';
 }));

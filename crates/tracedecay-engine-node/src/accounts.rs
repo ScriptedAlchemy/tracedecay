@@ -1,9 +1,9 @@
-//! Whether an answer about uses is proven to be complete.
+//! Where else the names of an answer about uses stand.
 //!
-//! The rule fails safe. Every place in the checkout where a followed name stands,
-//! in any file and in any form, needs an explanation. The places are found in the
-//! text alone, so a form that no parser understands is a place without one. What
-//! explains a place is short:
+//! A relation shows one use, and says nothing about the ones that no parser sees.
+//! So every place in the checkout where a followed name stands, in any file and in
+//! any form, needs an explanation. The places are found in the text alone. What is
+//! not explained is listed for the caller to look at. What explains a place is short:
 //!
 //! 1. A resolved relation or import of the graph stands there.
 //! 2. It is the own name of a declaration.
@@ -11,8 +11,6 @@
 //! 4. The file declares the name itself at its top level, and it is a bare use.
 //! 5. It closes a tag, or it is only the type of a function whose calls are asked for.
 //! 6. It is part of the path in an import statement of TypeScript, which names a file.
-//!
-//! A followed declaration also has to be closed: see [`Openness`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -20,9 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use napi::Result;
 use napi_derive::napi;
-use tracedecay_code_index::name_sites::{
-    Export, NameRole, NameSite, NameSites, Openness, ParsedFile, mentions, name_sites,
-};
+use tracedecay_code_index::name_sites::{NameRole, NameSite, NameSites, mentions, name_sites};
 use tracedecay_code_index::{ParserRegistry, is_test_framework_callback};
 use tracedecay_domain::{CanonicalRelationEdgeV1, RelationEdgeKindV1};
 
@@ -43,22 +39,6 @@ pub struct OpenPlace {
     pub form: String,
 }
 
-/// What can reach a followed declaration without a mention in the checkout.
-#[napi(object, object_from_js = false)]
-pub struct OpenDeclaration {
-    pub path: String,
-    pub name: String,
-    pub hop: u32,
-    /// Decorators, attributes and annotations on it.
-    pub marks: Vec<String>,
-    /// A trait, an interface, a base class or a value can lead to it.
-    pub member: bool,
-    /// Code outside its package can name it, or that is not known.
-    pub exported: bool,
-    /// Files other than its own with a resolved use or import of it.
-    pub users: Vec<String>,
-}
-
 #[napi(object, object_from_js = false)]
 #[derive(Default)]
 pub struct Account {
@@ -68,11 +48,8 @@ pub struct Account {
     pub places: Vec<OpenPlace>,
     /// How many more there are in files with many of them.
     pub more_places: u32,
-    pub declarations: Vec<OpenDeclaration>,
     /// Files that could not be read.
     pub unreadable: Vec<String>,
-    /// Reached code without a name, whose own users cannot be looked up.
-    pub unnamed: u32,
 }
 
 const MOST_IN_FILE: usize = 20;
@@ -91,14 +68,7 @@ struct Import<'a> {
     symbol: Option<usize>,
 }
 
-fn is_member(kind: &str) -> bool {
-    ["method", "field", "property", "variant", "member"]
-        .iter()
-        .any(|part| kind.contains(part))
-        || kind == "constructor"
-}
-
-/// Names with other letters are not looked for, so nothing about them is proven.
+/// Names with other letters are not looked for, which the index does not split into words.
 fn is_name(name: &str) -> bool {
     name.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_' || first == '$')
         && name
@@ -139,7 +109,7 @@ pub(crate) fn account(
         truncated,
         ..Account::default()
     };
-    // Nothing makes such an answer complete, and thousands of names would take long.
+    // Thousands of names would take long and list too much to look at.
     if truncated {
         return Ok(account);
     }
@@ -150,7 +120,6 @@ pub(crate) fn account(
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect::<HashMap<_, _>>();
     let mut wanted = BTreeMap::<String, Wanted>::new();
-    let mut parsed = HashMap::new();
     for (id, row) in rows.iter().filter(|(_, row)| row.hop < query.depth.max(1)) {
         let record = &symbols[*id];
         // The title of a test is no name that code could use.
@@ -158,7 +127,6 @@ pub(crate) fn account(
             continue;
         }
         if !is_name(&row.name) {
-            account.unnamed += 1;
             continue;
         }
         let entry = wanted.entry(row.name.clone()).or_insert_with(|| Wanted {
@@ -169,27 +137,6 @@ pub(crate) fn account(
         entry.callable &= row.kind.contains("function") || row.kind.contains("method");
         entry.ids.insert(*id);
         entry.homes.extend(index.file_of(*id));
-        let open = match (texts.get(row.path.as_str()), index.location(*id)) {
-            (Some(text), Some((_, span))) => parsed
-                .entry(row.path.as_str())
-                .or_insert_with(|| ParsedFile::new(&parsers, &row.path, text))
-                .as_ref()
-                .map(|file| {
-                    let span = span.start_byte as usize..span.end_byte as usize;
-                    file.openness(&row.name, span)
-                })
-                .unwrap_or_default(),
-            _ => Openness::default(),
-        };
-        account.declarations.push(OpenDeclaration {
-            path: row.path.clone(),
-            name: row.name.clone(),
-            hop: row.hop,
-            marks: open.marks,
-            member: is_member(&row.kind) && !index.is_inherent_rust_method(*id),
-            exported: open.export == Export::Public,
-            users: Vec::new(),
-        });
     }
 
     let names = wanted.keys().map(String::as_str).collect::<BTreeSet<_>>();
@@ -200,7 +147,6 @@ pub(crate) fn account(
         .collect::<Vec<_>>();
     let found = read_all(&parsers, Path::new(root), &files, &texts, &names, control)?;
     let accountant = Accountant::new(index, prepared, query, wanted, control)?;
-    let mut users = HashMap::<usize, BTreeSet<&str>>::new();
     for (at, (path, reading)) in files.iter().zip(&found).enumerate() {
         control.checkpoint()?;
         let Some(reading) = reading else { continue };
@@ -209,27 +155,7 @@ pub(crate) fn account(
             continue;
         };
         let file = (at < sources.len()).then(|| index.file(path)).flatten();
-        account.more_places +=
-            accountant.judge(path, file, reading, &mut account.places, &mut |id| {
-                users.entry(id).or_default().insert(path.as_str());
-            });
-    }
-    let mut declarations = account.declarations.iter_mut();
-    for (id, row) in rows.iter().filter(|(id, row)| {
-        row.hop < query.depth.max(1)
-            && is_name(&row.name)
-            && !is_test_framework_callback(&symbols[*id])
-    }) {
-        let Some(declaration) = declarations.next() else {
-            break;
-        };
-        declaration.users = users
-            .get(id)
-            .into_iter()
-            .flatten()
-            .filter(|path| **path != row.path)
-            .map(|path| (*path).to_owned())
-            .collect();
+        account.more_places += accountant.judge(path, file, reading, &mut account.places);
     }
     Ok(account)
 }
@@ -387,7 +313,6 @@ impl<'a> Accountant<'a> {
         file: Option<usize>,
         reading: &Reading,
         places: &mut Vec<OpenPlace>,
-        used: &mut dyn FnMut(usize),
     ) -> u32 {
         let sites = reading
             .sites
@@ -414,7 +339,7 @@ impl<'a> Accountant<'a> {
                     && reading.text[place.end..].trim_start().starts_with("as ");
                 let explained = !renamed
                     && site.is_some_and(|site| {
-                        self.explained(file, path, site, reading.sites.as_ref(), wanted, used)
+                        self.explained(file, path, site, reading.sites.as_ref(), wanted)
                     });
                 if !explained {
                     open.push((place.start, name, site.copied()));
@@ -425,7 +350,7 @@ impl<'a> Accountant<'a> {
         for site in sites.values().filter(|site| site.original.is_some()) {
             let name = site.original.as_deref().unwrap_or(&site.name);
             if let Some((name, wanted)) = self.wanted.get_key_value(name)
-                && !self.explained(file, path, site, reading.sites.as_ref(), wanted, used)
+                && !self.explained(file, path, site, reading.sites.as_ref(), wanted)
             {
                 open.push((site.span.start, name, Some(site)));
             }
@@ -457,14 +382,13 @@ impl<'a> Accountant<'a> {
         site: &NameSite,
         sites: Option<&NameSites>,
         wanted: &Wanted,
-        used: &mut dyn FnMut(usize),
     ) -> bool {
         if let Some(file) = file {
-            if self.related(file, site, wanted, used) {
+            if self.related(file, site, wanted) {
                 return true;
             }
             if site.role == NameRole::Import {
-                return self.imported(file, site, wanted, used);
+                return self.imported(file, site, wanted);
             }
         }
         let home = file.is_some_and(|file| wanted.homes.contains(&file));
@@ -496,34 +420,23 @@ impl<'a> Accountant<'a> {
 
     /// Whether a relation stands at this place that the answer shows, or one to
     /// another declaration.
-    fn related(
-        &self,
-        file: usize,
-        site: &NameSite,
-        wanted: &Wanted,
-        used: &mut dyn FnMut(usize),
-    ) -> bool {
+    fn related(&self, file: usize, site: &NameSite, wanted: &Wanted) -> bool {
         let start = site.span.start as u64;
-        let mut explained = false;
-        for edge in self
-            .relations
+        self.relations
             .get(&(file, site.span.end as u64))
             .into_iter()
             .flatten()
             .filter(|edge| edge.evidence_span.start_byte <= start)
-        {
-            let Some(target) = self.index.ordinal(&edge.to_occurrence) else {
-                continue;
-            };
-            if !wanted.ids.contains(&target) {
-                explained = true;
-            } else if !self.calls_only || edge.kind == RelationEdgeKindV1::Calls {
-                explained = true;
-                used(target);
-            }
-            // Whoever gets a function as a value can call it.
-        }
-        explained
+            .any(|edge| {
+                // Whoever gets a function as a value can call it.
+                self.index
+                    .ordinal(&edge.to_occurrence)
+                    .is_some_and(|target| {
+                        !wanted.ids.contains(&target)
+                            || !self.calls_only
+                            || edge.kind == RelationEdgeKindV1::Calls
+                    })
+            })
     }
 
     /// The file takes the name from a declaration, and `right` for each it can be.
@@ -535,13 +448,7 @@ impl<'a> Accountant<'a> {
         rows.peek().is_some() && rows.all(|import| import.symbol.as_ref().is_some_and(&right))
     }
 
-    fn imported(
-        &self,
-        file: usize,
-        site: &NameSite,
-        wanted: &Wanted,
-        used: &mut dyn FnMut(usize),
-    ) -> bool {
+    fn imported(&self, file: usize, site: &NameSite, wanted: &Wanted) -> bool {
         let start = site.span.start as u64;
         let Some(symbol) = self
             .imports
@@ -556,7 +463,6 @@ impl<'a> Accountant<'a> {
         if !wanted.ids.contains(&symbol) {
             return true;
         }
-        used(symbol);
         // An answer lists the files that import a declaration, but not that its own
         // file does.
         self.calls_only || !wanted.homes.contains(&file)
