@@ -2333,6 +2333,7 @@ pub struct CodeIndexProductionOwnerV1<P: CodeIndexAtomicPublicationPort> {
     reconstruction_requirement: Option<ResidentMemoryReconstructionDemandV1>,
     physical_artifacts: SharedPhysicalCodeArtifactPoolV1,
     retained_parses: SharedRetainedParsePool,
+    clone_bodies: bool,
 }
 
 impl<P> CodeIndexProductionOwnerV1<P>
@@ -2351,6 +2352,7 @@ where
             reconstruction_requirement: None,
             physical_artifacts: SharedPhysicalCodeArtifactPoolV1::default(),
             retained_parses: SharedRetainedParsePool::default(),
+            clone_bodies: true,
         })
     }
 
@@ -2359,6 +2361,15 @@ where
         physical_artifacts: SharedPhysicalCodeArtifactPoolV1,
     ) -> Self {
         self.physical_artifacts = physical_artifacts;
+        self
+    }
+
+    /// Build without clone fingerprints, for a reader that only follows the
+    /// graph. They take a third of a build. Never mix the two in one store:
+    /// an unchanged file carries whatever its first build recorded.
+    #[must_use]
+    pub fn without_clone_bodies(mut self) -> Self {
+        self.clone_bodies = false;
         self
     }
 
@@ -2597,7 +2608,8 @@ where
         };
         lexical_page_source::checkpoint(control)?;
 
-        let extractor = TreeSitterExtractor::new();
+        let mut extractor = TreeSitterExtractor::new();
+        extractor.clone_bodies = self.clone_bodies;
         let chunker = DeterministicCodeChunker::new(
             manifest.generation_id.clone(),
             self.config.repository.clone(),
@@ -3477,6 +3489,12 @@ fn extract_file(
                 },
             ));
         }
+        let graph_only = tracedecay_code_extraction::WithoutCloneBodies(parser);
+        let parser = if extractor.clone_bodies {
+            parser
+        } else {
+            &graph_only
+        };
         let cancellation = ExtractionControlBridge { control };
         let extraction = match parse_for_indexing(
             retained_parses,
