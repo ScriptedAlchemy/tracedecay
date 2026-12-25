@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use napi::Result;
 use napi_derive::napi;
 use tracedecay_code_index::name_sites::{
-    Export, NameRole, NameSite, NameSites, Openness, mentions, name_sites, openness,
+    Export, NameRole, NameSite, NameSites, Openness, ParsedFile, mentions, name_sites,
 };
 use tracedecay_code_index::{ParserRegistry, is_test_framework_callback};
 use tracedecay_domain::{CanonicalRelationEdgeV1, RelationEdgeKindV1};
@@ -139,6 +139,10 @@ pub(crate) fn account(
         truncated,
         ..Account::default()
     };
+    // Nothing makes such an answer complete, and thousands of names would take long.
+    if truncated {
+        return Ok(account);
+    }
     let symbols = &index.sealed.symbols().symbols;
     let parsers = ParserRegistry::new();
     let texts = sources
@@ -146,6 +150,7 @@ pub(crate) fn account(
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect::<HashMap<_, _>>();
     let mut wanted = BTreeMap::<String, Wanted>::new();
+    let mut parsed = HashMap::new();
     for (id, row) in rows.iter().filter(|(_, row)| row.hop < query.depth.max(1)) {
         let record = &symbols[*id];
         // The title of a test is no name that code could use.
@@ -165,13 +170,15 @@ pub(crate) fn account(
         entry.ids.insert(*id);
         entry.homes.extend(index.file_of(*id));
         let open = match (texts.get(row.path.as_str()), index.location(*id)) {
-            (Some(text), Some((_, span))) => openness(
-                &parsers,
-                &row.path,
-                text,
-                &row.name,
-                span.start_byte as usize..span.end_byte as usize,
-            ),
+            (Some(text), Some((_, span))) => parsed
+                .entry(row.path.as_str())
+                .or_insert_with(|| ParsedFile::new(&parsers, &row.path, text))
+                .as_ref()
+                .map(|file| {
+                    let span = span.start_byte as usize..span.end_byte as usize;
+                    file.openness(&row.name, span)
+                })
+                .unwrap_or_default(),
             _ => Openness::default(),
         };
         account.declarations.push(OpenDeclaration {

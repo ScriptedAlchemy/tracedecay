@@ -591,56 +591,77 @@ fn is_mark(kind: &str) -> bool {
         && kind != "type_annotation"
 }
 
-/// How open the declaration is whose name first stands in `span`. A language that
-/// this function does not know leaves it public.
-pub fn openness(
-    parsers: &LanguageRegistry,
-    path: &str,
-    source: &str,
-    name: &str,
-    span: Range<usize>,
-) -> Openness {
-    let mut open = Openness::default();
-    let Some((parser, parsed, tree)) = parse(parsers, path, source) else {
-        return open;
-    };
-    let finder = Finder {
-        source: &parsed,
-        ..Finder::default()
-    };
-    let Some(node) = named_leaf(&finder, tree.root_node(), name, &span) else {
-        return open;
-    };
-    let mut marks = BTreeSet::new();
-    let mut declaration = node;
-    for above in ancestors(node) {
-        if above.parent().is_none() {
-            break;
+/// One parsed file, to ask about many declarations in it.
+pub struct ParsedFile<'a> {
+    path: &'a str,
+    source: &'a str,
+    language: &'a str,
+    parsed: Cow<'a, str>,
+    tree: Tree,
+}
+
+impl<'a> ParsedFile<'a> {
+    pub fn new(parsers: &'a LanguageRegistry, path: &'a str, source: &'a str) -> Option<Self> {
+        let (language, parsed, tree) = parse(parsers, path, source)?;
+        Some(Self {
+            path,
+            source,
+            language,
+            parsed,
+            tree,
+        })
+    }
+
+    /// How open the declaration is whose name first stands in `span`. A language that
+    /// this function does not know leaves it public.
+    pub fn openness(&self, name: &str, span: Range<usize>) -> Openness {
+        let mut open = Openness::default();
+        let finder = Finder {
+            source: &self.parsed,
+            ..Finder::default()
+        };
+        let Some(node) = named_leaf(&finder, self.tree.root_node(), name, &span) else {
+            return open;
+        };
+        let mut marks = BTreeSet::new();
+        let mut declaration = node;
+        for above in ancestors(node) {
+            if above.parent().is_none() {
+                break;
+            }
+            if above.start_byte() <= span.start && declaration.start_byte() > span.start
+                || above.start_byte() == span.start
+            {
+                declaration = above;
+            }
+            collect_marks(&finder, above, node, &mut marks);
         }
-        if above.start_byte() <= span.start && declaration.start_byte() > span.start
-            || above.start_byte() == span.start
-        {
-            declaration = above;
+        let rust = self.language == "Rust";
+        marks.retain(|mark| !(rust && INERT.contains(&mark.as_str())));
+        let before = self
+            .source
+            .get(span.start..node.start_byte())
+            .unwrap_or_default();
+        if marks.is_empty() {
+            marks.extend(line_marks(self.source, declaration.start_byte(), rust));
         }
-        collect_marks(&finder, above, node, &mut marks);
+        if before.contains("__attribute__") || before.contains("__declspec") {
+            marks.insert("__attribute__".to_owned());
+        }
+        if rust && before.contains("extern ") {
+            marks.insert("extern".to_owned());
+        }
+        open.marks = marks.into_iter().collect();
+        open.export = export(
+            &finder,
+            self.path,
+            self.language,
+            node,
+            before,
+            self.tree.root_node(),
+        );
+        open
     }
-    let rust = parser == "Rust";
-    marks.retain(|mark| !(rust && INERT.contains(&mark.as_str())));
-    let before = source
-        .get(span.start..node.start_byte())
-        .unwrap_or_default();
-    if marks.is_empty() {
-        marks.extend(line_marks(source, declaration.start_byte(), rust));
-    }
-    if before.contains("__attribute__") || before.contains("__declspec") {
-        marks.insert("__attribute__".to_owned());
-    }
-    if rust && before.contains("extern ") {
-        marks.insert("extern".to_owned());
-    }
-    open.marks = marks.into_iter().collect();
-    open.export = export(&finder, path, parser, node, before, tree.root_node());
-    open
 }
 
 /// Marks that a grammar may hide in comments or not know, by how a line looks.
@@ -943,13 +964,9 @@ mod tests {
         let look = |path: &str, source: &str| {
             let at = source.rfind("it").expect("the name");
             let start = source[..at].rfind('\n').map_or(0, |line| line + 1);
-            let open = openness(
-                &LanguageRegistry::new(),
-                path,
-                source,
-                "it",
-                start..source.len(),
-            );
+            let open = ParsedFile::new(&LanguageRegistry::new(), path, source)
+                .map(|file| file.openness("it", start..source.len()))
+                .unwrap_or_default();
             (open.export, open.marks.join(","))
         };
         let none = String::new;
