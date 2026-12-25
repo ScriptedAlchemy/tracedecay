@@ -463,8 +463,9 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     }
     opens++;
     const budget = visiblePaths || files.length ? limit.bytes - size : maxSourceBytes;
-    // Only a graph keeps what it parsed, so only its files need no text again.
-    const cached = compare || terms?.search || retained?.outline ? undefined : retained?.sourceStamps?.get(name);
+    // Only a graph keeps what it parsed, so only its files need no text again. A search
+    // answers from a graph when one sample holds the whole checkout.
+    const cached = compare || (terms?.search && paths.size > sample.context.files) || retained?.outline ? undefined : retained?.sourceStamps?.get(name);
     let file = cached && (yield* Effect.promise(() => retainedSourceHint(root, name, budget, cached)));
     if (file === undefined) {
       file = yield* readSource(root, name, { budget, cached, raw: !!placeExtensions }).pipe(
@@ -483,6 +484,12 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     if (document && paths.has(path)) {
       files.push({ path, source: document.text, size: document.size, sha: document.digest, editor: true });
     }
+  }
+  // A file was left out after all, so this search gets an outline, which needs every text.
+  if (terms?.search && files.length < paths.size) {
+    files = yield* Effect.forEach(files, file => file.source === undefined ? readSource(root, file.path) : Effect.succeed(file),
+      { concurrency: sample.concurrency }).pipe(Effect.orElseSucceed(() => null));
+    if (!files) return null;
   }
   // The index can still name files of a folder that became another checkout.
   if (own) files = yield* own(files);

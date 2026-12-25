@@ -78,6 +78,22 @@ test('a warm unchanged query opens each admitted source once, for the final veri
   }
 });
 
+test('a different question about an unchanged checkout opens each source once', async t => {
+  const { root, run, opens, files } = await fixture(t);
+  const { index } = await run();
+  for (const question of [{ ...query, limit: 1 }, { operation: 'tests', symbol }, { operation: 'search', text: 'greet' },
+    { operation: 'status' }, query, { operation: 'search', text: 'idle3' }]) {
+    const { result, byPath } = await opens(() => run(question));
+    assert.equal(result.index.generation, index.generation, question.operation);
+    assert.deepEqual([...byPath].sort(), files.map(path => [join(root, path), 1]).sort(), question.operation);
+  }
+  // A search that cannot read every file lists what it can, and needs their text for that.
+  await writeFile(join(root, 'use.ts'), Buffer.from([0xff, 0xfe, 0xff]));
+  const partial = await run({ operation: 'search', text: 'greet' });
+  assert.deepEqual(partial.matches.map(match => match.symbol.name), ['greet']);
+  assert.equal(partial.coverage.filesIndexed, files.length - 1);
+});
+
 test('warm sampling still notices an equal-size edit with restored mtime and a swapped symlink', async t => {
   const { root, run } = await fixture(t);
   const baseline = await run();
