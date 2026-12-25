@@ -9,7 +9,8 @@
 //! 2. It is the own name of a declaration.
 //! 3. It is a local variable, within its scope. TypeScript and Rust only.
 //! 4. The file declares the name itself at its top level, and it is a bare use.
-//! 5. It closes a tag, or, when calls are asked for, it is only a type.
+//! 5. It closes a tag, or it is only the type of a function whose calls are asked for.
+//! 6. It is part of the path in an import statement of TypeScript, which names a file.
 //!
 //! A followed declaration also has to be closed: see [`Openness`].
 
@@ -78,6 +79,8 @@ const MOST_IN_FILE: usize = 20;
 const MAX_PARSED: usize = 1024 * 1024;
 
 struct Wanted {
+    /// Only functions. A type is used by what looks like no call.
+    callable: bool,
     ids: HashSet<usize>,
     homes: HashSet<usize>,
 }
@@ -154,9 +157,11 @@ pub(crate) fn account(
             continue;
         }
         let entry = wanted.entry(row.name.clone()).or_insert_with(|| Wanted {
+            callable: true,
             ids: HashSet::new(),
             homes: HashSet::new(),
         });
+        entry.callable &= row.kind.contains("function") || row.kind.contains("method");
         entry.ids.insert(*id);
         entry.homes.extend(index.file_of(*id));
         let open = match (texts.get(row.path.as_str()), index.location(*id)) {
@@ -386,6 +391,15 @@ impl<'a> Accountant<'a> {
         let mut open = Vec::new();
         for (name, wanted) in &self.wanted {
             for place in mentions(&reading.text, name) {
+                // `from './name'` names a file. What it takes from there stands beside it.
+                if reading
+                    .sites
+                    .iter()
+                    .flat_map(|sites| &sites.modules)
+                    .any(|module| module.start <= place.start && place.end <= module.end)
+                {
+                    continue;
+                }
                 let site = sites.get(&place.start).filter(|site| site.span == place);
                 // Only a module of JavaScript keeps another name to itself.
                 let renamed = !is_script(path)
@@ -457,7 +471,9 @@ impl<'a> Accountant<'a> {
                 site.original.is_none()
                     && (home || file.is_some_and(|file| self.takes(file, site, |_| true)))
             }
-            NameRole::Type => self.calls_only && (is_script(path) || path.ends_with(".rs")),
+            NameRole::Type => {
+                self.calls_only && wanted.callable && (is_script(path) || path.ends_with(".rs"))
+            }
             NameRole::Value => {
                 !home
                     && (declares_itself(path, site, sites)

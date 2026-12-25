@@ -55,6 +55,8 @@ pub struct NameSites {
     pub sites: Vec<NameSite>,
     /// The file takes in names that it does not spell, as `import *` does.
     pub open_import: bool,
+    /// Where an import statement spells the path of its module, in TypeScript.
+    pub modules: Vec<Range<usize>>,
     /// The parser did not understand all of the file.
     pub broken: bool,
 }
@@ -117,6 +119,7 @@ pub fn name_sites(
     Some(NameSites {
         sites: found.sites,
         open_import: found.open_import,
+        modules: found.modules,
         broken: tree.root_node().has_error(),
     })
 }
@@ -129,6 +132,7 @@ struct Finder<'s> {
     aliases: Vec<(String, String)>,
     sites: Vec<NameSite>,
     open_import: bool,
+    modules: Vec<Range<usize>>,
 }
 
 /// Declarations whose name field introduces the name.
@@ -231,6 +235,10 @@ impl<'s> Finder<'s> {
                 }
             } else if node.kind() == "wildcard_import" {
                 self.open_import = true;
+            } else if matches!(node.kind(), "import_statement" | "export_statement")
+                && let Some(module) = node.child_by_field_name("source")
+            {
+                self.modules.push(module.byte_range());
             }
             if cursor.goto_first_child() {
                 continue;
