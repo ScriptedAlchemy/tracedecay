@@ -426,7 +426,8 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   const visible = rows
     .filter((row) => {
       if (!row.name || logicalPath(row.name))
-        return !branches || !search || [row.name, row.worktree].some(name => name?.toLowerCase().includes(search));
+        // The dashboard hides folder names, so a search there must not confirm one.
+        return !branches || !search || [row.name, standalone ? null : row.worktree].some(name => name?.toLowerCase().includes(search));
       partial = true;
       return false;
     })

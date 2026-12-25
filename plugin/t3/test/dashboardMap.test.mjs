@@ -468,6 +468,14 @@ async function worktrees(t) {
 const denied = { status: 403, body: { state: 'denied' } }, stale = { status: 409, body: { state: 'stale' } };
 
 describe('two worktrees of one repository', { concurrency: 3, skip: !posix && 'A read is held by a pipe' }, () => {
+  test('a branch search does not confirm the folder name of a worktree', async t => {
+    const { ask, rows } = await worktrees(t); // The folder `right` has the branch `topic`.
+    const names = async search => (await ask('directory', { ...rows.left, directory: '', branches: true, offset: 0, search }))
+      .tips.map(tip => [tip.name, tip.worktree]);
+    assert.deepEqual(await names('topic'), [['topic', null]]);
+    assert.deepEqual(await names('right'), []);
+  });
+
   test('pages, routes and sources belong to the worktree they name, and to its revision', async t => {
     const { roots, git, ask, request, rows, paths, body, source, view } = await worktrees(t);
     assert.equal(rows.left.projectId, rows.right.projectId);

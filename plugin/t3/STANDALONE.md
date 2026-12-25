@@ -235,6 +235,8 @@ have separate conversations. The following operations take a `runId`.
   `consentRevision` and `cursor`. Supply 1–24 unique message
   IDs with role `user` or `assistant`. Each text can have up to 24,000 UTF-16 units
   and must fit one 32,000-byte leaf including 128 bytes of framing.
+- A hook that sends a native event again with its text replaces a gap saved for
+  that event. It never replaces saved text or a redaction.
 - `capture-gap` records missing evidence under the same consent and cursor
   checks as `record`. Pass `runId`, `revision`, `consentRevision`, `cursor` and
   a `gap` of `source-unavailable`, `source-truncated` or `source-withheld`.
