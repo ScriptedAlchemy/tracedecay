@@ -439,6 +439,7 @@ test('a search over a limited transfer names the files it left out', async t => 
     return { ...value, files: value.files.filter(kept), symbols: value.symbols.filter(kept),
       notRead: value.files.filter(row => !kept(row)).map(({ path }) => ({ path, reason: 'its facts did not fit' })) };
   });
+  await run({ operation: 'symbols', filePath: 'defs.ts', limit: 10 });
   const { coverage, stats } = await run({ operation: 'search', text: 'greet', limit: 10 });
   assert.equal(coverage.filesIndexed, 1);
   assert.equal(coverage.filesFailed, 9);

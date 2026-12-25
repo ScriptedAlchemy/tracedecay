@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, extname, isAbsolute, join, posix, resolve } from 'node:path';
 import * as Clock from 'effect/Clock';
 import * as Cause from 'effect/Cause';
+import * as Duration from 'effect/Duration';
 import * as Stream from 'effect/Stream';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
@@ -21,7 +22,7 @@ import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { DeadlineExceeded } from './src/core/deadline.ts';
 import { workerReads } from './src/core/readLimits.ts';
 import { observeCheckout } from './src/core/standaloneIdentity.ts';
-import { acquireReader } from './src/core/standaloneQuerySession.ts';
+import { acquireReader, readerIdleTime } from './src/core/standaloneQuerySession.ts';
 import { physicalPath, physicalPathSync } from './src/core/checkoutRoot.ts';
 import { git } from './src/core/git.mjs';
 import { readFileChange, readProposal } from './src/core/fileChange.mjs';
@@ -812,12 +813,22 @@ export function createReader(project, addon, editorDocuments, limits, cache) {
   };
 }
 
+// Names parsed for an answer that a deadline stopped, for one checkout at a
+// time. They outlive the reader, because the standalone server closes a reader
+// that was interrupted. File stamps show which names still hold.
+let progress = { names: new Map() };
+function unfinishedNames({ checkoutId }) {
+  clearTimeout(progress.timer);
+  if (progress.checkoutId !== checkoutId) progress = { checkoutId, names: new Map() };
+  const { names } = progress;
+  progress.timer = setTimeout(() => names.clear(), Duration.toMillis(readerIdleTime)).unref();
+  return names;
+}
+
 function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }, api, owner, selection, editorDocuments) {
   const { engines, cache } = owner;
   const { catalog, rankBatch } = api;
   let languages, placePage;
-  // Names parsed for a scan that a deadline stopped, for one checkout at a time.
-  let unfinished = { names: new Map() };
   const land = { desk: cache, projectId };
   const folder = folderBinding(workspaceRoot);
   // Undefined means Git was too slow to say. The next read asks again.
@@ -1010,15 +1021,14 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       identifiers: [...words, ...joined, !code?.filePath && code?.name,
         ...[code?.symbol, code?.from, code?.to].map(selector => !selector?.filePath && selector?.name)]
         .filter(name => name && /^[A-Za-z_$][\w$]*$/.test(name)),
-      search: code?.operation === 'search',
+      search: code?.operation === 'search', limit: code?.limit ?? 50,
     };
     const withParser = use => {
       const scan = native => use(files => native(engine => engine.declarationNames(files)));
       return previous ? scan(work => engines.runNative(previous, work)) : engines.temporary(root, scan);
     };
-    if (unfinished.checkoutId !== checkout.checkoutId) unfinished = { checkoutId: checkout.checkoutId, names: new Map() };
     const snapshot = yield* capture(root, path, { other, compare, partial: code?.operation === 'search' && input.partial === true, terms,
-      unfinished: unfinished.names,
+      api, unfinished: code && unfinishedNames(checkout),
       inventory: inspect && (retained?.directoryOnly || (!compare && !retained?.agent)),
       withParser: code ? withParser : undefined,
       retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths, editorDocuments, own });
@@ -1038,15 +1048,20 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         ? Object.assign(retained, { declarations: snapshot.declarations, listed: snapshot.listed, failed: snapshot.failed,
           oversized: snapshot.oversized, limited: snapshot.limited })
         : yield* engines.indexDirectory(checkout, snapshot);
+      unfinishedNames(checkout).clear();
       return projectReport(checkoutPath, code.operation, languages, snapshot, current);
     }
-    if (graph && retained?.agent && (retained.directoryOnly || retained.fingerprint !== snapshot.fingerprint)) {
+    if (graph && retained?.agent && (retained.directoryOnly || retained.outline || retained.fingerprint !== snapshot.fingerprint)) {
       return yield* readMapSample(checkout, graph, snapshot, retained, confirmSample);
     }
-    const reused = !retained?.directoryOnly && retained?.fingerprint === snapshot.fingerprint;
+    // A search shows declarations only, so it needs no graph.
+    const outlined = code?.operation === 'search' || Boolean(inspect && retained?.outline);
+    const reused = !retained?.directoryOnly && retained?.fingerprint === snapshot.fingerprint && (outlined || !retained.outline);
     const sampleSelector = graph ? undefined : { agent: true, path, other, terms, declarations: snapshot.declarations,
-      limited: snapshot.limited, listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant };
-    const slot = reused ? previous : yield* engines.index(checkout, snapshot, sampleSelector);
+      limited: snapshot.limited, listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant, leftOut: snapshot.leftOut };
+    const slot = reused ? previous : yield* (outlined ? engines.outline : engines.index)(checkout, snapshot, sampleSelector);
+    // The retained sample holds these names from here on.
+    if (code) unfinishedNames(checkout).clear();
     const { current } = slot;
     const native = use => engines.runNative(slot, use);
     // Identical samples can have distinct selectors. Refresh follows the most recent one.
@@ -1123,7 +1138,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         }
         return unavailable;
       }
-      const facts = yield* native(engine => engine.facts(code.operation !== 'search'));
+      const facts = current.outline ?? (yield* native(engine => engine.facts(code.operation !== 'search')));
       const indexed = { ...current.indexed, coverage: factsCoverage(current.indexed.coverage, facts) };
       const unused = code.operation === 'dead-code'
         ? yield* unusedFunctions(root, [code.filePath], facts, indexed)
@@ -1198,7 +1213,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
   const readReach = Effect.fn('TraceDecay.readReach')(function* (root, request, confirmSample, own) {
     const { checkoutId, head, path, digest: sha, reach: symbol } = request;
     const name = symbol.split('::').at(-1);
-    const snapshot = yield* capture(root, path, { own, terms: { literals: [name], identifiers: /^[A-Za-z_$][\w$]*$/.test(name) ? [name] : [] } });
+    const snapshot = yield* capture(root, path, { own, api, terms: { literals: [name], identifiers: /^[A-Za-z_$][\w$]*$/.test(name) ? [name] : [] } });
     if (!snapshot) return unavailable;
     if (head !== (snapshot.head ?? null) || snapshot.files[0]?.sha !== sha) return stalePlaces;
     const impact = yield* engines.temporary(root, native => Effect.gen(function* () {
@@ -1274,8 +1289,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       const suffixes = new Set(languages.flatMap(row => row.extensions));
       const scripts = new Set(languages.find(row => row.name === 'typescript').extensions);
       const related = search ? suffixes : scripts.has(placeSuffix(path)) ? scripts : new Set();
-      const terms = search ? { literals: [search], suffixes } : undefined;
-      const snapshot = yield* capture(root, path, { terms, placeExtensions: related, own });
+      const terms = search ? { literals: [search] } : undefined;
+      const snapshot = yield* capture(root, path, { terms, placeExtensions: related, own, api });
       if (!snapshot) {
         if (search || generation || request.digest) return search ? unavailable : stalePlaces;
         const boundary = yield* placeBoundary(root, path);
@@ -1702,10 +1717,18 @@ function projectReport(checkoutPath, operation, languages, snapshot, current) {
   if (oversized) limitations.push(`${oversized} source ${oversized === 1 ? 'file' : 'files'} exceeded the 1 MiB per-file limit.`);
   if (limited) limitations.push('Declaration discovery reached its input budget. Some source files were omitted.');
   const relevant = stale ? current.relevant : snapshot.relevant;
-  if (relevant?.prefix) limitations.push('Untracked file discovery and query matching were scoped to ' + relevant.prefix +
-    '. Other tracked files may contribute nearby context.');
-  if (relevant?.omitted) limitations.push(`${relevant.omitted} of ${relevant.matched} source files matching the query were not analyzed. ` +
-    `Query matches are limited to ${sample.relevant.files} files, ${sample.relevant.bytes / 1024} KiB and ${sample.opens} opened candidates.`);
+  const leftOut = stale ? current.leftOut : snapshot.leftOut;
+  if (leftOut) limitations.push(`${leftOut} source ${leftOut === 1 ? 'file is' : 'files are'} too large to search or found no room in the name index.`);
+  if (relevant?.omitted) {
+    const { omitted, matched, generated, vendored } = relevant;
+    limitations.push((relevant.full
+      ? `The search found more matches than the answer shows, so ${omitted} of the ${matched} source files that mention the query were not analyzed. ` +
+        (relevant.named ? `None of them ${relevant.seems ? 'seems to declare' : 'declares'} exactly this name, but other matches may be among them.` : 'More matches may be among them.')
+      : `${omitted} of ${matched} source files matching the query were not analyzed. Query matches are limited to ` +
+        `${sample.relevant.files} files, ${sample.relevant.bytes / 1024} KiB and ${sample.opens} opened candidates.`) +
+      (generated || vendored ? ` Project files are read first: ${generated} of those left out are generated and ${vendored} are vendored. ` +
+        'A match may be in one of them. Name the file to read it.' : ''));
+  }
   if (relevant?.timedOut) limitations.push('This search is incomplete. Time ran out while ranking the files that mention the query, ' +
     'so better matches may be missing.');
   const filesIndexed = coverage?.filesIndexed ?? 0;
@@ -2296,9 +2319,9 @@ function projectQuery(query, report, facts, snapshot, unused) {
       const ranked = [];
       for (const row of declarations) {
         const match = scoreName(row.name.toLowerCase(), row.qualifiedName.toLowerCase());
-        if (match.score) ranked.push({ id: row.id, ...match, test: Number(row.test || testPath(row.path)) });
+        if (match.score) ranked.push({ id: row.id, ...match, tier: snapshot.tier(row.path), test: Number(row.test || testPath(row.path)) });
       }
-      ranked.sort((a, b) => b.score - a.score || b.covered - a.covered || a.test - b.test);
+      ranked.sort((a, b) => b.score - a.score || b.covered - a.covered || a.tier - b.tier || a.test - b.test);
       if (ranked.length > limit) limited();
       for (const { id, score } of ranked.slice(0, limit)) {
         if (add(id)) result.matches.push({ symbol: symbol(id), score, highlights: [] });
