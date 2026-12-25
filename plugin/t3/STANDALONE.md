@@ -61,8 +61,10 @@ npm install --offline --ignore-scripts --prefix "$out/consumer" "$out"/tracedeca
 ```
 
 The package includes the CLI, worker, platform-specific addon and stock
-Effect 4.2.1. Both JavaScript entry points share the bundled dependency. The installed
-CLI runs without a T3 checkout or daemon. In the examples below, replace
+Effect 4.2.2. The CLI and the worker share the bundled dependency. A hook without a history file
+loads no Effect code. Configured hooks load a separate capture bundle that
+includes only the parts of Effect they use. The installed CLI runs without
+a T3 checkout or daemon. In the examples below, replace
 `node plugin/t3/standalone.mjs` with the installed executable.
 
 ## Impact and decisions

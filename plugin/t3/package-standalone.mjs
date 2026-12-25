@@ -12,29 +12,29 @@ import { captureModules, unconfiguredHookModules } from './test/hookModules.mjs'
 const plugin = import.meta.dirname;
 const checkout = resolve(plugin, '../..');
 const dashboard = createRequire(join(checkout, 'dashboard/package.json'));
+const { rspack } = dashboard('@rsbuild/core');
 const bin = 'plugin/t3/standalone.mjs';
 // standalone.mjs starts hook.mjs alone for a hook and application.mjs for any other command.
-// hook.mjs starts hookCapture.mjs when there is a history to write.
 const entries = ['standalone', 'hook', 'hookCapture', 'application'];
 const worker = 'plugin/t3/engine.mjs';
 const addonPath = 'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node';
 const run = promisify(execFile);
 
-async function buildEntry(directory, version, resources) {
-  const { rspack } = dashboard('@rsbuild/core');
+// Bundles the named entries and returns the path of every module they hold.
+async function bundle(directory, version, names, { externals = [], ...options }) {
   const separate = new Set(['engine', ...entries].map(name => `./${name}.mjs`));
-  await new Promise((done, fail) => {
+  const stats = await new Promise((done, fail) => {
     rspack.rspack({
       context: plugin,
-      entry: Object.fromEntries(entries.map(name => [name, `./${name}.mjs`])),
+      entry: Object.fromEntries(names.map(name => [name, `./${name}.mjs`])),
       mode: 'none',
       target: 'node',
       devtool: false,
       experiments: { outputModule: true },
-      resolve: { modules: [] },
       externalsType: 'module',
+      ...options,
       // An entry is built once. Another module that imports it, or the engine worker, loads that file at run time.
-      externals: ['effect', /^effect\//, ({ request, contextInfo }, callback) =>
+      externals: [...externals, ({ request, contextInfo }, callback) =>
         callback(undefined, contextInfo.issuer && separate.has(request) ? request : undefined)],
       module: {
         parser: { javascript: { importMeta: false, url: false } },
@@ -49,28 +49,48 @@ async function buildEntry(directory, version, resources) {
         new rspack.BannerPlugin({ banner: '#!/usr/bin/env node', raw: true, entryOnly: true, include: 'standalone.mjs' }),
       ],
       output: { path: directory, filename: '[name].mjs', module: true, library: { type: 'module' } },
-    }, (error, stats) => {
+    }, (error, result) => {
       if (error) fail(error);
-      else if (stats.hasErrors()) fail(new Error(stats.toString({ all: false, errors: true })));
-      else {
-        const { assets, chunks, modules } = stats.toJson({ all: false, assets: true, chunks: true, modules: true, ids: true });
-        // A lazy import would emit a file the package leaves out.
-        const emitted = assets.map(asset => asset.name).sort();
-        if (emitted.join() !== entries.map(name => `${name}.mjs`).sort().join())
-          return fail(new Error(`The standalone build emitted ${emitted.join(', ')}, but the package ships only its entries.`));
-        // A hook loads these bundles alone, so they hold only the agreed modules.
-        for (const [name, allowed] of [['hook', unconfiguredHookModules], ['hookCapture', captureModules]]) {
-          const { id } = chunks.find(chunk => chunk.names.includes(name));
-          const inlined = modules.filter(module => module.chunks?.includes(id) && module.nameForCondition)
-            .map(module => relative(plugin, module.nameForCondition).split(sep).join('/')).sort();
-          if (inlined.join() !== [...allowed].sort().join())
-            return fail(new Error(`${name}.mjs holds ${inlined.join(', ')}. test/hookModules.mjs lists the modules a hook may load.`));
-        }
-        resources.push(...modules.map(module => module.nameForCondition).filter(Boolean));
-        done();
-      }
+      else if (result.hasErrors()) fail(new Error(result.toString({ all: false, errors: true })));
+      else done(result.toJson({ all: false, assets: true, modules: true, orphanModules: true }));
     });
   });
+  // A lazy import would emit a file the package leaves out.
+  const emitted = stats.assets.map(asset => asset.name).sort();
+  if (emitted.join() !== names.map(name => `${name}.mjs`).sort().join())
+    throw new Error(`The standalone build emitted ${emitted.join(', ')}, but the package ships only its entries.`);
+  return [...new Set(stats.modules.map(module => module.nameForCondition).filter(Boolean))];
+}
+
+// Reading Effect's modules one by one took most of a hook's time. A hook shares
+// no Effect value with another bundle, so its bundle holds the parts it uses.
+// Function and class names stay, so a reported stack still names its source.
+const hookOptimization = {
+  providedExports: true, usedExports: true, sideEffects: true, innerGraph: true, concatenateModules: true,
+  minimize: true,
+  minimizer: [new rspack.SwcJsMinimizerRspackPlugin({ extractComments: false, minimizerOptions: {
+    compress: true, mangle: { keep_classnames: true, keep_fnames: true }, format: { comments: false },
+  } })],
+};
+
+async function buildEntries(directory, version, effectRoot, resources) {
+  const external = { externals: ['effect', /^effect\//], resolve: { modules: [] } };
+  const shared = await bundle(directory, version, ['standalone', 'application'], external);
+  resources.push(...shared);
+  // Refusing an unconfigured hook must not load Effect. Only capture bundles its used exports.
+  for (const [name, allowed] of [['hook', unconfiguredHookModules], ['hookCapture', captureModules]]) {
+    const capture = name === 'hookCapture';
+    const modules = await bundle(directory, version, [name],
+      // The host SDK can put a different Effect beside the plugin. Use the CLI's verified copy.
+      capture ? { optimization: hookOptimization, resolve: { modules: [dirname(effectRoot)] } }
+        : { resolve: { modules: [] } });
+    const local = modules.filter(resource => !capture || !resource.startsWith(effectRoot));
+    const inlined = local.map(resource => relative(plugin, resource).split(sep).join('/')).sort();
+    if (inlined.join() !== [...allowed].sort().join())
+      throw new Error(`${name}.mjs holds ${inlined.join(', ')}. test/hookModules.mjs lists the modules a hook may load.`);
+    // The package lists Effect once, as the bundled dependency that carries its license.
+    resources.push(...local);
+  }
 }
 
 // Names every npm package whose modules a bundle inlined, read from the
@@ -141,7 +161,7 @@ try {
     'verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]));',
   ].join('\n');
   await run(process.execPath, ['--input-type=module', '-e', verify, addon], { timeout: 30_000 });
-  await buildEntry(dirname(join(output, bin)), version, resources);
+  await buildEntries(dirname(join(output, bin)), version, dirname(effectManifest) + sep, resources);
   await chmod(join(output, bin), 0o755);
   await copyFile(join(checkout, 'LICENSE'), join(output, 'LICENSE'));
   await copyFile(join(checkout, 'NOTICE'), join(output, 'NOTICE'));

@@ -294,7 +294,7 @@ test('the packed standalone CLI queries real code and reopens history in a clean
   });
   native.child.stdin.end(JSON.stringify({ ...stop, turn_id: stop.turn_id + '-native', cwd: repository }));
   assert.deepEqual(await native, { stdout: '', stderr: '' });
-  assert.deepEqual(loadedModules(moduleLog, installed), ['effect', 'plugin/t3/hook.mjs', 'plugin/t3/hookCapture.mjs', 'plugin/t3/standalone.mjs']);
+  assert.deepEqual(loadedModules(moduleLog, installed), ['plugin/t3/hook.mjs', 'plugin/t3/hookCapture.mjs', 'plugin/t3/standalone.mjs']);
   // Nor do the hook bundles hold the other commands' code: their usage text,
   // options and protocols appear only in the application bundle.
   const bundle = name => readFile(join(installed, 'plugin/t3', name), 'utf8');
