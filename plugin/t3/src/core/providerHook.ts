@@ -5,6 +5,7 @@ import { captureCursor, ConversationError, conversationId, exchangeRequest, hash
 import { anonymousRun } from '../hookMarkers.ts';
 import { captureHistory, parseHistoryFrame } from '../standaloneHistory.ts';
 import { isCheckoutArgument, physicalPath } from './checkoutRoot.ts';
+import { hookProviders, type HookProvider } from './hookProviders.ts';
 import { isRetainableMessage, maxMessageCharacters } from './messageText.ts';
 import { checkoutIdentity, queryCheckout } from './standaloneIdentity.ts';
 
@@ -104,9 +105,9 @@ const providers = {
         nativeId: hash([event.messageID, event.id, event.tool]) }
     : { cwd: directory, event: event.type, sessionId: event.data.sessionID,
         nativeId: event.durable ? event.durable.seq + ':' + hash([event.id, event.durable.version]) : hash(event.id) }),
-};
+} satisfies Record<HookProvider, unknown>;
 
-export const hookProvider = Schema.Literals(Object.keys(providers) as (keyof typeof providers)[]);
+export const hookProvider = Schema.Literals(hookProviders);
 const validRecord = Schema.is(exchangeRequest);
 
 // Codex, Cursor, Droid and Kimi kill most hooks after five seconds, and a

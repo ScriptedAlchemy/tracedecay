@@ -7,14 +7,15 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { bundleWorker } from './bundleWorker.mjs';
 import { stageEffectRuntime } from './stageEffectRuntime.mjs';
-import { hookSourceModules } from './test/hookModules.mjs';
+import { captureModules, unconfiguredHookModules } from './test/hookModules.mjs';
 
 const plugin = import.meta.dirname;
 const checkout = resolve(plugin, '../..');
 const dashboard = createRequire(join(checkout, 'dashboard/package.json'));
 const bin = 'plugin/t3/standalone.mjs';
 // standalone.mjs starts hook.mjs alone for a hook and application.mjs for any other command.
-const entries = ['standalone', 'hook', 'application'];
+// hook.mjs starts hookCapture.mjs when there is a history to write.
+const entries = ['standalone', 'hook', 'hookCapture', 'application'];
 const worker = 'plugin/t3/engine.mjs';
 const addonPath = 'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node';
 const run = promisify(execFile);
@@ -57,12 +58,14 @@ async function buildEntry(directory, version, resources) {
         const emitted = assets.map(asset => asset.name).sort();
         if (emitted.join() !== entries.map(name => `${name}.mjs`).sort().join())
           return fail(new Error(`The standalone build emitted ${emitted.join(', ')}, but the package ships only its entries.`));
-        // A hook loads hook.mjs alone, so that bundle holds only the agreed modules.
-        const hook = chunks.find(chunk => chunk.names.includes('hook')).id;
-        const inlined = modules.filter(module => module.chunks?.includes(hook) && module.nameForCondition)
-          .map(module => relative(plugin, module.nameForCondition).split(sep).join('/')).sort();
-        if (inlined.join() !== [...hookSourceModules].sort().join())
-          return fail(new Error(`hook.mjs holds ${inlined.join(', ')}. test/hookModules.mjs lists the modules a hook may load.`));
+        // A hook loads these bundles alone, so they hold only the agreed modules.
+        for (const [name, allowed] of [['hook', unconfiguredHookModules], ['hookCapture', captureModules]]) {
+          const { id } = chunks.find(chunk => chunk.names.includes(name));
+          const inlined = modules.filter(module => module.chunks?.includes(id) && module.nameForCondition)
+            .map(module => relative(plugin, module.nameForCondition).split(sep).join('/')).sort();
+          if (inlined.join() !== [...allowed].sort().join())
+            return fail(new Error(`${name}.mjs holds ${inlined.join(', ')}. test/hookModules.mjs lists the modules a hook may load.`));
+        }
         resources.push(...modules.map(module => module.nameForCondition).filter(Boolean));
         done();
       }

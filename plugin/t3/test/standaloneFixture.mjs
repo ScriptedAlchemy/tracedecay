@@ -67,7 +67,7 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
   await Promise.all([mkdir(join(plugin, 'src/lcm'), { recursive: true }), mkdir(modules, { recursive: true }),
     mkdir(dirname(addon), { recursive: true }), mkdir(home)]);
   await Promise.all([
-    ...['standalone.mjs', 'hook.mjs', 'application.mjs'].map(name => copyFile(join(source, name), join(plugin, name))),
+    ...['standalone.mjs', 'hook.mjs', 'hookCapture.mjs', 'application.mjs'].map(name => copyFile(join(source, name), join(plugin, name))),
     ...mapRules.map(name => cp(join(source, '../..', name), join(root, name))),
     cp(join(source, 'src/automation'), join(plugin, 'src/automation'), { recursive: true, dereference: true }),
     cp(join(source, 'src/recall'), join(plugin, 'src/recall'), { recursive: true, dereference: true }),

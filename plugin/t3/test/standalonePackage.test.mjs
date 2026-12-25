@@ -287,22 +287,23 @@ test('the packed standalone CLI queries real code and reopens history in a clean
   assert.equal(observed.runId, 'Stop:id:' + stop.turn_id);
   assert.equal(observed.sources[0].role, 'assistant');
   assert.equal(capture('capture-status').cursor, 1);
-  // A native delivery through the installed command loads the hook bundle alone.
+  // A native delivery through the installed command loads the hook bundles alone.
   const moduleLog = join(scratch, 'hook-modules.json');
   const native = run(process.execPath, ['--import', moduleRecorder, cli, repository, flag('hook'), 'codex'], {
     ...workspace, env: { ...env, TRACEDECAY_HOOK_HISTORY: join(scratch, 'capture.sqlite'), TD_MODULE_LOG: moduleLog },
   });
   native.child.stdin.end(JSON.stringify({ ...stop, turn_id: stop.turn_id + '-native', cwd: repository }));
   assert.deepEqual(await native, { stdout: '', stderr: '' });
-  assert.deepEqual(loadedModules(moduleLog, installed), ['effect', 'plugin/t3/hook.mjs', 'plugin/t3/standalone.mjs']);
-  // Nor does the hook bundle hold the other commands' code: their usage text,
+  assert.deepEqual(loadedModules(moduleLog, installed), ['effect', 'plugin/t3/hook.mjs', 'plugin/t3/hookCapture.mjs', 'plugin/t3/standalone.mjs']);
+  // Nor do the hook bundles hold the other commands' code: their usage text,
   // options and protocols appear only in the application bundle.
   const bundle = name => readFile(join(installed, 'plugin/t3', name), 'utf8');
-  const [hookBundle, applicationBundle] = await Promise.all([bundle('hook.mjs'), bundle('application.mjs')]);
+  const hookBundle = await bundle('hook.mjs') + await bundle('hookCapture.mjs');
+  const applicationBundle = await bundle('application.mjs');
   for (const marker of ['tracedecay --help | --list-operations', 'dashboard-map', 'automation-store', 'tools/list',
     'textDocument/didOpen', 'createReader']) {
     assert.ok(applicationBundle.includes(marker), marker);
-    assert.ok(!hookBundle.includes(marker), `the hook bundle contains ${JSON.stringify(marker)}`);
+    assert.ok(!hookBundle.includes(marker), `a hook bundle contains ${JSON.stringify(marker)}`);
   }
   assert.equal(capture('capture-status').cursor, 2);
 
