@@ -40,8 +40,6 @@ const LONGEST_WORD: usize = 512;
 /// How many files a thread takes at once.
 const CHUNK: usize = 32;
 
-/// Its lines are far longer than people write them.
-const MINIFIED: &str = "minified code";
 /// One of the first lines says that the file is generated.
 const HEADER: &str = "generated header";
 /// The line has to say it of the file itself, not of what the file works with.
@@ -258,7 +256,8 @@ fn is_script(path: &str) -> bool {
     )
 }
 
-fn is_minified(source: &str) -> bool {
+/// Its lines are far longer than people write them.
+pub(crate) fn is_minified(source: &str) -> bool {
     source.len() > 4096
         && source.len() / (source.bytes().filter(|byte| *byte == b'\n').count() + 1) > 400
 }
@@ -520,9 +519,6 @@ impl Reader<'_> {
                     });
                     for module in whole_modules(path, &source) {
                         record(&module, USES);
-                    }
-                    if is_minified(&source) {
-                        record(MINIFIED, USES);
                     }
                     if is_generated(&source) {
                         record(HEADER, USES);

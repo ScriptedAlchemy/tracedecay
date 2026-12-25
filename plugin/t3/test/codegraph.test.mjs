@@ -82,10 +82,11 @@ test('removing a call preserves dependency citations and invalidates routes thro
       assert.ok(Buffer.byteLength(JSON.stringify({ id: 1, value: result })) <= 65_536, context);
       assert.equal(result.checkoutPath, root, context);
       assert.equal(result.index.generation, generation, context);
-      assert.equal(result.index.state, 'partial', context);
+      const complete = result.coverage.state === 'complete';
+      assert.equal(result.index.state, complete ? 'ready' : 'partial', context);
       assert.deepEqual(result.index.changedPaths, [], context);
       assert.equal(result.coverage.resultLimitReached, false, context);
-      assert.equal(result.coverage.filesIndexed, 4, context);
+      assert.equal(result.coverage.filesIndexed, complete ? result.coverage.filesListed : 4, context);
       assert.deepEqual(result.nodes.map(label).sort(), nodes.toSorted(), context);
       assert.deepEqual(result.files.map(file => file.path).sort(), files.toSorted(), context);
       assert.deepEqual(result.sourceDigests.map(row => [row.path, row.verified, row.digest]).sort(),

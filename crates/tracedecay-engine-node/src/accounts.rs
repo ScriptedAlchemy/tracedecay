@@ -27,7 +27,7 @@ use tracedecay_domain::{CanonicalRelationEdgeV1, RelationEdgeKindV1};
 
 use crate::capture::PreparedFile;
 use crate::selector::{GenerationIndex, Operation, Query};
-use crate::words::{Contents, read};
+use crate::words::{Contents, is_minified, read};
 use crate::{Control, facts};
 
 /// A place that holds a followed name and that nothing explains.
@@ -65,12 +65,17 @@ pub struct Account {
     pub truncated: bool,
     /// The places without an explanation, project code first.
     pub places: Vec<OpenPlace>,
+    /// How many more there are in files with many of them.
+    pub more_places: u32,
     pub declarations: Vec<OpenDeclaration>,
     /// Files that could not be read.
     pub unreadable: Vec<String>,
     /// Reached code without a name, whose own users cannot be looked up.
     pub unnamed: u32,
 }
+
+const MOST_IN_FILE: usize = 20;
+const MAX_PARSED: usize = 1024 * 1024;
 
 struct Wanted {
     ids: HashSet<usize>,
@@ -104,6 +109,8 @@ struct Reading {
     sites: Option<NameSites>,
     /// Lines mean nothing in it.
     data: bool,
+    /// A parser reads the language, but did not understand this file.
+    broken: bool,
 }
 
 struct Accountant<'a> {
@@ -138,11 +145,12 @@ pub(crate) fn account(
     let mut wanted = BTreeMap::<String, Wanted>::new();
     for (id, row) in rows.iter().filter(|(_, row)| row.hop < query.depth.max(1)) {
         let record = &symbols[*id];
+        // The title of a test is no name that code could use.
+        if is_test_framework_callback(record) {
+            continue;
+        }
         if !is_name(&row.name) {
-            // The title of a test is no name that code could use.
-            if !is_test_framework_callback(record) {
-                account.unnamed += 1;
-            }
+            account.unnamed += 1;
             continue;
         }
         let entry = wanted.entry(row.name.clone()).or_insert_with(|| Wanted {
@@ -189,15 +197,17 @@ pub(crate) fn account(
             continue;
         };
         let file = (at < sources.len()).then(|| index.file(path)).flatten();
-        accountant.judge(path, file, reading, &mut account.places, &mut |id| {
-            users.entry(id).or_default().insert(path.as_str());
-        });
+        account.more_places +=
+            accountant.judge(path, file, reading, &mut account.places, &mut |id| {
+                users.entry(id).or_default().insert(path.as_str());
+            });
     }
     let mut declarations = account.declarations.iter_mut();
-    for (id, row) in rows
-        .iter()
-        .filter(|(_, row)| row.hop < query.depth.max(1) && is_name(&row.name))
-    {
+    for (id, row) in rows.iter().filter(|(id, row)| {
+        row.hop < query.depth.max(1)
+            && is_name(&row.name)
+            && !is_test_framework_callback(&symbols[*id])
+    }) {
         let Some(declaration) = declarations.next() else {
             break;
         };
@@ -258,12 +268,23 @@ fn read_all(
                 },
             };
             if holds(&text) {
-                let sites = if data {
+                // The graph reads neither, so nothing there could be explained.
+                let sites = if data || text.len() > MAX_PARSED || is_minified(&text) {
                     None
                 } else {
-                    name_sites(parsers, path, &text, names).filter(|sites| !sites.broken)
+                    name_sites(parsers, path, &text, names)
                 };
-                found.push((at, Some(Reading { text, sites, data })));
+                let broken = sites.as_ref().is_some_and(|sites| sites.broken);
+                let sites = sites.filter(|_| !broken);
+                found.push((
+                    at,
+                    Some(Reading {
+                        text,
+                        sites,
+                        data,
+                        broken,
+                    }),
+                ));
             }
         }
     };
@@ -346,8 +367,8 @@ impl<'a> Accountant<'a> {
         })
     }
 
-    /// Adds each place of the file that nothing explains. `file` is its place in the
-    /// graph, when the graph holds it.
+    /// Adds the places of the file that nothing explains, and returns how many more
+    /// there are. `file` is its place in the graph, when the graph holds it.
     fn judge(
         &self,
         path: &str,
@@ -355,7 +376,7 @@ impl<'a> Accountant<'a> {
         reading: &Reading,
         places: &mut Vec<OpenPlace>,
         used: &mut dyn FnMut(usize),
-    ) {
+    ) -> u32 {
         let sites = reading
             .sites
             .iter()
@@ -366,9 +387,14 @@ impl<'a> Accountant<'a> {
         for (name, wanted) in &self.wanted {
             for place in mentions(&reading.text, name) {
                 let site = sites.get(&place.start).filter(|site| site.span == place);
-                let explained = site.is_some_and(|site| {
-                    self.explained(file, path, site, reading.sites.as_ref(), wanted, used)
-                });
+                // Only a module of JavaScript keeps another name to itself.
+                let renamed = !is_script(path)
+                    && site.is_some_and(|site| site.role == NameRole::Import)
+                    && reading.text[place.end..].trim_start().starts_with("as ");
+                let explained = !renamed
+                    && site.is_some_and(|site| {
+                        self.explained(file, path, site, reading.sites.as_ref(), wanted, used)
+                    });
                 if !explained {
                     open.push((place.start, name, site.copied()));
                 }
@@ -384,6 +410,8 @@ impl<'a> Accountant<'a> {
             }
         }
         open.sort_by_key(|(start, ..)| *start);
+        let more = open.len().saturating_sub(MOST_IN_FILE);
+        open.truncate(MOST_IN_FILE);
         let (mut line, mut seen) = (1, 0);
         for (start, name, site) in open {
             line += reading.text.as_bytes()[seen..start]
@@ -398,6 +426,7 @@ impl<'a> Accountant<'a> {
                 form: form(reading, site, start).to_owned(),
             });
         }
+        u32::try_from(more).unwrap_or(u32::MAX)
     }
 
     fn explained(
@@ -419,11 +448,15 @@ impl<'a> Accountant<'a> {
         }
         let home = file.is_some_and(|file| wanted.homes.contains(&file));
         match &site.role {
-            NameRole::Declaration { default, .. } => !(*default && home),
+            // `export default name` hands it on under any name.
+            NameRole::Declaration { default, top } => !default || (*top && !home),
             NameRole::Local => is_script(path) || path.ends_with(".rs"),
             NameRole::Closing => true,
             // Whoever imports it from here names it there.
-            NameRole::Export => home || file.is_some_and(|file| self.takes(file, site, |_| true)),
+            NameRole::Export => {
+                site.original.is_none()
+                    && (home || file.is_some_and(|file| self.takes(file, site, |_| true)))
+            }
             NameRole::Type => self.calls_only && (is_script(path) || path.ends_with(".rs")),
             NameRole::Value => {
                 !home
@@ -535,6 +568,7 @@ fn form(reading: &Reading, site: Option<&NameSite>, start: usize) -> &'static st
         Some(NameRole::Declaration { .. }) => "a default export",
         Some(NameRole::Type) => "a type",
         Some(_) => "a use that is no resolved call",
+        None if reading.broken => "in code that did not parse",
         None if reading.sites.is_none() => "text",
         None => {
             let line = reading.text[..start].rfind('\n').map_or(0, |at| at + 1);

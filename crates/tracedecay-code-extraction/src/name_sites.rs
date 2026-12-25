@@ -621,7 +621,9 @@ pub fn openness(
     let before = source
         .get(span.start..node.start_byte())
         .unwrap_or_default();
-    marks.extend(line_marks(source, declaration.start_byte(), rust));
+    if marks.is_empty() {
+        marks.extend(line_marks(source, declaration.start_byte(), rust));
+    }
     if before.contains("__attribute__") || before.contains("__declspec") {
         marks.insert("__attribute__".to_owned());
     }
@@ -967,14 +969,14 @@ mod tests {
         );
         assert_eq!(
             look("a.py", "@app.route('/')\ndef it(): pass"),
-            (public, "@app.route('/'),app.route".into())
+            (public, "app.route".into())
         );
         assert_eq!(
             look("a.py", "@login\n@cached\ndef it(): pass")
                 .1
                 .matches("cached")
                 .count(),
-            2
+            1
         );
         assert_eq!(
             look("a.rs", "#[inline]\nfn it() {}"),

@@ -1165,7 +1165,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         const routed = code.operation === 'path' && selection.pathSearch?.found;
         if (settled && !routed) gaps.push(...yield* prove({ code, asked, rows, depth, walk: walked?.walk, files: checked.files, native, memo }));
         const complete = settled && !gaps.length;
-        report.coverage.limitations.unshift(...gaps);
+        report.coverage.limitations.unshift(...gaps ?? []);
         while (limit > 0) {
           const rendered = fitAnswer(renderSelection(selection, report, checked, limit,
             code.depth ?? walkDepths.get(code.operation)), complete && (routed ? foundRoute : proven));
@@ -1814,9 +1814,7 @@ function knownGaps(report, { selection, rows, stopped, depth, snapshot }) {
   const gaps = [];
   if (stopped) gaps.push((stopped === 'time' ? `Time ran out after ${walkMs / 1000} seconds, before every use was followed. ` :
     'More declarations were reached than one answer follows. ') + 'Callers or tests may be missing.');
-  const { omitted, matched } = walkCoverage(snapshot.relevant, depth) ?? { omitted: 0 };
-  if (omitted) gaps.push(`${omitted} of ${matched} source files matching the query were not analyzed. ` +
-    `An answer reads at most ${sample.walk.files} files and ${sample.walk.bytes / 1024} KiB. Callers or tests may be missing.`);
+  gaps.push(...walkOmission(walkCoverage(snapshot.relevant, depth)));
   if (report.operation === 'impact' && depth > 1) {
     const within = new Set(selection.symbols.map(row => row.path));
     const outside = selection.nodes.filter(id => id.startsWith('file:') && !within.has(id.slice(5))).length;
@@ -1833,6 +1831,9 @@ function walkCoverage(relevant, depth = Infinity) {
   const sum = key => relevant.rounds.slice(0, depth).reduce((total, round) => total + round[key], 0);
   return { matched: sum('matched'), omitted: sum('omitted') };
 }
+
+const walkOmission = walk => walk?.omitted ? [`${walk.omitted} of ${walk.matched} source files matching the query were not analyzed. ` +
+  `An answer reads at most ${sample.walk.files} files and ${sample.walk.bytes / 1024} KiB. Callers or tests may be missing.`] : [];
 
 function projectReport(checkoutPath, operation, languages, snapshot, current, depth) {
   const indexed = current?.indexed;
@@ -1871,7 +1872,7 @@ function projectReport(checkoutPath, operation, languages, snapshot, current, de
   const leftOut = stale ? current.leftOut : snapshot.leftOut;
   if (leftOut) limitations.push(`${leftOut} source ${leftOut === 1 ? 'file is' : 'files are'} too large, unreadable or found no room in the word index.`);
   const walk = walkCoverage(relevant, depth);
-  if (walk?.omitted && operation === 'status') limitations.push(`${walk.omitted} of ${walk.matched} source files matching the query were not analyzed.`);
+  if (operation === 'status' || operation === 'freshness') limitations.push(...walkOmission(walk));
   if (relevant?.vendoredFolders) limitations.push('Vendored folders were not searched. Name one of their files to follow its uses there.');
   if (relevant?.omitted) {
     const { omitted, matched, generated, vendored } = relevant;

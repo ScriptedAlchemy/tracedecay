@@ -43,6 +43,8 @@ export async function hostCode(t, existingRoot, alias = false, packaged, restart
     edit = version => writeFile(join(workspaceRoot, symbol.filePath),
       definition.replace('"hello"', JSON.stringify(version)));
     await edit('hello');
+    // Nobody installs this package, so an answer about an exported function can be complete.
+    await writeFile(join(workspaceRoot, 'package.json'), '{ "private": true }\n');
     await writeFile(join(workspaceRoot, 'src/use.ts'), caller);
     await writeFile(join(workspaceRoot, 'src/reach.test.ts'), reaching);
     git(workspaceRoot, 'init', '-q', '-b', 'main');

@@ -65,19 +65,19 @@ const unlisted = Effect.fn('TraceDecay.unlistedCode')(function* (root, { listed,
 });
 
 /** Modules that are passed on as a whole. Whoever gets one can use what is in it without a name. */
-const handedOn = Effect.fn('TraceDecay.modulesHandedOn')(function* (homes, barrels, { words, listed, read, once }) {
+const handedOn = Effect.fn('TraceDecay.modulesHandedOn')(function* (homes, barrels, { words, listed, read, tier }) {
   const found = new Set(), manifest = path => nearest(path, isScript(path) ? 'package.json' : 'pyproject.toml', listed);
   const scripts = homes.filter(isScript), others = homes.filter(path => path.endsWith('.py'));
   for (const path of [...scripts, ...others]) {
     const [, pattern] = Object.entries(reflects).find(([end]) => path.endsWith(end)) ?? [, reflects.script];
     if (pattern.test((yield* read(path)) ?? '')) found.add(path);
   }
-  const [computed] = words.holders(['whole module *']);
-  for (const path of computed.keys())
+  // A copy of another project does not know this one.
+  const holders = names => new Set(words.holders(names.map(name => 'whole module ' + name)).flatMap(found => [...found.keys()].filter(path => tier(path) < 2)));
+  for (const path of holders(['*']))
     if ([...scripts, ...others].some(home => isScript(home) === isScript(path) && manifest(home) === manifest(path))) found.add(path);
   const leads = yield* leadsTo([...scripts, ...barrels.filter(isScript)], { listed, read });
   const python = others.map(path => posix.basename(path) === '__init__.py' ? posix.basename(posix.dirname(path)) : posix.basename(path, '.py'));
-  const holders = names => new Set(words.holders(names.map(name => 'whole module ' + name)).flatMap(found => [...found.keys()]));
   for (const path of holders(python)) if (path.endsWith('.py')) found.add(path);
   for (const path of holders([...leads.names])) if (isScript(path) && leads.from(path, (yield* read(path)) ?? '')) found.add(path);
   return [...found];
@@ -105,10 +105,13 @@ export const openEnds = Effect.fn('TraceDecay.openEnds')(function* ({ root, foll
 
   if (account.truncated) gaps.push('More declarations were reached than one walk follows.');
   const { places, declarations } = account;
+  const open = places.length + account.morePlaces;
   if (places.length) {
-    const shown = places.slice(0, placesShown).map(({ path, line, name, form }) => `${short(path)}${line ? ':' + line : ''}${names.length > 1 ? ' ' + name.slice(0, 64) : ''} (${form})`);
-    gaps.push(`${places.length} ${places.length === 1 ? 'place names' : 'places name'} ${names.length > 1 ? 'one of these declarations' : 'this declaration'} or something else of that name, ` +
-      `and no relation explains ${places.length === 1 ? 'it' : 'them'}: ${shown.join(', ')}${places.length > shown.length ? `, … and ${places.length - shown.length} more` : ''}.`);
+    // A few of each file, so that one file does not hide the others.
+    const perFile = Map.groupBy(places, place => place.path).values().flatMap(rows => rows.slice(0, 3));
+    const shown = [...new Set(perFile.map(({ path, line, name, form }) => `${short(path)}${line ? ':' + line : ''}${names.length > 1 ? ' ' + name.slice(0, 64) : ''} (${form})`))].slice(0, placesShown);
+    gaps.push(`${open} ${open === 1 ? 'place names' : 'places name'} ${names.length > 1 ? 'one of these declarations' : 'this declaration'} or something else of that name, ` +
+      `and no relation explains ${open === 1 ? 'it' : 'them'}: ${shown.join(', ')}${open > shown.length ? `, … and ${open - shown.length} more` : ''}.`);
   }
   if (others.length > mostHolders) gaps.push(`${files(others.length - mostHolders)} more ${others.length - mostHolders === 1 ? 'holds' : 'hold'} one of these names and ${others.length - mostHolders === 1 ? 'was' : 'were'} not looked at.`);
   if (account.unreadable.length) gaps.push(`${files(account.unreadable.length)} could not be read: ${list(account.unreadable)}.`);

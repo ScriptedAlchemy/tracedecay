@@ -55,7 +55,7 @@ test('warm selectors return bounded native rows and rebuild after an equal-lengt
   const cold = await run(calls);
   assert.deepEqual(names(cold), ['greet', 'caller']);
   assert.equal(cold.coverage.filesIndexed, 64);
-  assert.equal(cold.coverage.state, 'complete');
+  assert.equal(cold.coverage.state, 'partial');
   assert.equal(cold.edges.length, 1);
   assert.equal(cold.edges[0].column, 'export function caller() { return '.length);
   assert.equal(cold.stats.nodes, 498);

@@ -831,7 +831,7 @@ test('name-only queries extract a late declaration when earlier mentions fill th
   assert.ok(calls.edges.some(edge => edge.source === caller?.id && edge.target === declaration.id &&
     edge.kind === 'calls' && edge.evidenceGrade === 'static-candidate'));
   // The files left out do not hold the name.
-  assert.equal(calls.coverage.state, 'complete');
+  assert.equal(calls.coverage.state, 'partial');
   assert.ok(calls.coverage.filesSkipped > 0);
 
   await writeFile(join(root, symbol.filePath), 'export function renamed() {}\n');
@@ -1129,7 +1129,7 @@ test('a walk in a large checkout finds an untracked caller in another folder', a
   await writeFile(join(root, 'client/remote.ts'),
     'import { greet } from "../src/defs";\nexport function outside() { greet(); }\n');
   const callers = await run({ operation: 'callers', symbol });
-  assert.equal(callers.coverage.state, 'complete');
+  assert.equal(callers.coverage.state, 'partial');
   assert.ok(callers.coverage.limitations.some(text => text.startsWith('Vendored folders were not searched')));
   // The caller sits outside the folder of the declaration and is not tracked yet.
   assert.deepEqual(names(callers).sort(), ['caller', 'greet', 'outside']);
@@ -1279,6 +1279,8 @@ test('an answer is complete only when every place of the name is explained', asy
     ['a property of a loaded module', { 'app/x.ts': "const { used } = require('../lib/a');\nexport function x() { used(); }\n" }, 'app/x.ts:1'],
     ['another name', { 'app/x.ts': "export { used as other } from '../lib/a';\n" }, 'app/x.ts:1 (an export)'],
     ['a default export', { 'lib/a.ts': 'export function used() {}\nexport default used;\n' }, 'lib/a.ts:2 (a default export)'],
+    ['a default export of another file', { 'app/x.ts': from + 'export default used;\n' }, 'app/x.ts:2 (a default export)'],
+    ['another name that is passed on', { 'app/x.ts': "import { used as other } from '../lib/a';\nexport { other };\n" }, 'app/x.ts:2 (an export)'],
     ['a module that is computed', { 'app/x.ts': 'export const x = path => import(path).then(lib => Object.values(lib));\n' }, 'whole modules, so what they use has no name there: app/x.ts'],
     ['a module that is passed on', { 'app/x.ts': "import * as lib from '../lib/a';\nexport const x = Object.values(lib);\n" }, 'whole modules, so what they use has no name there: app/x.ts'],
     ['a module that is not listed', { 'app/x.ts': "import { used } from '#generated/x';\nexport function x() { used(); }\n" }, 'app/x.ts:1 (an import that was not resolved)'],
@@ -1294,7 +1296,7 @@ test('an answer is complete only when every place of the name is explained', asy
     ['a file that is too large', { 'app/x.ts': from + `used();\n// ${'-'.repeat(1024 * 1024)}\n` }, 'app/x.ts:2'],
     ['a stray zero byte', { 'app/x.ts': from + 'used("\0");\n' }, 'app/x.ts (text)'],
     ['text in an old encoding', { 'app/x.ts': Buffer.from(from + 'used(); // caf\xe9\n', 'latin1') }, 'app/x.ts:1'],
-    ['a decorator', { 'lib/a.ts': '@register\nexport function used() {}\n' }, 'used (@register register)'],
+    ['a decorator', { 'lib/a.ts': '@register\nexport function used() {}\n' }, 'used (register)'],
     ['a package that others install', { 'package.json': '{ "name": "root", "version": "1.0.0" }\n' }, 'are exported or are entry points: used'],
     ['no use but in a test', { 'app/one.ts': '', 'app/one.test.ts': from + 'used();\n' }, 'are exported or are entry points: used'],
     ['code that Git ignores', { '.gitignore': 'gen/\n', 'gen/x.ts': from + 'used();\n' }, 'not searched: gen/'],
