@@ -78,7 +78,7 @@ const validRevision = Schema.is(Decision.fields.revision);
 const conflict = () => new FeatureProjectStorageError({ reason: 'conflict' });
 
 // Every page belongs to the first page's collection revision; the host refuses a cursor from an older one.
-const scan = Effect.fn('TraceDecay.scanDecisions')(function* (path: string | undefined, revision: number | undefined) {
+export const scan = Effect.fn('TraceDecay.scanDecisions')(function* (path: string | undefined, revision: number | undefined) {
   const storage = yield* FeatureProjectStorage;
   const items: (typeof saved.Type)[] = [];
   const revisions = new Set<number>();
