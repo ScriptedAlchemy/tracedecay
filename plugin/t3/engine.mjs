@@ -2338,6 +2338,24 @@ function omitUnresolved({ operation, coverage }) {
 }
 const unresolvedShown = 'Some unresolved calls were left out to make room for the relations.';
 
+// A match appears twice in an answer. So shorten what describes it before a match is left out.
+function fitMatches(result) {
+  const size = () => Buffer.byteLength(JSON.stringify(result));
+  const shorten = change => {
+    const nodes = new Map(result.nodes.map(node => [node.id, change(node)]));
+    result.nodes = [...nodes.values()];
+    result.matches = result.matches.map(match => ({ ...match, symbol: nodes.get(match.symbol.id) }));
+  };
+  const sign = length => node => ({ ...node, signature: node.signature?.length > length ? node.signature.slice(0, length) + '…' : node.signature });
+  const steps = [sign(160), sign(80), ({ identity: _, ...node }) => node, sign(40), node => ({ ...node, signature: null })];
+  let bytes = size();
+  while (bytes > resultBytes && steps.length) {
+    shorten(steps.shift());
+    bytes = size();
+  }
+  return bytes;
+}
+
 // Give up the least useful bytes first, so relations are the last thing cut.
 function fitAnswer(result, complete) {
   if (!result.nodes) return result;
@@ -2627,7 +2645,7 @@ function projectQuery(query, report, facts, snapshot, unused) {
   let fileLimit = Math.min(limit, 199);
   while (limit > 0) {
     const result = render(limit, fileLimit);
-    const size = Buffer.byteLength(JSON.stringify(result));
+    const size = operation === 'search' ? fitMatches(result) : Buffer.byteLength(JSON.stringify(result));
     if (size <= resultBytes) return result;
     if (operation === 'dependencies') {
       const withoutNodes = size - Buffer.byteLength(JSON.stringify(result.nodes)) + 2;

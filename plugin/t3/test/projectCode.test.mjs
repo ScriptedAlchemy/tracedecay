@@ -700,6 +700,18 @@ test('a project file is not taken for generated or vendored code because of a wo
   assert.deepEqual(vendored.sort(), ['svc/vendor/pkg/i.ts', 'third_party/pkg/i.ts', 'vendor/pkg/i.ts', 'web/node_modules/@a/b/i.ts']);
 });
 
+test('a search shortens long signatures before it leaves a match out', async t => {
+  const { root, run } = await fixture(t);
+  const wide = Array.from({ length: 25 }, (_, i) => `parameterWithALongName${i}: ReadonlyMap<string, number>`).join(', ');
+  await writeFile(join(root, 'src/wide.ts'), Array.from({ length: 50 }, (_, i) => `export function wide${i}(${wide}) {}\n`).join(''));
+  const { matches, nodes } = await run({ operation: 'search', text: 'wide', limit: 50 });
+  assert.equal(matches.length, 50);
+  assert.deepEqual(matches.map(match => match.symbol), nodes);
+  assert.ok(matches.every(({ symbol }) => symbol.signature.startsWith('wide') || symbol.signature.includes('function wide')));
+  const [one] = (await run({ operation: 'search', text: 'wide7', limit: 50 })).matches;
+  assert.ok(one.symbol.signature.length > 1000);
+});
+
 test('a search reads the checkout once and then only the files that changed', async t => {
   const { root, reader } = await fixture(t);
   await Promise.all(Array.from({ length: 80 }, (_, i) => writeFile(join(root, `f${i}.ts`), `export const beacon${i} = 1;\n`)));
