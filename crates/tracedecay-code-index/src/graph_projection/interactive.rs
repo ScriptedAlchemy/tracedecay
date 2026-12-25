@@ -1,8 +1,6 @@
 //! Name/kind-keyed interactive reads over the code-graph projection.
 //!
-//! The retrieval-shaped [`CodeGraphEvidenceReader`] is occurrence-seeded: it
-//! can only expand outward from occurrences a retrieval lane already found.
-//! Interactive consumers (graph tools, dashboard, impact analysis) instead
+//! Interactive consumers (graph tools, dashboard, impact analysis)
 //! start from a qualified name, a kind, or a file, and need adjacency in both
 //! directions. This module serves those reads from the same verified
 //! snapshot, pinned to the same generation, with the same typed refusal
@@ -21,7 +19,6 @@ use std::fmt;
 use std::sync::{Arc, Mutex, RwLock, TryLockError};
 use std::time::Instant;
 
-use tracedecay_contracts::{RequestCostReceiptV1, StorePointReadsV1};
 use tracedecay_domain::{
     CanonicalRelationEdgeV1, CodeGenerationId, CodeSnapshotFileV1, FileOccurrenceId, NodeKind,
     RelationEdgeKindV1, SymbolOccurrenceId, repository_path_matches_scope,
@@ -410,6 +407,25 @@ impl fmt::Debug for CodeGraphInteractiveReader {
     }
 }
 
+/// What one request cost the stores that answered it, counted on its read lease.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CodeGraphReadCostV1 {
+    /// Wall time from opening the lease to the last row it hydrated.
+    pub wall_micros: u64,
+    /// Entity and relation point reads served by a compacted sealed store.
+    pub sealed_point_reads: u64,
+    /// Point reads served by the shared staging database.
+    pub staging_point_reads: u64,
+    /// Adjacency fan-outs issued; one batched call over many seeds is one.
+    pub adjacency_queries: u64,
+    /// Relation rows those fan-outs returned.
+    pub adjacency_rows: u64,
+    /// Property payload bytes decoded from every row read.
+    pub bytes_hydrated: u64,
+    /// Symbol summaries served from the generation's in-memory catalog.
+    pub catalog_symbols: u64,
+}
+
 /// One request's store accounting: the lease meter its reader counts on, and
 /// when the request opened it.
 #[derive(Clone, Debug)]
@@ -429,14 +445,12 @@ impl CodeGraphReadCostMeter {
 
     /// What the request has cost its stores so far.
     #[must_use]
-    pub fn receipt(&self) -> RequestCostReceiptV1 {
+    pub fn receipt(&self) -> CodeGraphReadCostV1 {
         let cost = self.meter.cost();
-        RequestCostReceiptV1 {
+        CodeGraphReadCostV1 {
             wall_micros: u64::try_from(self.started.elapsed().as_micros()).unwrap_or(u64::MAX),
-            point_reads: StorePointReadsV1 {
-                graph_sealed: cost.sealed_point_reads,
-                graph_staging: cost.staging_point_reads,
-            },
+            sealed_point_reads: cost.sealed_point_reads,
+            staging_point_reads: cost.staging_point_reads,
             adjacency_queries: cost.adjacency_queries,
             adjacency_rows: cost.adjacency_rows,
             bytes_hydrated: cost.bytes_hydrated,

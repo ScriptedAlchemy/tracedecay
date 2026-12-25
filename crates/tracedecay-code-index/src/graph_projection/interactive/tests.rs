@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use tracedecay_contracts::CancellationSignal;
 use tracedecay_domain::{
     BoundedChunkText, CanonicalRelationEdgeV1, ChunkerRevision, CodeGenerationId,
     CodeSearchChunkAnchorV1, CodeSearchChunkGrainV1, CodeSearchChunkV1, CodeSnapshotFileV1,
@@ -297,10 +296,8 @@ fn store_for(manifest: GraphGenerationManifest) -> CodeGraphProjectionStore {
 }
 
 fn reader(store: &CodeGraphProjectionStore) -> super::CodeGraphInteractiveReader {
-    let cancellation =
-        CancellationSignal::active("cancellation.interactive.fixture").expect("valid token");
     store
-        .interactive_reader(&generation(), &cancellation)
+        .interactive_reader_with_cancellation(&generation(), request())
         .expect("open interactive reader")
 }
 
@@ -519,10 +516,11 @@ fn shortest_path_distinguishes_no_path_from_truncated_search() {
 #[test]
 fn generation_mismatch_is_refused_at_reader_construction() {
     let store = store_for(production_manifest());
-    let cancellation =
-        CancellationSignal::active("cancellation.interactive.mismatch").expect("valid token");
     let error = store
-        .interactive_reader(&id::<CodeGenerationId>("generation.other"), &cancellation)
+        .interactive_reader_with_cancellation(
+            &id::<CodeGenerationId>("generation.other"),
+            request(),
+        )
         .expect_err("foreign generation must be refused");
     assert_eq!(error, CodeGraphProjectionError::GenerationMismatch);
 }
@@ -544,10 +542,8 @@ fn stale_current_generation_marker_is_refused() {
         .expect("open forged snapshot");
     let store = CodeGraphProjectionStore::from_verified_snapshot(snapshot, generation())
         .expect("store admits the manifest before reading the marker");
-    let cancellation =
-        CancellationSignal::active("cancellation.interactive.stale").expect("valid token");
     let error = store
-        .interactive_reader(&generation(), &cancellation)
+        .interactive_reader_with_cancellation(&generation(), request())
         .expect_err("stale current-generation marker must be refused");
     assert_eq!(error, CodeGraphProjectionError::GenerationMismatch);
 }
@@ -1008,7 +1004,7 @@ fn file_dependencies_are_served_from_the_catalog_without_store_reads() {
     let receipt = cost.receipt();
     assert_eq!(
         (
-            receipt.point_reads.graph_sealed,
+            receipt.sealed_point_reads,
             receipt.adjacency_queries,
             receipt.adjacency_rows,
             receipt.bytes_hydrated,

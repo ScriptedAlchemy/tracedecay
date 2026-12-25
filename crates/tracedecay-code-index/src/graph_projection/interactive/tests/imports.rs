@@ -1,7 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tracedecay_code_extraction::{ImportModuleKindV1, ImportNamespaceV1};
-use tracedecay_domain::UtcMicros;
 use tracedecay_graph_db::{GraphProperty, GraphPropertyName};
 
 use super::*;
@@ -261,6 +260,14 @@ fn candidate_query_is_case_insensitive_but_never_matches_the_local_alias() {
     ));
 }
 
+struct LifecycleCancellation(AtomicBool);
+
+impl GraphCancellation for LifecycleCancellation {
+    fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 #[test]
 fn lifecycle_and_request_cancellation_refuse_import_scans() {
     let (files, imports) = two_import_fixture();
@@ -269,11 +276,11 @@ fn lifecycle_and_request_cancellation_refuse_import_scans() {
         &imports,
         CODE_GRAPH_PROJECTOR_REVISION,
     ));
-    let lifecycle = CancellationSignal::active("cancellation.import.lifecycle").expect("token");
+    let lifecycle = Arc::new(LifecycleCancellation(AtomicBool::new(false)));
     let reader = store
-        .interactive_reader(&generation(), &lifecycle)
+        .interactive_reader_with_cancellation(&generation(), lifecycle.clone())
         .expect("reader before lifecycle cancellation");
-    assert!(lifecycle.cancel(UtcMicros(1)));
+    lifecycle.0.store(true, Ordering::Relaxed);
     assert_eq!(
         reader
             .external_type_import_candidates("pkg", None, 8, request())

@@ -1,38 +1,32 @@
 //! Durable code-graph projection over the opaque graph database boundary.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-#[cfg(any(feature = "test-helpers", feature = "eval-helpers"))]
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tracedecay_contracts::CancellationSignal;
 use tracedecay_domain::{
     CanonicalRelationEdgeV1, CodeGenerationId, CodeSearchChunkId, CodeSearchChunkV1,
-    EdgeAuthorityV1, FileOccurrenceId, LanguageDescriptorRevision, RelationEdgeKindV1,
-    RepositoryId, SourceFreshness, SourceSpan, SymbolOccurrenceId, canonical_sha256,
+    FileOccurrenceId, LanguageDescriptorRevision, RelationEdgeKindV1, SourceSpan,
+    SymbolOccurrenceId, canonical_sha256,
 };
 use tracedecay_graph_db::{
     GraphCancellation, GraphConflictContextV1, GraphDbError, GraphEntity, GraphEntityId,
     GraphEntityRef, GraphGenerationId, GraphGenerationManifest, GraphGenerationManifestIdentity,
     GraphIdempotencyKey, GraphLabel, GraphNamespace, GraphProjectionId, GraphProjectionIdentity,
     GraphProjectorRevision, GraphProperty, GraphPropertyName, GraphRelation, GraphRelationId,
-    GraphRelationKind, GraphServingEnginePin, GraphWatermark, MAX_VERIFIED_GENERATION_RELATIONS,
-    NeverCancelled, SourceGeneration, VerifiedGraphSnapshot,
+    GraphServingEnginePin, GraphWatermark, NeverCancelled, SourceGeneration, VerifiedGraphSnapshot,
 };
 use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 mod builder;
 mod interactive;
 mod layered;
-mod reader;
 mod schema;
-mod traversal;
 mod warm_clock;
 
 pub use self::builder::build_sealed_code_graph_rows;
@@ -61,21 +55,16 @@ use self::schema::{
     SYMBOL_LABEL, SYMBOL_RECORD_PROPERTY, deserialize_property, has_label, record_property,
     serialize, stable_identity,
 };
-use self::traversal::{FrontierPath, admit_frontier_path, best_frontier_path, compare_paths};
 use self::warm_clock::{WarmClock, WarmOwner};
 use crate::chunks::CodeIndexUnresolvedReferenceV1;
 use crate::lineage::LineageSymbolRecordV1;
 
-#[cfg(any(feature = "test-helpers", feature = "eval-helpers"))]
-const CODE_NAMESPACE: &str = "code-graph";
 const CODE_PROJECTION: &str = "code-generation";
 const CURRENT_GENERATION_ENTITY: &str = "code-current-generation";
 const CURRENT_GENERATION_PROPERTY: &str = "current-generation";
 const PROJECTION_NODE_COUNT_PROPERTY: &str = "projection-node-count";
 const EDGE_RECORD_PROPERTY: &str = "edge-record";
 const FILE_SYMBOL_EDGE_KIND: &str = "CodeFileContainsSymbol";
-/// Starts per adjacency fan-out batch; the store bounds one batch's starts.
-const ADJACENCY_SEED_CHUNK: usize = 4_096;
 /// Names the shape of the rows this projector emits for one sealed code
 /// generation; the graph generation id is derived from it, so a revision
 /// bump seals a new graph generation from the same code generation rather
@@ -325,29 +314,6 @@ impl TryFrom<StoredSymbolRecordV1> for SymbolRecordV1 {
             unresolved_calls: stored.unresolved_calls,
         })
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CodeGraphPathCandidateV1 {
-    pub target: SymbolOccurrenceId,
-    pub binding: CodeGraphSymbolBindingV1,
-    pub path: Vec<CanonicalRelationEdgeV1>,
-    pub weakest_authority: EdgeAuthorityV1,
-    pub score_micros: u64,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct CodeGraphTraversalCoverageV1 {
-    pub examined: u64,
-    pub eligible: u64,
-    pub excluded: u64,
-    pub unknown: u64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CodeGraphTraversalBatchV1 {
-    pub candidates: Vec<CodeGraphPathCandidateV1>,
-    pub coverage: CodeGraphTraversalCoverageV1,
 }
 
 #[derive(Clone)]
@@ -805,67 +771,9 @@ impl CodeGraphProjectionStore {
         })
     }
 
-    pub fn evidence_reader(
-        &self,
-        generation: &CodeGenerationId,
-        repository_id: Option<RepositoryId>,
-        freshness: SourceFreshness,
-        cancellation: &CancellationSignal,
-    ) -> Result<CodeGraphEvidenceReader, CodeGraphProjectionError> {
-        self.evidence_reader_with_cancellation(
-            generation,
-            repository_id,
-            freshness,
-            application_cancellation(cancellation),
-        )
-    }
-
-    pub fn evidence_reader_with_cancellation(
-        &self,
-        generation: &CodeGenerationId,
-        repository_id: Option<RepositoryId>,
-        freshness: SourceFreshness,
-        cancellation: Arc<dyn GraphCancellation>,
-    ) -> Result<CodeGraphEvidenceReader, CodeGraphProjectionError> {
-        if generation != &self.generation {
-            return Err(CodeGraphProjectionError::GenerationMismatch);
-        }
-        generation
-            .validate()
-            .map_err(|error| CodeGraphProjectionError::Contract(error.to_string()))?;
-        validate_reader_metadata(repository_id.as_ref(), &freshness)?;
-        self.require_resident_engine()?;
-        let snapshot = Arc::clone(&self.snapshot);
-        let current =
-            read_current_generation(&snapshot, &self.projection, Arc::clone(&cancellation))?;
-        if current.generation != *generation {
-            return Err(CodeGraphProjectionError::GenerationMismatch);
-        }
-        Ok(CodeGraphEvidenceReader {
-            generation: generation.clone(),
-            repository_id,
-            freshness,
-            projection: self.projection.clone(),
-            snapshot,
-            projection_node_count: current.projection_node_count,
-            cancellation,
-        })
-    }
-
     /// The published generation this store is pinned to.
     pub fn generation(&self) -> &CodeGenerationId {
         &self.generation
-    }
-
-    pub fn interactive_reader(
-        &self,
-        generation: &CodeGenerationId,
-        cancellation: &CancellationSignal,
-    ) -> Result<CodeGraphInteractiveReader, CodeGraphProjectionError> {
-        self.interactive_reader_with_cancellation(
-            generation,
-            application_cancellation(cancellation),
-        )
     }
 
     pub fn interactive_reader_with_cancellation(
@@ -894,268 +802,6 @@ impl CodeGraphProjectionStore {
             cancellation,
             Arc::clone(&self.interactive_catalog),
         ))
-    }
-}
-
-/// Mutable in-memory publisher reserved for hermetic tests and evaluations.
-/// Persistent daemon publication never uses this type.
-#[derive(Clone)]
-#[cfg(any(feature = "test-helpers", feature = "eval-helpers"))]
-struct InMemoryCodeGraphProjectionBuilder {
-    snapshot: Arc<RwLock<Option<Arc<VerifiedGraphSnapshot>>>>,
-    projection: GraphProjectionIdentity,
-}
-
-#[cfg(any(feature = "test-helpers", feature = "eval-helpers"))]
-impl InMemoryCodeGraphProjectionBuilder {
-    pub fn memory(cancellation: &CancellationSignal) -> Result<Self, CodeGraphProjectionError> {
-        if cancellation.is_cancelled() {
-            return Err(CodeGraphProjectionError::Cancelled);
-        }
-        Ok(Self {
-            snapshot: Arc::new(RwLock::new(None)),
-            projection: code_graph_projection_identity(default_namespace()?)?,
-        })
-    }
-
-    #[cfg(feature = "test-helpers")]
-    pub fn publish_code_graph(
-        &self,
-        generation: &CodeGenerationId,
-        edges: &[CanonicalRelationEdgeV1],
-        chunks: &[Arc<CodeSearchChunkV1>],
-        cancellation: &CancellationSignal,
-    ) -> Result<GraphWatermark, CodeGraphProjectionError> {
-        self.publish_with_cancellation(
-            generation,
-            edges,
-            chunks,
-            application_cancellation(cancellation),
-        )
-    }
-
-    pub fn publish_with_cancellation(
-        &self,
-        generation: &CodeGenerationId,
-        edges: &[CanonicalRelationEdgeV1],
-        chunks: &[Arc<CodeSearchChunkV1>],
-        cancellation: Arc<dyn GraphCancellation>,
-    ) -> Result<GraphWatermark, CodeGraphProjectionError> {
-        if cancellation.is_cancelled() {
-            return Err(CodeGraphProjectionError::Cancelled);
-        }
-        let revision = GraphProjectorRevision::try_from(CODE_GRAPH_PROJECTOR_REVISION.to_owned())?;
-        let manifest = build_code_graph_manifest(
-            self.projection.clone(),
-            generation,
-            edges,
-            chunks,
-            &revision,
-            Arc::clone(&cancellation),
-        )?;
-        let watermark = manifest.watermark.clone();
-        let snapshot = VerifiedGraphSnapshot::memory(manifest, cancellation)?;
-        *self.snapshot.write().map_err(|_| {
-            CodeGraphProjectionError::Unavailable(
-                "code graph verified snapshot lock is poisoned".to_owned(),
-            )
-        })? = Some(Arc::new(snapshot));
-        Ok(watermark)
-    }
-
-    /// Publishes a hermetic generation that also carries its file snapshot and
-    /// symbol index, so the interactive reader can resolve qualified names and
-    /// kinds. [`Self::publish_with_cancellation`] publishes edges and chunks
-    /// alone, which leaves every symbol without metadata and therefore
-    /// unresolvable by name, the shape integration fixtures need.
-    #[cfg(feature = "test-helpers")]
-    pub fn publish_indexed_with_cancellation(
-        &self,
-        generation: &CodeGenerationId,
-        edges: &[CanonicalRelationEdgeV1],
-        chunks: &[Arc<CodeSearchChunkV1>],
-        files: &[tracedecay_domain::CodeSnapshotFileV1],
-        symbols: &crate::lineage::GenerationSymbolIndexV1,
-        cancellation: Arc<dyn GraphCancellation>,
-    ) -> Result<GraphWatermark, CodeGraphProjectionError> {
-        if cancellation.is_cancelled() {
-            return Err(CodeGraphProjectionError::Cancelled);
-        }
-        if symbols.generation_id != *generation {
-            return Err(CodeGraphProjectionError::GenerationMismatch);
-        }
-        let revision = GraphProjectorRevision::try_from(CODE_GRAPH_PROJECTOR_REVISION.to_owned())?;
-        let check = {
-            let cancellation = Arc::clone(&cancellation);
-            move || {
-                if cancellation.is_cancelled() {
-                    Err(GraphDbError::Cancelled)
-                } else {
-                    Ok(())
-                }
-            }
-        };
-        let manifest = build_code_graph_manifest_inputs_checked(
-            self.projection.clone(),
-            generation,
-            edges,
-            chunks,
-            Some(ProductionCodeGraphInputs {
-                files,
-                symbols,
-                imports: &[],
-                unresolved_calls: &[],
-            }),
-            &revision,
-            &check,
-        )?;
-        let watermark = manifest.watermark.clone();
-        let snapshot = VerifiedGraphSnapshot::memory(manifest, cancellation)?;
-        *self.snapshot.write().map_err(|_| {
-            CodeGraphProjectionError::Unavailable(
-                "code graph verified snapshot lock is poisoned".to_owned(),
-            )
-        })? = Some(Arc::new(snapshot));
-        Ok(watermark)
-    }
-
-    #[cfg(feature = "test-helpers")]
-    pub fn verified_store(
-        &self,
-        generation: &CodeGenerationId,
-    ) -> Result<CodeGraphProjectionStore, CodeGraphProjectionError> {
-        let snapshot = self
-            .snapshot
-            .read()
-            .map_err(|_| {
-                CodeGraphProjectionError::Unavailable(
-                    "code graph verified snapshot lock is poisoned".to_owned(),
-                )
-            })?
-            .clone()
-            .ok_or_else(|| {
-                CodeGraphProjectionError::Unavailable(
-                    "code graph generation is not published".to_owned(),
-                )
-            })?;
-        CodeGraphProjectionStore::from_verified_snapshot(
-            snapshot.as_ref().clone(),
-            generation.clone(),
-        )
-    }
-
-    #[cfg(feature = "test-helpers")]
-    pub fn evidence_reader(
-        &self,
-        generation: &CodeGenerationId,
-        repository_id: Option<RepositoryId>,
-        freshness: SourceFreshness,
-        cancellation: &CancellationSignal,
-    ) -> Result<CodeGraphEvidenceReader, CodeGraphProjectionError> {
-        self.verified_store(generation)?.evidence_reader(
-            generation,
-            repository_id,
-            freshness,
-            cancellation,
-        )
-    }
-}
-
-#[derive(Clone)]
-#[cfg(feature = "test-helpers")]
-pub struct HermeticCodeGraphProjectionStore {
-    inner: InMemoryCodeGraphProjectionBuilder,
-}
-
-#[cfg(feature = "test-helpers")]
-impl HermeticCodeGraphProjectionStore {
-    pub fn memory(cancellation: &CancellationSignal) -> Result<Self, CodeGraphProjectionError> {
-        InMemoryCodeGraphProjectionBuilder::memory(cancellation).map(|inner| Self { inner })
-    }
-
-    pub fn publish_code_graph(
-        &self,
-        generation: &CodeGenerationId,
-        edges: &[CanonicalRelationEdgeV1],
-        chunks: &[Arc<CodeSearchChunkV1>],
-        cancellation: &CancellationSignal,
-    ) -> Result<GraphWatermark, CodeGraphProjectionError> {
-        self.inner
-            .publish_code_graph(generation, edges, chunks, cancellation)
-    }
-
-    pub fn publish_with_cancellation(
-        &self,
-        generation: &CodeGenerationId,
-        edges: &[CanonicalRelationEdgeV1],
-        chunks: &[Arc<CodeSearchChunkV1>],
-        cancellation: Arc<dyn GraphCancellation>,
-    ) -> Result<GraphWatermark, CodeGraphProjectionError> {
-        self.inner
-            .publish_with_cancellation(generation, edges, chunks, cancellation)
-    }
-
-    /// Publishes a hermetic generation carrying its file snapshot and symbol
-    /// index, so interactive reads can resolve symbols by qualified name and
-    /// kind the way an activated production generation does.
-    pub fn publish_indexed_with_cancellation(
-        &self,
-        generation: &CodeGenerationId,
-        edges: &[CanonicalRelationEdgeV1],
-        chunks: &[Arc<CodeSearchChunkV1>],
-        files: &[tracedecay_domain::CodeSnapshotFileV1],
-        symbols: &crate::lineage::GenerationSymbolIndexV1,
-        cancellation: Arc<dyn GraphCancellation>,
-    ) -> Result<GraphWatermark, CodeGraphProjectionError> {
-        self.inner.publish_indexed_with_cancellation(
-            generation,
-            edges,
-            chunks,
-            files,
-            symbols,
-            cancellation,
-        )
-    }
-
-    pub fn verified_store(
-        &self,
-        generation: &CodeGenerationId,
-    ) -> Result<CodeGraphProjectionStore, CodeGraphProjectionError> {
-        self.inner.verified_store(generation)
-    }
-
-    pub fn evidence_reader(
-        &self,
-        generation: &CodeGenerationId,
-        repository_id: Option<RepositoryId>,
-        freshness: SourceFreshness,
-        cancellation: &CancellationSignal,
-    ) -> Result<CodeGraphEvidenceReader, CodeGraphProjectionError> {
-        self.inner
-            .evidence_reader(generation, repository_id, freshness, cancellation)
-    }
-}
-
-#[derive(Clone)]
-pub struct CodeGraphEvidenceReader {
-    generation: CodeGenerationId,
-    repository_id: Option<RepositoryId>,
-    freshness: SourceFreshness,
-    projection: GraphProjectionIdentity,
-    snapshot: Arc<VerifiedGraphSnapshot>,
-    projection_node_count: usize,
-    cancellation: Arc<dyn GraphCancellation>,
-}
-
-impl fmt::Debug for CodeGraphEvidenceReader {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("CodeGraphEvidenceReader")
-            .field("generation", &self.generation)
-            .field("repository_id", &self.repository_id)
-            .field("freshness", &self.freshness)
-            .field("projection_node_count", &self.projection_node_count)
-            .finish_non_exhaustive()
     }
 }
 
@@ -1438,11 +1084,6 @@ fn edge_record(
     Ok(edge)
 }
 
-#[cfg(any(feature = "test-helpers", feature = "eval-helpers"))]
-fn default_namespace() -> Result<GraphNamespace, CodeGraphProjectionError> {
-    GraphNamespace::new(CODE_NAMESPACE).map_err(Into::into)
-}
-
 fn projection() -> Result<GraphProjectionId, CodeGraphProjectionError> {
     GraphProjectionId::new(CODE_PROJECTION).map_err(Into::into)
 }
@@ -1466,29 +1107,6 @@ fn property_string(entity: &GraphEntity, name: &str) -> Result<String, CodeGraph
         )));
     };
     Ok(value.clone())
-}
-
-fn validate_reader_metadata(
-    repository_id: Option<&RepositoryId>,
-    freshness: &SourceFreshness,
-) -> Result<(), CodeGraphProjectionError> {
-    if let Some(repository_id) = repository_id {
-        repository_id
-            .validate()
-            .map_err(|error| CodeGraphProjectionError::Contract(error.to_string()))?;
-    }
-    freshness
-        .source_namespace
-        .validate()
-        .map_err(|error| CodeGraphProjectionError::Contract(error.to_string()))?;
-    freshness
-        .source_instance
-        .validate()
-        .map_err(|error| CodeGraphProjectionError::Contract(error.to_string()))?;
-    freshness
-        .policy_revision
-        .validate()
-        .map_err(|error| CodeGraphProjectionError::Contract(error.to_string()))
 }
 
 fn validate_symbol_record(record: &SymbolRecordV1) -> Result<(), CodeGraphProjectionError> {
@@ -1635,17 +1253,4 @@ impl GraphCancellation for CodeGraphReadCancellation {
     fn is_cancelled(&self) -> bool {
         self.lifecycle.is_cancelled() || self.request.is_cancelled()
     }
-}
-
-#[derive(Clone, Debug)]
-struct ApplicationCancellation(CancellationSignal);
-
-impl GraphCancellation for ApplicationCancellation {
-    fn is_cancelled(&self) -> bool {
-        self.0.is_cancelled()
-    }
-}
-
-fn application_cancellation(cancellation: &CancellationSignal) -> Arc<dyn GraphCancellation> {
-    Arc::new(ApplicationCancellation(cancellation.clone()))
 }
