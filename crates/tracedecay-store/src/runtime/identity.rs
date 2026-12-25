@@ -1,5 +1,5 @@
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -71,23 +71,6 @@ pub(super) use canonical_id;
 // A retained database snapshot is not an evaluation, configuration, or Git
 // repository-state snapshot, so it intentionally does not reuse those domain IDs.
 canonical_id!(StoreSnapshotIdV1, "store snapshot id");
-canonical_id!(SnapshotLeaseIdV1, "snapshot lease id");
-canonical_id!(StoreOperationIdV1, "store operation id");
-canonical_id!(StoreClientIdV1, "store client id");
-canonical_id!(RuntimePublicationIdV1, "runtime publication id");
-canonical_id!(RuntimeLeaseIdV1, "runtime lease id");
-canonical_id!(ReaderHealthLeaseIdV1, "reader health lease id");
-canonical_id!(
-    RuntimeMaintenanceTransitionIdV1,
-    "runtime maintenance transition id"
-);
-canonical_id!(RuntimeOperationPermitIdV1, "runtime operation permit id");
-canonical_id!(RuntimeTransactionIdV1, "runtime transaction id");
-// Application-layer idempotency identities cannot be imported here:
-// `tracedecay-store` deliberately depends only on `tracedecay-domain`. This
-// name makes the storage ownership explicit, while the checked string
-// conversions above provide the lossless adapter boundary.
-canonical_id!(StoreIdempotencyKeyV1, "store idempotency key");
 
 pub(super) fn validate_canonical_id(
     value: &str,
@@ -498,36 +481,10 @@ pub fn canonical_store_locator_digest(
     })
 }
 
-/// Derives the sole persistent Graph locator paired with one relational shard.
-///
-/// Both inputs have already been selected and canonicalized by daemon store
-/// authority. This pure contract places one ordinary `.grafeo` database file
-/// beside its relational store; it never creates or opens filesystem artifacts.
-/// Grafeo owns the file and its documented transient WAL sidecar.
-pub fn graph_store_locator_path(
-    canonical_store_root: &Path,
-    relational_store_path: &Path,
-) -> Result<PathBuf, StorageRuntimeContractErrorV1> {
-    if !canonical_store_root.is_absolute()
-        || !relational_store_path.is_absolute()
-        || !relational_store_path.starts_with(canonical_store_root)
-    {
-        return Err(StorageRuntimeContractErrorV1::NonCanonical {
-            field: "graph store locator path",
-        });
-    }
-    let filename = relational_store_path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .filter(|stem| !stem.is_empty())
-        .ok_or(StorageRuntimeContractErrorV1::NonCanonical {
-            field: "graph store locator path",
-        })?;
-    Ok(canonical_store_root.join(format!("{filename}.grafeo")))
-}
-
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     fn host_temp_root(name: &str) -> PathBuf {
@@ -641,19 +598,6 @@ mod tests {
                 .to_string(),
             "store locator path is not canonical"
         );
-    }
-
-    #[test]
-    fn graph_locator_is_an_ordinary_database_file_and_shard_specific() {
-        let fixture = host_temp_root("tracedecay-graph-locator-fixture");
-        let root = fixture.join("stores/project-a");
-        let other_root = fixture.join("stores/project-b");
-        assert_eq!(
-            graph_store_locator_path(&root, &root.join("sessions.db"))
-                .expect("canonical graph locator"),
-            root.join("sessions.grafeo")
-        );
-        assert!(graph_store_locator_path(&root, &other_root.join("project.db")).is_err());
     }
 
     #[test]
