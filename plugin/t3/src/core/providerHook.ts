@@ -150,10 +150,10 @@ export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
   const nativeRunId = nativeId && runId((provider === 'opencode' ? 'member:' : 'id:') + nativeId);
   const retained = message && isRetainableMessage(message.text) ? message : undefined;
   return yield* captureHistory(file, session, checkout, {
-    nativeRunId, replay: provider === 'opencode', deadline: lastWaitMs, answerBy: answerByMs,
-  }, ({ cursor, consentRevision, delivery }) => {
+    nativeRunId, replay: provider === 'opencode', hasText: retained !== undefined, deadline: lastWaitMs, answerBy: answerByMs,
+  }, ({ cursor, consentRevision, delivery, gap: replaced }) => {
     const run = { ...session, runId: nativeRunId ?? runId(anonymousRun(cursor, delivery)), revision: null, cursor, consentRevision };
-    const record = retained && { ...run, operation: 'record', messages: [retained] };
+    const record = retained && { ...run, revision: replaced, operation: 'record', messages: [retained] };
     const gap = !message ? 'source-unavailable' :
       message.text.length > maxMessageCharacters || record ? 'source-truncated' : 'source-withheld';
     return record && validRecord(record) ? record : { ...run, operation: 'capture-gap', gap };
