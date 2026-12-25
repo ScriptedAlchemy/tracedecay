@@ -134,10 +134,10 @@ export type LandShape = {
   /** How many avenues the plan carries through a band. */
   readonly width: (band: number) => number;
   readonly rise: (band: number, column: number) => Rise | undefined;
-  /** Lanes, as `laneKey` writes them, whose street is known but not loaded. */
+  /** Lanes, as `siteKey` writes them, whose street is known but not loaded. */
   readonly awaited?: ReadonlySet<string>;
 };
-export const laneKey = (column: number, lane: number) => column + ',' + lane;
+export const siteKey = (column: number, lane: number) => column + ',' + lane;
 /** The coast avenue keeps to the valley. A hill's side avenues climb from it. */
 export function riseOf(hills: readonly Hill[] | undefined, row: number, column: number) {
   const cell = Math.floor(row / bandLanes);
