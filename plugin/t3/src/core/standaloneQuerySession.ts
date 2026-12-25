@@ -37,9 +37,14 @@ type QuerySessionOptions<Q, E> = {
   readonly verify?: (checkoutId: string) => Effect.Effect<unknown, unknown>;
 };
 
+// Hosts keep a server for as long as a session stays open, often hours after its
+// last query, and one machine runs many. An index is rebuilt from the checkout,
+// so an idle server gives its memory back and the next query opens a new reader.
+export const readerIdleTime = Duration.minutes(15);
+
 // One owner per stdio server. Acquire lazily, inside the first request's
-// deadline. Only the reader is retained: each query still samples, checks
-// saved bytes and publishes its own evidence through the engine.
+// deadline. Only the reader is retained, until it is idle: each query still
+// samples, checks saved bytes and publishes its own evidence through the engine.
 export const openStandaloneQuerySession = Effect.fn('TraceDecay.openStandaloneQuerySession')(function*<
   Q extends { readonly checkoutId: string }, E,
 >({ root, open, reads, verify: stands = id => verifyQueryCheckout(root, id) }: QuerySessionOptions<Q, E>) {
@@ -50,7 +55,7 @@ export const openStandaloneQuerySession = Effect.fn('TraceDecay.openStandaloneQu
     diagnostic: { checkoutPath: root, recovery: 'The checkout changed. Restart the server in the intended checkout.' },
   });
   const reader = yield* RcRef.make({
-    idleTimeToLive: Duration.infinity,
+    idleTimeToLive: readerIdleTime,
     acquire: Effect.gen(function* () {
       const queries = yield* open({ root });
       checkoutId ??= queries.checkoutId;
