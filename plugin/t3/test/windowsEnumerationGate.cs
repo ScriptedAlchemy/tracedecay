@@ -33,6 +33,8 @@ static class WindowsEnumerationGate {
   static extern bool DeviceIoControl(IntPtr file, uint code, IntPtr input, uint inputSize, IntPtr output, uint outputSize,
     IntPtr returned, IntPtr overlapped);
   [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool AllocConsole();
+  [DllImport("kernel32.dll", SetLastError = true)]
   static extern bool FreeConsole();
   [DllImport("kernel32.dll", SetLastError = true)]
   static extern bool AttachConsole(uint processId);
@@ -98,6 +100,32 @@ static class WindowsEnumerationGate {
     return running;
   }
 
+  // A detached Node child has no console to attach to. Start the real CLI
+  // inside a private console so the test runner never receives its Ctrl+C.
+  static void Launch(string node) {
+    var output = Console.OpenStandardOutput();
+    var errors = Console.OpenStandardError();
+    FreeConsole();
+    Check(AllocConsole());
+    // Keep libuv's Windows quoting of the original CLI arguments, including JSON.
+    const string marker = " --cli-arguments ";
+    string command = Environment.CommandLine;
+    int start = command.IndexOf(marker, StringComparison.Ordinal);
+    if (start < 0) throw new ArgumentException("Missing CLI arguments");
+    var options = new ProcessStartInfo(node, command.Substring(start + marker.Length)) {
+      UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true
+    };
+    using (Process cli = Process.Start(options)) {
+      // Install this only after starting Node. The child must not inherit it.
+      Check(SetConsoleCtrlHandler(IntPtr.Zero, true));
+      var stdout = cli.StandardOutput.BaseStream.CopyToAsync(output);
+      var stderr = cli.StandardError.BaseStream.CopyToAsync(errors);
+      cli.WaitForExit();
+      System.Threading.Tasks.Task.WaitAll(stdout, stderr);
+      Environment.ExitCode = cli.ExitCode;
+    }
+  }
+
   static void Interrupt(uint processId) {
     FreeConsole();
     Check(AttachConsole(processId));
@@ -127,6 +155,10 @@ static class WindowsEnumerationGate {
   }
 
   static void Main(string[] args) {
+    if (args.Length > 1 && args[1] == "--cli-arguments") {
+      Launch(args[0]);
+      return;
+    }
     IntPtr file = CreateFileW(args[0], GenericRead, ShareAll, IntPtr.Zero, OpenExisting, Overlapped, IntPtr.Zero);
     Check(file != new IntPtr(-1));
     using (var broken = new ManualResetEvent(false)) {

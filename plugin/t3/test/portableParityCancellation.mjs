@@ -133,6 +133,7 @@ function windowsGate(info) {
       throw error;
     }
     return {
+      launcher: executable,
       entered: reply('opened').then(rows => {
         opened = true;
         return rows.map(row => {
@@ -209,10 +210,10 @@ export const cancelParity = Effect.fn('cancelParity')(function* (checkout, stand
     let child, stdout = '', stderr = '';
     const local = await cancelDuringEnumeration(hold, 'standalone', {
       start: () => {
-        // With piped stdio, windowsHide requests CREATE_NO_WINDOW. The helper
-        // needs a private console to deliver Ctrl+C to just the CLI.
-        child = spawn(process.execPath, [standalone.cli, checkout, '--project-code', JSON.stringify(input)],
-          { env: standalone.env, cwd: standalone.root, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform === 'win32' });
+        const args = [standalone.cli, checkout, '--project-code', JSON.stringify(input)];
+        if (gate.launcher) args.unshift(process.execPath, '--cli-arguments');
+        child = spawn(gate.launcher ?? process.execPath, args,
+          { env: standalone.env, cwd: standalone.root, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
         child.stdout.on('data', chunk => { stdout += chunk; });
         child.stderr.on('data', chunk => { stderr += chunk; });
         return once(child, 'close');
