@@ -217,17 +217,8 @@ def verify_package(
         assets == actual,
         "The production bundle inventory differs from the asset manifest",
     )
-    fonts = checkout / "dashboard" / "node_modules"
     files = {f"app-dist/{name}": source / name for name in assets}
-    files.update(
-        {
-            "LICENSE": checkout / "LICENSE",
-            "licenses/archivo.txt": fonts / "@fontsource-variable/archivo/LICENSE",
-            "licenses/ibm-plex-sans.txt": fonts
-            / "@fontsource-variable/ibm-plex-sans/LICENSE",
-            "licenses/ibm-plex-mono.txt": fonts / "@fontsource/ibm-plex-mono/LICENSE",
-        }
-    )
+    files["LICENSE"] = checkout / "LICENSE"
     metadata = check_archive(archive, files, version, digest)
 
     with TemporaryDirectory(prefix="dashboard-package-test-", dir=scratch) as temporary:

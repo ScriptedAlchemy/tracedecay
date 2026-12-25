@@ -1,7 +1,29 @@
 import * as Schema from "effect/Schema";
 import ts from "typescript-compiler";
 import { ClientOptions, clientMethods } from "../../../plugin/t3/src/core/standaloneClient.ts";
-import { schemaType } from "./generate.ts";
+
+/** The TypeScript type of one JSON Schema, with keys and enum members in a stable order. */
+function schemaType(schema) {
+  if (schema.const !== undefined) return JSON.stringify(schema.const);
+  if (schema.enum?.length && schema.enum.every(value => typeof value === "string"))
+    return [...schema.enum].sort().map(value => JSON.stringify(value)).join(" | ");
+  const variants = schema.oneOf ?? schema.anyOf;
+  if (variants) return variants.map(schemaType).join(" | ");
+  const types = [schema.type ?? []].flat(), primary = types.find(type => type !== "null");
+  const type = primary === "object" || (!primary && schema.properties) ? objectType(schema) :
+    primary === "array" ? `Array<${schemaType(schema.items ?? {})}>` :
+    primary === "integer" ? "number" : primary ?? (types.length ? "null" : "unknown");
+  return primary && types.includes("null") ? type + " | null" : type;
+}
+
+function objectType({ properties = {}, required = [], additionalProperties: extra }) {
+  const keys = Object.keys(properties).sort();
+  if (!keys.length) return extra ? `Record<string, ${extra === true ? "unknown" : schemaType(extra)}>` : "{}";
+  return `{\n${keys.map(key => {
+    const type = schemaType(properties[key]);
+    return required.includes(key) ? `  ${key}: ${type};` : `  ${key}?: ${type === "unknown" ? type : type + " | undefined"};`;
+  }).join("\n")}\n}`;
+}
 
 export function standaloneDeclarations() {
   const type = schema => {

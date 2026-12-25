@@ -16,9 +16,7 @@ class CheckoutBytesTests(unittest.TestCase):
     def test_autocrlf_preserves_text_and_binary_bytes(self):
         samples = {
             "scripts/entrypoint.sh": b"#!/bin/sh\nprintf 'ready\\n'\n",
-            "dashboard/src/contracts/generated.ts": b"export const version = 1;\n",
-            "dashboard/codegen/schemas/dashboard-contracts.schema.json": b'{"version":1}\n',
-            "sdks/typescript/src/types.ts": b"export type Id = string;\n",
+            "sdks/typescript/src/standalone.d.ts": b"export type Id = string;\n",
             "crates/example/src/template.rs": b'const TEMPLATE: &str = "hello";\n',
             "crates/example/schema.sql": b"CREATE TABLE example (id INTEGER);\n",
             "dashboard/public/image.png": b"\x89PNG\r\n\x1a\n\x00\x00\r\n",

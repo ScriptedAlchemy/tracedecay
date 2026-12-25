@@ -392,7 +392,6 @@ def dashboard_inventory_follows_the_npm_archive() -> None:
             "importers": {
                 "dashboard": {
                     "dependencies": {
-                        "@fontsource-variable/archivo": {"version": "5.3.0"},
                         "react": {"version": "19.0.0"},
                         "react-dom": {"version": "19.0.0(react@19.0.0)"},
                     },
@@ -400,9 +399,6 @@ def dashboard_inventory_follows_the_npm_archive() -> None:
                 }
             },
             "packages": {
-                "@fontsource-variable/archivo@5.3.0": {
-                    "resolution": {"integrity": "sha512-YWJj"}
-                },
                 "react@19.0.0": {
                     "resolution": {"integrity": "sha512-cmVhY3Q="}
                 },
@@ -418,7 +414,6 @@ def dashboard_inventory_follows_the_npm_archive() -> None:
                 },
             },
             "snapshots": {
-                "@fontsource-variable/archivo@5.3.0": {},
                 "react@19.0.0": {"dependencies": {"scheduler": "0.23.2"}},
                 "react-dom@19.0.0(react@19.0.0)": {
                     "dependencies": {"react": "19.0.0"}
@@ -435,12 +430,9 @@ def dashboard_inventory_follows_the_npm_archive() -> None:
         }
         files = {
             "package.json": json.dumps(metadata).encode(),
-            "app-dist/asset-manifest.json": b'{"allFiles": ["index.js", "archivo-latin.woff2"]}',
+            "app-dist/asset-manifest.json": b'{"allFiles": ["index.js", "gate.glb.pack"]}',
             "app-dist/index.js": b"bundled npm",
-            "app-dist/archivo-latin.woff2": b"font bytes",
-            "licenses/archivo.txt": b"font notice",
-            "licenses/ibm-plex-mono.txt": b"font notice",
-            "licenses/ibm-plex-sans.txt": b"font notice",
+            "app-dist/gate.glb.pack": b"model bytes",
             "LICENSE": b"MIT License",
         }
         archive = source / "tracedecay-dashboard.tgz"
@@ -461,7 +453,7 @@ def dashboard_inventory_follows_the_npm_archive() -> None:
             document = json.loads(first)
             packages = {package["name"]: package for package in document["packages"]}
             assert set(packages) == {
-                "@tracedecay/dashboard", "@fontsource-variable/archivo", "react", "react-dom", "scheduler",
+                "@tracedecay/dashboard", "react", "react-dom", "scheduler",
             }
             package = packages["@tracedecay/dashboard"]
             assert package["versionInfo"] == version

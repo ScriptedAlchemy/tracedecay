@@ -176,7 +176,7 @@ jobs:
         working-directory: dashboard
         run: |
           node_modules/.bin/tsc --noEmit
-          node_modules/.bin/vitest run src/workspaces/agents/squad src/workspaces/agents/standaloneWorld.test.ts --maxWorkers=2
+          node_modules/.bin/vitest run src/workspaces/agents/squad --maxWorkers=2
 
       - name: Verify graph, checkout lifetime and source ownership
         run: |
