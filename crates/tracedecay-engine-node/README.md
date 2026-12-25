@@ -31,6 +31,7 @@ run().then(console.log, error => {
 ```
 
 - `declarationNames(files)` uses the language extractors to return each path's language, distinct declaration names and partial flag. It accepts the same bounded source rows as `index`. The reader uses these names to choose files. This job leaves the sealed graph intact and cannot supply locations or call edges.
+- `outline(files, headCommit?)` returns the files, symbols and coverage that `index` and `facts(false)` would, with the same IDs, without resolving relations. The sealed graph stays as it is. `test` marks every declaration of a test file, because only a graph knows which declarations a test reaches.
 - `index(files, headCommit?)` resolves to `{ generation, headCommit?, coverage }`. Supply the complete source roster for the scope you want to query, including saved edits. Paths are canonical repository-relative logical paths. The optional caller-provided HEAD labels the snapshot and can stay fixed across edits. The addon admits up to 512 rows, 1 MiB of UTF-8 per file, and 8 MiB of UTF-8 source total. A roster with no supported source rejects.
 - `indexRetained(files, retained, headCommit?)` accepts new or changed source bodies in `files`. Each `retained` row supplies a path and its original checkout digest in `sha256:<hex>` format. Together these lists specify the next roster. A retained row must match the active generation of this engine. Omitting a path drops it from the roster. The same size and file limits apply to both lists together.
 - `facts(resolveImports?)` resolves to the files, symbols, relations, imports and unresolved references of the active generation, up to 8 MiB. When they do not all fit, the smallest files are kept whole and `notRead` lists each file left out. Relations to a file left out are omitted with it. Other reads still cover that file.
@@ -63,3 +64,14 @@ Each candidate has `content: string`, `entities: string[]` and numeric `fts`, `j
 A batch admits 32 candidates, 64 tokens or entities per text, 16 KiB of UTF-8 per text including its tokens or entities, and 128 KiB total including the query. Invalid inputs and a third outstanding batch throw synchronously. A batch runs on the Node worker pool with the same cooperative 30-second budget as indexing. Pass an optional `AbortSignal` to cancel pending work.
 
 In `tests/conformance.cjs`, a callback queued in the same event-loop phase completed before the 32-candidate ranking batch. The suite also checks cancellation, reuse of the released capacity and the MAP-C score components.
+
+## Word index
+
+`WordIndex` holds the identifiers of every listed file, for any number of checkouts. One instance serves a process.
+
+- `refresh(root, paths, ticket, buffers?)` reads the listed files that changed since the last refresh and resolves to a `WordView` of exactly these paths. `buffers` holds `{ path, text }` rows that count instead of the files on disk, for this view only. `cancel(ticket)` stops that refresh. What it read stays.
+- `clear()` forgets everything.
+- `WordView.rank(parts)` scores the files by their best identifier for lowercase `parts`, once over all identifiers and once over those that seem declared there. `holders(names)` lists the files that hold each name as a whole identifier, with the evidence for a declaration. `holdingParts(parts)` lists the files that hold every part.
+- `WordView.sizes()`, `changed`, `leftOut` and `bytes` report file sizes, the files read for this view, the files that a limit left out and the memory of the whole index.
+
+A view does not change after a later refresh. File numbers in its answers are places in `paths`. The index is a hint for choosing files: it knows words, not grammar.

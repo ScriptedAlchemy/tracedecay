@@ -935,6 +935,19 @@ impl CodeIndexPublishedBuildV1 {
     }
 }
 
+/// One file's declarations, from [`CodeIndexProductionOwnerV1::outline`].
+#[derive(Clone, Debug)]
+pub struct CodeIndexFileOutlineV1 {
+    pub path: String,
+    pub symbols: Vec<(
+        Arc<crate::lineage::LineageSymbolRecordV1>,
+        tracedecay_domain::SourceSpan,
+    )>,
+    /// `(annotation, declaration)` pairs within the file.
+    pub annotated: Vec<(SymbolOccurrenceId, SymbolOccurrenceId)>,
+    pub parse_outcome: crate::extract::ParseOutcomeV1,
+}
+
 #[derive(Clone, Debug)]
 struct FileGenerationArtifactsV1 {
     authority: BoundCodeFileAuthorityV1,
@@ -2742,6 +2755,105 @@ where
                 Err(error.into())
             }
         }
+    }
+
+    /// The declarations of every file in the request, with the identities a
+    /// sealed generation gives them. No file is resolved against another and
+    /// nothing is published, which takes most of the time of a build.
+    pub fn outline(
+        &self,
+        request: CodeIndexBuildRequestV1,
+        control: &dyn CodeIndexExecutionControlV1,
+    ) -> Result<Vec<CodeIndexFileOutlineV1>, CodeIndexProductionErrorV1> {
+        lexical_page_source::checkpoint(control)?;
+        let registry = registry_for_snapshot(&request.snapshot)?;
+        let intake = self.intake_at(request.sealed_at, registry);
+        let capability = intake
+            .admit(request.snapshot)
+            .map_err(CodeIndexProductionErrorV1::Intake)?;
+        let snapshot = &capability.snapshot().snapshot;
+        let captured_files = captured_files(snapshot, request.captured_files)?;
+        let manifest = GenerationPlanner::new(
+            self.config.project_id.clone(),
+            self.config.repository.clone(),
+            registry_for_snapshot(snapshot)?,
+            self.config.chunker_revision.clone(),
+        )
+        .plan_generation_with_invalidation(
+            capability.snapshot(),
+            None,
+            &request.invalidations,
+            request.sealed_at,
+        )
+        .map_err(CodeIndexProductionErrorV1::Generation)?;
+        let mut extractor = TreeSitterExtractor::new();
+        extractor.clone_bodies = self.clone_bodies;
+        let chunker = DeterministicCodeChunker::new(
+            manifest.generation_id.clone(),
+            self.config.repository.clone(),
+            self.config.chunker_revision.clone(),
+        );
+        let present = snapshot
+            .files
+            .iter()
+            .filter(|file| file.disposition == SnapshotFileDispositionV1::Present)
+            .collect::<Vec<_>>();
+        let (config, physical_artifacts, retained_parses) = (
+            &self.config,
+            &self.physical_artifacts,
+            &self.retained_parses,
+        );
+        collect_source_files_bounded_ordered(
+            &present,
+            |file| (&file.logical_path, &file.content_digest),
+            |file| {
+                let (_, artifact, _) = extract_file(
+                    config,
+                    physical_artifacts,
+                    retained_parses,
+                    false,
+                    &intake,
+                    &capability,
+                    &manifest,
+                    &extractor,
+                    &chunker,
+                    &request.repository_parse_identity,
+                    file,
+                    None,
+                    &captured_files,
+                    control,
+                )?;
+                let mut spans =
+                    BTreeMap::<&SymbolOccurrenceId, tracedecay_domain::SourceSpan>::new();
+                for chunk in &artifact.artifacts.chunks.chunks {
+                    if let Some(id) = &chunk.anchor.symbol_occurrence_id {
+                        let own = chunk.anchor.source_span;
+                        let span = spans.entry(id).or_insert(own);
+                        span.start_byte = span.start_byte.min(own.start_byte);
+                        span.end_byte = span.end_byte.max(own.end_byte);
+                    }
+                }
+                Ok::<_, CodeIndexProductionErrorV1>(CodeIndexFileOutlineV1 {
+                    path: file.logical_path.clone(),
+                    symbols: artifact
+                        .artifacts
+                        .symbols
+                        .iter()
+                        .filter_map(|symbol| {
+                            Some((Arc::clone(symbol), *spans.get(&symbol.occurrence)?))
+                        })
+                        .collect(),
+                    annotated: artifact
+                        .artifacts
+                        .edges
+                        .iter()
+                        .filter(|edge| edge.kind == RelationEdgeKindV1::Annotates)
+                        .map(|edge| (edge.from_occurrence.clone(), edge.to_occurrence.clone()))
+                        .collect(),
+                    parse_outcome: artifact.extraction.parse_outcome.clone(),
+                })
+            },
+        )
     }
 
     fn intake_at(

@@ -6,10 +6,11 @@ use napi::Result;
 use napi_derive::napi;
 use tracedecay_code_index::extract::ParseOutcomeV1;
 use tracedecay_code_index::production::{
-    CodeIndexBuildRequestV1, CodeIndexGenerationScopeV1, CodeIndexProductionConfigV1,
-    CodeIndexProductionErrorV1, CodeIndexProductionOwnerV1, CodeIndexRepositoryParseIdentityV1,
-    MemorySealedPublicationStoreV1,
+    CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexGenerationScopeV1,
+    CodeIndexProductionConfigV1, CodeIndexProductionErrorV1, CodeIndexProductionOwnerV1,
+    CodeIndexRepositoryParseIdentityV1, MemorySealedPublicationStoreV1,
 };
+use tracedecay_code_index::{is_test_file, is_test_marker};
 use tracedecay_domain::{
     ChunkerRevision, CodeSnapshotV1, CommitId, ProjectionKeyV1, ProjectionKindV1,
     RepositoryDirtyStateV1, SnapshotFileDispositionV1, canonical_sha256,
@@ -143,6 +144,155 @@ fn unread_generation(
     ))
 }
 
+fn production_config(scope: &Scope) -> Result<CodeIndexProductionConfigV1> {
+    Ok(CodeIndexProductionConfigV1 {
+        include_submodules: false,
+        project_id: scope.project.clone(),
+        repository: scope.repository.clone(),
+        chunker_revision: ChunkerRevision::new("chunker.node.v1").map_err(native_error)?,
+        max_snapshot_age_micros: None,
+    })
+}
+
+fn build_request(
+    snapshot: CodeSnapshotV1,
+    captured_files: Vec<CodeIndexCapturedFileV1>,
+    memory: &Arc<ProcessResidentMemoryV1>,
+) -> Result<CodeIndexBuildRequestV1> {
+    Ok(CodeIndexBuildRequestV1 {
+        resident_memory: Arc::clone(memory),
+        sealed_at: snapshot.captured_at,
+        snapshot,
+        captured_files,
+        changed_files: BTreeSet::new(),
+        invalidations: BTreeSet::new(),
+        ignored_source_admissions: Vec::new(),
+        repository_parse_identity: CodeIndexRepositoryParseIdentityV1 {
+            include_submodules: false,
+            tree: None,
+            dirty: RepositoryDirtyStateV1::Dirty,
+        },
+        target_projection_key: ProjectionKeyV1 {
+            kind: ProjectionKindV1::Lexical,
+            schema_revision: "lexical.node.v1".to_owned(),
+            profile_digest: canonical_sha256(&"lexical.node.v1").map_err(native_error)?,
+        },
+    })
+}
+
+/// The declarations of `files` with the identities an index gives them, but no
+/// relations. A search shows nothing else, and this takes a fraction of a build.
+#[napi(object, object_from_js = false)]
+pub struct Outline {
+    pub files: Vec<facts::File>,
+    pub symbols: Vec<facts::Symbol>,
+    pub coverage: Coverage,
+    pub partial_paths: Vec<String>,
+}
+
+pub(crate) fn outline(
+    scope: &Scope,
+    files: Vec<SourceFile>,
+    commit: Option<CommitId>,
+    memory: &Arc<ProcessResidentMemoryV1>,
+    control: &Control,
+) -> Result<Outline> {
+    let Capture {
+        snapshot,
+        mut prepared,
+        mut not_read,
+    } = capture(
+        files,
+        None,
+        scope.repository.clone(),
+        scope.worktree.clone(),
+        commit,
+        control,
+    )?;
+    let captured = prepared
+        .values_mut()
+        .filter_map(|row| row.captured.take())
+        .collect::<Vec<_>>();
+    let rows = snapshot
+        .files
+        .iter()
+        .map(|row| (row.logical_path.clone(), row.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let listed = rows.len() + not_read.len();
+    let outlines = if captured.is_empty() {
+        Vec::new()
+    } else {
+        CodeIndexProductionOwnerV1::new(
+            production_config(scope)?,
+            MemorySealedPublicationStoreV1::default(),
+        )
+        .map_err(native_error)?
+        .without_clone_bodies()
+        .outline(build_request(snapshot, captured, memory)?, control)
+        .map_err(production_error)?
+    };
+    let (mut files, mut symbols, mut partial_paths) = (Vec::new(), Vec::new(), Vec::new());
+    for outline in outlines {
+        control.checkpoint()?;
+        match outline.parse_outcome {
+            ParseOutcomeV1::NotRead { reason } => {
+                not_read.push(NotRead {
+                    path: outline.path,
+                    reason,
+                });
+                continue;
+            }
+            ParseOutcomeV1::Partial { .. } => partial_paths.push(outline.path.clone()),
+            _ => {}
+        }
+        let row = rows
+            .get(&outline.path)
+            .ok_or_else(|| native_error("outlined a file that was not supplied"))?;
+        files.push(facts::file(row)?);
+        let test_file = is_test_file(&outline.path);
+        let markers = outline
+            .symbols
+            .iter()
+            .filter(|(symbol, _)| is_test_marker(symbol))
+            .map(|(symbol, _)| &symbol.occurrence)
+            .collect::<BTreeSet<_>>();
+        let tests = outline
+            .annotated
+            .iter()
+            .filter(|(marker, _)| markers.contains(marker))
+            .map(|(_, declaration)| declaration)
+            .collect::<BTreeSet<_>>();
+        for (symbol, span) in &outline.symbols {
+            let test = test_file || tests.contains(&symbol.occurrence);
+            symbols.push(facts::symbol(symbol, &outline.path, *span, test));
+        }
+    }
+    let unsupported = rows
+        .values()
+        .filter(|row| row.disposition == SnapshotFileDispositionV1::UnsupportedLanguage)
+        .count();
+    let coverage = Coverage {
+        state: "partial".to_owned(),
+        scope: "supplied_files".to_owned(),
+        relation_semantics: "static_candidates".to_owned(),
+        files_listed: listed as u32,
+        files_indexed: files.len() as u32,
+        not_read,
+        files_partial: partial_paths.len() as u32,
+        files_unsupported: unsupported as u32,
+        edge_abstentions: 0,
+        test_provider_state: "unavailable".to_owned(),
+        test_attribution_limited: false,
+        result_limit_reached: false,
+    };
+    Ok(Outline {
+        files,
+        symbols,
+        coverage,
+        partial_paths,
+    })
+}
+
 pub(crate) fn build_generation(
     scope: &Scope,
     files: Vec<SourceFile>,
@@ -166,13 +316,7 @@ pub(crate) fn build_generation(
     if !prepared.values().any(|row| row.captured.is_some()) {
         return unread_generation(&snapshot, prepared, not_read);
     }
-    let config = CodeIndexProductionConfigV1 {
-        include_submodules: false,
-        project_id: scope.project.clone(),
-        repository: scope.repository.clone(),
-        chunker_revision: ChunkerRevision::new("chunker.node.v1").map_err(native_error)?,
-        max_snapshot_age_micros: None,
-    };
+    let config = production_config(scope)?;
     let generation_scope = CodeIndexGenerationScopeV1::for_snapshot(&snapshot);
     let operation = memory.begin_operation();
     // Share only the incumbent's immutable packs. Publication happens in an
@@ -212,25 +356,7 @@ pub(crate) fn build_generation(
             }
         })
         .collect();
-    let request = CodeIndexBuildRequestV1 {
-        resident_memory: Arc::clone(memory),
-        sealed_at: snapshot.captured_at,
-        snapshot,
-        captured_files,
-        changed_files: BTreeSet::new(),
-        invalidations: BTreeSet::new(),
-        ignored_source_admissions: Vec::new(),
-        repository_parse_identity: CodeIndexRepositoryParseIdentityV1 {
-            include_submodules: false,
-            tree: None,
-            dirty: RepositoryDirtyStateV1::Dirty,
-        },
-        target_projection_key: ProjectionKeyV1 {
-            kind: ProjectionKindV1::Lexical,
-            schema_revision: "lexical.node.v1".to_owned(),
-            profile_digest: canonical_sha256(&"lexical.node.v1").map_err(native_error)?,
-        },
-    };
+    let request = build_request(snapshot, captured_files, memory)?;
     let published = owner
         .build_and_publish(request, control)
         .map_err(production_error)?;

@@ -25,13 +25,15 @@ mod facts;
 mod generation;
 mod ranking;
 mod selector;
+mod tokens;
 mod traversal;
+mod words;
 
 use capture::{
     DiscoveryFile, MAX_PATH_BYTES, SourceFile, owned_string, source_files, validate_path,
 };
 use facts::{Facts, Syntax};
-use generation::{Generation, Impact, Indexed, build_generation};
+use generation::{Generation, Impact, Indexed, Outline, build_generation, outline};
 use selector::{Operation, Query, Selection, Selector};
 
 const RUNNING: u8 = 0;
@@ -283,6 +285,22 @@ impl CodeEngine {
         self.start_index(files, Some(retained), head_commit)
     }
 
+    /// The declarations of these files. The retained generation stays as it is.
+    #[napi(ts_args_type = "files: Array<{ path: string; source: string }>, headCommit?: string")]
+    pub fn outline(
+        &self,
+        files: Array<'_>,
+        head_commit: Option<JsString<'_>>,
+    ) -> Result<AsyncTask<OutlineJob>> {
+        Ok(AsyncTask::new(OutlineJob {
+            job: self.start()?,
+            files: source_files(files, None)?,
+            commit: head_commit
+                .map(|id| CommitId::new(owned_string(id, MAX_PATH_BYTES)?).map_err(invalid_input))
+                .transpose()?,
+        }))
+    }
+
     #[napi(ts_args_type = "files: Array<{ path: string; source: string }>")]
     pub fn declaration_names(&self, files: Array<'_>) -> Result<AsyncTask<DiscoveryJob>> {
         Ok(AsyncTask::new(DiscoveryJob {
@@ -498,6 +516,36 @@ impl Task for DiscoveryJob {
             let mut engine = self.job.engine.lock().map_err(native_error)?;
             let _entered = engine.enter_workers(CodeIndexWorkerSelectionV1::Automatic {})?;
             capture::discover(std::mem::take(&mut self.files), control)
+        })
+    }
+
+    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct OutlineJob {
+    job: Job,
+    files: Vec<SourceFile>,
+    commit: Option<CommitId>,
+}
+
+impl Task for OutlineJob {
+    type Output = Outline;
+    type JsValue = Outline;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let control = &self.job.control;
+        control.run(|| {
+            let mut engine = self.job.engine.lock().map_err(native_error)?;
+            let _entered = engine.enter_workers(CodeIndexWorkerSelectionV1::Automatic {})?;
+            outline(
+                &engine.scope,
+                std::mem::take(&mut self.files),
+                self.commit.take(),
+                resident_memory(),
+                control,
+            )
         })
     }
 
