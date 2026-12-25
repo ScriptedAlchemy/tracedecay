@@ -273,13 +273,18 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   await take(importer, 'app');
   await hold('ArrowUp', 'Gate');
   const fileGate = await sign.getAttribute('title');
-  async function tapAfterLook(control) {
-    const point = await walk.evaluate(node => {
+  // Names follow the people on the street, so one can hang wherever a thumb starts to look around.
+  // The drag must turn the view from there too, and must not open the agent.
+  const bearing = () => walk.locator('.td-walk-compass > div').evaluate(node => node.style.transform);
+  async function tapAfterLook(control, from) {
+    const point = await (from ?? walk).evaluate((node, at) => {
       const { x, y, width, height } = node.getBoundingClientRect();
-      const start = { x: x + width * .36, y: y + height * .35, id: 1 };
-      if (document.elementFromPoint(start.x, start.y) === node) return start;
-    });
-    assert.ok(point, 'an unobstructed drag on the walk');
+      const start = { x: x + width * at[0], y: y + height * at[1], id: 1 };
+      const hit = document.elementFromPoint(start.x, start.y);
+      if (hit?.matches('.td-walk') || hit?.closest('.td-walk [data-character]')) return start;
+    }, from ? [.5, .5] : [.36, .35]);
+    assert.ok(point, 'the drag starts on the street or on a name over it');
+    const before = await bearing();
     const cdp = await page.context().newCDPSession(page);
     try {
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
@@ -290,14 +295,16 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
     } finally {
       await cdp.detach();
     }
+    assert.notEqual(await bearing(), before, 'the drag turns the view');
     await page.waitForTimeout(300);
+    assert.equal(await page.locator('.td-squad-drawer').count(), 0, 'the drag opens no agent');
     await control.tap();
   }
   if (touch) {
     const overlook = button('Overlook', walk);
     await overlook.tap();
     assert.equal(await overlook.getAttribute('aria-pressed'), 'true');
-    await tapAfterLook(overlook);
+    await tapAfterLook(overlook, walk.locator('[data-character="traveller"]'));
     assert.equal(await overlook.getAttribute('aria-pressed'), 'false', 'one tap exits Overlook after a drag');
     const harbor = button('Harbor', walk);
     await tapAfterLook(harbor);
