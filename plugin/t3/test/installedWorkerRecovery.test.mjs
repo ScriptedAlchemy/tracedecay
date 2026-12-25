@@ -78,12 +78,18 @@ function readDurable(root, projectId) {
 
 // Every ordinary and shadow table, so a copy outside the decision collection also counts.
 function containsErasedNote(root) {
-  const db = new DatabaseSync(join(root, 'host.sqlite'), { readOnly: true });
+  // FTS5 tombstone IDs exceed Number.MAX_SAFE_INTEGER after a message deletion.
+  const db = new DatabaseSync(join(root, 'host.sqlite'), { readOnly: true, readBigInts: true });
   try {
     const tables = db.prepare("SELECT name FROM pragma_table_list WHERE schema = 'main' AND type IN ('table', 'shadow')").all();
     for (const { name } of tables) {
       const rows = db.prepare(`SELECT * FROM main."${name.replaceAll('"', '""')}"`).iterate();
-      for (const row of rows) if (JSON.stringify(row).includes(erasedNote)) return true;
+      for (const row of rows) {
+        for (const value of Object.values(row)) {
+          if (typeof value === 'string' && value.includes(erasedNote)) return true;
+          if (value instanceof Uint8Array && Buffer.from(value).includes(erasedNote)) return true;
+        }
+      }
     }
     return false;
   } finally {
