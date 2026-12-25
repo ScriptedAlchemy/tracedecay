@@ -668,7 +668,8 @@ async function travel(t, id) {
         const first = calls.findIndex((call, index) => index >= since && call.scope.projectId !== from);
         assert.ok(first >= since);
         onlyReads(first, project, from);
-        const roster = calls.slice(first).find(call => call.operationId === 'squad');
+        // Nearby projects can answer first. Those reads carry the navigation route, and `onlyReads` has checked them.
+        const roster = calls.slice(first).find(call => call.operationId === 'squad' && !call.route);
         assert.deepEqual(roster.scope, { type: 'project', environmentId, projectId: project.id });
       }
 

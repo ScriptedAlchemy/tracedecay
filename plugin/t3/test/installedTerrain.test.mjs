@@ -123,7 +123,16 @@ test('the installed map stays on its ground when the panel is resized and mounte
       };
       let checkoutId;
       const read = async name => {
-        const map = await page.evaluate(([id, paths]) => window.installedTerrain.read(id, paths), [checkoutId, paths]);
+        // Streets can arrive after the map has settled. Wait for ground that covers the view and no longer changes.
+        const shown = () => page.evaluate(([id, paths]) => window.installedTerrain.read(id, paths), [checkoutId, paths]);
+        const extent = ({ ground, doors }) => `${ground.covered}/${doors.length}`;
+        let map = await shown();
+        for (const deadline = performance.now() + 60_000; performance.now() < deadline;) {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          const next = await shown(), still = extent(next) === extent(map);
+          map = next;
+          if (still && map.ground.covered > map.ground.samples / 2) break;
+        }
         report[name] = map;
         await shot(name);
         checkMap(name, map);
@@ -194,7 +203,8 @@ test('the installed map stays on its ground when the panel is resized and mounte
         // The pointer still picks the drawn hill: the wheel holds it, and a click goes there.
         const held = await bare(above);
         await wheel(held, 9, -120);
-        assert.equal(Number(await canvas.getAttribute('data-span')), 6);
+        // One slow frame can look like quiet while wheel steps still wait.
+        await page.waitForFunction(() => Number(document.querySelector('.td-town canvas')?.dataset.span) === 6, undefined, { timeout: 30_000 });
         await shot('close');
         near('the ground under the wheel', await page.evaluate(point => window.installedTerrain.under(point), held), held.at, .5);
         const picked = await bare(above);
