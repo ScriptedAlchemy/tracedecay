@@ -46,6 +46,9 @@ const refused = {
     { 'count.faults.mjs': faults({ ...fault, file: 'other.ts' }), 'other.ts': rule }, /neither the model nor a file it imports/],
   'a model whose actions change nothing': [
     { 'count.faults.mjs': faults(fault), 'rule.ts': 'export const next = (n: number) => n;\n' }, /explores only 1 state/],
+  'a model that only has its starting states': [
+    { 'count.faults.mjs': faults(fault), 'count.tla.ts': model.replace('let n = 0;', 'let n: 0 | 1 | 2;'),
+      'rule.ts': 'export const next = (n: number) => n;\n' }, /explores only 3 state\(s\) at depth 1/],
   'a faults file without its model': [
     { 'count.faults.mjs': faults(fault), 'gone.faults.mjs': faults(fault) }, /gone\.faults\.mjs: no model has this name/],
 };

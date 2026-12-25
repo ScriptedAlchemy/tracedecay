@@ -80,8 +80,9 @@ async function verify(model) {
     return report;
   }
   report.states = result.distinctStates;
-  if (result.distinctStates <= 2) {
-    report.problems.push(`explores only ${result.distinctStates} state(s), so its actions never ran`);
+  // A variable without a value gives several starting states, which no action has to reach.
+  if (result.distinctStates <= 2 || result.depth <= 1) {
+    report.problems.push(`explores only ${result.distinctStates} state(s) at depth ${result.depth}, so its actions never ran`);
   }
 
   for (const fault of faults) {
