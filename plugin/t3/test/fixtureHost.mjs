@@ -12,6 +12,7 @@ import { AuthFilesystemReadScope, AuthOrchestrationOperateScope, AuthOrchestrati
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
+import * as Schedule from 'effect/Schedule';
 import * as SecureRandom from 'effect/crypto/SecureRandom';
 import { traceDecayRelease } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
@@ -277,6 +278,14 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
       scope, input, deadlineMs: 30000 }, principal);
     return result.value;
   });
+  /** An open panel on each project. The worker reads threads only for those who ask. */
+  const keepReading = (...projectIds) => Effect.gen(function* () {
+    const runtime = yield* Runtime.FeatureRuntime;
+    for (const id of projectIds) yield* Effect.suspend(() => runtime.invoke({ ...identity, generation: runtime.catalog[0].generation,
+      operationId: 'squad', operationVersion: '1', requestId: 'panel-' + (++reads),
+      scope: { type: 'project', environmentId, projectId: id }, input: {}, deadlineMs: 10000 }, principal)).pipe(
+        Effect.ignore, Effect.repeat(Schedule.spaced('1 second')), Effect.forkScoped);
+  });
   let reads = 0;
   const readRoster = firstPage => Effect.gen(function* () {
     const runtime = yield* Runtime.FeatureRuntime;
@@ -304,7 +313,7 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
     return { outcome, first };
   });
   return { run, infrastructure, selected, disabled: release && runtime(false), createProject, createProjectAt, threadCreated,
-    readRoster, inspectImpact, workspaceRoot, cacheRoot, resources, Storage,
+    readRoster, keepReading, inspectImpact, workspaceRoot, cacheRoot, resources, Storage,
     Sink, Domain, Runtime, Projection, Workers, Evidence, ContextCoordinator, ContextDeliveryStore,
     principal, environmentId, linkKey,
     issueReads: () => issueReads, providerReads: () => providerReads };

@@ -10,6 +10,7 @@ import {
   readDelegationDiscovery, rosterCollection,
 } from '../src/delegation/discover.ts';
 import { collection } from '../src/release.ts';
+import { demandFor, projectKey, settleWants } from '../src/rosterDemand.ts';
 import { ThreadSummary } from '../src/schema.ts';
 
 const scope = { environmentId: 'local', projectId: 'project', threadId: 'caller' };
@@ -42,8 +43,8 @@ function thread(threadId, { parent = null, fork = false, children = [], inline =
   return encodeThread({ type: 'thread', threadId, revision: 'core:1:1', actors, operations: [], requests: [], gaps });
 }
 
-function roster(records, { cursor = 'c1', revision = 7, readDelegationLinks } = {}) {
-  const state = { revision, reads: [], listed: 0, records: new Map(), bump: null };
+function roster(records, { cursor = 'c1', revision = 7, readDelegationLinks, answers = true } = {}) {
+  const state = { revision, reads: [], listed: 0, asked: [], records: new Map(), bump: null };
   if (cursor !== 'none') state.records.set('checkpoint', { type: 'checkpoint', cache: 'x', cursor });
   for (const record of records) state.records.set('thread/' + record.threadId, record);
   const storage = {
@@ -60,11 +61,20 @@ function roster(records, { cursor = 'c1', revision = 7, readDelegationLinks } = 
       throw new Error('discovery must not list the project roster');
     }),
   };
+  // Stands in for the project's worker, which reads whatever is asked for at once.
+  const demand = demandFor(projectKey(scope));
+  const worker = Effect.gen(function* () {
+    while (true) {
+      state.asked.push(...[...demand.wants].map(want => want.threadId));
+      if (answers) settleWants(demand, Infinity, () => true);
+      yield* Effect.sleep('5 millis');
+    }
+  });
   const run = (input = {}, threadId = scope.threadId) => Effect.runPromise(
     delegationDiscovery.handle(decodeInput(input)).pipe(
       Effect.provideService(FeatureInvocation, { scope: { ...scope, threadId }, readDelegationLinks }),
       Effect.provideService(FeatureProjectStorage, storage),
-      Effect.map(decodeOutput),
+      Effect.map(decodeOutput), Effect.raceFirst(worker),
     ));
   const fail = async (input, reason, threadId) => {
     const error = await run(input, threadId).then(() => null, error => error);
@@ -203,11 +213,23 @@ test('a roster that changes during a read retries, then reports a conflict', asy
   await fixture.fail({}, 'conflict');
 });
 
+test('saved rows never pass as complete without an answer from the worker', { timeout: 30_000 }, async () => {
+  const records = [thread('caller', { children: ['A'] }), thread('A', { parent: 'caller' })];
+  const links = { links: [{ threadId: 'A', parentThreadId: 'caller', depth: 1 }], partial: false };
+  const readDelegationLinks = Effect.succeed(links);
+  const current = roster(records, { readDelegationLinks });
+  const { coverage } = await current.run();
+  assert.deepEqual([coverage.roster, coverage.complete], ['ready', true]);
+  assert.deepEqual([...new Set(current.state.asked)].sort(), ['A', 'caller'], 'it waits only for the threads it reads');
+  // A paused or busy worker. Its saved cursor says nothing about now.
+  const paused = await roster(records, { readDelegationLinks, answers: false }).run();
+  assert.deepEqual([paused.coverage.roster, paused.coverage.complete], ['rebuilding', false]);
+  assert.equal(paused.candidates.length, 1, 'the saved rows are still shown');
+  assert.equal(demandFor(projectKey(scope)).wants.size, 0, 'nobody waits any more');
+});
+
 test('roster state, missing caller and truncated edit history are reported as incomplete', async () => {
   const records = tree();
-  const rebuilding = await roster(records, { cursor: null }).run();
-  assert.equal(rebuilding.coverage.roster, 'rebuilding');
-  assert.equal(rebuilding.coverage.complete, false);
   const absent = await roster(records, { cursor: 'none' }).run();
   assert.equal(absent.coverage.roster, 'unavailable');
   const missing = await roster(records).run({}, 'gone');

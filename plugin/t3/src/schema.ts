@@ -140,10 +140,15 @@ export const Checkpoint = Schema.Struct({
   lastReplayGap: Schema.optionalKey(ReplayGap),
   // Threads whose latest changes were not read. The cursor may be past them.
   unread: Schema.optionalKey(Schema.Array(Schema.String)),
+  // Saved while `cursor` is null. Threads up to `after`, in T3's order, owe only the changes since this cursor.
+  // With a null `after`, that is true of every thread.
+  scan: Schema.optionalKey(Schema.Struct({
+    cursor: Schema.String, watermark: sequence, rowFormat: sequence, after: Schema.NullOr(Schema.String),
+  })),
 });
 
 export const identity = {
-  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v43', hostApiVersion: '1',
+  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v44', hostApiVersion: '1',
 } as const;
 
 export const generationModels = defineFeatureOperation({
