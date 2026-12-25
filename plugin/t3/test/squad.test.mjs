@@ -18,7 +18,7 @@ import { readThread } from '../src/evidence.ts';
 import { changeStages } from '../../../dashboard/src/workspaces/agents/squad/village/changeStages.ts';
 import { changeWitness } from '../../../dashboard/src/workspaces/agents/squad/village/changeWitness.ts';
 import { observedTravel } from '../../../dashboard/src/workspaces/agents/squad/village/travel.ts';
-import { squadForProject } from '../src/projection.ts';
+import { squadForProject, unreadGap } from '../src/projection.ts';
 import { stackGaps } from '../src/stackGaps.ts';
 import { worker } from '../src/release.ts';
 import { ThreadSummary } from '../src/schema.ts';
@@ -369,13 +369,20 @@ test('joining a delegate and child thread is independent of page order', async (
   const delegate = { ...child.actors[0], parentId, name: 'Relay', link: 'linked', status: 'running' };
   child.actors[0] = { ...child.actors[0], parentId, link: 'linked' };
   lead.actors.push(delegate);
+  lead.compaction = { status: 'completed', updatedAt: timestamp, provider: 'codex' };
+  child.compaction = { status: 'interrupted', updatedAt: timestamp };
   const partial = squadForProject('project', [lead], true);
   assert.equal(partial.actors.find(a => a.id === parentId).threadId, 'lead');
   assert.equal(partial.actors.find(a => a.id === delegate.id).threadId, undefined);
+  assert.equal(partial.actors.find(a => a.id === delegate.id).compaction, undefined);
+  const unread = { ...child, gaps: [unreadGap] };
+  assert.equal(squadForProject('project', [unread], false).actors[0].compaction, undefined);
+  assert.equal(squadForProject('project', [child], false, undefined, undefined, true).actors[0].compaction, undefined);
   for (const pages of [[lead, child], [child, lead]]) {
     const squad = squadForProject('project', pages, false);
     assert.equal(squad.actors.length, 2);
-    assert.deepEqual(squad.actors.find((actor) => actor.id === delegate.id), { ...delegate, threadId: 'child' });
+    assert.deepEqual(squad.actors.find(actor => actor.id === parentId).compaction, lead.compaction);
+    assert.deepEqual(squad.actors.find(actor => actor.id === delegate.id), { ...delegate, threadId: 'child', compaction: child.compaction });
   }
 });
 

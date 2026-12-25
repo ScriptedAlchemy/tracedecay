@@ -465,6 +465,8 @@ export interface Actor {
   readonly quiet?: boolean;
   /** Known missing ordering evidence inside the retained observation window. */
   readonly historyIncomplete?: true;
+  /** Latest recorded compaction in the owning thread. It does not establish that a run is live. */
+  readonly compaction?: { readonly status: string; readonly updatedAt: string; readonly provider?: string };
   /** How the thread's last run ended. Absent during a run and where no last run is proven. */
   readonly lastRun?: { readonly status: 'completed' | 'failed' | 'cancelled' | 'interrupted'; readonly at: string };
   readonly files?: readonly FileObservation[];

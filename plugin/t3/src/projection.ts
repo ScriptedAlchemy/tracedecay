@@ -69,7 +69,7 @@ export function squadForProject(
 ): Squad {
   const profiles = new Map<string, Observation>();
   const statuses = new Map<string, Observation>();
-  const threadOwners = new Map<string, Observation>();
+  const threadOwners = new Map<string, Observation & { compaction: ThreadSummary['compaction'] }>();
   const filesByActor = new Map<string, Map<string, { file: FileObservation; source: Observation }>>();
   const refusalsByActor: typeof filesByActor = new Map();
   const toolsByActor = new Map<string, Map<string, { tool: ToolObservation; source: Observation }>>();
@@ -85,7 +85,10 @@ export function squadForProject(
       const row = { actor, watermark: thread.watermark ?? -1, thread: thread.threadId,
         delegate: actor.id !== threadKey(thread.threadId) };
       const owner = threadOwners.get(actor.id);
-      if (!row.delegate && (!owner || newer(row, owner))) threadOwners.set(actor.id, row);
+      if (!row.delegate && (!owner || newer(row, owner))) {
+        // A delegation can name a child, but only the child's own thread reports its compaction.
+        threadOwners.set(actor.id, { ...row, compaction: saved || thread.gaps.includes(unreadGap) ? undefined : thread.compaction });
+      }
       const profile = profiles.get(actor.id);
       if (!profile || (row.delegate !== profile.delegate ? row.delegate : newer(row, profile)))
         profiles.set(actor.id, row);
@@ -142,6 +145,7 @@ export function squadForProject(
     actors.push({
       ...profile, provider,
       ...(owner && { threadId: owner.thread }),
+      ...(owner?.compaction && { compaction: owner.compaction }),
       ...(quiet && !current.status && { quiet }), ...(settled && { settled }),
       ...(lastRun && { lastRun }), ...(checkout && { checkout }), ...(work && { work }), ...(files && { files }),
       ...(refusals && { refusals }), ...(tools && { tools }),

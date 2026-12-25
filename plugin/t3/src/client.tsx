@@ -17,11 +17,11 @@ import type { ProjectSnapshot } from './loom/project.ts';
 import { ImpactPanel } from './ImpactPanel.tsx';
 import { SummaryPanel } from './SummaryPanel.tsx';
 import { ProjectNavigation, useProjectsSettling, useProjectTravel } from './ProjectNavigation.tsx';
-import { sourceOwner, squadForProject, threadKey, unreadGap } from './projection.ts';
+import { sourceOwner, squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { createRepositorySelection, projectFolderLabel, repositoryLabels } from './repositorySelection.ts';
 import { boatChecks } from './impact.ts';
-import { identity, openIssues, readSquad, type ThreadSummary } from './schema.ts';
+import { identity, openIssues, readSquad } from './schema.ts';
 import { backgroundComposerCodec } from './backgroundConsumerComposer.ts';
 import { DecisionSearchResult } from './backgroundConsumerResult.tsx';
 import { backgroundConsumerSearchSource } from './backgroundConsumerSearch.ts';
@@ -130,7 +130,6 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
   const inspectionOrigin = useRef<HTMLElement | null>(null);
   const panel = JSON.stringify([environmentId, projectId, workspace?.scope.threadId]);
   // T3 can keep this page mounted for another project. Every reading below belongs to one stay in one project.
-  const [compaction, setCompaction] = useScopedState<ThreadSummary['compaction']>(panel, () => undefined);
   const [snapshot, setSnapshot] = useScopedState<ProjectSnapshot | null>(panel, () => null);
   const model: Squad | undefined = snapshot?.squad;
   const [loomOpen, setLoomOpen] = useScopedState(panel, () => false);
@@ -140,6 +139,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
   const [progress, setProgress] = useScopedState<string | null>(panel, () => null);
   const notice = warning;
   const current = workspace && model?.actors.find(actor => actor.id === threadKey(workspace.scope.threadId));
+  const compaction = current?.compaction;
   const operator = useHeldVisit(workspace && current && model && !notice && !model.coverage.stale
     ? { owner: JSON.stringify([model.scope, current.id]), visit: operatorVisit(current, model.actors, workspace.scope.threadId, workspace.operatorActivity, workspace.operatorPresence) }
     : undefined);
@@ -304,8 +304,6 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
         setRefused(false);
         if (outcome.status === 'saved' || outcome.status === 'complete') {
           const saved = outcome.status === 'saved';
-          const owner = outcome.threads.find(thread => thread.threadId === threadId);
-          setCompaction(owner?.gaps.includes(unreadGap) ? undefined : owner?.compaction);
           setSnapshot({
             squad: squadForProject(squadScope, outcome.threads, outcome.truncated,
               saved ? undefined : outcome.actorCount, outcome.lastReplayGap, saved),
