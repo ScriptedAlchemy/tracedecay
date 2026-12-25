@@ -1,8 +1,7 @@
 name: Release
 
-# Dispatched on `master` by release-please after it creates the tag and an
-# empty draft release. This workflow fills the draft and publishes it once. A
-# failed run leaves the draft unpublished; dispatch the tag again to finish it.
+# The owner dispatches this workflow on master with the tag of a draft
+# created by Release Please. Successful validation leads to public release.
 #
 # GitHub Actions caches are scoped by the workflow run ref: a run on a
 # unique tag cannot restore the previous tag's cache, while master can reuse
@@ -11,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Stable release tag whose draft to finish"
+        description: Stable draft tag to build and publish publicly (vX.Y.Z)
         required: true
         type: string
 
@@ -29,7 +28,11 @@ concurrency:
 jobs:
   validate-release:
     name: Resolve release source
-    if: github.repository == 'ScriptedAlchemy/tracedecay'
+    if: >-
+      github.repository == 'ScriptedAlchemy/tracedecay' &&
+      github.ref == 'refs/heads/master' &&
+      github.actor_id == github.repository_owner_id &&
+      github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -211,8 +214,7 @@ jobs:
           tailscale-client-id: >-
             ${{ runner.environment == 'github-hosted'
                 && (matrix.name == 'x86_64-linux' || matrix.name == 'aarch64-macos' || matrix.name == 'x86_64-windows')
-                && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
-                    || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)) || '' }}
+                && github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID || '' }}
           cache-save: ${{ matrix.inventory_only != true }}
 
       # The release source builds and tests its own package.
@@ -305,6 +307,7 @@ jobs:
     # what the draft lacks.
     if: >-
       always() &&
+      github.triggering_actor == github.repository_owner &&
       needs.validate-release.result == 'success' &&
       (needs.build.result == 'success' || needs.build.result == 'skipped') &&
       (needs.build-dashboard.result == 'success' || needs.validate-release.outputs.dashboard_build_required == 'false') &&

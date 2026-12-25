@@ -142,7 +142,8 @@ Every workflow that requests a client id, and the client it may receive:
   `windows-test`, `shipped-cli`, `shipped-native` (Windows only): any of the
   three.
 - `sdk-conformance.yml`: `packages`, `production-router`: owner or bot.
-- `release.yml`, `release-beta.yml`: `build`: owner or bot.
+- Only the owner can request a fleet client for hosted builds in
+  `release.yml` and `release-beta.yml`. The M1 Pro builds locally.
 - `release-please.yml`: `release-please`: owner or bot.
 - `upstream-compat.yml`: `bazel-10-readiness`: owner or bot.
 - `hermetic-evals.yml`: `test`: owner or bot.

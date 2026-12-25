@@ -1,7 +1,8 @@
 # Release automation
 
-TraceDecay releases from `master` on two channels with one publication
-authority:
+Merging a release PR creates a tag and a **draft**. The draft stays private
+until `ScriptedAlchemy` starts the matching release workflow on `master`.
+That run publishes publicly when its checks pass.
 
 1. `Release Please` runs on pushes to `master` and proposes the next **beta
    prerelease** (`release-please-config.json`, versioning `prerelease`).
@@ -10,22 +11,17 @@ authority:
    - Bumps `.release-please-manifest.json`, `version.txt`, `Cargo.toml`,
      `server.json`, and `Cargo.lock`; updates `CHANGELOG.md`.
    - Merging the PR creates the `vX.Y.Z-beta.N` tag and a draft GitHub
-     prerelease. `Release (Beta)` fills the draft with
-     `tracedecay-beta-<tag>-<platform>` assets and publishes it.
-   - A **stable** release is a deliberate act: dispatch `Release Please` with
+     prerelease.
+   - To propose a **stable** release, dispatch `Release Please` with
      `channel=stable` and the exact `version`. That run uses
      `release-please-config-stable.json` (which also bumps the TypeScript
-     SDK) and opens a `chore(release): release X.Y.Z` PR; merging it creates
-     the tag and a draft release, then dispatches `Release` on the `master`
-     run ref.
-2. `Release` runs when `Release Please` dispatches it for the stable tag.
-   - Builds one standalone package for each release target and repacks it as
-     the platform archive and MCPB.
-   - Uploads release assets, checksums, and `install.sh` to the draft, then
-     publishes it.
-   - Updates the in-repository `server.json` MCP registry manifest.
-   - Builds, conformance-tests, and publishes the TypeScript SDK
-     (`@tracedecay/sdk`) to npm after the GitHub release is public.
+     SDK) and opens a `chore(release): release X.Y.Z` PR. Merging it creates
+     the stable tag and a draft release.
+2. The `Release Please` run summary links to **Release (Beta)** or **Release**
+   and shows the draft tag. Sign in as `ScriptedAlchemy`, choose **Run workflow**,
+   select `master` and enter that exact tag as `release_tag`. The workflow
+   validates the tagged commit against `master`, builds and verifies the assets,
+   and publishes the draft. The ARM64 Mac build uses the restricted M1 Pro.
 3. `npm release` runs when either release workflow has published its GitHub
    release. It publishes the application to npm from that release's files.
 
@@ -50,10 +46,7 @@ gh api \
 Add these repository secrets:
 
 - `RELEASE_PLZ_TOKEN`: fine-grained PAT or GitHub App token with read/write
-  `Contents` and `Pull requests` access. The existing secret name is retained
-  for compatibility. `Release Please` uses its job-scoped `actions: write`
-  `GITHUB_TOKEN` only to dispatch the asset workflow on `master` after that
-  draft exists.
+  `Contents` and `Pull requests` access for release PRs, tags and drafts.
 
 npm publication is tokenless: no npm secret exists anywhere in the repository
 or its workflows. Every publish job authenticates through npm trusted publishing
@@ -233,11 +226,14 @@ gate (run by SDK conformance CI) enforces this job isolation.
 3. Review the generated version and changelog, then merge.
 4. `Release Please` tags `vX.Y.Z-beta.N` and creates a draft prerelease. Only
    people with write access can see it.
-5. `Release Please` dispatches `release-beta.yml` on `master` for that tag. It
-   builds, attests, and uploads `tracedecay-beta-<tag>-<platform>` archives
-   plus `SHA256SUMS` to the draft. It compares the size and SHA-256 that GitHub
-   stored for every file with the verified files, then publishes the release
-   once (never marked `latest`).
+5. When ready, start **Release (Beta)** as `ScriptedAlchemy`. With
+   `BETA_CHANNEL_ENABLED=true`, the workflow verifies the uploaded archives
+   and checksums before publishing the prerelease. The `latest` tag stays
+   on the stable release.
+
+   ```sh
+   gh workflow run release-beta.yml --ref master -f release_tag=vX.Y.Z-beta.N
+   ```
 
 A ready release PR also builds, installs and packages the application on the
 ARM64 Linux and Windows release runners. The required `Shipped CLI build` check
@@ -261,6 +257,12 @@ gh workflow run release-please.yml --ref master -f channel=stable -f version=X.Y
 
 `Release Please` then opens `chore(release): release X.Y.Z` from
 `release-please-config-stable.json`. Merging it creates a draft release.
+When ready, start **Release** as `ScriptedAlchemy` with the draft tag.
+
+```sh
+gh workflow run release.yml --ref master -f release_tag=vX.Y.Z
+```
+
 `release.yml` builds and uploads the assets, publishes the release as `latest`,
 refreshes `server.json`, and publishes `@tracedecay/sdk` to npm. A failed SDK
 build also keeps the release a draft. The next push to `master` resumes
@@ -270,17 +272,10 @@ proposing betas above the new stable version.
 
 A failed build leaves the release as a draft. The public release list, the
 installer and `releases/latest` do not show it. The tag exists, so
-`Release Please` can already propose the next version. To finish the draft, use
-**Re-run failed jobs**, or dispatch the workflow again from `master`:
-
-```sh
-gh workflow run release-beta.yml --ref master -f release_tag=vX.Y.Z-beta.N
-gh workflow run release.yml --ref master -f release_tag=vX.Y.Z
-```
-
-Use the same command if `Release Please` created the draft but dispatched no
-build. In that case, also check `RELEASE_PLZ_TOKEN` and the `actions: write`
-job permission.
+`Release Please` can already propose the next version. As `ScriptedAlchemy`,
+use **Re-run failed jobs** on your own run or start a fresh release workflow
+on `master` with the same tag. For a draft from an older bot run, always start
+a fresh run. GitHub preserves the original actor on a rerun.
 
 A rerun verifies the provenance of each stored file it keeps and builds the
 rest. An archive, its MCPB and its npm packages always come from one build, so

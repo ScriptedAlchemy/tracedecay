@@ -1,19 +1,6 @@
-# Release channels.
-#
-# Every push to master proposes the next beta prerelease: release-please
-# (release-please-config.json, versioning "prerelease") opens or updates a
-# "chore(release): release X.Y.Z-beta.N" PR. Merging it tags the merge commit
-# and creates a *draft* GitHub prerelease. release-beta.yml fills the draft with
-# attested `tracedecay-beta-<tag>-<platform>` assets and then publishes it.
-#
-# A stable release never happens on its own. Dispatch this workflow with
-# channel=stable and the exact version to ship; release-please then opens a
-# "chore(release): release X.Y.Z" PR from release-please-config-stable.json,
-# and merging that creates the draft that release.yml fills and publishes.
-#
-# Finish a draft whose build failed:
-#   gh workflow run release-beta.yml --ref master -f release_tag=vX.Y.Z-beta.N
-#   gh workflow run release.yml      --ref master -f release_tag=vX.Y.Z
+# Pushes to master propose betas. Dispatch with channel=stable and an exact
+# version to propose a stable release. Both channels stop at a tagged draft.
+# The owner starts publication separately so the Mac build runs as the owner.
 
 name: Release Please
 
@@ -41,13 +28,12 @@ concurrency:
 
 jobs:
   release-please:
-    name: Open release PR or create GitHub release
+    name: Open release PR or create a draft release
     if: github.repository == 'ScriptedAlchemy/tracedecay'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       id-token: write
-      actions: write
       contents: write
       issues: write
       pull-requests: write
@@ -58,7 +44,6 @@ jobs:
           CHANNEL: ${{ inputs.channel || 'beta' }}
           VERSION: ${{ inputs.version }}
         run: |
-          echo "channel=$CHANNEL" >>"$GITHUB_OUTPUT"
           case "$CHANNEL" in
             beta)
               [[ -z "$VERSION" ]] ||
@@ -78,7 +63,7 @@ jobs:
               ;;
           esac
 
-      - name: Open release PR or create GitHub release
+      - name: Open release PR or create a draft release
         id: release
         uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
@@ -108,22 +93,18 @@ jobs:
           RELEASE_PR_JSON: ${{ steps.release.outputs.pr }}
         run: scripts/neutralize-release-pr-closing-keywords.sh
 
-      # Build on the default-branch run ref, not the unique tag ref. The build
-      # still checks out and validates the immutable tag, but GitHub permits
-      # this run to restore the previous release's dependency cache.
-      - name: Dispatch beta asset build on master
-        if: steps.release.outputs.release_created == 'true' && steps.channel.outputs.channel == 'beta'
+      - name: Show how to publish the draft
+        if: steps.release.outputs.release_created == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.release.outputs.tag_name }}
-        run: gh workflow run release-beta.yml --repo "$GITHUB_REPOSITORY" --ref master --field "release_tag=$RELEASE_TAG"
-
-      - name: Dispatch stable asset build on master
-        if: steps.release.outputs.release_created == 'true' && steps.channel.outputs.channel == 'stable'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.release.outputs.tag_name }}
-        run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref master --field "release_tag=$RELEASE_TAG"
+        run: |
+          workflow=release.yml
+          if [[ "$RELEASE_TAG" == *-* ]]; then workflow=release-beta.yml; fi
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/$workflow"
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          Draft **$RELEASE_TAG** is ready. To publish, sign in as **$GITHUB_REPOSITORY_OWNER**
+          and [run $workflow]($url) on **master** with **release_tag=$RELEASE_TAG**.
+          EOF
 
       - name: Checkout release PR
         if: steps.release.outputs.prs_created == 'true'
