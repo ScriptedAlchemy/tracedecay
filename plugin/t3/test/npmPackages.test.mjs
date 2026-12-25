@@ -125,7 +125,7 @@ npmTest('a global install downloads one engine, runs no scripts and answers a re
   hook.child.stdin.end('{}');
   await assert.rejects(hook, error => error.code === 1 && JSON.parse(error.stderr).state === 'denied');
   assert.deepEqual(loadedModules(moduleLog, modules),
-    [join(main, entry), relative(modules, engine), relative(modules, join(dirname(engine), 'plugin/t3/hook.mjs')), 'effect']
+    [join(main, entry), relative(modules, engine), relative(modules, join(dirname(engine), 'plugin/t3/hook.mjs'))]
       .map(path => path.replaceAll('\\', '/')).sort());
 });
 

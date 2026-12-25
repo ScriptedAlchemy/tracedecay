@@ -3,7 +3,8 @@
 // Hosts stop a hook after five seconds. On a busy machine most of that time
 // went to loading modules a hook never uses, so standalone.mjs and the npm
 // launcher load this module alone for a hook. test/hookModules.mjs lists the
-// modules it may load.
+// modules it may load. The package ships it as one file with the parts of
+// Effect it uses.
 import { parseArgs } from 'node:util';
 import * as Effect from 'effect/Effect';
 import { captureHook } from './src/core/providerHook.ts';

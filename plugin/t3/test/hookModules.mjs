@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 // source tree that a hook may load, besides Node built-ins and effect. A new
 // import on the hook path must be added here on purpose. hookBoundary checks the
 // source, and package-standalone.mjs refuses a hook bundle that holds any other.
+// The package inlines effect, so an installed hook loads no other file.
 export const hookSourceModules = [
   'hook.mjs',
   'src/core/checkoutRoot.ts',
