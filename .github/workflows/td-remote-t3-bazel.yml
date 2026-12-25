@@ -194,7 +194,7 @@ jobs:
       - name: Exercise editor snapshots, MCP, cancellation and worker teardown
         run: |
           bash .github/tools/remote-canary/node-test.sh \
-            plugin/t3/test/standalone{Deadline,Exit,Mcp}.test.mjs \
+            plugin/t3/test/gitProcess.test.mjs plugin/t3/test/standalone{Deadline,Exit,Mcp}.test.mjs \
             plugin/t3/test/lsp*.test.mjs plugin/t3/test/worker*.test.mjs
 
       - name: Test native reads, packaging, and offline activation

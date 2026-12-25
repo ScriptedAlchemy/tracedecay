@@ -200,7 +200,7 @@ test('macOS Git resolution follows the selected developer directory and otherwis
   assert.equal(macosGit(link), join(directory, 'usr/bin/git'));
 });
 
-test('macOS starts the Git its launcher would start', { skip: process.platform !== 'darwin' }, () => {
+if (process.platform === 'darwin') test('macOS starts the Git its launcher would start', () => {
   for (const flag of ['--version', '--exec-path']) {
     const answer = executable => execFileSync(executable, [flag], { env: {}, encoding: 'utf8' });
     assert.equal(answer(macosGit()), answer('/usr/bin/git'), flag);
