@@ -258,6 +258,20 @@ The run fails if an unchanged read indexes, if one save starts more than one
 indexing job, or if queued replies cite different generations. Timings are
 reported without a limit. Queue latency includes the wait for earlier frames.
 
+### Measure searches
+
+[searchSpeed.mjs](test/searchSpeed.mjs) sends four searches at once to a cold
+reader, runs 17 searches alone in a new process each, and repeats a search under a
+3.2 second deadline until it answers. It reports time, CPU and peak memory, and
+names each exact match that one reader shows and another leaves out for a weaker
+one. The last reader is the one to compare with. The checkout is only read.
+
+```sh
+node plugin/t3/test/searchSpeed.mjs /path/to/large/checkout \
+  new=plugin/t3=bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node \
+  master=/path/to/master/plugin/t3=/path/to/master/addon.node
+```
+
 ### Rotate three installed checkouts
 
 [installedReaderRotation.test.mjs](test/installedReaderRotation.test.mjs) reads
