@@ -460,9 +460,13 @@ async function travel(t, id) {
         await page.waitForFunction(first => [...document.querySelectorAll('[aria-label="Village footpath"] option')]
           .some(option => option.textContent === first), signs[0]);
         // A street the walker approached earlier was already read.
-        const read = located ?? mapReads(since, project, operationId, directory)[0] ??
-          mapReads(0, project, operationId, directory).at(-1);
-        assert.ok(read, `${operationId} read ${directory || 'the root'} of ${project.id} through the runtime`);
+        // Every root is listed as "Project root", so the option above can still be the last project's.
+        const read = await t.waitFor(() => {
+          const read = located ?? mapReads(since, project, operationId, directory)[0] ??
+            mapReads(0, project, operationId, directory).at(-1);
+          assert.ok(read, `${operationId} read ${directory || 'the root'} of ${project.id} through the runtime`);
+          return read;
+        }, { timeout: 20_000 });
         const { value } = read.result;
         assert.equal(value.head, planted.get(project.id).head, 'the survey names the planted commit');
         assert.equal(value.branch, 'main');
@@ -659,14 +663,18 @@ async function travel(t, id) {
           call.result?.ok && call.result.value.state === 'ready')), { timeout: 20_000 });
         const first = calls.findIndex((call, index) => index >= since && call.scope.projectId !== from);
         assert.ok(first >= since);
-        onlyReads(first, project);
+        onlyReads(first, project, from);
         const roster = calls.slice(first).find(call => call.operationId === 'squad');
         assert.deepEqual(roster.scope, { type: 'project', environmentId, projectId: project.id });
       }
 
       /** Project navigation lists member checkouts and surveys nearby streets and their agents. */
-      function onlyReads(since, project) {
-        const foreign = calls.slice(since).filter(call => call.scope.projectId !== project.id);
+      function onlyReads(since, project, from) {
+        const later = calls.slice(since);
+        // The page left behind can still refresh its own project, until the new page makes a read of its own.
+        const entered = later.findIndex(call => call.scope.projectId === project.id && !call.route);
+        const foreign = later.filter((call, index) => call.scope.projectId !== project.id &&
+          !(index < entered && call.scope.projectId === from && !call.route));
         const expectedRead = call => call.operationId === 'project-members'
           ? isDeepStrictEqual(call.input, {}) && planted.has(call.scope.projectId)
           : ['project-map', 'project-graph', 'project-land', 'squad'].includes(call.operationId);

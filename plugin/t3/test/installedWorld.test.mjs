@@ -208,8 +208,11 @@ test('the installed world travels between projects and preserves owning approval
       const scope = { type: 'project', ...destination };
       // The page reads the destination with the scope T3's router gave it. A read the origin
       // started before the route changed can still finish, so count from the first destination read.
-      const arrival = reads.findIndex((read, index) => index >= beforeVisit && read.scope.projectId === otherProject);
-      assert.ok(arrival >= beforeVisit, 'the page read the destination after the visit');
+      const arrival = await t.waitFor(() => {
+        const arrival = reads.findIndex((read, index) => index >= beforeVisit && read.scope.projectId === otherProject);
+        assert.ok(arrival >= beforeVisit, 'the page read the destination after the visit');
+        return arrival;
+      }, { timeout: 20_000 });
       const pageRead = op => reads.slice(arrival).find(read => read.op === op && read.result?.ok &&
         (op !== 'project-map' || (read.input.directory === '' && read.input.offset === 0 && !read.input.repository)));
       await t.waitFor(() => {

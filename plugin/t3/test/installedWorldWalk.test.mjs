@@ -46,7 +46,8 @@ const quantiles = values => {
 function measure({ poses, frames, presents }, begun) {
   const steps = poses.slice(1).map((pose, i) => ({
     units: Math.hypot(pose.x - poses[i].x, pose.z - poses[i].z), ms: pose.at - Math.max(poses[i].left, begun.at),
-    clockMs: pose.clock - Math.max(poses[i].leftClock, begun.clock),
+    // A frame drawn just before the walk began can reach the screen just after.
+    clockMs: Math.max(0, pose.clock - Math.max(poses[i].leftClock, begun.clock)),
   }));
   const units = steps.reduce((sum, step) => sum + step.units, 0);
   const pace = 1.5 * Math.max(.03, 4.5 * units / 10_500);

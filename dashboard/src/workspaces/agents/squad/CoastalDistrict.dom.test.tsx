@@ -1271,6 +1271,22 @@ it('stays at the project’s own gate when its workspace opens there, with every
   expect(walk.dataset.follow).toBeUndefined();
 });
 
+it('keeps the walker on the road when T3 empties the project list of a page it is leaving', async () => {
+  const places = ['home', 'away'].map(id => ({ id, label: id, group: 'leaving' }));
+  const view = (listed: boolean) => <SquadView model={live} selectedId={null} onSelect={vi.fn()}
+    projectTravel={listed ? { title: 'home', places, currentId: 'home', visit: vi.fn(), picker: null } : undefined} />;
+  const ui = render(view(true));
+  const walk = await openWalk();
+  chooseFootpath(walk, 'Project · away');
+  walkTo(walk, 'ArrowUp');
+  expect(walk.dataset.zone).toBe('Gate');
+  const { distance, side, facing } = position.mock.lastCall![0];
+  ui.rerender(view(false));
+  expect(within(walk).queryByRole('region', { name: 'Project gate' })).toBeNull();
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(position.mock.lastCall![0]).toMatchObject({ path: 'departure', distance, side, facing });
+});
+
 const unlisted: Squad['coverage'] = { actors: 'unavailable', operations: 'unavailable', requests: 'unavailable', stale: false, reasons: [] };
 
 it('keeps one scene, both streets and a held key when the host moves the page to another project and back', async () => {
