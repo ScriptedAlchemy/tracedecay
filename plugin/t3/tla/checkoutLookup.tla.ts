@@ -1,4 +1,4 @@
-// Check with `npx tla@0.0.22 plugin/t3/tla/checkoutLookup.tla.ts`.
+// Check with `node plugin/t3/tla/checkModels.mjs`.
 //
 // Which checkout a reader answers for, across its first lookup and any later reads. `start` is `binding` in
 // boundReader() of plugin/t3/engine.mjs. In a read, `first` is boundCheckout() before the work and `last` is the lookup

@@ -1,4 +1,4 @@
-// Check with `npx tla@0.0.22 plugin/t3/tla/callLink.tla.ts`. It takes a few seconds.
+// Check with `node plugin/t3/tla/checkModels.mjs`.
 //
 // Every way a call's name can be bound, with every set of edges the engine can offer for it. The two functions below
 // are copied word for word from dashboard/scripts/bramblewick-index/callLink.mjs, because an import is too slow to

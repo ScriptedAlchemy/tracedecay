@@ -1,4 +1,4 @@
-// Check with `npx tla@0.0.22 plugin/t3/tla/captureRecovery.tla.ts -noTE`.
+// Check with `node plugin/t3/tla/checkModels.mjs`.
 //
 // Two deliveries of one native event, each with its text or without it, each killed or sent again at any point.
 // `admit` is the body of `attempt` in captureHistory() (standaloneHistory.ts), which holds the writer lock. `commit` is
