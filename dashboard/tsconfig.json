@@ -18,6 +18,5 @@
     "noEmit": true,
     "types": ["node", "@rsbuild/core/types"]
   },
-  "include": ["codegen", "src", "e2e", "stories"],
-  "exclude": ["stories/audit.ts"]
+  "include": ["codegen", "src", "e2e"]
 }

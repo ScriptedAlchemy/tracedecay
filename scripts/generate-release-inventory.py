@@ -469,7 +469,7 @@ def npm_components_from_lock(lock: dict[str, object]) -> list[dict[str, object]]
             ),
             "license": FONT_LICENSES.get(name, "NOASSERTION"),
             "license_evidence": (
-                "dashboard/src/theme/fonts.css" if name in FONT_LICENSES else None
+                "scripts/package-dashboard.py" if name in FONT_LICENSES else None
             ),
             "checksum": checksum_from_sri(
                 str(resolution.get("integrity", ""))

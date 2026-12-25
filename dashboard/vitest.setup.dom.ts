@@ -20,13 +20,13 @@ Object.defineProperty(globalThis, 'localStorage', {
   value: jsdomWindow.localStorage,
 });
 
-// Sigma reads `WebGL2RenderingContext` at MODULE scope, so merely importing a
-// component whose module graph reaches it throws `ReferenceError` under jsdom.
-// before any test body runs, and regardless of whether that test touches the
-// canvas. Jsdom ships no WebGL, so the constructor is declared here purely to
-// let the module evaluate. It is deliberately not a working implementation:
-// components probe for a real context (`hasWebGl`) and take their no-WebGL
-// path, which is the behavior jsdom should exercise anyway.
+// Browser graphics modules may read `WebGL2RenderingContext` at MODULE scope,
+// so merely importing a component whose module graph reaches one throws
+// `ReferenceError` under jsdom before any test body runs, regardless of whether
+// that test touches a canvas. Jsdom ships no WebGL, so the constructor is
+// declared here purely to let the module evaluate. It is deliberately not a
+// working implementation: components probe for a real context and take their
+// no-WebGL path, which is the behavior jsdom should exercise anyway.
 for (const name of ['WebGLRenderingContext', 'WebGL2RenderingContext']) {
   if (!(name in globalThis)) {
     Object.defineProperty(globalThis, name, {
@@ -61,11 +61,6 @@ if (!('ResizeObserver' in globalThis)) {
 // would silently stop scrolling if a browser ever did. Declared here as the
 // no-ops jsdom would have had, which also gives tests something to spy on when
 // the call itself is the observable.
-//
-// Their absence is why nothing could cover the two surfaces that scroll: the
-// palette keeping its keyboard selection visible, and the Settings section
-// index jumping to a group. A DOM test of either threw here rather than
-// exercising the behavior.
 for (const name of ['scrollIntoView', 'scrollTo'] as const) {
   if (typeof Element.prototype[name] !== 'function') {
     Element.prototype[name] = function scrollNoop() {};

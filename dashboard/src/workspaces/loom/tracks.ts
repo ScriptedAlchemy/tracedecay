@@ -162,12 +162,12 @@ function tickLabel(epochSeconds: number, step: number): string {
 
 /**
  * A span length in Loom's short vocabulary. The unit is in the name on
- * purpose: Brain's `activitySummary.ts` exports `formatDurationMs`, and both
- * take a bare `number`, so a bare `formatDuration` would let either module's
- * formatter be imported into the other's call sites and print a duration off
- * by 1000x with no type error, a wrong number on screen rather than a build
- * failure. Loom's clock is epoch seconds throughout (`formatMoment` multiplies
- * by 1000 to build a `Date`, and the journey extent is padded to 3600).
+ * purpose: both this formatter and any millisecond formatter take a bare
+ * `number`, so a bare `formatDuration` would let either module's formatter be
+ * imported into the other's call sites and print a duration off by 1000x with
+ * no type error, a wrong number on screen rather than a build failure. Loom's
+ * clock is epoch seconds throughout (`formatMoment` multiplies by 1000 to
+ * build a `Date`, and the journey extent is padded to 3600).
  */
 export function formatDurationSeconds(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '—';

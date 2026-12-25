@@ -19,7 +19,6 @@ copy_to_bin(
             "public/**",
             "codegen/**",
             "e2e/**",
-            "stories/**",
             "scripts/bramblewick-index/*.mjs",
             "scripts/bramblewick-index/*.d.mts",
             "scripts/bramblewick-record/recorder.ts",

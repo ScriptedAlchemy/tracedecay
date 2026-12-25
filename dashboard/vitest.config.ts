@@ -19,7 +19,7 @@ export default defineConfig({
         test: {
           name: 'node',
           environment: 'node',
-          include: ['codegen/**/*.test.ts', 'src/**/*.test.ts', 'stories/**/*.test.ts'],
+          include: ['codegen/**/*.test.ts', 'src/**/*.test.ts'],
           exclude: ['**/node_modules/**', '**/*.dom.test.{ts,tsx}'],
         },
       },
