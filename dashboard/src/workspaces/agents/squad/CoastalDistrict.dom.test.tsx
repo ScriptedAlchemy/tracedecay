@@ -48,7 +48,7 @@ const house = vi.hoisted(() => ({
 }));
 vi.mock('./village/coastalScene.ts', () => ({
   *raiseCoast() {},
-  coastalScene: () => ({
+  coastalScene: (...args: unknown[]) => ({
     updateDistrict(sites: DistrictSite[]) {
       plan(sites);
       mounted.sites = sites;
@@ -60,7 +60,12 @@ vi.mock('./village/coastalScene.ts', () => ({
       status?.('ready');
     },
     pickDefinition: house.pick,
-    position, explore, cast() {}, signs() {}, attend() {},
+    // Every pose reaches the screen at once.
+    position(...pose: unknown[]) {
+      (args[5] as () => void)();
+      return position(...pose);
+    },
+    explore, cast() {}, signs() {}, attend() {}, relabel() {},
     moor: harborScene?.harbor.moor ?? (() => false),
     sail: harborScene?.harbor.sail,
     close,
@@ -1612,6 +1617,24 @@ it('opens requests from the first street and returns focus without leaving the w
   expect(document.activeElement).toBe(requests);
   expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
   expect(walk.dataset.zone).toBe('Market square');
+});
+
+it('shows how many requests wait while walking', async () => {
+  const request: Squad['requests'][number] = { owner: { environmentId: 'env', projectId: 'here', threadId: 'thread', requestId: 'one' },
+    implicated: null, kind: 'approval', reason: null, response: { type: 'live' } };
+  const model = (requests: Squad['requests'], coverage: Squad['coverage']['requests']): Squad =>
+    ({ ...live, requests, coverage: { ...live.coverage, requests: coverage } });
+  const page = render(squad({ startOnFoot: true }, model([request], 'complete')));
+  const walk = await standingWalk();
+  const button = () => within(walk).getByRole('button', { name: 'Requests' });
+  expect(button().textContent).toBe('Requests1');
+  expect(button().getAttribute('aria-description')).toBe('1 pending request');
+  page.rerender(squad({ startOnFoot: true }, model([request], 'partial')));
+  expect(button().textContent).toBe('Requests1+');
+  page.rerender(squad({ startOnFoot: true }, model([], 'complete')));
+  expect(button().textContent).toBe('Requests');
+  page.rerender(squad({ startOnFoot: true }, model([], 'unavailable')));
+  expect(button().getAttribute('aria-description')).toBeNull();
 });
 
 it('keeps requests usable but holds the walker before graphics mount, without taking focus', async () => {

@@ -232,6 +232,31 @@ it('keeps the complete kit within the resident courtyards at the extreme plot an
   expect(await kit.load()).toBeUndefined();
 });
 
+it('hides a house until its model arrives, and shows its sign when no model can', async () => {
+  const bytes = await geometryBytes('streets');
+  const entries = ['worker.ts', 'lib.rs'].map(path => ({ path, folder: false, files: 1, extension: '', changed: 0 }));
+  const sites = districtPlaces([], { checkoutId: 'root', total: 2, entries, largest: [] });
+  for (const found of [true, false]) {
+    let answer!: (response: Response) => void;
+    vi.stubGlobal('fetch', () => new Promise<Response>(resolve => { answer = resolve; }));
+    const scene = new T.Scene(), ready = vi.fn();
+    const street = coastalStreets(scene, 17, new T.MeshBasicMaterial(), ready);
+    const show = (count: number) => {
+      street.update(sites.slice(0, count), []);
+      street.focus(new T.Vector3(-15, 0, sites[0]!.lane - 4), '');
+    };
+    show(1);
+    expect(scene.getObjectByName(sites[0]!.key)!.visible).toBe(false);
+    answer(found ? new Response(bytes) : new Response(null, { status: 404 }));
+    await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(found));
+    // A neighbor that loads later needs no second answer.
+    show(2);
+    for (const site of sites) expect(scene.getObjectByName(site.key)!.visible).toBe(true);
+    street.release();
+    dispose(scene);
+  }
+});
+
 it('does not attach a late model or redraw a departed street while the overview still needs the kit', async () => {
   const bytes = await geometryBytes('streets');
   const fetchAsset = vi.fn(async () => new Response(bytes));

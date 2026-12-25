@@ -4,7 +4,7 @@ import { districtPlan, parcelLand } from '../../../../../scripts/bramblewick-ind
 import type { MapQuery, ProjectTravel, TravelPlace, RepositorySurvey } from '../model.ts';
 import { districtPlaces, districtRoute, surveySize, withoutGlimpses, type DistrictSite } from './coastalDistrict.ts';
 import { surveyPages } from './surveyPage.testHelper.ts';
-import { landNeeded, pageBudget, reach, rowsNear, streetIndex, pageRows } from './neighborhood.ts';
+import { awaitedRows, landNeeded, pageBudget, reach, rowsNear, streetIndex, pageRows } from './neighborhood.ts';
 import { useRegionWalk, type HomeStreets } from './RegionWalk.tsx';
 import { streetDoors, walkCourse } from './threadTravel.ts';
 import { forgetRegions } from './regionLand.ts';
@@ -119,6 +119,22 @@ it('keeps every key and coordinate when the active project changes', async () =>
   expect(place(after)).toEqual(place(door));
   expect(['harbor', 'orchard'].map(id => place(gate(id)))).toEqual(gates);
   expect(new Set(sites().map(site => site.key)).size).toBe(sites().length);
+});
+
+it('knows which lanes beside a page are streets before their own pages load', async () => {
+  const { read } = checkout('ridge', Array.from({ length: 60 }, (_, i) => `ridge/file-${String(i).padStart(2, '0')}.ts`));
+  const awaited = async (offset: number) => {
+    const survey = await read({ directory: 'ridge', offset, branches: false });
+    const rows = pageRows(survey, offset)!;
+    return { survey, low: Math.min(...rows), high: Math.max(...rows), waiting: awaitedRows(survey, offset, rows) };
+  };
+  const start = await awaited(0);
+  const middle = await awaited(start.survey.entries.length);
+  expect(start.waiting).toContain(start.high + 1);
+  expect(middle.waiting).toEqual(expect.arrayContaining([middle.low - 1, middle.high + 1]));
+  const end = await awaited(start.survey.total - 1);
+  expect(end.waiting).toContain(end.low - 1);
+  expect(end.waiting).not.toContain(end.high + 1);
 });
 
 it('streams a large project in and out within the page budget and restores the same doors', async () => {

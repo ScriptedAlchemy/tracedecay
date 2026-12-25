@@ -5,9 +5,9 @@ import { useRegionLand } from './regionLand.ts';
 import { EntranceCard } from './EntranceCard.tsx';
 import { buildingDescription, type BuildingProfile } from './buildingProfile.ts';
 import { worldMap } from './worldmap.ts';
-import { discoveryBudget, guessCost, landNeeded, pageBudget, pageRows, reach, retention, rowDistance, rowsNear, streetIndex,
+import { awaitedRows, discoveryBudget, guessCost, landNeeded, pageBudget, pageRows, reach, retention, rowDistance, rowsNear, streetIndex,
   type PageAddress } from './neighborhood.ts';
-import { estateOf, type Estate, type Place } from './worldPlan.ts';
+import { estateOf, laneKey, terraceLane, type Estate, type Place } from './worldPlan.ts';
 import type { Course } from './threadTravel.ts';
 import { closedReason, memberPlace, ownerOf } from './members.ts';
 import { routeFailures } from './useThreadTravel.ts';
@@ -542,12 +542,19 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   }
   // Each page repeats its project's hills. The latest reading holds every earlier one.
   const hills = useMemo(() => new Map(open.flatMap(({ project, survey }) => survey.hills ? [[project.id, survey.hills] as const] : [])), [open]);
+  // Pages arrive often. The ground only changes when a different lane is waiting.
+  const awaiting = JSON.stringify([...new Set(open.flatMap(({ project, survey, offset, rows }) =>
+    rows ? awaitedRows(survey, offset, rows).flatMap(row => {
+      const site = terraceLane(estateOf(table, project.id), row);
+      return site ? [laneKey(site.column, site.lane)] : [];
+    }) : []))].sort());
+  const awaited = useMemo(() => new Set<string>(JSON.parse(awaiting)), [awaiting]);
   const homeStreets = useMemo(() => open.filter(street => street.project.id === activeId), [open, activeId]);
   // A gate's own page comes last, so it replaces a glimpse of the same gate.
   const directories = useMemo(() => new Map([true, false].flatMap(glimpse => open.filter(street => street.project.id !== activeId)
     .flatMap(street => street.sites.filter(site => !!site.gateway?.glimpse === glimpse)
       .map(site => [site.key, { site, street, survey: street.survey, read: street.read }] as const)))), [open, activeId]);
-  return { approach, adopt, homeStreets, sites, hills, gate, enter, find, notice, course, cancel, go, directories, table, withdraw, settled: land.settled, landFailed: land.failed,
+  return { approach, adopt, homeStreets, sites, hills, awaited, gate, enter, find, notice, course, cancel, go, directories, table, withdraw, settled: land.settled, landFailed: land.failed,
     finish(success: boolean) {
       walk(undefined);
       if (!success) tell('Route unavailable. ' + routeFailures.road);

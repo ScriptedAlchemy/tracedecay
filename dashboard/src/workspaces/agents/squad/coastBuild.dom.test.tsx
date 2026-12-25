@@ -7,7 +7,8 @@ import { addresses, coastalRoute } from './village/coastalRoutes.ts';
 import './village/CoastalWalk.tsx';
 
 // The coast takes `limit` steps to build. `crowded` counts steps that shared a task with the one before.
-const build = vi.hoisted(() => ({ steps: 0, crowded: 0, busy: false, retired: 0, scenes: 0, limit: 0, look: undefined as unknown }));
+const build = vi.hoisted(() => ({ steps: 0, crowded: 0, busy: false, retired: 0, scenes: 0, limit: 0, look: undefined as unknown,
+  present: undefined as (() => void) | undefined, relabels: 0 }));
 vi.mock('./village/world.ts', () => ({ mountWorld: () => ({
   update() {}, reset() {}, presence() {}, visit() {}, close() {}, wake() {}, seed: 1, software: false, raised: false,
   streets: () => ({ seed: 1, renderer: {}, wake() {}, release() {} }), viewpoint: () => ({ x: 0, y: 0, z: 0, width: 10 }),
@@ -30,17 +31,18 @@ vi.mock('./village/coastalScene.ts', () => ({
       if (!done) build.retired++;
     }
   },
-  coastalScene() {
+  coastalScene(...args: unknown[]) {
     build.scenes++;
+    build.present = args[5] as () => void;
     return { updateDistrict: (sites: DistrictSite[]) => [...addresses.map(coastalRoute), ...sites.map(districtRoute)],
-      room() {}, position(...pose: unknown[]) { build.look = pose[2]; }, explore() {}, cast() {}, signs() {}, attend() {}, moor: () => false, close() {}, resized: () => false, render: () => false };
+      room() {}, position(...pose: unknown[]) { build.look = pose[2]; }, explore() {}, cast() {}, signs() {}, attend() {}, moor: () => false, close() {}, relabel() { build.relabels++; }, resized: () => false, render: () => false };
   },
 }));
 
 const frames = new Map<number, FrameRequestCallback>();
 let frameId = 0;
 beforeEach(() => {
-  Object.assign(build, { steps: 0, crowded: 0, busy: false, retired: 0, scenes: 0, limit: Infinity, look: undefined });
+  Object.assign(build, { steps: 0, crowded: 0, busy: false, retired: 0, scenes: 0, limit: Infinity, look: undefined, present: undefined, relabels: 0 });
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
   vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
   vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.set(++frameId, callback); return frameId; });
@@ -118,8 +120,11 @@ it('holds the walker until the coast stands and keeps nothing pressed before tha
   expect(walk.dataset.zone).toBe('Market square');
   build.limit = build.steps;
   await vi.waitFor(() => expect(build.scenes).toBe(1));
-  await vi.waitFor(() => expect(screen.queryByText('Opening streets…')).toBeNull());
-  expect(walk.getAttribute('aria-disabled')).toBeNull();
+  await vi.waitFor(() => expect(walk.getAttribute('aria-disabled')).toBeNull());
+  // The canvas stays blank until its first frame.
+  expect(screen.getByText('Opening streets…')).toBeTruthy();
+  act(() => build.present!());
+  expect(screen.queryByText('Opening streets…')).toBeNull();
   expect(footpath.value).toBe(road);
   // Both presses are still held.
   runFrames(400);
@@ -141,4 +146,26 @@ it('still leaves for the map while the coast is being built', async () => {
   fireEvent.click(within(walk).getByRole('button', { name: 'Map overview' }));
   expect(screen.queryByRole('group', { name: 'Walk Bramblewick' })).toBeNull();
   expect(screen.queryByText('Opening streets…')).toBeNull();
+});
+
+it('places the names again when a file card opens or grows while the street stands still', async () => {
+  const observers = new Map<ResizeObserverCallback, Set<Element>>();
+  vi.stubGlobal('ResizeObserver', class {
+    seen = new Set<Element>();
+    constructor(callback: ResizeObserverCallback) { observers.set(callback, this.seen); }
+    observe(target: Element) { this.seen.add(target); }
+    unobserve(target: Element) { this.seen.delete(target); }
+    disconnect() { this.seen.clear(); }
+  });
+  const { walk } = await halfBuilt();
+  build.limit = build.steps;
+  await vi.waitFor(() => expect(walk.getAttribute('aria-disabled')).toBeNull());
+  const watching = () => [...observers].find(([, seen]) => [...seen].some(part => part.matches('.td-coast-card')));
+  expect(watching()).toBeUndefined();
+  fireEvent.click(within(walk).getByRole('button', { name: 'Go to gate' }));
+  runFrames(400);
+  await vi.waitFor(() => expect(watching()).toBeDefined());
+  const before = build.relabels;
+  act(() => watching()![0]([], {} as ResizeObserver));
+  expect(build.relabels).toBe(before + 1);
 });

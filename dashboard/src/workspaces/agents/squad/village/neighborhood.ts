@@ -111,6 +111,14 @@ function known({ entries, neighbourhood }: Pick<RepositorySurvey, 'entries' | 'n
   return [...entries, ...ways].flatMap(({ entrance }) => entrance ?? []).concat(previous ?? [], next ?? []);
 }
 
+/** Terraces beyond a page that hold a street: the rest of its folder on either side, and every street it names. */
+export function awaitedRows(survey: RepositorySurvey, offset: number, rows: ReadonlySet<number>) {
+  const waiting = new Set(known(survey).map(({ row }) => row));
+  if (rows.size && offset) waiting.add(Math.min(...rows) - 1);
+  if (rows.size && offset + survey.entries.length < survey.total) waiting.add(Math.max(...rows) + 1);
+  return [...waiting].filter(row => row >= 0 && !rows.has(row));
+}
+
 // A page says which terraces it occupies and which streets begin near it, each
 // with its first terrace. Remember both. The street that begins last before a
 // terrace owns it, or an annex does, which only reading on can tell.

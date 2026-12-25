@@ -100,8 +100,9 @@ export async function startDashboard(client, history) {
   const token = randomBytes(32).toString('base64url');
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
+    // Building models carry their textures inside them, and three.js reads each one through a blob address.
     response.setHeader('Content-Security-Policy',
-      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
     response.setHeader('Referrer-Policy', 'no-referrer');
     response.setHeader('X-Content-Type-Options', 'nosniff');
     const reply = (code, value) => response.writeHead(code, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));

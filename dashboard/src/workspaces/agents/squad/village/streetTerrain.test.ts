@@ -8,7 +8,7 @@ import { coastalStreets } from './coastalStreets.ts';
 import { dispose, v, walkableLayer } from './models.ts';
 import { river } from './springRoutes.ts';
 import { advance } from './walkRoad.ts';
-import { bandLanes, bandSpan, laneIndex, laneZ } from './worldPlan.ts';
+import { bandLanes, bandSpan, laneIndex, laneKey, laneZ } from './worldPlan.ts';
 import { creekHalfWidth, creeksBetween, creekWater } from './streetCreeks.ts';
 
 function distantSite(page: number) {
@@ -337,6 +337,57 @@ it('replaces a vacant orchard across a section boundary with the newly surveyed 
     expect(scene.getObjectsByProperty('name', 'street-hillside')).toContain(soil.at(-1));
   } finally {
     close();
+  }
+});
+
+it('leaves a lane bare while its street is still loading', () => {
+  const { scene, streets, site, focus, close } = walk(2);
+  try {
+    const lane = site.lane - laneSpacing;
+    const beds = () => scene.getObjectsByProperty('name', 'orchard-bed')
+      .filter(bed => Math.abs(bed.getWorldPosition(v()).z - lane) < laneSpacing / 2 &&
+        bed.getWorldPosition(v()).x < avenueX(lane)).length;
+    const land = { width: () => 1, rise: () => undefined };
+    streets.update([departingLane(site)], [], { ...land, awaited: new Set([laneKey(0, lane)]) });
+    focus(lane);
+    expect(beds()).toBe(0);
+    streets.update([departingLane(site)], [], land);
+    focus(lane);
+    expect(beds()).toBeGreaterThan(0);
+  } finally {
+    close();
+  }
+});
+
+it('joins neighbouring terraces without a slit beside the avenue or a lip above open ground', () => {
+  const scene = new T.Scene(), paving = new T.MeshBasicMaterial();
+  const streets = coastalStreets(scene, 17, paving);
+  try {
+    const entries = Array.from({ length: 24 }, (_, i) => ({ path: 'parcel' + i + '.ts', folder: false, files: 1, extension: '.ts', changed: 0 }));
+    const sites = districtPlaces([], { checkoutId: 'local', entries, total: entries.length, largest: [] });
+    const [first, last] = [...new Set(sites.map(site => site.lane))].sort((a, b) => a - b) as [number, number];
+    expect(last - first).toBe(laneSpacing);
+    streets.update(sites, []);
+    streets.focus(v(avenueX(first), streetHeight(first), first), '');
+    scene.updateMatrixWorld(true);
+    const ray = new T.Raycaster(v(), v(0, -1, 0));
+    const down = (x: number, z: number) => {
+      ray.ray.origin.set(x, 48, z);
+      return ray.intersectObjects(scene.children)[0]!;
+    };
+    for (const x of [-2, -3, -4, -6]) {
+      let before: number | undefined;
+      for (let dz = -.5; dz <= .5; dz += .01) {
+        expect(down(x, first + laneSpacing / 2 + dz).object.name, `${x}, ${dz}`).not.toBe('street-hillside');
+        const { y } = down(x, last + laneSpacing / 2 + dz).point;
+        if (before !== undefined) expect(Math.abs(y - before), `${x}, ${dz}`).toBeLessThan(.02);
+        before = y;
+      }
+    }
+  } finally {
+    streets.release();
+    dispose(scene);
+    paving.dispose();
   }
 });
 
