@@ -1,8 +1,7 @@
 //! An in-memory sealed publication store.
 //!
-//! Benchmarks, evaluation tools, and tests publish through the same sealed
-//! format the daemon store writes: bounded content packs, a generation evidence
-//! pack, and each scope's active manifest. Logical segments exist only in an
+//! The addon keeps each engine's generation here: bounded content packs, a
+//! generation evidence pack, and each scope's active manifest. Logical segments exist only in an
 //! unpublished preparation; committed readers resolve their packed extents.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

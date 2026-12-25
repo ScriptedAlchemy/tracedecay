@@ -7,9 +7,7 @@ use crate::extract::ExtractionCoverageV1;
 
 /// Checked aggregate facts derived from one immutable sealed generation.
 ///
-/// These values describe generation evidence, rather than a mutable database
-/// projection of that evidence. Callers therefore cannot mistake a runtime
-/// SQLite schema for the code-index authority.
+/// The sealed evidence is their only source.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodeIndexGenerationStatisticsV1 {
     pub source_total_bytes: u64,

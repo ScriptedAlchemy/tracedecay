@@ -250,13 +250,12 @@ pub struct CodeIndexPresealWorkV1 {
     pub total_items: Option<u64>,
 }
 
-/// Synchronous checkpoints exposed by an application/daemon request.
+/// Synchronous checkpoints exposed by one request.
 pub trait CodeIndexExecutionControlV1: Sync {
     fn is_cancelled(&self) -> bool;
     fn is_deadline_exceeded(&self) -> bool;
 
-    /// Only a daemon-bound attempt has a progress owner. A benchmark,
-    /// historical read or standalone extraction has none to update.
+    /// Reports progress to a caller that tracks it. The default ignores it.
     fn observed_preseal_work(&self, _work: CodeIndexPresealWorkV1) {}
 
     /// Construction has left capture, parsing and resolution for publication.
@@ -920,9 +919,8 @@ pub fn discover_declarations(
 /// Per-unit work parses arbitrary user source, so a panic in one unit is
 /// contained here and converted into that unit's typed
 /// [`crate::parallelism::CodeIndexParallelismErrorV1::WorkerPanic`]. Letting
-/// it unwind out of the pool instead aborted the whole fan-out and surfaced in
-/// the daemon only as an opaque `JoinError`, so a single malformed file took
-/// down every other file's work in the same generation.
+/// it unwind out of the pool would abort the whole fan-out, so one malformed
+/// file would take down every other file's work in the same generation.
 fn collect_bounded_ordered<T, R, E, F>(items: &[T], operation: F) -> Result<Vec<R>, E>
 where
     T: Sync,
@@ -2094,8 +2092,7 @@ pub enum CodeIndexProductionErrorV1 {
     /// A sealed generation whose envelope revision this build no longer reads.
     ///
     /// A generation is a pure function of its source tree, so a superseded
-    /// envelope is refused rather than migrated: the daemon abstains from the
-    /// stale artifact and rebuilds it.
+    /// envelope is refused rather than migrated, and the caller rebuilds it.
     #[error(
         "sealed generation format revision {0} predates this build; the generation will be rebuilt from source"
     )]
@@ -2658,7 +2655,6 @@ where
                 chunk_count = chunk_count.saturating_add(artifact.artifacts.chunks.chunks.len());
                 file_segments.push(descriptor);
                 // The file segment is staged, but no generation has sealed.
-                // Do not count this as a durable lexical or native graph page.
                 control.observed_preseal_work(CodeIndexPresealWorkV1 {
                     phase: CodeIndexPresealWorkPhaseV1::ParseEvidence,
                     completed_items: u64::try_from(file_segments.len()).unwrap_or(u64::MAX),

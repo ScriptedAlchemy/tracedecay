@@ -1894,7 +1894,7 @@ impl DeterministicCodeChunker {
 /// Canonical source span recorded for each published symbol.
 ///
 /// Retrieval grains may expand to absorb adjacent whitespace, so both symbol
-/// content identity and graph projection must derive their span from this
+/// content identity and symbol records must derive their span from this
 /// post-attribution chunk set.
 pub(crate) fn published_symbol_spans<'a>(
     chunks: impl IntoIterator<Item = &'a CodeSearchChunkV1>,

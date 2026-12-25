@@ -2,8 +2,7 @@
 //!
 //! The parent is its authenticated partitioned manifest and a reader over
 //! its two content-addressed payload packs. Nothing is decoded until the successor
-//! asks for one file, one file's evidence, one graph page, or one resolution
-//! index page, so what a successor build holds is proportional to what it
+//! asks for one file, one file's evidence, or one resolution index page, so what a successor build holds is proportional to what it
 //! reads.
 
 use std::collections::HashMap;

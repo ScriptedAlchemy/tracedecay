@@ -481,9 +481,8 @@ pub(crate) fn force_install_failure_for_test(force: bool) {
     FORCE_INSTALL_FAILURE.with(|flag| flag.set(force));
 }
 
-/// Run one active work unit under the installed worker runtime's background
-/// CPU authority. Standalone callers without an installed daemon plan run
-/// directly.
+/// Run one active work unit under the entered worker runtime's background CPU
+/// authority. Callers outside a runtime run directly.
 pub fn with_background_cpu_permits<R>(requested_units: usize, operation: impl FnOnce() -> R) -> R {
     match current_runtime() {
         Some(runtime) => runtime.with_permits(requested_units, operation),

@@ -2,7 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     io::Read,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicUsize, Ordering},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -2523,7 +2523,6 @@ fn partitioned_file_segments_omit_the_identities_they_determine() {
 
 #[test]
 fn partitioned_codec_has_stable_bytes_and_round_trips() {
-    let operation = memory_operation();
     let (expected, parent, manifest, segments) = partitioned_codec_fixture_with_parent();
     let layout = SealedGenerationPackLayoutV1::open(&manifest).expect("canonical pack layout");
     let envelope: serde_json::Value =

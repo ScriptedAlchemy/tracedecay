@@ -388,7 +388,7 @@ pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
         edges.extend(file_edges);
         gaps.extend(file_gaps);
         // A real file's cross-reference decisions and their admitted output
-        // are complete. This is not a durable graph page or a timer wake.
+        // are complete.
         if let Some(observe) = observe_file.as_deref_mut() {
             observe();
         }

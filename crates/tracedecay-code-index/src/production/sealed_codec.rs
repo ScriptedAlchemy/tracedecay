@@ -26,7 +26,7 @@ use super::go_satisfaction::go_satisfaction;
 use super::module_resolution::ModuleImportIndexV1;
 use super::*;
 
-/// The partitioned generation manifest revision, which the daemon publishes.
+/// The partitioned generation manifest revision.
 ///
 /// File segments are compact (DEFLATE-compressed, clone token streams
 /// interned, chunk text stored once per file, symbol identities inside the

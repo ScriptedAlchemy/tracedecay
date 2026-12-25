@@ -5,7 +5,7 @@
 //! the successor seals is either a segment the parent already stores, kept
 //! by its content address, or a function of the replaced files and the
 //! sites resolution re-decides for them: the edited files' segments, the
-//! cross-file evidence and graph pages of the files whose resolution moved,
+//! cross-file evidence of the files whose resolution moved,
 //! the resolution index pages the edited names reach, and the generation
 //! evidence. Aggregate facts (statistics, coverage, chunk count and policy
 //! census) move by the replaced files' terms. So the successor decodes the

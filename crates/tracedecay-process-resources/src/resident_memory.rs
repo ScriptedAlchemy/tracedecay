@@ -231,8 +231,7 @@ fn read_resident_memory_authority_v1() -> ResidentMemoryAuthorityV1 {
 /// process RSS is treated as over budget.
 ///
 /// Reservations model what `TraceDecay` knows it is about to allocate. They do
-/// not see the embedding runtime, grafeo stores, decoded generations, or
-/// publish transients, so a process can sit far inside its reservation ceiling
+/// not see decoded generations or publish transients, so a process can sit far inside its reservation ceiling
 /// while real RSS runs several times past the configured limit. This watermark
 /// is where the admission decision stops trusting the model and starts
 /// trusting the measurement.
@@ -249,7 +248,7 @@ pub const RESIDENT_MEMORY_PRESSURE_LOW_WATERMARK_PERMILLE_V1: u64 = 750;
 /// Largest request still admitted while measured RSS is over budget.
 ///
 /// Over-budget is a refusal of *growth*, not a process-wide stop: small
-/// bookkeeping reservations still complete so the daemon can keep serving,
+/// bookkeeping reservations still complete so the process can keep serving,
 /// retiring, and releasing. Anything larger than this floor is exactly the
 /// class of admission that turned a 16GiB configured limit into a 42GiB
 /// resident process, so it waits for pressure to fall.
@@ -378,9 +377,9 @@ fn cgroup_headroom_bytes_v1(
 
 /// Sample this process's resident set directly from the kernel.
 ///
-/// The one `/proc/self/status` parser in the workspace: the daemon's
-/// dedicated resident-memory sampler and every admission re-measure read it
-/// through [`ResidentMemoryPressureV1::sample_and_publish`]. Returns `None`
+/// The one `/proc/self/status` parser in the workspace. Every admission
+/// re-measure reads it through
+/// [`ResidentMemoryPressureV1::sample_and_publish`]. Returns `None`
 /// where the kernel surface is unavailable (hosts without a process-memory
 /// counter), which callers must treat as unobserved, never as zero.
 ///
@@ -393,8 +392,7 @@ fn cgroup_headroom_bytes_v1(
 ///
 /// macOS reads `TASK_VM_INFO`: `resident_size` is every resident page, and
 /// `phys_footprint` is the jetsam charge (Activity Monitor's physical
-/// footprint). Without this sample the daemon's pressure cell stays
-/// unobserved and never sheds retained ingest pages or trims mimalloc.
+/// footprint). Without this sample the pressure cell stays unobserved.
 #[must_use]
 pub fn sampled_process_resident_v1() -> Option<ProcessResidentSampleV1> {
     #[cfg(target_os = "linux")]
@@ -1401,8 +1399,7 @@ impl ProcessResidentMemoryV1 {
 
     /// Bind an explicit measured-RSS cell instead of the process singleton.
     ///
-    /// Production always uses [`Self::new`], whose cell is fed by the daemon's
-    /// `/proc/self/status` sampler. Tests use this to inject a fake RSS series
+    /// Production always uses [`Self::new`], whose cell samples the process. Tests use this to inject a fake RSS series
     /// without a `/proc` read and without leaking pressure between cases.
     pub fn with_pressure(limit_bytes: NonZeroU64, pressure: Arc<ResidentMemoryPressureV1>) -> Self {
         Self {
