@@ -26,8 +26,8 @@ export const openWords = Effect.fn('TraceDecay.openWords')(function* (api, root,
   const view = yield* drain(() => index.refresh(root, paths, ticket, buffers), Effect.sync(() => index.cancel(ticket)));
   const holders = names => view.holders(names).map(({ files, evidence }) => new Map(Array.from(files, (at, i) => [paths[at], evidence[i]])));
   return {
-    /** Files that are too large to read or found no room in the index. */
-    leftOut: view.leftOut,
+    /** Files that are too large, cannot be read or found no room in the index. */
+    leftOut: Array.from(view.leftOut(), at => paths[at]),
     /** The size of each file in bytes. */
     sizes: () => new Map(Array.from(view.sizes(), (size, at) => [paths[at], size])),
     /** For each file, the best score of an identifier and of a name that seems declared there, on the scale of `nameScorer`, and whether it holds every part. */

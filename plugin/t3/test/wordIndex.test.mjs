@@ -80,7 +80,7 @@ test('huge files are left out and counted, and files without text hold no words'
   await symlink('plain.ts', join(root, 'link.ts'));
   const paths = ['huge.js', 'minified.js', 'binary.c', 'plain.ts', 'link.ts', 'missing.ts'];
   const view = await new api.WordIndex().refresh(root, paths, 1);
-  assert.deepEqual([holding(view, paths, 'needle'), view.leftOut], [['minified.js', 'plain.ts'], 1]);
+  assert.deepEqual([holding(view, paths, 'needle'), view.leftOut().length], [['minified.js', 'plain.ts'], 1]);
 });
 
 test('a stopped refresh keeps what it read, and an idle index gives its memory back', async t => {

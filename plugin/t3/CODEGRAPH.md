@@ -103,27 +103,38 @@ declaration inside one of them.
 
 ### When an answer is complete
 
-`coverage.state` is `complete` when every listed source file that can use a
-declaration within the depth was read, every use of those names was bound, and
-the answer shows every relation. `index.state` stays `partial`, because the index
-holds only the files of this question. Otherwise the state is `partial` and
-`coverage.limitations` starts with what can be missing:
+`coverage.state` is `complete` only when that is proven. Finding uses proves
+nothing about the ones that were not found. So the reader looks at every place in
+the checkout that holds the name of a followed declaration, and each place needs an
+explanation: a relation that the answer shows, an import, a local variable of the
+same name, or another declaration that the name means there. Anything else makes
+the answer `partial`, and the first notes say why.
 
-- files left out by a limit, or the time running out
-- calls such as `value.close()` in files that were not read, because the type of
-  `value` is not known. This affects most methods.
-- uses of the name that could not be bound to a declaration
-- for `references` and `impact`, files that name a declaration without a use that
-  could be identified, such as a dynamic import
-- for `references` and `impact`, constants, since only calls of a constant are
-  followed and not reads of its value
-- for `impact`, files that use a declaration outside any function, since what
-  depends on those is not followed
-- files that did not parse in full
+Only `callers`, `references`, `impact`, `tests`, `affected` and `path` can be
+`complete`, and only within the depth of the question. Every condition has to hold:
 
-Uses that exist only at run time, such as reflection, are never visible.
-`search`, `symbols`, `callees`, `dependencies`, `status` and `freshness` always
-report `partial`.
+| What could hide a use | Condition | Otherwise the note says |
+| --- | --- | --- |
+| The question | It selects one declaration, or lines that hold one | the candidates, or that no declaration stands there |
+| Limits | No time, file, byte or name limit cut the walk or the answer | what was left out |
+| Files of the walk | Every file that can lead to the name was read and parsed in full | how many were left out, failed or parsed in part |
+| Calls that do not bind | No call of a followed name was left unbound in the files read, and no other file calls a method of that name | the names and counts |
+| Values | Each place in the files read is explained. A function that is passed on, stored or read is not, because whoever gets it can call it | the places |
+| Other names | No declaration is exported as a default or under another name | the names |
+| Files that were not read | A file that holds the name declares its own, or takes it from a module whose place is known. A computed `import()` or an unknown alias has no known place. In Rust, no other crate passes the crate on, and no manifest or `type` renames it | the files |
+| Dispatch | No followed declaration is a method that a trait, a base class or a value can call. A Rust method in a plain `impl` is allowed | the names |
+| Attributes | No attribute or decorator can hand the declaration to other code, as `#[napi]` does. A name in the text of an attribute counts as a use | the attributes |
+| Code without a name | From depth 2 on, no unnamed code was reached, since its users cannot be looked up | how many |
+| Code that is not indexed | No template, script without an extension, unreadable file or file over 1 MiB holds the name | the files |
+| Sparse checkouts | Every listed source file is on the disk | how many are not |
+| `references` and `impact` | No constant is read, no file loads a followed file or uses it outside any function, and the declaration's own file does not import it | the names and files |
+
+A `path` that was found needs no proof that there is no other, so it only needs
+the first four conditions. The proof covers the files that Git lists outside
+vendored folders. Uses that exist only at run time, such as reflection or a name
+built from text, are never visible, and neither are users outside the checkout.
+`index.state` stays `partial`, because the index holds only the files of this
+question.
 
 An answer can be at most 64 KiB. To keep every relation, the reader first drops
 unresolved calls that belong to the returned declarations, then repeated call
@@ -262,9 +273,9 @@ reported without a limit. Queue latency includes the wait for earlier frames.
 
 [searchSpeed.mjs](test/searchSpeed.mjs) sends four searches at once to a cold
 reader, runs 17 searches alone in a new process each, and repeats a search under a
-3.2 second deadline until it answers. It reports time, CPU and peak memory, and
-names each exact match that one reader shows and another leaves out for a weaker
-one. The last reader is the one to compare with. The checkout is only read.
+3.2 second deadline until it answers. It reports time, peak memory and CPU, which
+includes Git and the start of Node. It names each exact match that one reader shows
+and another leaves out for a weaker one. The last reader is the one to compare with. The checkout is only read.
 
 ```sh
 node plugin/t3/test/searchSpeed.mjs /path/to/large/checkout \

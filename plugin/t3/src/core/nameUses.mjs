@@ -11,7 +11,7 @@ const families = [
   { name: 'script', test: path => scriptFamily.test(path) },
   { name: 'rust', test: path => path.endsWith('.rs') },
 ];
-const familyOf = path => families.find(family => family.test(path)) ??
+export const familyOf = path => families.find(family => family.test(path)) ??
   { name: posix.extname(path), test: other => posix.extname(other) === posix.extname(path) };
 
 /** Every folder from the file's own up to the root, nearest first. */
@@ -188,29 +188,133 @@ const rustUses = Effect.fn('TraceDecay.rustUses')(function* (wanted, { listed, h
   return { files, support: [...support], untyped: yield* untypedCalls(wanted, mentions, new Set([...files, ...known]), { read, keep }) };
 });
 
+const packageNames = Effect.fn('TraceDecay.packageNames')(function* (wanted, { listed, read }) {
+  const names = new Map();
+  for (const path of wanted.flatMap(row => manifestsFor(row.path, listed))) {
+    if (names.has(path) || !/(?:package\.json|Cargo\.toml)$/.test(path)) continue;
+    const text = (yield* read(path)) ?? '', name = /^\s*"?name"?\s*[:=]\s*"([^"]+)"/m;
+    // Code names a crate by its library, which can have a name of its own.
+    names.set(path, (name.exec(/^\[lib\]\s*$([^[]*)/m.exec(text)?.[1] ?? '') ?? name.exec(text))?.[1]);
+  }
+  return names;
+});
+const crateNames = names => crate =>
+  crate === undefined ? undefined : (names.get(crate + 'Cargo.toml') ?? posix.basename(crate)).replaceAll('-', '_');
+
+/** Each name with the files of one language that hold it. */
+function lookup(words, test) {
+  const holding = names => {
+    const unique = [...new Set(names)];
+    return new Map(words.holders(unique).map((found, i) => [unique[i], new Set(found.keys().filter(test))]));
+  };
+  return { holding, search: names => new Set(holding(names).values().flatMap(found => found)) };
+}
+
+// Every import with the names it brings in: `import a, { b } from`, `export * from`, `import('…')`, `require('…')`.
+const statements = /\b(?:import|export)\b([^;'"`]*?)\bfrom\s*(['"])([^'"\n]+)\2|\b(?:import|require)\s*\(\s*(['"`]?)([^'"`\n)]*)/g;
+
+/** Files that hold a name and import from a module whose place is unknown, so that name can be the declaration. */
+const unplacedImports = Effect.fn('TraceDecay.unplacedImports')(function* (wanted, { listed, words, read, keep, foreign, sampled, workspacePackages }) {
+  const names = [...new Set(wanted.map(row => row.name))], open = [];
+  const word = new RegExp(`(?<![\\w$])(?:${names.map(RegExp.escape).join('|')})(?![\\w$])`);
+  // An alias such as `~/lib/a` or `src/lib/a` keeps the end of the path.
+  let ends;
+  const listedAs = specifier => {
+    ends ??= Map.groupBy([...listed].filter(path => scriptFamily.test(path)).map(path => path.replace(scriptFamily, '').replace(/\.d$/, '').replace(/(?:^|\/)index$/, '')),
+      path => posix.basename(path));
+    const tail = specifier.replace(/[?#].*$/, '').replace(script, '').replace(/\/(?:index)?$/, '');
+    return [tail, tail.slice(tail.indexOf('/') + 1)].some(end => ends.get(posix.basename(end))?.some(path => path === end || path.endsWith('/' + end)));
+  };
+  const placed = Effect.fn(function* (path, specifier) {
+    if (!specifier || specifier.includes('${')) return false;
+    if (/^\.\.?(?:\/|$)/.test(specifier)) {
+      const file = posix.join(posix.dirname(path), specifier.replace(/[?#].*$/, ''));
+      return listed.has(file) || listedAs('./' + file);
+    }
+    return (yield* workspacePackages()).has(specifier.split('/', specifier.startsWith('@') ? 2 : 1).join('/')) ||
+      (yield* foreign(path, specifier)) || (specifier.includes('/') && listedAs(specifier));
+  });
+  // A file without imports or exports is no module. Every other file sees what it declares.
+  let shared = false;
+  for (const row of wanted) shared ||= !/\b(?:import|export|require|module)\b/.test((yield* read(row.path)) ?? '');
+  for (const path of lookup(words, scriptFamily.test.bind(scriptFamily)).search(names)) {
+    if (sampled.has(path) || !keep(path)) continue;
+    const source = yield* read(path);
+    if (source === undefined || shared) { open.push(path); continue; }
+    for (const [, clause, , from, quote, loaded] of source.matchAll(statements)) {
+      if (clause !== undefined && !word.test(clause) && !clause.includes('*')) continue;
+      // What a variable names is only known at run time.
+      if ((from || quote) && (yield* placed(path, from ?? loaded))) continue;
+      open.push(path);
+      break;
+    }
+  }
+  return open;
+});
+
+/** Rust files that hold a name and can reach the declaration through another crate or another name of its type. */
+const unplacedCrates = Effect.fn('TraceDecay.unplacedCrates')(function* (wanted, { listed, words, read, keep, sampled }) {
+  const { holding } = lookup(words, path => path.endsWith('.rs') && keep(path));
+  const crateName = crateNames(yield* packageNames(wanted, { listed, read }));
+  const known = new Map(), open = new Set();
+  /** Whether some file that holds `name` matches the pattern. */
+  const somewhere = Effect.fn(function* (key, paths, pattern) {
+    if (!known.has(key)) {
+      let found = false;
+      for (const path of paths) if (found ||= pattern.test((yield* read(path)) ?? '')) break;
+      known.set(key, found);
+    }
+    return known.get(key);
+  });
+  for (const row of wanted) {
+    const folder = row.visibility === 'private' ? moduleFolder(row.path) : undefined, crate = crateOf(row.path, listed), ident = crateName(crate);
+    const owner = row.kind === 'method' ? /([A-Za-z_]\w*)(?:<[^:]*>)?>?::[^:]+$/.exec(row.qualifiedName)?.[1] : undefined;
+    const held = holding([row.name, ...(owner ? [owner] : []), ...(ident ? [ident] : [])]);
+    for (const path of held.get(row.name)) {
+      if (sampled.has(path) || open.has(path) || (folder && !path.startsWith(folder))) continue;
+      const near = crateOf(path, listed) === crate;
+      if (!near && !(ident && held.get(ident).has(path))) {
+        const outside = held.get(ident) ? [...held.get(ident)].filter(file => crateOf(file, listed) !== crate) : [];
+        const passedOn = yield* somewhere('crate ' + ident, outside, new RegExp(`\\bpub\\s*(?:\\([^)]*\\)\\s*)?use\\s+(?:::)?${ident}\\b|\\bextern\\s+crate\\s+${ident}\\b`));
+        const renamed = yield* somewhere('manifest ' + ident, [...listed].filter(file => posix.basename(file) === 'Cargo.toml'),
+          new RegExp(`\\bpackage\\s*=\\s*"${ident?.replaceAll('_', '[-_]')}"`));
+        if (passedOn || renamed) open.add(path);
+        continue;
+      }
+      // Here the file lacks the type that the method belongs to.
+      if (!owner || held.get(owner).has(path) ||
+        (yield* somewhere('type ' + owner, held.get(owner), new RegExp(`\\btype\\s+\\w+[^=;]*=[^;]*\\b${owner}\\b|\\b${owner}\\s+as\\s+\\w`)))) open.add(path);
+    }
+  }
+  return [...open];
+});
+
+/** The files that hold one of `wanted`, are not in the sample, and cannot be ruled out. */
+export const unplacedUses = Effect.fn('TraceDecay.unplacedUses')(function* (wanted, context) {
+  const open = new Set();
+  for (const [name, rows] of Map.groupBy(wanted.filter(row => /^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(row.name)), row => familyOf(row.path).name)) {
+    const found = name === 'script' ? yield* unplacedImports(rows, context) : name === 'rust' ? yield* unplacedCrates(rows, context) :
+      // C headers, Kotlin and Java, and the like use each other's names.
+      lookup(context.words, path => !families.some(family => family.test(path)) && context.keep(path) && !context.sampled.has(path)).search(rows.map(row => row.name));
+    for (const path of found) open.add(path);
+  }
+  return [...open];
+});
+
 /**
  * The files that can use one of `wanted`, and the ones that lead to it.
  * `read` returns a file's text, `keep` refuses files the caller will not read.
  */
 export const usesOf = Effect.fn('TraceDecay.usesOf')(function* (wanted, { listed, words, read, keep }) {
-  const names = new Map();
-  for (const path of wanted.flatMap(row => manifestsFor(row.path, listed))) {
-    if (names.has(path) || !/(?:package\.json|Cargo\.toml)$/.test(path)) continue;
-    names.set(path, /^\s*"?name"?\s*[:=]\s*"([^"]+)"/m.exec((yield* read(path)) ?? '')?.[1]);
-  }
+  const names = yield* packageNames(wanted, { listed, read });
   const files = new Set(), direct = new Set(), support = new Set();
   let untyped = 0;
   for (const [name, rows] of Map.groupBy(wanted, row => familyOf(row.path).name)) {
     const family = familyOf(rows[0].path);
-    // Each name with the files of this language that hold it.
-    const holding = names => {
-      const unique = [...new Set(names)];
-      return new Map(words.holders(unique).map((found, i) => [unique[i], new Set(found.keys().filter(family.test))]));
-    };
-    const search = names => new Set(holding(names).values().flatMap(found => found));
+    const { holding, search } = lookup(words, family.test);
     const context = { listed, holding, search, stars: [...words.starExports()].filter(family.test), read, keep,
       packageOf: path => names.get(nearest(path, 'package.json', listed)),
-      crateName: crate => crate === undefined ? undefined : (names.get(crate + 'Cargo.toml') ?? posix.basename(crate)).replaceAll('-', '_') };
+      crateName: crateNames(names) };
     const found = name === 'script' ? yield* scriptUses(rows, context) : name === 'rust' ? yield* rustUses(rows, context) :
       { files: [...search(rows.map(row => row.name))].filter(keep), support: [], untyped: 0 };
     untyped += found.untyped;

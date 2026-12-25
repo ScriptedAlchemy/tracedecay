@@ -503,7 +503,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     omitted: paths.size - files.length, listed: listed.size, candidates: candidates.length, failed,
     tier, relevant: { matched, omitted: relevantOmitted, generated: omittedTiers[1], vendored: omittedTiers[2],
       full: Boolean(needed), named: Boolean(hints.bound) && !unread, seems: doubtful.some(name => uses.has(name)), timedOut },
-    leftOut: words?.leftOut, rustDeclarations: words?.rustDeclarations };
+    leftOut: words?.leftOut.length, rustDeclarations: words?.rustDeclarations };
 });
 
 const listCheckout = Effect.fn('TraceDecay.listCheckout')(function* (root) {
@@ -519,6 +519,42 @@ export const largerThanSample = Effect.fn('TraceDecay.largerThanSample')(functio
   return [...listing.cached, ...listing.others].filter(source).length > sample.context.files;
 });
 
+/** The checkout as a question about uses sees it. `memo` keeps what one query has read. */
+export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts, { editorDocuments, api, memo = new Map() }) {
+  const once = Effect.fn(function* (key, read) {
+    if (!memo.has(key)) memo.set(key, yield* read());
+    return memo.get(key);
+  });
+  const { cached, others } = yield* once('listing', () => listCheckout(root));
+  const listed = new Set([...cached, ...others]);
+  for (const [name, document] of editorDocuments ?? []) document ? listed.add(name) : listed.delete(name);
+  const roots = starts.map(path => copiedPackage(path, listed)).filter(Boolean);
+  const tier = path => {
+    const vendored = copiedPackage(path, listed);
+    return vendored ? (roots.includes(vendored) ? 0 : 2) : Number(generatedName.test(path));
+  };
+  const load = Effect.fn(function* (path) {
+    if (memo.has(path)) return memo.get(path);
+    const document = editorDocuments?.get(path);
+    const file = document ? { path, source: document.text, size: document.size, sha: document.digest, editor: true } :
+      yield* readSource(root, path).pipe(Effect.orElseSucceed(() => null));
+    memo.set(path, file);
+    return file;
+  });
+  const read = path => load(path).pipe(Effect.map(file => file?.source));
+  const keep = path => source(path) && listed.has(path) && tier(path) < 2;
+  const words = yield* once('words', () => openWords(api, root, [...listed].filter(keep), editorDocuments));
+  const workspacePackages = () => once('packages', Effect.fn(function* () {
+    const names = new Set();
+    for (const path of listed) if (posix.basename(path) === 'package.json' && tier(path) < 2) {
+      try { names.add(JSON.parse((yield* read(path)) ?? '{}').name); } catch {}
+    }
+    return names;
+  }));
+  return { once, listed, words, keep, read, load, tier, roots, workspacePackages,
+    others: [...listed].filter(path => !source(path) && tier(path) < 2) };
+});
+
 /**
  * The files a walk needs: where it starts, then for each round of declarations
  * it has reached, the files that can use them. `memo` keeps each round's search
@@ -527,33 +563,11 @@ export const largerThanSample = Effect.fn('TraceDecay.largerThanSample')(functio
 export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
   root, { starts, rounds, bytes = Infinity }, { retained, editorDocuments, own, api, memo = new Map() },
 ) {
-  const once = Effect.fn(function* (key, read) {
-    if (!memo.has(key)) memo.set(key, yield* read());
-    return memo.get(key);
-  });
-  const { cached, others } = yield* once('listing', () => listCheckout(root));
-  const listed = new Set([...cached, ...others]);
-  for (const [name, document] of editorDocuments ?? []) document ? listed.add(name) : listed.delete(name);
+  const { once, listed, words, keep: project, load, tier, roots, read } = yield* openUses(root, starts, { editorDocuments, api, memo });
   if (starts.some(path => !listed.has(path))) return null;
   const head = yield* readHead(root);
-  const roots = starts.map(path => copiedPackage(path, listed)).filter(Boolean);
-  const tier = path => {
-    const vendored = copiedPackage(path, listed);
-    return vendored ? (roots.includes(vendored) ? 0 : 2) : Number(generatedName.test(path));
-  };
-  const texts = memo;
-  const load = Effect.fn(function* (path) {
-    if (texts.has(path)) return texts.get(path);
-    const document = editorDocuments?.get(path);
-    const file = document ? { path, source: document.text, size: document.size, sha: document.digest, editor: true } :
-      yield* readSource(root, path).pipe(Effect.orElseSucceed(() => null));
-    texts.set(path, file);
-    return file;
-  });
-  const project = path => source(path) && listed.has(path) && tier(path) < 2;
   const copies = roots.length ? false : [...listed].some(path => copiedPackage(path, listed));
-  const words = yield* once('words', () => openWords(api, root, [...listed].filter(project), editorDocuments));
-  const context = { listed, words, keep: project, read: path => load(path).pipe(Effect.map(file => file?.source)) };
+  const context = { listed, words, keep: project, read };
   const steps = (a, b) => {
     const from = dirname(a).split('/'), to = dirname(b).split('/');
     let common = 0;
@@ -601,6 +615,6 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
   if (starts.some(path => !files.some(file => file.path === path))) return null;
   return { files, head, fingerprint: fingerprint(root, head, files), declarations: retained?.declarations, limited: false, tier,
     omitted: listed.size - files.length, listed: listed.size, candidates: order.size, failed,
-    leftOut: words.leftOut, rustDeclarations: words.rustDeclarations,
+    leftOut: words.leftOut.length, rustDeclarations: words.rustDeclarations,
     relevant: { rounds: tally, vendoredFolders: copies } };
 });

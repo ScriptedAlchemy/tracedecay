@@ -26,7 +26,8 @@ import { acquireReader, readerIdleTime } from './src/core/standaloneQuerySession
 import { physicalPath, physicalPathSync } from './src/core/checkoutRoot.ts';
 import { git } from './src/core/git.mjs';
 import { readFileChange, readProposal } from './src/core/fileChange.mjs';
-import { capture, captureWalk, digest, extensions, largerThanSample, logicalPath, nameScorer, placeSuffix, readHead, readSource, sample, searchTerms,
+import { openEnds } from './src/core/proof.mjs';
+import { capture, captureWalk, digest, extensions, largerThanSample, logicalPath, nameScorer, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
   source, stillSample, testPath, verified } from './src/core/workerSources.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
@@ -1040,7 +1041,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const walkKey = code && JSON.stringify([code.filePath, code.lineRanges, code.symbol, code.from, code.to]);
     let walk = walks ? (inspect || retained?.walk?.key === walkKey ? retained.walk :
       { key: walkKey, starts: [...new Set([path, other].filter(Boolean))], rounds: [] }) : undefined;
-    const memo = new Map();
+    const memo = new Map(), prove = proveIn(root);
     const sampleWalk = walk => captureWalk(root, walk, { retained, editorDocuments, own, memo, api });
     let snapshot = walk && (inspect || (yield* largerThanSample(root, memo))) ? yield* sampleWalk(walk) : (walk = undefined, yield* capture(root, path, { other, compare, partial: code?.operation === 'search' && input.partial === true, terms,
       api, unfinished: code && unfinishedNames(checkout),
@@ -1151,15 +1152,20 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         const depth = walkDepth(code);
         const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, ...census }, depth);
         const followsUses = followed.has(code.operation) && ['matched', 'not-required'].includes(selection.state);
-        const complete = followsUses && !untraced &&
-          reportGaps(report, { selection, rows: walked?.rows ?? (yield* native(reachedBy(code))), stopped: walked?.walk?.stopped, depth, snapshot,
-            partial: current.indexed.coverage.filesPartial });
+        const rows = followsUses && !untraced ? walked?.rows ?? (yield* native(reachedBy(code))) : undefined;
+        const gaps = rows && knownGaps(report, { selection, rows, stopped: walked?.walk?.stopped, depth, snapshot });
+        const settled = rows && !gaps.length && !unsettled(report, { snapshot, depth, indexed: current.indexed });
         if (selection.unresolvedImports) report.coverage.limitations.push(unresolvedImports);
         if (untraced) report.coverage.limitations.push(untracedTests);
         if (code.operation === 'affected' || code.operation === 'impact') report.coverage.limitations.push(
           'Import edges indicate static dependencies. Only calls establish direct callers and test paths.');
         const checked = yield* verifySnapshot;
         if (!checked) return unavailable;
+        // A route that was found needs no proof that there is no other.
+        const routed = code.operation === 'path' && selection.pathSearch?.found;
+        if (settled && !routed) gaps.push(...yield* prove({ code, rows, depth, walk: walked?.walk, files: checked.files, native, memo }));
+        const complete = settled && !gaps.length;
+        if (rows) report.coverage.limitations.splice(0, 1, ...gaps, !complete ? report.coverage.limitations[0] : routed ? foundRoute : proven);
         while (limit > 0) {
           const rendered = fitAnswer(renderSelection(selection, report, checked, limit,
             code.depth ?? walkDepths.get(code.operation)), complete);
@@ -1209,6 +1215,20 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const coverage = factsCoverage(impact.coverage, moduleFacts ?? {});
     return bounded({ state: 'ready', ...impact, coverage, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0].sha,
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
+  });
+
+  /** What a finished walk cannot prove. It looks at every place in the checkout that holds a followed name. */
+  const proveIn = root => Effect.fn('TraceDecay.proveUses')(function* ({ code, rows, depth, walk, files, native, memo }) {
+    const followed = rows.filter(row => row.hop < depth);
+    // The files of the answer were just read and checked. Nothing here opens them again.
+    const sample = files.map(file => ({ ...file, source: file.source.toString() }));
+    for (const file of sample) memo.set(file.path, file);
+    const uses = yield* openUses(root, walk?.starts ?? [...new Set(rows.filter(row => row.hop === 0).map(row => row.path))], { editorDocuments, api, memo });
+    // What the walk chose and another checkout or a limit then took away.
+    const chosen = (walk?.rounds ?? []).flatMap(round => memo.get(round)?.files ?? []);
+    const { selector, filter } = walkSelector(code);
+    return yield* openEnds({ root, followed, chosen, sample, uses, account: native(engine => engine.account(code.operation, depth,
+      sample.map(({ path, source }) => ({ path, source })), selector.filePath, selector.name, filter)) });
   });
 
   // Ask the engine which declarations the walk has reached, add the files that
@@ -1777,16 +1797,23 @@ function generationCensus({ nodes, edges, files, indexedLanguages, pending }, la
 const walkDepth = code => code.operation === 'references' ? 1 : code.depth ?? walkDepths.get(code.operation);
 /** Asks the engine which declarations a question's walk has reached. */
 const reachedBy = code => engine => {
-  const selector = code.symbol ?? code.from ?? code;
-  return engine.reached(code.operation, 1, walkDepth(code), selector.filePath, selector.name,
-    { line: selector.line, ranges: code.lineRanges, to: code.to && { path: code.to.filePath, name: code.to.name, line: code.to.line } });
+  const { selector, filter } = walkSelector(code);
+  return engine.reached(code.operation, 1, walkDepth(code), selector.filePath, selector.name, filter);
 };
+const walkSelector = code => {
+  const selector = code.symbol ?? code.from ?? code;
+  return { selector, filter: { line: selector.line, ranges: code.lineRanges,
+    to: code.to && { path: code.to.filePath, name: code.to.name, line: code.to.line } } };
+};
+const proven = 'Every place in the listed source files that holds one of these names was looked at and explained. ' +
+  'Uses that only exist at run time, such as reflection, are not visible.';
+const foundRoute = 'The route was found, so the rest of the checkout was not searched. There can be others.';
 
-/** Names what can be missing from an answer that follows uses. Returns true when nothing is. */
-function reportGaps(report, { selection, rows, stopped, depth, snapshot, partial }) {
-  const { coverage } = report, gaps = [];
+/** Names what a walk already knows to be missing from an answer that follows uses. */
+function knownGaps(report, { selection, rows, stopped, depth, snapshot }) {
+  const gaps = [];
   const missing = 'Callers or tests may be missing.';
-  const { omitted, untyped } = walkCoverage(snapshot.relevant, depth) ?? { omitted: snapshot.omitted, untyped: 0 };
+  const { untyped } = walkCoverage(snapshot.relevant, depth) ?? { untyped: 0 };
   if (stopped) gaps.push((stopped === 'time' ? `Time ran out after ${walkMs / 1000} seconds, before every use was followed. ` :
     'More declarations were reached than one answer follows. ') + missing);
   if (untyped) gaps.push(`${untyped} source ${untyped === 1 ? 'file calls' : 'files call'} a method of the same name on a value whose type is not known here. ` +
@@ -1814,11 +1841,14 @@ function reportGaps(report, { selection, rows, stopped, depth, snapshot, partial
     if (silent.length) gaps.push(`${silent.length} ${silent.length === 1 ? 'file mentions' : 'files mention'} one of these names without a use ` +
       `that could be identified: ${silent.slice(0, 3).map(shortPath).join(', ')}${silent.length > 3 ? ', …' : ''}.`);
   }
-  const complete = !gaps.length && !omitted && !coverage.filesFailed && !snapshot.limited && !snapshot.oversized &&
-    !partial;
-  coverage.limitations.splice(0, 1, ...gaps, complete ? 'Every listed source file that can use these declarations was analyzed. ' +
-    'Uses that only exist at run time, such as reflection, are not visible.' : coverage.limitations[0]);
-  return complete;
+  return gaps;
+}
+
+/** Whether files are missing from the sample, which the report says elsewhere. */
+function unsettled({ coverage }, { snapshot, depth, indexed }) {
+  const { omitted } = walkCoverage(snapshot.relevant, depth) ?? snapshot;
+  return Boolean(omitted || coverage.filesFailed || snapshot.limited || snapshot.oversized || indexed.coverage.filesPartial ||
+    indexed.coverage.testAttributionLimited);
 }
 
 /** What a walk left out within `depth` steps. A deeper question may have gone further. */
@@ -1863,7 +1893,7 @@ function projectReport(checkoutPath, operation, languages, snapshot, current, de
   if (oversized) limitations.push(`${oversized} source ${oversized === 1 ? 'file' : 'files'} exceeded the 1 MiB per-file limit.`);
   if (limited) limitations.push('Declaration discovery reached its input budget. Some source files were omitted.');
   const leftOut = stale ? current.leftOut : snapshot.leftOut;
-  if (leftOut) limitations.push(`${leftOut} source ${leftOut === 1 ? 'file is' : 'files are'} too large to search or found no room in the name index.`);
+  if (leftOut) limitations.push(`${leftOut} source ${leftOut === 1 ? 'file is' : 'files are'} too large, unreadable or found no room in the word index.`);
   const walk = walkCoverage(relevant, depth);
   if (walk?.omitted) limitations.push(`${walk.omitted} of ${walk.matched} source files matching the query were not analyzed. ` +
     `An answer reads at most ${sample.walk.files} files and ${sample.walk.bytes / 1024} KiB. Callers or tests may be missing.`);
