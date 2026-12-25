@@ -69,7 +69,8 @@ pub(crate) enum Evidence<'a> {
         start: u64,
         name: Option<&'a str>,
         module: bool,
-        /// The file only passes the name on, as `export { name } from` does.
+        /// The file only passes the name on, as `export { name } from` does, or
+        /// takes no more than its type.
         forwards: bool,
     },
     Membership,

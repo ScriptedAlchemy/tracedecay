@@ -9,7 +9,7 @@ use tracedecay_code_index::extract::{ParseOutcomeV1, is_declaration_kind};
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
 use tracedecay_code_index::test_attribution::GenerationTestJoinDispositionV1;
-use tracedecay_code_index::{is_test_file, is_test_marker};
+use tracedecay_code_index::{ImportNamespaceV1, is_test_file, is_test_marker};
 use tracedecay_domain::{
     RelationEdgeKindV1, SnapshotFileDispositionV1, SourceSpan, SymbolOccurrenceId,
 };
@@ -947,7 +947,7 @@ impl<'a> Render<'a> {
                         start: row.span.start_byte,
                         name,
                         module: false,
-                        forwards: row.is_public,
+                        forwards: row.is_public || row.namespace == ImportNamespaceV1::Type,
                     },
                 });
             }
@@ -1070,7 +1070,7 @@ impl<'a> Render<'a> {
                 kept.insert(source);
                 // A lazy import of its own module says nothing about its top level.
                 // Nor does a re-export: whoever imports the name through it has an
-                // edge to the declaration.
+                // edge to the declaration. An import of a type runs nothing.
                 let own = |file| match target {
                     Node::File(target) => target == file,
                     Node::Symbol(target) => self.index.file_of(target) == Some(file),

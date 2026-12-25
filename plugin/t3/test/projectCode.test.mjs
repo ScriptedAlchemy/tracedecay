@@ -1198,11 +1198,13 @@ test('impact stops at a file that loads itself or only forwards the name, and na
     'app/facade.ts': "export { base } from '../lib/base';\nexport const label = 'facade';\n",
     'app/through.ts': "import { base } from './facade';\nexport function through() { base(); }\n",
     'app/labels.ts': "import { label } from './facade';\nexport const labels = [label];\n",
+    'app/typed.ts': "import type { base } from '../lib/base';\nexport type Base = ReturnType<typeof base>;\nexport const size = 2;\n",
+    'app/sizes.ts': "import { size } from './typed';\nexport const sizes = [size];\n",
     'app/make.ts': "import { Own } from './page';\nclass Local {}\nexport function make() { return [new Own(), new Local()]; }\n",
   });
   const impact = await run({ operation: 'impact', symbol: { name: 'base', filePath: 'lib/base.ts' } });
   assert.ok(['page', 'through', 'facade.ts'].every(name => names(impact).includes(name)));
-  assert.ok(!names(impact).includes('plain.ts') && !names(impact).includes('labels.ts'));
+  assert.ok(['plain.ts', 'labels.ts', 'sizes.ts'].every(name => !names(impact).includes(name)));
   const reads = await run({ operation: 'references', symbol: { name: 'limit', filePath: 'lib/base.ts' } });
   assert.equal(reads.coverage.state, 'partial');
   assert.ok(reads.coverage.limitations.some(text => text === 'Only calls of a constant are followed, not reads of its value: limit.'));
