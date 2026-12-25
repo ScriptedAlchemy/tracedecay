@@ -12,9 +12,10 @@ import { FeatureProjectWorker, FeatureProjectWorkerError } from '@t3tools/plugin
 import * as Clock from 'effect/Clock';
 import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
+import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 
-import { readThread } from '../src/evidence.ts';
+import { readThread as readThreadOnce } from '../src/evidence.ts';
 import { changeStages } from '../../../dashboard/src/workspaces/agents/squad/village/changeStages.ts';
 import { changeWitness } from '../../../dashboard/src/workspaces/agents/squad/village/changeWitness.ts';
 import { observedTravel } from '../../../dashboard/src/workspaces/agents/squad/village/travel.ts';
@@ -199,6 +200,45 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
   };
 }
 
+/** A T3 host that also answers whole records, under the limits that T3 documents for `readRecords`. */
+function batchHost(source, answer = batch => batch) {
+  const readRecords = Effect.fn('readRecords')(function* ({ kind, ids, revision }) {
+    assert.ok(ids.length >= 1 && ids.length <= 100);
+    const records = [], omitted = [];
+    let room = 1_048_576;
+    for (const id of new Set(ids)) {
+      let json = '', offset = 0, body;
+      do {
+        body = yield* source.readRecord({ kind, id, revision, offset, limit: 8192 }).pipe(
+          Effect.catch(error => error.reason === 'not-found' ? Effect.succeed(null) : Effect.fail(error)));
+        if (body && body.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+        json += body?.json ?? '';
+        offset = body?.nextOffset ?? null;
+      } while (offset !== null);
+      if (!body) omitted.push({ id, reason: 'not-found' });
+      else if (body.characters > 1_048_576) omitted.push({ id, reason: 'too-large' });
+      else if (body.characters > room) { omitted.push({ id, reason: 'budget' }); room = 0; }
+      else {
+        room -= body.characters;
+        records.push({ id, json, characters: body.characters,
+          ...(body.recordRevision !== undefined && { recordRevision: body.recordRevision }) });
+      }
+    }
+    return answer({ revision, records, omitted }, { kind, ids });
+  });
+  return { ...source, readRecords };
+}
+
+/** Reads the thread with and without batches. Both must end the same. */
+const readThread = (source, threadId, project, history, siblingThread) => Effect.gen(function* () {
+  const batched = yield* readThreadOnce(batchHost(source), threadId, project, history && { ...history },
+    siblingThread && (id => siblingThread(id).pipe(Effect.map(parent => batchHost(parent))))).pipe(Effect.result);
+  const single = yield* readThreadOnce(source, threadId, project, history, siblingThread).pipe(Effect.result);
+  const ending = result => Result.isSuccess(result) ? result.success : [result.failure._tag, result.failure.reason];
+  assert.deepEqual(ending(batched), ending(single));
+  return yield* Effect.fromResult(single);
+});
+
 test('attests the same checkout before and after its first file change', async () => {
   const thread = appThread('lead', { worktreePath: workspaceRoot, branch: 'main' });
   const records = {
@@ -309,7 +349,7 @@ test('an archive before or during roster hydration withholds the project', async
     const source = sourceFor('lead', { thread: [appThread('lead')] });
     let reads = 0;
     const readWorkspace = source.readWorkspace.pipe(Effect.map(row => ({ ...row, projectArchived: ++reads >= archiveAt })));
-    await assert.rejects(Effect.runPromise(readThread({ ...source, readWorkspace }, 'lead')), { reason });
+    await assert.rejects(Effect.runPromise(readThreadOnce({ ...source, readWorkspace }, 'lead')), { reason });
   }
 });
 
@@ -498,7 +538,7 @@ test('a host ignoring or rejecting the file filter leaves pending request detail
   for (const fileFilter of ['ignore', 'reject']) {
     const reads = [];
     const queries = [];
-    const summary = await Effect.runPromise(readThread(sourceFor('lead', records, false, false, {
+    const summary = await Effect.runPromise(readThreadOnce(sourceFor('lead', records, false, false, {
       fileFilter, finishedFilter: 'undeclared', reads, queries,
     }), 'lead'));
     assert.equal(summary.requests[0].reason, 'Needs permission');
@@ -1454,7 +1494,7 @@ test('message metadata reads and retained receipts stay bounded by count and UTF
       { createdAt: new Date(Date.parse(timestamp) + i * 1000).toISOString() },
     ));
     const history = {};
-    const read = () => Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')], message },
+    const read = () => Effect.runPromise(readThreadOnce(sourceFor('lead', { thread: [appThread('lead')], message },
       false, false, { queries }), 'lead', undefined, history));
     const summary = await read();
     const pages = queries.filter(query => query.kind === 'message');
@@ -1483,7 +1523,7 @@ test('a thread reads its messages again only after one arrives', async () => {
   const event = (entityId, eventType = 'message.updated') => { changes = [...changes, { subject: 'thread', eventType, entityId }]; };
   const read = async (message = rows, options = {}) => {
     const queries = [];
-    const summary = await Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')], message }, false, false,
+    const summary = await Effect.runPromise(readThreadOnce(sourceFor('lead', { thread: [appThread('lead')], message }, false, false,
       { queries, changes, ...options }), 'lead', undefined, history));
     return { summary, pages: queries.filter(query => query.kind === 'message').length };
   };
@@ -1536,7 +1576,7 @@ test('a scan is repeated whenever nothing proves that no message arrived', async
   const quiet = { subject: 'thread', eventType: 'turn-item.updated', entityId: 'item' };
   const pages = async (changes, options = {}, through) => {
     const history = {}, queries = [];
-    const read = extra => Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')], message: rows }, false, false, extra),
+    const read = extra => Effect.runPromise(readThreadOnce(sourceFor('lead', { thread: [appThread('lead')], message: rows }, false, false, extra),
       'lead', undefined, history));
     await read({ changes: [created] });
     if (through !== undefined) history.messages = { ...history.messages, through };
@@ -2191,7 +2231,7 @@ test('turn-item replay deduplicates page overlap and reports a missing continuat
     'turn-item': [fileItem('first', 'root', { fileName: 'first.ts' }),
       fileItem('second', 'root', { fileName: 'second.ts' })] };
   let first;
-  const read = (lastPage) => Effect.runPromise(readThread(sourceFor('lead', records, false, false, {
+  const read = (lastPage) => Effect.runPromise(readThreadOnce(sourceFor('lead', records, false, false, {
     reads,
     queryPage: ({ turnItemFilter, cursor }, page) => {
       if (turnItemFilter !== 'file-changes') return page;
@@ -2314,7 +2354,7 @@ test('overlapping live and truncated history headers hydrate each delegate once'
   const reads = [];
   const subagent = Array.from({ length: 210 }, (_, i) =>
     subagentRecord(i, i < 2 || i >= 200 ? 'running' : 'completed', null));
-  const summary = await Effect.runPromise(readThread(sourceFor('lead', {
+  const summary = await Effect.runPromise(readThreadOnce(sourceFor('lead', {
     thread: [appThread('lead')], node: [executionNode('root', 'root_turn', null)], subagent,
   }, false, false, { reads }), 'lead'));
   const ids = reads.filter(read => read.kind === 'subagent').map(read => read.id);
@@ -2368,11 +2408,11 @@ test('delegate records are read again for a new revision', async () => {
       return Effect.map(fixture.readRecord({ ...request, revision: 'core:2:1' }), record => ({ ...record, revision }));
     },
   };
-  const first = await Effect.runPromise(readThread(source, 'lead'));
+  const first = await Effect.runPromise(readThreadOnce(source, 'lead'));
   assert.equal(first.actors.find(actor => actor.name === subagent[0].title)?.status, 'running');
   subagent[0] = { ...subagent[0], title: 'Updated delegate' };
   revision = 'core:2:3';
-  const second = await Effect.runPromise(readThread(source, 'lead'));
+  const second = await Effect.runPromise(readThreadOnce(source, 'lead'));
   assert.equal(second.actors.find(actor => actor.name === 'Updated delegate')?.status, 'running');
   assert.equal(reads.filter(read => read.kind === 'subagent' && read.id === 'child-0').length, 2);
 });
@@ -2416,7 +2456,7 @@ test('large file item bodies are omitted after a bounded source read', async () 
   const items = Array.from({ length: 7 }, (_, i) => fileItem('large-edit-' + i, 'root', {
     fileName: 'src/' + i + '.ts', diffStr: 'x'.repeat(120000),
   }));
-  const summary = await Effect.runPromise(readThread(sourceFor('lead', {
+  const summary = await Effect.runPromise(readThreadOnce(sourceFor('lead', {
     node: [executionNode('root', 'root_turn', null)], 'turn-item': items,
   }, false, false, { reads }), 'lead'));
   assert.equal(summary.actors[0].files.length, 4);
@@ -2946,7 +2986,7 @@ test('the terminal history read limit bounds a thread with large command results
   const items = Array.from({ length: 7 }, (_, i) => fileItem('large-tool-' + i, 'done', {
     type: 'command_execution', input: 'pwd', output: 'x'.repeat(120000),
   }));
-  const summary = await Effect.runPromise(readThread(sourceFor('lead', { node, 'turn-item': items }, false, false,
+  const summary = await Effect.runPromise(readThreadOnce(sourceFor('lead', { node, 'turn-item': items }, false, false,
     { reads }), 'lead'));
   assert.equal(summary.actors[0].tools.length, 4);
   assert.match(summary.gaps.join(' '), /tool history exceeded the source read limit/);
@@ -3113,4 +3153,124 @@ test('partial or contradictory compaction metadata yields a coverage gap without
     assert.deepEqual(summary.gaps, ['The latest compaction status could not be established.']);
     assert.ok(reads.every(row => row.kind !== 'turn-item'));
   }
+});
+
+/** Counts every call that a thread read makes to its host. */
+function counted(source, calls) {
+  const count = (method, read) => Effect.suspend(() => { calls.push(method); return read; });
+  return Object.fromEntries(Object.entries(source).map(([method, read]) => [method, method === 'readWorkspace'
+    ? count(method, read) : (...args) => count(method, read(...args))]));
+}
+
+/** An idle thread of 640 records: 20 runs, 200 calls, 60 edits, 30 delegates, 68 messages and their nodes. */
+function longThread() {
+  const at = Array.from({ length: 20 }, (_, i) => 'run-' + i);
+  const node = (id, kind, parent, run) => ({ ...executionNode(id, kind, parent), rootNodeId: run + '-root', runId: run, status: 'completed' });
+  const calls = Array.from({ length: 200 }, (_, i) => ({ id: 'call-' + i, run: at[i % 20] }));
+  const change = (eventType, entityId) => ({ subject: 'thread', eventType, entityId });
+  const records = {
+    thread: [appThread('lead')],
+    run: at.map((id, i) => ({ id, threadId: 'lead', ordinal: i + 1, providerInstanceId: i % 2 ? 'codex' : 'claude',
+      modelSelection: { instanceId: 'codex', model: 'fixture' }, providerThreadId: null, userMessageId: 'message-' + i,
+      rootNodeId: id + '-root', activeAttemptId: null, status: 'completed', requestedAt: timestamp, startedAt: timestamp,
+      completedAt: timestamp, checkpointId: null, contextHandoffId: null })),
+    node: [...at.map(id => node(id + '-root', 'root_turn', null, id)),
+    ...calls.map(({ id, run }) => node(id + '-node', 'tool_call', run + '-root', run)),
+    ...at.flatMap(id => [0, 1].map(i => node(id + '-step-' + i, 'todo_list', id + '-root', id)))],
+    'turn-item': [...calls.map(({ id, run }, i) => fileItem(id, id + '-node', { runId: run, type: 'command_execution', input: 'pnpm test', exitCode: 0,
+      output: '\u{1f333}'.repeat(i === 5 ? 140_000 : i % 10 ? 1500 : 20_000) })),
+    ...Array.from({ length: 60 }, (_, i) => fileItem('edit-' + i, at[i % 20] + '-root', { runId: at[i % 20], fileName: `src/${i}.ts` })),
+    fileItem('compaction', at[0] + '-root', { runId: at[0], type: 'compaction', driver: 'codex', summary: 'Compacted' })],
+    subagent: Array.from({ length: 30 }, (_, i) => ({ ...subagentRecord(i, 'completed'), runId: at[i % 20], parentNodeId: at[i % 20] + '-root' })),
+    message: Array.from({ length: 68 }, (_, i) => messageReceipt('message-' + i)),
+  };
+  // The provider changed after this work, so each run record has to name its own.
+  const checkoutChanges = [change('thread.created', 'lead'), ...at.map(id => change('run.created', id)),
+    ...records['turn-item'].map(({ id }) => change('turn-item.updated', id)), change('thread.provider-switched', 'lead')];
+  return { records, options: { checkoutChanges } };
+}
+
+test('a long thread takes at most 25 calls to a host with batches, and reads the same', async () => {
+  const { records, options } = longThread();
+  assert.equal(Object.values(records).flat().length, 640);
+  const source = sourceFor('lead', records, false, false, options);
+  const single = [], batched = [];
+  const summary = await Effect.runPromise(readThreadOnce(counted(batchHost(source), batched), 'lead'));
+  assert.deepEqual(summary, await Effect.runPromise(readThreadOnce(counted(source, single), 'lead')));
+  assert.equal(summary.actors[0].files.length, 60);
+  assert.deepEqual(new Set(summary.actors[0].tools.map(row => row.provider)), new Set(['claude', undefined]));
+  assert.ok(summary.gaps.includes('Some tool history exceeded the source read limit.'));
+  assert.ok(batched.length <= 25, `${batched.length} calls instead of ${single.length}`);
+  assert.ok(!batched.includes('readRecord') && !single.includes('readRecords'));
+});
+
+test('a record that a batch leaves out is asked for again, read in slices or reported missing', async () => {
+  const thread = appThread('lead');
+  const node = [executionNode('root', 'root_turn', null), ...['a', 'b', 'c'].map(id => executionNode(id, 'tool_call', 'root'))];
+  const edits = ['a', 'b', 'c'].map(id => fileItem('edit-' + id, id, { fileName: `src/${id}.ts` }));
+  const read = async (omit, records = { thread: [thread], node, 'turn-item': edits }, options = {}) => {
+    const batches = [], reads = [];
+    const source = sourceFor('lead', records, false, false, { ...options, reads });
+    const expected = await Effect.runPromise(readThreadOnce(source, 'lead').pipe(Effect.result));
+    reads.length = 0;
+    const host = batchHost(sourceFor('lead', records, false, false, options), (batch, query) => {
+      batches.push(query);
+      const left = row => omit?.(row.id, query.ids);
+      return { ...batch, records: batch.records.filter(row => !left(row)),
+        omitted: [...batch.omitted, ...batch.records.filter(left).map(row => ({ id: row.id, reason: left(row) }))] };
+    });
+    const actual = await Effect.runPromise(readThreadOnce({ ...host, readRecord: source.readRecord }, 'lead').pipe(Effect.result));
+    return { expected, actual, batches: batches.filter(({ kind }) => kind === 'turn-item').map(({ ids }) => ids), reads };
+  };
+  const same = ({ expected, actual }) => {
+    assert.ok(Result.isSuccess(expected));
+    assert.deepEqual(actual.success, expected.success);
+  };
+  // Only the first record of each call fits.
+  const budget = await read((id, ids) => id !== ids[0] && 'budget');
+  same(budget);
+  assert.deepEqual(budget.batches, [['edit-a', 'edit-b', 'edit-c'], ['edit-b', 'edit-c'], ['edit-c']]);
+  assert.deepEqual(budget.reads, []);
+
+  const large = await read(id => id === 'edit-b' && 'too-large');
+  same(large);
+  assert.deepEqual(new Set(large.reads.map(({ id }) => id)), new Set(['edit-b']));
+
+  const listed = { queryPage: ({ kind, turnItemFilter }, page) => turnItemFilter !== 'file-changes' ? page
+    : { ...page, items: [...page.items, { id: 'gone', runId: 'run', characters: 500 }] } };
+  const missing = await read(undefined, undefined, listed);
+  same(missing);
+  assert.ok(missing.actual.success.gaps.includes('Some file history records were unavailable.'));
+  assert.deepEqual(missing.reads, []);
+});
+
+test('ancestors stop at the same record with and without batches', async () => {
+  const chain = name => Array.from({ length: 45 }, (_, i) => ({ ...executionNode(name + i, 'todo_list', i === 44 ? 'root' : name + (i + 1)), status: 'completed' }));
+  const names = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const records = { thread: [appThread('lead')], node: [executionNode('root', 'root_turn', null), ...names.flatMap(chain)],
+    'turn-item': names.map(name => fileItem('edit-' + name, name + 0, { fileName: `src/${name}.ts` })) };
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', records), 'lead'));
+  assert.ok(summary.gaps.includes('Some ancestors exceed the display limit.'));
+  assert.ok(summary.actors[0].files.length > 0 && summary.actors[0].files.length < names.length);
+});
+
+test('a batch from another revision or with the wrong records fails the thread', async () => {
+  const records = { thread: [appThread('lead')], node: [executionNode('root', 'root_turn', null)],
+    'turn-item': ['a', 'b'].map(id => fileItem('edit-' + id, 'root', { fileName: `src/${id}.ts` })) };
+  const read = change => Effect.runPromise(readThreadOnce(batchHost(sourceFor('lead', records),
+    (batch, { kind }) => kind === 'turn-item' ? change(batch) : batch), 'lead'));
+  const [first, second] = [0, 1].map(i => batch => batch.records[i]);
+  for (const [reason, change] of [
+    ['stale', batch => ({ ...batch, revision: 'core:3:1' })],
+    ['internal', batch => ({ ...batch, records: [first(batch)] })],
+    ['internal', batch => ({ ...batch, records: [first(batch), first(batch), second(batch)] })],
+    ['internal', batch => ({ ...batch, records: [first(batch), { ...second(batch), id: 'edit-foreign' }] })],
+    ['internal', batch => ({ ...batch, omitted: [{ id: 'edit-a', reason: 'not-found' }] })],
+    ['internal', batch => ({ ...batch, records: [], omitted: batch.records.map(({ id }) => ({ id, reason: 'budget' })) })],
+    ['internal', batch => ({ ...batch, records: batch.records.map(row => ({ ...row, json: row.json.slice(0, -1) })) })],
+  ]) await assert.rejects(read(change), { reason });
+  // Two bodies under each other's IDs are not the records that were asked for.
+  const swapped = await read(batch => ({ ...batch, records: [{ ...first(batch), id: 'edit-b' }, { ...second(batch), id: 'edit-a' }] }));
+  assert.equal(swapped.actors[0].files, undefined);
+  assert.ok(swapped.gaps.includes('Some file history records did not match their source identity.'));
 });
