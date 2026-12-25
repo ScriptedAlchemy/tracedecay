@@ -4,7 +4,6 @@ use serde_json::Value;
 use tracedecay_code_extraction::{ImportModuleKindV1, ImportNamespaceV1};
 use tracedecay_code_index::{
     chunks::{CodeIndexImportEvidenceV1, content_digest},
-    graph_projection::UnresolvedCallerGapsV1,
     production::{
         CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexProductionErrorV1,
         CodeIndexPublishedGenerationV1, SEALED_GENERATION_FORMAT_REVISION_V1,
@@ -14,11 +13,10 @@ use tracedecay_domain::{
     CodeSnapshotFileV1, EdgeAuthorityV1, FileOccurrenceId, LanguageId, RelationEdgeKindV1,
     SnapshotFileDispositionV1, SourceSpan, SymbolOccurrenceId, UnmodeledImportShapeV1,
 };
-use tracedecay_graph_db::NeverCancelled;
 
 use crate::{
     production_orchestration::{ActiveControl, applying_owner, request_with_source},
-    support::{PartitionedSealV1, cold_generation, id},
+    support::{PartitionedSealV1, cold_generation, id, unbound_calls_naming},
 };
 
 const FIRST_SOURCE: &str = concat!(
@@ -1728,18 +1726,12 @@ fn rust_calls_bind_through_block_globs_and_inline_module_uses() {
         resolved_callers(&generation, &only_in_n),
         Vec::<&str>::new()
     );
-    let reader = crate::typescript_module_resolution::reader(&generation);
     let gaps = |target: &SymbolOccurrenceId| {
-        reader
-            .unresolved_caller_gaps(std::slice::from_ref(target), None, Arc::new(NeverCancelled))
-            .expect("unresolved caller gaps")
+        unbound_calls_naming(&generation, std::slice::from_ref(target))
+            .into_iter()
+            .map(|call| call.unmodeled_import)
+            .collect::<Vec<_>>()
     };
-    assert_eq!(
-        gaps(&only_in_n),
-        UnresolvedCallerGapsV1 {
-            exact_target_unavailable: false,
-            unmodeled_imports: [UnmodeledImportShapeV1::BlockGlob].into(),
-        }
-    );
-    assert_eq!(gaps(&g), UnresolvedCallerGapsV1::default());
+    assert_eq!(gaps(&only_in_n), [Some(UnmodeledImportShapeV1::BlockGlob)]);
+    assert!(gaps(&g).is_empty());
 }

@@ -16,10 +16,6 @@ use tracedecay_code_index::{
     capabilities::expected_seal_digest,
     chunks::{CodeIndexImportEvidenceV1, ExtractionAdmittedCodeSearchChunkV1, content_digest},
     clones::{CloneBodyEligibilityV1, CloneBodyOccurrenceV1},
-    graph_projection::{
-        CODE_GRAPH_PROJECTOR_REVISION, CodeGraphProjectionError, SealedCodeGraphRowsError,
-        code_graph_projection_identity,
-    },
     production::{
         CodeIndexAtomicPublicationPort, CodeIndexBuildRequestV1, CodeIndexCapturedFileV1,
         CodeIndexExecutionControlV1, CodeIndexGenerationScopeV1, CodeIndexInterruptionV1,
@@ -48,7 +44,6 @@ use tracedecay_domain::{
     SnapshotFileDispositionV1, SymbolOccurrenceId, TestAttributionEvidenceClassV1, TreeId,
     UtcMicros, WorktreeId,
 };
-use tracedecay_graph_db::{GraphDbError, GraphNamespace, GraphProjectorRevision};
 
 use crate::support::{
     PartitionedSealV1, RUST_SOURCE, cold_generation, id, memory_operation, read_pack_bytes,
@@ -858,7 +853,6 @@ fn sealed_parent_reuse_preserves_byte_exact_generation_and_foreign_identity() {
     assert_eq!(reused.cold_reason(), None);
     assert_eq!(reused_owner.retained_parse_stats().full_extractions, 0);
     assert_eq!(reused_owner.retained_parse_stats().initial_parses, 0);
-    assert_eq!(reused.lane_digest(), source.lane_digest());
     let reused_manifest: serde_json::Value =
         serde_json::from_slice(reused.manifest_bytes()).expect("successor partitioned manifest");
     assert_eq!(
@@ -1492,142 +1486,6 @@ fn sealed_store_drops_whitespace_only_window_chunks() {
 }
 
 #[test]
-fn published_graph_manifest_projects_files_chunks_symbols_and_replays_byte_identically() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let generation = owner
-        .build_and_publish(request("file.graph-projection", 1_250_000), &ActiveControl)
-        .expect("generation publishes");
-    let generation = store.generation(&generation);
-    let projector_revision =
-        GraphProjectorRevision::try_from(CODE_GRAPH_PROJECTOR_REVISION.to_owned())
-            .expect("projector revision");
-    let projection =
-        code_graph_projection_identity(GraphNamespace::new("code-graph-test").expect("namespace"))
-            .expect("projection identity");
-    let sealed = PartitionedSealV1::of(&generation);
-    let manifest = sealed.graph_manifest(projection.clone(), &projector_revision);
-
-    let label_count = |label: &str| {
-        manifest
-            .entities
-            .iter()
-            .filter(|entity| {
-                entity
-                    .labels
-                    .iter()
-                    .any(|candidate| candidate.as_str() == label)
-            })
-            .count()
-    };
-    assert_eq!(label_count("CodeFile"), generation.snapshot().files.len());
-    assert_eq!(
-        label_count("CodeSymbol"),
-        generation.symbols().symbols.len()
-    );
-    // Chunks bind symbols but are not graph rows: no reader addresses one
-    // through the graph, and a symbol's binding already names its chunk.
-    assert_eq!(label_count("CodeChunk"), 0);
-    assert!(
-        manifest
-            .relations
-            .iter()
-            .any(|relation| { relation.kind.as_str() == "CodeFileContainsSymbol" })
-    );
-    assert!(
-        manifest
-            .relations
-            .iter()
-            .all(|relation| { relation.kind.as_str() != "CodeChunkDescribesSymbol" })
-    );
-    assert!(
-        manifest.entities.len() < generation.chunks().chunks().len(),
-        "the graph must not scale with the chunk count"
-    );
-
-    // The restored generation reseals to the same segments, so its graph is
-    // the same rows and the same recovered digest.
-    let replayed =
-        PartitionedSealV1::of(&sealed.restored()).graph_manifest(projection, &projector_revision);
-    assert_eq!(manifest, replayed);
-    assert_eq!(
-        manifest
-            .expected_recovered_digest(&|| Ok(()))
-            .expect("original projection digest"),
-        replayed
-            .expected_recovered_digest(&|| Ok(()))
-            .expect("replayed projection digest")
-    );
-}
-
-/// A graph build interrupted mid-stream answers the typed interruption and
-/// publishes nothing, and the same seal then builds in full: the build reads
-/// its segments item by item, so an expired request stops it between reads.
-#[test]
-fn an_interrupted_graph_build_fails_typed_and_the_next_build_completes() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let generation = owner
-        .build_and_publish(request("file.graph-interrupt", 1_260_000), &ActiveControl)
-        .expect("generation publishes");
-    let generation = store.generation(&generation);
-    let projector_revision =
-        GraphProjectorRevision::try_from(CODE_GRAPH_PROJECTOR_REVISION.to_owned())
-            .expect("projector revision");
-    let projection = code_graph_projection_identity(
-        GraphNamespace::new("code-graph-interrupt").expect("namespace"),
-    )
-    .expect("projection identity");
-    let sealed = PartitionedSealV1::of(&generation);
-
-    let checks = Cell::new(0usize);
-    let interrupted = sealed
-        .graph_manifest_checked(projection.clone(), &projector_revision, &|| {
-            checks.set(checks.get() + 1);
-            if checks.get() > 3 {
-                Err(GraphDbError::DeadlineExceeded)
-            } else {
-                Ok(())
-            }
-        })
-        .expect_err("a deadline mid-build fails the build");
-    assert!(
-        matches!(
-            interrupted,
-            SealedCodeGraphRowsError::Projection(CodeGraphProjectionError::DeadlineExceeded)
-        ),
-        "unexpected interruption: {interrupted:?}"
-    );
-
-    let complete_checks = Cell::new(0usize);
-    let complete = sealed
-        .graph_manifest_checked(projection, &projector_revision, &|| {
-            complete_checks.set(complete_checks.get() + 1);
-            Ok(())
-        })
-        .expect("an uninterrupted build completes");
-    assert_eq!(
-        complete
-            .entities
-            .iter()
-            .filter(|entity| entity
-                .labels
-                .iter()
-                .any(|label| label.as_str() == "CodeFile"))
-            .count(),
-        generation.snapshot().files.len()
-    );
-    assert!(
-        complete_checks.get() > complete.entities.len(),
-        "a build checks for interruption per row ({} checks over {} entities)",
-        complete_checks.get(),
-        complete.entities.len()
-    );
-}
-
-#[test]
 fn sealed_generation_validation_is_memoized_but_decode_stays_fail_closed() {
     let store = SharedPublicationStore::default();
     let mut owner =
@@ -1818,7 +1676,7 @@ fn verified_content_addressed_lexical_source_resumes_from_a_persisted_cursor() {
     let retained_layout_bytes = initial.retained_layout_bytes();
     assert!(
         retained_layout_bytes > std::mem::size_of::<u64>() * 4
-            && retained_layout_bytes < sealed.byte_len() / 7,
+            && retained_layout_bytes < sealed.byte_len() / 3,
         "source layout must count retained file positions while staying compact"
     );
     let first = match initial
@@ -3335,7 +3193,7 @@ fn partitioned_codec_fixture_with_parent() -> (
 
 // The sealed generation revision is part of the authenticated manifest payload.
 const PARTITIONED_FORMAT_STATE_DIGEST: &str =
-    "sha256:592be0f79130eed0a0d7d87812db1165b87b8ca02def3465f2022cf8a7125b18";
+    "sha256:581556c51c00bbec3205d90bd95133ae2fdb80cb2c58f928c931ef98ac6e11e5";
 
 #[test]
 fn admitted_partitioned_source_refuses_before_decode_and_releases_parse_workspace() {
@@ -3505,46 +3363,6 @@ const PARTITIONED_FORMAT_SEGMENTS: &[(&str, u64)] = &[
         1_858,
     ),
     (
-        "sha256:d9a3da7c730fc4958e219d5e7921b645f7e6731c6ce9d22dc9f3f622fe768ea1",
-        3_984,
-    ),
-    (
-        "sha256:0a5746563e2465439f54069e2dccc4972170d206bd5420a8955a3ebb863e9a51",
-        1_329,
-    ),
-    (
-        "sha256:273097cb57adc4f92277d3e1238825105adf9a23bd4494a43d5cda0bee510e51",
-        1_338,
-    ),
-    (
-        "sha256:40e0101a2244ae4d1a6232d909356b8577bb3606b95575dee2639fd65eb6213e",
-        1_338,
-    ),
-    (
-        "sha256:82df89e24eb0771ca1c6c31d05c262d1b971356e2ab26bf876eefc1c501edca8",
-        1_338,
-    ),
-    (
-        "sha256:84ad00e4dd24d6f67d4a2fa8379aefdeaf94c5fe3b525d7e4e0048e4e9ac700b",
-        1_338,
-    ),
-    (
-        "sha256:ffe8998ec315fd8954d2f0e5c05f56e6e5403afbb7c2a02882a60a9ffd3dcce2",
-        1_338,
-    ),
-    (
-        "sha256:f4ccf95c125276ed143d69c9d478f91ceb4107d8fb5c8bb1801cda81d8e4eaf1",
-        1_338,
-    ),
-    (
-        "sha256:a45cee5d0ac5b5e2da64db826421b5b414d7c96a75a18f68b71dc1a9fcbc2f04",
-        1_338,
-    ),
-    (
-        "sha256:e303343adb9c31758c787fe148e8e88cff01d183e26650d682a7013dbd042187",
-        1_370,
-    ),
-    (
         "sha256:4ae2068fdf1dc444f1c34af2f270d0ce1313e6acef3a4c4cc2e797469796be7a",
         2_565,
     ),
@@ -3640,17 +3458,6 @@ fn partitioned_codec_has_stable_bytes_and_round_trips() {
     );
     let identities = CodeIndexPublishedGenerationV1::partitioned_segment_identities(&manifest)
         .expect("partitioned segment identities parse");
-    let graph_page_digests = envelope["generation"]["code_graph_pages"]
-        .as_array()
-        .expect("code graph page descriptors")
-        .iter()
-        .map(|page| {
-            page["page_digest"]
-                .as_str()
-                .expect("code graph page digest")
-                .to_owned()
-        })
-        .collect::<BTreeSet<_>>();
     let index = &envelope["generation"]["resolution_index"];
     let resolution_index_digests = index["definitions"]
         .as_array()
@@ -3853,10 +3660,6 @@ fn partitioned_codec_has_stable_bytes_and_round_trips() {
     )
     .expect("partitioned bytes decode");
     assert!(
-        segment_reads.borrow().is_disjoint(&graph_page_digests),
-        "text decode must leave independently served graph pages untouched"
-    );
-    assert!(
         segment_reads
             .borrow()
             .is_disjoint(&resolution_index_digests),
@@ -3865,14 +3668,12 @@ fn partitioned_codec_has_stable_bytes_and_round_trips() {
     let eagerly_decoded_digests = identities
         .iter()
         .map(|identity| identity.digest.as_str().to_owned())
-        .filter(|digest| {
-            !graph_page_digests.contains(digest) && !resolution_index_digests.contains(digest)
-        })
+        .filter(|digest| !resolution_index_digests.contains(digest))
         .collect::<BTreeSet<_>>();
     assert_eq!(
         *segment_reads.borrow(),
         eagerly_decoded_digests,
-        "decode must read every segment but graph pages and resolution index pages"
+        "decode must read every segment but resolution index pages"
     );
     let largest_file_segment = largest_file_segment.get();
     assert_eq!(
@@ -3976,9 +3777,8 @@ fn partitioned_codec_has_stable_bytes_and_round_trips() {
             flip,
             &mut |_| Ok(()),
         );
-        if graph_page_digests.contains(*corrupted) || resolution_index_digests.contains(*corrupted)
-        {
-            decoded.expect("text decode must not read a graph or resolution index page");
+        if resolution_index_digests.contains(*corrupted) {
+            decoded.expect("text decode must not read a resolution index page");
         } else {
             decoded.expect_err("a consumed corrupt segment must fail text decode");
         }
@@ -4488,8 +4288,7 @@ fn partitioned_encode_publishes_only_the_edited_file_segment() {
                 published_files.push((digest.as_str().to_owned(), bytes.len()));
             }
             SealedGenerationSegmentPublicationV1::FileEvidence { .. }
-            | SealedGenerationSegmentPublicationV1::ResolutionIndex { .. }
-            | SealedGenerationSegmentPublicationV1::CodeGraphPage { .. } => {}
+            | SealedGenerationSegmentPublicationV1::ResolutionIndex { .. } => {}
             SealedGenerationSegmentPublicationV1::GenerationEvidencePage {
                 page_ordinal, ..
             } => {

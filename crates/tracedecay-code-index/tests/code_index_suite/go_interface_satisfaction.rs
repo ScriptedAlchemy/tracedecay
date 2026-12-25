@@ -10,13 +10,11 @@ use tracedecay_code_index::production::{
     CodeIndexProductionOwnerV1, CodeIndexPublishedGenerationV1,
 };
 use tracedecay_domain::{RelationEdgeKindV1, SymbolOccurrenceId};
-use tracedecay_graph_db::NeverCancelled;
 
 use crate::{
     cross_file_import_calls::{fixture_files, fixture_tree_request, publish_fixture_tree},
     production_orchestration::{ActiveControl, SharedPublicationStore, config},
-    support::{PartitionedSealV1, cold_generation},
-    typescript_module_resolution::reader,
+    support::{PartitionedSealV1, cold_generation, unbound_calls_naming},
 };
 
 const FIXTURE_ROOT: &str = "../tracedecay-code-extraction/fixtures/go-satisfaction";
@@ -63,12 +61,11 @@ fn occurrence(
 }
 
 fn undecided(generation: &CodeIndexPublishedGenerationV1, interface: &str) -> bool {
-    reader(generation)
-        .has_undecided_implementors(
-            &[occurrence(generation, interface)],
-            Arc::new(NeverCancelled),
-        )
-        .expect("implementor gaps read")
+    let interface = occurrence(generation, interface);
+    generation
+        .unresolved_calls()
+        .iter()
+        .any(|gap| gap.from_occurrence == interface && gap.kind == RelationEdgeKindV1::Implements)
 }
 
 /// Publishes the fixture, then `edits` as one increment over it (a path
@@ -184,9 +181,7 @@ fn go_satisfaction_edges_leave_callers_coverage_alone() {
     let generation = published();
     let rows = occurrence(&generation, "io/reader.go::Rows");
     assert!(
-        !reader(&generation)
-            .has_unresolved_callers(&[rows], None, Arc::new(NeverCancelled))
-            .expect("caller gaps read"),
+        unbound_calls_naming(&generation, &[rows]).is_empty(),
         "an implementor gap is not an unresolved call"
     );
 }

@@ -19,7 +19,7 @@ default = ["lite", "medium", "full"]
 lite = ["tracedecay-code-extraction/lite", "lang-markdown", "lang-json", "lang-toml"]
 medium = ["tracedecay-code-extraction/medium"]
 full = ["tracedecay-code-extraction/full", "lang-markdown"]
-test-helpers = ["tracedecay-graph-db/test-helpers"]
+test-helpers = []
 # Cargo requires these aliases at this public package boundary so downstream
 # crates can still select one language at a time. The extraction crate owns
 # which aliases each aggregate tier enables.
@@ -64,8 +64,6 @@ lang-lean = ["tracedecay-code-extraction/lang-lean"]
 
 [dependencies]
 flate2.workspace = true
-miniz_oxide.workspace = true
-base64.workspace = true
 hex.workspace = true
 rayon.workspace = true
 serde = { workspace = true, features = ["derive", "rc"] }
@@ -75,7 +73,6 @@ thiserror.workspace = true
 toml.workspace = true
 tracedecay-code-extraction = { path = "../tracedecay-code-extraction", default-features = false }
 tracedecay-domain = { path = "../tracedecay-domain" }
-tracedecay-graph-db = { path = "../tracedecay-graph-db" }
 tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 tracing.workspace = true
 
@@ -87,7 +84,6 @@ criterion.workspace = true
 ignore = "0.4"
 tempfile.workspace = true
 tracedecay-code-extraction = { path = "../tracedecay-code-extraction", default-features = false, features = ["lite", "test-helpers"] }
-tracedecay-graph-db = { path = "../tracedecay-graph-db", features = ["test-helpers"] }
 tree-sitter.workspace = true
 
 [[bench]]

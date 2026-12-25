@@ -583,12 +583,7 @@ impl CodeIndexPreparationPort for MemoryCodeIndexPreparationV1 {
             }
             SealedGenerationSegmentPublicationV1::File { digest, bytes }
             | SealedGenerationSegmentPublicationV1::FileEvidence { digest, bytes }
-            | SealedGenerationSegmentPublicationV1::ResolutionIndex { digest, bytes }
-            | SealedGenerationSegmentPublicationV1::CodeGraphPage {
-                page_digest: digest,
-                bytes,
-                ..
-            } => {
+            | SealedGenerationSegmentPublicationV1::ResolutionIndex { digest, bytes } => {
                 if ManifestDigest::from_sha256_bytes(&Sha256::digest(bytes))
                     .map_err(|error| Self::unavailable(&error.to_string()))?
                     != *digest
@@ -1154,7 +1149,7 @@ mod tests {
     use super::*;
     use crate::production::sparse_differential_tests::publish;
     use crate::production::worker_tests::{
-        decoded_generation, worker_config, worker_request_with_source,
+        decoded_generation, sealed_rows, worker_config, worker_request_with_source,
     };
     use crate::production::{CodeIndexInterruptionV1, CodeIndexProductionOwnerV1};
 
@@ -1345,7 +1340,7 @@ mod tests {
                 cold.metadata().generation_statistics(),
             );
             if edited.cold_reason().is_none() {
-                assert_eq!(edited.lane_digest(), cold.lane_digest());
+                assert_eq!(sealed_rows(&edited), sealed_rows(&cold));
             }
             let active_generation = edited.manifest().generation_id.clone();
             let retained = successor

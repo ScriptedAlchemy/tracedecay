@@ -12,6 +12,19 @@ use tracedecay_domain::{
 
 use super::*;
 
+/// The content identity and file segments a build sealed. A cold and an
+/// incremental build of one tree agree on them. Their evidence rows differ,
+/// because only the incremental build continues a lineage.
+pub(crate) fn sealed_rows(build: &CodeIndexPublishedBuildV1) -> (String, Vec<ManifestDigest>) {
+    let sealed = partitioned_codec::parse_partitioned_manifest(build.manifest_bytes())
+        .expect("sealed manifest parses");
+    let segments = sealed.file_segments.iter().map(|row| &row.segment_digest);
+    (
+        sealed.snapshot.content_identity.to_string(),
+        segments.cloned().collect(),
+    )
+}
+
 pub(super) type WorkerPublicationStore = MemorySealedPublicationStoreV1;
 
 pub(super) fn decoded_generation(
@@ -435,7 +448,6 @@ fn cold_finalization_denies_before_emitting_and_preserves_sealed_wire_bytes() {
         coverage: parsed.coverage,
         capability: &parsed.capability,
         generation_evidence: &parsed.generation_evidence,
-        code_graph_pages: &parsed.code_graph_pages,
         resolution_index: &parsed.resolution_index,
     };
     assert!(
@@ -1012,7 +1024,7 @@ fn unchanged_successor_carries_every_parent_segment() {
         .expect("unchanged successor");
 
     assert_eq!(next.cold_reason(), None);
-    assert_eq!(next.lane_digest(), first.lane_digest());
+    assert_eq!(sealed_rows(&next), sealed_rows(&first));
     assert_eq!(owner.retained_parse_stats().full_extractions, extractions);
     assert_eq!(
         next.projection().request().changes.reused_count,

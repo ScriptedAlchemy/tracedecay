@@ -9,7 +9,6 @@ mod cross_file_import_calls;
 mod deterministic_extraction;
 mod generations;
 mod go_interface_satisfaction;
-mod graph_projection_publication;
 mod ignored_source_admissions;
 mod import_evidence;
 mod language_registry;

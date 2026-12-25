@@ -240,17 +240,6 @@ pub(super) struct PartitionedGenerationEvidenceDescriptorV1 {
     pub(super) pages: Vec<PartitionedEvidencePageDescriptorV1>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PartitionedCodeGraphPageDescriptorV1 {
-    pub(crate) file_key: u32,
-    pub(crate) file_occurrence_id: FileOccurrenceId,
-    pub(crate) logical_path: String,
-    pub(crate) page_digest: ManifestDigest,
-    pub(crate) size_bytes: u64,
-    pub(crate) build_footprint: super::graph_page_store::CodeGraphPageBuildFootprintV1,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SealedGenerationSegmentIdentityV1 {
     pub digest: ManifestDigest,
@@ -702,11 +691,6 @@ pub enum SealedGenerationSegmentPublicationV1<'a> {
         digest: &'a ManifestDigest,
         bytes: &'a [u8],
     },
-    CodeGraphPage {
-        file_key: u32,
-        page_digest: &'a ManifestDigest,
-        bytes: &'a [u8],
-    },
     GenerationEvidencePage {
         page_ordinal: u32,
         page_digest: &'a ManifestDigest,
@@ -769,7 +753,6 @@ fn canonicalize_segment_identities(
 fn content_segment_identity_fields<'a>(
     files: &'a [PartitionedFileSegmentDescriptorV1],
     file_evidence: &'a [PartitionedFileEvidenceDescriptorV1],
-    graph_pages: &'a [PartitionedCodeGraphPageDescriptorV1],
     resolution: &'a PartitionedResolutionIndexDescriptorV1,
 ) -> impl Iterator<Item = (&'a ManifestDigest, u64)> + 'a {
     files
@@ -781,11 +764,6 @@ fn content_segment_identity_fields<'a>(
                 .map(|segment| (&segment.segment_digest, segment.segment_size_bytes)),
         )
         .chain(
-            graph_pages
-                .iter()
-                .map(|page| (&page.page_digest, page.size_bytes)),
-        )
-        .chain(
             resolution
                 .segments()
                 .map(|segment| (&segment.segment_digest, segment.segment_size_bytes)),
@@ -795,15 +773,11 @@ fn content_segment_identity_fields<'a>(
 pub(super) fn content_segment_identities(
     files: &[PartitionedFileSegmentDescriptorV1],
     file_evidence: &[PartitionedFileEvidenceDescriptorV1],
-    graph_pages: &[PartitionedCodeGraphPageDescriptorV1],
     resolution: &PartitionedResolutionIndexDescriptorV1,
 ) -> Result<Vec<SealedGenerationSegmentIdentityV1>, CodeIndexProductionErrorV1> {
-    let capacity =
-        content_segment_identity_fields(files, file_evidence, graph_pages, resolution).count();
+    let capacity = content_segment_identity_fields(files, file_evidence, resolution).count();
     let mut segments = Vec::with_capacity(capacity);
-    for (digest, size_bytes) in
-        content_segment_identity_fields(files, file_evidence, graph_pages, resolution)
-    {
+    for (digest, size_bytes) in content_segment_identity_fields(files, file_evidence, resolution) {
         digest
             .validate()
             .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
@@ -928,7 +902,6 @@ pub(super) struct PartitionedPublishedGenerationRefV1<'a> {
     pub(super) coverage: CoverageSummaryV1,
     pub(super) capability: &'a CodeIndexCapabilityManifestV1,
     pub(super) generation_evidence: &'a PartitionedGenerationEvidenceDescriptorV1,
-    pub(super) code_graph_pages: &'a [PartitionedCodeGraphPageDescriptorV1],
     pub(super) resolution_index: &'a PartitionedResolutionIndexDescriptorV1,
 }
 
@@ -951,7 +924,6 @@ pub(super) struct PartitionedPublishedGenerationV1 {
     pub(super) coverage: CoverageSummaryV1,
     pub(super) capability: CodeIndexCapabilityManifestV1,
     pub(super) generation_evidence: PartitionedGenerationEvidenceDescriptorV1,
-    pub(super) code_graph_pages: Vec<PartitionedCodeGraphPageDescriptorV1>,
     pub(super) resolution_index: PartitionedResolutionIndexDescriptorV1,
 }
 
@@ -998,8 +970,6 @@ struct PartitionedSegmentIdentityGenerationV1 {
     #[serde(default)]
     content_packs: Option<SealedGenerationContentRosterV1>,
     generation_evidence: PartitionedEvidenceSegmentIdentityV1,
-    #[serde(default)]
-    code_graph_pages: Vec<PartitionedCodeGraphPageIdentityV1>,
     /// Absent from retired manifests, which abstain at the revision gate.
     #[serde(default)]
     resolution_index: Option<PartitionedResolutionIndexDescriptorV1>,
@@ -1050,15 +1020,6 @@ struct PartitionedEvidencePageIdentityV1 {
     #[serde(rename = "page_digest")]
     _page_digest: ManifestDigest,
     page_size_bytes: u64,
-}
-
-#[derive(Deserialize)]
-struct PartitionedCodeGraphPageIdentityV1 {
-    file_key: u32,
-    file_occurrence_id: FileOccurrenceId,
-    logical_path: String,
-    page_digest: ManifestDigest,
-    size_bytes: u64,
 }
 
 /// The stored file segment envelope. Encoding writes the two fields directly
@@ -1673,7 +1634,6 @@ const SEALED_ENCODE_WINDOW_FILES_PER_WORKER_V1: usize = 4;
 #[derive(Default)]
 pub(super) struct ParentSegmentReuseRosterV1 {
     file_evidence: BTreeSet<ManifestDigest>,
-    graph_pages: BTreeSet<ManifestDigest>,
     resolution_index: BTreeSet<ManifestDigest>,
 }
 
@@ -1688,20 +1648,12 @@ impl ParentSegmentReuseRosterV1 {
         let tree =
             |count| resident_bytes::btree_bytes(count, std::mem::size_of::<ManifestDigest>());
         let workspace = tree(parent.file_evidence.len())
-            .saturating_add(tree(parent.code_graph_pages.len()))
             .saturating_add(tree(parent.resolution_index.segments().count()))
             .saturating_add(
                 parent
                     .file_evidence
                     .iter()
                     .map(|row| row.segment_digest.as_str().len())
-                    .sum::<usize>(),
-            )
-            .saturating_add(
-                parent
-                    .code_graph_pages
-                    .iter()
-                    .map(|row| row.page_digest.as_str().len())
                     .sum::<usize>(),
             )
             .saturating_add(
@@ -1718,9 +1670,6 @@ impl ParentSegmentReuseRosterV1 {
         for row in &parent.file_evidence {
             roster.file_evidence.insert(row.segment_digest.clone());
         }
-        for row in &parent.code_graph_pages {
-            roster.graph_pages.insert(row.page_digest.clone());
-        }
         for row in parent.resolution_index.segments() {
             roster.resolution_index.insert(row.segment_digest.clone());
         }
@@ -1729,33 +1678,26 @@ impl ParentSegmentReuseRosterV1 {
     }
 
     fn retained_bytes(&self) -> usize {
-        [
-            &self.file_evidence,
-            &self.graph_pages,
-            &self.resolution_index,
-        ]
-        .into_iter()
-        .fold(0_usize, |bytes, set| {
-            bytes
-                .saturating_add(resident_bytes::btree_bytes(
-                    set.len(),
-                    std::mem::size_of::<ManifestDigest>(),
-                ))
-                .saturating_add(
-                    set.iter()
-                        .map(|digest| digest.as_str().len())
-                        .sum::<usize>(),
-                )
-        })
+        [&self.file_evidence, &self.resolution_index]
+            .into_iter()
+            .fold(0_usize, |bytes, set| {
+                bytes
+                    .saturating_add(resident_bytes::btree_bytes(
+                        set.len(),
+                        std::mem::size_of::<ManifestDigest>(),
+                    ))
+                    .saturating_add(
+                        set.iter()
+                            .map(|digest| digest.as_str().len())
+                            .sum::<usize>(),
+                    )
+            })
     }
 
     pub(super) fn contains(&self, publication: SealedGenerationSegmentPublicationV1<'_>) -> bool {
         match publication {
             SealedGenerationSegmentPublicationV1::FileEvidence { digest, .. } => {
                 self.file_evidence.contains(digest)
-            }
-            SealedGenerationSegmentPublicationV1::CodeGraphPage { page_digest, .. } => {
-                self.graph_pages.contains(page_digest)
             }
             SealedGenerationSegmentPublicationV1::ResolutionIndex { digest, .. } => {
                 self.resolution_index.contains(digest)
@@ -2088,35 +2030,6 @@ pub(super) fn write_generation_evidence_charged(
     })?;
     let evidence_size_bytes = writer.position();
     writer.finish(evidence_size_bytes)
-}
-
-/// Publish one sealed code graph page unless `reusable` already stores its
-/// bytes, and return its descriptor.
-pub(super) fn publish_code_graph_page(
-    page: super::graph_pages::SealedCodeGraphPageV1,
-    reusable: &BTreeSet<ManifestDigest>,
-    publish: &mut impl FnMut(
-        SealedGenerationSegmentPublicationV1<'_>,
-    ) -> Result<(), CodeIndexProductionErrorV1>,
-) -> Result<PartitionedCodeGraphPageDescriptorV1, CodeIndexProductionErrorV1> {
-    let size_bytes = u64::try_from(page.encoded.len()).map_err(|_| {
-        CodeIndexProductionErrorV1::Contract("sealed code graph page length exceeds u64".to_owned())
-    })?;
-    if !reusable.contains(&page.page_digest) {
-        publish(SealedGenerationSegmentPublicationV1::CodeGraphPage {
-            file_key: page.file_key,
-            page_digest: &page.page_digest,
-            bytes: &page.encoded,
-        })?;
-    }
-    Ok(PartitionedCodeGraphPageDescriptorV1 {
-        file_key: page.file_key,
-        file_occurrence_id: page.file_occurrence_id,
-        logical_path: page.logical_path,
-        page_digest: page.page_digest,
-        size_bytes,
-        build_footprint: page.build_footprint,
-    })
 }
 
 fn verify_segment_identity(
@@ -2775,46 +2688,6 @@ fn validate_file_evidence_layout<'a>(
     Ok(())
 }
 
-fn validate_code_graph_page_layout<'a, I, J>(
-    pages: I,
-    snapshot_files: J,
-) -> Result<(), CodeIndexProductionErrorV1>
-where
-    I: ExactSizeIterator<Item = (u32, &'a FileOccurrenceId, &'a str, u64)>,
-    J: ExactSizeIterator<Item = (usize, &'a FileOccurrenceId, &'a str)>,
-{
-    if pages.len() != snapshot_files.len() {
-        return Err(CodeIndexProductionErrorV1::Contract(
-            "sealed code graph page count does not match its snapshot".to_owned(),
-        ));
-    }
-    for (
-        (file_key, page_occurrence, page_path, size_bytes),
-        (snapshot_key, snapshot_occurrence, snapshot_path),
-    ) in pages.zip(snapshot_files)
-    {
-        let snapshot_key = u32::try_from(snapshot_key).map_err(|_| {
-            CodeIndexProductionErrorV1::Contract(
-                "sealed code graph page key exceeds u32".to_owned(),
-            )
-        })?;
-        if file_key != snapshot_key
-            || page_occurrence != snapshot_occurrence
-            || page_path != snapshot_path
-        {
-            return Err(CodeIndexProductionErrorV1::Contract(
-                "sealed code graph pages are not canonically keyed".to_owned(),
-            ));
-        }
-        if size_bytes == 0 {
-            return Err(CodeIndexProductionErrorV1::Contract(
-                "sealed code graph page segment is empty".to_owned(),
-            ));
-        }
-    }
-    Ok(())
-}
-
 impl PartitionedPublishedGenerationV1 {
     pub(super) fn read_segment(
         &self,
@@ -2908,7 +2781,6 @@ pub(super) fn parse_partitioned_manifest_admitted(
     let roster = content_segment_identity_fields(
         &generation.file_segments,
         &generation.file_evidence,
-        &generation.code_graph_pages,
         &generation.resolution_index,
     )
     .fold(0_usize, |bytes, (digest, _)| {
@@ -2949,29 +2821,12 @@ pub(super) fn parse_partitioned_manifest_admitted(
             .filter(|(_, file)| file.disposition == SnapshotFileDispositionV1::Present)
             .map(|(key, file)| (key, &file.file_occurrence_id)),
     )?;
-    validate_code_graph_page_layout(
-        generation.code_graph_pages.iter().map(|page| {
-            (
-                page.file_key,
-                &page.file_occurrence_id,
-                page.logical_path.as_str(),
-                page.size_bytes,
-            )
-        }),
-        generation
-            .snapshot
-            .files
-            .iter()
-            .enumerate()
-            .map(|(key, file)| (key, &file.file_occurrence_id, file.logical_path.as_str())),
-    )?;
     generation.resolution_index.validate()?;
     generation
         .content_packs
         .validate(&content_segment_identities(
             &generation.file_segments,
             &generation.file_evidence,
-            &generation.code_graph_pages,
             &generation.resolution_index,
         )?)?;
     validate_pack_roles(
@@ -3527,61 +3382,10 @@ impl SealedGenerationFileWindowsV1 {
         self.generation.read_segment(request, buffer, read_pack)
     }
 
-    /// The map contribution already present in the legacy graph-page bounds.
-    /// A separately admitted complete source must charge this allocation once.
+    /// The bytes the pack map holds. A separately admitted complete source
+    /// must charge this allocation once.
     pub fn retained_pack_bytes(&self) -> usize {
         self.generation.content_packs.retained_bytes()
-    }
-
-    pub(crate) fn code_graph_pages(&self) -> &[PartitionedCodeGraphPageDescriptorV1] {
-        &self.generation.code_graph_pages
-    }
-
-    pub(crate) fn read_code_graph_page(
-        &self,
-        descriptor: &PartitionedCodeGraphPageDescriptorV1,
-        read_segment: &mut SealedGenerationSegmentReaderV1<'_>,
-    ) -> Result<super::graph_pages::PersistedCodeGraphPageV1, CodeIndexProductionErrorV1> {
-        let expected = self
-            .generation
-            .code_graph_pages
-            .get(descriptor.file_key as usize)
-            .filter(|expected| *expected == descriptor)
-            .ok_or_else(|| {
-                CodeIndexProductionErrorV1::Contract(
-                    "sealed code graph page descriptor is outside its generation".to_owned(),
-                )
-            })?;
-        let mut encoded = Vec::new();
-        read_segment(
-            SealedGenerationSegmentReadV1::Whole {
-                digest: &expected.page_digest,
-                size_bytes: expected.size_bytes,
-            },
-            &mut encoded,
-        )?;
-        verify_segment_identity(
-            &encoded,
-            &expected.page_digest,
-            expected.size_bytes,
-            "sealed code graph page length exceeds u64",
-            "sealed code graph page byte size does not match its manifest",
-            "sealed code graph page digest does not match its manifest",
-        )?;
-        let page: super::graph_pages::PersistedCodeGraphPageV1 = serde_json::from_slice(&encoded)
-            .map_err(|error| {
-            CodeIndexProductionErrorV1::Contract(format!(
-                "sealed code graph page decoding failed: {error}"
-            ))
-        })?;
-        if page.file.file_occurrence_id != expected.file_occurrence_id
-            || page.file.logical_path != expected.logical_path
-        {
-            return Err(CodeIndexProductionErrorV1::Contract(
-                "sealed code graph page identity does not match its descriptor".to_owned(),
-            ));
-        }
-        Ok(page)
     }
 }
 
@@ -3600,7 +3404,6 @@ pub(super) fn seal_partitioned_manifest_charged(
     let roster_bytes = content_segment_identity_fields(
         generation.file_segments,
         generation.file_evidence,
-        generation.code_graph_pages,
         generation.resolution_index,
     )
     .fold(0_usize, |bytes, (digest, _)| {
@@ -3616,7 +3419,6 @@ pub(super) fn seal_partitioned_manifest_charged(
         .validate(&content_segment_identities(
             generation.file_segments,
             generation.file_evidence,
-            generation.code_graph_pages,
             generation.resolution_index,
         )?)?;
     retain(base as u64)?;
@@ -3744,7 +3546,6 @@ impl VerifiedSealedLexicalPageSourceV1 {
             layout_memory,
         };
         drop(generation.file_evidence);
-        drop(generation.code_graph_pages);
         drop(generation.resolution_index);
         drop(generation.capability);
         drop(generation.generation_evidence.pages);
@@ -3935,27 +3736,9 @@ impl CodeIndexPublishedGenerationV1 {
             &mut publish_segment,
         )?;
         drop(rosters);
-        let mut code_graph_pages = Vec::with_capacity(self.snapshot.files.len());
-        {
-            let _span = tracing::trace_span!("code_index.sealed_encode.graph_pages").entered();
-            {
-                self.for_each_sealed_code_graph_page(|page| {
-                    code_graph_pages.push(publish_code_graph_page(
-                        page,
-                        &BTreeSet::new(),
-                        &mut publish_segment,
-                    )?);
-                    Ok(())
-                })
-            }
-        }?;
         let resolution_index = seal_resolution_index(&self.files, &mut publish_segment)?;
-        let segments = content_segment_identities(
-            &file_segments,
-            &file_evidence,
-            &code_graph_pages,
-            &resolution_index,
-        )?;
+        let segments =
+            content_segment_identities(&file_segments, &file_evidence, &resolution_index)?;
         let content_packs = preparation.finalize_content_pack(&segments)?;
         let statistics = self.generation_statistics()?;
         seal_partitioned_manifest(&PartitionedPublishedGenerationRefV1 {
@@ -3977,7 +3760,6 @@ impl CodeIndexPublishedGenerationV1 {
             coverage: self.coverage,
             capability: &self.capability,
             generation_evidence: &generation_evidence,
-            code_graph_pages: &code_graph_pages,
             resolution_index: &resolution_index,
         })
     }
@@ -4168,22 +3950,7 @@ impl CodeIndexPublishedGenerationV1 {
     pub fn partitioned_text_metadata(
         bytes: &[u8],
     ) -> Result<VerifiedSealedTextGenerationMetadataV1, CodeIndexProductionErrorV1> {
-        Self::partitioned_metadata_and_lane(bytes).map(|(metadata, _, _, _)| metadata)
-    }
-
-    /// [`Self::partitioned_text_metadata`] with the generation's lane digest.
-    pub(super) fn partitioned_metadata_and_lane(
-        bytes: &[u8],
-    ) -> Result<
-        (
-            VerifiedSealedTextGenerationMetadataV1,
-            ManifestDigest,
-            u64,
-            SealedGenerationPackLayoutV1,
-        ),
-        CodeIndexProductionErrorV1,
-    > {
-        Self::partitioned_metadata_and_lane_admitted(bytes, &mut |_| Ok(()))
+        Self::partitioned_metadata_admitted(bytes, &mut |_| Ok(())).map(|(metadata, _, _)| metadata)
     }
 
     /// Move metadata and its pack map out of one admitted canonical parse.
@@ -4198,9 +3965,7 @@ impl CodeIndexPublishedGenerationV1 {
         ),
         CodeIndexProductionErrorV1,
     > {
-        let (metadata, lane, _, layout) =
-            Self::partitioned_metadata_and_lane_admitted(bytes, admit)?;
-        drop(lane);
+        let (metadata, _, layout) = Self::partitioned_metadata_admitted(bytes, admit)?;
         admit(
             metadata
                 .retained_bytes()
@@ -4209,13 +3974,12 @@ impl CodeIndexPublishedGenerationV1 {
         Ok((metadata, layout))
     }
 
-    pub(super) fn partitioned_metadata_and_lane_admitted(
+    pub(super) fn partitioned_metadata_admitted(
         bytes: &[u8],
         admit: &mut dyn FnMut(usize) -> Result<(), CodeIndexProductionErrorV1>,
     ) -> Result<
         (
             VerifiedSealedTextGenerationMetadataV1,
-            ManifestDigest,
             u64,
             SealedGenerationPackLayoutV1,
         ),
@@ -4241,11 +4005,6 @@ impl CodeIndexPublishedGenerationV1 {
         )?;
         let canonical_scratch = super::ConstructionCanonicalScratchV1;
         let chunk_count = generation.chunk_count;
-        let lane = super::sparse_increment::lane_digest(
-            &generation.snapshot,
-            &generation.file_segments,
-            &generation.code_graph_pages,
-        )?;
         let sources = super::lexical_page_source::SealedGenerationSourcesV1 {
             repository_parse_identity: generation.repository_parse_identity,
             ignored_source_admissions: generation.ignored_source_admissions,
@@ -4266,7 +4025,6 @@ impl CodeIndexPublishedGenerationV1 {
         };
         drop(generation.file_segments);
         drop(generation.file_evidence);
-        drop(generation.code_graph_pages);
         drop(generation.resolution_index);
         drop(generation.capability);
         drop(generation.generation_evidence.pages);
@@ -4274,10 +4032,9 @@ impl CodeIndexPublishedGenerationV1 {
         admit(
             metadata
                 .retained_bytes()
-                .saturating_add(layout.retained_bytes())
-                .saturating_add(lane.as_str().len()),
+                .saturating_add(layout.retained_bytes()),
         )?;
-        Ok((metadata, lane, chunk_count, layout))
+        Ok((metadata, chunk_count, layout))
     }
 
     pub fn partitioned_segment_identities(
@@ -4302,12 +4059,6 @@ impl CodeIndexPublishedGenerationV1 {
             digest: generation.generation_evidence.segment_digest,
             size_bytes: generation.generation_evidence.segment_size_bytes,
         });
-        identities.extend(generation.code_graph_pages.into_iter().map(|page| {
-            SealedGenerationSegmentIdentityV1 {
-                digest: page.page_digest,
-                size_bytes: page.size_bytes,
-            }
-        }));
         identities.extend(generation.resolution_index.segments().map(|segment| {
             SealedGenerationSegmentIdentityV1 {
                 digest: segment.segment_digest.clone(),
@@ -4398,28 +4149,11 @@ impl CodeIndexPublishedGenerationV1 {
                 .filter(|(_, file)| file.disposition == SnapshotFileDispositionV1::Present)
                 .map(|(key, file)| (key, &file.file_occurrence_id)),
         )?;
-        validate_code_graph_page_layout(
-            generation.code_graph_pages.iter().map(|page| {
-                (
-                    page.file_key,
-                    &page.file_occurrence_id,
-                    page.logical_path.as_str(),
-                    page.size_bytes,
-                )
-            }),
-            generation
-                .snapshot
-                .files
-                .iter()
-                .enumerate()
-                .map(|(key, file)| (key, &file.file_occurrence_id, file.logical_path.as_str())),
-        )?;
         let mut identities = Vec::with_capacity(
             generation
                 .file_segments
                 .len()
                 .saturating_add(generation.file_evidence.len())
-                .saturating_add(generation.code_graph_pages.len())
                 .saturating_add(1),
         );
         for (digest, size_bytes) in generation
@@ -4435,12 +4169,6 @@ impl CodeIndexPublishedGenerationV1 {
         {
             identities.push(SealedGenerationSegmentIdentityV1 { digest, size_bytes });
         }
-        identities.extend(generation.code_graph_pages.into_iter().map(|page| {
-            SealedGenerationSegmentIdentityV1 {
-                digest: page.page_digest,
-                size_bytes: page.size_bytes,
-            }
-        }));
         let resolution_index = generation.resolution_index.ok_or_else(|| {
             CodeIndexProductionErrorV1::Contract(
                 "sealed generation has no resolution index".to_owned(),
@@ -5897,8 +5625,7 @@ mod tests {
                 }
                 SealedGenerationSegmentPublicationV1::File { .. }
                 | SealedGenerationSegmentPublicationV1::FileEvidence { .. }
-                | SealedGenerationSegmentPublicationV1::ResolutionIndex { .. }
-                | SealedGenerationSegmentPublicationV1::CodeGraphPage { .. } => {
+                | SealedGenerationSegmentPublicationV1::ResolutionIndex { .. } => {
                     panic!("evidence writer cannot publish another segment kind")
                 }
             }
@@ -6051,8 +5778,7 @@ mod tests {
                 }
                 SealedGenerationSegmentPublicationV1::File { .. }
                 | SealedGenerationSegmentPublicationV1::FileEvidence { .. }
-                | SealedGenerationSegmentPublicationV1::ResolutionIndex { .. }
-                | SealedGenerationSegmentPublicationV1::CodeGraphPage { .. } => {
+                | SealedGenerationSegmentPublicationV1::ResolutionIndex { .. } => {
                     panic!("evidence writer cannot publish another segment kind")
                 }
             }
@@ -6111,8 +5837,7 @@ mod tests {
                 }
                 SealedGenerationSegmentPublicationV1::File { .. }
                 | SealedGenerationSegmentPublicationV1::FileEvidence { .. }
-                | SealedGenerationSegmentPublicationV1::ResolutionIndex { .. }
-                | SealedGenerationSegmentPublicationV1::CodeGraphPage { .. } => {
+                | SealedGenerationSegmentPublicationV1::ResolutionIndex { .. } => {
                     panic!("evidence writer cannot publish another segment kind")
                 }
             }

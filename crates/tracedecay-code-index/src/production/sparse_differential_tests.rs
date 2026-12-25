@@ -7,7 +7,7 @@ use tracedecay_domain::{EdgeAuthorityV1, LanguageId};
 
 use super::helpers::{edge_evidence, resolve_cross_file_references_charged};
 use super::worker_tests::{
-    WorkerPublicationStore, worker_config, worker_id, worker_request_with_source,
+    WorkerPublicationStore, sealed_rows, worker_config, worker_id, worker_request_with_source,
 };
 use super::*;
 
@@ -218,9 +218,9 @@ fn assert_seals_like_cold(
     match edited.cold_reason() {
         None => {
             assert_eq!(
-                edited.lane_digest(),
-                cold.lane_digest(),
-                "segments and pages after editing {path}"
+                sealed_rows(&edited),
+                sealed_rows(&cold),
+                "segments after editing {path}"
             );
             assert_eq!(
                 build_resolutions, 0,
@@ -367,18 +367,13 @@ fn cold_resolution_index_publication_advances_actual_work_counts() {
         index_segments >= 3,
         "the cold resolution index actually publishes definition, reference and alias segments"
     );
-    let expected = u64::try_from(
-        files.len() * 2
-            + manifest.file_evidence.len()
-            + manifest.code_graph_pages.len()
-            + index_segments,
-    )
-    .expect("bounded cold resolution work");
+    let expected = u64::try_from(files.len() * 2 + manifest.file_evidence.len() + index_segments)
+        .expect("bounded cold resolution work");
     let observed = observer.0.lock().expect("resolution observations").clone();
     assert_eq!(
         observed,
         (1..=expected).collect::<Vec<_>>(),
-        "only accepted fact, binding, evidence, index-segment and graph-page work advances the observed cursor"
+        "only accepted fact, binding, evidence and index-segment work advances the observed cursor"
     );
     assert!(
         store

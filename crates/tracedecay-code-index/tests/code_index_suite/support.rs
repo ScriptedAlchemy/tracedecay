@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read as _, Write as _};
 use std::sync::Arc;
 
@@ -8,28 +8,20 @@ use flate2::write::DeflateEncoder;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tracedecay_code_index::chunks::content_digest;
-use tracedecay_code_index::graph_projection::{
-    SealedCodeGraphRowsError, build_sealed_code_graph_rows,
-};
+use tracedecay_code_index::chunks::{CodeIndexUnresolvedReferenceV1, content_digest};
 use tracedecay_code_index::intake::{BoundCodeFileV1, CodeIndexIntake, SnapshotCodeIntake};
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::production::{
     CodeIndexAtomicPublicationPort, CodeIndexGenerationScopeV1, CodeIndexPreparationPort,
     CodeIndexProductionErrorV1, CodeIndexPublishedBuildV1, CodeIndexPublishedGenerationV1,
-    MemorySealedPublicationStoreV1, SealedGenerationFileWindowsV1, SealedGenerationPackLayoutV1,
-    SealedGenerationPackReadPassV1, SealedGenerationSegmentIdentityV1,
-    SealedGenerationSegmentPublicationV1, SealedGenerationSegmentReadV1,
-    SharedDecodedContentPoolV1, VerifiedSealedLexicalPageSourceV1,
+    MemorySealedPublicationStoreV1, SealedGenerationPackLayoutV1, SealedGenerationPackReadPassV1,
+    SealedGenerationSegmentIdentityV1, SealedGenerationSegmentPublicationV1,
+    SealedGenerationSegmentReadV1, SharedDecodedContentPoolV1, VerifiedSealedLexicalPageSourceV1,
 };
 use tracedecay_domain::{
     CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, LanguageDescriptorV1,
-    LanguageId, ManifestDigest, ProjectId, RepositoryId, SnapshotFileDispositionV1, UtcMicros,
-    ValidatedCodeFileV1,
-};
-use tracedecay_graph_db::{
-    GraphDbError, GraphGenerationManifest, GraphGenerationRowSpill, GraphProjectionIdentity,
-    GraphProjectorRevision,
+    LanguageId, ManifestDigest, ProjectId, RelationEdgeKindV1, RepositoryId,
+    SnapshotFileDispositionV1, SymbolOccurrenceId, UtcMicros, ValidatedCodeFileV1,
 };
 use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ResidentMemoryOperationV1, detected_process_resident_memory_limit_v1,
@@ -200,44 +192,6 @@ impl PartitionedSealV1 {
             )
             .expect("fixture logical segment");
         bytes
-    }
-
-    /// The code graph this seal projects, built the way publication builds
-    /// it, from the segments one window of files at a time, then read back
-    /// as one manifest.
-    pub fn graph_manifest(
-        &self,
-        projection: GraphProjectionIdentity,
-        revision: &GraphProjectorRevision,
-    ) -> GraphGenerationManifest {
-        self.graph_manifest_checked(projection, revision, &|| Ok(()))
-            .expect("sealed generation projects")
-    }
-
-    pub fn graph_manifest_checked(
-        &self,
-        projection: GraphProjectionIdentity,
-        revision: &GraphProjectorRevision,
-        check: &dyn Fn() -> Result<(), GraphDbError>,
-    ) -> Result<GraphGenerationManifest, SealedCodeGraphRowsError> {
-        let scratch = tempfile::tempdir().expect("graph row scratch directory");
-        let spill =
-            GraphGenerationRowSpill::create(scratch.path().join("rows"), projection.clone())?;
-        let source = SealedGenerationFileWindowsV1::open(&self.manifest)?;
-        let spilled = build_sealed_code_graph_rows(
-            projection,
-            &source,
-            &mut |request, buffer| {
-                source.read_segment(request, buffer, |physical, buffer| {
-                    self.read_pack(physical, buffer)
-                })
-            },
-            revision,
-            spill,
-            &mut |_| Ok(()),
-            check,
-        )?;
-        Ok(spilled.materialize(&|| Ok(()))?)
     }
 
     pub fn restored(&self) -> CodeIndexPublishedGenerationV1 {
@@ -481,4 +435,71 @@ pub fn reseal_manifest(mut envelope: Value) -> Vec<u8> {
         .expect("manifest digest is canonical");
     envelope["state_digest"] = Value::String(state_digest.as_str().to_owned());
     serde_json::to_vec(&envelope).expect("resealed manifest serializes")
+}
+
+/// Call sites the seal could not bind that name one of `targets`: the member
+/// of a dotted receiver call, otherwise the last path segment.
+pub fn unbound_calls_naming<'g>(
+    generation: &'g CodeIndexPublishedGenerationV1,
+    targets: &[SymbolOccurrenceId],
+) -> Vec<&'g CodeIndexUnresolvedReferenceV1> {
+    let names = generation
+        .symbols()
+        .symbols
+        .iter()
+        .filter(|symbol| targets.contains(&symbol.occurrence))
+        .map(|symbol| symbol.simple_name.as_str())
+        .collect::<BTreeSet<_>>();
+    generation
+        .unresolved_calls()
+        .iter()
+        .filter(|call| call.kind == RelationEdgeKindV1::Calls)
+        .filter(|call| {
+            let name = call.reference_name.as_str();
+            names.contains(match name.rsplit_once('.') {
+                Some((_, member)) => member.split("::").next().unwrap_or(member),
+                None => name.rsplit("::").next().unwrap_or(name),
+            })
+        })
+        .collect()
+}
+
+/// The other files whose symbols call or use symbols of `file`, and whether
+/// some call site the seal could not bind names one of them.
+pub fn file_dependents(
+    generation: &CodeIndexPublishedGenerationV1,
+    file: &str,
+) -> (BTreeSet<String>, bool) {
+    let paths = generation
+        .symbols()
+        .symbols
+        .iter()
+        .filter_map(|symbol| {
+            let (path, _) = symbol.qualified_name.split_once("::")?;
+            Some((&symbol.occurrence, path))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let seeds = paths
+        .iter()
+        .filter(|(_, path)| **path == file)
+        .map(|(occurrence, _)| (*occurrence).clone())
+        .collect::<Vec<_>>();
+    assert!(!seeds.is_empty(), "{file} publishes symbols");
+    let dependents = generation
+        .edges()
+        .iter()
+        .filter(|edge| {
+            matches!(
+                edge.kind,
+                RelationEdgeKindV1::Calls | RelationEdgeKindV1::Uses
+            ) && seeds.contains(&edge.to_occurrence)
+        })
+        .filter_map(|edge| paths.get(&edge.from_occurrence))
+        .filter(|path| **path != file)
+        .map(|path| (*path).to_owned())
+        .collect();
+    (
+        dependents,
+        !unbound_calls_naming(generation, &seeds).is_empty(),
+    )
 }

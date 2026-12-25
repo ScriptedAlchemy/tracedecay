@@ -606,17 +606,6 @@ pub(super) fn staged_resolution_descriptors_bytes(
                 .saturating_add(file.segment_digest.as_str().len())
         },
     )
-    .saturating_add(vec_bytes(
-        &parts.code_graph_pages,
-        parts.code_graph_pages.capacity(),
-        |page| {
-            page.file_occurrence_id
-                .as_str()
-                .len()
-                .saturating_add(page.logical_path.capacity())
-                .saturating_add(page.page_digest.as_str().len())
-        },
-    ))
     .saturating_add(resolution_index_descriptor_bytes(&parts.resolution_index))
 }
 
@@ -754,17 +743,6 @@ pub(super) fn partitioned_manifest_retained_bytes(
                     .saturating_add(evidence.segment_digest.as_str().len())
             },
         ))
-        .saturating_add(vec_bytes(
-            &generation.code_graph_pages,
-            generation.code_graph_pages.capacity(),
-            |page| {
-                page.file_occurrence_id
-                    .as_str()
-                    .len()
-                    .saturating_add(page.logical_path.capacity())
-                    .saturating_add(page.page_digest.as_str().len())
-            },
-        ))
         .saturating_add(generation_evidence_descriptor_bytes(
             &generation.generation_evidence,
         ))
@@ -784,14 +762,12 @@ pub(super) fn partitioned_manifest_retained_bytes(
 pub(super) fn content_pack_roster_workspace_bytes(
     files: &[super::partitioned_codec::PartitionedFileSegmentDescriptorV1],
     evidence: &[super::partitioned_codec::PartitionedFileEvidenceDescriptorV1],
-    graph: &[super::partitioned_codec::PartitionedCodeGraphPageDescriptorV1],
     resolution: &super::resolution_index::PartitionedResolutionIndexDescriptorV1,
 ) -> usize {
     let (count, digest_bytes) = files
         .iter()
         .map(|file| &file.segment_digest)
         .chain(evidence.iter().map(|file| &file.segment_digest))
-        .chain(graph.iter().map(|page| &page.page_digest))
         .chain(resolution.segments().map(|segment| &segment.segment_digest))
         .fold((0_usize, 0_usize), |(count, bytes), digest| {
             (
@@ -848,7 +824,6 @@ pub(super) fn sealed_metadata_bytes(publication: &super::CodeIndexSealedPublicat
 pub(super) fn sealed_publication_bytes(publication: &super::CodeIndexSealedPublicationV1) -> usize {
     projection_heap_bytes(&publication.projection)
         .saturating_add(sealed_metadata_bytes(publication))
-        .saturating_add(publication.lane_digest.as_str().len())
         .saturating_add(publication.pack_layout.retained_bytes())
         .saturating_add(ARC_HEADER_BYTES)
         .saturating_add(ARC_HEADER_BYTES)

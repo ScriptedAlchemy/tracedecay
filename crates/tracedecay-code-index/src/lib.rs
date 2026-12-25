@@ -17,7 +17,6 @@ pub mod chunks;
 pub mod clones;
 pub mod extract;
 pub mod generations;
-pub mod graph_projection;
 pub mod incremental;
 pub mod intake;
 pub mod languages;

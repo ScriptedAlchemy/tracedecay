@@ -7,19 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use tracedecay_code_index::{
-    graph_projection::{
-        CODE_GRAPH_PROJECTOR_REVISION, CodeGraphInteractiveReader, CodeGraphProjectionStore,
-        CodeGraphSymbolRefV1, code_graph_projection_identity,
-    },
-    production::CodeIndexPublishedGenerationV1,
-};
+use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
 use tracedecay_domain::{EdgeAuthorityV1, RelationEdgeKindV1, SymbolOccurrenceId};
-use tracedecay_graph_db::{
-    GraphNamespace, GraphProjectorRevision, NeverCancelled, VerifiedGraphSnapshot,
-};
 
-use crate::{cross_file_import_calls::publish_fixture_tree, support::PartitionedSealV1};
+use crate::{
+    cross_file_import_calls::publish_fixture_tree,
+    support::{PartitionedSealV1, file_dependents, unbound_calls_naming},
+};
 
 const FIXTURE_ROOT: &str = "../tracedecay-code-extraction/fixtures/typescript-monorepo";
 
@@ -69,58 +63,6 @@ fn callers_with_authority(
             .or_default() += 1;
     }
     callers
-}
-
-pub(crate) fn reader(generation: &CodeIndexPublishedGenerationV1) -> CodeGraphInteractiveReader {
-    let manifest = PartitionedSealV1::of(generation).graph_manifest(
-        code_graph_projection_identity(
-            GraphNamespace::new("code-graph-ts-monorepo").expect("graph namespace"),
-        )
-        .expect("projection identity"),
-        &GraphProjectorRevision::try_from(CODE_GRAPH_PROJECTOR_REVISION.to_owned())
-            .expect("projector revision"),
-    );
-    let snapshot = VerifiedGraphSnapshot::memory(manifest, Arc::new(NeverCancelled))
-        .expect("verified graph snapshot");
-    CodeGraphProjectionStore::from_verified_snapshot(
-        snapshot,
-        generation.manifest().generation_id.clone(),
-    )
-    .expect("verified graph store")
-    .interactive_reader_with_cancellation(
-        &generation.manifest().generation_id,
-        Arc::new(NeverCancelled),
-    )
-    .expect("generation-pinned reader")
-}
-
-/// The `file_dependents` seam: files whose symbols call or use symbols in
-/// `file`, plus whether the graph holds call sites it could not bind to them.
-fn file_dependents(reader: &CodeGraphInteractiveReader, file: &str) -> (BTreeSet<String>, bool) {
-    let seeds = reader
-        .symbols_in_logical_file(file, 1_000, Arc::new(NeverCancelled))
-        .expect("file symbols")
-        .into_iter()
-        .map(|symbol| symbol.occurrence)
-        .collect::<Vec<_>>();
-    assert!(!seeds.is_empty(), "{file} publishes symbols");
-    let unresolved = reader
-        .has_unresolved_callers(&seeds, None, Arc::new(NeverCancelled))
-        .expect("unresolved caller probe");
-    let dependents = reader
-        .callers(
-            &seeds,
-            &[RelationEdgeKindV1::Calls, RelationEdgeKindV1::Uses],
-            10_000,
-            Arc::new(NeverCancelled),
-        )
-        .expect("incoming edges")
-        .into_iter()
-        .flatten()
-        .filter_map(|edge| edge.neighbor.binding?.logical_path)
-        .filter(|path| path != file)
-        .collect::<BTreeSet<_>>();
-    (dependents, unresolved)
 }
 
 #[test]
@@ -312,16 +254,15 @@ fn default_and_namespace_imports_bind_every_call_site() {
 #[test]
 fn file_dependents_list_every_importing_file_and_disclose_unbound_imports() {
     let generation = published_fixture();
-    let reader = reader(&generation);
 
-    let (dependents, unresolved) = file_dependents(&reader, "packages/shared/src/format.ts");
+    let (dependents, unresolved) = file_dependents(&generation, "packages/shared/src/format.ts");
     assert_eq!(
         dependents,
         BTreeSet::from(["apps/web/src/main.ts".to_owned()])
     );
     assert!(!unresolved);
 
-    let (dependents, unresolved) = file_dependents(&reader, "apps/web/src/report.helpers.ts");
+    let (dependents, unresolved) = file_dependents(&generation, "apps/web/src/report.helpers.ts");
     assert_eq!(
         dependents,
         BTreeSet::from([
@@ -331,7 +272,7 @@ fn file_dependents_list_every_importing_file_and_disclose_unbound_imports() {
     );
     assert!(!unresolved);
 
-    let (dependents, unresolved) = file_dependents(&reader, "apps/web/src/lib/x.ts");
+    let (dependents, unresolved) = file_dependents(&generation, "apps/web/src/lib/x.ts");
     assert_eq!(
         dependents,
         BTreeSet::from(["apps/web/src/main.ts".to_owned()])
@@ -342,7 +283,7 @@ fn file_dependents_list_every_importing_file_and_disclose_unbound_imports() {
     // `gone` from a workspace subpath the package does not export: the empty
     // dependent list for the same-named decoys is disclosed as incomplete.
     // Its `react` import is an external dependency and no gap at all.
-    let (dependents, unresolved) = file_dependents(&reader, "apps/web/src/decoys.ts");
+    let (dependents, unresolved) = file_dependents(&generation, "apps/web/src/decoys.ts");
     assert!(dependents.is_empty());
     assert!(
         unresolved,
@@ -358,9 +299,7 @@ fn file_dependents_list_every_importing_file_and_disclose_unbound_imports() {
     ] {
         let target = symbol(&generation, &format!("apps/web/src/decoys.ts::{name}"));
         assert_eq!(
-            reader
-                .has_unresolved_callers(&[target], None, Arc::new(NeverCancelled))
-                .expect("probe"),
+            !unbound_calls_naming(&generation, &[target]).is_empty(),
             expected,
             "{name}"
         );
@@ -371,7 +310,7 @@ fn file_dependents_list_every_importing_file_and_disclose_unbound_imports() {
         "apps/web/src/tools.ts",
         "packages/shared/src/strings.ts",
     ] {
-        let (dependents, unresolved) = file_dependents(&reader, file);
+        let (dependents, unresolved) = file_dependents(&generation, file);
         assert_eq!(
             dependents,
             BTreeSet::from(["apps/web/src/consumers.ts".to_owned()]),
@@ -382,7 +321,7 @@ fn file_dependents_list_every_importing_file_and_disclose_unbound_imports() {
 
     // A default import through a barrel's `export *` names project code that
     // does not export it: no dependent, disclosed as a gap.
-    let (dependents, unresolved) = file_dependents(&reader, "packages/shared/src/defaulted.ts");
+    let (dependents, unresolved) = file_dependents(&generation, "packages/shared/src/defaulted.ts");
     assert!(dependents.is_empty());
     assert!(unresolved);
 }
@@ -814,47 +753,11 @@ fn type_imported_class_has_usage_callers() {
         .iter()
         .map(|symbol| (symbol.occurrence.clone(), symbol.qualified_name.clone()))
         .collect::<std::collections::BTreeMap<_, _>>();
-    let graph = reader(&generation);
-    let start = CodeGraphSymbolRefV1::for_occurrence(&target).expect("compiler symbol ref");
-    let keys = graph
-        .relation_keys(
-            std::slice::from_ref(&start),
-            &[
-                RelationEdgeKindV1::Calls,
-                RelationEdgeKindV1::Uses,
-                RelationEdgeKindV1::TypeOf,
-                RelationEdgeKindV1::Annotates,
-            ],
-            true,
-            10_000,
-            Arc::new(NeverCancelled),
-        )
-        .expect("relation keys")
-        .per_seed
-        .into_iter()
-        .flatten()
-        .map(|key| format!("{:?}", key.kind))
-        .collect::<Vec<_>>();
-    assert!(
-        keys.iter().any(|kind| kind.contains("Uses")),
-        "callers relation_keys must keep Uses: keys={keys:?} inbound={inbound:?}"
-    );
-    let walked = graph
-        .callers(
-            std::slice::from_ref(&target),
-            &[
-                RelationEdgeKindV1::Calls,
-                RelationEdgeKindV1::Uses,
-                RelationEdgeKindV1::TypeOf,
-                RelationEdgeKindV1::Annotates,
-            ],
-            10_000,
-            Arc::new(NeverCancelled),
-        )
-        .expect("incoming caller kinds")
-        .into_iter()
-        .flatten()
-        .filter_map(|edge| names.get(&edge.edge.from_occurrence).cloned())
+    let walked = generation
+        .edges()
+        .iter()
+        .filter(|edge| edge.to_occurrence == target && edge.kind == RelationEdgeKindV1::Uses)
+        .filter_map(|edge| names.get(&edge.from_occurrence).cloned())
         .collect::<Vec<_>>();
     assert!(
         walked

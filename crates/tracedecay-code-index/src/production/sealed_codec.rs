@@ -61,7 +61,8 @@ use super::*;
 /// for unchanged extents. It writes new extents plus the still-required
 /// extents of any inherited pack folded to keep the pack count bounded.
 /// Revision 26 drops the sanitizer, privacy and sensitivity fields.
-pub const SEALED_GENERATION_FORMAT_REVISION_V1: u32 = 26;
+/// Revision 27 drops the per-file code graph pages.
+pub const SEALED_GENERATION_FORMAT_REVISION_V1: u32 = 27;
 
 /// The typed refusal for a sealed generation this build no longer reads.
 pub fn superseded_sealed_generation_revision(revision: u32) -> CodeIndexProductionErrorV1 {
@@ -69,8 +70,7 @@ pub fn superseded_sealed_generation_revision(revision: u32) -> CodeIndexProducti
 }
 
 /// The largest sealed generation file readers admit. Two GiB admits real
-/// large-repository generations while keeping decode memory bounded, and the
-/// graph write batch bound is sized to cover it.
+/// large-repository generations while keeping decode memory bounded.
 pub const MAX_SEALED_CODE_GENERATION_BYTES_V1: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1267,20 +1267,6 @@ pub(super) fn assemble_published_generation(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Publishing a sealed generation re-encodes its content as one canonical
-    /// graph write batch, with record payloads JSON-escaped into string
-    /// properties (at most doubling the bytes). A batch bound below that
-    /// expansion turns sealed-admissible generations permanently
-    /// unpublishable: every activation retry exhausts the graph write budget.
-    #[test]
-    fn graph_batch_canonical_bound_covers_sealed_admissible_generations() {
-        assert!(
-            u64::try_from(tracedecay_graph_db::MAX_GRAPH_BATCH_CANONICAL_BYTES)
-                .expect("batch canonical bound fits u64")
-                >= MAX_SEALED_CODE_GENERATION_BYTES_V1.saturating_mul(2)
-        );
-    }
 
     fn span(start_byte: u64, end_byte: u64) -> SourceSpan {
         SourceSpan {

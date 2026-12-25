@@ -105,11 +105,6 @@ pub use lexical_page_source::{
 };
 mod decoded_content;
 pub use decoded_content::{DecodedGenerationContentV1, SharedDecodedContentPoolV1};
-mod graph_build_bound;
-pub use graph_build_bound::CodeGraphBuildBoundV1;
-pub(crate) use graph_build_bound::{layered_page_graph_build_bound, sealed_page_graph_build_bound};
-mod graph_page_store;
-mod graph_pages;
 mod memory_store;
 pub use memory_store::{MemoryCodeIndexPreparationV1, MemorySealedPublicationStoreV1};
 mod sealed_parent;
@@ -120,18 +115,11 @@ pub use sealed_parent::{
 mod sparse_increment;
 pub use sparse_increment::CodeIndexColdBuildReasonV1;
 use sparse_increment::SparseBuildV1;
-mod sparse_resolution;
-mod sparse_successor;
-#[cfg(test)]
-pub(crate) use graph_page_store::CodeGraphPageBuildFootprintV1;
-pub(crate) use graph_page_store::{
-    CodeGraphPageDescriptorV1, CodeGraphPageStoreV1, CodeGraphPageStoreWriterV1,
-    FileCodeGraphPageStoreV1, SealedCodeGraphPageStoreV1,
-};
-pub(crate) use graph_pages::PersistedCodeGraphPageV1;
 mod partitioned_codec;
 pub(crate) mod resident_bytes;
 mod resolution_outputs;
+mod sparse_resolution;
+mod sparse_successor;
 pub use partitioned_codec::{
     MAX_SEALED_GENERATION_CONTENT_PACKS_V1, SealedGenerationContentExtentV1,
     SealedGenerationContentPackV1, SealedGenerationContentRosterV1, SealedGenerationFileWindowsV1,
@@ -139,7 +127,6 @@ pub use partitioned_codec::{
     SealedGenerationSegmentIdentityV1, SealedGenerationSegmentPublicationV1,
     SealedGenerationSegmentReadV1, SealedGenerationSegmentReaderV1,
 };
-pub(crate) use resolution_outputs::unresolved_call_limitations;
 mod sealed_codec;
 pub use sealed_codec::{
     MAX_SEALED_CODE_GENERATION_BYTES_V1, SEALED_GENERATION_FORMAT_REVISION_V1,
@@ -725,7 +712,6 @@ fn emit_cold_capability(
 pub struct CodeIndexSealedPublicationV1 {
     metadata: Arc<VerifiedSealedTextGenerationMetadataV1>,
     manifest_bytes: Arc<[u8]>,
-    lane_digest: ManifestDigest,
     pack_layout: Arc<SealedGenerationPackLayoutV1>,
     chunk_count: u64,
     projection: ProjectionPublicationHandoffV1,
@@ -745,11 +731,8 @@ impl CodeIndexSealedPublicationV1 {
         clone_stats: (u64, u64, u64),
         admit: &mut dyn FnMut(usize) -> Result<(), CodeIndexProductionErrorV1>,
     ) -> Result<Self, CodeIndexProductionErrorV1> {
-        let (metadata, lane_digest, chunk_count, pack_layout) =
-            CodeIndexPublishedGenerationV1::partitioned_metadata_and_lane_admitted(
-                &manifest_bytes,
-                admit,
-            )?;
+        let (metadata, chunk_count, pack_layout) =
+            CodeIndexPublishedGenerationV1::partitioned_metadata_admitted(&manifest_bytes, admit)?;
         let request = projection.request();
         let expected_chunks = u64::try_from(request.changes.added_or_changed.len())
             .ok()
@@ -766,7 +749,6 @@ impl CodeIndexSealedPublicationV1 {
         Ok(Self {
             metadata: Arc::new(metadata),
             manifest_bytes,
-            lane_digest,
             pack_layout: Arc::new(pack_layout),
             chunk_count,
             projection,
@@ -870,7 +852,6 @@ pub struct CodeIndexPublishedBuildV1 {
     publication: CodeIndexSealedPublicationV1,
     metadata: Arc<VerifiedSealedTextGenerationMetadataV1>,
     manifest_bytes: Arc<[u8]>,
-    lane_digest: ManifestDigest,
     sealed: CodeIndexSealedGenerationV1,
 }
 
@@ -890,7 +871,6 @@ impl CodeIndexPublishedBuildV1 {
         Ok(Self {
             metadata: Arc::clone(&publication.metadata),
             manifest_bytes,
-            lane_digest: publication.lane_digest.clone(),
             publication,
             sealed,
         })
@@ -918,12 +898,6 @@ impl CodeIndexPublishedBuildV1 {
 
     pub fn manifest_bytes(&self) -> &Arc<[u8]> {
         &self.manifest_bytes
-    }
-
-    /// The digest of the published content identity, file segments, and
-    /// graph pages; cold and sparse builds of one tree agree on it.
-    pub fn lane_digest(&self) -> &ManifestDigest {
-        &self.lane_digest
     }
 
     pub fn publication(&self) -> &CodeIndexSealedPublicationV1 {
@@ -1518,6 +1492,13 @@ impl CodeIndexPublishedGenerationV1 {
                 .iter()
                 .map(|reference| (file.authority.logical_path.as_str(), reference))
         })
+    }
+
+    /// Call sites the seal could not bind, and interfaces whose implementors it
+    /// could not decide.
+    #[cfg(feature = "test-helpers")]
+    pub fn unresolved_calls(&self) -> &[CodeIndexUnresolvedReferenceV1] {
+        &self.unresolved_calls
     }
 
     /// Call sites whose import binding names project code the seal could not
@@ -3197,14 +3178,12 @@ where
         let roster_workspace = resident_bytes::content_pack_roster_workspace_bytes(
             &file_segments,
             &resolved.file_evidence,
-            &resolved.code_graph_pages,
             &resolved.resolution_index,
         );
         memory.resize(manifest_base.saturating_add(roster_workspace) as u64)?;
         let content_segments = partitioned_codec::content_segment_identities(
             &file_segments,
             &resolved.file_evidence,
-            &resolved.code_graph_pages,
             &resolved.resolution_index,
         )?;
         let content_packs = preparation.finalize_content_pack(&content_segments)?;
@@ -3228,7 +3207,6 @@ where
             coverage: resolved.coverage,
             capability: &capability,
             generation_evidence: &generation_evidence,
-            code_graph_pages: &resolved.code_graph_pages,
             resolution_index: &resolved.resolution_index,
             content_packs: &content_packs,
         };

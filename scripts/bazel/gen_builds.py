@@ -96,7 +96,6 @@ TEST_DATA = {
     ("tracedecay-code-index", "partitioned_codec"): [
         "benchmark_data/index-bench/corpus/",
     ],
-    ("tracedecay-private-fs", "unit_test"): [":Cargo.toml"],
 }
 
 

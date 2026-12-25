@@ -3,7 +3,7 @@
 //! [`SealedSuccessorV1`] reads the successor's file set against its parent:
 //! it re-decides the edited files' resolution over a view that decodes a
 //! carried file only when a lookup lands in it, then seals each present
-//! file's segment, evidence, and graph page, encoding anew what the edit or
+//! file's segment and evidence, encoding anew what the edit or
 //! its resolution touched and rekeying every other parent descriptor.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -13,18 +13,17 @@ use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 use tracedecay_domain::{
     CanonicalRelationEdgeV1, CodeGenerationId, CodeGenerationManifestV1, CodeSnapshotFileV1,
     CodeSnapshotV1, FileOccurrenceId, ManifestDigest, SnapshotFileDispositionV1,
-    SymbolIdentityDigest,
 };
 
+use super::CodeIndexProductionErrorV1;
 use super::file_evidence_rows::{
     PersistedFileEvidenceV1, compact_one_file_evidence, identity_lineage,
 };
-use super::graph_pages::{CodeGraphPageInputsV1, seal_code_graph_page};
 use super::helpers::edge_order;
 use super::partitioned_codec::{
-    PartitionedCodeGraphPageDescriptorV1, PartitionedFileEvidenceDescriptorV1,
-    PartitionedFileSegmentDescriptorV1, SealedGenerationSegmentPublicationV1,
-    encode_file_evidence_segment, encode_file_segment, publish_code_graph_page, snapshot_file_keys,
+    PartitionedFileEvidenceDescriptorV1, PartitionedFileSegmentDescriptorV1,
+    SealedGenerationSegmentPublicationV1, encode_file_evidence_segment, encode_file_segment,
+    snapshot_file_keys,
 };
 use super::resolution_view::ResolutionFileFactsV1;
 use super::resolution_view::ResolutionMemoryChangeV1;
@@ -34,7 +33,6 @@ use super::sparse_increment::{EditedFileV1, contract, count};
 use super::sparse_resolution::{
     ResolvedFileV1, SparseDefinitionWindowV1, SparseSymbolsByNameV1, resolve_edit,
 };
-use super::{CodeIndexProductionErrorV1, FileGenerationArtifactsV1};
 use crate::lineage::SymbolLineageCandidateV1;
 
 /// Cross-file edges the re-decided files sealed in the parent and seal now.
@@ -438,152 +436,6 @@ impl<'p> SealedSuccessorV1<'p> {
         }
         Ok((descriptors, counts))
     }
-
-    /// Every snapshot file's graph page: the pages of edited and re-decided
-    /// files and of rows the snapshot changed rebuilt, every other page's
-    /// parent descriptor rekeyed.
-    pub(super) fn graph_pages(
-        &self,
-        parent: &SealedParentGenerationV1,
-        edited: &[EditedFileV1<'_>],
-        resolution: &SuccessorResolutionV1,
-        publish: &mut impl FnMut(
-            SealedGenerationSegmentPublicationV1<'_>,
-        ) -> Result<(), CodeIndexProductionErrorV1>,
-    ) -> Result<Vec<PartitionedCodeGraphPageDescriptorV1>, CodeIndexProductionErrorV1> {
-        let parent_pages = parent.graph_pages_by_path();
-        let parent_rows = parent
-            .snapshot()
-            .files
-            .iter()
-            .map(|file| (file.logical_path.as_str(), file))
-            .collect::<HashMap<_, _>>();
-        let reusable = parent
-            .generation()
-            .code_graph_pages
-            .iter()
-            .map(|page| page.page_digest.clone())
-            .collect::<BTreeSet<_>>();
-        let edited_by_path = edited
-            .iter()
-            .map(|file| (file.file.logical_path.as_str(), &file.after))
-            .collect::<HashMap<_, _>>();
-        let files_by_occurrence = self
-            .snapshot
-            .files
-            .iter()
-            .map(|file| (&file.file_occurrence_id, file))
-            .collect::<BTreeMap<_, _>>();
-        let mut pages = Vec::with_capacity(self.snapshot.files.len());
-        for (key, file) in self.snapshot.files.iter().enumerate() {
-            let key =
-                u32::try_from(key).map_err(|_| contract("code graph page file key exceeds u32"))?;
-            let path = file.logical_path.as_str();
-            let resolved = self
-                .index_of_path
-                .get(file.logical_path.as_str())
-                .and_then(|index| resolution.files.get(index));
-            let edited_file = edited_by_path.get(path);
-            let row_unchanged = parent_rows.get(path) == Some(&file);
-            if resolved.is_none() && edited_file.is_none() && row_unchanged {
-                let parent_page = parent_pages
-                    .get(path)
-                    .ok_or_else(|| contract("a carried file has no parent graph page"))?;
-                let mut descriptor = (*parent_page).clone();
-                descriptor.file_key = key;
-                pages.push(descriptor);
-                continue;
-            }
-            let artifacts = match (edited_file, resolved) {
-                (Some(after), _) => Some(Arc::clone(after)),
-                (None, Some(_)) => Some(
-                    parent.decode_file(
-                        parent
-                            .file_segment(&file.logical_path)
-                            .ok_or_else(|| contract("a re-decided file has no parent segment"))?,
-                        &file.file_occurrence_id,
-                        self.generation_id,
-                        self.snapshot_digest,
-                    )?,
-                ),
-                (None, None) if file.disposition == SnapshotFileDispositionV1::Present => {
-                    return Err(contract(
-                        "a present file's graph page changed without its artifacts",
-                    ));
-                }
-                (None, None) => None,
-            };
-            let inputs = match artifacts.as_deref() {
-                Some(artifacts) => {
-                    let cross_file = resolved.map_or_default(|resolved| resolved.edges.as_slice());
-                    self.page_inputs(
-                        key,
-                        file,
-                        artifacts,
-                        cross_file,
-                        resolved.map_or_default(|resolved| resolved.unresolved_calls.clone()),
-                    )?
-                }
-                None => CodeGraphPageInputsV1 {
-                    file_key: key,
-                    snapshot_file: file,
-                    artifacts: None,
-                    edges: Vec::new(),
-                    unresolved_calls: Vec::new(),
-                    target_files: BTreeMap::new(),
-                    placeholder_targets: BTreeSet::new(),
-                    owned_placeholders: BTreeSet::new(),
-                },
-            };
-            let page = seal_code_graph_page(inputs, &files_by_occurrence, self.generation_id)?;
-            pages.push(publish_code_graph_page(page, &reusable, publish)?);
-        }
-        Ok(pages)
-    }
-
-    /// One present file's page inputs: its own edges and its cross-file
-    /// edges in canonical order, cross-file targets owned by their files,
-    /// and its own edges' unowned targets as placeholders it owns.
-    fn page_inputs<'f>(
-        &self,
-        file_key: u32,
-        snapshot_file: &'f CodeSnapshotFileV1,
-        artifacts: &'f FileGenerationArtifactsV1,
-        cross_file: &[(CanonicalRelationEdgeV1, String, SymbolIdentityDigest)],
-        unresolved_calls: Vec<crate::chunks::CodeIndexUnresolvedReferenceV1>,
-    ) -> Result<CodeGraphPageInputsV1<'f>, CodeIndexProductionErrorV1> {
-        let mut owned = BTreeSet::<&_>::new();
-        owned.extend(artifacts.symbol_occurrences());
-        let mut edges = artifacts.artifacts.edges.clone();
-        let mut target_files = BTreeMap::new();
-        for (edge, path, _) in cross_file {
-            if !owned.contains(&edge.to_occurrence) {
-                let target = self.occurrence_of_path.get(path.as_str()).ok_or_else(|| {
-                    contract("a cross-file edge targets a file outside its successor")
-                })?;
-                target_files.insert(edge.to_occurrence.clone(), (*target).clone());
-            }
-            edges.push(edge.clone());
-        }
-        edges.sort_by(edge_order);
-        let placeholder_targets = artifacts
-            .artifacts
-            .edges
-            .iter()
-            .filter(|edge| !owned.contains(&edge.to_occurrence))
-            .map(|edge| edge.to_occurrence.clone())
-            .collect::<BTreeSet<_>>();
-        Ok(CodeGraphPageInputsV1 {
-            file_key,
-            snapshot_file,
-            artifacts: Some(artifacts),
-            edges,
-            unresolved_calls,
-            target_files,
-            owned_placeholders: placeholder_targets.clone(),
-            placeholder_targets,
-        })
-    }
 }
 
 /// The files whose cross-file evidence the edit re-decided, by present-file
@@ -601,7 +453,6 @@ pub(super) struct SuccessorResolutionV1 {
 /// request, or projection receipt escapes this operation.
 pub(super) struct StagedResolutionPartsV1 {
     pub(super) file_evidence: Vec<PartitionedFileEvidenceDescriptorV1>,
-    pub(super) code_graph_pages: Vec<PartitionedCodeGraphPageDescriptorV1>,
     pub(super) resolution_index: super::resolution_index::PartitionedResolutionIndexDescriptorV1,
     pub(super) coverage: tracedecay_domain::CoverageSummaryV1,
     pub(super) statistics: super::CodeIndexGenerationStatisticsV1,
@@ -629,14 +480,6 @@ fn trace_cold_resolution_facts(
         retained_rows_bytes = facts
             .iter()
             .map(|file| file.retained_row_bytes())
-            .sum::<usize>(),
-        graph_owner_count = facts
-            .iter()
-            .map(|file| file.graph_owners().len())
-            .sum::<usize>(),
-        retained_graph_owner_bytes = facts
-            .iter()
-            .map(|file| file.graph_owner_bytes())
             .sum::<usize>(),
         "cold resolution facts boundary"
     );
@@ -689,8 +532,8 @@ pub(super) fn resolve_staged_generation(
     let mut source_total_bytes = 0_u64;
     let mut symbol_count = 0_u64;
     // Counts completed, separately typed pre-seal resolution units. The
-    // denominator is intentionally absent: decoded facts, bound references,
-    // file evidence and graph-page staging are distinct kinds of work.
+    // denominator is intentionally absent: decoded facts, bound references
+    // and file evidence are distinct kinds of work.
     let mut resolution_work = 0_u64;
     let facts_loaded = (|| -> Result<(), CodeIndexProductionErrorV1> {
         for descriptor in &ordered {
@@ -992,7 +835,7 @@ pub(super) fn resolve_staged_generation(
         |segment: SealedGenerationSegmentPublicationV1<'_>| {
             publish(segment)?;
             // An accepted resolution-index segment is genuine staged work,
-            // not a committed native graph page or a status-read heartbeat.
+            // not a status-read heartbeat.
             resolution_work = resolution_work.saturating_add(1);
             control.observed_preseal_work(super::CodeIndexPresealWorkV1 {
                 phase: super::CodeIndexPresealWorkPhaseV1::Resolution,
@@ -1009,150 +852,6 @@ pub(super) fn resolve_staged_generation(
         "cold resolution phase completed"
     );
     drop(index_span);
-    // Graph pages decode their own bounded file window. Keep only occurrence
-    // ownership here; symbol records and binding rows have no remaining reader.
-    let roster_body = facts
-        .len()
-        .checked_mul(std::mem::size_of::<
-            Vec<tracedecay_domain::SymbolOccurrenceId>,
-        >())
-        .ok_or_else(|| contract("graph owner roster bytes overflowed"))?;
-    let roster_heaps = facts
-        .iter()
-        .map(|file| file.graph_owner_bytes())
-        .sum::<usize>();
-    retain_facts(count(phase_base.saturating_add(roster_body))?)?;
-    let mut graph_owners = Vec::with_capacity(facts.len());
-    for file in facts {
-        graph_owners.push(file.into_graph_owners());
-    }
-    let phase_base = phase_base
-        .checked_sub(retained)
-        .ok_or_else(|| contract("graph base lacks resolution facts"))?
-        .saturating_add(roster_body)
-        .saturating_add(roster_heaps)
-        .saturating_add(ordered_bytes);
-    retain_facts(count(phase_base)?)?;
-    let graph_span = tracing::trace_span!("code_index.cold.graph").entered();
-    let phase_base = phase_base.saturating_add(
-        resolution_index
-            .segments()
-            .map(|segment| {
-                std::mem::size_of::<super::resolution_index::PartitionedIndexSegmentDescriptorV1>()
-                    .saturating_add(segment.segment_digest.as_str().len())
-            })
-            .sum::<usize>(),
-    );
-    let owner_rows = graph_owners.iter().map(Vec::len).sum::<usize>();
-    let owner_bytes = super::resident_bytes::btree_bytes(
-        owner_rows,
-        std::mem::size_of::<(&tracedecay_domain::SymbolOccurrenceId, &FileOccurrenceId)>(),
-    );
-    tracing::trace!(
-        phase = "graph",
-        graph_owner_count = owner_rows,
-        owner_map_bytes = owner_bytes,
-        retained_base_bytes = phase_base,
-        "cold resolution phase started"
-    );
-    retain_facts(count(phase_base.saturating_add(owner_bytes))?)?;
-    let mut owners = BTreeMap::new();
-    for (file_owners, descriptor) in graph_owners.iter().zip(&ordered) {
-        for occurrence in file_owners {
-            match owners.insert(occurrence, &descriptor.file_occurrence_id) {
-                Some(prior) if prior != &descriptor.file_occurrence_id => {
-                    return Err(contract(
-                        "one graph symbol occurrence belongs to multiple files",
-                    ));
-                }
-                _ => {}
-            }
-        }
-    }
-    let graph_descriptors = snapshot
-        .files
-        .len()
-        .saturating_mul(
-            std::mem::size_of::<PartitionedCodeGraphPageDescriptorV1>() + "sha256:".len() + 64,
-        )
-        .saturating_add(
-            snapshot
-                .files
-                .iter()
-                .map(|file| {
-                    file.file_occurrence_id
-                        .as_str()
-                        .len()
-                        .saturating_add(file.logical_path.len())
-                })
-                .sum::<usize>(),
-        );
-    let key_bytes = super::resident_bytes::hash_table_bytes::<(&FileOccurrenceId, u32)>(
-        super::helpers::resolution_hash_capacity(snapshot.files.len()),
-    );
-    let phase_base = phase_base
-        .saturating_add(graph_descriptors)
-        .saturating_add(key_bytes);
-    retain_facts(count(phase_base.saturating_add(owner_bytes))?)?;
-    let keys = snapshot
-        .files
-        .iter()
-        .enumerate()
-        .map(|(key, file)| {
-            Ok((
-                &file.file_occurrence_id,
-                u32::try_from(key).map_err(|_| contract("code graph page file key exceeds u32"))?,
-            ))
-        })
-        .collect::<Result<HashMap<_, _>, CodeIndexProductionErrorV1>>()?;
-    let mut code_graph_pages = Vec::with_capacity(snapshot.files.len());
-    super::graph_pages::for_each_code_graph_page(
-        snapshot,
-        &manifest.generation_id,
-        &owners,
-        &edges,
-        &unresolved,
-        &mut |workspace| {
-            retain_facts(count(phase_base.saturating_add(owner_bytes))?.saturating_add(workspace))
-        },
-        &mut |file| {
-            super::lexical_page_source::checkpoint(control)?;
-            if file.disposition != SnapshotFileDispositionV1::Present {
-                return Ok(None);
-            }
-            let key = keys
-                .get(&file.file_occurrence_id)
-                .ok_or_else(|| contract("code graph file is outside its snapshot"))?;
-            source.decode_file(*key).map(Some)
-        },
-        &mut |page| {
-            super::lexical_page_source::checkpoint(control)?;
-            code_graph_pages.push(publish_code_graph_page(page, &BTreeSet::new(), publish)?);
-            resolution_work = resolution_work.saturating_add(1);
-            control.observed_preseal_work(super::CodeIndexPresealWorkV1 {
-                phase: super::CodeIndexPresealWorkPhaseV1::Resolution,
-                completed_items: resolution_work,
-                total_items: None,
-            });
-            if code_graph_pages.len().is_power_of_two() {
-                tracing::trace!(
-                    phase = "graph",
-                    completed_pages = code_graph_pages.len(),
-                    total_files = snapshot.files.len(),
-                    "cold graph publication progress"
-                );
-            }
-            Ok(())
-        },
-    )?;
-    tracing::trace!(
-        phase = "graph",
-        descriptors = code_graph_pages.len(),
-        owner_map_bytes = owner_bytes,
-        retained_base_bytes = phase_base,
-        "cold resolution phase completed"
-    );
-    drop(graph_span);
     let statistics = super::CodeIndexGenerationStatisticsV1 {
         source_total_bytes,
         symbol_count,
@@ -1161,7 +860,6 @@ pub(super) fn resolve_staged_generation(
     };
     Ok(StagedResolutionPartsV1 {
         file_evidence,
-        code_graph_pages,
         resolution_index,
         coverage,
         statistics,

@@ -1,8 +1,7 @@
 //! `CodeIndexPublishedGenerationV1::retained_bytes` is what admission charges
 //! for decoding a sealed generation and what the resident-memory inventory
 //! reports for the decode it holds. This binary counts every allocation, so
-//! the bytes a real decode leaves live are the reference it is held to, and
-//! the bytes a sealed generation's graph build holds are bounded against it.
+//! the bytes a real decode leaves live are the reference it is held to.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,16 +13,13 @@ use tracedecay_process_resources::resident_memory::{
 
 use sha2::{Digest, Sha256};
 use tracedecay_code_index::chunks::content_digest;
-use tracedecay_code_index::graph_projection::{
-    CODE_GRAPH_PROJECTOR_REVISION, build_sealed_code_graph_rows, code_graph_projection_identity,
-};
 use tracedecay_code_index::production::{
     CodeIndexAtomicPublicationPort, CodeIndexBuildRequestV1, CodeIndexCapturedFileV1,
     CodeIndexExecutionControlV1, CodeIndexPreparationPort, CodeIndexProductionConfigV1,
     CodeIndexProductionErrorV1, CodeIndexProductionOwnerV1, CodeIndexPublishedBuildV1,
     CodeIndexPublishedGenerationV1, CodeIndexRepositoryParseIdentityV1,
-    MemorySealedPublicationStoreV1, SealedGenerationFileWindowsV1, SealedGenerationSegmentReadV1,
-    SharedDecodedContentPoolV1, SharedPhysicalCodeArtifactPoolV1,
+    MemorySealedPublicationStoreV1, SealedGenerationSegmentReadV1, SharedDecodedContentPoolV1,
+    SharedPhysicalCodeArtifactPoolV1,
 };
 use tracedecay_domain::test_fixtures::id;
 use tracedecay_domain::{
@@ -31,7 +27,6 @@ use tracedecay_domain::{
     ManifestDigest, ProjectId, ProjectionKeyV1, ProjectionKindV1, RepositoryDirtyStateV1,
     RepositoryId, SnapshotFileDispositionV1, UtcMicros,
 };
-use tracedecay_graph_db::{GraphGenerationRowSpill, GraphNamespace, GraphProjectorRevision};
 
 struct CountingAllocator;
 
@@ -238,80 +233,6 @@ fn decode(manifest: &[u8], segments: &BTreeMap<String, Vec<u8>>) -> CodeIndexPub
         &mut |_| Ok(()),
     )
     .expect("decode")
-}
-
-/// Publishing a sealed generation's code graph reads its segments one window
-/// at a time: the most the build ever holds above the sealed input stays
-/// within a fixed budget, below the 22.3 MB decoding this generation alone
-/// leaves live. Decoding the whole generation and projecting it in one piece
-/// peaked at 38,827,295 bytes when the generation projected 4,201 entities and
-/// 5,100 relations, an edge entity plus two relations per code edge.
-///
-/// Admission charges the build its bound before it runs, so the bound must
-/// track the build's real peak: charging the decoded generation instead
-/// over-states it by more than half and parks whatever runs beside it.
-#[test]
-fn a_sealed_graph_build_holds_windows_not_the_decoded_generation() {
-    const PEAK_BUDGET_BYTES: usize = 19_000_000;
-    let _measurement = MEASUREMENT.lock().unwrap_or_else(PoisonError::into_inner);
-    let built =
-        CodeIndexProductionOwnerV1::new(config(), MemorySealedPublicationStoreV1::default())
-            .expect("owner")
-            .build_and_publish(request(300), &Active)
-            .expect("build");
-    let generation = decoded(&built);
-    let (manifest, segments) = seal(&generation);
-    // One worker reads four files per window, so the 300-file fixture spans
-    // 75 windows the way a production corpus spans its windows.
-    tracedecay_code_index::parallelism::force_indexing_workers_for_test(1);
-    let bound = generation.graph_build_bound().expect("graph build bound");
-    let retained = usize::try_from(generation.retained_bytes()).expect("retained");
-    drop(generation);
-    drop(built);
-    let scratch = tempfile::tempdir().expect("scratch");
-    let projection =
-        code_graph_projection_identity(GraphNamespace::new("code-graph-resident").expect("ns"))
-            .expect("projection");
-    let revision =
-        GraphProjectorRevision::try_from(CODE_GRAPH_PROJECTOR_REVISION.to_owned()).expect("rev");
-    let spill = GraphGenerationRowSpill::create(scratch.path().join("rows"), projection.clone())
-        .expect("spill");
-
-    let before = LIVE.load(Ordering::Relaxed);
-    PEAK.store(before, Ordering::Relaxed);
-    let source = SealedGenerationFileWindowsV1::open(&manifest).expect("sealed manifest");
-    let spilled = build_sealed_code_graph_rows(
-        projection,
-        &source,
-        &mut |request, buffer| {
-            source.read_segment(request, buffer, |request, buffer| {
-                read_segment(&segments, request, buffer)
-            })
-        },
-        &revision,
-        spill,
-        &mut |_| Ok(()),
-        &|| Ok(()),
-    )
-    .expect("sealed graph builds");
-    let peak = PEAK.load(Ordering::Relaxed) - before;
-    tracedecay_code_index::parallelism::clear_forced_indexing_workers_for_test();
-
-    // Each of the fixture's 1,200 code edges is one relation row.
-    assert_eq!(spilled.row_counts(), (3_001, 3_900));
-    assert!(
-        peak <= PEAK_BUDGET_BYTES,
-        "the graph build held {peak} bytes at peak, over its {PEAK_BUDGET_BYTES}-byte budget"
-    );
-    let charge = usize::try_from(bound.peak_bytes()).expect("charge");
-    assert!(
-        charge * 100 >= peak * 85 && charge * 100 <= peak * 115,
-        "the graph build held {peak} bytes at peak but its bound is {charge}: {bound:?}"
-    );
-    assert!(
-        retained * 100 > peak * 115,
-        "the decoded generation ({retained} bytes) no longer over-states the build ({peak})"
-    );
 }
 
 #[test]

@@ -21,16 +21,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
-use sha2::{Digest, Sha256};
 use tracedecay_domain::{
     ChangedCodeChunkSetV1, ChangedCodeChunkV1, CodeGenerationId, CodeGenerationManifestV1,
     CodeGenerationSourceCommitmentsV1, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId,
-    ManifestDigest, ProjectionKeyV1, SnapshotFileDispositionV1,
+    ProjectionKeyV1, SnapshotFileDispositionV1,
 };
 
 use super::ignored_sources::IgnoredSourceRosterV1;
 use super::partitioned_codec::{
-    PartitionedCodeGraphPageDescriptorV1, PartitionedFileSegmentDescriptorV1,
     PartitionedGenerationEvidenceRefV1, PartitionedPublishedGenerationRefV1,
     SealedGenerationSegmentPublicationV1, content_segment_identities,
     seal_partitioned_manifest_charged, write_generation_evidence,
@@ -296,7 +294,6 @@ impl SparseBuildV1<'_> {
             lineage_prior,
             &mut publish,
         )?;
-        let code_graph_pages = sealed.graph_pages(parent, &edited, &resolution, &mut publish)?;
         let statistics = successor_statistics(parent, &edited, &cross_file_edges, &resolution)?;
         drop(resolution);
         let resolution_index = reseal_resolution_index(
@@ -344,16 +341,11 @@ impl SparseBuildV1<'_> {
         let roster_workspace = super::resident_bytes::content_pack_roster_workspace_bytes(
             &file_segments,
             &file_evidence,
-            &code_graph_pages,
             &resolution_index,
         );
         memory.resize(count(manifest_base.saturating_add(roster_workspace))?)?;
-        let content_segments = content_segment_identities(
-            &file_segments,
-            &file_evidence,
-            &code_graph_pages,
-            &resolution_index,
-        )?;
+        let content_segments =
+            content_segment_identities(&file_segments, &file_evidence, &resolution_index)?;
         let content_packs = preparation.finalize_content_pack(&content_segments)?;
         drop(content_segments);
         let manifest_base = manifest_base.saturating_add(content_packs.retained_bytes());
@@ -373,7 +365,6 @@ impl SparseBuildV1<'_> {
                 coverage,
                 capability: &capability,
                 generation_evidence: &generation_evidence,
-                code_graph_pages: &code_graph_pages,
                 resolution_index: &resolution_index,
                 content_packs: &content_packs,
             },
@@ -402,7 +393,6 @@ impl SparseBuildV1<'_> {
         drop(content_packs);
         drop(file_segments);
         drop(file_evidence);
-        drop(code_graph_pages);
         drop(resolution_index);
         drop(generation_evidence);
         drop(sealed);
@@ -661,29 +651,6 @@ fn successor_statistics(
     })
 }
 
-/// The digest determinism checks compare: the successor's content identity,
-/// its file segments, and its graph pages, which hold every edge. Cold and
-/// sparse seals of one tree agree on it.
-pub(super) fn lane_digest(
-    snapshot: &CodeSnapshotV1,
-    file_segments: &[PartitionedFileSegmentDescriptorV1],
-    pages: &[PartitionedCodeGraphPageDescriptorV1],
-) -> Result<ManifestDigest, CodeIndexProductionErrorV1> {
-    let mut hasher = Sha256::new();
-    hasher.update(b"tracedecay.code-index-lane.v1\0");
-    hasher.update(snapshot.content_identity.as_str().as_bytes());
-    for segment in file_segments {
-        hasher.update(b"\0f");
-        hasher.update(segment.segment_digest.as_str().as_bytes());
-    }
-    for page in pages {
-        hasher.update(b"\0p");
-        hasher.update(page.page_digest.as_str().as_bytes());
-    }
-    ManifestDigest::from_sha256_bytes(&hasher.finalize())
-        .map_err(|error| contract(&error.to_string()))
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -778,20 +745,6 @@ mod tests {
         let held = resolution._output_memory.as_ref().unwrap().charged_bytes;
         assert!(held > 0);
         assert_eq!(memory.snapshot().used_bytes, before + held);
-        let mut staged = 0;
-        successor
-            .graph_pages(&parent, &edited, &resolution, &mut |_| {
-                assert_eq!(memory.snapshot().used_bytes, before + held);
-                staged += 1;
-                Ok(())
-            })
-            .unwrap();
-        assert!(staged > 0);
-        assert_eq!(
-            memory.snapshot().used_bytes,
-            before + held,
-            "sealing must retain the resolution reservation"
-        );
         drop(resolution);
         assert_eq!(memory.snapshot().used_bytes, before);
     }

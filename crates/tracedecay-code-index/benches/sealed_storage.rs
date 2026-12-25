@@ -46,11 +46,11 @@ use tracedecay_code_index::{
         CodeIndexProductionConfigV1, CodeIndexProductionOwnerV1, CodeIndexPublicationStoreErrorV1,
         CodeIndexPublishedGenerationV1, CodeIndexRepositoryParseIdentityV1,
         CodeIndexSealedGenerationV1, CodeIndexSealedPublicationV1, MemoryCodeIndexPreparationV1,
-        MemorySealedPublicationStoreV1, SealedGenerationContentPackV1,
-        SealedGenerationContentRosterV1, SealedGenerationPackReadFactoryV1,
-        SealedGenerationPackReadPassV1, SealedGenerationSegmentIdentityV1,
-        SealedGenerationSegmentPublicationV1, SealedSegmentReaderV1, SharedDecodedContentPoolV1,
-        VerifiedSealedLexicalPageReadV1, VerifiedSealedLexicalPageSourceV1,
+        MemorySealedPublicationStoreV1, SealedGenerationContentRosterV1,
+        SealedGenerationPackReadFactoryV1, SealedGenerationPackReadPassV1,
+        SealedGenerationSegmentIdentityV1, SealedGenerationSegmentPublicationV1,
+        SealedSegmentReaderV1, SharedDecodedContentPoolV1, VerifiedSealedLexicalPageReadV1,
+        VerifiedSealedLexicalPageSourceV1,
     },
 };
 use tracedecay_domain::{
@@ -573,16 +573,6 @@ impl CodeIndexPreparationPort for ObservedPreparationV1 {
                 self.sealed
                     .segment_kinds
                     .insert(digest.as_str().to_owned(), kind);
-            }
-            SealedGenerationSegmentPublicationV1::CodeGraphPage {
-                page_digest, bytes, ..
-            } => {
-                self.sealed
-                    .file_segments
-                    .insert(page_digest.as_str().to_owned(), bytes.to_vec());
-                self.sealed
-                    .segment_kinds
-                    .insert(page_digest.as_str().to_owned(), "code_graph");
             }
             SealedGenerationSegmentPublicationV1::GenerationEvidencePage { bytes, .. } => {
                 self.evidence_pack.extend_from_slice(bytes);
