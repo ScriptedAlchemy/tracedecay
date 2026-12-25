@@ -431,6 +431,52 @@ it('opens the character’s own agent details and retires the label when the thr
   expect(graphics.cast).toHaveBeenLastCalledWith([], []);
 });
 
+it.each(['touch', 'mouse'])('turns the view when a %s drag starts on a name, and opens the agent on a tap', pointerType => {
+  const { rerender, props, region, bookmark } = mount();
+  const visitResident = vi.fn();
+  const lead = {
+    actor: { id: 'lead', threadId: 'lead', name: 'Lead', provider: 'test', link: 'root' as const, parentId: null,
+      status: null, startedAt: null, endedAt: null },
+    active: [], place: 0, requests: 0,
+  };
+  rerender(<GuidedWalk {...props} traveller={lead} visitResident={visitResident} />);
+  const name = screen.getByRole('button', { name: /Visit Lead/ });
+  region.setPointerCapture = vi.fn();
+  function pointer(type: string, id: number, x: number, target: Element = name, buttons = 1) {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, buttons, detail: type === 'click' ? 1 : 0 });
+    Object.defineProperties(event, { pointerType: { value: pointerType }, pointerId: { value: id }, isPrimary: { value: true } });
+    fireEvent(target, event);
+  }
+  pointer('pointerdown', 1, 100);
+  pointer('pointermove', 1, 108);
+  expect(bookmark.look).toBeUndefined();
+  expect(region.setPointerCapture).not.toHaveBeenCalled();
+  pointer('pointermove', 1, 170);
+  expect(region.setPointerCapture).toHaveBeenCalledWith(1);
+  // The name reports its loss once the walk holds the pointer. The drag goes on.
+  pointer('lostpointercapture', 1, 170);
+  pointer('pointermove', 1, 200, region);
+  expect(bookmark.look?.yaw).toBeCloseTo(-.4);
+  pointer('pointerup', 1, 200, region, 0);
+  pointer('lostpointercapture', 1, 200, region, 0);
+  pointer('click', 1, 200);
+  expect(visitResident).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(region);
+  pointer('pointermove', 1, 20, region, 0);
+  expect(bookmark.look?.yaw).toBeCloseTo(-.4);
+  // A thumb is never quite still. This is a tap.
+  pointer('pointerdown', 2, 100);
+  pointer('pointermove', 2, 104);
+  pointer('pointerup', 2, 104, name, 0);
+  pointer('click', 2, 104);
+  expect(visitResident).toHaveBeenCalledExactlyOnceWith('lead');
+  expect(bookmark.look?.yaw).toBeCloseTo(-.4);
+  // A mouse released outside the walk sends it nothing. Coming back must not turn the view.
+  pointer('pointerdown', 3, 100);
+  pointer('pointermove', 3, 180, region, 0);
+  expect(bookmark.look?.yaw).toBeCloseTo(-.4);
+});
+
 it('says where work without a file was last seen, and who matched the file at this door', () => {
   const { rerender, props } = mount();
   const { key, entry } = sites[0]!;
