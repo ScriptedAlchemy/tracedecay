@@ -52,7 +52,7 @@ bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0")
 zig = use_extension("@hermetic_cc_toolchain//toolchain:ext.bzl", "toolchains")
 use_repo(zig, "zig_sdk")
 
-RUST_VERSION = "1.100.1"
+RUST_VERSION = "1.101.0"
 
 # Offline guests need checksums to locate the pinned archives in Bazel's repository cache.
 RUST_ARCHIVES = {
