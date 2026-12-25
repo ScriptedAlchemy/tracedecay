@@ -21,6 +21,7 @@ pub(super) struct ReceiverLookup<'t> {
     bindings: HashMap<usize, HashMap<String, ScopeBinding<'t>>>,
     var_bindings: HashMap<usize, HashSet<String>>,
     writes: HashMap<usize, HashSet<String>>,
+    root: Option<TsNode<'t>>,
 }
 
 #[derive(Clone, Copy)]
@@ -31,6 +32,29 @@ enum ScopeBinding<'t> {
 }
 
 impl<'t> ReceiverLookup<'t> {
+    pub(super) fn new(root: TsNode<'t>) -> Self {
+        Self {
+            root: Some(root),
+            ..Self::default()
+        }
+    }
+
+    /// Every node that encloses `site`, innermost first. `Node::parent` finds
+    /// one parent by descending from the root, so climbing with it repeats
+    /// that descent at every step. One descent passes all of them.
+    fn enclosing(&self, site: TsNode<'t>) -> Vec<TsNode<'t>> {
+        let mut nodes = Vec::new();
+        let mut next = self.root.filter(|root| *root != site);
+        while let Some(node) = next {
+            nodes.push(node);
+            next = node
+                .child_with_descendant(site)
+                .filter(|child| *child != site);
+        }
+        nodes.reverse();
+        nodes
+    }
+
     fn binding_in_scope(
         &mut self,
         state: &ExtractionState<'_>,
@@ -297,8 +321,7 @@ fn binding_owner<'t>(
     name: &str,
     lookup: &mut ReceiverLookup<'t>,
 ) -> Option<(TsNode<'t>, ScopeBinding<'t>)> {
-    let mut parent = site.parent();
-    while let Some(scope) = parent {
+    for scope in lookup.enclosing(site) {
         if is_scope(scope) {
             // Parameter initializers have an outer environment: hoisted
             // body variables are not visible until the body is entered.
@@ -316,7 +339,6 @@ fn binding_owner<'t>(
                 binding => return Some((scope, binding)),
             }
         }
-        parent = scope.parent();
     }
     None
 }
@@ -393,8 +415,7 @@ fn module_name<'t>(
             return None;
         }
     }
-    let mut parent = site.parent();
-    while let Some(node) = parent {
+    for node in lookup.enclosing(site) {
         if let Some(parameters) = node.child_by_field_name("type_parameters") {
             let mut cursor = parameters.walk();
             if parameters
@@ -405,7 +426,6 @@ fn module_name<'t>(
                 return None;
             }
         }
-        parent = node.parent();
     }
     Some(name)
 }

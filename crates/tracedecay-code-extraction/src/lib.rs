@@ -329,6 +329,22 @@ pub trait LanguageExtractor: Send + Sync {
     /// document. A grammar that fails to load or parse yields an artifact
     /// carrying only that error.
     fn extract_artifact(&self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
+        self.extract_document(file_path, source, true)
+    }
+
+    /// The same graph facts without clone bodies, for a caller that only
+    /// reads declarations.
+    fn extract_declarations(&self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
+        self.extract_document(file_path, source, false)
+    }
+
+    #[doc(hidden)]
+    fn extract_document(
+        &self,
+        file_path: &str,
+        source: &str,
+        clone_bodies: bool,
+    ) -> ExtractionArtifactV1 {
         crate::observe::measure_extract_file(|| {
             let started = Instant::now();
             let parsed_source = self.prepare_parse_source(source);
@@ -345,7 +361,13 @@ pub trait LanguageExtractor: Send + Sync {
             };
             match parsed {
                 Ok(tree) => {
-                    self.extract_parsed_artifact(
+                    let extract = if clone_bodies {
+                        Self::extract_parsed_artifact
+                    } else {
+                        Self::extract_parsed_artifact_prepared
+                    };
+                    extract(
+                        self,
                         file_path,
                         source,
                         &parsed_source,
