@@ -28,10 +28,10 @@ The paired read covers thread activity counts only. It cannot drain, replay,
 transfer facts or answer exact shared-history queries. Enabling the hosted
 plugin does not import or retire a native profile.
 
-The engine addon contains no Remote Brain code. It builds
-`tracedecay-code-index` without `live-source` and `tracedecay-contracts`
-without `remote-brain`. The T3 plugin starts the project worker with that
-addon and starts no daemon, listener or replication loop.
+The Rust workspace contains no Remote Brain code. Its contracts, SQLite
+runtime and store schemas exist only at the release tag below. The T3 plugin
+starts the project worker with the engine addon. It starts no daemon, listener
+or replication loop.
 
 ## Caller and data inventory at `v1.0.0-beta.141`
 
