@@ -21,6 +21,7 @@ import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schedule from 'effect/Schedule';
 import * as Schema from 'effect/Schema';
+import * as Semaphore from 'effect/Semaphore';
 import type { FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 
 import { codeQuery, codeRepositories } from './codeQuery.ts';
@@ -68,6 +69,13 @@ const maxUnreadThreads = 64;
 const maxUnreadRetryMs = 60_000;
 // Any project event can cut a scan short, so many threads can owe one. A pass repeats a few and then looks for new activity.
 const maxRescans = 8;
+// T3 runs the workers of all projects in its main thread. So one project at a time reads its whole history, and it
+// rests after each thread for as long as the read took.
+const scanTurn = Semaphore.makeUnsafe(1);
+const maxScanRestMs = 250;
+// A call that hangs must not keep the turn from the other projects. A thread that does is read again later.
+const maxScanCallMs = 30_000;
+const maxScanStalls = 3;
 const isStorageKey = Schema.is(FeatureProjectStorageRecord.fields.key);
 
 const isEvidenceError = Schema.is(FeatureEvidenceError);
@@ -317,11 +325,12 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   if (cursor !== null) for (const { id, interrupted } of yield* savedThreads())
     if (interrupted) rescans.set(id, { dueAt: 0, delay: 100 });
 
-  while (true) {
-    const { page, members } = yield* readWindow(cursor).pipe(
-      Effect.catchIf(error => cursor !== null && rejectedCursor(error), () => readWindow(null)),
-    );
+  const advance = Effect.fn('TraceDecay.advance')(function* ({ page, members }: Effect.Success<ReturnType<typeof readWindow>>) {
     const rebuild = page.completeness === 'resync-required';
+    let stalls = 0;
+    const promptly = <A, E, R>(call: Effect.Effect<A, E, R>) => !rebuild ? call : call.pipe(Effect.timeoutOrElse({
+      duration: maxScanCallMs, orElse: () => Effect.sync(() => { stalls++; }).pipe(
+        Effect.andThen(Effect.fail(new FeatureEvidenceError({ reason: 'unavailable' })))) }));
     if (rebuild) {
       histories.clear();
       scans.clear();
@@ -329,13 +338,13 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       unread.clear();
       rescans.clear();
       // Departed threads go first, so the first commit already drops them.
-      if (readable) for (const { id } of yield* savedThreads()) members.set(id, 'removed');
+      if (readable) for (const { id } of yield* promptly(savedThreads())) members.set(id, 'removed');
       const present: ThreadId[] = [];
-      let batch = yield* context.worktrees({ limit: 64 });
+      let batch = yield* promptly(context.worktrees({ limit: 64 }));
       while (true) {
         for (const row of batch.items) if (!row.archived) present.push(row.threadId);
         if (batch.complete) break;
-        batch = yield* context.worktrees({ limit: 64, afterThreadId: batch.nextThreadId! });
+        batch = yield* promptly(context.worktrees({ limit: 64, afterThreadId: batch.nextThreadId! }));
       }
       for (const id of present) {
         members.delete(id);
@@ -364,13 +373,14 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
         histories.delete(id);
         scans.delete(id);
         if (membership === 'present') {
-          const source = yield* evidence.thread(id).pipe(
+          const began = yield* nowMs;
+          const source = yield* promptly(evidence.thread(id).pipe(
             Effect.flatMap((thread) => readThread(thread, id, context.project, history, evidence.thread)),
             // A thread that is still being written can change during its read.
             Effect.retry({ times: 2, schedule: Schedule.spaced('100 millis'),
               while: error => isEvidenceError(error) && error.reason === 'stale' }),
-            Effect.result,
-          );
+          )).pipe(Effect.result);
+          if (rebuild) yield* Effect.sleep(Math.min(maxScanRestMs, (yield* nowMs) - began));
           if (Result.isSuccess(source)) {
             unread.delete(id);
             if (history.messages?.settled !== false) rescans.delete(id);
@@ -385,7 +395,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
             }
           } else if (source.failure._tag !== 'FeatureEvidenceError' || source.failure.reason !== 'invalid-scope') {
             const failing = unread.has(id);
-            if (!failing && unread.size === maxUnreadThreads) return yield* source.failure;
+            if ((!failing && unread.size === maxUnreadThreads) || stalls === maxScanStalls) return yield* source.failure;
             if (scan) keepScan(id, scan);
             // The marker commits with the cursor, so a restart reads this
             // thread again even though its change event is behind the cursor.
@@ -402,7 +412,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
         }
         const size = byteLength(change);
         if (changes.length >= (reset ? 62 : 63) || bytes + size > 230000) {
-          yield* publish(checkpointChange(null), changes, reset);
+          yield* promptly(publish(checkpointChange(null), changes, reset));
           reset = false;
           changes = [];
           bytes = 0;
@@ -420,10 +430,20 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       watermark = page.watermark;
       // Another failed retry has nothing to add to the last publication.
       if (rebuild || changed || changes.length > 0 || cursor !== page.cursor)
-        yield* publish(checkpointChange(page.cursor), changes, reset);
+        yield* promptly(publish(checkpointChange(page.cursor), changes, reset));
       if (page.cursor !== null) savedFormat = rowFormat;
     }
-    cursor = page.cursor;
+    return page.cursor;
+  });
+
+  while (true) {
+    const next = yield* readWindow(cursor).pipe(
+      Effect.catchIf(error => cursor !== null && rejectedCursor(error), () => readWindow(null)),
+    );
+    // Other projects can take a while. Start from what is current when the turn comes.
+    cursor = yield* next.page.completeness !== 'resync-required' ? advance(next) :
+      scanTurn.withPermits(1)(Effect.flatMap(readWindow(null).pipe(Effect.timeoutOrElse({ duration: maxScanCallMs,
+        orElse: () => Effect.fail(new FeatureEvidenceError({ reason: 'unavailable' })) })), advance));
     progress.state = 'ready';
     const wait = evidence.awaitChange(cursor);
     const nextDue = Math.min(...Array.from([...unread.values(), ...rescans.values()], ({ dueAt }) => dueAt));
