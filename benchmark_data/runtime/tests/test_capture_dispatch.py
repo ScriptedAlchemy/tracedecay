@@ -14,6 +14,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, os.fspath(Path(__file__).resolve().parents[3]))
 from benchmark_data.runtime.schema import read_jsonl, validate_report
 
 
