@@ -490,8 +490,12 @@ async function retractionHost(t, projectId, { root, fresh = true, layer, generat
   const ledger = () => {
     const db = new DatabaseSync(join(dirname(host.workspaceRoot), 'host.sqlite'), { readOnly: true });
     try {
-      return db.prepare('SELECT command_id, outcome FROM t3_feature_provider_dispatches ORDER BY rowid').all()
-        .map(row => [row.command_id, row.outcome]);
+      return db.prepare('SELECT command_id, outcome, finished_at FROM t3_feature_provider_dispatches ORDER BY rowid').all()
+        .map(row => {
+          // Only a settled unknown is a refusal before sending. A crash leaves the same outcome unfinished.
+          if (row.outcome === 'unknown') assert.notEqual(row.finished_at, null);
+          return [row.command_id, row.outcome];
+        });
     } finally { db.close(); }
   };
   const kept = () => JSON.stringify(receipts()).includes(reviewOutput.explanation);
@@ -709,7 +713,7 @@ test('a review that cannot reserve its send keeps T3\'s claim and sends only fro
       yield* f.ask(binding);
       assert.equal(yield* f.drain, 1);
       hooks.beforeCommit = undefined;
-      const unsent = [f.id('review-1'), 'failed'];
+      const unsent = [f.id('review-1'), 'unknown'];
       assert.deepEqual(f.ledger(), [unsent], 'T3 claimed the dispatch before the plugin tried to reserve it');
       assert.deepEqual(f.receipts(), []);
       assert.deepEqual(yield* read('model-review', binding), { state: 'unavailable' });

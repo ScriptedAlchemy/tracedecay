@@ -18,10 +18,11 @@ const evidence = process.env.TRACEDECAY_TOUR_EVIDENCE;
 const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
 const skip = !(store && process.env.T3_ROOT) && 'Requires an installed TraceDecay distribution and T3_ROOT.';
 
-// One folder large enough to stand on a hill of its own. The visited door is near its top.
+// A folder spanning two full blocks starts on the side avenue. Its fourth lane
+// reaches the hilltop. The coast avenue stays level even when a hill covers its block.
 const projectId = 'ridge', visited = 'ridge/file-040.ts';
 const paths = ['package.json', 'shore/a.ts', 'shore/b.ts',
-  ...Array.from({ length: 96 }, (_, i) => `ridge/file-${String(i).padStart(3, '0')}.ts`)];
+  ...Array.from({ length: 156 }, (_, i) => `ridge/file-${String(i).padStart(3, '0')}.ts`)];
 
 function near(name, a, b, tolerance) {
   assert.ok(a && b && Math.hypot(...a.map((n, i) => n - b[i])) < tolerance, `${name}: ${a} is not ${b}`);

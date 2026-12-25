@@ -73,10 +73,10 @@ window.startProjectNavigation = async ({ client, scope, child, release, catalog,
     const { resultKey, ...scope } = route.useSearch();
     const href = useLocation({ select: location => location.href });
     const enabled = useAtomValue(capability);
-    const navigation = useProjectNavigation({ entry: enabled ? entry : undefined, scope,
+    const { projectNavigation } = useProjectNavigation({ entry: enabled ? entry : undefined, scope,
       originIsCurrent: () => router.latestLocation.href === href });
     return h(FeatureClientProvider, { client }, h(Suspense, null, h(entry.Component, {
-      scope, ...(resultKey && { resultKey }), ...(navigation && { projectNavigation: navigation }),
+      scope, ...(resultKey && { resultKey }), ...(projectNavigation && { projectNavigation }),
       actions: {
         openRuntimeRequest: owner => window.openExactApproval(owner, router.state.location.search),
         openSource: location => window.openOwningFile(location, router.state.location.search),
