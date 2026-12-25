@@ -19,7 +19,7 @@ export function labelRises(boxes: readonly LabelBox[], panels: readonly LabelBox
         break;
       }
       const above = under.bottom - under.height - gap;
-      if (panel && label.bottom - above > label.height) break;
+      if (above < label.height || (panel && label.bottom - above > label.height)) break;
       label.bottom = above;
     }
   }

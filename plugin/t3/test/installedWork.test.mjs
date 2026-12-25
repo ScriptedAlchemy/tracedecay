@@ -181,6 +181,17 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
           return key?.startsWith('["path"') && JSON.parse(key)[2] === path;
         }, path, { timeout: 120_000 });
       };
+      const checkNavigation = async () => {
+        const { buttons, labels } = await walk.evaluate(root => {
+          const boxes = selector => [...root.querySelectorAll(selector)].filter(node => node.checkVisibility())
+            .map(node => ({ name: node.innerText, ...node.getBoundingClientRect().toJSON() }));
+          return { buttons: boxes('.td-walk-sign button'), labels: boxes('[data-character]') };
+        });
+        assert.ok(buttons.some(button => button.name === 'Return to square'));
+        for (const label of labels) for (const button of buttons)
+          assert.ok(label.right <= button.left || button.right <= label.left || label.bottom <= button.top || button.bottom <= label.top,
+            `“${label.name}” covers “${button.name}” at ${width}px`);
+      };
       const apart = (a, b) => Math.hypot(...a.map((n, i) => n - b[i]));
       for (const [thread, [prop, ...lines]] of Object.entries(expected)) {
         await visit(pathOf(thread));
@@ -193,6 +204,7 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
         if (prop === 'work-working') assert.equal(worker.clipboard, true);
         else assert.deepEqual(worker.props, [prop], thread);
         await page.waitForTimeout(500);
+        await checkNavigation();
         if (evidence) await page.screenshot({ path: join(evidence, `${width}-${thread}.png`) });
       }
       assert.equal(await page.evaluate(() => window.signs()), 3, 'one sign at each matched door, and the searcher at its own');
@@ -201,6 +213,7 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
       await visit(pathOf('shared'));
       await page.waitForFunction(ids => ids.every(id => window.workers()[id]), crowd);
       await page.waitForTimeout(500);
+      await checkNavigation();
       const places = await page.evaluate(ids => ids.map(id => window.workers()[id].at), crowd);
       for (const [i, a] of places.entries()) for (const b of places.slice(i + 1)) assert.ok(apart(a, b) > .8, 'two threads stand in one place');
       const labels = await walk.locator('[data-character]:visible').evaluateAll(all => all.map(label => {

@@ -25,3 +25,9 @@ it('lifts a label off the edge of a panel and leaves out one that belongs behind
   expect(labelRises([edge, { ...edge, bottom: 500 }, inside], [card])).toEqual([18, 50, undefined]);
   expect(labelRises([{ ...edge, left: 460 }, inside], [{ ...card, width: 150 }])).toEqual([0, 0]);
 });
+
+it('keeps a raised name out of the top edge when a navigation button occupies the remaining space', () => {
+  const label = { left: 120, bottom: 104, width: 90, height: 48 };
+  const button = { left: 148, bottom: 52, width: 110, height: 36 };
+  expect(labelRises([label, label], [button])).toEqual([0, undefined]);
+});
