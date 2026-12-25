@@ -117,25 +117,13 @@ test('a verified publication offers the ledger only when every message is whole 
   assert.equal(delegated.handoff, null);
 });
 
-test('a summary that an earlier release redacted stays valid until its messages change', () => {
-  const original = 'Connect to postgres://app:hunter-2@db.example.test and keep the decision.';
-  const marked = 'Connect to [TraceDecay redacted: exact credential]db.example.test and keep the decision.';
-  // That release hashed the redacted text and cited offsets in the original message.
-  const { key: _key, ...fields } = source(1, 'user', marked).citation;
-  const cited = { ...fields, end: original.length };
+test('a redaction count cannot validate a changed message of the same length', () => {
+  const original = source(1, 'user', 'Keep the decision.');
+  const edited = source(1, 'user', 'Drop the decision.');
   const answer = source(2, 'assistant', 'Answer');
-  const citations = [{ key: citationKey(cited), ...cited }, answer.citation];
   const coverage = { omittedMessages: 0, clippedMessages: 0, excludedMessages: 0, otherItems: 3, redactedMessages: 1 };
-  const check = (sources, saved = coverage) => revalidateSummarySources(evidence({ sources }), { sources: citations, coverage: saved });
-  const valid = check([source(1, 'user', original), answer]);
-  assert.deepEqual(valid.sources.map(row => row.citation), citations);
-  assert.equal(valid.sources[0].text, original);
-  assert.deepEqual(valid.coverage, coverage);
-  assert.equal(valid.handoff, null, 'a handoff cannot replace text the model never saw');
-  assert.equal(check([source(1, 'user', original + ' Edited.'), answer]), null);
-  assert.equal(check([source(1, 'user', original), source(2, 'assistant', 'Edited')]), null, 'only the redacted source may differ');
-  const { redactedMessages: _count, ...unmarked } = coverage;
-  assert.equal(check([source(1, 'user', original), answer], unmarked), null);
+  const saved = { sources: [original.citation, answer.citation], coverage };
+  assert.equal(revalidateSummarySources(evidence({ sources: [edited, answer] }), saved), null);
 });
 
 test('a clipped citation never tolerates a changed digest, even on a record without verbatim', () => {
