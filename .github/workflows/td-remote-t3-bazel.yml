@@ -105,8 +105,8 @@ jobs:
             //crates/tracedecay-process-resources:unit_test
           bazel test --config=ci --test_output=errors \
             --test_filter=production::memory_store::tests //crates/tracedecay-code-index:unit_test
-          # Releases ship this engine, so a dispatched run builds it optimized. Build it last:
-          # later steps read bazel-bin, which follows the latest Bazel command.
+          # Releases ship this engine, so a dispatched run builds it optimized. Build it last.
+          # Later steps read bazel-bin, which follows the latest Bazel command.
           flags=(--config=ci)
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then flags=(--config=dist --config=ci); fi
           bazel build "${flags[@]}" //crates/tracedecay-engine-node:addon
