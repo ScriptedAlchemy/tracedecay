@@ -29,8 +29,20 @@ import subprocess
 from collections.abc import Callable, Sequence
 
 _PR_SET_PDEATHSIG = 1
+_PROC_PIDTASKINFO = 4
 # Loaded before any fork: a `preexec_fn` must not dlopen in the child.
 _LIBC = ctypes.CDLL(None, use_errno=True) if sys.platform.startswith("linux") else None
+_LIBPROC = ctypes.CDLL("/usr/lib/libproc.dylib") if sys.platform == "darwin" else None
+
+
+class _ProcTaskInfo(ctypes.Structure):
+    # Darwin sys/proc_info.h, PROC_PIDTASKINFO. Sizes are in bytes.
+    _fields_ = [
+        ("virtual_size", ctypes.c_uint64),
+        ("resident_size", ctypes.c_uint64),
+        ("times", ctypes.c_uint64 * 4),
+        ("counters", ctypes.c_int32 * 12),
+    ]
 
 
 def die_with_parent(parent_pid: int) -> None:
@@ -124,6 +136,10 @@ def _group_has_runnable_member(pgid: int) -> bool:
                 return True
         return False
     try:
+        if sys.platform == "darwin":
+            # Darwin pgrep ignores zombies and works where setuid ps is blocked.
+            result = subprocess.run(["pgrep", "-g", str(pgid)], stdout=subprocess.DEVNULL)
+            return result.returncode != 1
         listing = subprocess.run(
             ["ps", "-A", "-o", "pgid=", "-o", "state="],
             check=True,
@@ -329,12 +345,18 @@ def command_realpath(args: argparse.Namespace) -> int:
 def resident_memory_kib(pid: int) -> tuple[int | None, int | None]:
     """Current and peak resident set size of `pid` in KiB, when measurable.
 
-    Linux exposes both through `/proc/<pid>/status` (`VmRSS`, `VmHWM`). Other
-    Unix kernels report the current size through `ps`; they have no portable
-    peak, so the caller keeps its own high-water mark across samples. A
-    process that has already exited yields no measurement rather than an
-    error: the sample is evidence, never a liveness check.
+    Linux exposes both through `/proc/<pid>/status` (`VmRSS`, `VmHWM`). macOS
+    reports the current size through libproc and other Unix systems use `ps`.
+    The caller tracks the peak across samples when the OS omits it. An exited
+    process yields no measurement.
     """
+    if _LIBPROC is not None:
+        task = _ProcTaskInfo()
+        size = ctypes.sizeof(task)
+        read = _LIBPROC.proc_pidinfo(pid, _PROC_PIDTASKINFO, ctypes.c_uint64(0), ctypes.pointer(task), size)
+        if read != size:
+            return None, None
+        return task.resident_size // 1024, None
     status_path = Path(f"/proc/{pid}/status")
     try:
         status = status_path.read_text(encoding="utf-8")

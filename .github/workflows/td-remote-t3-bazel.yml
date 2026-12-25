@@ -44,7 +44,14 @@ jobs:
     # started by other labels report under a different name.
     name: Native engine and packaged T3 remotes${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
     if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
-    runs-on: macos-26
+    runs-on: >-
+      ${{ github.repository == 'ScriptedAlchemy/tracedecay' &&
+      github.actor_id == github.repository_owner_id &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request.user.id == github.repository_owner_id &&
+      github.event.pull_request.head.repo.full_name == github.repository)) &&
+      'tracedecay-m1-pro' || 'macos-26' }}
     timeout-minutes: 180
     env:
       T3_ROOT: ${{ github.workspace }}/t3code

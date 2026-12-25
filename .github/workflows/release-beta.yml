@@ -149,7 +149,15 @@ jobs:
     # Gold crashes in its Cortex-A53 erratum fixup during the ARM addon link.
     env:
       BAZEL_LINKOPTS: ${{ matrix.name == 'aarch64-linux' && '-fuse-ld=bfd' || '' }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: >-
+      ${{ matrix.name == 'aarch64-macos' &&
+      github.repository == 'ScriptedAlchemy/tracedecay' &&
+      github.actor_id == github.repository_owner_id &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request.user.id == github.repository_owner_id &&
+      github.event.pull_request.head.repo.full_name == github.repository)) &&
+      'tracedecay-m1-pro' || matrix.runner }}
     timeout-minutes: 180
     strategy:
       fail-fast: false
@@ -170,6 +178,7 @@ jobs:
           git config --system core.longpaths true
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: runner.environment == 'github-hosted'
         with:
           python-version: "3.15.3"
 
@@ -198,7 +207,8 @@ jobs:
           remote-download-outputs: toplevel
           cache-key: release-${{ matrix.target }}
           tailscale-client-id: >-
-            ${{ (matrix.name == 'x86_64-linux' || matrix.name == 'aarch64-macos' || matrix.name == 'x86_64-windows')
+            ${{ runner.environment == 'github-hosted'
+                && (matrix.name == 'x86_64-linux' || matrix.name == 'aarch64-macos' || matrix.name == 'x86_64-windows')
                 && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
                     || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)) || '' }}
           cache-save: ${{ matrix.inventory_only != true }}

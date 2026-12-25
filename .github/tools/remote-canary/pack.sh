@@ -8,7 +8,7 @@ set -euo pipefail
 [[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ && $T3_PIN_SHA =~ ^[0-9a-f]{40}$ ]]
 mkdir "$1"
 out=$(cd "$1" && pwd)
-stage=$(mktemp -d)
+stage=$(mktemp -d "${TMPDIR:-/tmp}/td-pack.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/package"
 seed="$stage/seed"
@@ -68,7 +68,7 @@ T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$store" TRACEDECAY_INSTALLED_SELECTION="$
   export T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$store" TRACEDECAY_INSTALLED_SELECTION="$store/selection.json"
   export TRACEDECAY_WEB_DIST="$stage/verified/public$web"
   export TRACEDECAY_TOUR_EVIDENCE="${RUNNER_TEMP:-$stage}/workshop"
-  TOUCH= bash .github/tools/remote-canary/node-test.sh plugin/t3/test/installedWork.test.mjs
+  TOUCH='' bash .github/tools/remote-canary/node-test.sh plugin/t3/test/installedWork.test.mjs
   TOUCH=1 bash .github/tools/remote-canary/node-test.sh plugin/t3/test/installedWork.test.mjs
   for width in 1280 460; do
     test -s "$TRACEDECAY_TOUR_EVIDENCE/$width-bench-two.png"

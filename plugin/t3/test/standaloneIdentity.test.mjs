@@ -37,9 +37,11 @@ async function repository(t) {
 // An identity read runs one Git process. Git validates HEAD before it
 // answers, so a FIFO in its place holds Git inside the read until served.
 function topologyQuery() {
-  const children = spawnSync('pgrep', ['-P', String(process.pid)], { encoding: 'utf8' }).stdout.trim().split('\n').filter(Boolean);
-  return children.length > 0 && spawnSync('ps', ['-ww', '-o', 'args=', '-p', children.join(',')], { encoding: 'utf8' })
-    .stdout.includes('--git-common-dir');
+  const result = spawnSync('pgrep', ['-f', '-P', String(process.pid), 'git-common-dir'], { encoding: 'utf8' });
+  if (result.error) throw result.error;
+  if (result.status === 1) return false;
+  assert.equal(result.status, 0, result.stderr);
+  return true;
 }
 
 async function holdTopology(root) {

@@ -317,7 +317,14 @@ jobs:
       id-token: write
     name: Test macOS
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_os && (inputs.native_platform == 'all' || inputs.native_platform == 'macos') }}
-    runs-on: macos-26
+    runs-on: >-
+      ${{ github.repository == 'ScriptedAlchemy/tracedecay' &&
+      github.actor_id == github.repository_owner_id &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request.user.id == github.repository_owner_id &&
+      github.event.pull_request.head.repo.full_name == github.repository)) &&
+      'tracedecay-m1-pro' || 'macos-26' }}
     timeout-minutes: 330
     steps:
       # Full history: the search-quality workload fixture pins a
@@ -333,7 +340,8 @@ jobs:
           release-download-token: ${{ github.token }}
           cache-key: ci-macos-test
           tailscale-client-id: >-
-            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+            ${{ runner.environment == 'github-hosted'
+                && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
                 && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
                     || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
                     || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID)) || '' }}

@@ -33,24 +33,31 @@ function ageMs(elapsed) {
   return (Number(days) * 86_400 + seconds + 1) * 1000;
 }
 
-function posixGitProcesses() {
-  const rows = execFileSync('ps', ['-A', '-ww', '-o', 'pid=', '-o', 'ppid=', '-o', 'args='],
-    { encoding: 'utf8', maxBuffer: 1 << 26 }).split('\n').flatMap(line => {
-    const [, pid, parent, args] = line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/) ?? [];
-    return pid ? [{ pid: Number(pid), parent: Number(parent), args }] : [];
-  });
-  const tree = new Set([process.pid]);
-  for (let size = 0; size !== tree.size;) {
-    size = tree.size;
-    for (const row of rows) if (tree.has(row.parent)) tree.add(row.pid);
+function posixGitProcesses(started) {
+  const darwin = process.platform === 'darwin';
+  const matches = [];
+  let parents = [process.pid];
+  while (parents.length) {
+    const result = spawnSync('pgrep', [darwin ? '-lf' : '-af', '-P', parents.join(',')], { encoding: 'utf8' });
+    if (result.error) throw result.error;
+    if (result.status === 1) break;
+    assert.equal(result.status, 0, result.stderr);
+    parents = [];
+    for (const line of result.stdout.trim().split('\n')) {
+      const [, pid, args] = line.match(/^\s*(\d+)\s+(.*)$/) ?? [];
+      if (!pid) continue;
+      parents.push(Number(pid));
+      if (/\bgit\b.* ls-files .*--exclude-standard\b/.test(args)) matches.push(Number(pid));
+    }
   }
-  return rows.filter(row => tree.has(row.pid) && /\bgit\b.* ls-files .*--exclude-standard\b/.test(row.args))
-    .map(({ pid }) => {
-      // Linux ps can underflow etime for a process born during its scan.
-      // Start a fresh measurement once we know Git exists.
-      const elapsed = execFileSync('ps', ['-p', String(pid), '-o', 'etime='], { encoding: 'utf8' });
-      return { pid, ageMs: ageMs(elapsed.trim()) };
-    });
+  return matches.map(pid => {
+    // The Mac sandbox disallows setuid ps. Time since arming the gate
+    // bounds Git's age from above, before either reader can start it.
+    if (darwin) return { pid, ageMs: performance.now() - started };
+    // Linux ps can underflow etime for a process born during its scan.
+    const elapsed = execFileSync('ps', ['-p', String(pid), '-o', 'etime='], { encoding: 'utf8' });
+    return { pid, ageMs: ageMs(elapsed.trim()) };
+  });
 }
 
 function alive({ pid }) {
@@ -81,8 +88,9 @@ function posixGate(info) {
     // Opening the write end lets Git stat the zero-length FIFO and skip
     // reading it. Keep the open blocked until cancellation has been proved.
     const entered = async () => {
+      const started = performance.now();
       while (!released) {
-        processes = posixGitProcesses();
+        processes = posixGitProcesses(started);
         if (processes.length) return processes;
         await wait(25);
       }
