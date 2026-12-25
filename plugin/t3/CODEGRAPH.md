@@ -78,6 +78,13 @@ vendored, and that a match may be among them.
 A deadline does not throw this work away. The parsed names stay for 15 minutes,
 also when the standalone server closes the reader.
 
+### How a large answer is cut
+
+An answer can be at most 64 KiB. To keep every relation, the reader first drops
+unresolved calls that belong to the returned declarations, then repeated call
+sites of one relation, then signatures, and then shortens identifiers. It sets
+`resultLimitReached` only when relations were cut.
+
 ## Comparing results after a save
 
 Record the checkout, HEAD, and edited bytes independently. Time the first

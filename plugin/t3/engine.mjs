@@ -56,6 +56,8 @@ const staleSurvey = Object.freeze({ state: 'stale' });
 // selector. Values are the default depths of their walks.
 const walkDepths = new Map([['symbols', 1], ['callers', 1], ['callees', 1], ['references', 1],
   ['impact', 3], ['tests', 3], ['affected', 3], ['path', 6]]);
+// Walks that follow uses outward from a declaration.
+const followed = new Set(['callers', 'references', 'impact', 'tests', 'affected', 'path']);
 const staticAuthorities = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']);
 function validates(schema) {
   const decode = Schema.decodeUnknownOption(schema, { onExcessProperty: 'error' });
@@ -1123,18 +1125,20 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         if (untraced) report.coverage.limitations.push(untracedTests);
         if (code.operation === 'affected' || code.operation === 'impact') report.coverage.limitations.push(
           'Import edges indicate static dependencies. Only calls establish direct callers and test paths.');
+        const checked = yield* verifySnapshot;
+        if (!checked) return unavailable;
         while (limit > 0) {
-          const checked = yield* verifySnapshot;
-          if (!checked) return unavailable;
-          const rendered = renderSelection(selection, report, checked, limit,
-            code.depth ?? walkDepths.get(code.operation));
+          const rendered = fitAnswer(renderSelection(selection, report, checked, limit,
+            code.depth ?? walkDepths.get(code.operation)));
           const size = Buffer.byteLength(JSON.stringify(rendered));
           if (size <= resultBytes) {
             Object.assign(current, census);
             return rendered;
           }
-          limit = Math.floor(limit * resultBytes / size);
-          if (limit) selection = yield* select(limit);
+          // The rows shown can be far fewer than the limit allows.
+          const shown = Math.min(limit, Math.max(rendered.nodes.length, rendered.edges.length));
+          limit = Math.min(limit - 1, Math.floor(shown * resultBytes / size * 0.98));
+          if (limit > 0) selection = yield* select(limit);
         }
         return unavailable;
       }
@@ -2136,11 +2140,13 @@ function appendDisplayReferences({ result, target, members, unresolved, ids, lim
     if (members.incompleteSources?.some(id => ids.has(id))) result.coverage.resultLimitReached = true;
   }
   const possible = new Set(guesses);
-  const ordered = guesses.length ? [...guesses, ...unresolved.filter(row => !possible.has(row))] : unresolved;
+  // A call by the selected name is the likeliest missing relation.
+  const named = row => target && row.name.split(/::|\./).at(-1) === target.name;
+  const ordered = [...guesses, ...unresolved.filter(row => !possible.has(row)).sort((a, b) => named(b) - named(a))];
   for (const row of ordered) {
     if (!ids.has(row.source)) continue;
     if (result.unresolvedReferences.length === limit) {
-      result.coverage.resultLimitReached = true;
+      omitUnresolved(result);
       break;
     }
     const position = site(row);
@@ -2148,6 +2154,62 @@ function appendDisplayReferences({ result, target, members, unresolved, ids, lim
     result.unresolvedReferences.push(displayReference(row, symbol(row.source), position,
       possible.has(row) ? [target.id] : []));
   }
+}
+
+/** An unresolved call belongs to a shown declaration. It is part of the answer only when that asks what a declaration calls. */
+function omitUnresolved({ operation, coverage }) {
+  if (!followed.has(operation)) coverage.resultLimitReached = true;
+  else if (!coverage.limitations.includes(unresolvedShown)) coverage.limitations = [...coverage.limitations, unresolvedShown];
+}
+const unresolvedShown = 'Some unresolved calls were left out to make room for the relations.';
+
+// Give up the least useful bytes first, so relations are the last thing cut.
+function fitAnswer(result) {
+  if (!result.nodes) return result;
+  const size = () => Buffer.byteLength(JSON.stringify(result));
+  let excess = size() - resultBytes;
+  if (excess <= 0) return result;
+  if (!result.coverage.limitations.includes(unresolvedShown)) result.coverage.limitations = [...result.coverage.limitations, unresolvedShown];
+  excess = size() - resultBytes;
+  const { unresolvedReferences: unresolved } = result;
+  // Rows that name a candidate come first and are possible relations.
+  while (excess > 0 && unresolved.length && !unresolved.at(-1).candidates.length)
+    excess -= Buffer.byteLength(JSON.stringify(unresolved.pop())) + 1;
+  if (excess <= 0) return result;
+  // One edge shows a relation. Its other call sites are detail.
+  const joined = new Set();
+  result.edges = result.edges.filter(({ source, target, kind }) => {
+    const relation = JSON.stringify([source, target, kind]);
+    return !joined.has(relation) && joined.add(relation);
+  });
+  const chosen = new Set(result.selection.candidates.map(node => node.id));
+  for (const node of result.nodes) {
+    if (chosen.has(node.id)) continue;
+    node.signature = null;
+    delete node.identity;
+  }
+  if (size() > resultBytes) shortenIds(result);
+  return result;
+}
+
+// Node IDs join the rows of one answer. Each row repeats several, so a large
+// answer keeps only as many digits as tell its own nodes apart.
+function shortenIds(result) {
+  const shorter = new Map();
+  for (const { id } of result.nodes) {
+    const digest = /^(.*:)([0-9a-f]{64})$/.exec(id);
+    shorter.set(id, digest ? digest[1] + digest[2].slice(0, 12) : id);
+  }
+  if (new Set(shorter.values()).size !== shorter.size) return;
+  const short = id => shorter.get(id) ?? id;
+  const rename = node => ({ ...node, id: short(node.id) });
+  result.nodes = result.nodes.map(rename);
+  result.selection = { ...result.selection, candidates: result.selection.candidates.map(rename) };
+  result.edges = result.edges.map(edge => ({ ...edge, source: short(edge.source), target: short(edge.target),
+    candidateTargets: edge.candidateTargets.map(short) }));
+  result.unresolvedReferences = result.unresolvedReferences.map(row => ({ ...row, from: short(row.from), candidates: row.candidates.map(short) }));
+  if (result.symbolGroups) result.symbolGroups = result.symbolGroups.map(group =>
+    ({ symbol: short(group.symbol), callers: group.callers.map(short), tests: group.tests.map(short) }));
 }
 
 function renderSelection(selection, report, snapshot, limit, depth) {
@@ -2167,6 +2229,7 @@ function renderSelection(selection, report, snapshot, limit, depth) {
   }
   const result = { ...report, coverage: { ...report.coverage, resultLimitReached: selection.truncated },
     files: [], sourceDigests: [], unresolvedReferences: [] };
+  if (selection.unresolvedTruncated) omitUnresolved(result);
   for (const id of selection.nodes) {
     if (symbols.has(id)) continue;
     const path = id.slice('file:'.length);

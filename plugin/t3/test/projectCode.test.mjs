@@ -1018,7 +1018,9 @@ test('name-only Rust receiver evidence stays heuristic, direct and separate from
   assert.deepEqual(limitedReferences.edges, answer.edges);
   assert.equal(limitedReferences.unresolvedReferences.length, 2);
   assert.deepEqual(limitedReferences.unresolvedReferences[0], answer.unresolvedReferences[0]);
-  assert.equal(limitedReferences.coverage.resultLimitReached, true);
+  // Every relation is shown. Only calls that belong to the shown declarations were cut.
+  assert.equal(limitedReferences.coverage.resultLimitReached, false);
+  assert.ok(limitedReferences.coverage.limitations.some(text => text.startsWith('Some unresolved calls were left out')));
 
   await writeFile(join(root, 'elsewhere.rs'), 'pub struct Other;\nimpl Other {\n  pub fn set_prevent_integration(&mut self, value: bool) {}\n}\n');
   assert.deepEqual(names(await run({ operation: 'callers', symbol })), [symbol.name]);

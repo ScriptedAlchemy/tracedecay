@@ -86,6 +86,8 @@ pub struct Selection {
     pub path_search: Option<PathSearch>,
     pub unresolved_imports: bool,
     pub truncated: bool,
+    /// Only `unresolved` left rows out.
+    pub unresolved_truncated: bool,
 }
 
 impl Selection {
@@ -111,6 +113,7 @@ impl Selection {
             path_search: None,
             unresolved_imports: false,
             truncated: false,
+            unresolved_truncated: false,
         }
     }
 }
@@ -1156,7 +1159,7 @@ impl<'a> Render<'a> {
                 *count += 1;
                 self.result.unresolved.push(facts::reference(row));
             } else if related_source {
-                self.result.truncated = true;
+                self.result.unresolved_truncated = true;
             } else if incomplete.insert(source)
                 && let Some(calls) = &mut self.result.member_calls
             {
