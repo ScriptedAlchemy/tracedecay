@@ -409,6 +409,11 @@ test('checkout discovery finds a late method behind misleading mentions and refr
   assert.ok(search.coverage.filesIndexed < 525);
   assert.ok(Buffer.byteLength(JSON.stringify(search)) < 65536);
   assert.deepEqual(parsed().slice(526), [file]);
+  // Cached names belong to the reader, not the answer. A fresh reader answers the same query with the same text.
+  const cached = answer => answer.coverage.limitations.some(text => text.includes('cached separately'));
+  const again = await read(query);
+  assert.deepEqual(again.coverage.limitations, (await run(query)).coverage.limitations);
+  assert.equal(cached(again), false);
 });
 
 test('the byte budget can hide a method even when all paths fit the file limit', async t => {
