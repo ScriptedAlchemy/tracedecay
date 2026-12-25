@@ -539,7 +539,11 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
         Effect.raceFirst(Effect.as(Deferred.await(signal), 'asked' as const)),
         Effect.timeoutOption(Math.max(0, Math.min(nextDue, until) - now)));
       if (Option.isSome(woke)) return woke.value;
-      if (nextDue <= (yield* nowMs)) return 'due' as const;
+      if (nextDue > until) continue;
+      // A timer can fire a little early, and nothing is due before its time.
+      const early = nextDue - (yield* nowMs);
+      if (early > 0) yield* Effect.sleep(early);
+      return 'due' as const;
     }
   });
 
