@@ -1,10 +1,10 @@
 import type * as Effect from 'effect/Effect';
-import { maxSingleStepSources, maxSummarySources, type SummaryCoverage } from './hostedDefinition.ts';
+import { maxSingleStepSources, maxSummarySources, type HostedSummaryRecord, type SummaryCoverage } from './hostedDefinition.ts';
 import { planHostedSummary, workflowSourceBytes } from './hostedWorkflow.ts';
 import { citationKey, digest, type readRunSources, type Source } from './hostedEvidence.ts';
 
 type RunEvidence = NonNullable<Effect.Success<ReturnType<typeof readRunSources>>>;
-type Citation = Source['citation'];
+type SavedSources = Pick<typeof HostedSummaryRecord.Type, 'sources' | 'coverage' | 'verbatim' | 'citationFormat'>;
 type Coverage = typeof SummaryCoverage.Type;
 
 export function summaryExcerpt(text: string, end: number) {
@@ -97,35 +97,60 @@ function coverageFor(current: RunEvidence, selected: readonly Source[]) {
 // Earlier releases left out a tool result that quoted one of these markers.
 const quotedMarker = /\[(?:redacted|omitted)\]/iu;
 
+/** The source as releases through 1.0.0-beta.143 read it, with CRLF and CR replaced by LF. */
+function lineFeedSource(source: Source): Source {
+  if (!source.text.includes('\r')) return source;
+  const text = source.text.replace(/\r\n?/g, '\n');
+  const fields = { ...source.citation, digest: digest(text), end: text.length };
+  return { citation: { ...fields, key: citationKey(fields) }, text };
+}
+
+/** The part of the held text that became the first `end` characters of its LF form. */
+function heldExcerpt(text: string, end: number) {
+  let heldEnd = 0;
+  for (let index = 0; index < end; index++) heldEnd += text.startsWith('\r\n', heldEnd) ? 2 : 1;
+  return text.slice(0, heldEnd);
+}
+
 /**
- * Does a saved summary still describe its messages? Without `verbatim` an earlier release masked the text
- * before it hashed it, and that text cannot be rebuilt. A whole message may then differ only as often as the
- * record says it was masked. A clipped one may always differ, because its mask can lie past the cut.
- * The record does not say which messages were masked, so an edit of the same length can hide behind a mask.
+ * Does a saved summary still describe its messages? `sources` carry the text the model was given, so an
+ * unfinished plan sends the prompts it was measured for. `excerpts` carry the same spans of the held text.
+ *
+ * Without `citationFormat` the digests and offsets describe the LF form of each message. That form is
+ * checked, sliced and sent. The digest cannot show an edit that changed only line endings.
+ *
+ * No published release masked the text it hashed, so a changed digest is an edit. The one exception is a
+ * record that counts `redactedMessages`: exactly that many whole messages may differ. It does not say which,
+ * so an edit of the same length can hide behind a mask. A clipped message always has to match.
  */
 export function revalidateSummarySources(
-  evidence: RunEvidence, citations: readonly Citation[], coverage: Coverage, verbatim: boolean,
+  evidence: RunEvidence, { sources: citations, coverage, verbatim, citationFormat }: SavedSources,
 ) {
-  const current = verbatim ? evidence : { ...evidence,
-    sources: evidence.sources.filter(({ citation, text }) => citation.role !== 'tool' || !quotedMarker.test(text)) };
+  const eligible = verbatim ? evidence.sources
+    : evidence.sources.filter(({ citation, text }) => citation.role !== 'tool' || !quotedMarker.test(text));
+  const current = { ...evidence, sources: citationFormat === 'raw' ? eligible : eligible.map(lineFeedSource) };
   const byItem = new Map(current.sources.map(source => [source.citation.itemId, source]));
+  const heldTexts = new Map(eligible.map(({ citation, text }) => [citation.itemId, text]));
   const sources: Source[] = [];
-  let changed = 0, changedWhole = 0;
-  for (const citation of citations) {
-    const full = byItem.get(citation.itemId);
-    if (!full || citation.end > full.citation.end || (sources.at(-1)?.citation.ordinal ?? -1) >= citation.ordinal) return null;
-    const source = excerpt(full, citation.end);
-    if (source.citation.digest !== citation.digest) {
-      if (verbatim) return null;
+  const excerpts: Source[] = [];
+  let changed = 0;
+  for (const saved of citations) {
+    const full = byItem.get(saved.itemId);
+    const held = heldTexts.get(saved.itemId);
+    if (!full || held === undefined || saved.end > full.citation.end ||
+        (sources.at(-1)?.citation.ordinal ?? -1) >= saved.ordinal) return null;
+    if (full.citation.digest !== saved.digest) {
+      if (verbatim || saved.end !== full.citation.end) return null;
       changed++;
-      if (citation.end === full.citation.end) changedWhole++;
     }
-    const saved = { ...source.citation, digest: citation.digest };
-    if (citationKey(saved) !== citation.key || citationKey(citation) !== citation.key) return null;
-    sources.push({ citation: { ...saved, key: citation.key }, text: source.text });
+    const { citation: live, text } = excerpt(full, saved.end);
+    const citation = { ...live, digest: saved.digest, key: saved.key };
+    if (citationKey(citation) !== saved.key || citationKey(saved) !== saved.key) return null;
+    sources.push({ citation, text });
+    excerpts.push({ citation, text: citationFormat === 'raw' ? text : heldExcerpt(held, text.length) });
   }
   const { redactedMessages = 0 } = coverage;
-  if (changedWhole > redactedMessages || changed < redactedMessages) return null;
+  if (changed !== redactedMessages) return null;
   if (sources[0]?.citation.messageId !== current.sources[0]?.citation.messageId ||
       sources.at(-1)?.citation.messageId !== current.sources.at(-1)?.citation.messageId) return null;
   const liveCoverage: Coverage = { ...coverageFor(current, sources), ...(redactedMessages && { redactedMessages }) };
@@ -138,5 +163,5 @@ export function revalidateSummarySources(
   // no summary can cite must all be work that `current.work` counts.
   const complete = !liveCoverage.omittedMessages && !liveCoverage.clippedMessages && !liveCoverage.redactedMessages &&
     sources.every(source => source.citation.role !== 'agent' && source.citation.role !== 'tool');
-  return { sources, coverage, liveCoverage, handoff: complete ? current.work : null };
+  return { sources, excerpts, coverage, liveCoverage, handoff: complete ? current.work : null };
 }

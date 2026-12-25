@@ -310,7 +310,8 @@ test(dashboard ? "installed SDK and dashboard share cited decisions across " + (
     const active = await readFile(registry);
     const archived = JSON.stringify([{ ...grant, state: "archived" }]);
     const common = join(linked ? root : quiet, ".git");
-    for (const [name, input] of [["directory", directory(other)], ["routes", routeQuery], ["file", sourceInput], ["places", room]]) {
+    for (const [name, input] of [["directory", directory(other)], ["routes", routeQuery], ["file", sourceInput], ["places", room],
+      ["land", { ...address(other), more: true }]]) {
       assert.equal((await post(name, input)).status, 200, name);
       const response = await withdrawDuring(() => post(name, input), server, common, () => writeFile(registry, archived));
       assert.deepEqual([name, response.status, await response.json()], [name, 403, { state: "denied" }]);

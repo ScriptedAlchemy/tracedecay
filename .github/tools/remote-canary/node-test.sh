@@ -3,7 +3,7 @@
 # T3_ROOT, browser or remote cannot pass as success.
 set -euo pipefail
 (($#)) || { echo 'Pass at least one test file.' >&2; exit 2; }
-tap=$(mktemp)
+tap=$(mktemp "${TMPDIR:-/tmp}/tap.XXXXXXXX")
 trap 'rm -f "$tap"' EXIT
 node --test --test-concurrency=1 --test-reporter=spec --test-reporter-destination=stdout \
   --test-reporter=tap --test-reporter-destination="$tap" "$@"

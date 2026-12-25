@@ -1,22 +1,46 @@
+import { isUtf8 } from 'node:buffer';
 import { execFile } from 'node:child_process';
-import { lstatSync } from 'node:fs';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { lstatSync, realpathSync } from 'node:fs';
+import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import * as Effect from 'effect/Effect';
 
 const windows = process.platform === 'win32';
 const maxOutputBytes = 8 * 1024 * 1024;
+
+// Git for Windows puts launchers in cmd and bin, and in mingw64/bin once Git itself
+// has moved to ucrt64. A launcher runs Git as a second process and does not stop
+// it when killed. Starting Git directly lets cancellation and deadlines end it.
+const gitPrefixes = ['ucrt64', 'clangarm64', 'mingw64', 'mingw32'];
+const isFile = path => lstatSync(path, { throwIfNoEntry: false })?.isFile();
+
+function launchedGit(directory) {
+  const parent = dirname(directory);
+  const root = basename(parent).toLowerCase() === 'mingw64' ? dirname(parent) : parent;
+  return gitPrefixes.map(prefix => join(root, prefix, 'bin', 'git.exe')).find(isFile);
+}
 
 export function windowsGit() {
   for (const entry of (process.env.PATH ?? '').split(delimiter)) {
     const directory = entry.replace(/^"(.*)"$/, '$1');
     if (!isAbsolute(directory)) continue;
     const executable = join(directory, 'git.exe');
-    if (lstatSync(executable, { throwIfNoEntry: false })?.isFile()) return executable;
+    if (isFile(executable)) return launchedGit(directory) ?? executable;
   }
   throw new Error('Git for Windows must be on the execution host PATH.');
 }
 
-export function captureProcess(executable, args, { cwd, env, input, timeoutMs, maxBuffer }) {
+// /usr/bin/git on macOS is a launcher. It asks xcrun for the Git of the selected
+// developer directory on every start, which takes longer than most reads here.
+// Start that Git directly, by its real path as the launcher does, because Git finds
+// its helpers from it. Without a selected directory, the launcher finds one.
+export function macosGit(developerDirectory = '/var/db/xcode_select_link') {
+  const executable = join(developerDirectory, 'usr/bin/git');
+  return isFile(executable) ? realpathSync(executable) : 'git';
+}
+
+const findGit = { win32: windowsGit, darwin: macosGit }[process.platform] ?? (() => 'git');
+
+export function captureProcess(executable, args, { cwd, env, input, timeoutMs, maxBuffer, requireUtf8 = false }) {
   return Effect.callback(resume => {
     let result;
     let child;
@@ -25,7 +49,9 @@ export function captureProcess(executable, args, { cwd, env, input, timeoutMs, m
         cwd, env, maxBuffer, encoding: 'buffer', killSignal: 'SIGKILL', windowsHide: true,
       }, (error, stdout, stderr) => {
         result = error ? Effect.fail(Object.assign(error, { stdout: stdout.toString('utf8'), stderr: stderr.toString('utf8') }))
-          : Effect.succeed(stdout.toString('utf8'));
+          : requireUtf8 && !isUtf8(stdout)
+            ? Effect.fail(Object.assign(new Error('Subprocess output is not valid UTF-8'), { code: 'EILSEQ', stdout: '', stderr: '' }))
+            : Effect.succeed(stdout.toString('utf8'));
       });
     } catch (error) {
       resume(Effect.fail(error));
@@ -61,15 +87,23 @@ export function captureProcess(executable, args, { cwd, env, input, timeoutMs, m
   );
 }
 
-export const git = (cwd, args, { patterns, timeoutMs = 5000, maxBuffer = maxOutputBytes } = {}) => Effect.suspend(() => {
+// A POSIX name may end in a carriage return, so only Git for Windows output can use CRLF.
+export function gitLines(stdout) {
+  const lines = stdout.split(windows ? /\r?\n/ : '\n');
+  if (lines.at(-1) === '') lines.pop();
+  return lines;
+}
+
+// Set `requireUtf8` when stdout names a path. Decoding other bytes would name a different one.
+export const git = (cwd, args, { patterns, timeoutMs = 5000, maxBuffer = maxOutputBytes, requireUtf8 } = {}) => Effect.suspend(() => {
   const env = {
     ...(windows && { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }),
     GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: windows ? 'NUL' : '/dev/null',
   };
   const input = patterns === undefined ? undefined : patterns.join('\n') + '\n';
-  return Effect.try(() => windows ? windowsGit() : 'git').pipe(
+  return Effect.try(() => findGit()).pipe(
     Effect.flatMap(executable => captureProcess(executable, ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
-      cwd, env, input, timeoutMs, maxBuffer,
+      cwd, env, input, timeoutMs, maxBuffer, requireUtf8,
     })),
   );
 });

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { AuthOrchestrationReadScope, ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from '@t3tools/contracts';
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope, ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from '@t3tools/contracts';
 import { withVillageHost } from './installedVillageHost.mjs';
 import { hostFixture, openPanel } from './openPanel.mjs';
 import { ownProcessTest } from './ownProcess.mjs';
@@ -22,7 +22,15 @@ async function configureHost({ web, require, root }) {
   ]);
   return {
     plugins: [pluginReact(), pluginQueryImports()],
-    resolve: { alias: { '~': join(web, 'src') }, dedupe: ['react', 'react-dom'] },
+    resolve: {
+      // T3's own build resolves these unexported files the same way.
+      alias: {
+        '~': join(web, 'src'),
+        '@pierre/words/core$': join(web, 'node_modules/@pierre/words/dist/core.js'),
+        '@pierre/words/wasm$': join(web, 'node_modules/@pierre/words/dist/words.wasm.mjs'),
+      },
+      dedupe: ['react', 'react-dom'],
+    },
     source: { preEntry: [fixture] },
     output: { minify: false },
     performance: { printFileSize: false },
@@ -38,6 +46,10 @@ async function configureHost({ web, require, root }) {
   };
 }
 
+const projectRows = ({ scope: { environmentId, projectId }, workspaceRoot, otherRoot }) => [
+  { environmentId, id: projectId, workspaceRoot }, { environmentId, id: 'other', workspaceRoot: otherRoot },
+];
+
 function styleSourceDialog(page) {
   return page.addStyleTag({ content: `
     [role="dialog"][data-operator-activity="file"] { position: fixed; inset: 10%; display: flex; flex-direction: column; z-index: 100; background: white }
@@ -51,6 +63,72 @@ async function confirmRequest(page, before) {
   await page.waitForFunction(index => window.requestResults.length > index, before);
   assert.deepEqual(await page.evaluate(index => window.requestResults.slice(index), before),
     [{ status: 'completed' }]);
+}
+
+// Keeps every presence state that reaches the page, including one replaced before the next frame.
+function recordPresence(page) {
+  return page.evaluate(() => {
+    const selector = '.td-town-operator, [data-character="traveller"]';
+    const stateOf = text => text?.includes('You’re composing') ? 'composing' : text?.includes('You’re here') ? 'here' : null;
+    const read = node => stateOf(node.matches('[data-character]') ? node.title : node.textContent);
+    const history = [];
+    const note = state => { if (history.at(-1) !== state) history.push(state); };
+    const current = () => {
+      const states = [...document.querySelectorAll(selector)].map(read);
+      note(states.includes('composing') ? 'composing' : states.includes('here') ? 'here' : null);
+    };
+    const observe = records => {
+      for (const { type, target, oldValue, addedNodes, removedNodes } of records) {
+        const element = target instanceof Element ? target : target.parentElement;
+        if (type === 'attributes' ? element.matches(selector) : element?.closest(selector)) {
+          for (const text of [oldValue, ...[...removedNodes, ...addedNodes].map(node => node.textContent)])
+            if (stateOf(text)) note(stateOf(text));
+        }
+        for (const node of addedNodes) {
+          if (!(node instanceof Element)) continue;
+          for (const marker of [node, ...node.querySelectorAll(selector)])
+            if (marker.matches(selector) && read(marker)) note(read(marker));
+        }
+      }
+      if (records.length) current();
+    };
+    const observer = new MutationObserver(observe);
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true, characterDataOldValue: true,
+      attributes: true, attributeOldValue: true, attributeFilter: ['title'] });
+    current();
+    window.presenceHistory = () => history.slice();
+    window.finishPresence = () => {
+      observe(observer.takeRecords());
+      observer.disconnect();
+      return history;
+    };
+  });
+}
+
+/** After a withdrawal, presence may only return as focused until the user types again. */
+async function typeAfterFocusedReturn(page, change) {
+  // Stop at the actual keydown so a late render between Playwright calls cannot escape the check.
+  await page.evaluate(() => {
+    window.presenceBeforeKey = new Promise(resolve => {
+      window.addEventListener('keydown', () => resolve(window.finishPresence()), { capture: true, once: true });
+    });
+  });
+  await page.keyboard.type('e');
+  const history = await page.evaluate(() => window.presenceBeforeKey);
+  assert.equal(history.at(-1), 'here', change);
+  const withdrawn = history.indexOf(null);
+  assert.notEqual(withdrawn, -1, change);
+  const returned = history.slice(withdrawn).filter(state => state !== null);
+  assert.deepEqual([...new Set(returned)], ['here'], change + ': ' + history.join(' → '));
+}
+
+// Scrolls to the text and checks that no other control or panel edge covers it.
+async function assertReadable(text) {
+  await text.scrollIntoViewIfNeeded();
+  assert.equal(await text.evaluate(node => {
+    const { left, top, width, height } = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+  }), true, await text.textContent());
 }
 
 async function openThreadPanel(t, host, readSource, readOperation) {
@@ -107,10 +185,150 @@ async function openThreadPanel(t, host, readSource, readOperation) {
     return window.startVillage(options);
   }, {
     scope, workspaceRoot, permissions, projection: await host.readProjection(),
-    entry,
+    entry, projects: projectRows(host),
   });
   return { page, touch, errors, reads };
 }
+
+villageTest('adjacent installed panels follow their own thread as the project roster changes', async t => {
+  await withVillageHost(t, async host => {
+    const { scope, destination, release } = host;
+    const neighbour = { ...scope, threadId: 'neighbour' };
+    const remote = dirname(join(destination, 'public', release.artifacts.web.entry));
+    const page = await openPanel(t, { remote, presence: true, pageOptions: {
+      viewport: { width: 2400, height: 960 }, reducedMotion: 'reduce',
+    } });
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addStyleTag({ content: '#root { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }' });
+    await page.exposeFunction('readRoster', (input, requested) => {
+      assert.deepEqual(requested, { type: 'project', environmentId: scope.environmentId, projectId: scope.projectId });
+      return host.read('squad', input);
+    });
+    // Supply the host signal even before this panel's actor is observed. The remote
+    // must independently withhold the marker until its project roster catches up.
+    await page.evaluate(scopes => {
+      const listeners = new Set();
+      const activity = { subscribe(refresh) {
+        listeners.add(refresh);
+        return () => listeners.delete(refresh);
+      } };
+      window.refreshRoster = () => { for (const refresh of listeners) refresh(); };
+      // T3 replaces the client whenever a permission or the connection changes.
+      const createClient = ({ read, connected }) => ({
+        commandAvailability: () => ({ available: false }),
+        async invoke(_identity, operation, input, options) {
+          if (!connected) return { ok: false, code: 'unavailable', retryable: false };
+          if (!read || operation.localId !== 'squad') return { ok: false, code: 'forbidden', retryable: false };
+          return { ok: true, value: await window.readRoster(input, options.scope) };
+        },
+      });
+      for (const scope of scopes) {
+        window.addPresenceColumn(scope);
+        document.querySelector('[data-chat-column] input').setAttribute('aria-label', scope.threadId);
+      }
+      const actions = { openResource: () => ({ status: 'unavailable' }) };
+      const access = { read: true, operate: true, connected: true };
+      let connection = 0;
+      window.setAccess = change => {
+        if ('connected' in change && change.connected !== access.connected) connection++;
+        Object.assign(access, change);
+        return window.mountPresence(createClient({ ...access }),
+          scopes.map(scope => ({ scope, activity, actions, connection })),
+          access.read && access.operate && access.connected ? 'library' : null);
+      };
+      return window.setAccess({});
+    }, [scope, neighbour]);
+    const panels = page.locator('.td-town');
+    const lead = panels.first();
+    const next = panels.nth(1);
+    for (const panel of [lead, next]) await panel.locator('canvas[data-level]').waitFor();
+    const editor = owner => page.getByRole('textbox', { name: owner.threadId, exact: true });
+    const marker = page.locator('.td-town-operator');
+    const expectOwner = async (panel, label) => {
+      await panel.locator('.td-town-operator').filter({ hasText: label }).waitFor();
+      assert.equal(await marker.count(), 1);
+    };
+    await editor(scope).pressSequentially('abc');
+    await expectOwner(lead, 'composing · Lead');
+    await editor(neighbour).focus();
+    await marker.waitFor({ state: 'detached' });
+    await lead.locator('canvas[data-level]:not([data-operator])').waitFor();
+    assert.equal(await next.locator('canvas[data-operator]').count(), 0);
+
+    await host.addNeighbour(neighbour.threadId, 'Archivist');
+    await page.evaluate(() => window.refreshRoster());
+    await expectOwner(next, 'here · Archivist');
+    await host.renameNeighbour(neighbour.threadId, 'Curator');
+    await page.evaluate(() => window.refreshRoster());
+    await expectOwner(next, 'here · Curator');
+    assert.equal(await editor(neighbour).evaluate(node => node === document.activeElement), true);
+    await page.keyboard.type('xyz');
+    await expectOwner(next, 'composing · Curator');
+    await editor(scope).focus();
+    await expectOwner(lead, 'here · Lead');
+    await next.locator('canvas[data-level]:not([data-operator])').waitFor();
+
+    // Keep the lead's editor focused while T3 withdraws and restores access to both panels.
+    const denied = page.getByText('Project evidence is unavailable for this project.');
+    for (const change of ['operate', 'read', 'connected']) {
+      await page.keyboard.type('abc');
+      await expectOwner(lead, 'composing · Lead');
+      const mounted = await page.locator('.td-project-world').elementHandles();
+      assert.equal(mounted.length, 2);
+      await recordPresence(page);
+      await page.evaluate(name => window.setAccess({ [name]: false }), change);
+      await marker.waitFor({ state: 'detached' });
+      // Without the read permission or a connection, both panels also lose the roster.
+      if (change === 'operate') assert.equal(await denied.count(), 0);
+      else await denied.nth(1).waitFor();
+      await page.keyboard.type('d');
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await marker.count(), 0, change);
+      if (change === 'connected') {
+        // The roster can return before the editor is allowed to publish presence again.
+        await page.evaluate(() => window.setAccess({ connected: true, operate: false }));
+        for (const panel of [lead, next]) await panel.locator('canvas[data-level]').waitFor();
+        await denied.first().waitFor({ state: 'detached' });
+        assert.equal(await marker.count(), 0);
+        const history = await page.evaluate(() => window.presenceHistory());
+        assert.deepEqual(history.slice(history.indexOf(null)), [null], 'Presence returned before operate permission');
+        await page.evaluate(() => window.setAccess({ operate: true }));
+      } else {
+        await page.evaluate(name => window.setAccess({ [name]: true }), change);
+      }
+      await expectOwner(lead, 'here · Lead');
+      for (const panel of mounted)
+        assert.equal(await panel.evaluate(node => node.isConnected), change !== 'connected', change);
+      await denied.first().waitFor({ state: 'detached' });
+      assert.equal(await editor(scope).evaluate(node => node === document.activeElement), true);
+      await typeAfterFocusedReturn(page, change);
+      await expectOwner(lead, 'composing · Lead');
+    }
+
+    // Archive the focused thread. Its editor keeps focus, but neither panel may show an operator.
+    await editor(neighbour).focus();
+    await expectOwner(next, 'here · Curator');
+    const residents = page.getByRole('button', { name: 'Residents', exact: true });
+    const expectResidents = async count => {
+      // Partial coverage adds a plus sign.
+      for (const index of [0, 1]) await residents.nth(index).getByText(new RegExp('^' + count + '\\+?$')).waitFor();
+    };
+    await expectResidents(3);
+    await host.archiveNeighbour(neighbour.threadId);
+    await page.evaluate(() => window.refreshRoster());
+    await expectResidents(2);
+    await marker.waitFor({ state: 'detached' });
+    for (const panel of [lead, next]) await panel.locator('canvas[data-level]:not([data-operator])').waitFor();
+    await page.keyboard.type('z');
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await marker.count(), 0);
+    assert.equal(await editor(neighbour).evaluate(node => node === document.activeElement), true);
+    await editor(scope).focus();
+    await expectOwner(lead, 'here · Lead');
+    assert.deepEqual(errors, []);
+  });
+});
 
 villageTest('installed village enters a file and method, verifies source and restores request focus in the fixture host', async t => {
   for (const name of ['T3CODE_FEATURE_PLUGINS', 'T3CODE_PLUGIN_ARTIFACT_STORE', 'T3CODE_PLUGIN_ARTIFACT_LOCK',
@@ -217,6 +435,23 @@ villageTest('installed village enters a file and method, verifies source and res
       await page.keyboard.type('x');
       await typing.waitFor({ state: 'attached' });
       await here.waitFor({ state: 'attached' });
+      // Withdraw only the operate permission here. Losing the roster or the connection ends the walk,
+      // so the adjacent panel test covers those.
+      await page.keyboard.type('abc');
+      await typing.waitFor({ state: 'attached' });
+      await recordPresence(page);
+      await page.evaluate(scopes => window.setPermissions(scopes),
+        permissions.filter(scope => scope !== AuthOrchestrationOperateScope));
+      await typing.waitFor({ state: 'detached' });
+      await page.keyboard.type('d');
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await here.count() + await typing.count(), 0);
+      assert.equal(await editor.evaluate(node => node === document.activeElement), true);
+      await page.evaluate(scopes => window.setPermissions(scopes), permissions);
+      await here.waitFor({ state: 'attached' });
+      await typeAfterFocusedReturn(page, 'operate');
+      await typing.waitFor({ state: 'attached' });
+      await here.waitFor({ state: 'attached' });
       await editor.evaluate(node => { node.parentElement.dataset.chatProjectId = 'other'; });
       await here.waitFor({ state: 'detached' });
       await page.keyboard.type('y');
@@ -232,7 +467,7 @@ villageTest('installed village enters a file and method, verifies source and res
       assert.equal(await dialog.count(), 0);
       await page.evaluate(scopes => window.setPermissions(scopes), permissions);
       checkout = host.otherRoot;
-      await page.evaluate(root => { window.project = { workspaceRoot: root }; }, checkout);
+      await page.evaluate(root => window.moveProject(root), checkout);
       await choose(definition);
       await page.getByText(/The source changed since inspection/).waitFor();
       assert.ok(linkedSource, 'The host must read the matching file in the linked checkout');
@@ -246,7 +481,7 @@ villageTest('installed village enters a file and method, verifies source and res
       await page.waitForFunction(() => window.sources.length === 4);
       assert.equal(await dialog.count(), 0);
       checkout = workspaceRoot;
-      await page.evaluate(root => { window.project = { workspaceRoot: root }; }, checkout);
+      await page.evaluate(root => window.moveProject(root), checkout);
       await choose(page.getByRole('button', { name: 'Inspect', exact: true }));
       await definition.waitFor();
       await writeFile(file, '// changed after inspection\n' + source);
@@ -460,6 +695,7 @@ async function withProjectPage(t, run) {
     await host.advance();
     const start = async () => page.evaluate(options => window.startVillage(options), {
       scope, workspaceRoot, permissions, entry, projection: await host.readProjection(), projectRelease: release,
+      projects: projectRows(host),
     });
     const button = name => page.getByRole('button', { name, exact: true });
     const activate = villageControls(page, touch);
@@ -718,7 +954,7 @@ villageTest('installed harbor follows native layers and linked issues back to th
   const linkedAt = '2026-12-11T08:00:00Z';
   const stack = {
     kind: 'native', id: 'mill-stack', number: 6, url: 'https://github.com/crew/mill/stacks/6', base: 'trunk',
-    layers: [7, 13, 11, 3].map(number => ({
+    layers: [7, 13, 11, 3, 17].map(number => ({
       number, headBranch: 'layer-' + number, state: number === 7 ? 'closed' : 'open',
     })),
   };
@@ -759,6 +995,8 @@ villageTest('installed harbor follows native layers and linked issues back to th
     try {
       await walk.or(button('Walk Bramblewick')).first().waitFor();
       if (!await walk.count()) await activate(button('Walk Bramblewick'));
+      // The walk ignores Enter while the coast is opening, even if Harbor already has focus.
+      await page.locator('.td-walk:not([aria-disabled="true"])').waitFor();
       await activate(button('Harbor'));
       await picker.waitFor();
       assert.equal(await picker.locator('option').count(), 4);
@@ -788,12 +1026,14 @@ villageTest('installed harbor follows native layers and linked issues back to th
       assert.equal(await caption.locator('time').first().getAttribute('datetime'), linkedAt);
       const layers = caption.getByRole('group', { name: 'Stack layers' });
       assert.deepEqual(await layers.getByRole('button').allTextContents(), ['1 · PR #7', '4 · PR #3']);
-      assert.match(await layers.textContent(), /Layers 2–3 unavailable/);
+      assert.deepEqual(await layers.locator('span').allTextContents(),
+        ['Layer 2 dismissed in this thread', 'Layer 3 not linked in this thread', 'Layer 5 not linked in this thread']);
+      for (const gap of await layers.locator('span').all()) await assertReadable(gap);
       await capture('harbor-stack');
       const upper = button('4 · PR #3');
       await activate(upper);
       assert.match(await caption.textContent(), /PR branch layer-3 → Base unavailable/);
-      assert.doesNotMatch(await caption.textContent(), /layer-13|layer-11/);
+      assert.doesNotMatch(await caption.textContent(), /layer-1[137]/);
       await activate(caption.locator('summary'));
       const issue = button('Issue #9 · github.com/crew/yard');
       await activate(issue);
@@ -818,6 +1058,53 @@ villageTest('installed harbor follows native layers and linked issues back to th
       if (!page.isClosed()) console.error(await page.evaluate(() => ({
         body: document.body.innerText.slice(0, 2400), focus: document.activeElement?.outerHTML.slice(0, 200),
       })));
+      throw error;
+    }
+  }, links);
+});
+
+villageTest('installed harbor counts the links that a crowded thread could not send', async t => {
+  const linkedAt = '2026-12-11T08:00:00Z';
+  const links = {
+    pullRequests: [{ host: 'github.com', repository: 'crew/mill', number: 7, source: 'manual', linkedAt,
+      url: 'https://github.com/crew/mill/pull/7', stack: null, snapshot: null }],
+    issues: Array.from({ length: 80 }, (_, i) => ({
+      tracker: 'github', host: 'github.com', projectId: 'library', scope: 'crew/mill', key: String(i + 100),
+      displayKey: '#' + (i + 100), title: '🔎'.repeat(270), linkedAt, source: 'manual',
+      url: 'https://github.com/crew/mill/issues/' + (i + 100),
+    })),
+  };
+  await withVillageHost(t, async host => {
+    const { page, touch, errors, reads } = await openThreadPanel(t, host, () => assert.fail('Unexpected source read'));
+    const activate = villageControls(page, touch);
+    const button = name => page.getByRole('button', { name, exact: true });
+    const walk = page.locator('.td-walk');
+    try {
+      await walk.or(button('Walk Bramblewick')).first().waitFor();
+      if (!await walk.count()) await activate(button('Walk Bramblewick'));
+      // The walk ignores Enter while the coast is opening, even if Harbor already has focus.
+      await page.locator('.td-walk:not([aria-disabled="true"])').waitFor();
+      await activate(button('Harbor'));
+      await walk.getByRole('region', { name: 'Harbor pull requests' })
+        .getByText('Some linked pull requests may be missing', { exact: true }).waitFor();
+      await activate(button('PR #7'));
+      await page.locator('.td-town canvas[data-view="map"]').waitFor();
+      await activate(button('Explore'));
+      const explore = page.getByRole('region', { name: 'Explore', exact: true });
+      const count = explore.getByText(/linked PR in loaded threads/);
+      await assertReadable(count);
+      const inventory = await count.textContent();
+      const omitted = /^1 linked PR in loaded threads · Some links may be missing · (\d+) links omitted from these threads$/.exec(inventory);
+      assert.ok(omitted, inventory);
+      const loaded = await explore.getByLabel('Visit issue or pull request').locator('option:not([disabled])').count();
+      assert.ok(loaded > 1);
+      assert.equal(loaded + Number(omitted[1]), links.pullRequests.length + links.issues.length);
+      if (process.env.TD_MAP_SHOTS)
+        await page.screenshot({ path: join(process.env.TD_MAP_SHOTS, touch ? 'touch' : 'keyboard', 'harbor-omitted.png') });
+      await Promise.all(reads);
+      assert.deepEqual(errors, []);
+    } catch (error) {
+      if (!page.isClosed()) console.error(await page.evaluate(() => document.body.innerText.slice(0, 2400)));
       throw error;
     }
   }, links);

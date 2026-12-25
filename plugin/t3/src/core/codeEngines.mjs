@@ -38,13 +38,18 @@ export function drain(work, cancel = Effect.void) {
 
 function openSlot(open, root) {
   const engine = open(root);
+  // One request per job. Closing right after an interruption must not repeat it.
   let cancelled = false;
   const cancel = Effect.sync(() => {
     if (cancelled) return;
     cancelled = true;
     engine.cancel();
   });
-  return { engine, cancel };
+  const start = use => {
+    cancelled = false;
+    return use(engine);
+  };
+  return { engine, cancel, start };
 }
 
 export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effect.gen(function* () {
@@ -59,7 +64,10 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
   let generation = 0;
 
   const retain = root => ScopedCache.get(slots, root);
-  const runNative = (slot, use) => drain(() => use(slot.engine), slot.cancel);
+  const runNative = (slot, use) => drain(() => slot.start(use), slot.cancel);
+  // An engine whose first index never published has nothing to keep.
+  const releaseUnpublished = (effect, { root }) => Effect.onError(effect, () => Effect.flatMap(peek(root), slot =>
+    slot && !slot.current ? release(root) : Effect.void));
   const indexDirectory = Effect.fn('TraceDecay.indexDirectory')(function* (checkout, snapshot) {
     const slot = yield* retain(checkout.root);
     const { files, head, fingerprint, declarations, listed, failed, oversized, limited } = snapshot;
@@ -73,26 +81,28 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
       stats: { nodes: supported.reduce((total, file) => total + file.names.length, 0), edges: 0,
         files: supported.length, lastUpdated: indexedAt } };
     return slot.current;
-  });
-  const index = Effect.fn('TraceDecay.indexSample')(function* (checkout, snapshot) {
-    const { root } = checkout;
-    const slot = yield* retain(root);
+  }, releaseUnpublished);
+  const index = Effect.fn('TraceDecay.indexSample')(function* (checkout, snapshot, selector) {
+    const clock = yield* Clock.Clock;
+    const slot = yield* retain(checkout.root);
     const { current } = slot;
     const changed = [], unchanged = [];
+    const unread = new Set(current?.indexed.coverage.notRead?.map(file => file.path));
     for (const { path, source, sha, pathRank } of rankedSources(snapshot.files)) {
-      if (!current?.directoryOnly && current?.roster.get(path) === sha) unchanged.push({ path, digest: 'sha256:' + sha, pathRank });
+      if (!current?.directoryOnly && !unread.has(path) && current?.roster.get(path) === sha) unchanged.push({ path, digest: 'sha256:' + sha, pathRank });
       else changed.push({ path, source, pathRank });
     }
-    const indexed = yield* runNative(slot, engine => unchanged.length
-      ? engine.indexRetained(changed, unchanged, snapshot.head)
-      : engine.index(changed, snapshot.head)).pipe(
-      Effect.onError(() => current ? Effect.void : release(root)),
-    );
-    const indexedAt = yield* Clock.currentTimeMillis;
-    slot.current = { checkout, indexed, indexedAt, generation: ++generation,
-      fingerprint: snapshot.fingerprint, roster: roster(snapshot) };
+    // Record the roster and selector together on native promotion. An
+    // interruption waits for that settlement, so it sees both changes or neither.
+    yield* runNative(slot, async engine => {
+      const indexed = await (unchanged.length
+        ? engine.indexRetained(changed, unchanged, snapshot.head)
+        : engine.index(changed, snapshot.head));
+      slot.current = { ...selector, checkout, indexed, indexedAt: clock.currentTimeMillisUnsafe(), generation: ++generation,
+        fingerprint: snapshot.fingerprint, roster: roster(snapshot) };
+    });
     return slot;
-  });
+  }, releaseUnpublished);
 
   const temporary = (root, use) => Effect.flatMap(peek(root), retained => {
     // A name index owns no sealed graph for beginSample to suspend.
@@ -104,10 +114,9 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
         return slot;
       }),
       sample => use(work => runNative(sample, work)),
-      ({ engine }, exit) => !slot ? Effect.sync(() => engine.close()) : Effect.flatMap(peek(root), current => {
-        if (current !== slot) return Effect.void;
-        return Exit.hasInterrupts(exit) ? release(root) : Effect.sync(() => engine.endSample());
-      }),
+      // Native work has settled even after an interruption, so the retained generation can return.
+      ({ engine }) => !slot ? Effect.sync(() => engine.close()) : Effect.flatMap(peek(root), current =>
+        current === slot ? Effect.sync(() => engine.endSample()) : Effect.void),
     );
   });
 

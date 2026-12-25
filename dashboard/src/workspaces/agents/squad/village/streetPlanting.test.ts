@@ -2,12 +2,15 @@ import * as T from 'three';
 import { expect, it } from 'vitest';
 import { avenueX } from './streetDistance.ts';
 import { addresses, coastalRoute } from './coastalRoutes.ts';
-import { districtPlaces, districtRoute } from './coastalDistrict.ts';
+import { coastalMap } from './coastalMap.ts';
+import { districtPlaces, districtRoute, streetCamera } from './coastalDistrict.ts';
+import { requestLandmarkHeight } from './requestLandmarks.ts';
 import { batch, dispose, v, walkableLayer } from './models.ts';
 import { springGarden } from './springGarden.ts';
 import { creekWater, creeksBetween } from './streetCreeks.ts';
 import { promenade } from './springRiver.ts';
 import { streetTerrain } from './streetTerrain.ts';
+import { streetTree } from './streetTrees.ts';
 
 function bounds(group: T.Object3D) {
   group.updateWorldMatrix(true, true);
@@ -114,6 +117,48 @@ it('grounds distinct seeded groves beyond dense and sparse streets and leaves th
       expect(scenery.some(part => part.intersectsBox(passage)), site.label + ' step ' + i).toBe(false);
     }
   }
+  // A request sign has to show past the planting from the map's own lens at
+  // each scale, and from both sides of the player's view on the way to its door.
+  scene.updateMatrixWorld(true);
+  const ray = new T.Raycaster();
+  const hidden = (from: T.Vector3, sign: T.Vector3) => [-.3, 0, .3].some(x => {
+    ray.ray.origin.copy(from);
+    ray.far = ray.ray.direction.copy(sign).add(v(x, 0, 0)).sub(from).length();
+    ray.ray.direction.normalize();
+    return ray.intersectObjects(scene.children).length > 0;
+  });
+  const canvas = (clientWidth: number) => ({ clientWidth, clientHeight: 690, dataset: {},
+    addEventListener() {}, removeEventListener() {} }) as unknown as HTMLCanvasElement;
+  let eye = v(), marked = v();
+  for (const width of [390, 1300]) {
+    const map = coastalMap(canvas(width), () => {}, () => {}, () => {}, () => {}, () => {});
+    const camera = new T.PerspectiveCamera(50, width / 690);
+    map.position(camera, v(), true);
+    for (const site of sites) for (const span of [26, 54, 82]) {
+      map.restore({ x: site.x, y: site.y + 1, z: site.z, width: span });
+      map.frame(camera, site.key, 0, true, new Map(), new Map());
+      eye = camera.position.clone();
+      marked = v(site.x, site.y + requestLandmarkHeight, site.z);
+      expect(hidden(eye, marked), [site.label, width, span].join(' ')).toBe(false);
+    }
+    map.close();
+  }
+  for (const site of sites) for (const yaw of [-.63, .63]) {
+    const road = districtRoute(site), sign = v(site.x, site.y + requestLandmarkHeight, site.z);
+    const seen = Array.from({ length: 13 }, (_, i) => i * .25).some(back => {
+      const { at, yaw: heading } = road.position({ path: site.key, distance: road.length - back / 16, side: 0, facing: 1 });
+      const lens = streetCamera(site, at, heading, 1.6, { yaw, pitch: 0 });
+      return !hidden(v(lens.x, lens.y, lens.z), sign);
+    });
+    expect(seen, site.label + ' from ' + yaw).toBe(true);
+  }
+  // The same check has to notice a tree planted in the way.
+  const stray = streetTree(scene, 0, 17, ['#59452e', '#815b32', '#a07c3f', '#bb974d', '#dbc176']);
+  stray.position.lerpVectors(eye, marked, .5).y -= .7;
+  stray.updateMatrixWorld(true);
+  expect(hidden(eye, marked)).toBe(true);
+  dispose(stray);
+
   for (const offset of [-2, 0, 2]) {
     const z = creek! + offset;
     const crossing = standingRoom(v(avenueX(z), creekWater(creek!) + 1.3, z));
@@ -122,4 +167,4 @@ it('grounds distinct seeded groves beyond dense and sparse streets and leaves th
   ground.clear();
   paving.dispose();
   expect(scene.children).toHaveLength(0);
-});
+}, 15_000);

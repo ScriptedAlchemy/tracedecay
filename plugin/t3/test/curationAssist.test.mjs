@@ -259,6 +259,24 @@ test('collection conflicts around review dispatch preserve the known outcome wit
     assert.equal(host.calls.length, 1);
   })));
 
+test('a review whose answer keeps losing the store revision stays uncertain and is not sent again', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    host.live.conflict = { _tag: 'FeatureProjectStorageError', reason: 'conflict' };
+    host.live.competingReceiptWrite = outcome => outcome === 'completed';
+    // The task ends before T3 accepts its result, so the same request is claimed again.
+    host.live.interruptSettlement = true;
+    const { jobs: [job] } = yield* host.request();
+    yield* host.run(job);
+    assert.equal(host.calls.length, 1);
+    host.live.competingReceiptWrite = undefined;
+    host.live.interruptSettlement = false;
+    yield* host.run(job);
+    assert.equal(host.calls.length, 1);
+    assert.deepEqual(yield* host.read(), { state: 'uncertain', attempt: job.key });
+    assert.equal(yield* host.request().pipe(Effect.flip), 'conflict');
+  })));
+
 test('an explicit request generates once in isolation and returns only a recommendation', () =>
   Effect.runPromise(Effect.gen(function* () {
     const host = fixture();

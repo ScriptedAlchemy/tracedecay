@@ -61,8 +61,10 @@ npm install --offline --ignore-scripts --prefix "$out/consumer" "$out"/tracedeca
 ```
 
 The package includes the CLI, worker, platform-specific addon and stock
-Effect 4.2.1. Both JavaScript entry points share the bundled dependency. The installed
-CLI runs without a T3 checkout or daemon. In the examples below, replace
+Effect 4.2.2. The CLI and the worker share the bundled dependency. A hook without a history file
+loads no Effect code. Configured hooks load a separate capture bundle that
+includes only the parts of Effect they use. The installed CLI runs without
+a T3 checkout or daemon. In the examples below, replace
 `node plugin/t3/standalone.mjs` with the installed executable.
 
 ## Impact and decisions
@@ -310,9 +312,56 @@ native ID is then looked up once, without waiting for the history, until 4.3
 seconds after the start. If another delivery already saved it, the hook answers
 `stale`. Otherwise, or if the lookup does not finish, it answers `conflict`.
 
-On a heavily overloaded machine a hook can give up, or be stopped by its host,
-before it saves the event. The event is then not saved, nothing sends it again,
-and the history does not show a gap for it yet.
+After verifying the checkout and reading consent, a hook leaves a private
+SQLite journal beside the history with the suffix `.hooks`. It contains only
+random IDs, grant-salted file and event identifiers, a sequence number, a process ID and a time.
+No message or message digest enters the journal. The next successful hook
+for the same grant checks abandoned deliveries against committed run IDs,
+including redactions. Each missing event advances the cursor once and appears
+as a `source-unavailable` gap with a `hook-lost:` run ID. If the same native
+event is saved later under that grant, the save redacts its gap. An event
+without a native ID carries its journal identifier in its run ID, so a saved
+event is recognized even if the journal was busy. `capture-status`
+lists up to 24 such gaps. `handoff` includes them in its usual recent window.
+
+Replacing a grant invalidates its old markers immediately. If cleanup is
+busy, the command still returns the new enabled grant. Moving or replacing the
+file breaks the binding. Stop writers before moving a history and move its
+`.hooks` database with it. Keep each SQLite rollback journal with its database.
+Cleanup only checks the current path. If you leave the marker database behind,
+its entries can remain indefinitely. Remove the old marker files once you
+have verified that no history still uses them.
+
+`capture-revoke`, `erase` and an import that applies an erasure also remove the
+markers. They wait up to two seconds for overlapping hooks to let them commit,
+then up to two more to clear the journal. The answer tells you what happened:
+
+| Answer | Consent and runs | Markers | What to do |
+| --- | --- | --- | --- |
+| The usual result | Committed | Removed at the current path | Nothing |
+| The usual result with `"markerCleanup": "pending"` | Committed. No hook can record under the old grant | Some may remain. They hold no message text and cannot create a gap | Retry `capture-revoke` or, if erasing without a consent ledger, repeat `erase` |
+| `conflict` | Unchanged. Capture may still be enabled | Unchanged | Send the same request again. An import can also conflict with a live revision, which a retry does not fix |
+
+Keep the `erased` count from the first result. A repeated `erase` counts only
+runs it erases itself, so it normally answers `0`. If cleanup stays pending
+while no hook runs, check that the `.hooks` file is a private regular file.
+A lone `.hooks-journal` also leaves cleanup pending. Restore the matching
+marker database before retrying, or remove the orphan after confirming that
+no process needs it for recovery.
+
+An event without a native ID cannot be matched to an earlier attempt. Sending
+it again always creates a new run. If the first attempt was saved, the history
+holds the event twice. If it was lost or answered `conflict`, its gap can still
+appear and stays after the second attempt is saved.
+
+Only a later successful hook under the same grant turns a marker into a gap.
+If the last delivery of a session is lost, `capture-status` and `handoff` do not
+show it. The journal keeps the newest 256 deliveries across all sessions in the
+history. On access it drops entries older than a day or dated in the future,
+so a clock change can also discard a marker. A process stopped during startup
+before consent can be read, an exclusive writer blocking that read, a journal
+busy for more than 50 milliseconds, or a reused process ID can leave a loss
+undetected. Hooks do not retry lost events.
 
 ### Session reads
 
@@ -498,6 +547,11 @@ active read releases the reader. The next query can open another one for the
 same checkout. Restart the server if the repository at that path is replaced.
 The server closes the reader on exit.
 
+After 15 minutes without a query the server closes the reader and frees its
+index. The next query opens another one and indexes again, so it takes as long
+as the first. Until a graph query runs, `freshness` reports `index.state:
+"unindexed"` again.
+
 ### Read within an Effect scope
 
 Pass your checkout root and cancellation signal to `readCheckout`.
@@ -591,7 +645,11 @@ Single-command invocations return 0 on success, 1 for a reported failure,
 2 for usage errors and 70 for an internal defect. Usage errors go to stderr.
 On cancellation the CLI prints `{"state":"cancelled"}` after cleanup and
 reports 130 for SIGINT or 143 for SIGTERM. A second signal stops waiting
-for cleanup. MCP and LSP keep protocol frames on stdout during shutdown.
+for cleanup. On Windows, Ctrl+C is SIGINT. Ending the process from another
+program, including Node's `child.kill()`, skips cleanup and prints nothing.
+For Git for Windows, the CLI starts Git itself, not the launcher in `cmd` or
+`bin`, so a cancelled command does not leave Git running.
+MCP and LSP keep protocol frames on stdout during shutdown.
 
 For storage and code query errors, match `_tag: 'FeatureProjectStorageError'`
 and `reason` across both compositions. Standalone defines its own error class.

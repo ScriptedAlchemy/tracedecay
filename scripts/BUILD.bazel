@@ -65,7 +65,8 @@ py_test(
 
 py_test(
     name = "bench_hot_paths_test",
-    size = "small",
+    # Multiple disposable clones and process launches, with 120s per harness run.
+    size = "medium",
     srcs = [
         "bench-hot-paths.py",
         "test-bench-hot-paths.py",

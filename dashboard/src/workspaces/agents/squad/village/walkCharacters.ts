@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { squadHash } from '../layout.ts';
 import { creature } from './creatures.ts';
-import { labelRises } from './labelStack.ts';
+import { placeLabels } from './labelStack.ts';
 import { dispose, v } from './models.ts';
 import { residentTravel, stepResident } from './residentTravel.ts';
 import type { springTraveller } from './springCast.ts';
@@ -14,6 +14,10 @@ type Figure = {
   height: number;
   travel?: ReturnType<typeof residentTravel>;
   walking?: boolean;
+  /** Its last frame asked for another at once. */
+  moving?: boolean;
+  /** The door where it was last drawn standing. */
+  door?: string | undefined;
   pose?: ReturnType<typeof creature>['pose'];
   scene?: ReturnType<typeof workScene>;
 };
@@ -22,7 +26,9 @@ const livelyRange = 22;
 /** A sphere of this size around the middle of a body holds its props too. */
 const workReach = 1.4;
 /** Panels over the street that a name must not cover. */
-const panels = '.td-coast-card, .td-walk-action, .td-walk-work';
+// Narrow layouts use display: contents for the navigation row. Measure the actual targets.
+const panels = '.td-coast-card, .td-walk-action, .td-walk-work, .td-walk-sign :is(button, select), ' +
+  '.td-walk-actions button, .td-symbol-open, .td-walk-enter, .td-walk-dock, .td-walk-views';
 
 export function walkCharacters(
   scene: T.Scene,
@@ -109,6 +115,8 @@ export function walkCharacters(
         if (figure.travel && !person.visit) {
           delete figure.travel;
           delete figure.walking;
+          delete figure.moving;
+          delete figure.door;
           stepResident(figure.actor, 0);
         }
         const first = !before.actorId;
@@ -122,9 +130,12 @@ export function walkCharacters(
     for (const guest of guests.values()) dispose(guest.actor);
     return changed || guests.size > 0;
   }
-  /** `yard` reports where a thread was last drawn at home. */
+  /**
+   * `yard` reports where a thread was last drawn at home. `inside` is the door of an open room. The line at that door
+   * is out of sight, so a thread that has arrived takes a new place in it without a walk.
+   */
   function advance(streets: Parameters<ReturnType<typeof residentTravel>>[1], now: number, still: boolean,
-    yard?: (actorId: string) => T.Vector3 | undefined, eye?: T.Vector3) {
+    yard?: (actorId: string) => T.Vector3 | undefined, eye?: T.Vector3, inside?: string) {
     let moving = false;
     busy = [];
     for (const figure of figures.values()) {
@@ -136,30 +147,47 @@ export function walkCharacters(
         continue;
       }
       const home = figure.travel ? undefined : yard?.(actorId);
-      const point = (figure.travel ??= residentTravel())(visit, streets, now, still, home);
+      const point = (figure.travel ??= residentTravel())(visit, streets, now,
+        still || (inside !== undefined && visit.key === inside && figure.door === inside), home);
       actor.visible = !!point;
+      figure.moving = false;
       if (!point) continue;
+      actor.scale.setScalar(gateScale);
       actor.position.copy(point.at);
       actor.rotation.y = point.angle;
       actor.position.y += .105 * gateScale * Math.abs(point.stride);
       stepResident(actor, point.stride);
       figure.walking = point.walking;
-      if (perform(figure, now, still, point.walking, point.walking || near())) moving = true;
+      figure.door = point.walking ? undefined : visit.key;
+      figure.moving = perform(figure, now, still, point.walking, point.walking || near());
+      if (figure.moving) moving = true;
     }
     return moving;
   }
-  // Only an arrived resident at this exact file can appear in the entrance.
-  // No file-level observation establishes attendance at a function bench. `actorId` names a thread with that proof.
-  function enter(key?: string, actorId?: string) {
-    const guest = figures.get('gate');
-    for (const [role, figure] of figures) {
-      if (role === 'gate' || role.startsWith('file-')) {
-        figure.actor.visible = role === 'gate' && !!key && !figure.walking && figure.actor.userData.visit?.key === key &&
-          (actorId === undefined || figure.actor.userData.actorId === actorId);
-      }
-    }
-    return guest?.actor.visible ? guest.actor : undefined;
+  // A room admits the guest at its gate, or the threads that `actorIds` names.
+  function admits(role: Role, { actor }: Figure, key?: string, actorIds?: readonly string[]) {
+    const { actorId, visit } = actor.userData as WalkCharacter;
+    return !!key && visit?.key === key && (actorIds ? actorIds.includes(actorId) : role === 'gate');
   }
+  // Only an arrived resident at this exact file can appear in the entrance.
+  // No file-level observation establishes attendance at a function bench. `actorIds` names the threads with that
+  // proof, and the guests come back in that order.
+  function enter(key?: string, actorIds?: readonly string[]) {
+    const guests: T.Group[] = [];
+    for (const [role, figure] of figures) {
+      if (role !== 'gate' && !role.startsWith('file-')) continue;
+      const { actor, walking } = figure;
+      actor.visible = !walking && admits(role, figure, key, actorIds);
+      if (!actor.visible) continue;
+      actor.scale.setScalar(gateScale);
+      guests.push(actor);
+    }
+    const order = (actor: T.Group) => actorIds?.indexOf(actor.userData.actorId) ?? 0;
+    return guests.sort((a, b) => order(a) - order(b));
+  }
+  /** Whether a guest that `enter` would admit is still on its way, or is changing its work. */
+  const expects = (key?: string, actorIds?: readonly string[]) =>
+    [...figures].some(([role, figure]) => !!figure.moving && admits(role, figure, key, actorIds));
   function labels(canvas: HTMLCanvasElement, camera: T.Camera, inspecting = false) {
     const viewport = canvas.closest('.td-town-viewport') ?? canvas.parentElement;
     const point = v(), shown: { button: HTMLElement; x: number; y: number }[] = [];
@@ -178,21 +206,31 @@ export function walkCharacters(
     // Threads at one door stand close together. Read every size before moving any label.
     if (!shown.length) return;
     const frame = shown[0]!.button.offsetParent ?? canvas, origin = frame.getBoundingClientRect();
-    const rises = labelRises(shown.map(({ button, x, y }) => {
+    const boxes = shown.map(({ button, x, y }) => {
       const { offsetWidth: width, offsetHeight: height } = button;
       return { left: Math.min(Math.max(0, x * frame.clientWidth - width / 2), frame.clientWidth - width), bottom: y * frame.clientHeight, width, height };
-    }), Array.from(viewport!.querySelectorAll(panels), panel => {
+    });
+    const targets = Array.from(viewport!.querySelectorAll(panels));
+    const observations = viewport!.closest('.td-squad')?.querySelector('.td-squad-status .td-squad-coverage');
+    if (observations) targets.push(observations);
+    const obstacles = targets.map(panel => {
       const { left, bottom, width, height } = panel.getBoundingClientRect();
       return { left: left - origin.left, bottom: bottom - origin.top, width, height };
-    }));
+    }).filter(panel => panel.width && panel.height);
+    const positions = placeLabels(boxes, obstacles, frame.clientWidth, frame.clientHeight,
+      shown.findIndex(({ button }) => button.dataset.character === 'traveller'));
     shown.forEach(({ button, x, y }, i) => {
-      button.hidden = rises[i] === undefined;
-      button.style.setProperty('--character-x', x * 100 + 'cqi');
-      button.style.top = rises[i] ? `calc(${y * 100}% - ${rises[i]}px)` : y * 100 + '%';
+      const position = positions[i], box = boxes[i]!;
+      button.hidden = !position;
+      if (!position) return;
+      const center = position.left === box.left ? x : (position.left + box.width / 2) / frame.clientWidth;
+      const rise = box.bottom - position.bottom;
+      button.style.setProperty('--character-x', center * 100 + 'cqi');
+      button.style.top = rise ? `calc(${y * 100}% - ${rise}px)` : y * 100 + '%';
     });
   }
   return {
-    update, labels, advance, enter,
+    update, labels, advance, enter, expects,
     get positions() {
       const points = new Map<string, T.Vector3>();
       for (const { actor } of figures.values()) {

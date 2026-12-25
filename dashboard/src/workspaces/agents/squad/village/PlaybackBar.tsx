@@ -156,7 +156,7 @@ export function PlaybackBar({
           {concurrent && <SelectedObservation moment={moment} index={replay.selectedRecord} />}
           <ul key={moment.time} aria-live="polite">
             {moment.records.map((record, index) => {
-              const checkout = record.kind === 'file' ? record.file.checkoutId : record.tool.checkoutId;
+              const { checkoutId: checkout, provider } = record.kind === 'file' ? record.file : record.tool;
               const label = name(record.actor);
               const first = moment.records[index - 1]?.actor !== record.actor;
               return (
@@ -190,6 +190,7 @@ export function PlaybackBar({
                       </>
                     )}
                     {checkout && <small>Checkout · {checkout}</small>}
+                    {provider !== undefined && <small>{provider === null ? 'Provider unknown' : `Provider · ${provider}`}</small>}
                   </span>
                 </li>
               );

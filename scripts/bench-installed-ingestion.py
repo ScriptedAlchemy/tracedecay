@@ -4,7 +4,6 @@ import argparse
 import json
 import math
 import os
-import statistics
 import sys
 import tempfile
 import time
@@ -34,7 +33,7 @@ def footprint():
                 processes=processes)
 
 
-def trial(mode, cpus):
+def trial(mode, cpus, *, check_only=False):
     env = dict(os.environ, TD_PARITY_BENCH="1", TD_INGESTION_MODE=mode)
     if mode == "hosted":
         env.pop("TD_INGESTION_CLI", None)
@@ -43,7 +42,7 @@ def trial(mode, cpus):
             env.pop(key, None)
     command = ["taskset", "-c", ",".join(map(str, cpus)), "bash",
                ".github/tools/remote-canary/node-test.sh", "plugin/t3/test/ingestion.mjs"]
-    before = footprint()
+    before = None if check_only else footprint()
     with tempfile.TemporaryFile(mode="w+") as log:
         start = time.monotonic()
         pid = os.posix_spawnp(command[0], command, env,
@@ -52,7 +51,7 @@ def trial(mode, cpus):
         wall = time.monotonic() - start
         log.seek(0)
         output = log.read()
-    after = footprint()
+    after = None if check_only else footprint()
     code = os.waitstatus_to_exitcode(status)
     phases = [json.loads(line.split("timings ", 1)[1]) for line in output.splitlines()
               if "timings {" in line and not code]
@@ -63,9 +62,23 @@ def trial(mode, cpus):
     if code or [(p["mode"], p["cpus"], p["phase"]) for p in phases] != [(mode, len(cpus), i) for i in range(2)]:
         print(output, file=sys.stderr)
         raise SystemExit("Installed workload failed or returned incomplete measurements")
-    if before["processes"] != after["processes"]:
+    if not check_only and before["processes"] != after["processes"]:
         raise SystemExit("Guest processes changed during the sample")
     return record
+
+
+def describe(values):
+    """Omit p95 below 40 samples, where nearest rank is the maximum or close to it."""
+    ordered = sorted(values)
+    n = len(ordered)
+    if not n:
+        raise ValueError("No measurements to summarize")
+    mid = n // 2
+    median = ordered[mid] if n % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+    result = dict(n=n, median=median, minimum=ordered[0], maximum=ordered[-1])
+    if n >= 40:
+        result["p95"] = ordered[math.ceil(.95 * n) - 1]
+    return result
 
 
 def summarize(runs):
@@ -73,34 +86,73 @@ def summarize(runs):
     for run in runs:
         cold, restart = run["phases"]
         for key in ("wallS", "userS", "systemS", "peakProcessKiB", "readBlocks", "writeBlocks"):
-            metrics[key].append(run[key])
-        ticks = sum(row["cpuTicks"] for row in cold["idleWork"])
-        metrics["idleCpuMs"].append(1000 * ticks / cold["ticksPerSecond"])
-        for phase in run["phases"]:
-            for key, values in phase["samples"].items():
-                metrics[key].extend(values)
-            if phase["queueMs"]:
-                metrics["queueMs"].extend(phase["queueMs"])
-        if "hooks" in cold["samples"]:
-            elapsed = sum(sum(p["samples"]["hooks"]) for p in run["phases"])
-            metrics["ackPerSec"].append(1000 * restart["rowsPerStore"] / elapsed)
-        if "hosted" in cold:
-            elapsed = sum(cold["samples"]["hosted-commit"])
-            metrics["hostedBurstPerSec"].append(2000 * cold["rounds"] / elapsed)
-    return {key: dict(n=len(values), median=statistics.median(values), minimum=min(values),
-                      maximum=max(values), p95=sorted(values)[math.ceil(.95 * len(values)) - 1])
-            for key, values in metrics.items()}
+            metrics[f"scenario.{key}"].append(run[key])
+        previous_rows = previous_bytes = 0
+        for phase in (cold, restart):
+            initial = "restart" if phase["phase"] else "cold"
+            expected = ["startup", initial]
+            if phase is cold:
+                expected += ["idle"] + ["burst"] * phase["rounds"]
+            elif run["mode"] != "hosted":
+                expected.append("recovery")
+            if [item["stage"] for item in phase["intervals"]] != expected:
+                raise ValueError("Missing or reordered ingestion intervals")
+            for interval in phase["intervals"]:
+                stage = interval["stage"]
+                prefix = initial + ".startup" if stage == "startup" else stage
+                samples = interval["samples"]
+                for key, values in samples.items():
+                    metrics[f"{prefix}.{key}Ms"].extend(values)
+                if stage == "idle":
+                    elapsed, = samples["elapsed"]
+                    ticks = sum(row["cpuTicks"] for row in phase["idleWork"])
+                    cpu_ms = 1000 * ticks / phase["ticksPerSecond"]
+                    metrics["idle.cpuMs"].append(cpu_ms)
+                    metrics["idle.cpuPercentOfOneCore"].append(100 * cpu_ms / elapsed)
+                if stage == "startup" and "hosted" in phase:
+                    metrics[f"{prefix}.readyMs"].append(phase["readyMs"])
+                    # The worker drains the backlog while the host starts, so this span covers both.
+                    metrics[f"{initial}.startupAndBacklog.firstWaitMs"].append(phase["firstWaitMs"])
+                if stage not in ("cold", "burst", "restart"):
+                    continue
+                rows, size = interval["rows"], interval["bytes"]
+                if rows != (2 * phase["count"] if stage == "cold" else 2) or size <= 0:
+                    raise ValueError("Invalid ingestion interval size")
+                previous_rows += rows
+                previous_bytes += size
+                if run["mode"] != "hosted":
+                    if len(interval["queueMs"]) != rows:
+                        raise ValueError("Missing hook queue measurements")
+                    metrics[f"{prefix}.queueMs"].extend(interval["queueMs"])
+                    elapsed, = samples["hooks"]
+                    metrics[f"{prefix}.cliSubmissionsPerSec"].append(1000 * rows / elapsed)
+                    metrics[f"{prefix}.cliSubmissionBytesPerSec"].append(1000 * size / elapsed)
+                if stage == "burst" and "hosted" in phase:
+                    elapsed, = samples["hosted-commit"]
+                    metrics["burst.hostedPerSec"].append(1000 * rows / elapsed)
+            if (previous_rows, previous_bytes) != (phase["rowsPerStore"], phase["bytesPerStore"]):
+                raise ValueError("Interval totals disagree with the verified store")
+    return {key: describe(values) for key, values in metrics.items()}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--iterations", type=int, default=5, help="runs per mode and CPU count; 1 is the short check")
-    iterations = parser.parse_args().iterations
+    parser.add_argument("--check-standalone", action="store_true",
+                        help="check installed recovery and reporting once, without claiming a controlled comparison")
+    args = parser.parse_args()
+    iterations = args.iterations
     if iterations < 1:
         parser.error("--iterations must be positive")
     cpus = sorted(os.sched_getaffinity(0))[:4]
-    if len(cpus) != 4 or os.environ.get("TD_INGESTION_PROBE") == "1":
-        raise SystemExit("Provide four CPUs and disable the diagnostic probe")
+    if os.environ.get("TD_INGESTION_PROBE") == "1":
+        raise SystemExit("Disable the diagnostic probe for timing measurements")
+    if args.check_standalone:
+        run = trial("standalone", cpus, check_only=True)
+        print(json.dumps(dict(mode="standalone", checkOnly=True, summary=summarize([run]))))
+        return
+    if len(cpus) != 4:
+        raise SystemExit("Provide four CPUs for the controlled comparison")
     runs = defaultdict(list)
     for iteration in range(iterations):
         for mode in ("standalone", "hosted", "both"):

@@ -19,12 +19,21 @@ interface WorkIdentity {
   readonly title: string | null;
 }
 
+/** Native stack positions that cannot be opened, and why. A gap never names the layers it covers. */
+export interface StackGap {
+  readonly first: number;
+  readonly last: number;
+  /** `omitted` did not fit. `unverified` has conflicting stack records. `mixed` covers several reasons. */
+  readonly reason: 'dismissed' | 'unlinked' | 'unverified' | 'omitted' | 'trimmed' | 'mixed';
+}
+
 export interface PullRequest extends WorkIdentity {
   readonly kind: 'pr';
   readonly linkKey?: { readonly host: string; readonly repository: string; readonly number: number };
   readonly stack?: {
     readonly base: string;
     readonly layers: readonly { readonly id: string; readonly position: number }[];
+    readonly gaps?: readonly StackGap[];
     readonly partial: boolean;
   };
   readonly snapshot: {
@@ -431,6 +440,8 @@ export interface FileObservation {
   readonly previousPath?: string;
   readonly additions?: number;
   readonly deletions?: number;
+  /** Set when the resident's current provider is not known to have done this. `null` when T3 cannot show which one did. */
+  readonly provider?: string | null;
 }
 
 export interface ToolObservation {
@@ -439,6 +450,8 @@ export interface ToolObservation {
   readonly kind: 'command' | 'test' | 'file_search' | 'web_search' | 'message';
   readonly status: 'completed' | 'failed' | 'cancelled' | 'interrupted';
   readonly checkoutId: string | null;
+  /** Set when the resident's current provider is not known to have done this. `null` when T3 cannot show which one did. */
+  readonly provider?: string | null;
   readonly exitCode?: number;
   readonly fileAccess?: {
     readonly kind: 'read' | 'search';
@@ -452,6 +465,8 @@ export interface Actor {
   readonly quiet?: boolean;
   /** Known missing ordering evidence inside the retained observation window. */
   readonly historyIncomplete?: true;
+  /** Latest recorded compaction in the owning thread. It does not establish that a run is live. */
+  readonly compaction?: { readonly status: string; readonly updatedAt: string; readonly provider?: string };
   /** How the thread's last run ended. Absent during a run and where no last run is proven. */
   readonly lastRun?: { readonly status: 'completed' | 'failed' | 'cancelled' | 'interrupted'; readonly at: string };
   readonly files?: readonly FileObservation[];
@@ -515,6 +530,10 @@ export interface Squad {
   readonly coverage: {
     readonly actors: 'complete' | 'partial' | 'unavailable';
     readonly omittedActors?: number;
+    /** Linked pull requests and issues. Absent when the source reports only its actors. */
+    readonly links?: 'complete' | 'partial';
+    /** Links that loaded threads hold but could not send. */
+    readonly omittedLinks?: number;
     readonly operations: 'complete' | 'partial' | 'unavailable';
     readonly requests: 'complete' | 'partial' | 'unavailable';
     /** Absent when the source does not say how much it read. */

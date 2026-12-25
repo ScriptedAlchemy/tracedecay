@@ -9,7 +9,7 @@ import type { mountWorld } from './world.ts';
 import { Doorstep } from './Doorstep.tsx';
 import { homeFor, observations } from './history.ts';
 import { PlaybackBar } from './PlaybackBar.tsx';
-import { RequestLandmark, type ShowRequests } from './RequestLandmark.tsx';
+import { FoldedRequests, RequestLandmark, type ShowRequests } from './RequestLandmark.tsx';
 import {
   pauseReplay, playReplay, reconstruct, replayFrame, retained, timeline, type Replay,
 } from './playback.ts';
@@ -55,6 +55,9 @@ interface VillageProps {
   omissions: string;
   actorsAvailable?: boolean;
   partialRoster?: boolean;
+  /** Some linked work is not loaded, whether or not every agent is. */
+  partialLinks?: boolean;
+  omittedLinks?: number | undefined;
   /** Every pending request, or nothing when requests cannot be read. */
   requestCount?: number | undefined;
   partialRequests?: boolean;
@@ -162,6 +165,8 @@ export function Village({
   omissions,
   actorsAvailable = true,
   partialRoster = false,
+  partialLinks = partialRoster,
+  omittedLinks,
   requestCount,
   partialRequests = false,
   rosterMatches,
@@ -269,7 +274,7 @@ export function Village({
   const residentsById = useMemo(() => new Map(people.map(row => [row.actor.id, row])), [people]);
   const liveRosterMatches = replay ? undefined : rosterMatches;
   const pages = useMemo(() => neighborhoods(sceneStreets, liveRosterMatches), [sceneStreets, liveRosterMatches]);
-  const unlinkedCaption = partialRoster || stale ? 'No link observed in loaded residents' : 'No link in this squad';
+  const unlinkedCaption = partialLinks || stale ? 'No link observed in loaded residents' : 'No link in this squad';
   const pins = new Map(tags.map((t) => [t.key, { left: t.x, top: t.y }]));
   const [historyAt, rewind] = useScopedState<{ actor: string; id: string | null; path: string | null } | null>(scope ?? '', () => null);
   const orchard = useOrchard(stale, scope ?? '');
@@ -809,7 +814,7 @@ export function Village({
           {awaitingDeparture ? openingStreet : <Suspense fallback={stance ? null : openingStreet}>
             {onFoot && !ready && !stance && <span className="td-town-loading">Opening streets…</span>}
             <CoastalWalk key={stage} world={loaded} bridge={bridge} stance={stance} unavailable={unavailableGraphics} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
-              partialRoster={partialRoster} requestCount={requestCount} partialRequests={partialRequests} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
+              partialRoster={partialRoster} partialLinks={partialLinks} requestCount={requestCount} partialRequests={partialRequests} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
               outing={outing} returnGate={outing?.gate} overview={!onFoot}
               mapTags={live && !replay && !stale && !drawerOpen && !exploring ? tags : []}
               resume={enterStreet} pullRequestVisit={visiting?.issue ? null : visiting} replay={!!replay}
@@ -949,27 +954,33 @@ export function Village({
               const page = pages[Number(t.key.slice(7))];
               if (!page) return null;
               const summary = far ? page.area : page;
+              const route = live && !stale && !scrubbing && !replay && !drawerOpen && !exploring &&
+                summary.rows.some(row => row.requestIds?.length) && onShowRequests;
               return (
-                <button
-                  key={t.key}
-                  type="button"
-                  className="td-town-work td-town-pin"
-                  data-roster-match={summary.matches > 0 || undefined}
-                  style={pins.get(t.key)}
-                  onClick={() => walk(page.index, far)}
-                  aria-label={
-                    (far
-                      ? 'Neighborhood of ' + page.area.size + ' residents'
-                      : 'Visit street ' + (page.index + 1)) +
-                    (summary.requests ? `, ${summary.requests} pending request${summary.requests === 1 ? '' : 's'}` : '') +
-                    (summary.matches ? ', ' + matchLabel(summary.matches) : '')
-                  }
-                >
-                  {far ? page.area.size : 'St. ' + (page.index + 1)}
-                  {summary.active > 0 ? ' · ' + summary.active + ' active' : ''}
-                  {summary.requests > 0 ? ' · ! ' + summary.requests : ''}
-                  {summary.matches > 0 && <small>{matchLabel(summary.matches)}</small>}
-                </button>
+                <div key={t.key} className="td-town-folded" style={pins.get(t.key)}>
+                  <button
+                    type="button"
+                    className="td-town-work td-town-pin"
+                    data-roster-match={summary.matches > 0 || undefined}
+                    onClick={() => walk(page.index, far)}
+                    aria-label={
+                      (far
+                        ? 'Neighborhood of ' + page.area.size + ' residents'
+                        : 'Visit street ' + (page.index + 1)) +
+                      (summary.requests ? `, ${summary.requests} pending request${summary.requests === 1 ? '' : 's'}` : '') +
+                      (summary.matches ? ', ' + matchLabel(summary.matches) : '')
+                    }
+                  >
+                    {far ? page.area.size : 'St. ' + (page.index + 1)}
+                    {summary.active > 0 ? ' · ' + summary.active + ' active' : ''}
+                    {/* The button beside it carries the mark and the count. */}
+                    {summary.requests > 0 && !route ? ' · ! ' + summary.requests : ''}
+                    {summary.matches > 0 && <small>{matchLabel(summary.matches)}</small>}
+                  </button>
+                  {route &&
+                    <FoldedRequests rows={summary.rows} names={discriminators} show={route}
+                      place={far ? 'the neighborhood of ' + page.area.size + ' residents' : 'street ' + (page.index + 1)} />}
+                </div>
               );
             })}
           {[...places.values()]
@@ -1030,7 +1041,8 @@ export function Village({
               selected={spot?.item.id ?? null}
               source={projectWork}
               unlinkedCaption={unlinkedCaption}
-              partialRoster={partialRoster}
+              partialLinks={partialLinks}
+              omittedLinks={omittedLinks}
               orchard={orchard}
               stale={stale}
             />}

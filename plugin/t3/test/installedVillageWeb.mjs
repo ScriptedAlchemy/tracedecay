@@ -13,7 +13,7 @@ import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
 import { AsyncResult, Atom } from 'effect/reactivity';
-import { createElement as h, Fragment } from 'react';
+import { createElement as h, Fragment, useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
 import { TimelinePendingApprovalRow } from '~/components/chat/TimelinePendingApprovalRow';
 import { TimelineRowCtx } from '~/components/chat/timelineRowContext';
@@ -30,7 +30,12 @@ export const connectionAtomRuntime = null;
 export const createEnvironmentRpcCommand = (_, { tag }) => ({
   run: (_, { input }) => Effect.promise(() => window.villageRpc(tag, input)),
 });
-export const readProject = () => window.project;
+// Projects only change while no source is open, so nothing has to be notified.
+export const readProjects = () => window.projects;
+export const subscribeProjects = () => () => {};
+export const readProject = ref => readProjects().find(project =>
+  project.environmentId === ref.environmentId && project.id === ref.projectId) ?? null;
+export const useProject = ref => ref && readProject(ref);
 export const threadPopoutWindow = () => null;
 export const isThreadPoppedOut = () => false;
 export const revealThreadPopout = () => { throw new Error('Unexpected popout'); };
@@ -42,15 +47,18 @@ export const readEnvironmentScope = (_, permission) =>
   sessionGrantsScope({ authenticated: true, permissions: window.permissions }, permission);
 export const useEnvironmentScope = readEnvironmentScope;
 // The walk opens an ordinary workspace file. No linked review is in scope.
-export const readThreadShell = () => undefined;
+export const readThreadShell = () => null;
 export const useQuietThreadShell = readThreadShell;
+export const useQuietThreadShellSelector = (_, select) => select(null);
+export const useQuietThreadProjection = ref => ref && { projection: window.owner };
+export const useThreadStatus = ref => ref ? 'live' : 'empty';
 export const environmentThreadDetails = {
   quietThreadAtom: () => Atom.make({ projection: window.owner }),
   stateAtom: () => Atom.make({ status: 'live', data: Option.some(window.owner), error: Option.none() }),
   statusAtom: () => Atom.make('live'),
 };
 
-window.startVillage = async ({ scope, entry, workspaceRoot, permissions, projection, projectRelease }) => {
+window.startVillage = async ({ scope, entry, workspaceRoot, permissions, projection, projects, projectRelease }) => {
   const load = () => loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
   const decode = Schema.decodeUnknownSync(OrchestrationV2ThreadProjectionJson);
   const { environmentId, projectId, threadId } = scope;
@@ -62,7 +70,10 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
     window.session = Atom.make(AsyncResult.success(Option.some({ initialConfig: Effect.succeed(config) })));
   };
   window.replaceSession();
-  window.project = { workspaceRoot };
+  window.projects = projects;
+  window.moveProject = workspaceRoot => {
+    window.projects = window.projects.map(project => project.id === projectId ? { ...project, workspaceRoot } : project);
+  };
   window.owner = decode(projection);
   const activity = sequence => derivePluginActivity({ scope, sequence, projection: window.owner, status: 'live' });
   let sequence = 1;
@@ -115,12 +126,16 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
         window.owner = decode(await window.villageRpc(ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
           { threadId: params.threadId }));
       }, component: Conversation });
+    // This page receives no project navigation, so T3 admits only its own project.
+    const admitProject = () => ({ status: 'refused', reason: 'scope-mismatch' });
     const router = createRouter({ routeTree: root.addChildren([project, conversation]),
       history: createHashHistory(), disableGlobalCatchBoundary: true });
     function Project() {
       const scope = project.useSearch();
       const href = useLocation({ select: location => location.href });
-      const { actions: pageActions, sourceHost } = usePluginPageRequestActions(page, scope, href);
+      // T3 starts a new visit for each project shown and mounts the source dialog for that visit.
+      const visit = useMemo(() => ({}), [scope.projectId]);
+      const { actions: pageActions } = usePluginPageRequestActions(page, scope, href, visit, admitProject);
       const actions = pageActions && {
         ...pageActions,
         openRuntimeRequest: owner => pageActions.openRuntimeRequest(owner).then(recordRequest),
@@ -138,7 +153,7 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
       };
       return h(Fragment, null,
         h(FeatureClientProvider, { client: scoped }, h(page.Component, { scope, actions })),
-        h(WorkspaceSourceDialog, { host: sourceHost }));
+        h(WorkspaceSourceDialog, { host: visit }));
     }
     window.connection = { environmentId };
     window.showProject = id => router.navigate(pluginPageLink(page, { environmentId, projectId: id }));
@@ -192,10 +207,11 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
       },
     },
   };
+  // Match HostWorkspacePanel's presence admission independently of file access.
   function Panel() {
     const enabled = readEnvironmentScope(environmentId, AuthOrchestrationReadScope) &&
       readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) &&
-      readEnvironmentScope(environmentId, AuthFilesystemReadScope) && feed.controller.getSnapshot().actors.length > 0;
+      feed.controller.getSnapshot().actors.length > 0;
     const signals = useOperatorPresenceSnapshot(window, threadRef, projectId,
       enabled ? workspaceRuntimeRequestGeneration(config, scope, entry) : null);
     return h(Fragment, null,

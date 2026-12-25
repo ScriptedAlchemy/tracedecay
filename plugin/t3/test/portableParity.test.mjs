@@ -239,13 +239,10 @@ test('isolated standalone and selected host agree on bounded graph, changes and 
     const evicted = yield* invoke('code-query', { operation: 'freshness' });
     assert.equal(evicted.index.state, 'unindexed');
     assert.equal(evicted.checkoutPath, checkout);
-    let cancellation;
-    if (process.platform !== 'win32') {
-      cancellation = yield* cancelParity(checkout, standalone, affected, invoke('code-query', affected));
-      const afterCancel = yield* invoke('code-query', { operation: 'freshness' });
-      assert.equal(afterCancel.index.state, 'unindexed');
-      assert.equal(afterCancel.checkoutPath, checkout);
-    }
+    const cancellation = yield* cancelParity(checkout, standalone, affected, invoke('code-query', affected));
+    const afterCancel = yield* invoke('code-query', { operation: 'freshness' });
+    assert.equal(afterCancel.index.state, 'unindexed');
+    assert.equal(afterCancel.checkoutPath, checkout);
     const removed = linked[1];
     git('worktree', 'remove', '--force', removed.root);
     let refused = 0;

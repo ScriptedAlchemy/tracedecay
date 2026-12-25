@@ -54,12 +54,30 @@ Host delivery omits `--history` and suppresses receipts so the host cannot treat
 Kiro receives an empty JSON object on success. Failures return a nonzero exit code
 and a typed state on stderr in host mode, or stdout in receipt mode.
 
+### Install the Pi extension
+
+Use the `plugin/pi` directory from a TraceDecay source checkout. The standalone
+CLI archive does not include it. With `tracedecay` on `PATH`, run
+`pi install /path/to/tracedecay/plugin/pi`. Pi reads the extension and its skill
+in place. Keep the directory and restart Pi after updating it or the CLI.
+
+Pi registers each local path separately. Before switching checkouts, run
+`pi remove /old/checkout/plugin/pi`, then install the new path and restart Pi.
+If you already installed both, remove just the old path and restart Pi.
+Removing a registration leaves the source files in place.
+
+If the Rust CLI registered Pi, [remove that registration](../docs/USER-GUIDE.md#move-pi-from-the-rust-cli)
+first. Its extension records nothing with the standalone CLI, and its skill replaces the
+packaged one. Pi loads both without a conflict, so the current extension reports the
+leftover paths at the start of each session. Pi and event delivery keep working.
+
 ### Check Pi delivery
 
 The Pi extension skips lifecycle delivery when `TRACEDECAY_HOOK_HISTORY` is
 unset. Set it before launching Pi. Use provider `pi` and the Pi session ID
 for both the grant and `capture-status`. The extension gets that ID from the
-session manager. A fresh session needs its own grant.
+session manager. A fresh session needs its own grant. To grant capture
+before a session starts, choose its ID and launch Pi with `--session-id <id>`.
 
 Check `handoff` for `session_start` and `agent_end` gaps after those events
 occur. The extension sends no transcript or assistant text. A grant made
@@ -105,3 +123,5 @@ No host receives the retired daemon guidance, transcript imports, or native diag
 The [isolated CLI test](t3/test/providerHook.test.mjs) replays
 [packaged host captures](../tests/fixtures/packaged_host_events) and negotiates stdio with the standalone executable.
 That test does not establish live registration in any host.
+The [stock Pi test](../scripts/test-stock-pi.test.mjs) installs the extension in Pi itself
+and records both events from a turn answered by a local model.

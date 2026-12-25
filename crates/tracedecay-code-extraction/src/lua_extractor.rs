@@ -5,7 +5,7 @@ use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{ExtractionState, local_node_id};
 use crate::complexity::{LUA_COMPLEXITY, count_complexity};
-use crate::traversal::find_direct_child_by_kind;
+use crate::traversal::{CallOwner, OwnerBindings, find_direct_child_by_kind};
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
 };
@@ -136,7 +136,9 @@ impl LuaExtractor {
         }
 
         if let Some(body) = node.child_by_field_name("body") {
-            Self::extract_call_sites(state, body, &id);
+            let mut bindings = OwnerBindings::default();
+            Self::collect_bindings(state, node, &mut bindings);
+            Self::extract_call_sites(state, node, body, CallOwner::new(&id, &bindings));
         }
     }
 
@@ -370,8 +372,63 @@ impl LuaExtractor {
         Some(comments.join("\n"))
     }
 
-    /// Recursively find `function_call` nodes inside a given node and create unresolved Calls references.
-    fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, fn_node_id: &str) {
+    /// Record the names bound under `node`.
+    fn collect_bindings(state: &ExtractionState, node: TsNode<'_>, bindings: &mut OwnerBindings) {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            let names = match child.kind() {
+                "function_declaration" => Some(&mut bindings.definitions),
+                "parameters" | "variable_list" | "for_numeric_clause" => Some(&mut bindings.values),
+                _ => None,
+            };
+            if let Some(names) = names {
+                let mut fields = child.walk();
+                for name in child.children_by_field_name("name", &mut fields) {
+                    if name.kind() == "identifier" {
+                        names.record(state.node_text(name));
+                    }
+                }
+            }
+            Self::collect_bindings(state, child, bindings);
+        }
+    }
+
+    // A cut receiver can be recovered as an ERROR followed by a bare
+    // call. Its apparent identifier cannot prove a free-function call.
+    fn lost_receiver(source: &[u8], root: TsNode<'_>, name: TsNode<'_>) -> bool {
+        if !root.has_error() || name.kind() != "identifier" {
+            return false;
+        }
+        let mut end = name.start_byte();
+        loop {
+            let before = source[..end].trim_ascii_end();
+            end = before.len();
+            if end <= root.start_byte() {
+                return false;
+            }
+            let Some(token) = root.descendant_for_byte_range(end - 1, end) else {
+                return false;
+            };
+            if token.kind() == "comment" {
+                end = token.start_byte();
+            } else if let Some(comment) = token.parent().filter(|parent| parent.kind() == "comment")
+            {
+                end = comment.start_byte();
+            } else {
+                return token.is_error() || token.parent().is_some_and(|parent| parent.is_error());
+            }
+        }
+    }
+
+    /// Recursively find `function_call` nodes inside a given node and create
+    /// unresolved Calls references. A nested function is not a graph symbol,
+    /// so its calls belong to the enclosing function.
+    fn extract_call_sites(
+        state: &mut ExtractionState,
+        root: TsNode<'_>,
+        node: TsNode<'_>,
+        owner: CallOwner<'_>,
+    ) {
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
             loop {
@@ -382,24 +439,29 @@ impl LuaExtractor {
                             // Dotted (`string.format`) and method (`conn:connect`) callees
                             // keep their full source text as the reference name.
                             let callee_name = state.node_text(name_node);
-                            state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: fn_node_id.to_string(),
-                                reference_name: callee_name.to_string(),
-                                reference_kind: EdgeKind::Calls,
-                                line: child.start_position().row as u32,
-                                column: child.start_position().column as u32,
-                                file_path: state.file_path.clone(),
-                                unmodeled_import: None,
-                                argument_count: None,
-                            });
+                            if !owner.hides(callee_name)
+                                && !Self::lost_receiver(state.source, root, name_node)
+                            {
+                                state.unresolved_refs.push(UnresolvedRef {
+                                    from_node_id: owner.id.to_string(),
+                                    reference_name: callee_name.to_string(),
+                                    reference_kind: EdgeKind::Calls,
+                                    line: child.start_position().row as u32,
+                                    column: child.start_position().column as u32,
+                                    file_path: state.file_path.clone(),
+                                    unmodeled_import: None,
+                                    argument_count: None,
+                                });
+                            }
                         }
                         // Recurse into the call for nested calls.
-                        Self::extract_call_sites(state, child, fn_node_id);
+                        Self::extract_call_sites(state, root, child, owner);
                     }
-                    // Skip nested function declarations.
-                    "function_declaration" => {}
+                    "function_declaration" => {
+                        Self::extract_call_sites(state, root, child, owner.local_function());
+                    }
                     _ => {
-                        Self::extract_call_sites(state, child, fn_node_id);
+                        Self::extract_call_sites(state, root, child, owner);
                     }
                 }
                 if !cursor.goto_next_sibling() {

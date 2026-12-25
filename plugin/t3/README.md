@@ -87,14 +87,18 @@ dashboard/node_modules/.bin/tsc -p plugin/t3
 T3_ROOT="$T3_ROOT" node --test plugin/t3/test/panel.test.mjs
 ```
 
-To verify PR Lens against the emitted native remote, build the host's `@t3tools/plugin-pr-lens` federation package and run this test after a TraceDecay build with `--engine`.
+To verify PR Lens against the emitted native remote, build `@t3tools/plugin-pr-lens` in [t3-plugins](https://github.com/ScriptedAlchemy/t3-plugins) against the same T3 API and run this test after a TraceDecay build with `--engine`.
 
 ```sh
-T3_ROOT="$T3_ROOT" T3_PR_LENS_DIST="$T3_ROOT/packages/plugin-pr-lens/dist/federation/web" \
+# T3_PLUGINS_ROOT points to the t3-plugins checkout with dependencies installed.
+(cd "$T3_ROOT" && node scripts/t3-api/build.ts)
+builder="$PWD/.github/tools/remote-canary/build-pr-lens.py"
+(cd "$T3_PLUGINS_ROOT" && python3 "$builder" "$T3_ROOT/apps/server/dist/client/federation/t3_api")
+T3_ROOT="$T3_ROOT" T3_PR_LENS_DIST="$T3_PLUGINS_ROOT/plugins/pr-lens/dist/web" \
   node --test plugin/t3/test/prLens.test.mjs
 ```
 
-The test opens the reviewed line for matching bytes. After a saved edit at the same HEAD, it verifies that the review opens without a line claim. Set `T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE` to the installed candidate's `plugin-artifacts` directory to run against that selection.
+The test opens the reviewed line for matching bytes. After a saved edit at the same HEAD, it verifies that the review opens without a line claim. Set `T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE` to the installed candidate's `plugin-artifacts` directory and `TD_QUALIFY_SHA256` to its trusted manifest SHA-256 to run against that selection.
 
 The build links the host's installed dependencies into the plugin's ignored `node_modules` directory. It emits a Node remote under `dist/node` and a web remote under `dist/web`, both inside `plugin/t3`. Use `--prepare` to set up imports without emitting either remote.
 
@@ -268,7 +272,7 @@ A run that used tools can be handed off when its commands, edits, searches, othe
 
 Disabling the release stops its worker, removes its tools and withdraws its context contributor. Project storage retains decisions and derived checkpoints. Re-enabling a compatible release lets the worker catch up. Without the native reader, decision listing still works. Source inspection and native ranking report unavailability.
 
-The remote exports Effect services for memory policy, summary planning and summary retrieval. T3 runs the completion task and owns generation and project storage. Historical imports and automated fact curation are separate from this loop. The [prior-host tests](ADOPTION.md) exercise compatibility on an isolated fork fixture. The federation host does not load that fork's intelligence services or provide a fallback engine.
+The remote exports Effect services for memory policy, fact search scoring, summary planning and summary retrieval. T3 runs the completion task and owns generation and project storage. Historical imports and automated fact curation are separate from this loop. The [prior-host tests](ADOPTION.md) exercise compatibility on an isolated fork fixture. The federation host does not load that fork's intelligence services or provide a fallback engine.
 
 ## Storage ownership
 

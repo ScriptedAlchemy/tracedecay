@@ -381,10 +381,11 @@ where
         };
 
         // Prepared text keeps the file's offsets, so ranges index `source`.
-        let parse_source = route.extractor.map_or_else(
-            || Cow::Borrowed(source.as_str()),
-            |extractor| extractor.prepare_parse_source(&source),
-        );
+        let parse_source = route
+            .extractor
+            .map_or(Cow::Borrowed(source.as_str()), |extractor| {
+                extractor.prepare_parse_source(&source)
+            });
 
         // Get-or-compile the pattern for this language.
         let entry = cache.entry(route.key.clone()).or_insert_with(|| {
@@ -463,10 +464,9 @@ pub fn rewrite_source(
     let Some((lang, compiled)) = build_lang_pattern(&route.key, pattern).transpose()? else {
         return Err(refused());
     };
-    let parse_source = route.extractor.map_or_else(
-        || Cow::Borrowed(source),
-        |extractor| extractor.prepare_parse_source(source),
-    );
+    let parse_source = route.extractor.map_or(Cow::Borrowed(source), |extractor| {
+        extractor.prepare_parse_source(source)
+    });
     let doc = StrDoc::try_new(parse_source.as_ref(), lang)
         .map_err(|error| format!("failed to parse '{}': {error}", path.display()))?;
     let edits = AstGrep::doc(doc).root().replace_all(&compiled, rewrite);

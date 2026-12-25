@@ -52,8 +52,24 @@ it('raises the label of the thread behind when two stand at one door', () => {
   cast.labels(canvas, new OrthographicCamera(-5, 5, 5, -5, .1, 10));
   expect(labels[0]!.style.top).not.toContain('calc');
   expect(labels[1]!.style.top).toMatch(/^calc\(.*% - \d.*px\)$/);
+  // A second resident can push a label up into a navigation button that neither initially covered.
+  const sign = document.createElement('div'), projects = document.createElement('button');
+  sign.className = 'td-walk-sign';
+  sign.append(projects);
+  viewport.append(sign);
+  const frontBottom = parseFloat(labels[0]!.style.top) * canvas.clientHeight / 100;
+  const before = labels[1]!.style.top;
+  projects.getBoundingClientRect = () => new DOMRect(470, frontBottom - 137, 100, 44);
+  cast.labels(canvas, new OrthographicCamera(-5, 5, 5, -5, .1, 10));
+  expect(labels[1]!.hidden).toBe(false);
+  expect(labels[1]!.style.top).not.toBe(before);
+  expect(labels[0]!.hidden).toBe(false);
+  sign.remove();
+  cast.labels(canvas, new OrthographicCamera(-5, 5, 5, -5, .1, 10));
+  expect(labels[1]!.style.top).toBe(before);
+  expect(labels[1]!.hidden).toBe(false);
   // A file card, or the note of what the player just sent, hides a name that would lie on it.
-  for (const name of ['td-coast-card', 'td-walk-action']) {
+  for (const name of ['td-coast-card', 'td-walk-action', 'td-symbol-open', 'td-walk-enter', 'td-walk-dock', 'td-walk-views']) {
     const panel = document.createElement('section');
     panel.className = name;
     panel.getBoundingClientRect = () => ({ left: 300, bottom: 800, width: 400, height: 800 }) as DOMRect;

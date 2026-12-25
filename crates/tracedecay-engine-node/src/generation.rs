@@ -11,8 +11,8 @@ use tracedecay_code_index::production::{
     MemorySealedPublicationStoreV1,
 };
 use tracedecay_domain::{
-    ChunkerRevision, CommitId, ProjectionKeyV1, ProjectionKindV1, RepositoryDirtyStateV1,
-    SnapshotFileDispositionV1, canonical_sha256,
+    ChunkerRevision, CodeSnapshotV1, CommitId, ProjectionKeyV1, ProjectionKindV1,
+    RepositoryDirtyStateV1, SnapshotFileDispositionV1, canonical_sha256,
 };
 use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ResidentMemoryComponentIdV1, ResidentMemoryKeyV1,
@@ -21,7 +21,7 @@ use tracedecay_process_resources::resident_memory::{
 
 use crate::capture::{Capture, PreparedFile, SourceFile, capture};
 use crate::facts::{self, Facts, Syntax};
-use crate::selector::{GenerationIndex, Query, Selection};
+use crate::selector::{GenerationIndex, Query, Selection, Summary};
 use crate::traversal::{Direction, Follow, Graph, Node};
 use crate::{Control, Scope, native_error, production_error};
 
@@ -29,7 +29,15 @@ const RESULT_LIMIT: usize = 256;
 
 #[napi(object, object_from_js = false)]
 #[derive(Clone)]
+pub struct NotRead {
+    pub path: String,
+    pub reason: String,
+}
+
+#[napi(object, object_from_js = false)]
+#[derive(Clone)]
 pub struct Coverage {
+    pub not_read: Vec<NotRead>,
     pub state: String,
     pub scope: String,
     pub relation_semantics: String,
@@ -70,12 +78,69 @@ pub struct Impact {
     pub coverage: Coverage,
 }
 
-pub(crate) struct Generation {
+struct Sealed {
     publication: MemorySealedPublicationStoreV1,
-    pub(crate) index: GenerationIndex,
-    prepared: BTreeMap<String, PreparedFile>,
+    index: GenerationIndex,
     _resident_memory: ResidentMemoryReservationV1,
+}
+
+pub(crate) struct Generation {
+    id: String,
+    // Absent when no source could be read. A seal needs at least one language,
+    // but the caller still needs the reason each file was left out.
+    sealed: Option<Sealed>,
+    prepared: BTreeMap<String, PreparedFile>,
     coverage: Coverage,
+}
+
+/// Replace the previous generation with one that has only omissions.
+fn unread_generation(
+    snapshot: &CodeSnapshotV1,
+    prepared: BTreeMap<String, PreparedFile>,
+    not_read: Vec<NotRead>,
+) -> Result<(Generation, Indexed)> {
+    let omissions = not_read
+        .iter()
+        .map(|row| (&row.path, &row.reason))
+        .collect::<Vec<_>>();
+    let id = canonical_sha256(&(
+        "node.unread-generation.v1",
+        &snapshot.content_identity,
+        omissions,
+    ))
+    .map_err(native_error)?
+    .to_string();
+    // Only unsupported files can be captured when nothing was readable.
+    let unsupported = snapshot.files.len();
+    let coverage = Coverage {
+        state: "partial".to_owned(),
+        scope: "supplied_files".to_owned(),
+        relation_semantics: "static_candidates".to_owned(),
+        files_listed: (unsupported + not_read.len()) as u32,
+        files_indexed: 0,
+        not_read,
+        files_partial: 0,
+        files_unsupported: unsupported as u32,
+        edge_abstentions: 0,
+        test_provider_state: "unavailable".to_owned(),
+        test_attribution_limited: false,
+        result_limit_reached: false,
+    };
+    let indexed = Indexed {
+        generation: id.clone(),
+        head_commit: snapshot.source_revision.as_ref().map(ToString::to_string),
+        partial_paths: Vec::new(),
+        coverage: coverage.clone(),
+    };
+    Ok((
+        Generation {
+            id,
+            sealed: None,
+            prepared,
+            coverage,
+        },
+        indexed,
+    ))
 }
 
 pub(crate) fn build_generation(
@@ -86,7 +151,11 @@ pub(crate) fn build_generation(
     memory: &Arc<ProcessResidentMemoryV1>,
     control: &Control,
 ) -> Result<(Generation, Indexed)> {
-    let Capture { snapshot, prepared } = capture(
+    let Capture {
+        snapshot,
+        prepared,
+        mut not_read,
+    } = capture(
         files,
         previous.map(|generation| &generation.prepared),
         scope.repository.clone(),
@@ -94,6 +163,9 @@ pub(crate) fn build_generation(
         commit,
         control,
     )?;
+    if !prepared.values().any(|row| row.captured.is_some()) {
+        return unread_generation(&snapshot, prepared, not_read);
+    }
     let config = CodeIndexProductionConfigV1 {
         include_submodules: false,
         project_id: scope.project.clone(),
@@ -105,7 +177,7 @@ pub(crate) fn build_generation(
     let operation = memory.begin_operation();
     // Share only the incumbent's immutable packs. Publication happens in an
     // independent slot, so cancellation or a failed decode cannot replace it.
-    let store = match previous {
+    let store = match previous.and_then(|generation| generation.sealed.as_ref()) {
         Some(previous) => previous.publication.fork_active(
             &generation_scope,
             &previous.index.sealed.manifest().generation_id,
@@ -214,12 +286,23 @@ pub(crate) fn build_generation(
         .ok_or_else(|| native_error("invalid test provider state"))?
         .to_owned();
     let files = &sealed.snapshot().files;
+    let listed = files.len() + not_read.len();
+    not_read.extend(sealed.analysis_coverage().filter_map(
+        |(path, batch)| match &batch.parse_outcome {
+            ParseOutcomeV1::NotRead { reason } => Some(NotRead {
+                path: path.to_owned(),
+                reason: reason.clone(),
+            }),
+            _ => None,
+        },
+    ));
     let coverage = Coverage {
         state: "partial".to_owned(),
         scope: "supplied_files".to_owned(),
         relation_semantics: "static_candidates".to_owned(),
-        files_listed: files.len() as u32,
-        files_indexed: sealed.analysis_coverage().count() as u32,
+        files_listed: listed as u32,
+        files_indexed: index.indexed_count(),
+        not_read,
         files_partial: sealed.coverage().files_partial as u32,
         files_unsupported: files
             .iter()
@@ -246,10 +329,13 @@ pub(crate) fn build_generation(
     };
     Ok((
         Generation {
-            index,
-            publication,
+            id: indexed.generation.clone(),
+            sealed: Some(Sealed {
+                index,
+                publication,
+                _resident_memory: resident_memory,
+            }),
             prepared,
-            _resident_memory: resident_memory,
             coverage,
         },
         indexed,
@@ -258,15 +344,27 @@ pub(crate) fn build_generation(
 
 impl Generation {
     pub(crate) fn facts(&self, control: &Control, resolve_imports: bool) -> Result<Facts> {
-        facts::read(&self.index, &self.prepared, control, resolve_imports)
+        match &self.sealed {
+            Some(sealed) => facts::read(&sealed.index, &self.prepared, control, resolve_imports),
+            None => Ok(Facts::default()),
+        }
     }
 
     pub(crate) fn syntax(&self, path: &str, control: &Control) -> Result<Syntax> {
-        facts::syntax(&self.prepared, path, control)
+        facts::syntax(
+            self.sealed
+                .as_ref()
+                .filter(|sealed| sealed.index.admitted(path))
+                .and_then(|_| self.prepared.get(path)),
+            control,
+        )
     }
 
     pub(crate) fn select(&self, query: &Query, control: &Control) -> Result<Selection> {
-        self.index.select(&self.prepared, query, control)
+        match &self.sealed {
+            Some(sealed) => sealed.index.select(&self.prepared, query, control),
+            None => Ok(Selection::empty(Summary::default(), query.operation)),
+        }
     }
 
     pub(crate) fn impact(
@@ -275,9 +373,8 @@ impl Generation {
         name: Option<&str>,
         control: &Control,
     ) -> Result<Impact> {
-        let sealed = &self.index.sealed;
         let mut result = Impact {
-            generation: sealed.manifest().generation_id.to_string(),
+            generation: self.id.clone(),
             path: path.to_owned(),
             source_digest: None,
             selection: "file_not_indexed".to_owned(),
@@ -286,11 +383,15 @@ impl Generation {
             tests: Vec::new(),
             coverage: self.coverage.clone(),
         };
+        let Some(Sealed { index, .. }) = &self.sealed else {
+            return Ok(result);
+        };
+        let sealed = &index.sealed;
         let Some(file) = self
             .prepared
             .get(path)
             .map(|row| &row.file)
-            .filter(|file| file.disposition == SnapshotFileDispositionV1::Present)
+            .filter(|_| index.admitted(path))
         else {
             return Ok(result);
         };
@@ -298,7 +399,7 @@ impl Generation {
 
         let symbols = &sealed.symbols().symbols;
         let entry = |ordinal: usize| {
-            let (path, _) = self.index.location(ordinal)?;
+            let (path, _) = index.location(ordinal)?;
             let row = &symbols[ordinal];
             Some((
                 path,
@@ -325,7 +426,7 @@ impl Generation {
         let mut targets = Vec::new();
         for ordinal in 0..symbols.len() {
             control.checkpoint()?;
-            if self.index.declares(ordinal, Some(path), name)
+            if index.declares(ordinal, Some(path), name)
                 && let Some(row) = entry(ordinal)
             {
                 targets.push(Node::Symbol(ordinal));
@@ -344,14 +445,14 @@ impl Generation {
             return Ok(result);
         }
         let mut calls = Graph::collect(
-            &self.index,
+            index,
             Direction::Incoming,
             Follow::Calls,
             None,
             |_| true,
             control,
         )?;
-        let known = self.index.tests(control)?;
+        let known = index.tests(control)?;
         let walk = calls.walk(
             targets.iter().copied(),
             Follow::Calls,

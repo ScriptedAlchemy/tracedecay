@@ -359,6 +359,21 @@ it('changes the selected evidence without placing one resident in two simultaneo
   expect(props.onSelect).not.toHaveBeenCalled();
 });
 
+it('names the provider of earlier work and says when it is unknown', async () => {
+  const { props, lead } = fixture();
+  const test = { ...lead.actor.tools![0]!, provider: null };
+  const edit = { ...lead.actor.files![0]!, at: test.at, provider: 'claude' };
+  const later = { ...test, id: 'current', provider: undefined };
+  const row = { ...lead, actor: { ...lead.actor, files: [edit], tools: [test, later] } };
+  render(<Village {...props} streets={[[row]]} />);
+  await ready();
+  fireEvent.click(button('Replay'));
+  const rows = screen.getAllByRole('listitem').map(item => item.textContent);
+  expect(rows).toHaveLength(3);
+  expect(rows.filter(text => text?.includes('Provider · claude'))).toHaveLength(1);
+  expect(rows.filter(text => text?.includes('Provider unknown'))).toHaveLength(1);
+});
+
 it('distinguishes simultaneous attempts and reports gaps without sending a live action', async () => {
   const { props, lead, child } = fixture();
   const test = lead.actor.tools![0]!;

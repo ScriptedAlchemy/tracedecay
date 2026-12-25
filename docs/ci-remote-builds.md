@@ -5,14 +5,22 @@ shipped CLI build run independently. They share no generated artifacts between
 jobs, so fleet work can start while repository checks run. Each check still
 reports its own result before merge.
 
-GitHub-hosted runners remain the workflow runners. Linux x86_64 test shards
+In `ScriptedAlchemy/tracedecay`, the owner's manual macOS ARM64 jobs and
+owner-triggered checks of the owner's same-repository PRs use the
+`tracedecay-m1-pro` runner. The Mac checks the event before the first step and
+builds locally. Its sandbox provides Bazelisk and Python 3.15.3 on PATH.
+Keep Python aligned with the hosted build jobs because `setup-python` on macOS
+requires a writable hosted tool cache. Put temporary files under `TMPDIR` or
+`RUNNER_TEMP`. Other jobs use GitHub-hosted runners.
+
+Linux x86_64 test shards
 and Clippy, plus repository gates and the shipped CLI build, connect to the
 private NativeLink coordinator through the official Tailscale action. GitHub
 supplies checkout, analysis, local compilation, test execution, artifacts, and
 check reporting; Ubuntu-main and
 Omarchy supply additional Linux compilation and test capacity. The Mac worker
 serves macOS actions; this CI integration does not send Linux actions to it.
-ARM Linux retains hosted execution. macOS ARM64 selects the Darwin fleet profile;
+ARM Linux retains hosted execution. Hosted macOS ARM64 selects the Darwin fleet profile;
 native compilation still requires compatible Xcode/SDK installations, not just
 matching OS and CPU architecture.
 
@@ -25,7 +33,7 @@ versus BuildTools paths without copying the toolchain. The setup fails if the
 pinned compiler is missing or `V:` is already occupied. The Windows execution
 platform matches `OSFamily=windows` and `cpu_arch=x86_64`.
 
-Linux and macOS CI runners use dynamic execution for Rustc actions. The
+Hosted Linux and macOS CI runners use dynamic execution for Rustc actions. The
 GitHub-hosted runner and compatible remote workers may compile the same action;
 Bazel keeps the first result and cancels the competing branch. Local compilation
 uses two CPU slots and half the hosted runner's RAM, alongside forty in-flight
@@ -134,7 +142,8 @@ Every workflow that requests a client id, and the client it may receive:
   `windows-test`, `shipped-cli`, `shipped-native` (Windows only): any of the
   three.
 - `sdk-conformance.yml`: `packages`, `production-router`: owner or bot.
-- `release.yml`, `release-beta.yml`: `build`: owner or bot.
+- Only the owner can request a fleet client for hosted builds in
+  `release.yml` and `release-beta.yml`. The M1 Pro builds locally.
 - `release-please.yml`: `release-please`: owner or bot.
 - `upstream-compat.yml`: `bazel-10-readiness`: owner or bot.
 - `hermetic-evals.yml`: `test`: owner or bot.
@@ -148,8 +157,8 @@ claims needs a matching console change; review both.
 
 `setup-bazel` refuses to exchange OIDC from any runner whose
 `runner.environment` is not `github-hosted`, because a persistent machine would
-keep the node identity after the job ends. All Actions jobs use GitHub-hosted
-runners; NativeLink remains a separate Bazel execution service.
+keep the node identity after the job ends. The MacBook receives no Tailscale
+client ID. NativeLink remains a separate Bazel execution service.
 
 Keep GitHub's fork contributor approval policy at `all_external_contributors`;
 approved outside-contributor runs use GitHub-hosted execution without fleet

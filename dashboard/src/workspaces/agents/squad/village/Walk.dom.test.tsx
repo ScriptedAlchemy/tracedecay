@@ -412,6 +412,9 @@ it('opens the character’s own agent details and retires the label when the thr
     expect(visitResident).toHaveBeenLastCalledWith(person.actor.id);
   }
   expect(screen.queryByRole('button', { name: /rabbit/ })).toBeNull();
+  const leading = { ...gate, active: [{ id: 'task', kind: 'subagent', actorId: gate.actor.id, label: 'Review', status: 'running' }] };
+  rerender(<GuidedWalk {...props} residents={() => [leading]} visitResident={visitResident} />);
+  expect(screen.getByRole('button', { name: /gate · gate/ }).getAttribute('aria-description')).toBe('Waiting for 1 agent');
   const stalled = { ...gate, actor: { ...gate.actor, status: 'failed' } };
   rerender(<GuidedWalk {...props} residents={() => [stalled]} visitResident={visitResident} />);
   const button = screen.getByRole('button', { name: /gate · gate/ });
@@ -449,7 +452,12 @@ it('says where work without a file was last seen, and who matched the file at th
   expect(screen.queryByText(/^Matched by/)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Go to gate' }));
   expect(screen.getByText('Matched by the last search of Scout')).toBeTruthy();
-  show(true, { attending: { actorId: 'scout', path: entry!.path, digest: 'd', name: 'load', line: 1, endLine: 3 } });
+  const proof = (actorId: string, name: string) => ({ actorId, path: entry!.path, digest: 'd', name, line: 1, endLine: 3 });
+  show(true, { attending: [proof('scout', 'load'), proof('b', 'save')] });
+  expect(screen.getByText('Scout last edited load · L1–3')).toBeTruthy();
+  expect(screen.getByText(/last edited save · L1–3/)).toBeTruthy();
+  show(true, { attending: ['scout', 'b', 'c', 'd', 'e'].map(id => proof(id, 'load')) });
+  expect(screen.getByText('+2 more edited this file')).toBeTruthy();
   expect(screen.queryByText(/^Matched by/)).toBeNull();
 });
 

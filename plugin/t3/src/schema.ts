@@ -5,6 +5,7 @@ import * as Schema from 'effect/Schema';
 import * as SchemaGetter from 'effect/SchemaGetter';
 import { ProviderChoice } from './generationModel.ts';
 import { codePath } from './core/path.ts';
+import { joinGaps } from './stackGaps.ts';
 import { Places, RepositoryGraph, Survey, closedMember, graphInput, placesInputFor, submoduleSteps, surveyInput } from './core/survey.ts';
 
 export { Places, RepositoryGraph, Survey };
@@ -21,6 +22,10 @@ const linkedWork = Schema.Union([
     stack: Schema.optionalKey(Schema.Struct({
       base: GitRefName, partial: Schema.Boolean,
       layers: Schema.Array(Schema.Struct({ id: Schema.String, position: PositiveInt })),
+      gaps: Schema.optionalKey(Schema.Array(Schema.Struct({
+        first: PositiveInt, last: PositiveInt,
+        reason: Schema.Literals(['dismissed', 'unlinked', 'unverified', 'omitted', 'trimmed', 'mixed']),
+      }))),
     })),
     snapshot: Schema.NullOr(Schema.Struct({
       state: PullRequestState, draft: Schema.Boolean, checks: Schema.NullOr(PullRequestChecksState),
@@ -40,9 +45,11 @@ const visibleWork = Schema.Array(linkedWork).pipe(Schema.decode({
       if (item.kind !== 'pr' || !item.stack) return item;
       const layers = item.stack.layers.filter(layer => ids.has(layer.id));
       if (layers.length === item.stack.layers.length) return item;
+      const gaps = joinGaps([...(item.stack.gaps ?? []), ...item.stack.layers.filter(layer => !ids.has(layer.id))
+        .map(({ position }) => ({ first: position, last: position, reason: 'trimmed' as const }))]);
       const snapshot = item.snapshot && { ...item.snapshot };
       if (snapshot && snapshot.baseBranch !== item.stack.base) delete snapshot.baseBranch;
-      return { ...item, snapshot, stack: { ...item.stack, layers, partial: true } };
+      return { ...item, snapshot, stack: { ...item.stack, layers, gaps, partial: true } };
     });
   }),
 }));
@@ -52,6 +59,7 @@ const fileObservation = Schema.Struct({
   previousPath: Schema.optionalKey(Schema.String), refused: Schema.optionalKey(Schema.Literal(true)),
   revision: Schema.optionalKey(Schema.String), action: Schema.optionalKey(Schema.String),
   additions: Schema.optionalKey(Schema.Int), deletions: Schema.optionalKey(Schema.Int),
+  provider: Schema.optionalKey(nullable),
 });
 const actor = Schema.Struct({
   childThreadId: Schema.optionalKey(Schema.String),
@@ -65,7 +73,7 @@ const actor = Schema.Struct({
     id: Schema.String, at: Schema.String,
     kind: Schema.Literals(['command', 'test', 'file_search', 'web_search', 'message']),
     status: Schema.Literals(['completed', 'failed', 'cancelled', 'interrupted']),
-    checkoutId: nullable, exitCode: Schema.optionalKey(Schema.Int),
+    checkoutId: nullable, exitCode: Schema.optionalKey(Schema.Int), provider: Schema.optionalKey(nullable),
     fileAccess: Schema.optionalKey(Schema.Struct({
       kind: Schema.Literals(['read', 'search']), paths: Schema.Array(Schema.String),
     })),
@@ -103,11 +111,15 @@ export const ThreadSummary = Schema.Struct({
   operations: Schema.Array(operation),
   compaction: Schema.optionalKey(Schema.Struct({
     status: OrchestrationV2TurnItemStatus, updatedAt: IsoDateTime,
+    /** Absent when the event history cannot establish the provider. */
+    provider: Schema.optionalKey(Schema.String),
   })),
   requests: Schema.Array(request),
   deliveries: Schema.optionalKey(Schema.Array(Schema.Struct({
     messageId: Schema.String, senderThreadId: Schema.String, recipientThreadId: Schema.String, at: Schema.String,
   }))),
+  /** Linked pull requests and issues that did not fit. */
+  omittedWork: Schema.optionalKey(PositiveInt),
   gaps: Schema.Array(Schema.String),
 });
 export type ThreadSummary = typeof ThreadSummary.Type;
@@ -116,9 +128,13 @@ const sequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const ReplayGap = Schema.Struct({ afterSequence: sequence, throughSequence: sequence });
 export type ReplayGap = typeof ReplayGap.Type;
 
+/** Raise this when saved rows need a rebuild. The worker's version would also delete its cache. */
+export const rowFormat = 2;
 export const Checkpoint = Schema.Struct({
   type: Schema.Literal('checkpoint'),
   cache: Schema.String,
+  // Absent while any saved row can still call every earlier edit the current provider's.
+  rowFormat: Schema.optionalKey(sequence),
   cursor: Schema.NullOr(Schema.String),
   watermark: Schema.optionalKey(sequence),
   lastReplayGap: Schema.optionalKey(ReplayGap),

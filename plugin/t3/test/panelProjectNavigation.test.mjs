@@ -20,8 +20,9 @@ async function load() {
   if (loaded) return loaded;
   loaded = (async () => {
     const web = createRequire(join(root, 'apps/web/package.json'));
-    const ts = createRequire(join(root, 'package.json'))(join(root, 'node_modules/.pnpm/node_modules/typescript'));
-    const { JSDOM } = createRequire(resolve(import.meta.dirname, '../../../dashboard/package.json'))('jsdom');
+    const dashboard = createRequire(resolve(import.meta.dirname, '../../../dashboard/package.json'));
+    const ts = dashboard('typescript-compiler');
+    const { JSDOM } = dashboard('jsdom');
     const react = new Map(['react', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'react-dom', 'react-dom/client']
       .map(specifier => [specifier, pathToFileURL(web.resolve(specifier)).href]));
     registerHooks({

@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { streetNear } from './coastalMap.ts';
 import { frameOnFoot, streetWalking } from './streetWalking.ts';
 import type { WalkPose as FootPosition } from './walking.ts';
 import { walkCharacters } from './walkCharacters.ts';
@@ -28,7 +29,7 @@ import { coastalStreets } from './coastalStreets.ts';
 import { functionRoom, pickWorkshop } from './functionRoom.ts';
 import { gateBoard } from './townGate.ts';
 import { interiors, type Loading } from './interiors.ts';
-import { fitRoom, frameRoom, indoors, pace } from './streetRooms.ts';
+import { benchSpots, fitRoom, frameRoom, indoors, pace, takeSpots } from './streetRooms.ts';
 import { changeBoard } from './changeBoard.ts';
 import { fileHouse } from './fileHouse.ts';
 import { civicBuilding } from './civicInterior.ts';
@@ -132,7 +133,7 @@ export function* raiseCoast(seed: number, software: boolean, wake: () => void) {
   const paint = coastalPaint(seed, wake);
   const { sky, paving } = paint;
   const scene = new T.Scene();
-  const camera = new T.PerspectiveCamera(50, 1, 0.055, 145);
+  const camera = new T.PerspectiveCamera(50, 1, streetNear, 145);
   const light = new T.DirectionalLight(0xffe3b1, 3.35);
   light.target.position.set(2, 0, -7);
   light.position.set(15, 11, 2);
@@ -252,12 +253,47 @@ export function coastalScene(
   let inspection: ReturnType<typeof functionRoom>;
   let gate: string | undefined;
   let restorePlayer: (() => void) | undefined;
-  let attending: Attendance | undefined;
-  // Inside a declaration's room, its bench has a guest only by proof that the thread edited that declaration.
+  let attending: readonly Attendance[] = [];
+  // Inside a declaration's room, its bench has guests only by proof that each thread edited that declaration.
+  // A file's own room names nobody, so it admits the guest at the gate.
   function atBench(view: InteriorView) {
-    if (!attending || !('definition' in view)) return;
+    if ('file' in view) return;
+    if (!('definition' in view)) return [];
     // The building and the proof share a digest, so the lines identify the declaration.
-    return attending.path === view.path && attending.line === view.definition.line && attending.endLine === view.definition.endLine ? attending : undefined;
+    return attending.filter(({ path, digest, line, endLine }) => path === view.path && digest === view.digest &&
+      line === view.definition.line && endLine === view.definition.endLine).map(bench => bench.actorId);
+  }
+  /** The editors' spots in the workshop that was last open. They outlast a new reading of its file. */
+  let spots: { room: string; held: (string | undefined)[] } = { room: '', held: [] };
+  /** Places the guests of the open room. Returns its building, or nothing when the walker no longer stands there. */
+  function receive() {
+    if (!interior) return;
+    const { view, group: root } = interior;
+    const anchor = gate && fittings(gate, view);
+    if (!anchor || anchor !== root.parent || !anchor.parent?.parent) return;
+    const { rotation } = anchor.parent;
+    const guests = actors.enter(map.replay ? undefined : gate, atBench(view));
+    if (!indoors(view)) {
+      // Do not cover the right side of the open studies with the guest.
+      for (const guest of guests) {
+        guest.position.copy(anchor.localToWorld(new T.Vector3(1.36, 0, 2.53)));
+        guest.rotation.y = rotation.y - .5;
+      }
+    } else if ('definition' in view) {
+      const { owner, name } = view.definition, room = JSON.stringify([gate, view.path, owner, name]);
+      if (spots.room !== room) spots = { room, held: [] };
+      const places = benchSpots(view);
+      takeSpots(spots.held, guests.map(guest => guest.userData.actorId as string), places.length);
+      for (const guest of guests) {
+        const place = places[spots.held.indexOf(guest.userData.actorId)];
+        guest.visible = !!place;
+        if (!place) continue;
+        guest.scale.setScalar(.32 * root.scale.x);
+        guest.position.copy(root.localToWorld(new T.Vector3(place.x, 0, place.z)));
+        guest.rotation.y = rotation.y + place.turn;
+      }
+    }
+    return anchor.parent;
   }
   let drawn: InteriorView | undefined;
   function pointerRay(x: number, y: number, active: T.Camera) {
@@ -445,7 +481,7 @@ export function coastalScene(
       return changed;
     },
     cast: actors.update,
-    attend(next: Attendance | undefined) {
+    attend(next: readonly Attendance[]) {
       if (attending === next) return false;
       attending = next;
       return true;
@@ -473,38 +509,24 @@ export function coastalScene(
     position(pose: WalkPose, phase: number, look?: Look, overview = false, departing = false, free?: FootPosition) {
       const canvas = renderer.domElement;
       camera.aspect = canvasAspect();
+      camera.near = streetNear;
       const road = roads.find(r => r.path === pose.path);
       gate = !departing && !free && road && walkZone(road, pose.distance) === 'Gate' ? road.path : undefined;
       if (!road) return;
       if (interior) {
         const { view, group: root } = interior;
-        const anchor = gate && fittings(gate, view);
-        if (anchor && anchor === root.parent && anchor.parent?.parent) {
+        const building = receive();
+        if (building) {
           const actor = player.actor;
-          const bench = atBench(view);
-          const guest = actors.enter(('file' in view || bench) && !map.replay ? gate : undefined, bench?.actorId);
-          actor.rotation.y = anchor.parent.rotation.y + Math.PI;
+          actor.rotation.y = building.rotation.y + Math.PI;
           if (!indoors(view)) {
             // Leave the selectable bays clear but keep the traveller in shot.
-            actor.position.copy(anchor.localToWorld(new T.Vector3(-1.36, 0, 2.53)));
-            // Do not cover the right side of the open studies with the guest.
-            if (guest) {
-              guest.position.copy(anchor.localToWorld(new T.Vector3(1.36, 0, 2.53)));
-              guest.rotation.y = anchor.parent.rotation.y - .5;
-            }
+            actor.position.copy(root.parent!.localToWorld(new T.Vector3(-1.36, 0, 2.53)));
           } else {
             if (!restorePlayer) {
               const scale = actor.scale.clone();
-              restorePlayer = () => {
-                actor.scale.copy(scale);
-                actors.gate?.scale.setScalar(.32);
-              };
+              restorePlayer = () => actor.scale.copy(scale);
               actor.scale.multiplyScalar(root.scale.x);
-            }
-            if (guest && bench) {
-              guest.scale.setScalar(.32 * root.scale.x);
-              guest.position.copy(root.localToWorld(new T.Vector3(.86, 0, 1.75 - pace(view))));
-              guest.rotation.y = anchor.parent.rotation.y - .55;
             }
             actor.position.copy(root.localToWorld(new T.Vector3(-.67, 0, 3 - pace(view))));
             player.step(reduced.matches ? 0 : pace(view) * 5, () => actor.position.y);
@@ -631,6 +653,12 @@ export function coastalScene(
         const distance = camera.position.distanceTo(at);
         haze.near = overview ? camera.position.y + overview.radius * .55 : Math.max(19 + retreat, distance);
         haze.far = haze.near + 48;
+      }
+      if (interior && !map.replay) {
+        // Threads go on walking while a room is open. Only one that belongs in it needs the next frame at once.
+        actors.advance(routes, now, reduced.matches || map.frozen, map.standing, camera.position, gate);
+        receive();
+        travelling = actors.expects(gate, atBench(interior.view));
       }
       const time = reduced.matches || map.frozen ? 0 : (now / 1000) % (Math.PI * 2);
       flow(time);

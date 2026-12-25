@@ -338,3 +338,110 @@ test('unrelated member sites cannot hide receiver suggestions or make a test rea
     assert.ok((await read(operation)).edges.every(edge => edge.evidenceGrade !== 'heuristic-candidate'));
   }
 });
+
+test('file limits preserve both neighboring declarations and explain omissions', async t => {
+  const engine = new CodeEngine('isolation', 'fixture');
+  t.after(() => engine.close());
+  const files = [
+    { path: 'a.rs', source: 'pub fn before() {}' },
+    { path: 'b.rs', source: ' '.repeat(1024 * 1024 + 1) },
+    { path: 'c.rs', source: 'fn crowded() { ' + 'unknown();\n'.repeat(9000) + '}' },
+    { path: 'd.rs', source: 'pub fn after() {}' },
+    { path: 'nested.swift', source: '/*'.repeat(5000) },
+  ];
+  const { coverage } = await engine.index(files);
+  assert.equal(coverage.filesListed, 5);
+  assert.equal(coverage.filesIndexed, 2);
+  const reasons = new Map(coverage.notRead.map(row => [row.path, row.reason]));
+  assert.match(reasons.get('nested.swift'), /work limit/);
+  assert.match(reasons.get('b.rs'), /1 MiB/);
+  assert.match(reasons.get('c.rs'), /facts.*budget/);
+  const facts = await engine.facts(false);
+  assert.deepEqual(facts.files.map(file => file.path).sort(), ['a.rs', 'd.rs']);
+  for (const name of ['before', 'after']) assert.ok(facts.symbols.some(row => row.name === name));
+  assert.equal(facts.unresolved.length, 0);
+  assert.equal((await engine.syntax('c.rs')).state, 'not-indexed');
+});
+
+test('deep Objective-C blocks spare neighboring files and can be repaired', async t => {
+  const engine = new CodeEngine('blocks', 'fixture');
+  t.after(() => engine.close());
+  const index = source => engine.index([
+    { path: 'a.rs', source: 'pub fn before() {}' },
+    { path: 'nested.m', source },
+    { path: 'z.rs', source: 'pub fn after() {}' },
+  ]);
+  const names = async () => (await engine.facts(false)).symbols.map(row => row.name).sort();
+  const { coverage } = await index('{-'.repeat(5000));
+  assert.equal(coverage.filesIndexed, 2);
+  assert.deepEqual(coverage.notRead.map(row => row.path), ['nested.m']);
+  assert.match(coverage.notRead[0].reason, /work limit/);
+  assert.deepEqual(await names(), ['after', 'before']);
+
+  const repaired = await index('int recovered(void) { return 42; }');
+  assert.deepEqual(repaired.coverage.notRead, []);
+  assert.deepEqual(await names(), ['after', 'before', 'recovered']);
+});
+
+test('long method chains leave bounded qualified calls alongside other files', async t => {
+  const engine = new CodeEngine('chains', 'fixture');
+  t.after(() => engine.close());
+  const chain = 'x' + '.m()'.repeat(3000);
+  const { coverage } = await engine.index([
+    { path: 'a.rs', source: 'fn rust() { ' + chain + '; }' },
+    { path: 'B.java', source: 'class B { void run() { ' + chain + '; } }' },
+    { path: 'c.rb', source: 'def ruby\n  ' + chain + '\nend' },
+    { path: 'd.ts', source: definition },
+  ]);
+  assert.equal(coverage.filesIndexed, 4);
+  const facts = await engine.facts(false);
+  assert.ok(facts.symbols.some(row => row.name === 'greet'));
+  assert.ok(facts.unresolved.some(row => row.name === '….m'));
+  assert.ok(facts.unresolved.every(row => Buffer.byteLength(row.name) <= 130));
+});
+
+test('an overlong call in any language keeps its file and every other fact', async t => {
+  const engine = new CodeEngine('overlong', 'fixture');
+  t.after(() => engine.close());
+  const text = '"' + 'x'.repeat(2000) + '"';
+  const { coverage } = await engine.index([
+    { path: 'a.go', source: `package a\nfunc kept() { make(${text}).Run() }` },
+    { path: 'b.ts', source: `export function kept() { make(${text}).run(); }` },
+    { path: 'c.py', source: `def kept():\n    make(${text}).run()\n` },
+    { path: 'd.ts', source: `function run() {}\nexport function kept() { (() => ${text})(); }` },
+  ]);
+  assert.deepEqual(coverage.notRead, []);
+  assert.equal(coverage.filesIndexed, 4);
+  const facts = await engine.facts(false);
+  assert.equal(facts.symbols.filter(row => row.name === 'kept').length, 4);
+  assert.ok(facts.unresolved.every(row => Buffer.byteLength(row.name) <= 1024));
+  assert.ok(facts.unresolved.some(row => row.name === '….Run'));
+  const kept = new Map(facts.symbols.map(row => [row.id, row]));
+  for (const row of facts.unresolved) {
+    const { startByte, endByte } = kept.get(row.source);
+    assert.ok(row.startByte >= startByte && row.endByte <= endByte);
+  }
+  // A shortened call must not bind to a declaration that shares its member.
+  const run = facts.symbols.find(row => row.name === 'run');
+  assert.ok(facts.relations.every(edge => edge.kind !== 'calls' || edge.target !== run.id));
+});
+
+test('a search over a limited transfer names the files it left out', async t => {
+  const sources = { 'defs.ts': definition };
+  for (let i = 0; i < 9; i++) sources[`left${i}.ts`] = `export function left${i}() {}\n`;
+  const { run } = await fixture(t, sources);
+  const { facts } = CodeEngine.prototype;
+  t.mock.method(CodeEngine.prototype, 'facts', async function (...args) {
+    const value = await facts.apply(this, args);
+    const kept = row => row.path === 'defs.ts';
+    return { ...value, files: value.files.filter(kept), symbols: value.symbols.filter(kept),
+      notRead: value.files.filter(row => !kept(row)).map(({ path }) => ({ path, reason: 'its facts did not fit' })) };
+  });
+  const { coverage, stats } = await run({ operation: 'search', text: 'greet', limit: 10 });
+  assert.equal(coverage.filesIndexed, 1);
+  assert.equal(coverage.filesFailed, 9);
+  assert.equal(coverage.limitations.filter(row => /was not read because its facts did not fit/.test(row)).length, 5);
+  assert.ok(coverage.limitations.includes('4 more files were not read.'));
+  // The census still describes the generation, which holds every file.
+  assert.equal(stats.files, 10);
+});

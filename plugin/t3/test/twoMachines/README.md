@@ -28,11 +28,29 @@ Name stages after the evidence directory to run only those.
 | --- | --- |
 | `paired` | Runs the cases of `peerActivityPaired.test.mjs` with each half on its own machine: named destination, no second hop, deny, cancel, revoke, pair again and disconnect |
 | `paired-offline` | The same cases with the destination in a network namespace without internet |
-| `installed` | Installs the companions in two disposable T3 profiles, links them and makes linked reads from a running agent turn. A browser on the client then opens the world, a symbol, a decision and a request. The host restarts without internet and all of it repeats under the same pairing |
+| `installed` | Installs the companions in two disposable T3 profiles, links them and makes linked reads from a running agent turn. A browser on the client then opens the world, a symbol, a decision and a request, and [travels to a second project](#the-second-project). The host restarts without internet and all of it repeats under the same pairing |
 
 T3 gives a plugin 10 seconds to start and otherwise runs without it until the next restart. Use a machine with spare capacity. The run tries up to six starts and reports how many it needed under `starts`.
 
-The agent is `agent.mjs`, a script. No model is called. Both projects are synthetic.
+The agent is `agent.mjs`, a script. No model is called. All projects are synthetic.
+
+### The second project
+
+The host also has a harbor project. Two of its threads change `quay/berths.ts` and then ask for the same command approval. One works in the project folder, the other in a linked worktree that T3 creates. `travel.mjs` does the following in the browser:
+
+1. Visits the harbor from the library page, without reloading the app.
+2. Opens the linked thread's request, goes back without answering and finds focus on the same **Open request** button.
+3. Opens it again and approves it. The agent offers three options and replies with the one it received.
+4. Goes back. The answered request is gone, focus is on **Attention** and the other thread's request still waits.
+5. Selects the linked thread's resident and opens its current file. T3's source dialog must name that thread and show the worktree's text. Closing it returns focus to the button.
+
+`harbor.mjs` then checks the host without T3: the two checkouts hold different text, and the agent received one answer, for the linked worktree.
+
+`twoMachinesAgent.test.mjs` runs the agent, the repositories and that host check on one machine, against T3's own ACP adapter. It needs `T3_ROOT` but no browser, companion or server. It does not cover the browser steps.
+
+```sh
+T3_ROOT=/path/to/t3code node --test plugin/t3/test/twoMachinesAgent.test.mjs
+```
 
 The host restarts in a network namespace that has only loopback. A Unix socket is the one way in, so the machine itself stays online. `online.mjs` records that the process cannot reach the internet.
 

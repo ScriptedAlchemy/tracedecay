@@ -53,6 +53,33 @@ fn test_lua_call_sites() {
 }
 
 #[test]
+fn a_deep_receiver_never_becomes_a_bare_call() {
+    for (suffix, count) in [
+        (".m()", 1),
+        (".m()", 520),
+        (":m()", 520),
+        (". --[[member]] m()", 520),
+    ] {
+        let chain = suffix.repeat(count);
+        let source = format!(
+            "function m() end\nfunction run()\n  x{chain}\n  -- Done.\n  done()\n  -- Next:\n  next()\n  ::label:: after()\n  return 'a'..last()\nend\n"
+        );
+        let result = LuaExtractor.extract_artifact("chain.lua", &source).result;
+        let calls = result
+            .unresolved_refs
+            .iter()
+            .filter(|row| row.reference_kind == EdgeKind::Calls)
+            .map(|row| row.reference_name.as_str())
+            .collect::<Vec<_>>();
+        assert!(calls.contains(&"after"), "{suffix}");
+        assert!(calls.contains(&"done"), "{suffix}");
+        assert!(calls.contains(&"next"), "{suffix}");
+        assert!(calls.contains(&"last"), "{suffix}");
+        assert!(!calls.contains(&"m"), "{suffix}");
+    }
+}
+
+#[test]
 fn test_lua_docstrings() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.lua").unwrap();
     let result = LuaExtractor.extract_artifact("sample.lua", &source).result;

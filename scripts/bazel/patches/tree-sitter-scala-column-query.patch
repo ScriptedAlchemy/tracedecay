@@ -1,0 +1,19 @@
+--- a/src/scanner.c
++++ b/src/scanner.c
+@@ -386,11 +386,9 @@
+   // Recover newline_count from the outdent reset
+   bool is_eof = lexer->eof(lexer);
+-  if (
+-      (
+-        scanner->last_newline_count > 0 &&
+-        (is_eof && scanner->last_column == -1)
+-      ) ||
+-      (!is_eof && lexer->get_column(lexer) == (uint32_t)scanner->last_column)
+-  ) {
++  // get_column scans the whole line. Only consult it for a pending outdent.
++  if (scanner->last_newline_count > 0 &&
++      (is_eof ? scanner->last_column == -1
++              : scanner->last_column >= 0 &&
++                lexer->get_column(lexer) == (uint32_t)scanner->last_column)) {
+     newline_count += scanner->last_newline_count;
+   }

@@ -12,6 +12,8 @@ mod typescript;
 pub(crate) enum Grammar {
     C,
     Cpp,
+    Elixir,
+    ObjectiveC,
     TypeScript,
     Fortran,
     Kotlin,
@@ -27,6 +29,8 @@ impl Grammar {
         match key {
             "c" => Self::C,
             "cpp" => Self::Cpp,
+            "objc" => Self::ObjectiveC,
+            "elixir" => Self::Elixir,
             "typescript" | "tsx" => Self::TypeScript,
             "fortran" => Self::Fortran,
             "kotlin" => Self::Kotlin,
@@ -49,7 +53,9 @@ impl Grammar {
         if !tree.root_node().has_error()
             || matches!(
                 self,
-                Self::Kotlin
+                Self::Elixir
+                    | Self::ObjectiveC
+                    | Self::Kotlin
                     | Self::Markdown
                     | Self::Perl
                     | Self::Python

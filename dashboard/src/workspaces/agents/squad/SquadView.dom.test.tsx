@@ -109,6 +109,18 @@ function messageDeliveries() {
 }
 
 describe('SquadView', () => {
+  it('shows the selected thread’s recorded compaction without guessing the provider or showing stale data', () => {
+    const worker = actor('worker', { compaction: { status: 'interrupted', updatedAt: deliveryAt } });
+    const model = squad({ actors: [worker] });
+    const { rerender } = render(<ControlledSquad initial={worker.id} model={model} />);
+    const detail = selected().getByText('Last recorded compaction').nextElementSibling!;
+    expect(detail.textContent).toContain('interrupted · Provider unconfirmed');
+    expect(detail.querySelector('time')?.dateTime).toBe(deliveryAt);
+    rerender(<ControlledSquad initial={worker.id} model={{ ...model, coverage: { ...model.coverage, stale: true } }} />);
+    expect(selected().queryByText('Last recorded compaction')).toBeNull();
+  });
+
+
   it('starts with the world and opens details only through the HUD or an agent selection', async () => {
     const user = userEvent.setup();
     render(<SquadView model={squad({ actors: [actor('agent-50')], requests: [approval] })}

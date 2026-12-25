@@ -60,6 +60,7 @@ export type FileView = {
 export type InteriorView = RoomView | FileView | CivicView;
 
 export type RoomView = {
+  digest?: string | undefined;
   path?: string | undefined;
   definition: Definition;
   block: number;

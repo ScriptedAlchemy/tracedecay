@@ -371,6 +371,18 @@
   color: #9af5e1;
   font-size: inherit;
 }
+.td-town .td-town-folded {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  transform: translate(-50%, 0);
+}
+.td-town .td-town-folded > .td-town-work {
+  position: static;
+  transform: none;
+}
 .td-town .td-town-request-landmark {
   display: inline-flex;
   align-items: center;

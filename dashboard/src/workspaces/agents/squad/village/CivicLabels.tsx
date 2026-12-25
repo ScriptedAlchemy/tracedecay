@@ -15,11 +15,16 @@ function overlaps(a: Rect, b: Rect) {
   return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 }
 
-function placeCivicLabel(anchor: Rect, frame: Rect, occupied: readonly Rect[]) {
+function placeCivicLabel(anchor: Rect, frame: Rect, occupied: readonly Rect[], fixed: boolean) {
   const width = anchor.right - anchor.left;
   const height = anchor.bottom - anchor.top;
   const left = frame.left + gap, right = frame.right - gap - width;
   const top = frame.top + gap, bottom = frame.bottom - gap - height;
+  // Moving a file label can put it on a different house. Covered files stay in Walk.
+  if (fixed) {
+    if (anchor.left < left || anchor.left > right || anchor.top < top || anchor.top > bottom) return;
+    return occupied.some(rect => overlaps(anchor, rect)) ? undefined : anchor;
+  }
   if (left > right || top > bottom) return;
   const x = Math.max(left, Math.min(right, anchor.left));
   const y = Math.max(top, Math.min(bottom, anchor.top));
@@ -89,7 +94,7 @@ export function CivicLabels() {
         return { button, anchor: { left, top, right: left + width, bottom: top + height } };
       });
       for (const { button, anchor } of measured) {
-        const placed = placeCivicLabel(anchor, frame, occupied);
+        const placed = placeCivicLabel(anchor, frame, occupied, button.hasAttribute('data-file'));
         if (placed) {
           button.style.translate = `${placed.left - anchor.left}px ${placed.top - anchor.top}px`;
           occupied.push({

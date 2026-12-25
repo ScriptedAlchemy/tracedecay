@@ -1,14 +1,16 @@
-import { realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { captureCursor, ConversationError, conversationId, exchangeRequest, hash } from '../lcm/standaloneConversation.ts';
+import { anonymousRun } from '../hookMarkers.ts';
 import { captureHistory, parseHistoryFrame } from '../standaloneHistory.ts';
+import { isCheckoutArgument, physicalPath } from './checkoutRoot.ts';
+import { hookProviders, type HookProvider } from './hookProviders.ts';
 import { isRetainableMessage, maxMessageCharacters } from './messageText.ts';
 import { checkoutIdentity, queryCheckout } from './standaloneIdentity.ts';
 
 const id = conversationId;
-const location = Schema.String.check(Schema.makeFilter(isAbsolute));
+const location = Schema.String.check(Schema.makeFilter(path => isCheckoutArgument(path) && isAbsolute(path)));
 const base = { session_id: id, cwd: location };
 const optionalId = Schema.optionalKey(id);
 // Delivered text may end in half of a surrogate pair when a host truncates it
@@ -103,9 +105,9 @@ const providers = {
         nativeId: hash([event.messageID, event.id, event.tool]) }
     : { cwd: directory, event: event.type, sessionId: event.data.sessionID,
         nativeId: event.durable ? event.durable.seq + ':' + hash([event.id, event.durable.version]) : hash(event.id) }),
-};
+} satisfies Record<HookProvider, unknown>;
 
-export const hookProvider = Schema.Literals(Object.keys(providers) as (keyof typeof providers)[]);
+export const hookProvider = Schema.Literals(hookProviders);
 const validRecord = Schema.is(exchangeRequest);
 
 // Codex, Cursor, Droid and Kimi kill most hooks after five seconds, and a
@@ -125,12 +127,12 @@ export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
   if (!isAbsolute(history)) return yield* invalid();
   const payload = yield* parseHistoryFrame(frame);
   const { cwd, sessionId, event, nativeId, message } = yield* providers[provider](payload);
-  const directory = yield* Effect.tryPromise({ try: () => realpath(dirname(history)), catch: denied });
+  const directory = yield* Effect.tryPromise({ try: () => physicalPath(dirname(history)), catch: denied });
   const file = join(directory, basename(history));
   let admitted = false;
   const checkout = Effect.gen(function* () {
     const { root: physical, checkoutId } = yield* (admitted ? queryCheckout(root) : checkoutIdentity(root));
-    const eventDirectory = yield* Effect.tryPromise({ try: () => realpath(cwd), catch: denied });
+    const eventDirectory = yield* Effect.tryPromise({ try: () => physicalPath(cwd), catch: denied });
     if (eventDirectory !== physical) return yield* denied();
     const path = relative(physical, directory);
     const outside = isAbsolute(path) || path === '..' || path.startsWith('..' + sep);
@@ -147,12 +149,12 @@ export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
   // A legacy OpenCode ID can itself be any digest or sequence-prefixed string.
   const nativeRunId = nativeId && runId((provider === 'opencode' ? 'member:' : 'id:') + nativeId);
   const retained = message && isRetainableMessage(message.text) ? message : undefined;
-  return yield* captureHistory(file, session, checkout, ({ cursor, consentRevision }) => {
-    const run = { ...session, runId: nativeRunId ?? runId('cursor:' + cursor), revision: null, cursor, consentRevision };
+  return yield* captureHistory(file, session, checkout, ({ cursor, consentRevision, delivery }) => {
+    const run = { ...session, runId: nativeRunId ?? runId(anonymousRun(cursor, delivery)), revision: null, cursor, consentRevision };
     const record = retained && { ...run, operation: 'record', messages: [retained] };
     const gap = !message ? 'source-unavailable' :
       message.text.length > maxMessageCharacters || record ? 'source-truncated' : 'source-withheld';
     return record && validRecord(record) ? record : { ...run, operation: 'capture-gap', gap };
   }, provider === 'opencode' ? nativeRunId : undefined, lastWaitMs,
-  nativeRunId === undefined ? undefined : { runId: nativeRunId, answerBy: answerByMs });
+  nativeRunId === undefined ? undefined : { runId: nativeRunId, answerBy: answerByMs }, { nativeRunId });
 });

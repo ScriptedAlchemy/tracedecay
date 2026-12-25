@@ -11,6 +11,7 @@ import { setTimeout } from 'node:timers/promises';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import { repositoryIdentity } from '../engine.mjs';
+import { physicalPath, physicalPathSync, resolveCheckout } from '../src/core/checkoutRoot.ts';
 import { checkoutIdentity, verifyQueryCheckout } from '../src/core/standaloneIdentity.ts';
 
 const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
@@ -36,9 +37,11 @@ async function repository(t) {
 // An identity read runs one Git process. Git validates HEAD before it
 // answers, so a FIFO in its place holds Git inside the read until served.
 function topologyQuery() {
-  const children = spawnSync('pgrep', ['-P', String(process.pid)], { encoding: 'utf8' }).stdout.trim().split('\n').filter(Boolean);
-  return children.length > 0 && spawnSync('ps', ['-ww', '-o', 'args=', '-p', children.join(',')], { encoding: 'utf8' })
-    .stdout.includes('--git-common-dir');
+  const result = spawnSync('pgrep', ['-f', '-P', String(process.pid), 'git-common-dir'], { encoding: 'utf8' });
+  if (result.error) throw result.error;
+  if (result.status === 1) return false;
+  assert.equal(result.status, 0, result.stderr);
+  return true;
 }
 
 async function holdTopology(root) {
@@ -104,6 +107,66 @@ test('identity names the physical project and checkout of a Git top level', asyn
   assert.equal(identity.checkoutId, sha256([identity.projectId, root,
     String(directory.dev), String(directory.ino), String(directory.birthtimeNs)]));
   assert.notEqual(identity.checkoutId, sha256(root), 'the checkout is not keyed by its path alone');
+});
+
+test('an ill-formed checkout path cannot acquire a replacement character directory identity', async t => {
+  const directory = await scratch(t);
+  const root = join(directory, 'checkout-\ufffd');
+  await mkdir(root);
+  git(root, 'init', '-q');
+  const { checkoutId } = await read(root);
+  const malformed = join(directory, 'checkout-\ud800');
+  assert.equal((await refusal(malformed)).reason, 'invalid-input');
+  await assert.rejects(Effect.runPromise(verifyQueryCheckout(malformed, checkoutId)), { reason: 'unavailable' });
+});
+
+// Only Linux filesystems accept a name that is not UTF-8.
+test('a path that is not UTF-8 cannot acquire a replacement character directory identity', { skip: process.platform !== 'linux' }, async t => {
+  const directory = await scratch(t);
+  const decoy = join(directory, 'checkout-\ufffd');
+  await mkdir(decoy);
+  git(decoy, 'init', '-q');
+  const { checkoutId } = await read(decoy);
+  const bytes = Buffer.concat([Buffer.from(join(directory, 'checkout-')), Buffer.from([0xff])]);
+  await mkdir(bytes);
+  const alias = join(directory, 'alias');
+  await symlink(bytes, alias);
+  git(alias, 'init', '-q');
+  assert.equal(await realpath(alias), decoy, 'Node spells both directories the same');
+  assert.equal((await refusal(alias)).reason, 'invalid-input');
+  await assert.rejects(Effect.runPromise(verifyQueryCheckout(alias, checkoutId)), { reason: 'unavailable' });
+
+  // This link and its target decode to the same string, so comparing strings would call the link physical.
+  const same = join(directory, 'same');
+  await mkdir(same);
+  const link = join(same, 'folder-\ufffd');
+  const target = Buffer.concat([Buffer.from(join(same, 'folder-')), Buffer.from([0xff])]);
+  await mkdir(target);
+  await symlink(target, link);
+  assert.equal(await realpath(link), link);
+  await assert.rejects(physicalPath(link), { code: 'EILSEQ' });
+  assert.throws(() => physicalPathSync(link), { code: 'EILSEQ' });
+
+  // The worktree has a valid name, but Git reports a common directory that has none.
+  git(alias, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'one');
+  const linked = join(directory, 'linked');
+  git(alias, 'worktree', 'add', '-q', '--detach', linked);
+  assert.equal((await refusal(linked)).reason, 'unavailable');
+});
+
+test('a carriage return in a directory name is part of the path', { skip: process.platform === 'win32' }, async t => {
+  const directory = await scratch(t);
+  const root = join(directory, 'parent\r', 'checkout\r');
+  await mkdir(root, { recursive: true });
+  // Dropping the carriage return would name this other checkout.
+  const sibling = join(directory, 'parent\r', 'checkout');
+  await mkdir(sibling);
+  for (const path of [root, sibling]) git(path, 'init', '-q');
+  const commonDirectory = join(root, '.git');
+  const identity = await read(root);
+  assert.deepEqual([identity.root, identity.commonDirectory], [root, commonDirectory]);
+  assert.notEqual(identity.checkoutId, (await read(sibling)).checkoutId);
+  assert.deepEqual(await Effect.runPromise(resolveCheckout(root)), { root, commonDirectory, head: null });
 });
 
 test('reading the same checkout twice yields the same identity, before and after commits', async t => {

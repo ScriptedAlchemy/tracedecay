@@ -208,6 +208,13 @@ test('standalone host launches and capture receipts survive fresh processes', as
 
     const windows = process.platform === 'win32';
     await symlink(windows ? root : child, alias, windows ? 'junction' : 'dir');
+    // Node encodes a lone surrogate as U+FFFD on UTF-8 filesystems.
+    const replacement = join(scratch, 'checkout-\ufffd');
+    await symlink(root, replacement, windows ? 'junction' : 'dir');
+    for (const invalid of ['\ud800', '\udfff'])
+      assert.deepEqual(observe('codex', { ...event, cwd: join(scratch, 'checkout-' + invalid) }, 1),
+        { state: 'invalid-input' });
+    assert.deepEqual(conversation(session, 'capture-status'), grant);
     const cwd = windows ? alias : alias + sep + '..';
     const saved = observe('codex', { ...event, cwd });
     assert.equal(saved.cursor, grant.cursor + 1);

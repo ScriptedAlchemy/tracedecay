@@ -5,12 +5,24 @@
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use tracedecay_domain::{ELIDED_CALL_TEXT, bounded_call_name};
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
     Visibility, generate_node_id, generate_node_id_at,
 };
+
+/// Preserve member qualification even when the receiver is a long expression.
+/// A bare method could incorrectly bind to a local function of the same name.
+pub(crate) fn member_call(receiver: &str, method: &str) -> String {
+    let receiver = if receiver.len() > 128 {
+        ELIDED_CALL_TEXT
+    } else {
+        receiver
+    };
+    format!("{receiver}.{method}")
+}
 
 /// Seconds since the Unix epoch, stamped on every emitted node as `updated_at`.
 pub(crate) fn unix_timestamp_secs() -> u64 {
@@ -456,7 +468,7 @@ pub(crate) fn extract_call_expression_sites(
             if child.kind() == "call_expression"
                 && let Some(callee) = child.named_child(0)
             {
-                let callee_name = node_text(source, callee);
+                let callee_name = bounded_call_name(&node_text(source, callee)).into_owned();
                 unresolved_refs.push(UnresolvedRef {
                     from_node_id: fn_node_id.to_string(),
                     reference_name: callee_name,

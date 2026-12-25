@@ -660,10 +660,9 @@ impl RubyExtractor {
                             .child_by_field_name("receiver")
                             .filter(|receiver| receiver.kind() != "self");
                         let callee_name = match (receiver, child.child_by_field_name("method")) {
-                            (Some(receiver), Some(method)) => Some(format!(
-                                "{}.{}",
+                            (Some(receiver), Some(method)) => Some(crate::common::member_call(
                                 state.node_text(receiver),
-                                state.node_text(method)
+                                state.node_text(method),
                             )),
                             (None, Some(method)) => Some(state.node_text(method).to_owned()),
                             (_, None) => {

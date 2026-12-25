@@ -104,6 +104,7 @@ pub struct ExtractionBatchV1 {
 pub enum ParseOutcomeV1 {
     Complete,
     Partial { reason: String },
+    NotRead { reason: String },
 }
 
 /// Extraction coverage and ambiguity evidence. These are canonical raw
@@ -639,6 +640,36 @@ fn validate_descriptor(
     Ok(())
 }
 
+/// Leave room for sibling files in the 8 MiB facts transfer. Canonical
+/// ordering already bounded each call name, so one long call cannot make a
+/// graph record oversized or cost the file its other facts. Charge before
+/// hashing, chunking or resolving any rows for this file.
+fn exceeds_file_budget(artifact: &ExtractionArtifactV1) -> bool {
+    let result = &artifact.result;
+    let symbols = result.nodes.iter().map(|node| {
+        256 + node.file_path.len()
+            + node.name.len()
+            + node.qualified_name.len()
+            + node.signature.as_ref().map_or(0, String::len)
+    });
+    let references = result
+        .unresolved_refs
+        .iter()
+        .map(|row| 256 + row.reference_name.len());
+    let imports = artifact.imports.iter().map(|row| {
+        512 + row.logical_path.len()
+            + row.module_specifier.len()
+            + row.imported_name.as_ref().map_or(0, String::len)
+    });
+    symbols
+        .chain(references)
+        .chain(imports)
+        .try_fold(2_usize * 1024 * 1024, |remaining, cost| {
+            remaining.checked_sub(cost)
+        })
+        .is_none_or(|remaining| result.edges.len() > remaining / 256)
+}
+
 fn finish_extraction(
     authority: BoundCodeFileAuthorityV1,
     file: &ValidatedCodeFileV1,
@@ -648,6 +679,13 @@ fn finish_extraction(
     source_was_capped: bool,
     cancellation: &dyn ExtractionCancellation,
 ) -> Result<ExtractedCodeFileV1, ExtractionFailureV1> {
+    let parsed_len = if exceeds_file_budget(&artifact) {
+        artifact =
+            ExtractionArtifactV1::unread("extracted facts exceed the per-file budget".to_owned());
+        0
+    } else {
+        parsed_len
+    };
     if source_was_capped && let Some(evidence) = &mut artifact.schema_evidence {
         evidence.mark_partial(SchemaEvidenceIssueV1::SourceTruncated);
     }
@@ -659,6 +697,9 @@ fn finish_extraction(
     let result = &artifact.result;
 
     let parse_outcome = match (source_was_capped, result.errors.first()) {
+        (_, Some(reason)) if parsed_len == 0 => ParseOutcomeV1::NotRead {
+            reason: reason.clone(),
+        },
         (false, None) => ParseOutcomeV1::Complete,
         (true, None) => ParseOutcomeV1::Partial {
             reason: format!(
@@ -692,7 +733,7 @@ fn finish_extraction(
     } else {
         Vec::new()
     };
-    let unsupported_ranges = if source_was_capped {
+    let unsupported_ranges = if (parsed_len as u64) < file_len {
         vec![SourceSpan {
             start_byte: parsed_len as u64,
             end_byte: file_len,
@@ -843,12 +884,13 @@ mod tests {
         // macro arguments and in-file `self::`/`super::`/`crate::` paths; v19
         // spells `Self::f` calls by the enclosing type; v20 retains associated
         // owner uses and parser-positioned generic call paths; v21 rejects
-        // non-callable struct targets. The revision is part of the batch
-        // identity, so the pinned digest moves with it.
-        assert_eq!(descriptor.extractor_revision.as_str(), "extractor.rust.v21");
+        // non-callable struct targets; v22 bounds call names and parser work.
+        // The revision is part of the batch identity, so the pinned digest
+        // moves with it.
+        assert_eq!(descriptor.extractor_revision.as_str(), "extractor.rust.v22");
         assert_eq!(
             extraction.batch().rows_digest.as_str(),
-            "sha256:f843db0c24eb1f9d3333e45372e4748d4f5d98cdf731bde62c774c616d9ef951"
+            "sha256:d62f9ff9a8debd287de1681d095249675ffcc557065519c4083426551fb4265e"
         );
     }
 

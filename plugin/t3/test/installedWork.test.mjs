@@ -19,10 +19,12 @@ const edited = 'src/parcel.ts';
 const before = 'export function weigh(kilos: number) {\n  return kilos;\n}\n\nexport function price(kilos: number) {\n  return weigh(kilos) * 2;\n}\n';
 const after = before.replace('  return kilos;', '  return Math.ceil(kilos);');
 const diff = path => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1,3 +1,3 @@\n export function weigh(kilos: number) {\n-  return kilos;\n+  return Math.ceil(kilos);\n }\n`;
-const files = ['asks', 'checks', 'commands', 'edits', 'fails', 'leads', 'looks', 'parcel', 'reads', 'searches', 'shared', 'stops', 'tests', 'thinks'];
+const files = ['asks', 'checks', 'commands', 'edits', 'fails', 'leads', 'looks', 'packs', 'parcel', 'reads', 'searches', 'shared', 'stops', 'tests', 'thinks'];
 // Three threads whose latest edit is in one file.
 const crowd = ['crowda', 'crowdb', 'crowdc'];
 const pathOf = name => `src/${name}.ts`;
+// A second delegate of the panel's own thread. It joins `parcel` at the same declaration while the player is inside.
+const packs = recordedRun('packs');
 
 function threads(root) {
   const settled = (threadId, options) => {
@@ -45,7 +47,8 @@ function threads(root) {
     crowdb: [...thinking.start, ...thinking.run.think(3)],
     crowdc: [...checking.start, ...checking.run.command('git status --short', 3)],
     looks: [...o, ...looks.command(`cd ${root} && rg kilos src`, 3)],
-    tests: [...t, ...tests.delegate('task-parcel', 'Agent parcel', 0, { childThreadId: 'parcel', end: 5 }), ...tests.command(`cd ${root} && pnpm test parcel 2>&1 | tail -20`, 3)],
+    tests: [...t, ...tests.delegate('task-parcel', 'Agent parcel', 0, { childThreadId: 'parcel', end: 5 }),
+      ...tests.delegate('task-packs', 'Agent packs', 0, { childThreadId: 'packs' }), ...tests.command(`cd ${root} && pnpm test parcel 2>&1 | tail -20`, 3)],
     checks: [...h, ...checks.command(`cd ${root} && pnpm test parcel 2>&1 | tail -20`, 3)],
     commands: [...c, ...commands.command(`cd ${root} && git status --short`, 3)],
     thinks: [...k, ...thinks.think(3)],
@@ -57,6 +60,7 @@ function threads(root) {
       ({ fileName: join(root, pathOf(name)), line: i + 1, preview: 'kilos' })), 3, 4)],
     reads: [...reads.begin(), ...reads.read(join(root, pathOf('reads')), 1)],
     edits: [...edits.begin(), ...edits.edit(pathOf('edits'), diff(pathOf('edits')), 1)],
+    packs: [...packs.begin(), ...packs.edit(join(root, pathOf('packs')), diff(pathOf('packs')), 1, 2)],
     parcel: [...parcel.begin(), ...parcel.edit(join(root, edited), diff(edited), 1, 2), ...parcel.end('completed', 5)],
   };
 }
@@ -72,6 +76,7 @@ const expected = {
 
 // T3 admits one plugin host per process. Set TOUCH=1 for the phone view.
 const width = process.env.TOUCH ? 460 : 1280;
+const playerTitle = 'Agent tests running the complete integration suite for the current checkout';
 // The panel's own thread, `tests`, is the player. Every other thread is a resident.
 test(`each recorded activity plays at its thread’s last known file at ${width} px`, { skip, timeout: 420_000 }, async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'td-work-')));
@@ -94,9 +99,9 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
     yield* host.createProjectAt(projectId, root);
     const sink = yield* host.Sink.EventSinkV2;
     for (const [threadId, events] of Object.entries(work))
-      yield* sink.write({ events: [host.threadCreated({ projectId, threadId }, { title: 'Agent ' + threadId,
+      yield* sink.write({ events: [host.threadCreated({ projectId, threadId }, { title: threadId === 'tests' ? playerTitle : 'Agent ' + threadId,
         // T3 lets a panel read the edits of its own thread and of the work it delegated.
-        ...(threadId === 'parcel' && { createdBy: 'agent', creationSource: 'mcp', forkedFrom: { type: 'node', nodeId: 'task-parcel' },
+        ...(['parcel', 'packs'].includes(threadId) && { createdBy: 'agent', creationSource: 'mcp', forkedFrom: { type: 'node', nodeId: 'task-' + threadId },
           lineage: { parentThreadId: 'tests', relationshipToParent: 'subagent', rootThreadId: 'tests' } }) }), ...events] });
   }), host.infrastructure);
 
@@ -111,12 +116,18 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
     const runtime = yield* host.Runtime.FeatureRuntime, sink = yield* host.Sink.EventSinkV2, projects = yield* ProjectStoreV2;
     const execute = Effect.runPromiseWith(yield* Effect.context());
     let reads = 0;
+    // Answered reads of the edits that `packs` made.
+    let proofs = 0;
     yield* Effect.promise(async () => {
-      await page.exposeFunction('workInvoke', async (operationId, operationVersion, input, scope, deadlineMs) => execute(runtime.invoke({ ...identity,
-        generation: runtime.catalog[0].generation, scope, operationId, operationVersion, input, requestId: 'work-' + ++reads, deadlineMs: deadlineMs ?? 30_000,
-      }, host.principal).pipe(Effect.map(({ value }) => ({ ok: true, value })),
-        Effect.catch(error => Effect.succeed({ ok: false, code: error.code ?? 'unavailable', retryable: !!error.retryable }))))
-        .catch(() => ({ ok: false, code: 'unavailable', retryable: false })));
+      await page.exposeFunction('workInvoke', async (operationId, operationVersion, input, scope, deadlineMs) => {
+        const reply = await execute(runtime.invoke({ ...identity,
+          generation: runtime.catalog[0].generation, scope, operationId, operationVersion, input, requestId: 'work-' + ++reads, deadlineMs: deadlineMs ?? 30_000,
+        }, host.principal).pipe(Effect.map(({ value }) => ({ ok: true, value })),
+          Effect.catch(error => Effect.succeed({ ok: false, code: error.code ?? 'unavailable', retryable: !!error.retryable }))))
+          .catch(() => ({ ok: false, code: 'unavailable', retryable: false }));
+        if (input?.threadId === 'packs' && input.read === 'lineage') proofs++;
+        return reply;
+      });
       await t.waitFor(async () => {
         const { outcome } = await execute(host.readRoster());
         assert.equal(outcome.threads?.length, Object.keys(work).length);
@@ -171,6 +182,24 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
           return key?.startsWith('["path"') && JSON.parse(key)[2] === path;
         }, path, { timeout: 120_000 });
       };
+      const checkNavigation = async () => {
+        const { buttons, labels } = await walk.evaluate(root => {
+          const boxes = selector => [...root.querySelectorAll(selector)].filter(node => node.checkVisibility())
+            .map(node => ({ name: node.innerText, ...node.getBoundingClientRect().toJSON() }));
+          return { buttons: boxes('.td-walk-sign button, .td-symbol-open, .td-walk-enter, .td-walk-dock button'),
+            labels: boxes('[data-character]') };
+        });
+        const player = walk.locator('[data-character="traveller"]');
+        assert.ok(await player.isVisible(), `missing player at ${width}px`);
+        assert.ok((await player.getAttribute('aria-label')).includes(playerTitle));
+        const lines = await player.locator('[data-character-name]').evaluate(name =>
+          name.getBoundingClientRect().height / parseFloat(getComputedStyle(name).lineHeight));
+        assert.ok(lines > 0 && lines <= 2.1, `player name takes ${lines} lines at ${width}px`);
+        assert.ok(buttons.some(button => button.name === 'Return to square'));
+        for (const label of labels) for (const button of buttons)
+          assert.ok(label.right <= button.left || button.right <= label.left || label.bottom <= button.top || button.bottom <= label.top,
+            `“${label.name}” covers “${button.name}” at ${width}px`);
+      };
       const apart = (a, b) => Math.hypot(...a.map((n, i) => n - b[i]));
       for (const [thread, [prop, ...lines]] of Object.entries(expected)) {
         await visit(pathOf(thread));
@@ -183,6 +212,7 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
         if (prop === 'work-working') assert.equal(worker.clipboard, true);
         else assert.deepEqual(worker.props, [prop], thread);
         await page.waitForTimeout(500);
+        await checkNavigation();
         if (evidence) await page.screenshot({ path: join(evidence, `${width}-${thread}.png`) });
       }
       assert.equal(await page.evaluate(() => window.signs()), 3, 'one sign at each matched door, and the searcher at its own');
@@ -191,6 +221,7 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
       await visit(pathOf('shared'));
       await page.waitForFunction(ids => ids.every(id => window.workers()[id]), crowd);
       await page.waitForTimeout(500);
+      await checkNavigation();
       const places = await page.evaluate(ids => ids.map(id => window.workers()[id].at), crowd);
       for (const [i, a] of places.entries()) for (const b of places.slice(i + 1)) assert.ok(apart(a, b) > .8, 'two threads stand in one place');
       const labels = await walk.locator('[data-character]:visible').evaluateAll(all => all.map(label => {
@@ -225,6 +256,40 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
       await page.waitForFunction(() => window.workers().parcel);
       await page.waitForTimeout(700);
       if (evidence) await page.screenshot({ path: join(evidence, `${width}-bench-weigh.png`) });
+
+      // Another editor of the same declaration arrives while the player stays inside. Its turn still runs, so T3 proves nothing yet.
+      const inside = id => page.evaluate(id => window.workers()[id]?.at, id);
+      const enters = async id => {
+        await walk.getByRole('status').filter({ hasText: `${id} last edited weigh` }).waitFor();
+        await page.waitForFunction(id => window.workers()[id], id);
+        return inside(id);
+      };
+      const spot = await inside('parcel');
+      const stays = async (id, at, when) => assert.ok(apart(await inside(id), at) < .001, `${id} moved when ${when}`);
+      await execute(sink.write({ events: packs.edit(join(root, edited), diff(edited), 6, 7) }));
+      await t.waitFor(() => assert.ok(proofs > 0), { timeout: 60_000 });
+      assert.equal(await inside('packs'), undefined, 'an edit of a running turn is not proven');
+      await execute(sink.write({ events: packs.end('completed', 8) }));
+      const second = await enters('packs');
+      assert.ok(apart(second, spot) > .01, 'two editors stand in one place');
+      await stays('parcel', spot, 'the second editor came');
+      if (evidence) await page.screenshot({ path: join(evidence, `${width}-bench-two.png`) });
+
+      // It goes to another file and comes back on foot. Nobody else moves, and it finds its own place again.
+      const away = recordedRun('packs', { ordinal: 2 }), back = recordedRun('packs', { ordinal: 3 });
+      await execute(sink.write({ events: [...away.begin(), ...away.edit(join(root, pathOf('packs')), diff(pathOf('packs')), 10, 11), ...away.end('completed', 12)] }));
+      await page.waitForFunction(() => !window.workers().packs && window.workers().parcel);
+      await stays('parcel', spot, 'the second editor left');
+      await execute(sink.write({ events: [...back.begin(), ...back.edit(join(root, edited), diff(edited), 15, 16), ...back.end('completed', 17)] }));
+      assert.ok(apart(await enters('packs'), second) < .001, 'the second editor lost its place');
+      await stays('parcel', spot, 'the second editor returned');
+
+      // The file gets other bytes. Both edits still hold, so both are proven again for the building that is open now.
+      await page.locator('.td-symbols').getByRole('button', { name: 'Street', exact: true }).click();
+      await writeFile(join(root, edited), after + '\n// Weighed by hand.\n');
+      await walk.getByRole('button', { name: 'Enter building', exact: true }).click();
+      await room('weigh').click();
+      for (const id of ['parcel', 'packs']) await enters(id);
 
       // A live change arrives through T3's own store. The thread walks to its next file and is seen on the way.
       await page.locator('.td-symbols').getByRole('button', { name: 'Street', exact: true }).click();

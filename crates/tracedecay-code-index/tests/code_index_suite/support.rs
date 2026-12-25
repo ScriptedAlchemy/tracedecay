@@ -41,6 +41,13 @@ pub use tracedecay_domain::test_fixtures::id;
 
 pub use tracedecay_domain::test_fixtures::digest;
 
+pub fn rust_source_with_unsupported_tail() -> String {
+    // Cross the source cap without also exceeding the per-file facts budget.
+    let cap = tracedecay_code_index::extract::MAX_EXTRACTION_SOURCE_BYTES;
+    let padding = " ".repeat(cap - RUST_SOURCE.len() - 1);
+    format!("{RUST_SOURCE}{padding}\npub fn outside_cap() {{}}\n")
+}
+
 pub fn registry() -> StaticLanguageRegistry {
     StaticLanguageRegistry::new()
 }

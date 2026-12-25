@@ -4,11 +4,11 @@ set -euo pipefail
 : "${T3_ROOT:?Set T3_ROOT to the pinned host checkout}"
 : "${GITHUB_SHA:?Set GITHUB_SHA to the TraceDecay build revision}"
 : "${T3_PIN_SHA:?Set T3_PIN_SHA to the T3 build revision}"
-: "${T3_PR_LENS_DIST:?Set T3_PR_LENS_DIST to the PR Lens web remote built from that host}"
+: "${T3_PR_LENS_DIST:?Set T3_PR_LENS_DIST to the PR Lens web remote built against that host}"
 [[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ && $T3_PIN_SHA =~ ^[0-9a-f]{40}$ ]]
 mkdir "$1"
 out=$(cd "$1" && pwd)
-stage=$(mktemp -d)
+stage=$(mktemp -d "${TMPDIR:-/tmp}/td-pack.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/package"
 seed="$stage/seed"
@@ -61,8 +61,19 @@ T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$store" TRACEDECAY_INSTALLED_SELECTION="$
   plugin/t3/test/runtimeImpact.test.mjs plugin/t3/test/linkedPullRequest.test.mjs plugin/t3/test/panelChecksProvenance.test.mjs \
   plugin/t3/test/panel.test.mjs plugin/t3/test/panelOperatorPresence.test.mjs plugin/t3/test/panelSelection.test.mjs plugin/t3/test/panelDecisionResult.test.mjs plugin/t3/test/prLens.test.mjs \
   plugin/t3/test/installedJourney.test.mjs plugin/t3/test/installedWorld.test.mjs \
-  plugin/t3/test/installedProjectTravel.test.mjs plugin/t3/test/installedWorldWalk.test.mjs plugin/t3/test/installedInterior.test.mjs \
-  plugin/t3/test/installedWork.test.mjs plugin/t3/test/installedChange.test.mjs
+  plugin/t3/test/installedProjectTravel.test.mjs plugin/t3/test/installedWorldWalk.test.mjs plugin/t3/test/installedTerrain.test.mjs plugin/t3/test/installedInterior.test.mjs \
+  plugin/t3/test/installedChange.test.mjs
+# Each panel width needs its own T3 host process. Keep the screenshots out of the companion archive.
+(
+  export T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$store" TRACEDECAY_INSTALLED_SELECTION="$store/selection.json"
+  export TRACEDECAY_WEB_DIST="$stage/verified/public$web"
+  export TRACEDECAY_TOUR_EVIDENCE="${RUNNER_TEMP:-$stage}/workshop"
+  TOUCH='' bash .github/tools/remote-canary/node-test.sh plugin/t3/test/installedWork.test.mjs
+  TOUCH=1 bash .github/tools/remote-canary/node-test.sh plugin/t3/test/installedWork.test.mjs
+  for width in 1280 460; do
+    test -s "$TRACEDECAY_TOUR_EVIDENCE/$width-bench-two.png"
+  done
+)
 (cd "$out" && shasum -a 256 "$name" > SHA256SUMS)
 printf '%s\n' "$pin" > "$out/manifest.sha256"
 if [[ $# == 2 ]]; then

@@ -2,13 +2,14 @@ import * as T from 'three';
 import { expect, it, vi } from 'vitest';
 import { districtPlaces, laneSpacing, streetStyle } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
+import { creature } from './creatures.ts';
 import { functionRoom } from './functionRoom.ts';
 import { geometryBytes, loadBuilding } from './loadBuilding.testHelper.ts';
 import { dispose, group, v } from './models.ts';
 import type { RoomView } from './program.ts';
 import { springTraveller } from './springCast.ts';
 import { streetKit } from './streetKit.ts';
-import { fitRoom, frameRoom } from './streetRooms.ts';
+import { benchSpots, fitRoom, frameRoom } from './streetRooms.ts';
 
 const view: RoomView = {
   definition: {
@@ -51,6 +52,8 @@ it.each([0, 1, 5, 1_000_000])('keeps every press visible and its cellar beneath 
   const scene = new T.Scene(), paving = new T.MeshBasicMaterial();
   const street = coastalStreets(scene, 17, paving, undefined, kit);
   const player = springTraveller(group(scene));
+  const editors = benchSpots(view).map((_, i) => creature(i, i).root);
+  scene.add(...editors);
   const root = new T.Group();
   functionRoom(root, view.definition, view.block, undefined, view.operation);
   const press = root.children.find(node => node.userData.operationId === 'hold')!;
@@ -104,6 +107,15 @@ it.each([0, 1, 5, 1_000_000])('keeps every press visible and its cellar beneath 
         player.actor.rotation.y = anchor.parent!.rotation.y + Math.PI;
         player.step(distance * 5, () => player.actor.position.y);
         player.actor.updateWorldMatrix(true, true);
+        const spots = benchSpots({ ...view, distance });
+        for (const [i, { x, z, turn }] of spots.entries()) {
+          const editor = editors[i]!;
+          editor.scale.setScalar(.32 * root.scale.x);
+          editor.position.copy(root.localToWorld(v(x, 0, z)));
+          editor.rotation.y = anchor.parent!.rotation.y + turn;
+          editor.updateWorldMatrix(true, true);
+          for (const next of spots.slice(i + 1)) expect(Math.hypot(next.x - x, next.z - z)).toBeGreaterThan(.5);
+        }
       }
       for (const distance of [0, 1, 2, 3]) {
         position(distance);

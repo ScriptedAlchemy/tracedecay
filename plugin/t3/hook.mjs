@@ -2,34 +2,12 @@
 //   tracedecay <checkout> --hook <provider> [--history <file>] < event.json
 // Hosts stop a hook after five seconds. On a busy machine most of that time
 // went to loading modules a hook never uses, so standalone.mjs and the npm
-// launcher load this module alone for a hook. test/hookModules.mjs lists the
-// modules it may load.
+// launcher load this module alone for a hook, and it loads hookCapture.mjs only
+// when there is a history to write. test/hookModules.mjs lists the modules
+// each case may load.
+import { finished } from 'node:stream/promises';
 import { parseArgs } from 'node:util';
-import * as Effect from 'effect/Effect';
-import { captureHook } from './src/core/providerHook.ts';
-import { runCli } from './src/core/exitStatus.ts';
-import { readStdin } from './src/core/stdinFrame.mjs';
-import { ConversationError } from './src/lcm/standaloneConversation.ts';
-import { conversationFrameBytes } from './src/standaloneHistory.ts';
-
-const invalidInput = () => new ConversationError({ reason: 'invalid-input' });
-
-const hookRecovery = {
-  denied: 'Check the checkout root and private history file. Use capture-status for this provider and session to verify consent.',
-  unavailable: 'Check TRACEDECAY_HOOK_HISTORY. For a new private history, use capture-grant only for a session you want to record.',
-  'invalid-input': 'Use an absolute TRACEDECAY_HOOK_HISTORY path and check the native event format.',
-  'invalid-record': 'Keep the damaged history intact. Export readable exchanges and choose a separate private history file.',
-  conflict: 'History is busy. Check capture-status after the other writer finishes.',
-  stale: 'Check capture-status and the existing event before resubmitting. This delivery may be a duplicate.',
-};
-
-function nativeHookError(provider, history, error) {
-  if ((provider !== 'codex' && provider !== 'pi') || error.diagnostic) return error;
-  const recovery = !history && error.reason === 'denied'
-    ? 'To record events, set TRACEDECAY_HOOK_HISTORY to an absolute private file outside the checkout.'
-    : hookRecovery[error.reason];
-  return recovery ? { ...error, diagnostic: { recovery } } : error;
-}
+import { hookProviders, explainsRecovery } from './src/core/hookProviders.ts';
 
 // The arguments of a well-formed hook invocation, or undefined. Anything else,
 // including a malformed hook invocation, takes the full command path, which
@@ -52,20 +30,23 @@ export function hookInvocation(args) {
   return { root: positionals[0], history: values.history, provider: values.hook };
 }
 
+// Host plugins start a hook for every event as soon as they are installed. Until
+// someone sets a history file there is nothing to record, whatever the event says.
+async function unconfigured(provider, { stderr }) {
+  // Read the event to its end so that the host can finish writing it. It is not
+  // used, so an event that cannot be read has the same answer.
+  await finished(process.stdin.resume()).catch(() => {});
+  stderr.write(JSON.stringify({ state: 'denied', ...(explainsRecovery(provider) && { diagnostic: {
+    recovery: 'To record events, set TRACEDECAY_HOOK_HISTORY to an absolute private file outside the checkout.',
+  } }) }) + '\n');
+  return 1;
+}
+
 export async function runHook({ root, history, provider }, streams) {
   const file = history ?? process.env.TRACEDECAY_HOOK_HISTORY;
-  const program = Effect.scoped(Effect.gen(function* () {
-    const frame = yield* Effect.tryPromise({
-      try: signal => readStdin(signal, conversationFrameBytes, invalidInput), catch: invalidInput,
-    });
-    return yield* captureHook(root, file, provider, frame);
-  }));
-  if (history !== undefined) return runCli(program, streams);
-  // Native hooks must not interpret a receipt as model guidance or a decision.
-  const delivery = program.pipe(Effect.asVoid, Effect.mapError(error => nativeHookError(provider, file, error)));
-  const status = await runCli(delivery, { ...streams, stdout: streams.stderr });
-  if (status === 0 && provider === 'kiro') streams.stdout.write('{}\n');
-  return status;
+  if (!file && hookProviders.includes(provider)) return unconfigured(provider, streams);
+  const { runCapture } = await import(/* webpackIgnore: true */ './hookCapture.mjs');
+  return runCapture({ root, file, provider, receipt: history !== undefined }, streams);
 }
 
 // Runs a hook invocation and sets the exit status. Returns false for any other

@@ -63,7 +63,10 @@ export async function openPanel(t, {
       const { Component } = uiPlugin.contributions.find(item => item.kind === 'workspace.panel');
       root.render(createElement(FeatureClientProvider, { client },
         createElement(HiddenThreadContext.Provider, { value: hidden },
-          ...panels.map(props => createElement(InstrumentedPanel, { Panel: Component, props, generation })))));
+          // T3 keys a panel by its scope and connection, so a new connection remounts it.
+          ...panels.map(({ connection = 0, ...props }) => createElement(InstrumentedPanel, {
+            key: JSON.stringify([props.scope, connection]), Panel: Component, props, generation,
+          })))));
     };
   ` : '';
   const entry = join(root, 'host.mjs');

@@ -25,7 +25,8 @@ export const installedTest = filename => (name, { phases = 1, timeout, priorStor
       assert.ok(installed && process.env.TD_PREVIOUS_SHA256, 'A downgrade needs both pinned distributions.');
     }
     const root = await mkdtemp(join(tmpdir(), 'installed-host-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    // Windows can hold a closed process's files for a moment.
+    t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10 }));
     let previous;
     for (let phase = 0; phase < phases; phase++) {
       if (!installed) {

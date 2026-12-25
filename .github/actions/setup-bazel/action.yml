@@ -305,6 +305,7 @@ runs:
         bazelrc: |
           common --repository_cache=${{ steps.disk-cache-config.outputs.repository-path }}
           build --disk_cache=${{ steps.fleet.outputs.enabled != 'true' && steps.disk-cache-config.outputs.path || '' }}
+          ${{ runner.os == 'macOS' && runner.environment == 'self-hosted' && 'build --jobs=4 --local_resources=cpu=4 --local_resources=memory=10240' || '' }}
           ${{ steps.release-distfiles.outputs.bazelrc }}
         cache-save: ${{ github.ref == 'refs/heads/master' && inputs.cache-save == 'true' }}
         # Windows build-script runfiles nest each vendored crate's sources

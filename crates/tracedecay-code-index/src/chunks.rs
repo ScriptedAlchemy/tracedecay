@@ -23,12 +23,12 @@ use tracedecay_code_extraction::{
 use tracedecay_domain::{
     BoundedChunkText, CanonicalRelationEdgeV1, ChunkLogicalIdentityV1, ChunkerRevision,
     CodeGenerationId, CodeSearchChunkAnchorV1, CodeSearchChunkGrainV1, CodeSearchChunkId,
-    CodeSearchChunkV1, ComplexityAnalysisV1, ContentDigest, Edge, EdgeAuthorityV1, EdgeKind,
-    ExactTechnicalTermKindV1, ExactTechnicalTermV1, ExtractionAdmittedChunkV1, FileIdentityDigest,
-    FileOccurrenceId, LanguageDescriptorV1, MAX_CHUNK_TEXT_BYTES, Node, NodeKind,
-    RelationEdgeKindV1, RepositoryId, SourceSpan, SymbolIdentityDigest, SymbolOccurrenceId,
-    UnresolvedRef, ValidatedCodeFileV1, canonical_sha256, classify_technical_token,
-    split_subtokens, technical_tokens,
+    CodeSearchChunkV1, ComplexityAnalysisV1, ContentDigest, ELIDED_CALL_TEXT, Edge,
+    EdgeAuthorityV1, EdgeKind, ExactTechnicalTermKindV1, ExactTechnicalTermV1,
+    ExtractionAdmittedChunkV1, FileIdentityDigest, FileOccurrenceId, LanguageDescriptorV1,
+    MAX_CHUNK_TEXT_BYTES, Node, NodeKind, RelationEdgeKindV1, RepositoryId, SourceSpan,
+    SymbolIdentityDigest, SymbolOccurrenceId, UnresolvedRef, ValidatedCodeFileV1, canonical_sha256,
+    classify_technical_token, split_subtokens, technical_tokens,
 };
 
 use super::{
@@ -1173,7 +1173,9 @@ impl DeterministicCodeChunker {
 
         let partial_reason = match &batch.parse_outcome {
             ParseOutcomeV1::Complete => String::new(),
-            ParseOutcomeV1::Partial { reason } => reason.clone(),
+            ParseOutcomeV1::Partial { reason } | ParseOutcomeV1::NotRead { reason } => {
+                reason.clone()
+            }
         };
         self.build_partial_artifacts(
             file,
@@ -1327,7 +1329,11 @@ impl DeterministicCodeChunker {
         edges.extend(same_file_edges);
         edges.sort_by(|left, right| canonical_edge_key(left).cmp(&canonical_edge_key(right)));
 
-        let eligibility = if partial_reason.is_empty() {
+        let eligibility = if matches!(batch.parse_outcome, ParseOutcomeV1::NotRead { .. }) {
+            CodeSearchEligibilityV1::Excluded {
+                reason: partial_reason,
+            }
+        } else if partial_reason.is_empty() {
             CodeSearchEligibilityV1::Eligible
         } else {
             CodeSearchEligibilityV1::Partial {
@@ -2196,15 +2202,32 @@ fn reference_name_suffix_start(candidate: &str, reference_name: &str) -> Option<
     (prefix.is_empty() || prefix.ends_with('.') || prefix.ends_with("::")).then_some(prefix.len())
 }
 
+fn reference_start(offsets: &[u64], reference: &UnresolvedRef) -> Option<usize> {
+    let line_start = *offsets.get(reference.line as usize)?;
+    usize::try_from(line_start.checked_add(u64::from(reference.column))?).ok()
+}
+
 fn reference_evidence_span(
     source: &str,
     offsets: &[u64],
     references_by_site: &HashMap<(&str, EdgeKind, u32, u32), Vec<&UnresolvedRef>>,
     reference: &UnresolvedRef,
 ) -> Option<SourceSpan> {
-    let line_start = offsets.get(reference.line as usize).copied()?;
-    let site_start = usize::try_from(line_start.checked_add(u64::from(reference.column))?).ok()?;
+    let site_start = reference_start(offsets, reference)?;
     let raw_source_at_site = source.get(site_start..)?;
+    if reference.file_path.ends_with(".swift")
+        && reference.reference_kind == EdgeKind::Calls
+        && let Some(suffix) = raw_source_at_site.strip_prefix('.')
+    {
+        let member = suffix.trim_start();
+        let start = source.len() - member.len();
+        return member
+            .starts_with(&reference.reference_name)
+            .then(|| SourceSpan {
+                start_byte: start as u64,
+                end_byte: (start + reference.reference_name.len()) as u64,
+            });
+    }
     // Typed receiver references name `Type::method`, while the source spells
     // `receiver.method`. Both forms must identify the parser-observed method
     // token so a sealed edge can discharge the same site's limitation.
@@ -2451,7 +2474,7 @@ fn resolve_file_references(
         // These languages reach a method only through a receiver or its type, so
         // `uint64(size)`, `set()` or `drop(guard)` never means a same-named
         // method in this file.
-        let excludes_methods = matches!(language, "go" | "python" | "rust")
+        let excludes_methods = matches!(language, "go" | "php" | "python" | "rust")
             && reference.reference_kind == EdgeKind::Calls
             && !reference.reference_name.contains(['.', ':']);
         let from = by_node_id
@@ -2507,13 +2530,20 @@ fn resolve_file_references(
                 })
                 .collect::<Vec<_>>()
         });
+        // Swift records the last identifier of a member call. A unique free
+        // function with that spelling is still no proof of a receiver's method.
+        let swift_member = language == "swift"
+            && reference.reference_kind == EdgeKind::Calls
+            && matches!(compatible.as_slice(), [target] if target.kind == NodeKind::Function.as_str())
+            && reference_start(offsets, reference)
+                .is_some_and(|start| source.as_bytes().get(start) == Some(&b'.'));
         match compatible.as_slice() {
             // Rust admits one definition per name and scope, so same-named
             // same-kind definitions are `#[cfg]` variants of one identity; the
             // call binds it at every definition site. Other languages'
             // overloads stay ambiguous.
             [first, rest @ ..]
-                if rest.is_empty()
+                if (rest.is_empty() && !swift_member)
                     || (language == "rust"
                         && rest.iter().all(|target| {
                             target.qualified_name == first.qualified_name
@@ -2656,6 +2686,9 @@ fn cross_file_reference_candidate(
         kind,
         evidence_span: reference_evidence_span(source, offsets, references_by_site, reference)
             .map_or(from.span, |span| match computed_member {
+                // An elided receiver has no source spelling to measure from,
+                // so the evidence stays the enclosing declaration.
+                Some(_) if reference.reference_name.starts_with(ELIDED_CALL_TEXT) => from.span,
                 Some(member) => SourceSpan {
                     start_byte: span.end_byte - member.len() as u64,
                     ..span

@@ -202,7 +202,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
   }
   useLayoutEffect(() => {
     if (open && !changing && current && definition && block)
-      show({ definition, path: file?.path, block: current.block, operation: current.operation, observed, probes, distance }, setModel);
+      show({ definition, path: file?.path, digest: file?.digest, block: current.block, operation: current.operation, observed, probes, distance }, setModel);
     else if (house) show(house, setModel);
     else {
       setModel('ready');

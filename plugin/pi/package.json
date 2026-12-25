@@ -2,5 +2,9 @@
   "name": "tracedecay-pi-extension",
   "private": true,
   "version": "__TRACEDECAY_VERSION__",
-  "description": "TraceDecay standalone code queries and optional lifecycle observations for Pi."
+  "description": "TraceDecay standalone code queries and optional lifecycle observations for Pi.",
+  "pi": {
+    "extensions": ["./index.ts"],
+    "skills": ["./skill"]
+  }
 }

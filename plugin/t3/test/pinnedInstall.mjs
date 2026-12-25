@@ -10,10 +10,12 @@ import { promisify } from 'node:util';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { companionName, hostTarget, selectVariant, workerResources } from '../distribution.mjs';
 
+const windows = process.platform === 'win32';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export async function checkInstalled(home, store, state, options = {}) {
-  const env = { PATH: process.env.PATH, HOME: home, TMPDIR: home, T3_ROOT: process.env.T3_ROOT,
+  const env = { PATH: process.env.PATH, HOME: home, TMPDIR: home,
+    ...(windows && { USERPROFILE: home, TEMP: home, TMP: home }), T3_ROOT: process.env.T3_ROOT,
     ...(store && { T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE: store }), TD_INSTALLED_TEST_STATE: state, ...options };
   // The spec reporter preserves the installer's error type alongside its message.
   const args = ['--test', '--test-reporter=spec', join(import.meta.dirname, 'installedHost.mjs')];
@@ -52,7 +54,8 @@ async function pinnedInstaller(t) {
     assert.notEqual(old.release.releaseId, next.release.releaseId);
   }
   const root = await mkdtemp(join(tmpdir(), 'tracedecay-pinned-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  // Windows can hold a closed process's files for a moment.
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10 }));
   const state = join(root, 'state');
   const home = join(state, 'test-home');
   const cache = join(home, 'userdata', 'feature-artifacts');
@@ -136,7 +139,7 @@ async function pinnedInstaller(t) {
       : [fault === 'offline' ? 'stage' : 'enable', url, '--manifest-sha256', pin];
     const child = spawn(process.execPath, [join(T3_ROOT, 'apps/server/src/bin.ts'),
       'plugins', 'feature', ...action, '--base-dir', home], {
-      env: { HOME: root, PATH: process.env.PATH, NODE_EXTRA_CA_CERTS: cert,
+      env: { HOME: root, ...(windows && { USERPROFILE: root }), PATH: process.env.PATH, NODE_EXTRA_CA_CERTS: cert,
         NODE_COMPILE_CACHE: join(root, 'compile-cache') },
       stdio: ['ignore', 'pipe', 'pipe'], signal: t.signal,
     });
@@ -209,7 +212,7 @@ async function pinnedInstaller(t) {
 export async function pinnedRefusals(t) {
   const { old, next, acquire, restart } = await pinnedInstaller(t);
   await restart(next, { refusal: 'The profile has no active feature selection.' });
-  await acquire(next, 'redirect', /Cannot fetch remote companion file\./);
+  await acquire(next, 'redirect', /Cannot download the plugin file\./);
   await acquire(next, 'bad-pin', /Companion manifest SHA-256 differs from the trusted pin\./);
   await acquire(next);
   await restart(next, { TD_QUALIFY_SHA256: old.pin, refusal: 'The profile selects a different companion pin.' });
@@ -252,7 +255,7 @@ export async function pinnedUpgrade(t) {
 // verification must leave the profile without a selection.
 export async function pinnedFirstRefusals(t) {
   const { next, acquire } = await pinnedInstaller(t);
-  await acquire(next, 'redirect', /Cannot fetch remote companion file\./);
+  await acquire(next, 'redirect', /Cannot download the plugin file\./);
   await acquire(next, 'bad-pin', /differs from the trusted pin/);
   await acquire(next, 'corrupt', /Artifact file size or SHA-256 differs from inventory/);
   await acquire(next, 'abi', /No companion variant supports/);

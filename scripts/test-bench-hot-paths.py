@@ -47,7 +47,10 @@ FAKE_TRACEDECAY = textwrap.dedent(
         print("tracedecay 0.0.0-fake")
     elif argv[:2] == ["daemon", "run"]:
         server = socket.socket(socket.AF_UNIX)
-        server.bind(argv[argv.index("--socket") + 1])
+        address = argv[argv.index("--socket") + 1]
+        assert address == os.environ["TRACEDECAY_DAEMON_SOCKET"]
+        server.bind(address)
+        print("socket", address, flush=True)
         server.listen()
         print("benchmark fixture daemon ready", flush=True)
         dies_at = os.environ.get("FAKE_DAEMON_DIES_AT_GENERATION")
@@ -166,8 +169,13 @@ class BenchHotPathsTests(unittest.TestCase):
         return [json.loads(line) for line in (self.out / "samples.jsonl").read_text().splitlines()]
 
     def test_a_full_run_records_every_lane_and_leaves_no_run_directory(self) -> None:
+        self.tmp = self.tmp / ("nested-" * 17)
+        self.tmp.mkdir()
         result = self.bench()
         self.assertEqual(result.returncode, 0, result.stderr)
+        log = (self.out / "daemon.log").read_text()
+        address = next(line.removeprefix("socket ") for line in log.splitlines() if line.startswith("socket "))
+        self.assertFalse(Path(address).parent.exists())
         summary = json.loads((self.out / "summary.json").read_text())
         distributions = {(row["lane"], row["op"]): row for row in summary["distributions"]}
         self.assertEqual(
@@ -283,8 +291,7 @@ class BenchHotPathsTests(unittest.TestCase):
 
     def test_macos_rss_samples_the_real_process_reader_without_fabricated_peak(self) -> None:
         # The original 2.3-GB issue was observed on macOS, where /proc is absent.
-        # Drive the actual portable process reader's ps fallback and the
-        # benchmark's sampled high-water mark with deterministic process output.
+        # Supply libproc's byte counts to exercise the reader and the sampled peak.
         spec = importlib.util.spec_from_file_location("bench_hot_paths_macos_rss", BENCH)
         self.assertIsNotNone(spec)
         self.assertIsNotNone(spec.loader)
@@ -292,10 +299,12 @@ class BenchHotPathsTests(unittest.TestCase):
         sys.modules[spec.name] = module
         try:
             spec.loader.exec_module(module)
-            completed = [
-                subprocess.CompletedProcess(["ps"], 0, stdout=f"{rss}\n", stderr="")
-                for rss in (6400, 12800, 7600)
-            ]
+            samples = iter((6400, 12800, 7600))
+
+            def pidinfo(pid, flavor, arg, task, size):
+                self.assertEqual((pid, flavor, size), (42, 4, 96))
+                task.contents.resident_size = next(samples) * 1024
+                return size
 
             class IdleThread:
                 def __init__(self, *args, **kwargs) -> None:
@@ -309,23 +318,20 @@ class BenchHotPathsTests(unittest.TestCase):
 
             with mock.patch.object(module, "LINUX", False), mock.patch.object(
                 module, "MACOS", True
-            ), mock.patch("portable_process.Path.read_text", side_effect=OSError("no procfs")), mock.patch(
-                "portable_process.subprocess.run", side_effect=completed
-            ) as ps, mock.patch.object(module.threading, "Thread", IdleThread):
+            ), mock.patch("portable_process._LIBPROC") as libproc, mock.patch.object(
+                module.threading, "Thread", IdleThread
+            ):
+                libproc.proc_pidinfo.side_effect = pidinfo
                 sampler = module.DaemonRssSampler(42)
                 sampler.start()
                 self.assertTrue(sampler._thread.started)
                 sampler._sample()
                 self.assertEqual(sampler.stop(), 12800)
                 self.assertFalse(sampler._thread.started)
-                self.assertEqual(ps.call_count, 3)
-                for call in ps.call_args_list:
-                    self.assertEqual(call.args[0], ["ps", "-o", "rss=", "-p", "42"])
-
-            with mock.patch.object(module, "LINUX", False), mock.patch.object(
-                module, "MACOS", True
-            ), mock.patch.object(module, "resident_memory_kib", return_value=(None, None)):
-                self.assertIsNone(module.proc_status(42), "a failed ps read is not zero RSS")
+                self.assertEqual(libproc.proc_pidinfo.call_count, 3)
+                libproc.proc_pidinfo.side_effect = None
+                libproc.proc_pidinfo.return_value = 0
+                self.assertIsNone(module.proc_status(42), "a failed libproc read is not zero RSS")
         finally:
             sys.modules.pop(spec.name, None)
 
@@ -379,7 +385,7 @@ class BenchHotPathsTests(unittest.TestCase):
                     os.killpg(daemon.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                daemon.wait(timeout=5)
+                daemon.communicate(timeout=5)
         finally:
             sys.modules.pop(spec.name, None)
 

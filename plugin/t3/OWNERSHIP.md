@@ -29,9 +29,18 @@ seconds and refuses an overlapping read. T3 cannot change that value yet,
 because its worker envelope has no field for it. Standalone reads wait their
 turn within `--deadline-ms`, which also defaults to 120 seconds. An
 interrupted read keeps its turn until its native work settles, so two reads
-never index at once through one reader.
+never index at once through one reader. Interrupting a successor keeps the
+published generation. If promotion won the race, the reader keeps the successor
+with its matching roster and query selector, so freshness can compare it immediately.
+
+Checkout discovery and map ownership checks run in the same read scope.
+A directory scan uses up to 16 concurrent readers. When one fails, its
+siblings stop taking new folders and close their iterators before the read
+returns. Closing the reader during map publication interrupts the Git
+lookup before the worker can hand changes to the host. A damaged saved map
+fails only the read that opened it, and the worker answers the next one.
 The reader releases file handles and waits for interrupted native work to
-settle before releasing its engine. Each host chooses its own storage and
+settle before the next read or before closing its engine. Each host chooses its own storage and
 generation bindings. A standalone invocation cannot discover or inherit a
 T3 grant.
 
@@ -41,6 +50,9 @@ T3 grant.
 | --- | --- | --- |
 | Parse supplied sources and publish a sealed generation | The shared reader sends changed source bodies and unchanged digests to `indexRetained`. The addon uses the same extraction and publication code as the Rust index. It preserves the active generation until the replacement has built and decoded successfully. | [Addon conformance](../../crates/tracedecay-engine-node/tests/conformance.cjs) extracts symbols across three grammar tiers, compares a retained update with a full rebuild, and reads the incumbent after a failed or cancelled update. |
 | Join graph edges and select bounded rows | File impact and the project reader share one native selector and one breadth-first walk. The reader asks the addon for status, symbols, callers, callees, references, impact, reaching tests, affected declarations or a call path from the retained generation. | [Native selector tests](test/nativeSelector.test.mjs) use a 64-file, 498-node fixture. A caller query transfers two files, two symbols and one edge. Status transfers no graph rows. Repeated reads reuse the generation, and an equal-length edit sends one source body and 63 digests. [Graph selection tests](test/graphSelection.test.mjs) check that these traversals copy no graph, that overlapping routes share edges, and that file impact and project queries name the same reaching tests. |
+| Name the declarations in candidate files | When a query needs names to choose its sample, [the reader](engine.mjs) sends bounded source batches to `declarationNames`. It uses the index's own extractors, so discovery and indexing cannot disagree about a declaration. It leaves the sealed graph alone. | [Addon conformance](../../crates/tracedecay-engine-node/tests/conformance.cjs) checks discovery beside a sealed graph, its limits and its cancellation. |
+| Supply syntax for a file's rooms | Opening a file in Bramblewick reads `syntax` for the indexed file. The rows come from the parser that located its declarations. JavaScript matches the source digest, then arranges the operations. | [Interior tests](test/interiors.test.mjs) |
+| Stop native work | Effect owns the decision to cancel. Interrupting a read calls `cancel()`, waits for the job to settle, then closes the engine. Rust owns the checkpoints inside a job, its 30-second work budget and the rule that a cancelled build never replaces the sealed generation. Only the running job can stop its own parser safely. | [Addon conformance](../../crates/tracedecay-engine-node/tests/conformance.cjs) cancels indexing and discovery. [Portable cancellation](test/portableCancellation.test.mjs) interrupts T3 and the CLI while Git lists the checkout, before native work starts, then queries both again. |
 | Score project-memory candidates | [Decision search](src/decisionSearch.ts) selects candidates in Effect and sends batches of up to 32 to `rankBatch`. The addon computes MAP-C scores off the event loop and opens no store. | [Addon conformance](../../crates/tracedecay-engine-node/tests/conformance.cjs) checks the score components, bounded admission, cancellation and event-loop progress during a full batch. |
 
 The hosted addon builds without Rust live-source discovery and scanning. The

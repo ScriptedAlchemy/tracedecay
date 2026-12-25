@@ -1,8 +1,8 @@
 import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { constants, lstatSync, realpathSync } from 'node:fs';
+import { constants, lstatSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
-import { access, lstat, opendir, readlink, realpath } from 'node:fs/promises';
+import { access, lstat, opendir, readlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, extname, isAbsolute, join, posix, resolve } from 'node:path';
 import * as Clock from 'effect/Clock';
@@ -22,6 +22,7 @@ import { DeadlineExceeded } from './src/core/deadline.ts';
 import { workerReads } from './src/core/readLimits.ts';
 import { observeCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader } from './src/core/standaloneQuerySession.ts';
+import { physicalPath, physicalPathSync } from './src/core/checkoutRoot.ts';
 import { git } from './src/core/git.mjs';
 import { readFileChange, readProposal } from './src/core/fileChange.mjs';
 import { capture, digest, extensions, logicalPath, nameScorer, placeSuffix, readHead, readSource, sample, searchTerms,
@@ -106,8 +107,8 @@ function sameCheckout(a, b) {
 const unavailableImpact = Effect.fn('TraceDecay.unavailableImpact')(function* (root, path) {
   const file = join(root, path);
   const stat = yield* Effect.tryPromise({ try: async () =>
-    await realpath(file) === file ? lstat(file) : null, catch: error => error,
-  }).pipe(Effect.catchIf(error => error.code === 'ENOENT', () => Effect.succeed(null)));
+    await physicalPath(file) === file ? lstat(file) : null, catch: error => error,
+  }).pipe(Effect.catchIf(error => error.code === 'ENOENT' || error.code === 'EILSEQ', () => Effect.succeed(null)));
   if (!stat) return { state: 'missing' };
   if (stat.isDirectory()) return { state: 'invalid-path' };
   if (!stat.isFile()) return unavailable;
@@ -311,7 +312,7 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
 const measureEntries = (root, entries) => Effect.forEach(entries, entry => Effect.tryPromise(async () => {
   if (entry.folder || source(entry.path)) return;
   const path = join(root, entry.path);
-  if (await realpath(path) !== path) return;
+  if (await physicalPath(path) !== path) return;
   const stat = await lstat(path);
   if (stat.isFile() && Number.isSafeInteger(stat.size)) entry.bytes = stat.size;
 }).pipe(Effect.ignore), { concurrency: sample.concurrency, discard: true });
@@ -322,6 +323,9 @@ const memberIndex = (rows, environmentId) => new Map(rows.map(({ path, kind, che
   kind, ...(checkout && { checkoutId: checkoutAddress(environmentId, checkout.root), generation: checkout.checkoutId }),
   ...(closed && { closed }),
 }]));
+
+/** The project's folder can disappear at any time. That fails the read, not the worker. */
+const physicalFolder = path => Effect.try({ try: () => physicalPathSync(path), catch: error => error });
 
 // A directory census uses Git's index and visible paths, independent of the
 // bounded symbol sample. No file bodies or checkout paths go into a map frame.
@@ -335,37 +339,38 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   const placed = !branches && !search && !filesOnly;
   const home = homeOf(environmentId, land.projectId, commonDirectory);
   // The host says whether this read names a place in the project. A thread's own worktree does not.
-  const member = selection?.member === 'repository' ? memberKey(realpathSync.native(projectFolder), root) : selection?.member && '';
+  const member = selection?.member === 'repository' ? memberKey(yield* physicalFolder(projectFolder), root) : selection?.member && '';
   const mark = selection && (yield* folderMark(commonDirectory));
   if (selection?.seek !== undefined) return yield* Effect.fail(new MapAsk({ stands: mark === selection.seek }));
   const checkout = placed && selection ? {
     id: mark,
     /** Whether a Git folder still stands anywhere in the project's folder. */
-    seek: id => Effect.runPromise(seekCheckout(realpathSync.native(projectFolder), id)),
-    commits: () => Effect.runPromise(markCommits(root)),
-    holds: commit => Effect.runPromise(holdsCommit(root, commit)),
-    shallow: () => Effect.runPromise(isShallow(root)),
-    linked: () => Effect.runPromise(isLinked(root, commonDirectory)),
+    seek: id => Effect.flatMap(physicalFolder(projectFolder), folder => seekCheckout(folder, id)),
+    commits: () => markCommits(root),
+    holds: commit => holdsCommit(root, commit),
+    shallow: () => isShallow(root),
+    linked: () => isLinked(root, commonDirectory),
     /** Whether the project's own folder is a worktree of this repository. */
-    inProjectFolder: () => Effect.runPromise(repository(projectFolder).pipe(
-      Effect.map(own => own?.commonDirectory === commonDirectory), Effect.orElseSucceed(() => false))),
+    inProjectFolder: () => repository(projectFolder).pipe(
+      Effect.map(own => own?.commonDirectory === commonDirectory), Effect.orElseSucceed(() => false)),
   } : undefined;
-  // Ask first. A map that has to be fetched or cannot be read ends the survey before Git lists anything.
-  let chart = placed ? yield* drain(signal => land.desk({ selection, home, folder: commonDirectory, member, checkout, checkouts: async () => {
+  const checkouts = Effect.gen(function* () {
     // The project's own checkout, then its worktrees in Git's order.
-    const listed = (await Effect.runPromise(git(root, ['worktree', 'list', '--porcelain', '-z']), { signal })).split('\0')
+    const listed = (yield* git(root, ['worktree', 'list', '--porcelain', '-z'])).split('\0')
       .filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
     const found = [];
     for (const path of new Set([registeredRoot, ...listed])) {
-      const checkout = await Effect.runPromise(repository(path).pipe(Effect.orElseSucceed(() => null)), { signal });
+      const checkout = yield* repository(path).pipe(Effect.orElseSucceed(() => null));
       if (checkout?.commonDirectory === commonDirectory) found.push(checkoutName(checkout.checkoutId));
     }
     return [...new Set(found)];
-  } }, signal)) : undefined;
+  });
+  // Ask first. A map that has to be fetched or cannot be read ends the survey before Git lists anything.
+  let chart = placed ? yield* land.desk({ selection, home, folder: commonDirectory, member, checkout, checkouts }) : undefined;
   if (!branches && directory) {
     const folder = join(root, directory);
     const valid = yield* Effect.tryPromise(async () =>
-      await realpath(folder) === folder && (await lstat(folder)).isDirectory()).pipe(Effect.orElseSucceed(() => false));
+      await physicalPath(folder) === folder && (await lstat(folder)).isDirectory()).pipe(Effect.orElseSucceed(() => false));
     if (!valid) return unavailable;
   }
   const run = (...args) => git(root, args);
@@ -545,7 +550,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
       const key = createHash('sha256').update(listed).update('\0').update(deleted).update('\0' + [...members.keys()].join('\0')).digest('hex');
       let current;
       const census = () => current ??= [...paths].filter(admitted);
-      if (chart.resolve) chart = yield* drain(() => chart.resolve(census()));
+      if (chart.resolve) chart = yield* chart.resolve(census());
       const prior = land.current?.home === home && land.current.root === root && land.current.map === chart.map ? land.current : undefined;
       if (prior?.key === key) planned = { ...prior, chart };
       else {
@@ -743,7 +748,7 @@ const proveLineage = Effect.fn('TraceDecay.proveLineage')(function* (root, check
 
 function folderBinding(root) {
   try {
-    if (isAbsolute(root) && realpathSync.native(root) === root &&
+    if (isAbsolute(root) && physicalPathSync(root) === root &&
         !lstatSync(join(root, '.git'), { throwIfNoEntry: false })) return directoryIdentity(root);
   } catch {}
   return null;
@@ -758,7 +763,7 @@ const workspacePage = Effect.fn('TraceDecay.workspacePage')(function* ({ root, i
   if (!identity || branches || (directory && !directory.split('/').every(visible))) return unavailable;
   const folder = join(root, directory);
   const present = () => Effect.sync(() => {
-    try { return folderBinding(root) === identity && realpathSync.native(folder) === folder && directoryIdentity(folder); } catch { return false; }
+    try { return folderBinding(root) === identity && physicalPathSync(folder) === folder && directoryIdentity(folder); } catch { return false; }
   });
   const before = yield* present();
   if (!before) return unavailable;
@@ -770,7 +775,7 @@ const workspacePage = Effect.fn('TraceDecay.workspacePage')(function* ({ root, i
   let planned;
   if (!search && !filesOnly) {
     const home = homeOf(environmentId, land.projectId, root), key = digest(JSON.stringify([...paths]));
-    const chart = yield* drain(signal => land.desk({ home }, signal));
+    const chart = yield* land.desk({ home });
     const prior = land.current?.home === home && land.current.map === chart.map ? land.current : undefined;
     planned = prior?.key === key ? { ...prior, chart }
       : { key, home, root, chart, ...placeOn(chart.map, [...paths], { salt: chart.map?.salt ?? chart.salt, history: [] }) };
@@ -823,7 +828,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     owner.start(lookup(workspaceRoot).pipe(Effect.catch(() => Effect.succeed(undefined))));
   function present({ root, rootIdentity, commonDirectory, commonIdentity }) {
     try {
-      return realpathSync.native(root) === root && directoryIdentity(root) === rootIdentity &&
+      return physicalPathSync(root) === root && directoryIdentity(root) === rootIdentity &&
         directoryIdentity(commonDirectory) === commonIdentity;
     } catch {
       return false; // A removed checkout no longer owns a retained generation.
@@ -871,7 +876,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       if (plan) {
         // Save only after the final checkout and reply checks. The host shows
         // no door before it is saved, or the page says that it is not.
-        const kept = yield* drain(signal => plan.chart.keep(plan.map, signal)).pipe(Effect.catch(error => {
+        const kept = yield* plan.chart.keep(plan.map).pipe(Effect.catch(error => {
           land.current = plan;
           return Effect.fail(error);
         }));
@@ -940,7 +945,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       // Release an invalidated physical checkout without disturbing its peers.
       // realpath also handles a registered alias whose target was replaced.
       let root = checkoutPath;
-      try { root = realpathSync.native(worktreePath); } catch { /* The path was removed. */ }
+      try { root = physicalPathSync(worktreePath); } catch { /* The path was removed. */ }
       yield* engines.release(root);
       return null;
     });
@@ -953,13 +958,11 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       stillBound = sameCheckout(checkout, current);
       return stillBound ? stillSample(root, head, files) : Effect.succeed(false);
     }));
-    return yield* Effect.gen(function* () {
-      const result = yield* readCheckout(checkout, checkoutPath, input, confirmSample, registered.root).pipe(Effect.result);
-      stillBound ??= sameCheckout(checkout, yield* boundCheckout());
-      if (stillBound) return yield* Effect.fromResult(result);
-      yield* engines.release(root);
-      return input.codeLineage ? unavailableLineage(checkoutPath, input.codeLineage.filePath) : unavailable;
-    }).pipe(Effect.onInterrupt(() => engines.release(root)));
+    const result = yield* readCheckout(checkout, checkoutPath, input, confirmSample, registered.root).pipe(Effect.result);
+    stillBound ??= sameCheckout(checkout, yield* boundCheckout());
+    if (stillBound) return yield* Effect.fromResult(result);
+    yield* engines.release(root);
+    return input.codeLineage ? unavailableLineage(checkoutPath, input.codeLineage.filePath) : unavailable;
   });
 
   const readCheckout = Effect.fn('TraceDecay.readCheckout')(function* (checkout, checkoutPath, input, confirmSample, registeredRoot) {
@@ -1042,12 +1045,13 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       return yield* readMapSample(checkout, graph, snapshot, retained, confirmSample);
     }
     const reused = !retained?.directoryOnly && retained?.fingerprint === snapshot.fingerprint;
-    const slot = reused ? previous : yield* engines.index(checkout, snapshot);
+    const sampleSelector = graph ? undefined : { agent: true, path, other, terms, declarations: snapshot.declarations,
+      limited: snapshot.limited, listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant };
+    const slot = reused ? previous : yield* engines.index(checkout, snapshot, sampleSelector);
     const { current } = slot;
     const native = use => engines.runNative(slot, use);
     // Identical samples can have distinct selectors. Refresh follows the most recent one.
-    if (!graph) Object.assign(current, { agent: true, path, other, terms, declarations: snapshot.declarations, limited: snapshot.limited,
-      listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant });
+    if (reused && sampleSelector) Object.assign(current, sampleSelector);
     const verifySnapshot = verified(root, snapshot, confirmSample).pipe(Effect.tap(checked => Effect.sync(() => {
       // The retained hint contains no raw source. Render only from checked bytes.
       current.sourceStamps = checked && new Map(checked.files.filter(file => !file.editor).map(({ path, sha, size, stamp }) =>
@@ -1055,11 +1059,12 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     })));
     if (graph) {
       const facts = yield* native(engine => engine.facts(true));
+      const coverage = factsCoverage(current.indexed.coverage, facts);
       // Review the full native sample once, before the renderer drops nodes or edges.
-      const unused = graph.reviewUnused ? yield* unusedFunctions(root, snapshot.files.map(file => file.path), facts, current.indexed)
+      const unused = graph.reviewUnused ? yield* unusedFunctions(root, snapshot.files.map(file => file.path), facts, { ...current.indexed, coverage })
         .pipe(Effect.orElseSucceed(() => ({ withheld: true }))) : undefined;
       const checked = yield* verifySnapshot;
-      return checked ? yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, unused)) :
+      return checked ? yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, coverage, unused)) :
         unavailableGraph(graph, 'stale');
     }
     if (code) {
@@ -1120,16 +1125,20 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         return unavailable;
       }
       const facts = yield* native(engine => engine.facts(code.operation !== 'search'));
+      const indexed = { ...current.indexed, coverage: factsCoverage(current.indexed.coverage, facts) };
       const unused = code.operation === 'dead-code'
-        ? yield* unusedFunctions(root, [code.filePath], facts, current.indexed)
+        ? yield* unusedFunctions(root, [code.filePath], facts, indexed)
         : undefined;
+      // An incomplete read cannot count the generation it came from.
+      const census = generationCensus(facts.notRead?.length
+        ? (yield* native(engine => engine.selectProjectCodeV1('status', 1, 1))).summary
+        : { nodes: facts.symbols.length, edges: facts.relations.length, files: facts.files.length,
+          indexedLanguages: [...new Set(facts.files.map(file => file.language))].sort(),
+          pending: facts.unresolved.length }, current.indexedAt);
       const checked = yield* verifySnapshot;
       if (!checked) return unavailable;
-      current.stats = { nodes: facts.symbols.length, edges: facts.relations.length,
-        files: facts.files.length, lastUpdated: current.indexedAt };
-      current.indexedLanguages = [...new Set(facts.files.map(file => file.language))].sort();
-      current.pending = facts.unresolved.length;
-      const report = projectReport(checkoutPath, code.operation, languages, snapshot, current);
+      Object.assign(current, census);
+      const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, indexed });
       return projectQuery(code, report, facts, checked, unused);
     }
     const impact = yield* native(engine => engine.impact(input.path, input.symbol));
@@ -1144,7 +1153,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     }
     if (moduleFacts) qualifyDefinitions(input.path, impact.symbols, moduleFacts);
     const importers = moduleFacts && importingModules(input.path, moduleFacts, checked);
-    return bounded({ state: 'ready', ...impact, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0].sha,
+    const coverage = factsCoverage(impact.coverage, moduleFacts ?? {});
+    return bounded({ state: 'ready', ...impact, coverage, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0].sha,
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
   });
 
@@ -1160,12 +1170,12 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       return { ...structuredClone(retained.mapSample.result), observedAt: Date.now() };
     }
     return yield* engines.temporary(checkout.root, native => Effect.gen(function* () {
-      yield* native(engine => engine.index(rankedSources(snapshot.files).map(
+      const { coverage } = yield* native(engine => engine.index(rankedSources(snapshot.files).map(
         ({ path, source, pathRank }) => ({ path, source, pathRank })), snapshot.head));
       const facts = yield* native(engine => engine.facts(true));
       const checked = yield* verify;
       if (!checked) return stale();
-      const result = yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked));
+      const result = yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, factsCoverage(coverage, facts)));
       if (result.state === 'partial') retained.mapSample = { key, result: structuredClone(result) };
       return result;
     }));
@@ -1321,7 +1331,7 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
   }
   // T3 can register the project by a link. Keys compare physical folders.
   const projectFolder = project.projectFolder ?? project.workspaceRoot;
-  const projectRoot = Effect.sync(() => realpathSync.native(projectFolder));
+  const projectRoot = physicalFolder(projectFolder);
   const readWithheld = withheldCheckouts(projectFolder);
   const identifyMember = Effect.fn('TraceDecay.identifyMember')(function* (root, { environmentId }) {
     const checkout = yield* repository(root).pipe(Effect.orElseSucceed(() => null));
@@ -1446,7 +1456,7 @@ const placeBoundary = Effect.fn('TraceDecay.placeBoundary')(function* (root, pat
   if (!names.split('\0').includes(path)) return unavailable;
   const file = join(root, path);
   return yield* Effect.tryPromise({ try: async () => {
-    if (await realpath(dirname(file)) !== dirname(file)) return unavailable;
+    if (await physicalPath(dirname(file)) !== dirname(file)) return unavailable;
     const stat = await lstat(file, { bigint: true });
     if (stat.isSymbolicLink()) {
       const target = await readlink(file);
@@ -1459,7 +1469,7 @@ const placeBoundary = Effect.fn('TraceDecay.placeBoundary')(function* (root, pat
     };
     if (!stat.isFile()) return unavailable;
     // A case-insensitive disk also answers to the old spelling of a renamed file.
-    if (await realpath(file) !== file) return missingFile;
+    if (await physicalPath(file) !== file) return missingFile;
     await access(file, constants.R_OK);
     return stalePlaces; // It is readable now, so it changed while it was sampled.
   }, catch: error => error }).pipe(Effect.catch(error =>
@@ -1577,13 +1587,19 @@ const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, sna
     native.push({ path: request.path, digest: files[0].sha, status: 'unsupported', definitions: [], diagnostics: [],
       limitations: ['No supported source analyzer is available for this file type or encoding.'] });
   } else if (inputs.length) {
-    yield* runNative(engine => engine.index(inputs.map(({ path, source, pathRank }) =>
+    const { coverage } = yield* runNative(engine => engine.index(inputs.map(({ path, source, pathRank }) =>
       ({ path, source: source.toString('utf8'), pathRank })), head));
     const facts = yield* runNative(engine => engine.facts(false));
     const indexed = sourceEvidence(facts.files, snapshot);
+    const unread = new Map(factsCoverage(coverage, facts).notRead?.map(({ path, reason }) => [path, reason]));
     const symbols = Map.groupBy(facts.symbols, row => row.path);
     for (const file of inputs) {
       const view = indexed.get(file.path);
+      if (unread.has(file.path)) {
+        native.push({ path: file.path, digest: file.sha, read: false, status: 'failed', definitions: [], diagnostics: [],
+          limitations: [unread.get(file.path)] });
+        continue;
+      }
       if (!view) continue;
       if (scripts.has(placeSuffix(file.path))) entries.push({ path: file.path, text: file.source.toString('utf8') });
       else {
@@ -1680,7 +1696,9 @@ function projectReport(checkoutPath, operation, languages, snapshot, current) {
   if (coverage?.edgeAbstentions) limitations.push(coverage.edgeAbstentions + ' parser relations could not be bound.');
   if (coverage?.testAttributionLimited) limitations.push('Native test attribution exceeded its work budget.');
   const filesListed = stale ? current.listed : snapshot.listed;
-  const filesFailed = stale ? current.failed : snapshot.failed;
+  const notRead = coverage?.notRead ?? [];
+  const filesFailed = (stale ? current.failed : snapshot.failed) + notRead.length;
+  limitations.push(...unreadLimitations({ notRead }));
   const { oversized, limited } = stale ? current : snapshot;
   if (oversized) limitations.push(`${oversized} source ${oversized === 1 ? 'file' : 'files'} exceeded the 1 MiB per-file limit.`);
   if (limited) limitations.push('Declaration discovery reached its input budget. Some source files were omitted.');
@@ -1756,6 +1774,24 @@ function coordinates(file, language) {
     return token.length <= 512 && /^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u.test(token) ? token : null;
   }
   return { declaration, callName, language, digest: file.sha, get end() { return position(bytes.length); }, position };
+}
+
+// A facts read can leave out files that the generation did index. Report them
+// for this read only, alongside the files that indexing could not read.
+function factsCoverage(coverage, { notRead }) {
+  return notRead?.length ? { ...coverage, filesIndexed: coverage.filesIndexed - notRead.length,
+    notRead: [...coverage.notRead ?? [], ...notRead] } : coverage;
+}
+
+// A world graph carries at most 16 limitations of 256 characters. Name a few
+// files and count the rest, so many omissions cannot invalidate the answer.
+function unreadLimitations({ notRead }) {
+  const rows = notRead ?? [];
+  const named = rows.length > 6 ? 5 : rows.length;
+  const limitations = rows.slice(0, named).map(({ path, reason }) =>
+    `${path.length > 128 ? '…' + path.slice(-127) : path} was not read because ${reason}.`.slice(0, 256));
+  if (rows.length > named) limitations.push(`${rows.length - named} more files were not read.`);
+  return limitations;
 }
 
 // Coordinates for each indexed file whose digest matches the captured bytes.
@@ -1851,9 +1887,13 @@ async function streetBuildings(paths, sources, indexed, nodes, edges) {
   return buildings;
 }
 
-async function repositoryGraph(query, facts, snapshot, unused) {
+async function repositoryGraph(query, facts, snapshot, coverage, unused) {
   const indexed = sourceEvidence(facts.files, snapshot);
-  if (!indexed.size) return unavailableGraph(query, 'unavailable', snapshot.listed);
+  if (!indexed.size) {
+    const graph = unavailableGraph(query, 'unavailable', snapshot.listed);
+    graph.coverage.limitations.push(...unreadLimitations(coverage));
+    return graph;
+  }
   const sources = new Map(snapshot.files.map(file => [file.path, file]));
   const nodes = new Map(), candidates = new Map();
   const identities = new Map(), conflicts = new Set(), ambiguous = new Set();
@@ -1936,6 +1976,7 @@ async function repositoryGraph(query, facts, snapshot, unused) {
     'Partial native graph sampled across visible paths: at most 64 files and 512 KiB of source.',
     'Edges project verified canonical static relations and resolved imports; they do not record agent travel.',
   ];
+  limitations.push(...unreadLimitations(coverage));
   if (indexed.size < snapshot.files.length) limitations.push('Some captured files had no matching native source digest.');
   if (snapshot.failed) limitations.push('Some source files could not be read safely.');
   if (conflicts.size) limitations.push('Conflicting native node identities and their relations are excluded.');
@@ -2156,6 +2197,7 @@ const unusedFunctions = Effect.fn('TraceDecay.unusedFunctions')(function* (root,
     if (typeof row.potentialTest !== 'boolean') eligible.delete(row.path);
   }
   // Earlier engines only report a total. Never guess which path was damaged.
+  if (coverage.notRead?.length) return { withheld: true };
   if (coverage.filesPartial) {
     if (partialPaths?.length !== coverage.filesPartial) eligible.clear();
     else for (const path of partialPaths) eligible.delete(path);

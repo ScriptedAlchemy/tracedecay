@@ -42,7 +42,15 @@ jobs:
       fail-fast: false
       matrix:
         target: [x86_64-linux, aarch64-macos]
-    runs-on: ${{ matrix.target == 'aarch64-macos' && 'macos-26' || 'ubuntu-latest' }}
+    runs-on: >-
+      ${{ matrix.target == 'aarch64-macos' &&
+      (github.repository == 'ScriptedAlchemy/tracedecay' &&
+      github.actor_id == github.repository_owner_id &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request.user.id == github.repository_owner_id &&
+      github.event.pull_request.head.repo.full_name == github.repository)) &&
+      'tracedecay-m1-pro' || 'macos-26') || 'ubuntu-latest' }}
     timeout-minutes: 240
     env:
       BASELINE_RELEASE: ${{ inputs.baseline_release || 'v1.0.0-beta.104' }}
@@ -55,6 +63,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: runner.environment == 'github-hosted'
         with:
           python-version: "3.15.3"
       - name: Check the native benchmark harness

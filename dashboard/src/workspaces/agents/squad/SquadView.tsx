@@ -432,7 +432,7 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, fo
   agent: AgentOnBoard;
   parent: Actor | undefined;
   children: readonly Actor[];
-  coverage: Squad['coverage']['operations'];
+  coverage: Squad['coverage'];
   onSelect: SquadViewProps['onSelect'];
   locate: (() => void) | undefined;
   follow: (() => void) | undefined;
@@ -472,15 +472,21 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, fo
             <Paging index={index} count={count} label="Delegate pages" onChange={setPage} />
           </dd>
         </>}
+        {!coverage.stale && coverage.actors !== 'unavailable' && actor.compaction && <>
+          <dt>Last recorded compaction</dt>
+          <dd>{actor.compaction.status} · {actor.compaction.provider ?? 'Provider unconfirmed'} · <time dateTime={actor.compaction.updatedAt}>
+            {new Date(actor.compaction.updatedAt).toLocaleString()}
+          </time></dd>
+        </>}
         {actor.startedAt && <><dt>Started</dt><dd><time dateTime={actor.startedAt}>{actor.startedAt}</time></dd></>}
         {actor.endedAt && <><dt>{actor.status === null ? 'Last observed' : 'Ended'}</dt><dd><time dateTime={actor.endedAt}>{actor.endedAt}</time></dd></>}
       </dl>
       {deliveries}
       <h4>Operations</h4>
-      {coverage === 'unavailable' && <p className="td-squad-muted">Operation observations are unavailable.</p>}
-      {coverage === 'partial' && <p className="td-squad-muted">Operation observations are partial.</p>}
+      {coverage.operations === 'unavailable' && <p className="td-squad-muted">Operation observations are unavailable.</p>}
+      {coverage.operations === 'partial' && <p className="td-squad-muted">Operation observations are partial.</p>}
       {operations.length > 0 ? <OperationList operations={operations} /> :
-        coverage !== 'unavailable' && <p className="td-squad-muted">No operations observed for this agent.</p>}
+        coverage.operations !== 'unavailable' && <p className="td-squad-muted">No operations observed for this agent.</p>}
     </section>
   );
 }
@@ -533,11 +539,11 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   );
   const [replaying, setReplaying] = useScopedState(scope, () => false);
   const drawer = replaying ? null : liveDrawer;
-  const [requestActor, setRequestActor] = useScopedState<string | undefined>(scope, () => undefined);
-  if (liveDrawer !== 'requests' && requestActor !== undefined) setRequestActor(undefined);
+  const [requestActors, setRequestActors] = useScopedState<readonly string[] | undefined>(scope, () => undefined);
+  if (liveDrawer !== 'requests' && requestActors !== undefined) setRequestActors(undefined);
   useLayoutEffect(() => {
     if (returning) {
-      setRequestActor(undefined);
+      setRequestActors(undefined);
       drawerControl.current = requestsControl.current;
       setDrawer('requests');
       setRequestTarget(returning);
@@ -682,12 +688,12 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const parent = selected?.actor.parentId ? byId.get(selected.actor.parentId)?.actor : undefined;
   const deliveries = selected ? deliveryIndex.get(selected.actor.id) : undefined;
   const selectedRequests = model.requests.filter(request => request.implicated?.actorId === selectedId);
-  const leadId = requestActor ?? selectedId;
-  const leading = leadId === selectedId ? selectedRequests
-    : model.requests.filter(request => request.implicated?.actorId === leadId);
+  const leading = requestActors
+    ? requestActors.flatMap(id => model.requests.filter(request => request.implicated?.actorId === id))
+    : selectedRequests;
   const shownRequests = drawer === 'agent' ? selectedRequests
     : villageAvailable && leading.length
-      ? [...leading, ...model.requests.filter(request => request.implicated?.actorId !== leadId)]
+      ? [...leading, ...model.requests.filter(request => !leading.includes(request))]
       : model.requests;
   const partial = Object.values({ actors: coverage.actors, operations: coverage.operations, requests: coverage.requests })
     .some(value => value !== 'complete');
@@ -797,6 +803,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 survey={readMap ? survey : undefined}
                 actorsAvailable={coverage.actors !== 'unavailable'}
                 partialRoster={coverage.actors !== 'complete'}
+                partialLinks={(coverage.links ?? coverage.actors) !== 'complete'}
+                omittedLinks={coverage.omittedLinks}
                 requestCount={coverage.requests === 'unavailable' ? undefined : model.requests.length}
                 partialRequests={coverage.requests === 'partial'}
                 projectWork={projectWork}
@@ -805,7 +813,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 onSelect={id => { onSelect(id); setDrawer(null); }}
                 requestTriggerRef={requestTriggerRef}
                 pendingRequests={!requestsBlocked && model.requests.length > 0}
-                onShowRequests={(trigger, actorId, id) => {
+                onShowRequests={(trigger, actorId, id, street) => {
                   const lead = actorId ?? selectedId;
                   const target = id
                     ? model.requests.find(request => ownerKey(request) === id && request.implicated?.actorId === actorId)
@@ -813,7 +821,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                       (actorId === undefined && model.requests.length === 1 ? model.requests[0] : undefined);
                   if (id && (!target || requestsBlocked)) return;
                   drawerControl.current = trigger;
-                  setRequestActor(actorId);
+                  setRequestActors(street ?? (actorId === undefined ? undefined : [actorId]));
                   if (target) setRequestTarget(ownerKey(target));
                   else focusAttentionOnOpen.current = true;
                   setDrawer('requests');
@@ -910,7 +918,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 agent={selected}
                 parent={parent}
                 children={childrenByParent.get(selected.actor.id) ?? []}
-                coverage={coverage.operations}
+                coverage={coverage}
                 onSelect={selectActor}
                 locate={locate ? () => showSector(locate) : undefined}
                 follow={canFollow ? () => {

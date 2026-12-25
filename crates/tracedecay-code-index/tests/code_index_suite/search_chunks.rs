@@ -4,9 +4,7 @@ use tracedecay_code_index::capabilities::{
     BaseCapabilityEmitter, capability_manifest_digest, expected_seal_digest,
 };
 use tracedecay_code_index::chunks::DeterministicCodeChunker;
-use tracedecay_code_index::extract::{
-    LanguageExtractor, MAX_EXTRACTION_SOURCE_BYTES, NeverCancelled, TreeSitterExtractor,
-};
+use tracedecay_code_index::extract::{LanguageExtractor, NeverCancelled, TreeSitterExtractor};
 use tracedecay_code_index::languages::LanguageRegistry;
 use tracedecay_domain::{
     ChunkerRevision, CodeGenerationManifestV1, CodeSearchChunkGrainV1, ComponentVersion,
@@ -14,7 +12,10 @@ use tracedecay_domain::{
     RepositoryId, UtcMicros,
 };
 
-use crate::support::{RUST_SOURCE, digest, id, registry, rust_descriptor, validated_rust_file};
+use crate::support::{
+    RUST_SOURCE, digest, id, registry, rust_descriptor, rust_source_with_unsupported_tail,
+    validated_rust_file,
+};
 use tracedecay_code_index::chunks::CodeSearchEligibilityV1;
 
 #[test]
@@ -66,7 +67,7 @@ fn extraction_to_chunks_is_deterministic_and_covers_all_grains() {
 
 #[test]
 fn partial_extraction_never_chunks_unsupported_tail_bytes() {
-    let source = RUST_SOURCE.repeat((MAX_EXTRACTION_SOURCE_BYTES / RUST_SOURCE.len()) + 2);
+    let source = rust_source_with_unsupported_tail();
     let file = validated_rust_file(source.as_bytes());
     let descriptor = rust_descriptor();
     let batch = TreeSitterExtractor::new()
@@ -86,6 +87,7 @@ fn partial_extraction_never_chunks_unsupported_tail_bytes() {
         result.document.eligibility,
         CodeSearchEligibilityV1::Partial { .. }
     ));
+    assert!(!result.chunks.is_empty());
     assert!(
         result
             .chunks
@@ -202,10 +204,9 @@ fn oversized_symbol_bodies_use_bounded_deterministic_fallback_windows() {
 
 #[test]
 fn multiple_file_windows_have_unique_stable_ids_and_ordinals() {
-    let mut gap = String::new();
-    while gap.len() <= MAX_CHUNK_TEXT_BYTES + 4096 {
-        gap.push_str("use crate::deterministic_unowned_gap;\n");
-    }
+    // Keep each gap longer than a window without thousands of import rows.
+    let line = format!("use crate::deterministic_unowned_gap_{};\n", "x".repeat(96));
+    let gap = line.repeat((MAX_CHUNK_TEXT_BYTES + 4096).div_ceil(line.len()));
     let source =
         format!("pub fn first() {{}}\n{gap}pub fn second() {{}}\n{gap}pub fn third() {{}}\n");
     let file = validated_rust_file(source.as_bytes());

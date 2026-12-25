@@ -238,6 +238,10 @@ fn language_for(path: &str) -> &'static str {
         Some("toml") => "toml",
         Some("ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs") => "typescript",
         Some("json") => "json",
+        Some("kt") => "kotlin",
+        Some("swift") => "swift",
+        Some("scala") => "scala",
+        Some("php") => "php",
         other => panic!("fixture file {path} has an unexpected extension {other:?}"),
     }
 }
@@ -834,4 +838,102 @@ fn python_function_scope_bindings_hide_the_module_function() {
             ("app/shop.py::direct", "app/shop.py::price"),
         ])
     );
+}
+
+/// A local function has no symbol of its own, so the graph shows its calls on
+/// the function around it. The file's other functions and methods that share a
+/// name with a local function, a parameter or a property of the enclosing type
+/// gain no caller, and neither does a PHP method named by a bare call.
+#[test]
+fn local_function_calls_publish_edges_from_the_enclosing_function() {
+    for (path, source) in [
+        (
+            "run.kt",
+            "fun work() {}\nfun start() {}\nfun local() {}\nfun callback() {}\n\n\
+             fun run(callback: () -> Unit) {\n    fun local() {\n        work()\n        callback()\n    }\n    \
+             local()\n    start()\n}\n",
+        ),
+        (
+            "run.swift",
+            "func work() {}\nfunc start() {}\nfunc local() {}\nfunc callback() {}\n\n\
+             func run(callback: () -> Void) {\n    func local() {\n        work()\n        callback()\n    }\n    \
+             local()\n    start()\n}\n",
+        ),
+        (
+            "Run.scala",
+            "object Run {\n  def work(): Unit = {}\n  def start(): Unit = {}\n  def local(): Unit = {}\n  \
+             def callback(): Unit = {}\n\n  def run(callback: () => Unit): Unit = {\n    \
+             def local(): Unit = {\n      work()\n      callback()\n    }\n    local()\n    start()\n  }\n}\n",
+        ),
+        (
+            "run.php",
+            "<?php\nfunction work() {}\nfunction start() {}\nfunction callback() {}\n\
+             class Page {\n    public function local() {}\n    public function close() {}\n}\n\n\
+             function run() {\n    function local($callback) {\n        work();\n        $callback();\n    }\n    \
+             local('trim');\n    close();\n    start();\n}\n",
+        ),
+        (
+            "Page.kt",
+            "fun work() {}\nfun start() {}\nfun opened() {}\nfun saved() {}\n\n\
+             class Page(val opened: () -> Unit) {\n    val saved: () -> Unit = {}\n\n    \
+             fun run() {\n        fun local() {\n            work()\n            opened()\n            \
+             saved()\n        }\n        local()\n        start()\n    }\n}\n",
+        ),
+        (
+            "Page.swift",
+            "func work() {}\nfunc start() {}\nfunc opened() {}\nfunc saved() {}\n\n\
+             class Page {\n    let opened: () -> Void = {}\n    var saved: () -> Void = {}\n\n    \
+             func run() {\n        func local() {\n            work()\n            opened()\n            \
+             self.saved()\n        }\n        local()\n        start()\n    }\n}\n",
+        ),
+        (
+            "Inherited.swift",
+            "func work() {}\nfunc inherited() {}\n\
+             class Page: Base {\n    func start() {}\n    func run() {\n        \
+             func local() {\n            self.inherited()\n            // Start work.\n            work()\n        }\n        \
+             local()\n        x./* member */inherited().inherited()\n        self.start()\n    }\n}\n",
+        ),
+        (
+            "Page.scala",
+            "def work(): Unit = {}\ndef start(): Unit = {}\ndef opened(): Unit = {}\n\
+             def saved(): Unit = {}\n\n\
+             class Page(opened: () => Unit) {\n  val saved: () => Unit = () => ()\n\n  \
+             def run(): Unit = {\n    def local(): Unit = {\n      work()\n      opened()\n      \
+             saved()\n    }\n    local()\n    start()\n  }\n}\n",
+        ),
+    ] {
+        let files = [(path.to_owned(), source.to_owned())];
+        let changed = BTreeSet::from([path.to_owned()]);
+        let generation = cold_generation(
+            &applying_owner()
+                .build_and_publish(
+                    fixture_tree_request("local-function", 1, &files, &changed),
+                    &ActiveControl,
+                )
+                .expect("generation publishes"),
+        );
+        let symbols = &generation.symbols().symbols;
+        let name = |occurrence: &SymbolOccurrenceId| {
+            symbols
+                .iter()
+                .find(|symbol| &symbol.occurrence == occurrence)
+                .map(|symbol| symbol.simple_name.as_str())
+                .expect("endpoint symbol")
+        };
+        let calls = generation
+            .edges()
+            .iter()
+            .filter(|edge| edge.kind == RelationEdgeKindV1::Calls)
+            .map(|edge| {
+                let span = edge.evidence_span;
+                let site = &source[span.start_byte as usize..span.end_byte as usize];
+                (name(&edge.from_occurrence), name(&edge.to_occurrence), site)
+            })
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            calls,
+            BTreeSet::from([("run", "start", "start"), ("run", "work", "work")]),
+            "{path}"
+        );
+    }
 }

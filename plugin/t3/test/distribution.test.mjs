@@ -149,8 +149,8 @@ test('companion inspection checks SDK versions without activating the release', 
     return pinnedVariants({ directory, pin: sha256(bytes) });
   };
   assert.deepEqual((await inspect({}))[0].release, release);
-  await assert.rejects(inspect({ hostApiVersion: 'wrong' }), /different feature API version/);
-  await assert.rejects(inspect({ effectVersion: '9.5.4' }), /different Effect version/);
+  await assert.rejects(inspect({ hostApiVersion: 'wrong' }), /different version of T3 Code \(feature API\)/);
+  await assert.rejects(inspect({ effectVersion: '9.5.4' }), /different version of T3 Code \(Effect\)/);
 });
 
 test('a companion holds one release with distinct, explicit targets', () => {

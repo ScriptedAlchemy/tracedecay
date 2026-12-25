@@ -8,6 +8,7 @@ import type { Tag, WorldView } from './world.ts';
 import { v, walkableLayer } from './models.ts';
 import { requestLandmarkHeight, requestLandmarks } from './requestLandmarks.ts';
 
+export const streetNear = .055;
 const streetSpan = 68;
 const homeSpan = 40;
 const targetLift = .9;
@@ -48,7 +49,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
   let street: CameraPose | undefined, drawn: CameraPose | undefined;
   let transition: { from: CameraPose; start: number } | undefined;
   const target = v(), walker = v();
-  let width = 36, fit = 36, last = 0, previousTags = '';
+  let width = 36, fit = 36, limit = Infinity, last = 0, previousTags = '';
   let full = false, dirty = true;
   const picks: Tag[] = [];
   let level: WorldView['level'] = 'home';
@@ -119,6 +120,13 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
         !row.recorded?.includes(item.kind)) return gate.at;
     return stationAt(gate, item.kind);
   }
+  function onScreen(at: T.Vector3, camera: T.Camera) {
+    const p = at.clone();
+    p.y += 1;
+    p.project(camera);
+    const y = (1 - p.y) * canvas.clientHeight / 2;
+    return Math.abs(p.z) < 1 && Math.abs(p.x) <= 1 && y >= 52 && y <= canvas.clientHeight - 85;
+  }
   function pinPosition(rows: readonly Resident[]) {
     let first: T.Vector3 | undefined;
     for (const row of rows) {
@@ -134,11 +142,15 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     if (place.item.kind === 'pr') return boats.get(id);
     return flowers.get(id);
   }
+  // A panel can turn narrow after the visitor chose a span. Show what fits, and
+  // keep the choice for when the panel is wide again.
+  const shown = () => Math.min(width, limit);
   function frameTarget(aspect: number) {
     const size = bounds.getSize(v());
     // Keep distant pages streamed. Panning or visiting a street can reach any
     // surveyed address without loading the entire registry in a single draw.
-    fit = Math.min(Math.max(52, 74 * aspect), Math.max(size.x + 14, (size.z + 14) * aspect));
+    limit = Math.max(52, 74 * aspect);
+    fit = Math.min(limit, Math.max(size.x + 14, (size.z + 14) * aspect));
     if (!pending && !full) return;
     const request = pending ?? 'fit';
     pending = undefined;
@@ -203,15 +215,30 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     type LabelBounds = { x: number; y: number; half: number; top: number; bottom: number };
     const rects: LabelBounds[] = [];
     const requestPins = new Map<string, LabelBounds>();
-    function tag(key: string, at: T.Vector3, half: number, height = 1, offsets = [0]) {
+    // Matches the phone styles in Village.css. Two pins fit side by side at 390 px.
+    const foldedHalf = w < 500 ? 85 : 100;
+    let crowded = false;
+    /** Every place a folded pin can stand, nearest first. No two of them overlap. */
+    function berths(x: number, y: number, half: number, lower: number, upper: number) {
+      const left = half + 3, room = w - 2 * left;
+      const columns = Math.floor(room / (2 * half + 6)) + 1, rows = Math.floor((upper - lower) / 58) + 1;
+      return Array.from({ length: Math.max(0, columns * rows) }, (_, i): [number, number] => [
+        Math.round(columns === 1 ? w / 2 : left + (i % columns) * room / (columns - 1)),
+        lower + Math.floor(i / columns) * 58,
+      ]).sort((a, b) => Math.hypot(a[0] - x, a[1] - y) - Math.hypot(b[0] - x, b[1] - y));
+    }
+    function tag(key: string, at: T.Vector3, half: number, height = 1, offsets = [0], folded = false) {
       const p = at.clone();
       p.y += height;
       p.project(camera);
       if (Math.abs(p.z) >= 1) return;
-      const x = Math.round((1 + p.x) * w / 2), y = Math.round((1 - p.y) * h / 2);
+      let x = Math.round((1 + p.x) * w / 2);
+      const y = Math.round((1 - p.y) * h / 2);
       const request = key.startsWith('request:');
-      const attention = request || waiting.has(key);
+      const attention = request || folded || waiting.has(key);
       if (!key.startsWith('gate:') && !request) picks.push({ key, x, y });
+      // The wider folded pin slides in from an edge instead of losing its request.
+      if (folded && x >= 0 && x <= w) x = T.MathUtils.clamp(x, half + 3, w - half - 3);
       if (x < half + 3 || x > w - half - 3) return;
       // On a compact panel the title sits below the host header and the
       // dock can wrap. Keep the request and its resident label clear of both.
@@ -223,27 +250,45 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       const anchor = attention ? T.MathUtils.clamp(y, lower, upper) : y;
       const gap = 4;
       const marker = requestPins.get(key);
-      const positions = marker && Math.abs(x - marker.x) < marker.half + half + 5
-        ? [anchor, marker.bottom + gap + above, marker.top - gap - below]
-        : offsets.map(offset => anchor + offset);
-      for (const pin of positions) {
+      const positions = folded && crowded ? berths(x, anchor, half, lower, upper)
+        : (marker && Math.abs(x - marker.x) < marker.half + half + 5
+          ? [anchor, marker.bottom + gap + above, marker.top - gap - below]
+          : offsets.map(offset => anchor + offset)).map((pin): [number, number] => [x, pin]);
+      for (const [left, pin] of positions) {
         const top = pin - above, bottom = pin + below;
         if (pin < lower || pin > upper ||
-          rects.some(r => Math.abs(x - r.x) < r.half + half + 5 &&
+          rects.some(r => Math.abs(left - r.x) < r.half + half + 5 &&
             ((r !== marker && Math.abs(pin - r.y) < 44) || top < r.bottom + gap && r.top < bottom + gap))) continue;
-        tags.push({ key, x, y: pin });
-        const bounds = { x, y: pin, half, top, bottom };
+        tags.push({ key, x: left, y: pin });
+        const bounds = { x: left, y: pin, half, top, bottom };
         rects.push(bounds);
         return bounds;
       }
+      if (folded) crowded = true;
+    }
+    function tagStreets() {
+      const requests = (page: typeof pages[number]) => level === 'district' ? page.area.requests : page.requests;
+      for (const page of [...pages].sort((a, b) => requests(b) - requests(a))) {
+        if (level === 'district' && page.area.first !== page.index) continue;
+        const { rows } = level === 'district' ? page.area : page;
+        const waiting = stale || recording ? [] : rows.filter(row => row.requestIds?.length);
+        const at = waiting.map(row => resident(row.actor.id)).find(door => door && onScreen(door, camera))
+          ?? pinPosition(rows);
+        if (!at) continue;
+        if (waiting.length) tag('street:' + page.index, at, foldedHalf, 1, [0, 56, -76, 130], true);
+        else tag('street:' + page.index, at, 47);
+      }
     }
     const focused = gates.get(path);
-    if (focused && !visiting && !recording && focused.at.distanceTo(walker) < 1)
-      tag('gate:' + path, focused.at, 62, .1);
-    for (const [id, gate] of waiting) {
-      const marker = tag('request:' + id, gate.at, 22, requestLandmarkHeight, [0, -52, 80]);
-      if (marker) requestPins.set(id, marker);
+    function tagRequests() {
+      if (focused && !visiting && !recording && focused.at.distanceTo(walker) < 1)
+        tag('gate:' + path, focused.at, 62, .1);
+      for (const [id, gate] of waiting) {
+        const marker = tag('request:' + id, gate.at, 22, requestLandmarkHeight, [0, -52, 80]);
+        if (marker) requestPins.set(id, marker);
+      }
     }
+    tagRequests();
     if (visiting) {
       const at = workAt(visiting);
       if (at) tag('work:' + visiting, at, 39);
@@ -255,11 +300,14 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
           if (at && (!chosen || chosen === id)) tag(id, at, Math.min(w * .109, 72), 1.6, [0, -44, 44]);
         }
       } else {
-        const requests = (page: typeof pages[number]) => level === 'district' ? page.area.requests : page.requests;
-        for (const page of [...pages].sort((a, b) => requests(b) - requests(a))) {
-          if (level === 'district' && page.area.first !== page.index) continue;
-          const at = pinPosition(page.rows);
-          if (at) tag('street:' + page.index, at, 47);
+        tagStreets();
+        if (crowded) {
+          // A folded pin opens every request of its street, so it takes the
+          // room of single markers when both do not fit.
+          for (const list of [tags, rects, picks]) list.length = 0;
+          requestPins.clear();
+          tagStreets();
+          tagRequests();
         }
       }
       if (!chosen && !recording) {
@@ -315,7 +363,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     let radius = 0;
     if (active) {
       frameTarget(aspect);
-      radius = overview(camera, width);
+      radius = overview(camera, shown());
     } else {
       camera.position.copy(street.position);
       camera.quaternion.copy(street.rotation);
@@ -333,11 +381,16 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
         wake();
       }
     }
+    // A tall panel pulls the lens far enough back that a street-sized near
+    // plane can put the beach and the water in the same depth-buffer bin.
+    // Keep the first percent of the view distance clear on a settled map.
+    camera.near = active && !transition ? Math.max(streetNear, camera.position.distanceTo(target) / 100) : streetNear;
     camera.far = active || transition ? Math.max(145, camera.position.y + 2 * radius + 40) : 145;
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
     drawn = capture(camera);
-    level = width > streetSpan && pages.length > 12 ? 'district' : width > homeSpan && people.length > 12 ? 'street' : 'home';
+    const span = shown();
+    level = span > streetSpan && pages.length > 12 ? 'district' : span > homeSpan && people.length > 12 ? 'street' : 'home';
     const center = active ? target : walker;
     const nearby = people.flatMap(row => {
       const gate = doors.get(row.actor.id);
@@ -348,7 +401,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     if (residents?.draw(nearby, doors, cast, chosen, affected, dt, paused || stale)) wake();
     if (active) {
       project(camera, path, nearby.length);
-      canvas.dataset.span = width.toFixed(2);
+      canvas.dataset.span = span.toFixed(2);
       canvas.dataset.level = level;
       canvas.dataset.detail = String(nearby.length);
     }
@@ -387,22 +440,38 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       if (!part) return point;
     }
   }
+  function lensAt(from: T.PerspectiveCamera, span: number) {
+    const camera = new T.PerspectiveCamera().copy(from, false);
+    overview(camera, span);
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    return camera;
+  }
+  // A step or a terrace keeps the grade of the map. A hill or a valley carries
+  // the target along, or a close lens would end up in the ground or far above it.
+  // The target slides along the ray, so whatever is under the cursor stays there.
+  function settle(span: number, cursor = new T.Vector2()) {
+    const ground = terrainAt(new T.Raycaster(v(target.x, target.y + 200, target.z), v(0, -1, 0)));
+    if (!ground || !lens) return;
+    const camera = lensAt(lens, span), ray = new T.Raycaster();
+    ray.setFromCamera(cursor, camera);
+    const slack = (camera.position.y - target.y) / 4;
+    const y = T.MathUtils.clamp(target.y, ground.y + targetLift - slack, ground.y + targetLift + slack);
+    if (y !== target.y) target.addScaledVector(ray.ray.direction, (y - target.y) / ray.ray.direction.y);
+  }
   function zoom(factor: number, cursor?: T.Vector2) {
     if (!active) return;
-    const next = T.MathUtils.clamp(width / factor, 6, fit);
+    const current = shown();
+    const next = T.MathUtils.clamp(current / factor, 6, fit);
     if (next >= fit && !cursor) return reset();
-    if (next === width) return;
+    if (next === current) return;
     const ray = pointerRay(cursor);
     if (ray && cursor && lens) {
       const anchor = terrainAt(ray) ?? planeAt(ray, target.y);
       if (anchor) {
         // The pitch changes with the span. Translate the next lens until its
         // ray crosses the anchor's height at the same world point.
-        const camera = new T.PerspectiveCamera().copy(lens, false);
-        overview(camera, next);
-        camera.updateProjectionMatrix();
-        camera.updateMatrixWorld();
-        ray.setFromCamera(cursor, camera);
+        ray.setFromCamera(cursor, lensAt(lens, next));
         const hit = planeAt(ray, anchor.y);
         if (hit) {
           target.x += anchor.x - hit.x;
@@ -411,6 +480,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
         }
       }
     }
+    settle(next, cursor);
     full = false;
     pending = undefined;
     width = next;
@@ -438,6 +508,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
         pending = undefined;
         target.x = T.MathUtils.clamp(target.x + a.x - b.x, reach.min.x - 4, reach.max.x + 4);
         target.z = T.MathUtils.clamp(target.z + a.z - b.z, reach.min.z - 4, reach.max.z + 4);
+        settle(shown(), cursorAt(point.x, point.y));
         wake();
       }
     }

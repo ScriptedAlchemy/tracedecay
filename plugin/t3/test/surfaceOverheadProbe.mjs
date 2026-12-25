@@ -12,6 +12,8 @@ export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const linux = process.platform === 'linux';
 const darwin = process.platform === 'darwin';
 const ticks = linux ? Number(execFileSync('getconf', ['CLK_TCK'], { encoding: 'utf8' })) : 0;
+// Linux truncates user and system time to this step, separately for each process.
+export const cpuTickMs = linux ? 1000 / ticks : null;
 
 function proc(pid, name) {
   try {
@@ -142,7 +144,11 @@ export function processSnapshot(pid = process.pid, exclude = new Set()) {
 export const delta = (before, after) => {
   if (!before || !after) return null;
   const pids = snapshot => snapshot.children.map(child => child.pid).join(',');
+  // Children the root reaped, such as Git, leave the live tree. Without them a reader that
+  // runs Git itself looks cheaper than one whose worker does.
+  const total = snapshot => Number.isFinite(snapshot.childCpuMs) ? snapshot.tree.cpuMs + snapshot.childCpuMs : null;
   return { ...Object.fromEntries(counters.map(key => [key, after.tree[key] === null ? null : after.tree[key] - before.tree[key]])),
+    totalCpuMs: total(before) === null || total(after) === null ? null : total(after) - total(before),
     selfCpuMs: after.cpuMs - before.cpuMs, processesChanged: pids(before) !== pids(after) };
 };
 

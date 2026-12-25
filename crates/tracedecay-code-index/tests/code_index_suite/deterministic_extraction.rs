@@ -3,7 +3,9 @@ use tracedecay_code_index::extract::{
     TreeSitterExtractor,
 };
 
-use crate::support::{RUST_SOURCE, rust_descriptor, validated_rust_file};
+use crate::support::{
+    RUST_SOURCE, rust_descriptor, rust_source_with_unsupported_tail, validated_rust_file,
+};
 use tracedecay_code_index::extract::{ExtractionFailureV1, ParseOutcomeV1};
 
 struct AlwaysCancelled;
@@ -30,7 +32,7 @@ fn extraction_reports_cancellation_after_intake() {
 fn extraction_caps_large_sources_as_partial_evidence() {
     let extractor = TreeSitterExtractor::new();
     let descriptor = rust_descriptor();
-    let source = RUST_SOURCE.repeat((MAX_EXTRACTION_SOURCE_BYTES / RUST_SOURCE.len()) + 2);
+    let source = rust_source_with_unsupported_tail();
     let file = validated_rust_file(source.as_bytes());
 
     let extraction = extractor
@@ -43,6 +45,11 @@ fn extraction_caps_large_sources_as_partial_evidence() {
         ParseOutcomeV1::Partial { reason } if reason.contains("source byte cap")
     ));
     assert_eq!(batch.parsed_ranges.len(), 1);
+    assert_eq!(
+        batch.coverage.parsed_bytes,
+        MAX_EXTRACTION_SOURCE_BYTES as u64
+    );
+    assert!(batch.coverage.symbols_extracted > 0);
     assert_eq!(batch.unsupported_ranges.len(), 1);
     assert_eq!(
         batch.parsed_ranges[0].end_byte,
@@ -53,4 +60,22 @@ fn extraction_caps_large_sources_as_partial_evidence() {
         batch.coverage.parsed_bytes + batch.coverage.unsupported_bytes,
         source.len() as u64
     );
+}
+
+#[test]
+fn exceeding_the_facts_budget_withholds_even_a_capped_prefix() {
+    let source = RUST_SOURCE.repeat((MAX_EXTRACTION_SOURCE_BYTES / RUST_SOURCE.len()) + 2);
+    let file = validated_rust_file(source.as_bytes());
+    let extraction = TreeSitterExtractor::new()
+        .extract(&file, &rust_descriptor(), &NeverCancelled)
+        .expect("bounded extraction succeeds");
+    let batch = extraction.batch();
+    assert!(matches!(
+        &batch.parse_outcome,
+        ParseOutcomeV1::NotRead { reason } if reason.contains("facts")
+    ));
+    assert!(batch.parsed_ranges.is_empty());
+    assert_eq!(batch.coverage.unsupported_bytes, source.len() as u64);
+    assert_eq!(batch.coverage.symbols_extracted, 0);
+    assert_eq!(batch.coverage.relations_extracted, 0);
 }

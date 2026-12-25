@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, realpath, rename, rm } from 'node:fs/promises';
+import { lstat, mkdir, open, rename, rm } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import type * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
+import { physicalPath } from '../core/checkoutRoot.ts';
 import { FileSink, FileWriteFailure } from './contracts.ts';
 import { sha256 } from './receipt.ts';
 
@@ -34,7 +35,7 @@ export function makeFileSink(root: string): Context.Service.Shape<typeof FileSin
     if (!segments) return yield* notStarted('unsafe-path');
     const base = yield* io('root-unavailable', async () => {
       await mkdir(root, { recursive: true, mode: 0o700 });
-      return realpath(root);
+      return physicalPath(root);
     });
     let directory = base;
     for (const segment of segments.slice(0, -1)) {

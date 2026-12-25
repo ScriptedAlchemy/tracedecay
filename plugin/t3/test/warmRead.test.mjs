@@ -5,7 +5,7 @@ import fsp from 'node:fs/promises';
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { nativeAddon } from './engineResources.mjs';
 
@@ -24,7 +24,7 @@ const execute = childProcess.execFile;
 let duringCheckout;
 function gitExec(...args) {
   const child = execute(...args);
-  if (args[0] === 'git' && args[1].includes('--show-toplevel')) duringCheckout?.();
+  if (['git', 'git.exe'].includes(basename(args[0]).toLowerCase()) && args[1].includes('--show-toplevel')) duringCheckout?.();
   return child;
 }
 childProcess.execFile = gitExec;

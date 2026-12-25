@@ -278,8 +278,12 @@ runner's PATH. The smoke submits symbol and search queries to two
 synthetic Git repositories concurrently over `query-v1`. The workers
 share a read-only stage and use separate homes. The receipt records the
 inventory, descriptor, companion pin, runtime versions and both verified source
-digests. Every target requires both queries and the project isolation check.
-Run the smoke again for receipts that lack search or isolation evidence.
+digests. In the checkout fixture, an impact query for `total` must also find
+the call from `checkout` in the same verified source. Both projects report
+`firstReplyMs` from worker launch through the first complete symbol reply and
+`ms` through the full batch and worker exit. The installed host test measures
+activation separately. Run the smoke again for receipts that lack impact,
+first-reply timing, search or isolation evidence.
 
 Before publishing, check each advertised runtime against the receipts from trusted runners.
 
@@ -303,25 +307,60 @@ to repeat the smoke with corrupted-copy refusals.
 
 ## Stage a verified hosted release
 
-Run **TraceDecay T3 remotes** from `master` in `ScriptedAlchemy/tracedecay`.
-The assembly job requires the same attempt's macOS arm64, Linux x64 glibc and
-Windows x64 jobs. Re-run all three producers and assembly together after a
-failed attempt. The producers come from the same TraceDecay commit and T3 SDK
-revision. Node and Electron must match T3's declared versions. Each receipt
-binds its original target manifest to the exact inventory, descriptor and
-native resources. Search and symbols must succeed in two isolated projects.
-The macOS job also runs the installed T3 host and browser journeys, including
-keyboard and touch. Linux and Windows install the selected inventory from the
-local source directory and repeat the native smoke on the result. Those
-runners keep network access and do not restart T3, so their jobs do not show
-offline installation or offline restart. Native checks on those runners cover
-the worker running under Electron. They do not launch or render a signed
-Desktop app.
+Run **TraceDecay T3 remotes** from `master` in `ScriptedAlchemy/tracedecay`. The
+assembly job requires the same attempt's macOS arm64, Linux x64 glibc and
+Windows x64 producers, and both **Installed T3 companion without network** jobs.
+Re-run all jobs together after a failed attempt. The producers come from the
+same TraceDecay commit and T3 SDK revision. Node and Electron must match T3's
+declared versions. Each receipt binds its original target manifest to the exact
+inventory, descriptor and native resources. Search and symbols must succeed in
+two isolated projects, and the first must verify the expected caller. The macOS job also runs the installed T3 host and browser
+journeys, including keyboard and touch. Linux and Windows install the selected
+inventory from the local source directory and repeat the native smoke on the
+result. Those producer jobs keep network access and restart nothing. Their
+native checks cover the worker running under Electron. They do not launch or
+render a signed Desktop app.
 
-Download the candidate from the successful assembly job for that run and
-attempt. Keep the source revision, SDK revision, runtime receipts, and
-assembled bytes together for recovery. The artifact is a staging input. Keep
-its reviewed companion SHA-256 in the publisher's authenticated release record.
+The **Installed T3 companion without network** jobs cover offline installation
+and restart on Linux x64 glibc and Windows x64. Each starts on a new runner and
+has no engine build of its own. In a release run it downloads the same artifact
+that assembly consumes. `.github/tools/remote-canary/offline.sh` then limits
+network access, and the limit differs by target:
+
+- On Linux the command and all its child processes run in a network namespace
+  that has only loopback.
+- On Windows a firewall rule blocks outbound traffic from the Node executable
+  only. That covers the T3 CLI, the runtime host and the engine worker. Git and
+  every other program keep their access, so a Windows pass does not show that
+  the whole machine worked offline.
+
+The script fails unless a connection to one address works before the block and
+every attempt fails inside it. Only the connection before the block is retried
+after a failure.
+
+The T3 CLI, run from source, recovers an interrupted install. Each restart is a
+new Node process that loads T3's feature runtime from source over the same
+profile and database. The installer test shuts down the companion's publisher
+before its last restart. Other tests check that projects and checkouts stay
+apart. This runtime host is not the full T3 server. The jobs do not start that
+server, connect a client to it or start a Desktop app. They read no published
+package and upgrade no earlier release.
+
+**T3 companion release** reads the jobs of the chosen run's latest attempt and
+refuses the candidate unless both offline jobs succeeded there. A successful run
+from before those jobs existed is refused. `stage` and `verify-hosted` cannot
+see Actions jobs, so check them yourself before staging a candidate by hand:
+
+```sh
+gh api "repos/ScriptedAlchemy/tracedecay/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+  --jq '.jobs[] | select(.name | startswith("Installed T3 companion")) | [.name, .conclusion] | @tsv'
+```
+
+Expect one `success` line each for `linux-x64-glibc` and `win32-x64`. Download
+the candidate from the successful assembly job for that run and attempt. Keep
+the source revision, SDK revision, runtime receipts, and assembled bytes
+together for recovery. The artifact is a staging input. Keep its reviewed
+companion SHA-256 in the publisher's authenticated release record.
 
 Three checks have different authority:
 
@@ -388,7 +427,7 @@ Each entry names the release ID, the TraceDecay commit, the companion SHA-256
 and the npm integrity of each package. An entry on `master` authorizes those
 bytes and no others. The registry is not a source of pins.
 
-Release `tracedecay-v41` is version `41.0.0` of these packages:
+Release `tracedecay-v42` is version `42.0.0` of these packages:
 
 | Host | Package |
 | --- | --- |
@@ -401,12 +440,14 @@ only its own target's files. npm never lets a published version change and
 records which workflow run built it. Packing the same candidate again with the
 same npm gives the same bytes. If they differ, publication stops.
 
-1. Dispatch **TraceDecay T3 remotes** on `master`. Wait for all four jobs. This
-   uploads Actions artifacts, which anyone signed in to GitHub can download.
+1. Dispatch **TraceDecay T3 remotes** on `master`. Wait for all six jobs:
+   three producers, two offline installs and the assembly. This uploads Actions
+   artifacts, which anyone signed in to GitHub can download.
 2. Dispatch **T3 companion release** with that commit, the run ID and
-   `mode: dry-run`. It merges the three targets, checks every Node and Electron
-   receipt, packs the npm packages and rehearses them on each target. It
-   publishes nothing. The run summary shows the pin entry.
+   `mode: dry-run`. It requires both offline jobs in that run, merges the three
+   targets, checks every Node and Electron receipt, packs the npm packages and
+   rehearses them on each target. It publishes nothing. The run summary shows
+   the pin entry.
 3. Commit that entry to the end of `companion-pins.json` through a reviewed
    pull request. The file is public from then on.
 4. Dispatch the workflow again with the same commit and run ID and
@@ -432,8 +473,8 @@ reviewed entry. Both forms below work with current T3.
 Unpack the package for the T3 server's platform and pass the directory:
 
 ```sh
-npm pack @tracedecay/t3-companion-darwin-arm64@41.0.0
-tar -xzf tracedecay-t3-companion-darwin-arm64-41.0.0.tgz
+npm pack @tracedecay/t3-companion-darwin-arm64@42.0.0
+tar -xzf tracedecay-t3-companion-darwin-arm64-42.0.0.tgz
 t3 plugins feature enable ./package --manifest-sha256 "$PIN"
 ```
 
@@ -442,7 +483,7 @@ without redirects. T3 checks every file against the pin, so the mirror cannot
 change what it installs, only fail to serve it:
 
 ```sh
-t3 plugins feature enable https://cdn.jsdelivr.net/npm/@tracedecay/t3-companion-darwin-arm64@41.0.0/ \
+t3 plugins feature enable https://cdn.jsdelivr.net/npm/@tracedecay/t3-companion-darwin-arm64@42.0.0/ \
   --manifest-sha256 "$PIN"
 ```
 

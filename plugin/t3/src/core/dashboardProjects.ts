@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, open, realpath } from 'node:fs/promises';
-import { basename, isAbsolute, join, resolve } from 'node:path';
+import { lstat, open } from 'node:fs/promises';
+import { basename, isAbsolute, join, resolve, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { physicalPath } from './checkoutRoot.ts';
 import { checkoutMembers, folderCensus, proveMember, submodulePaths, withheldCheckouts, type MemberRow } from './memberCheckouts.mjs';
 import { checkoutIdentity, queryCheckout, type CheckoutIdentity } from './standaloneIdentity.ts';
 
@@ -33,6 +34,8 @@ type Entry = { readonly place: Place; readonly grant: string | null; readonly wi
 /** The granted folder a member was found through. Its `t3.json` says what stays closed. */
 const projectOf = (entry: Entry): string => entry.within ? projectOf(entry.within) : entry.place.root;
 
+const holds = (folder: string, path: string) => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
+
 /** As many member checkouts as one hosted project can have. */
 const maxListed = 128;
 
@@ -53,7 +56,7 @@ const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(va
 // A folder without Git is known by its physical directory, as a checkout is.
 const folderPlace = (named: string) => Effect.tryPromise({
   try: async (): Promise<Place | null> => {
-    const root = await realpath(resolve(named));
+    const root = await physicalPath(resolve(named));
     const { dev, ino, birthtimeNs } = await lstat(root, { bigint: true });
     if (await lstat(join(root, '.git')).catch((error: { code?: unknown }) => {
       if (error.code === 'ENOENT') return null;
@@ -105,6 +108,26 @@ export const openDashboardProjects = Effect.fn('TraceDecay.openDashboardProjects
   }
   const granted = [...entries.values()];
 
+  // An archived path need not exist. Its normalized spelling stands for it then.
+  const physicalRoot = (root: string) => Effect.promise(() => physicalPath(root).catch(() => resolve(root)));
+  const launched = yield* Effect.forEach(original, row => Effect.map(physicalRoot(row.root), root => ({ ...row, physical: root })));
+  // A withdrawn root closes every checkout in it, or a wider grant would find
+  // them again. Roots archived at launch, or granted then and since removed, stay
+  // closed until the next launch, both where they stood and where they lead now.
+  // A root above the granted `project` closes nothing: the narrower grant wins.
+  const closedBy = Effect.fn('TraceDecay.closedDashboardRoots')(function* (rows: Effect.Success<typeof readRegistry>) {
+    const current = new Set(rows.filter(row => row.state === 'active').map(row => row.root));
+    const gone = launched.filter(row => row.state === 'archived' || !current.has(row.root));
+    const named = new Set([...gone, ...rows.filter(row => row.state === 'archived')].map(row => row.root));
+    const roots = new Set([...gone.map(row => row.physical), ...yield* Effect.forEach(named, physicalRoot)]);
+    // Each granted folder discovers its own descendants. A wider grant must
+    // not claim them first, even when both folders are currently active.
+    // A checkout that replaced a granted one needs a new launch too.
+    return (project: string, root: string) => launched.some(row => row.physical === root)
+      || granted.some(({ place }) => place.root !== project && holds(project, place.root) && holds(place.root, root))
+      || [...roots].some(folder => holds(project, folder) && holds(folder, root));
+  });
+
   // The file may withdraw a grant from this listener. A newly added path or a
   // replacement checkout can gain access only on an explicit new launch.
   const active = readRegistry.pipe(Effect.map(rows => new Set(rows.filter(row => row.state === 'active').map(row => row.root))));
@@ -120,6 +143,8 @@ export const openDashboardProjects = Effect.fn('TraceDecay.openDashboardProjects
       if (entry.submodule && !(yield* submodulePaths(within.place.root).pipe(Effect.mapError(denied))).has(path)) return yield* denied();
       const { checkout } = yield* proveMember(within.place.root, path).pipe(Effect.mapError(denied));
       if (checkout?.checkoutId !== place.checkoutId) return yield* denied();
+      // Last, because the file can change while Git answers.
+      if ((yield* readRegistry.pipe(Effect.flatMap(closedBy), Effect.mapError(denied)))(projectOf(within), place.root)) return yield* denied();
       return;
     }
     const named = grant ?? place.root;
@@ -150,32 +175,45 @@ export const openDashboardProjects = Effect.fn('TraceDecay.openDashboardProjects
     const seen = new Set<string>();
     const queue: Entry[] = [];
     const admit = (entry: Entry) => {
-      const { place: { root, projectId, checkoutId, git }, grant, within, path } = entry;
-      if (seen.has(checkoutId)) return;
-      seen.add(checkoutId);
+      if (seen.has(entry.place.checkoutId)) return;
+      seen.add(entry.place.checkoutId);
       queue.push(entry);
-      listed.push({ projectId, checkoutId, label: basename(root), primary: grant === null && !within, git,
-        ...(within && path !== undefined && { within: within.place.checkoutId, path }) });
     };
     const present = yield* Effect.forEach(granted, entry => verify(entry).pipe(Effect.as(true), Effect.orElseSucceed(() => false)), { concurrency: 4 });
     granted.forEach((entry, i) => { if (present[i]) admit(entry); });
+    const closed = yield* readRegistry.pipe(Effect.flatMap(closedBy), Effect.orElseSucceed(() => null));
     let room = maxListed;
     for (const within of queue) {
+      if (!closed) break;
       const { root, git } = within.place;
-      const rows = yield* withheldCheckouts(projectOf(within)).pipe(
+      const project = projectOf(within);
+      const rows = yield* withheldCheckouts(project).pipe(
+        Effect.map(ignored => (path: string) => closed(project, path) || ignored(path)),
         Effect.flatMap((withheld): Effect.Effect<{ readonly rows: readonly MemberRow[] }, Error> =>
           git ? checkoutMembers(root, withheld) : folderCensus(root, withheld)),
         Effect.map(found => found.rows),
         Effect.orElseSucceed(() => []));
       for (const { path, kind, checkout } of rows) {
-        if (!checkout || seen.has(checkout.checkoutId) || room-- <= 0) continue;
+        if (!checkout || closed(project, checkout.root) || seen.has(checkout.checkoutId) || room-- <= 0) continue;
         const place = { root: checkout.root, projectId: checkout.projectId, checkoutId: checkout.checkoutId, commonDirectory: checkout.commonDirectory, git: true };
         const entry = { place, grant: null, within, path, submodule: kind === 'submodule' };
-        const recorded = yield* remember(place, projectOf(within), true).pipe(Effect.as(true), Effect.orElseSucceed(() => false));
+        const recorded = yield* remember(place, project, true).pipe(Effect.as(true), Effect.orElseSucceed(() => false));
         if (!recorded) continue;
         entries.set(place.checkoutId, entry);
         admit(entry);
       }
+    }
+    // Discovery can take several Git calls. Apply one final registry snapshot
+    // to each grant and its descendants before returning any labels or paths.
+    const rows = yield* readRegistry.pipe(Effect.orElseSucceed(() => null));
+    const closedNow = rows && (yield* closedBy(rows));
+    const visible = new Set<string>();
+    for (const { place: { root, projectId, checkoutId, git }, grant, within, path } of queue) {
+      if (within && (!visible.has(within.place.checkoutId) || !closedNow || closedNow(projectOf(within), root))) continue;
+      if (grant !== null && !rows?.some(record => record.root === grant && record.state === 'active')) continue;
+      visible.add(checkoutId);
+      listed.push({ projectId, checkoutId, label: basename(root), primary: grant === null && !within, git,
+        ...(within && path !== undefined && { within: within.place.checkoutId, path }) });
     }
     return listed;
   });

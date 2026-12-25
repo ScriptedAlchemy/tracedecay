@@ -2,17 +2,26 @@ import assert from 'node:assert/strict';
 import { execFileSync, fork } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { enableCompileCache, flushCompileCache } from 'node:module';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import * as Context from 'effect/Context';
+import * as DateTime from 'effect/DateTime';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Layer from 'effect/Layer';
+import { decisionCurationDomain, decisionFeedbackCollection, recordDecisionFeedback } from '../src/curation/definition.ts';
+import { readDecisions } from '../src/decisionSearchDefinition.ts';
+import { decisionDomain, decisions, remember, retract } from '../src/impact.ts';
+import { hostedSummaryStorage } from '../src/lcm/hosted.ts';
+import { configureHostedSummary, hostedSummaryDomain, hostedSummaryHistoryDefinition } from '../src/lcm/hostedDefinition.ts';
 import { openPanel } from './openPanel.mjs';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import { generationWorker } from './generationFixture.mjs';
 import { installedTest } from './installedRestart.mjs';
+import { answer, exchange, modelSelection, question } from './summaryExchange.mjs';
 
 const test = installedTest(import.meta.filename);
 const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
@@ -22,9 +31,12 @@ const projectIds = [a, b, c];
 const moved = 'moved';
 const stable = 'stable';
 const adoptee = 'adoptee';
+const summarized = 'summarized';
+const statement = 'The decision stays in a persistent store.';
 const path = 'src/library.ts';
 const note = 'Keep this independent decision through worker recovery.';
-const changed = Array.from({ length: 64 }, (_, i) => 'changed-' + i);
+const erasedNote = 'Erase this independent decision before worker recovery.';
+const changed = ['changed-owner', 'changed-message'];
 const scope = (host, projectId, threadId) => ({ environmentId: host.environmentId, projectId, threadId });
 const git = (cwd, ...args) => execFileSync('git', args, {
   cwd, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
@@ -46,6 +58,108 @@ function readRecords(root, projectId, collection = 'execution') {
     db.close();
   }
 }
+
+// Rows and collection revisions that no index or feed recovery may touch.
+function readDurable(root, projectId) {
+  const db = new DatabaseSync(join(root, 'host.sqlite'), { readOnly: true });
+  const all = statement => db.prepare(statement).all(pluginId, projectId).map(row => ({ ...row }));
+  try {
+    return {
+      collections: all(`SELECT collection_id, revision, schema_version FROM plugin_project_collections
+        WHERE plugin_id = ? AND project_id = ? AND collection_id IN ('decision-feedback', 'decisions', 'summaries') ORDER BY collection_id`),
+      records: all(`SELECT collection_id, record_key, schema_version, value_json FROM plugin_project_records
+        WHERE plugin_id = ? AND project_id = ? AND collection_id IN ('decision-feedback', 'decisions', 'summaries')
+        ORDER BY collection_id, record_key`),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+// Every ordinary and shadow table, so a copy outside the decision collection also counts.
+function containsErasedNote(root) {
+  // FTS5 tombstone IDs exceed Number.MAX_SAFE_INTEGER after a message deletion.
+  const db = new DatabaseSync(join(root, 'host.sqlite'), { readOnly: true, readBigInts: true });
+  try {
+    const tables = db.prepare("SELECT name FROM pragma_table_list WHERE schema = 'main' AND type IN ('table', 'shadow')").all();
+    for (const { name } of tables) {
+      const rows = db.prepare(`SELECT * FROM main."${name.replaceAll('"', '""')}"`).iterate();
+      for (const row of rows) {
+        for (const value of Object.values(row)) {
+          if (typeof value === 'string' && value.includes(erasedNote)) return true;
+          if (value instanceof Uint8Array && Buffer.from(value).includes(erasedNote)) return true;
+        }
+      }
+    }
+    return false;
+  } finally {
+    db.close();
+  }
+}
+
+// The cleared vote and the source tombstone outlive the decision. Its text must not.
+function verifyErasure(root) {
+  assert.ok(!containsErasedNote(root), 'the retracted note must stay erased from host storage');
+  assert.deepEqual(Object.values(readRecords(root, b, decisions.localId)).map(row => row.note), [note]);
+  assert.deepEqual(Object.values(readRecords(root, b, decisionFeedbackCollection.localId))
+    .map(row => [row.decisionRevision, row.feedbackRevision, row.verdict]), [[2, 2, null]]);
+  const db = new DatabaseSync(join(root, 'host.sqlite'), { readOnly: true });
+  try {
+    assert.deepEqual(db.prepare('SELECT DISTINCT source_id FROM plugin_context_source_tombstones WHERE project_id = ?')
+      .all(b).map(row => row.source_id), ['decisions/2']);
+  } finally {
+    db.close();
+  }
+}
+
+// Save a second decision, vote on it, clear the vote, then retract it. A later process
+// repeats the same commands and must get the original receipts without writing again.
+const eraseDecision = (host, runtime, release, root, { digest, worktree }, replayed) => Effect.gen(function* () {
+  const domain = yield* host.Domain.DomainCommit;
+  const vote = { path, digest, worktree, decisionRevision: 2 };
+  const commands = [
+    [decisionDomain, remember, { path, digest, worktree, note: erasedNote, projectRevision: 1 }, { decisionRevision: 2 }],
+    ...['unhelpful', null].map((verdict, feedbackRevision) => [decisionCurationDomain, recordDecisionFeedback,
+      { ...vote, feedbackRevision, verdict }, { decisionRevision: 2, feedbackRevision: feedbackRevision + 1, verdict }]),
+    [decisionDomain, retract, { path, revision: 2, projectRevision: 2 }, { projectRevision: 3 }],
+  ];
+  for (const [index, [{ localId: domainId }, command, input, value]] of commands.entries()) {
+    if (!replayed && command === retract)
+      assert.ok(containsErasedNote(root), 'the note must be observable before its retraction');
+    const receipt = yield* domain.execute({
+      pluginId, releaseId: release.releaseId, hostApiVersion: release.hostApiVersion, scope: scope(host, b, adoptee),
+      generation: runtime.catalog[0].generation, domainId, commandName: command.localId, commandVersion: command.version,
+      commandId: 'recovery-erasure-' + index, requestId: (replayed ? 'erasure-retry-' : 'erasure-') + index, input,
+    }, host.principal);
+    assert.deepEqual([receipt.replayed, receipt.value], [replayed, value], command.localId);
+  }
+});
+
+// Two ordered citations, committed through T3's own project storage and receipts.
+const saveSummary = host => Effect.gen(function* () {
+  const owner = scope(host, b, adoptee);
+  const digest = character => character.repeat(64);
+  const citation = (role, ordinal) => ({
+    key: digest(String(ordinal)), itemId: role + '-item', runId: 'summary-run', nodeId: null, ordinal,
+    digest: digest('d'), start: 0, end: 10, messageId: role + '-message', role,
+    provenance: role === 'user' ? 'web' : 'provider',
+  });
+  const sources = [citation('user', 1), citation('assistant', 2)];
+  const value = {
+    status: 'published', policyVersion: 2, scope: owner, checkout: digest('a'), interval: digest('b'),
+    revision: digest('c'), runId: 'summary-run', ordinal: 1, modelSelection: { instanceId: 'fixture', model: 'simulated' },
+    sources, coverage: { omittedMessages: 0, clippedMessages: 0, excludedMessages: 0, otherItems: 0 }, verbatim: true,
+    statements: [{ text: 'Recovery keeps this summary.', sourceKeys: sources.map(source => source.key) }],
+  };
+  const storage = (yield* host.Storage.FeatureProjectStorageStore).bind({
+    pluginId, environmentId: host.environmentId, isCurrent: () => true, collections: [hostedSummaryStorage],
+  });
+  yield* storage.compileWrites([{
+    collectionId: 'summaries', mutationId: 'recovery-summary', expectedRevision: 0,
+    changes: [{ type: 'put', key: 'run/recovery', value }],
+  }], { scope: owner, commandId: 'recovery-summary', isCurrent: () => true,
+    source: { type: 'command', domainId: 'summary', sessionId: 'fixture' } });
+});
 
 function verifyPublication(root, snapshot) {
   const db = new DatabaseSync(join(root, 'host.sqlite'), { readOnly: true });
@@ -95,7 +209,7 @@ function monitorWorker({ awaitChange, checkpointHeld, pages = [] }) {
                     removal: page.items.find(item => item.threadId === moved && item.membership === 'removed')?.sequence ?? null,
                   });
                 }))),
-                awaitChange: cursor => awaitChange(binding.projectId, cursor, evidence.awaitChange(cursor)),
+                awaitChange: cursor => awaitChange(binding.projectId, cursor, evidence.awaitChange(cursor), context),
               };
             },
           },
@@ -118,7 +232,53 @@ function monitorWorker({ awaitChange, checkpointHeld, pages = [] }) {
     }));
 }
 
+const invoker = (host, runtime, release, prefix) => {
+  let sequence = 0;
+  return (operationId, requestScope, input) => runtime.invoke({
+    pluginId, releaseId: release.releaseId, hostApiVersion: release.hostApiVersion,
+    generation: runtime.catalog[0].generation, operationId, operationVersion: '1',
+    requestId: prefix + '-' + ++sequence, scope: requestScope, input, deadlineMs: 30_000,
+  }, host.principal).pipe(Effect.map(result => result.value));
+};
+// Expansion rereads every cited message from T3 and checks it against the saved digests.
+const expandSummary = (host, invoke) => invoke(hostedSummaryHistoryDefinition.localId, scope(host, b, summarized),
+  { runId: exchange(summarized, 1, DateTime.makeUnsafe(0)).started.runId });
+const report = value => Effect.promise(() => new Promise((resolve, reject) =>
+  process.send(value, error => error ? reject(error) : resolve())));
+
+// The installed plugin publishes this summary itself. Only the model's answer is simulated.
+// Project workers stay off, so the seed process still makes the first feed checkpoint.
+async function publishSummary(root) {
+  const release = await installedRelease();
+  const host = await fixtureHost(undefined, b, release, root, (infrastructure, { FeatureProjectWorkers }) =>
+    Layer.effectContext(Effect.map(Layer.build(infrastructure), context =>
+      Context.add(context, FeatureProjectWorkers, { register: () => Effect.void, statuses: () => [] }))));
+  const drain = await generationWorker(modelSelection.instanceId, ({ prompt }) => Effect.sync(() => ({
+    statements: [{ text: statement, sourceKeys: JSON.parse(prompt.split('\n')[1]).map(source => source.key) }],
+  })));
+  await host.run(Effect.gen(function* () {
+    const runtime = yield* host.Runtime.FeatureRuntime;
+    assert.equal(runtime.catalog[0]?.available, true);
+    yield* (yield* host.Domain.DomainCommit).execute({
+      pluginId, releaseId: release.releaseId, hostApiVersion: release.hostApiVersion, scope: scope(host, b, summarized),
+      generation: runtime.catalog[0].generation, domainId: hostedSummaryDomain.localId,
+      commandName: configureHostedSummary.localId, commandVersion: configureHostedSummary.version,
+      commandId: 'recovery-opt-in', requestId: 'recovery-opt-in', input: { enabled: true, modelSelection },
+    }, host.principal);
+    const startedAt = yield* DateTime.now;
+    const turn = exchange(summarized, 1, startedAt);
+    const sink = yield* host.Sink.EventSinkV2;
+    yield* sink.write({ events: [turn.started] });
+    yield* sink.write({ events: turn.terminal });
+    assert.equal(yield* drain, 1);
+    yield* report({ startedAt: DateTime.formatIso(startedAt),
+      expanded: yield* expandSummary(host, invoker(host, runtime, release, 'publish')) });
+  }));
+}
+
 async function child(root, mode) {
+  if (mode === 'publish') return publishSummary(root);
+  const { OrchestrationEventStore } = await serverImports().load('persistence/OrchestrationEventStore');
   const release = await installedRelease();
   const channels = await Effect.runPromise(Effect.forEach(projectIds, () => Deferred.make()));
   const ready = new Map(projectIds.map((id, index) => [id, channels[index]]));
@@ -127,18 +287,19 @@ async function child(root, mode) {
   const host = await fixtureHost(undefined, b, release, root, monitorWorker({
     pages,
     checkpointHeld: mode === 'interrupt' ? held : undefined,
-    awaitChange: (projectId, cursor, wait) => Deferred.succeed(ready.get(projectId), cursor).pipe(Effect.andThen(wait)),
+    awaitChange: (projectId, cursor, wait, context) => Effect.gen(function* () {
+      // A page with removals can still carry the old prune floor. T3 rejects that
+      // wait, so only the worker's next, rebuilt checkpoint is ready to inspect.
+      const floor = yield* Context.get(context, OrchestrationEventStore).prunedThroughSequence;
+      if (JSON.parse(cursor).prunedThrough === floor) yield* Deferred.succeed(ready.get(projectId), cursor);
+      return yield* wait;
+    }),
   }));
   await host.run(Effect.gen(function* () {
     const runtime = yield* host.Runtime.FeatureRuntime;
     const workers = yield* host.Workers.FeatureProjectWorkers;
     assert.equal(runtime.catalog[0]?.available, true);
-    let sequence = 0;
-    const invoke = (operationId, requestScope, input) => runtime.invoke({
-      pluginId, releaseId: release.releaseId, hostApiVersion: release.hostApiVersion,
-      generation: runtime.catalog[0].generation, operationId, operationVersion: '1',
-      requestId: mode + '-' + ++sequence, scope: requestScope, input, deadlineMs: 30_000,
-    }, host.principal).pipe(Effect.map(result => result.value));
+    const invoke = invoker(host, runtime, release, mode);
 
     yield* Deferred.await(ready.get(a));
     yield* Deferred.await(ready.get(c));
@@ -152,26 +313,40 @@ async function child(root, mode) {
     assert.ok(result.index.generation > 0, JSON.stringify(result.index));
     const impact = yield* invoke('impact', owner, { path });
     if (mode === 'seed') {
-      const remember = release.domains.find(domain => domain.localId === 'knowledge').commands
-        .find(command => command.localId === 'remember');
       yield* (yield* host.Domain.DomainCommit).execute({
         pluginId, releaseId: release.releaseId, hostApiVersion: release.hostApiVersion, scope: owner,
         generation: runtime.catalog[0].generation, domainId: 'knowledge', commandName: 'remember',
         commandVersion: remember.version, commandId: 'recovery-remember', requestId: 'recovery-save',
         input: { path, note, digest: impact.analysis.digest, worktree: impact.analysis.worktree, projectRevision: 0 },
       }, host.principal);
+      yield* eraseDecision(host, runtime, release, root, impact.analysis, false);
     } else {
-      assert.equal(impact.decisions[0]?.note, note);
+      assert.deepEqual(impact.decisions.map(item => item.note), [note]);
     }
+    if (mode === 'recover' || mode === 'clean') {
+      const [vote] = Object.values(readRecords(root, b, decisionFeedbackCollection.localId));
+      yield* eraseDecision(host, runtime, release, root, vote, true);
+      // Both notes match these words, so only the retraction keeps the second out.
+      for (const [input, notes] of [
+        [{ path, query: 'independent decision worker recovery' }, [note]], [{ path, revision: 2 }, []],
+      ]) {
+        const found = yield* invoke(readDecisions.localId, owner, input);
+        assert.equal(found.state, 'ready');
+        assert.equal(found.projectRevision, 3);
+        assert.deepEqual(found.decisions.map(item => item.note), notes);
+      }
+    }
+    if (mode === 'seed') verifyErasure(root);
+    const expanded = yield* expandSummary(host, invoke);
     const status = workers.statuses().find(entry => entry.projectId === b);
     assert.equal(status?.status, 'running');
     const squad = mode === 'interrupt' ? undefined : (yield* host.readRoster()).outcome;
     if (mode !== 'interrupt') assert.equal(squad.status, 'complete');
-    yield* Effect.promise(() => new Promise((resolve, reject) => process.send({
+    yield* report({
       lastReplayGap: squad?.lastReplayGap,
       cursor, workerGeneration: status.generation, nativeGeneration: result.index.generation,
-      checkout: result.checkoutPath, symbols: result.nodes.map(node => node.name), pages,
-    }, error => error ? reject(error) : resolve())));
+      checkout: result.checkoutPath, symbols: result.nodes.map(node => node.name), pages, expanded,
+    });
     if (mode === 'interrupt') yield* Effect.never;
   }));
 }
@@ -228,7 +403,7 @@ async function checkRecoveryPanel(t, host, release, interval) {
 async function runChild(root, mode, signal, onInterrupt) {
   const worker = fork(fileURLToPath(import.meta.url), [root, mode], {
     execArgv: [], stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
-    env: { ...process.env, TMPDIR: join(root, 'worker-temp') },
+    env: { ...process.env, TMPDIR: join(root, 'worker-temp'), NODE_COMPILE_CACHE: join(root, 'compile-cache') },
   });
   const exited = once(worker, 'exit');
   try {
@@ -391,6 +566,8 @@ if (process.send) {
     skip: (!store || !process.env.T3_ROOT) && 'Requires an installed TraceDecay distribution and T3_ROOT.',
     phases: 2, timeout: 45_000,
   }, async (t, { root, previous }) => {
+    // Share compiled host code across fresh processes, never live modules or plugin state.
+    enableCompileCache(join(root, 'compile-cache'));
     const release = await installedRelease();
     const host = await fixtureHost(t, b, release, root);
     const { load } = serverImports();
@@ -408,6 +585,7 @@ if (process.send) {
       yield* service.pruneEventStore();
       return yield* (yield* events.OrchestrationEventStore).prunedThroughSequence;
     }).pipe(Effect.provide(maintenance.layerFromEventStore)));
+    flushCompileCache();
     if (previous) return verifyRebuild(previous);
     await mkdir(join(root, 'worker-temp'));
     const move = (id, project, eventId, metadata) => ({
@@ -451,16 +629,27 @@ if (process.send) {
     await writer(Effect.gen(function* () {
       for (const projectId of projectIds) yield* host.createProjectAt(projectId, workspace);
       yield* write([
-        thread(a, moved), thread(a, stable), ...changed.map(id => thread(b, id)), thread(b, adoptee),
+        thread(a, moved), thread(a, stable), ...changed.map(id => thread(b, id)), thread(b, adoptee), thread(b, summarized),
         message('original-text', changed[1], 'Before stopping.'),
         event('provider-initial', 'provider-thread.updated', changed[0], provider(changed[0])),
         event('request-pending', 'runtime-request.updated', changed[0], request('pending')),
         move(moved, b, 'moved-into-b'), message('message-in-b', moved, 'Present at the prune boundary.'),
       ]);
+      yield* saveSummary(host);
     }));
 
+    const { startedAt, expanded } = await runChild(root, 'publish', t.signal);
+    assert.equal(expanded.state, 'ready');
+    assert.equal(expanded.truncated, false);
+    const keys = expanded.summary.sources.map(source => source.key);
+    assert.deepEqual(expanded.summary.statements, [{ text: statement, sourceKeys: keys }]);
+    assert.deepEqual(expanded.excerpts, [{ key: keys[0], text: question }, { key: keys[1], text: answer }]);
     const seed = await runChild(root, 'seed', t.signal);
+    assert.deepEqual(seed.expanded, expanded);
     const saved = readRecords(root, b);
+    const durable = readDurable(root, b);
+    assert.deepEqual(durable.collections.map(row => row.collection_id), ['decision-feedback', 'decisions', 'summaries']);
+    assert.deepEqual([...new Set(durable.records.map(row => row.collection_id))], ['decision-feedback', 'decisions', 'summaries']);
     verifyPublication(root, seed);
     assert.deepEqual(seed.symbols, ['beforeRecovery']);
     assert.ok(saved['thread/' + moved]);
@@ -479,10 +668,17 @@ if (process.send) {
     assert.equal(await prune(), boundary);
 
     await writeFile(join(linked, path), 'export function afterRecovery() {}\n');
+    // Cross the 63-change commit boundary with real removals. These threads
+    // exist only while offline, so each cold restart rebuilds just the live roster.
+    const temporary = Array.from({ length: 62 }, (_, i) => thread(b, 'temporary-' + i));
     await writer(write([
       ...Array.from({ length: 107 }, (_, i) => message('unrelated-' + i, stable, 'Unrelated page ' + i)),
       move(moved, c, 'moved-into-c'),
       ...changed.map(id => message('edited-' + id, id, 'Edited offline.')),
+      ...temporary.flatMap(created => [created, {
+        ...created, id: 'deleted-' + created.threadId, type: 'thread.deleted',
+        payload: { ...created.payload, deletedAt: created.occurredAt },
+      }]),
       event('provider-transferred', 'provider-thread.updated', changed[0], provider(adoptee)),
       event('request-resolved', 'runtime-request.updated', changed[0], request('resolved')),
       move(adoptee, b, 'checkout-changed', { worktreePath: linked, branch: 'linked' }),
@@ -498,7 +694,15 @@ if (process.send) {
       assert.equal(partial.checkpoint.cursor, null);
       assert.equal(partial.checkpoint.watermark, boundary);
       assert.equal(partial['thread/' + moved], undefined);
+      assert.notEqual(partial[edited].revision, saved[edited].revision);
+      assert.deepEqual(background(partial[newOwner]), []);
+      assert.deepEqual(readDurable(root, b), durable);
+      assert.deepEqual(published.expanded, expanded);
     });
+    // The kill lost the native generation and the held checkpoint, never the records people made.
+    assert.equal(readRecords(root, b).checkpoint.cursor, null);
+    assert.deepEqual(readDurable(root, b), durable);
+    verifyErasure(root);
 
     const abandoned = await readdir(stage);
     assert.equal(abandoned.length, 1);
@@ -509,6 +713,9 @@ if (process.send) {
     const recovered = await runChild(root, 'recover', t.signal);
     verifyPublication(root, recovered);
     assert.notEqual(recovered.workerGeneration, interrupted.workerGeneration);
+    assert.deepEqual(readDurable(root, b), durable);
+    verifyErasure(root);
+    assert.deepEqual(recovered.expanded, expanded, 'the plugin expands the same cited summary after the kill');
     assert.deepEqual(recovered.symbols, interrupted.symbols);
     assert.equal(recovered.checkout, linked);
     assert.equal(JSON.parse(recovered.cursor).coveredAfter, watermark);
@@ -524,6 +731,7 @@ if (process.send) {
     assert.equal(roster[0]['thread/' + moved], undefined);
     assert.equal(roster[1]['thread/' + moved], undefined);
     assert.ok(roster[2]['thread/' + moved]);
+    for (const { threadId } of temporary) assert.equal(roster[1]['thread/' + threadId], undefined);
     t.diagnostic(JSON.stringify({ release: release.releaseId, inventory, boundary, watermark,
       seed, interrupted, recovered, abandonedStages: abandoned.length, remainingStages: remaining.length }));
 
@@ -535,12 +743,12 @@ if (process.send) {
     await checkRecoveryPanel(t, host, release, `${boundary + 1}–${watermark}`);
 
     return {
-      boundary, watermark, roster, symbols: recovered.symbols, movedRow: saved['thread/' + moved],
+      startedAt, expanded, boundary, watermark, roster, durable, symbols: recovered.symbols, movedRow: saved['thread/' + moved],
       checkpoint: saved.checkpoint, cursor: seed.cursor,
       removal: interrupted.pages.find(page => page.projectId === b && page.removal !== null).removal,
     };
 
-    async function verifyRebuild({ boundary, watermark, roster, symbols, movedRow, checkpoint, cursor, removal }) {
+    async function verifyRebuild({ startedAt, expanded, boundary, watermark, roster, durable, symbols, movedRow, checkpoint, cursor, removal }) {
       // Rebuild only the derived execution records. Leaving old rows here could
       // hide a missed update or removal when comparing the two projections.
       fixtureMetadata(root, "DELETE FROM plugin_project_records WHERE plugin_id = ? AND collection_id = 'execution'", pluginId);
@@ -548,6 +756,12 @@ if (process.send) {
       const clean = await runChild(root, 'clean', t.signal);
       assert.equal(clean.lastReplayGap, undefined);
       assert.deepEqual(clean.symbols, symbols);
+      assert.deepEqual(clean.expanded, expanded);
+      // The rebuild kept every durable row, and T3's receipt absorbs a retry of the original save.
+      assert.deepEqual(readDurable(root, b), durable);
+      await writer(saveSummary(host));
+      assert.deepEqual(readDurable(root, b), durable);
+      verifyErasure(root);
       for (const [index, projectId] of projectIds.entries()) {
         const { checkpoint, ...rows } = readRecords(root, projectId);
         assert.ok(checkpoint.cursor);
@@ -590,9 +804,11 @@ if (process.send) {
       await writer(write([{
         ...tombstone, id: 'deleted-in-c', type: 'thread.deleted',
         payload: { ...tombstone.payload, deletedAt: tombstone.occurredAt },
-      }]));
+      }, exchange(summarized, 1, DateTime.makeUnsafe(startedAt)).edited]));
       const deleted = await runChild(root, 'deleted', t.signal);
       assert.ok(deleted.pages.some(page => page.projectId === c && page.removal !== null));
+      assert.equal(JSON.parse(deleted.cursor).prunedThrough, watermark);
+      assert.deepEqual(deleted.expanded, { state: 'stale' }, 'an edited citation retires the saved summary');
       for (const project of projectIds) assert.equal(readRecords(root, project)['thread/' + moved], undefined);
     }
   });

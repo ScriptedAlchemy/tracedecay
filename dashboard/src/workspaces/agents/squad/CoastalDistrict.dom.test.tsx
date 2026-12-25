@@ -2006,6 +2006,31 @@ it('clears a withdrawn visit but keeps the pier for the same PR', async () => {
   ]));
 });
 
+it('says when linked pull requests can be missing from the harbor', async () => {
+  const work = [harborPullRequest(1)];
+  const { refresh } = harborFixture(work);
+  const controls = await openHarbor();
+  const notice = () => controls.queryByText('Some linked pull requests may be missing');
+  expect(notice()).toBeNull();
+  refresh(work, { actors: 'partial', links: 'complete' });
+  expect(notice()).toBeNull();
+  refresh(work, { actors: 'partial', links: 'partial', omittedLinks: 2 });
+  expect(notice()).toBeTruthy();
+});
+
+it('says that links are missing when no linked pull request loaded', async () => {
+  const { refresh } = harborFixture([]);
+  const walk = await standingWalk();
+  await waitFor(() => expect(position).toHaveBeenCalled());
+  fireEvent.click(within(walk).getByRole('button', { name: 'Harbor' }));
+  const card = () => within(walk).queryByRole('region', { name: 'Harbor pull requests' });
+  expect(card()).toBeNull();
+  refresh([], { actors: 'partial', links: 'partial', omittedLinks: 2 });
+  expect(card()?.textContent).toBe('Example · HarborSome linked pull requests may be missing');
+  refresh([], { actors: 'partial', links: 'complete' });
+  expect(card()).toBeNull();
+});
+
 it('keeps a globally linked card without reviving a withdrawn local berth', async () => {
   const user = userEvent.setup();
   const a = harborPullRequest(1), b = harborPullRequest(2), c = harborPullRequest(3), d = harborPullRequest(4);
@@ -3452,6 +3477,72 @@ it('walks to local and linked tips without rebinding files or guessing residents
   expect(readGraph).toHaveBeenCalledOnce();
 });
 
+/** Enters a neighboring project whose survey names the linked worktree's branch and HEAD from the given checkout. */
+async function enterWorktreeProject(checkoutId: string) {
+  const tip = { name: 'main', worktree: 'home', checkoutId: 'project', current: true, primary: true,
+    prunable: false, at: null, ahead: 0, behind: 0 };
+  const linked = { ...tip, name: 'topic', worktree: 'away', checkoutId: 'away-tree', current: false, primary: false };
+  const places = ['home', 'away'].map(id => ({ id, label: id, group: 'Team' }));
+  render(cloneElement(squad({ startOnFoot: true, readMap: async () => ({ ...projectMap([entry('home.ts')]), tips: [tip, linked] }) }), {
+    projectTravel: { title: 'home', places, currentId: 'home', visit: vi.fn(), picker: null,
+      readRegion: async () => projectMap([entry('away.ts')], 0, { checkoutId, branch: 'topic' }) },
+  }));
+  const walk = await standingWalk(), ui = within(walk);
+  await ui.findByRole('option', { name: 'home.ts' });
+  await waitFor(() => expect(position).toHaveBeenCalled());
+  const landing = chooseFootpath(walk, 'Linked worktree · topic · away');
+  walkTo(walk, 'ArrowUp');
+  const card = () => within(ui.getByRole('region', { name: 'Checkout landing' }));
+  expect(card().queryByRole('button')).toBeNull();
+  walkTo(walk, 'ArrowDown');
+  chooseFootpath(walk, 'Project · away');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(ui.getByRole('button', { name: 'Walk into away' }));
+  const door = JSON.stringify(['path', checkoutId, 'away.ts']);
+  const arrive = (road: string) => waitFor(() => {
+    runFrames(3);
+    expect(walk.dataset.road).toBe(road);
+    expect(walk.dataset.zone).toBe('Gate');
+    expect(walk.dataset.follow).toBeUndefined();
+  });
+  await arrive(door);
+  return { walk, ui, card, landing, door, arrive };
+}
+
+it('keeps the keyboard on the walk each way between a worktree landing and its street', async () => {
+  const { walk, ui, landing, door, arrive } = await enterWorktreeProject('away-tree');
+  const distance = () => position.mock.lastCall![0].distance;
+  const press = (key: string, count: number) => {
+    // Send keys where the browser would. Focusing the walk here would hide a lost keyboard.
+    fireEvent.keyDown(document.activeElement!, { key });
+    runFrames(count);
+    fireEvent.keyUp(document.activeElement!, { key });
+  };
+  for (const [name, road] of [['Walk back to worktree landing', landing], ['Walk into worktree · away', door],
+    ['Walk back to worktree landing', landing]] as const) {
+    const control = ui.getByRole('button', { name });
+    control.focus();
+    fireEvent.click(control);
+    await arrive(road);
+    expect(document.activeElement).toBe(walk);
+    const gate = distance();
+    press('ArrowDown', 4);
+    expect(distance()).toBeLessThan(gate);
+    press('ArrowUp', 10);
+    expect(walk.dataset.road).toBe(road);
+    expect(walk.dataset.zone).toBe('Gate');
+  }
+});
+
+it('offers no way into a worktree from a project that only matches its branch and HEAD', async () => {
+  const { walk, ui, card, landing } = await enterWorktreeProject('twin-tree');
+  expect(ui.queryByRole('button', { name: 'Walk back to worktree landing' })).toBeNull();
+  walkTo(walk, 'ArrowDown');
+  chooseFootpath(walk, 'Linked worktree · topic · away', landing);
+  walkTo(walk, 'ArrowUp');
+  expect(card().queryByRole('button')).toBeNull();
+});
+
 it('rejects a branch page from another revision without withdrawing the directory', async () => {
   const readMap = async ({ branches }: MapQuery): Promise<RepositorySurvey> => branches
     ? { ...projectMap([]), head: 'stale', tips: [{ name: 'retired', checkoutId: null, worktree: null, current: false,
@@ -3502,6 +3593,154 @@ it('pages past a full lane of tips and cancels a pending read without losing the
   fireEvent.click(ui.getByRole('button', { name: 'Previous branches' }));
   await ui.findByRole('option', { name: 'Local branch · topic/0' });
   chooseFootpath(walk, 'here.ts');
+});
+
+it.each(['withdrawn', 'reversed', 'refused', 'kept'] as const)('returns to the exact step after a followed link is %s', async change => {
+  const page = projectMap(['guide.ts', 'tool.ts'].map((path, ordinal) => ({ ...entry(path), ordinal })));
+  const { path: address, length, near, far } = districtRoute(districtPlaces([], page)[0]!);
+  const gate = { checkoutId: page.checkoutId, head: page.head, branch: page.branch, path: 'guide.ts',
+    pose: { path: address, facing: -1 as const, distance: length - .006, side: -.007 },
+    route: { path: address, length, near, far }, look: { yaw: -.28, pitch: .12 } };
+  function graphOf(generation: string, links: readonly (readonly [string, string])[]): NonNullable<ProjectWork['readGraph']> {
+    return async ({ checkoutId, head }) => ({
+      checkoutId, head, generation, state: 'partial', observedAt: 1,
+      nodes: page.entries.map(({ path }) => ({ id: path, path, kind: 'file' })),
+      edges: links.map(([source, target]) => ({ id: source + target, source, target, kind: 'imports', authority: 'module_resolved' })),
+      coverage: { filesIndexed: 2, filesListed: 2, truncated: false, unresolved: 0, limitations: [] },
+    });
+  }
+  const next = {
+    withdrawn: graphOf('two', []),
+    reversed: graphOf('two', [['tool.ts', 'guide.ts']]),
+    refused: async () => { throw new Error('graph_unavailable'); },
+    kept: graphOf('two', [['guide.ts', 'tool.ts']]),
+  }[change];
+  const work = { readMap: async () => page, startOnFoot: true, returnGate: () => gate,
+    readGraph: graphOf('one', [['guide.ts', 'tool.ts']]) };
+  const view = render(squad(work));
+  const walk = await standingWalk();
+  const ui = within(walk);
+  fireEvent.click(await ui.findByText('tool.ts · Code link'));
+  const [pose, , look] = position.mock.lastCall!;
+  expect(pose).toMatchObject({ path: address, facing: -1, side: -.007 });
+  expect(look).toEqual(gate.look);
+  const trace = ui.getByRole('button', { name: 'Trace outgoing pipe guide.ts → tool.ts' });
+  trace.focus();
+  fireEvent.click(trace);
+  expect(document.activeElement).toBe(trace);
+
+  // The controls leave with the link. The walker and the keyboard stay.
+  view.rerender(squad({ ...work, readGraph: next }));
+  await waitFor(() => expect(trace.isConnected).toBe(false));
+  expect(document.activeElement).toBe(walk);
+  expect(position).toHaveBeenLastCalledWith(pose, 0, look, false);
+  if (change === 'kept') {
+    await ui.findByText('tool.ts · Code link');
+    expect(ui.queryByText(/^Link guide\.ts/)).toBeNull();
+    return;
+  }
+  const notice = 'Link guide.ts → tool.ts ' + (change === 'refused' ? 'can’t be verified now.' : 'is no longer in the verified graph.');
+  await ui.findByText(notice);
+  expect(ui.queryByRole('button', { name: 'Return to guide.ts' })).toBeNull();
+
+  const doors = ui.getByRole('combobox', { name: 'Walk to another door' });
+  const tool = within(doors).getByRole('option', { name: 'tool.ts' }) as HTMLOptionElement;
+  fireEvent.change(doors, { target: { value: tool.value } });
+  runFrames(3);
+  expect(walk.dataset.road).toBe(tool.value);
+  expect(ui.getByText(notice)).toBeTruthy();
+  const back = ui.getByRole('button', { name: 'Return to guide.ts' });
+  back.focus();
+  fireEvent.click(back);
+  expect(document.activeElement).toBe(walk);
+  runFrames(3);
+  expect(walk.dataset.road).toBe(address);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(position).toHaveBeenLastCalledWith(pose, 0, look, false);
+  expect(ui.queryByText(notice)).toBeNull();
+});
+
+it.each(['withdrawn', 'refused'] as const)('says on another street that a followed link is %s and keeps saying so until it returns', async change => {
+  const readMap = async ({ offset }: MapQuery) => projectMap(pagedParcels, offset);
+  const reading = (generation: string, linked: boolean) => vi.fn(async ({ checkoutId, head, paths }: GraphQuery): Promise<RepositoryGraph> => ({
+    checkoutId, head, generation, state: 'partial', observedAt: 1,
+    nodes: paths.map(path => ({ id: path, path, kind: 'file' })),
+    edges: linked && paths.includes('lot-0.ts') && paths.includes('lot-1.ts')
+      ? [{ id: 'link', source: 'lot-0.ts', target: 'lot-1.ts', kind: 'imports', authority: 'module_resolved' }] : [],
+    coverage: { filesIndexed: 13, filesListed: 13, truncated: false, unresolved: 0, limitations: [] },
+  }));
+  const pending = () => vi.fn((_query: GraphQuery) => new Promise<RepositoryGraph>(() => {}));
+  const first = reading('one', true);
+  const view = render(squad({ readMap, readGraph: first }));
+  const walk = await openWalk();
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'lot-4.ts' });
+  const origin = chooseFootpath(walk, 'lot-0.ts');
+  walkTo(walk, 'ArrowUp');
+  await ui.findAllByRole('option', { name: 'lot-12.ts' });
+  fireEvent.click(await ui.findByText('lot-1.ts · Code link'));
+  const [pose] = position.mock.lastCall!;
+  fireEvent.click(ui.getByRole('button', { name: 'Trace outgoing pipe lot-0.ts → lot-1.ts' }));
+
+  async function visit(path: string) {
+    const doors = ui.getByRole('combobox', { name: 'Walk to another door' });
+    const door = await within(doors).findByRole('option', { name: path }) as HTMLOptionElement;
+    fireEvent.change(doors, { target: { value: door.value } });
+    runFrames(3);
+    expect(walk.dataset.road).toBe(door.value);
+    expect(walk.dataset.zone).toBe('Gate');
+  }
+  const rereads = (read: { mock: { calls: [GraphQuery, ...unknown[]][] } }) =>
+    waitFor(() => expect(read.mock.calls.some(([{ paths }]) => paths.includes('lot-0.ts'))).toBe(true));
+  const notices = () => ui.queryAllByText(/^Link lot-0\.ts → lot-1\.ts/).map(row => row.textContent);
+  const notice = 'Link lot-0.ts → lot-1.ts ' + (change === 'refused' ? 'can’t be verified now.' : 'is no longer in the verified graph.');
+
+  // The street of lot-12 has a sample of its own, so the original one is read again.
+  first.mockClear();
+  await visit('lot-12.ts');
+  await rereads(first);
+  expect(notices()).toEqual([]);
+  const lost = change === 'refused' ? vi.fn(async (_query: GraphQuery): Promise<RepositoryGraph> => { throw new Error('graph_unavailable'); })
+    : reading('two', false);
+  view.rerender(squad({ readMap, readGraph: lost }));
+  await rereads(lost);
+  await ui.findByText(notice);
+  expect(walk.dataset.road).toBe(JSON.stringify(['path', 'project', 'lot-12.ts']));
+
+  // A read that has not finished says nothing new, on this street or the next.
+  const held = pending();
+  view.rerender(squad({ readMap, readGraph: held }));
+  await rereads(held);
+  expect(notices()).toEqual([notice]);
+  await visit('lot-2.ts');
+  expect(notices()).toEqual([notice]);
+
+  // Stopping ends the return. Reaching the door by another walk is no return.
+  await visit('lot-12.ts');
+  fireEvent.click(ui.getByRole('button', { name: 'Return to lot-0.ts' }));
+  fireEvent.click(ui.getByRole('button', { name: 'Stop walking' }));
+  expect(ui.getByRole('button', { name: 'Return to lot-0.ts' })).toBeTruthy();
+  await visit('lot-0.ts');
+  expect(notices()).toEqual([notice]);
+  expect(ui.queryByRole('button', { name: 'Return to lot-0.ts' })).toBeNull();
+
+  // A verified reading takes the notice away, and a pending one does not bring it back.
+  await visit('lot-12.ts');
+  const recovered = reading('three', true);
+  view.rerender(squad({ readMap, readGraph: recovered }));
+  await waitFor(() => expect(notices()).toEqual([]));
+  const again = pending();
+  view.rerender(squad({ readMap, readGraph: again }));
+  await rereads(again);
+  expect(notices()).toEqual([]);
+
+  view.rerender(squad({ readMap, readGraph: reading('four', false) }));
+  await ui.findByText('Link lot-0.ts → lot-1.ts is no longer in the verified graph.');
+  fireEvent.click(ui.getByRole('button', { name: 'Return to lot-0.ts' }));
+  runFrames(3);
+  expect(walk.dataset.road).toBe(origin);
+  expect(position.mock.lastCall![0]).toEqual(pose);
+  expect(notices()).toEqual([]);
 });
 
 it('keeps reciprocal static calls on a single selectable route independent of pedestrian traffic', async () => {

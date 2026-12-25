@@ -89,7 +89,11 @@ for (const [fixtureName, driverName, adapter] of recorded) {
       const findThread = outcome => outcome.threads?.find(row => row.threadId === threadId);
       const matches = outcome => {
         const row = findThread(outcome);
-        return row !== undefined && JSON.stringify(row.compaction) === JSON.stringify(expected);
+        if (!row) return false;
+        if (!row.compaction) return expected === undefined;
+        const { provider, ...status } = row.compaction;
+        if (provider !== undefined) assert.equal(provider, projection.thread.providerInstanceId);
+        return JSON.stringify(status) === JSON.stringify(expected);
       };
       const assertPrivate = value => {
         const json = JSON.stringify(value);

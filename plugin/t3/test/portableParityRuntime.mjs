@@ -7,6 +7,7 @@ import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources'
 import * as Effect from 'effect/Effect';
 import { nativeAddon, stageFixtureAddon } from './engineResources.mjs';
 import { serverImports } from './fixtureHost.mjs';
+import { isolatedHome } from './standaloneFixture.mjs';
 
 const run = promisify(execFile);
 
@@ -44,8 +45,8 @@ export async function parityStandalone(scratch, installation, developmentResourc
   const root = join(scratch, 'standalone');
   const home = join(scratch, 'standalone-home');
   await mkdir(home);
-  const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TMPDIR: scratch,
-    HOME: home, CODEX_HOME: home, XDG_CONFIG_HOME: home, NODE_NO_WARNINGS: '1',
+  const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TMPDIR: scratch, TEMP: scratch, TMP: scratch,
+    ...isolatedHome(home), NODE_NO_WARNINGS: '1',
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
   const addon = installation ? join(scratch, 'engine.node') : nativeAddon;
   const release = installation?.selection.plugins[0].release;

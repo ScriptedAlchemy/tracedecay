@@ -13,7 +13,7 @@ npm install --prefix "$trial" --offline --ignore-scripts --no-audit --no-fund "$
 node plugin/t3/build.mjs "$T3_ROOT" --prepare
 node plugin/t3/distribution.mjs install "$T3_ROOT" "$trial/verified" "$PIN" \
   "$trial/node_modules/@tracedecay/t3-darwin-arm64/store"
-T3_ROOT="$T3_ROOT" TD_INSTALLED_TEST_STATE="$trial/state" \
+T3_ROOT="$T3_ROOT" TD_QUALIFY_SHA256="$PIN" TD_INSTALLED_TEST_STATE="$trial/state" \
   T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$trial/verified/plugin-artifacts" \
   node --test plugin/t3/test/installedHost.mjs
 ```
@@ -44,10 +44,12 @@ To use the URL instead of downloading the workflow artifact, download the tarbal
 
 ## Check summary rollback
 
-Use a separate, verified installation that still reads version 1 of the summaries collection. Set `TRACEDECAY_TEST_PRIOR_SUMMARY_STORE` to its `plugin-artifacts` directory. Use the current installation from the trial above for the new reader. With `T3_ROOT` set, run the following from the TraceDecay root.
+Use a separate, verified installation that still reads version 1 of the summaries collection. Set `TRACEDECAY_TEST_PRIOR_SUMMARY_STORE` to its `plugin-artifacts` directory and `PREVIOUS_PIN` to the trusted manifest SHA-256 from that build. Keep `PIN` and `trial` from the current installation above. Run both tests from the TraceDecay root.
 
 ```sh
-T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$trial/verified/plugin-artifacts" \
+T3_ROOT="${T3_ROOT:?Set the pinned T3 checkout}" TD_QUALIFY_SHA256="${PIN:?Set the current manifest pin}" \
+  TD_PREVIOUS_SHA256="${PREVIOUS_PIN:?Set the prior reader manifest pin}" \
+  T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="${trial:?Set the current trial directory}/verified/plugin-artifacts" \
   TRACEDECAY_TEST_PRIOR_SUMMARY_STORE="${TRACEDECAY_TEST_PRIOR_SUMMARY_STORE:?Set the prior reader store}" \
   node --test --test-concurrency=1 \
     --test-name-pattern='installed reader downgrade|pending review can be cancelled across installed downgrade' \

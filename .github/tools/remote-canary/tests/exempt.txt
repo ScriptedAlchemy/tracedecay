@@ -1,2 +1,1 @@
 # Plugin tests that no CI job runs: a path, then the reason.
-plugin/t3/test/surfaceOverhead.test.mjs Measures latency and memory for a report. It needs an installed companion, a standalone package and a quiet machine.

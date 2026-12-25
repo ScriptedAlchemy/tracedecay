@@ -18,7 +18,7 @@ import { routeFailures, type useThreadTravel } from './useThreadTravel.ts';
 import type { ResidentPost } from './residentTravel.ts';
 import type { SearchSign } from './searchSigns.ts';
 import type { Attendance } from './useSymbolBench.ts';
-import { residentStatusLabels, walkPeople, type WalkCharacter } from './walkPeople.ts';
+import { doorGuests, residentStatusLabels, walkPeople, type WalkCharacter } from './walkPeople.ts';
 import { advance, restorePose, runPace, square, walkZone, type RoadBounds, type WalkPose } from './walkRoad.ts';
 
 export type WalkBookmark = {
@@ -62,9 +62,10 @@ type GuidedProps = {
     posts?: readonly ResidentPost[];
     /** Doors that a latest search matched. */
     matched?: readonly SearchSign[];
-    /** The declaration that the guest at this door last edited. */
-    bench?: Attendance | undefined;
-    attending?: Attendance | undefined;
+    /** The declarations that the threads at this door last edited. */
+    benches?: readonly Attendance[] | undefined;
+    /** Those proven for the building that is open. */
+    attending?: readonly Attendance[] | undefined;
     /** The door the walker stands at, or nothing on the way. */
     stand?: (key: string | undefined) => void;
     workspace: boolean;
@@ -86,6 +87,8 @@ type GuidedProps = {
     arrive: (id: string) => void;
     harbor: ReactNode;
     navigation?: ReactNode;
+    /** A followed link that is no longer verified, and the way back to where it was followed. */
+    landing?: ReactNode;
     directoryStatus?: ReactNode;
     search?: ReactNode;
     shop: readonly Resident[];
@@ -179,7 +182,8 @@ export function GuidedWalk({
     return rows ? `⚠ ${plot.label} · ${warningLabel(rows)}` : plot.label;
   }
   const linked = selected ? residents(selected).filter(row => row.actor.threadId) : [];
-  const characters = walkPeople(traveller, village.shop, selected?.key === 'workshop' ? [] : linked, operator, village.posts);
+  const characters = walkPeople(traveller, village.shop, selected?.key === 'workshop' ? [] : linked, operator,
+    village.posts, village.attending?.map(bench => bench.actorId));
   const guest = characters.find(person => person.role === 'gate');
   const present = linked.find(r => r.actor.id === guest?.actorId) ?? linked.find((r) => r.requests) ?? linked.find(working) ?? linked[0];
   const arrival = !overview && !follow && !view.camera && view.zone === 'Gate' ? present?.actor.id : undefined;
@@ -835,6 +839,7 @@ export function GuidedWalk({
         {region?.course && <div className="td-coast-pages">
           <button type="button" aria-disabled={false} onClick={() => interrupt.current()}>Stop walking</button>
         </div>}
+        {village.landing}
         {destinations.length > 0 && (
           <label className="td-walk-footpath"><span aria-hidden="true">Walk to</span>
             <select aria-label="Walk to another door" value="" onChange={event => {
@@ -875,28 +880,31 @@ export function GuidedWalk({
       </div>
       {characters.map(({ role, actorId, name, threadId, requests, action, status, visit, doing = [], placed, matches, others }) => (
         <button key={actorId} type="button" data-character={role} data-status={status}
-          aria-description={residentStatusLabels[status]}
+          aria-description={status === 'active' && doing.length ? doing.join(' · ') : residentStatusLabels[status]}
           title={(visit ? [visit.reason, visit.path, ''].filter(part => part !== undefined).join(' · ') : '') +
             (action ? operatorLabels[action] + ' · ' : '') + [name, residentStatusLabels[status], ...doing, threadId].join(' · ') +
               (matches ? ` · Last search matched ${matches} files. A sign marks each one on the loaded streets.` : '')}
           aria-label={'Visit ' + name + ' · ' + (!role.startsWith('file-') ? role : visit?.path === undefined ? 'doorstep' : 'file gate') + ' · ' + threadId}
           onClick={() => visitResident(actorId)}>
-          {action && 'You · '}{name}
+          <span data-character-name>{action && 'You · '}{name}</span>
           {visit && <small data-inferred style={{ display: 'none' }}>Inferred travel</small>}
           {status !== 'unknown' && !(status === 'active' && doing.length) && <small>{requests > 0 ? requests + (requests === 1 ? ' request' : ' requests') :
             residentStatusLabels[status]}</small>}
           {doing.slice(0, 3).map(line => (status === 'active' || line !== residentStatusLabels[status]) && <small key={line} data-work>{line}</small>)}
           {visit?.path !== undefined && doing.length > 0 && status !== 'complete' && !placed && <small>{visit.reason} was here</small>}
-          {village.bench?.actorId === actorId && <small>Last edit in {village.bench.name}</small>}
+          {village.benches?.filter(bench => bench.actorId === actorId).map(bench => <small key={bench.name}>Last edit in {bench.name}</small>)}
           {matches !== undefined && <small>{matches} files matched</small>}
           {others !== undefined && <small>+{others} more at this file</small>}
         </button>
       ))}
       <div className="td-walk-actions" aria-disabled={false}>{village.requests}</div>
-      {village.attending && <p className="td-walk-work td-walk-attending" role="status">
-        {nameOf(village.attending.actorId) ?? 'An agent'} last edited {village.attending.name} · L{village.attending.line}–{village.attending.endLine}
+      {!!village.attending?.length && <p className="td-walk-work td-walk-attending" role="status">
+        {village.attending.slice(0, doorGuests).map(({ actorId, name, line, endLine }) => <span key={actorId}>
+          {nameOf(actorId) ?? 'An agent'} last edited {name} · L{line}–{endLine}
+        </span>)}
+        {village.attending.length > doorGuests && <span>+{village.attending.length - doorGuests} more edited this file</span>}
       </p>}
-      {!village.attending && matchedHere && !course && !view.camera && <p className="td-walk-work" role="status">
+      {!village.attending?.length && matchedHere && !course && !view.camera && <p className="td-walk-work" role="status">
         {matchedHere.actors.length === 1 ? `Matched by the last search of ${nameOf(matchedHere.actors[0]!) ?? 'an agent elsewhere'}`
           : `Matched by the last searches of ${matchedHere.actors.length} agents`}
       </p>}

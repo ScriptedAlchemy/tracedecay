@@ -24,8 +24,8 @@ Session capture/read has its own fixture-backed harness,
 lane as delegated rather than measuring a lookalike.
 
 Daemon CPU and anonymous/file memory come from Linux /proc. Current RSS and
-sampled peak RSS are also supported on macOS via the existing process-memory
-reader's `ps` fallback; unsupported readings stay unavailable, never zero.
+sampled peak RSS are also supported on macOS via libproc. Unsupported readings
+stay unavailable, never zero.
 
 Usage:
   scripts/bench-hot-paths.py --bin ./tracedecay --samples 40 --out target/bench-hot-paths/run1
@@ -59,6 +59,7 @@ from portable_process import dies_with_this_process, resident_memory_kib, stop_o
 
 LINUX = sys.platform.startswith("linux")
 MACOS = sys.platform == "darwin"
+RSS_SOURCE = "linux_proc" if LINUX else "macos_libproc"
 CLOCK_TICKS = os.sysconf("SC_CLK_TCK") if LINUX else None
 
 SEED_SYMBOLS = ["DaemonHandshake", "default_socket_path", "call_default_tool", "TraceDecay"]
@@ -154,8 +155,6 @@ def proc_cpu_ms(pid: int) -> float | None:
 
 def proc_status(pid: int) -> dict[str, int] | None:
     if MACOS:
-        # Reuse the platform process-memory authority: ps reports RSS in KiB,
-        # but does not expose Linux-style private/file split or process HWM.
         current, _ = resident_memory_kib(pid)
         return {"VmRSS": current} if current is not None else None
     if not LINUX:
@@ -236,6 +235,13 @@ class Run:
         self.repo = run_dir / "repo"
         self.profile = run_dir / "profile"
         self.socket = run_dir / "sock" / "d.sock"
+        self.short_socket_dir = None
+        # Darwin has 104 bytes for sun_path, including the terminator. Keep the
+        # clone and profile on TMPDIR even when the socket needs a shorter path.
+        if len(os.fsencode(self.socket)) >= (104 if MACOS else 108):
+            base = os.environ.get("RUNNER_TEMP") or "/tmp"
+            self.short_socket_dir = tempfile.TemporaryDirectory(prefix="tdsock.", dir=base)
+            self.socket = Path(self.short_socket_dir.name) / "d.sock"
         self.out = Path(args.out).resolve()
         self.index_timeout = args.index_timeout
         self.edit_reconcile = not args.skip_edit_reconcile
@@ -339,7 +345,7 @@ class Run:
 
     def lane_daemon_start(self) -> None:
         log("daemon_start")
-        self.socket.parent.mkdir(mode=0o700, parents=True)
+        self.socket.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         start = time.perf_counter()
         self.daemon = subprocess.Popen(
             [self.bin, "daemon", "run", "--socket", str(self.socket)],
@@ -491,7 +497,7 @@ class Run:
             )
         else:
             ready["peak_daemon_rss_kb"] = peak_rss_kb
-            ready["peak_rss_source"] = "linux_proc" if LINUX else "macos_ps"
+            ready["peak_rss_source"] = RSS_SOURCE
         work = sealed_source_work(proof_log, proof_offset, proof_end)
         self.record("index", "sealed_source_work", log_start_offset=proof_offset,
                     log_end_offset=proof_end, **(work if work is not None else {
@@ -587,7 +593,7 @@ class Run:
                         profile_bytes=tree_bytes(self.profile), status_memory=retained)
             return
         self.record("memory", phase, rss_kb=status.get("VmRSS"),
-                    rss_source="linux_proc" if LINUX else "macos_ps",
+                    rss_source=RSS_SOURCE,
                     hwm_kb=status.get("VmHWM"),
                     anon_kb=status.get("RssAnon"), file_kb=status.get("RssFile"),
                     threads=status.get("Threads"), profile_bytes=tree_bytes(self.profile),
@@ -678,7 +684,7 @@ class Run:
             )
         else:
             ready["peak_daemon_rss_kb"] = peak_rss_kb
-            ready["peak_rss_source"] = "linux_proc" if LINUX else "macos_ps"
+            ready["peak_rss_source"] = RSS_SOURCE
         self.generation = ready["generation_id"]
         work = sealed_source_work(proof_log, proof_offset, proof_end)
         self.record(
@@ -821,7 +827,6 @@ def main() -> int:
     target_revision = target_revision_result.stdout.strip()
     Path(args.out).mkdir(parents=True, exist_ok=True)
 
-    # A Unix socket path is capped near 108 bytes, so keep the run dir short.
     run_dir = Path(tempfile.mkdtemp(prefix="tdhot.", dir=os.environ.get("TMPDIR", "/tmp")))
     run_dir.chmod(0o700)
     run = Run(args, run_dir, target_revision)
@@ -851,6 +856,8 @@ def main() -> int:
             if log_path.exists():
                 shutil.move(str(log_path), run.out / "daemon.log")
         finally:
+            if run.short_socket_dir is not None:
+                run.short_socket_dir.cleanup()
             run.rows.close()
             shutil.rmtree(run_dir, ignore_errors=True)
     summary, markdown = summarize(run.out / "samples.jsonl", meta)

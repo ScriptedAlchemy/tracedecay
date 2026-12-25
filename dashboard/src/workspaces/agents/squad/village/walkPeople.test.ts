@@ -5,6 +5,7 @@ import { dispose, group, v } from './models.ts';
 import type { Resident } from './residents.ts';
 import { walkCharacters } from './walkCharacters.ts';
 import { springTraveller } from './springCast.ts';
+import { takeSpots } from './streetRooms.ts';
 import { residentStatus, walkPeople } from './walkPeople.ts';
 
 function row(id: string, threadId?: string, requests = 0): Resident {
@@ -155,4 +156,83 @@ it('keeps one operator rig through activity changes and clears its identity when
   expect(player.userData).toEqual({});
   expect(player.getObjectByName('foldout-map')!.visible).toBe(false);
   dispose(scene);
+});
+
+it('keeps an urgent gate request with its owner while a verified editor visits the workshop', () => {
+  const reader = row('a', 't-a', 1);
+  const editor = row('z', 't-z');
+  const visitors = [reader, row('b', 't-b'), row('c', 't-c'), editor];
+  const posts = visitors.map(person => ({ row: person,
+    visit: { key: 'door', path: 'a.ts', scope: 's', at: 1, reason: person === editor ? 'Last edit' : 'Last read' } }));
+  const scene = new Scene();
+  const cast = walkCharacters(scene, springTraveller(group(scene)), .32);
+  const people = walkPeople(undefined, [], visitors, undefined, posts, ['z']);
+  expect(people).toHaveLength(3);
+  cast.update(people);
+  const gate = cast.gate!;
+  expect(gate.userData).toMatchObject({ threadId: 't-a', requests: 1 });
+  expect(cast.enter('other', ['z'])).toEqual([]);
+  expect(cast.enter('door', ['unknown'])).toEqual([]);
+  const guest = cast.enter('door', ['z'])[0]!;
+  expect(guest.userData.threadId).toBe('t-z');
+  expect(gate.visible).toBe(false);
+  guest.scale.setScalar(.1);
+  expect(cast.enter('door')).toEqual([gate]);
+  expect(guest.visible).toBe(false);
+  expect(cast.enter('door', ['z'])[0]?.scale.x).toBe(.32);
+  expect(cast.enter()).toEqual([]);
+  expect(guest.visible).toBe(false);
+  dispose(scene);
+});
+
+it('admits several verified editors in order and still puts a request first', () => {
+  const visitors = [row('a', 't-a', 1), row('b', 't-b'), row('x', 't-x'), row('y', 't-y'), row('z', 't-z')];
+  const posts = visitors.map(person => ({ row: person,
+    visit: { key: 'door', path: 'a.ts', scope: 's', at: 1, reason: 'Last edit' } }));
+  const scene = new Scene();
+  const cast = walkCharacters(scene, springTraveller(group(scene)), .32);
+  const inside = (ids: string[]) => cast.enter('door', ids).map(actor => actor.userData.actorId);
+  cast.update(walkPeople(undefined, [], visitors, undefined, posts, ['z', 'y', 'x']));
+  // One doorstep holds three. The request keeps its place, and the first two editors take the others.
+  expect(cast.gate!.userData).toMatchObject({ actorId: 'a', requests: 1 });
+  expect(inside(['z', 'y', 'x'])).toEqual(['z', 'y']);
+  expect(cast.gate!.visible).toBe(false);
+  expect(inside(['y'])).toEqual(['y']);
+  expect(cast.enter('door')).toEqual([cast.gate]);
+  // An editor with a request of its own is inside with the rest and still owns the gate.
+  cast.update(walkPeople(undefined, [], visitors, undefined, posts, ['z', 'a']));
+  expect(inside(['z', 'a'])).toEqual(['z', 'a']);
+  expect(cast.gate!.userData.actorId).toBe('a');
+  cast.update([]);
+  dispose(scene);
+});
+
+it('does not give up a proven editor’s place at the door for a busier visitor', () => {
+  const busy = row('a', 't-a');
+  const working = { ...busy, actor: { ...busy.actor, status: 'running' } };
+  const visitors = [working, row('x', 't-x'), row('y', 't-y'), row('z', 't-z')];
+  const posts = visitors.map(person => ({ row: person,
+    visit: { key: 'door', path: 'a.ts', scope: 's', at: 1, reason: 'Last edit' } }));
+  const present = (attending: string[]) => walkPeople(undefined, [], visitors, undefined, posts, attending).map(p => p.actorId).sort();
+  expect(present(['x', 'y', 'z'])).toEqual(['x', 'y', 'z']);
+  expect(present([])).toContain('a');
+});
+
+it('keeps each editor at its own spot while others come and go', () => {
+  const held: (string | undefined)[] = [];
+  const spots = (...ids: string[]) => {
+    takeSpots(held, ids, 3);
+    return ids.map(id => held.indexOf(id));
+  };
+  expect(spots('a')).toEqual([0]);
+  expect(spots('b', 'a')).toEqual([1, 0]);
+  expect(spots('c', 'b', 'a')).toEqual([2, 1, 0]);
+  // The first leaves. Nobody moves up, and the next newcomer takes the free spot.
+  expect(spots('c', 'b')).toEqual([2, 1]);
+  expect(spots('d', 'c', 'b')).toEqual([0, 2, 1]);
+  // A new reading of the file withdraws every proof for a moment.
+  expect(spots()).toEqual([]);
+  expect(spots('b')).toEqual([1]);
+  expect(spots('c', 'b', 'd')).toEqual([2, 1, 0]);
+  expect(spots('e', 'c', 'b', 'd')).toEqual([-1, 2, 1, 0]);
 });

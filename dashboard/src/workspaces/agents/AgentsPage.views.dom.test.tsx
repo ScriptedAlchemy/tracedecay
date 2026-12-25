@@ -154,6 +154,7 @@ describe('agents views', () => {
     await waitFor(() => expect(document.querySelector('.td-town')?.getAttribute('data-ready')).toBe('true'));
     await act(() => vi.dynamicImportSettled());
     const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+    await waitFor(() => expect(walk.getAttribute('aria-disabled')).toBeNull());
     const road = within(walk).getByRole<HTMLSelectElement>('combobox', { name: 'Village footpath' });
     const initial = road.value;
     const destination = [...road.options].find(option => option.value !== initial)!;
@@ -165,6 +166,7 @@ describe('agents views', () => {
     expect(walk.isConnected).toBe(false);
     act(() => useScope.getState().reconcileScope({ state: 'measured', label: 'Current checkout', isActive: true }));
     const returned = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+    await waitFor(() => expect(returned.getAttribute('aria-disabled')).toBeNull());
     expect(returned.dataset.zone).toBe('Market square');
     expect(within(returned).getByRole<HTMLSelectElement>('combobox', { name: 'Village footpath' }).value).toBe(initial);
   });
