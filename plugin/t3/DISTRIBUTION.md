@@ -278,8 +278,12 @@ runner's PATH. The smoke submits symbol and search queries to two
 synthetic Git repositories concurrently over `query-v1`. The workers
 share a read-only stage and use separate homes. The receipt records the
 inventory, descriptor, companion pin, runtime versions and both verified source
-digests. Every target requires both queries and the project isolation check.
-Run the smoke again for receipts that lack search or isolation evidence.
+digests. In the checkout fixture, an impact query for `total` must also find
+the call from `checkout` in the same verified source. Both projects report
+`firstReplyMs` from worker launch through the first complete symbol reply and
+`ms` through the full batch and worker exit. The installed host test measures
+activation separately. Run the smoke again for receipts that lack impact,
+first-reply timing, search or isolation evidence.
 
 Before publishing, check each advertised runtime against the receipts from trusted runners.
 
@@ -310,7 +314,7 @@ Re-run all jobs together after a failed attempt. The producers come from the
 same TraceDecay commit and T3 SDK revision. Node and Electron must match T3's
 declared versions. Each receipt binds its original target manifest to the exact
 inventory, descriptor and native resources. Search and symbols must succeed in
-two isolated projects. The macOS job also runs the installed T3 host and browser
+two isolated projects, and the first must verify the expected caller. The macOS job also runs the installed T3 host and browser
 journeys, including keyboard and touch. Linux and Windows install the selected
 inventory from the local source directory and repeat the native smoke on the
 result. Those producer jobs keep network access and restart nothing. Their

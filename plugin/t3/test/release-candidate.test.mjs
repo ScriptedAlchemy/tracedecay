@@ -15,7 +15,7 @@ import { companionManifest, companionName, pinnedVariants, sha256, targetKey, wo
 import { advertisedTargets, checkedPins, packageFile, packageName, readPins, requirePinned, requireUnusedReleaseId, selectPin }
   from '../companion-release.mjs';
 import { packageRelease } from '../package.mjs';
-import { expectedQuery, isolationCheck, receiptKind, requiredChecks } from '../qualification.mjs';
+import { expectedImpact, expectedQuery, isolationCheck, receiptKind, requiredChecks } from '../qualification.mjs';
 import { packCandidate, stageImmutableCandidate, stageReviewedCandidate, verifyHostedCandidate, verifyPackages }
   from '../release-candidate.mjs';
 import { traceDecayRelease } from '../src/release.ts';
@@ -53,8 +53,8 @@ const receiptFor = (variant, kind, versions = runtimes) => ({
   runtime: { kind, node: kind === 'node' ? versions.node : '24.0.0', ...(kind === 'electron' && { electron: versions.electron }),
     platform: variant.platform, architecture: variant.architecture,
     ...(variant.libc !== undefined && { libc: variant.libc }), napi: 10 },
-  checks: [...requiredChecks], query: { ...expectedQuery, ms: 5 },
-  isolation: { projects: 2, sharedStage: true, peer: { ...expectedPeer, ms: 5 } },
+  checks: [...requiredChecks], impact: expectedImpact, query: { ...expectedQuery, ms: 5, firstReplyMs: 2 },
+  isolation: { projects: 2, sharedStage: true, peer: { ...expectedPeer, ms: 5, firstReplyMs: 2 } },
 });
 
 const writeText = async (file, bytes) => {

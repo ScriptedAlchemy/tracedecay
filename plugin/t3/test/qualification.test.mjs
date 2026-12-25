@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { companionName, hostTarget, pinnedVariants, targetKey } from '../distribution.mjs';
-import { checkDistribution, expectedQuery, isolationCheck, probeRuntime, qualifyDistribution, receiptKind, requireQualified, requiredChecks }
+import { checkDistribution, expectedImpact, expectedQuery, isolationCheck, probeRuntime, qualifyDistribution, receiptKind, requireQualified, requiredChecks }
   from '../qualification.mjs';
 import { traceDecayRelease } from '../src/release.ts';
 
@@ -19,11 +19,11 @@ const resources = (platform, architecture) => [{ localId: 'engine', kind: 'node-
 const variant = (platform, architecture, libc, inventory) => ({ platform, architecture, libc, minNapi: 8,
   release: traceDecayRelease('n', 'w', resources(platform, architecture)), inventorySha256: inventory.repeat(64) });
 const expectedPeer = { operation: 'symbols', name: 'refund', path: 'src/refund.ts',
-  sourceDigest: sha256('export function refund(order: number[]) {\n  return order.length;\n}\n'), ms: 3 };
+  sourceDigest: sha256('export function refund(order: number[]) {\n  return order.length;\n}\n'), ms: 3, firstReplyMs: 1 };
 const receiptFor = (item, runtime = {}) => ({
   format: 1, kind: receiptKind, result: 'pass', pluginId: item.release.pluginId, releaseId: item.release.releaseId,
   target: targetKey(item), inventorySha256: item.inventorySha256, minNapi: item.minNapi,
-  query: { ...expectedQuery, ms: 5 }, resources: { engine: '1'.repeat(64), addon: '0'.repeat(64) },
+  impact: expectedImpact, query: { ...expectedQuery, ms: 5, firstReplyMs: 2 }, resources: { engine: '1'.repeat(64), addon: '0'.repeat(64) },
   descriptorSha256: sha256(canonicalArtifactJson(item.release)), checks: [...requiredChecks],
   isolation: { projects: 2, sharedStage: true, peer: expectedPeer },
   runtime: { kind: 'node', node: '26.14.0', platform: item.platform, architecture: item.architecture, libc: item.libc, napi: 10, ...runtime },
@@ -45,7 +45,12 @@ test('only targets with a host-native receipt for their exact inventory can be a
   refused({ ...receiptFor(linux), minNapi: 1 }, 'different target ABI');
   refused({ ...receiptFor(linux), resources: undefined }, 'missing worker hashes');
   refused({ ...receiptFor(linux), query: undefined }, 'missing query');
-  refused({ ...receiptFor(linux), query: { ...expectedQuery, sourceDigest: '9'.repeat(64) } }, 'wrong source bytes');
+  refused({ ...receiptFor(linux), impact: undefined }, 'missing impact');
+  refused({ ...receiptFor(linux), impact: { ...expectedImpact, caller: 'refund' } }, 'wrong caller');
+  refused({ ...receiptFor(linux), checks: requiredChecks.filter(check => check !== 'worker-impact') }, 'no impact check');
+  refused({ ...receiptFor(linux), query: { ...expectedQuery, ms: 5 } }, 'missing first reply');
+  refused({ ...receiptFor(linux), query: { ...expectedQuery, ms: 5, firstReplyMs: 6 } }, 'reply after exit');
+  refused({ ...receiptFor(linux), query: { ...receiptFor(linux).query, sourceDigest: '9'.repeat(64) } }, 'wrong source bytes');
   refused({ ...receiptFor(linux), checks: requiredChecks.join(',') }, 'checks string');
   refused(receiptFor(mac), 'another target');
   refused({ ...receiptFor(linux), inventorySha256: 'd'.repeat(64) }, 'other inventory bytes');
@@ -79,6 +84,7 @@ test('qualification requires independent queries for two projects on the same st
     { ...receipt, isolation: { ...isolation, projects: 1 } },
     { ...receipt, isolation: { ...isolation, sharedStage: false } },
     { ...receipt, isolation: { ...isolation, peer: receipt.query } },
+    { ...receipt, isolation: { ...isolation, peer: { ...peer, firstReplyMs: -1 } } },
     { ...receipt, isolation: { ...isolation, peer: { ...peer, sourceDigest: receipt.query.sourceDigest } } },
   ]) assert.throws(() => check(invalid), /Unqualified/);
 });
@@ -103,6 +109,9 @@ test('the shipped worker answers a native query on this host and fails closed on
       [2, true, 'src/refund.ts']);
     assert.notEqual(receipt.isolation.peer.sourceDigest, receipt.query.sourceDigest);
     assert.ok(receipt.checks.includes('worker-search'));
+    assert.ok(receipt.checks.includes('worker-impact'));
+    assert.deepEqual(receipt.impact, { operation: 'impact', name: 'total', caller: 'checkout',
+      path: receipt.query.path, sourceDigest: receipt.query.sourceDigest });
     if (process.platform !== 'win32') assert.equal(receipt.environment.path, '/usr/bin:/bin');
     const variants = await pinnedVariants({ directory: distribution, pin });
     const selected = variants.filter(item => targetKey(item) === targetKey(host));

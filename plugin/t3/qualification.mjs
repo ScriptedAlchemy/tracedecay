@@ -14,7 +14,7 @@ import { addonNapiLevel, boundedFile, maxFileBytes, maxMetadataBytes, nativeTarg
 // merge preserves, so a combined companion can be checked against it.
 export const receiptKind = 'tracedecay-target-qualification';
 export const isolationCheck = 'project-isolation';
-export const requiredChecks = Object.freeze(['companion-pin', 'inventory', 'addon-header', 'worker-query', 'worker-search', isolationCheck]);
+export const requiredChecks = Object.freeze(['companion-pin', 'inventory', 'addon-header', 'worker-query', 'worker-search', 'worker-impact', isolationCheck]);
 const run = promisify(execFile);
 
 // Same rules as hostTarget(), evaluated inside the runtime that will host the worker.
@@ -47,6 +47,8 @@ export async function probeRuntime(runtime, { electron = false, home = tmpdir() 
 
 const fixture = 'export function checkout(cart: number[]) {\n  return total(cart);\n}\nexport function total(cart: number[]) {\n  return cart.length;\n}\n';
 export const expectedQuery = Object.freeze({ operation: 'symbols', name: 'checkout', path: 'src/checkout.ts', sourceDigest: sha256(fixture) });
+export const expectedImpact = Object.freeze({ operation: 'impact', name: 'total', caller: 'checkout',
+  path: expectedQuery.path, sourceDigest: expectedQuery.sourceDigest });
 // A second project runs at the same time from the same staged files. Neither may see the other's symbols.
 const peerFixture = 'export function refund(order: number[]) {\n  return order.length;\n}\n';
 const expectedPeer = { operation: 'symbols', name: 'refund', path: 'src/refund.ts', sourceDigest: sha256(peerFixture) };
@@ -66,20 +68,27 @@ async function syntheticRepository(directory, { path, source }) {
 // Drive the shipped helper over query-v1 exactly as a T3 worker host would.
 async function workerQuery(runtime, electron, resources, repository, home, timeoutMs, name) {
   const queries = [{ operation: 'symbols', name }, { operation: 'search', text: name, limit: 20 }];
+  if (name === expectedQuery.name) queries.push({ operation: 'impact', symbol: { name: expectedImpact.name, filePath: expectedImpact.path } });
+  const started = performance.now();
   const pending = run(runtime, [join(resources, 'engine.mjs')], {
     cwd: resources, env: runtimeEnvironment(home, electron), timeout: timeoutMs,
-    killSignal: 'SIGKILL', maxBuffer: 2 * 65_537,
+    killSignal: 'SIGKILL', maxBuffer: queries.length * 65_537,
   });
   const frames = [{ format: 1, project: { projectId: 'qualification', workspaceRoot: repository } },
     ...queries.map((projectCode, index) => ({ id: index + 1, worktreePath: null, input: { projectCode } }))];
   pending.child.stdin.on('error', () => pending.child.kill());
-  const started = performance.now();
+  // A reply can span several chunks. Stop the cold-query timer at its frame delimiter.
+  let firstReplyMs;
+  pending.child.stdout.on('data', chunk => {
+    if (firstReplyMs === undefined && chunk.includes('\n')) firstReplyMs = Math.round(performance.now() - started);
+  });
   pending.child.stdin.end(frames.map(frame => JSON.stringify(frame)).join('\n') + '\n');
   const { stdout } = await pending;
   const replies = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
-  if (replies.length !== queries.length || replies.some((reply, index) => reply.id !== index + 1))
+  if (firstReplyMs === undefined || replies.length !== queries.length || replies.some((reply, index) => reply.id !== index + 1))
     throw new Error('The worker did not return one reply per request.');
-  return { value: replies[0].value, search: replies[1].value, ms: Math.round(performance.now() - started) };
+  return { value: replies[0].value, search: replies[1].value, impact: replies[2]?.value, firstReplyMs,
+    ms: Math.round(performance.now() - started) };
 }
 
 export async function qualifyDistribution(directory, pin, { runtime = process.execPath, electron = false, timeoutMs = 60000 } = {}) {
@@ -125,7 +134,7 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
     }));
     const results = settlements.map((settlement, index) => {
       if (settlement.status === 'rejected') throw settlement.reason;
-      const { value, search, ms } = settlement.value;
+      const { value, search, impact, firstReplyMs, ms } = settlement.value;
       const project = projects[index];
       const node = value?.nodes?.find(entry => entry.name === project.name && entry.path === project.path);
       const digest = value?.sourceDigests?.find(entry => entry.path === project.path);
@@ -140,7 +149,16 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
       const foreignSymbol = entry => foreign.some(other => entry.name === other.name || entry.path === other.path);
       if (value.nodes.some(foreignSymbol) || search.matches.some(entry => foreignSymbol(entry.symbol)))
         throw new Error('A worker returned symbols from another project.');
-      return { path: node.path, sourceDigest: digest.digest, ms };
+      if (project.name === expectedQuery.name) {
+        const target = impact?.nodes?.find(entry => entry.name === expectedImpact.name && entry.path === project.path);
+        const cited = impact?.sourceDigests?.find(entry => entry.path === project.path);
+        if (impact?.operation !== 'impact' || impact.checkoutPath !== value.checkoutPath || impact.selection?.state !== 'matched'
+          || !target?.id || !node.id || !impact.nodes.some(entry => entry.id === node.id && entry.name === project.name)
+          || !impact.edges?.some(edge => edge.kind === 'calls' && edge.source === node.id && edge.target === target.id)
+          || cited?.verified !== true || cited.digest !== project.sourceDigest || impact.nodes.some(foreignSymbol))
+          throw new Error('The worker did not verify the impact of total on checkout.');
+      }
+      return { path: node.path, sourceDigest: digest.digest, ms, firstReplyMs };
     });
     const names = (await readdir(staged)).sort();
     if (names.join() !== Object.keys(stagedFiles).sort().join())
@@ -158,6 +176,7 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
       runtime: { kind: electron ? 'electron' : 'node', ...host }, checks: [...requiredChecks],
       environment: { path: runtimePath(), systemNode: await systemNode() },
       query: { operation: 'symbols', name: 'checkout', ...first },
+      impact: expectedImpact,
       isolation: { projects: projects.length, sharedStage: true, peer: { operation: 'symbols', name: projects[1].name, ...peer } },
     };
   } finally {
@@ -173,10 +192,13 @@ function validRuntime(runtime) {
 }
 
 const matchesQuery = (query, expected) => Object.entries(expected).every(([key, value]) => query?.[key] === value);
+const timedQuery = (query, expected) => matchesQuery(query, expected)
+  && Number.isSafeInteger(query.firstReplyMs) && query.firstReplyMs >= 0
+  && Number.isSafeInteger(query.ms) && query.ms >= query.firstReplyMs;
 
 function validIsolation({ isolation }) {
   return isolation?.projects === projects.length && isolation.sharedStage === true
-    && matchesQuery(isolation.peer, expectedPeer);
+    && timedQuery(isolation.peer, expectedPeer);
 }
 
 const passes = (receipt, variant) => receipt?.format === 1 && receipt.kind === receiptKind && receipt.result === 'pass'
@@ -189,7 +211,8 @@ const passes = (receipt, variant) => receipt?.format === 1 && receipt.kind === r
   && receipt.runtime.architecture === variant.architecture
   && receipt.runtime.libc === variant.libc
   && workerResources(variant.release).every(file => receipt.resources?.[file.localId] === file.sha256)
-  && matchesQuery(receipt.query, expectedQuery)
+  && timedQuery(receipt.query, expectedQuery)
+  && matchesQuery(receipt.impact, expectedImpact)
   && Number.isSafeInteger(receipt.runtime.napi) && receipt.runtime.napi >= variant.minNapi
   && Array.isArray(receipt.checks) && requiredChecks.every(check => receipt.checks.includes(check))
   && validIsolation(receipt);
