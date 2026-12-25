@@ -69,17 +69,12 @@ and conversation evidence.
 
 ## Upgrading from the Rust application
 
-This release changes the command line and client protocols. Before switching,
-finish pending source edits, resolve pending deliveries, and stop the old
-daemon, services and hooks. Existing profile databases, deletion markers,
-receipts and remote spools stay in place. TraceDecay cannot import, inspect
-or erase those native profiles through the new CLI. Complete any required
-profile operations with the owning installation **before** replacing it.
-
-Choose a new private history path and grant access explicitly. The application
-refuses incompatible stores. It never infers consent from a previous installation.
-See the [workflow and data guide](plugin/t3/OWNERSHIP.md) for retired operations
-and the [standalone reference](plugin/t3/STANDALONE.md) for current commands.
+`v1.0.0-beta.141` is the last release of the Rust application. Later versions
+have different commands and cannot read, import or erase its data, including
+facts, sessions, savings history and the project registry. The old files stay
+in place. Export what you need and remove the old hooks and service **before**
+you replace it. Follow the
+[upgrade steps](docs/USER-GUIDE.md#upgrade-from-the-rust-application).
 
 ## Development
 

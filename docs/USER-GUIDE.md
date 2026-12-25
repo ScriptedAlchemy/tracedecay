@@ -9,11 +9,9 @@ Use Node.js 26 or newer and Git. Choose a release containing the standalone
 application for your platform. For an unpublished checkout, follow the
 [local package instructions](../plugin/t3/STANDALONE.md#build-and-install-the-standalone-cli).
 
-**Upgrading from the Rust CLI** requires preparation. Complete any exports,
-selective erasure, outstanding remote deliveries and pending source edits
-with the old installation. Stop its service and remove old host registrations
-before removing that CLI. The new application leaves old profiles intact
-and cannot manage them. See [data ownership](../plugin/t3/OWNERSHIP.md#existing-installations).
+If you used `v1.0.0-beta.141` or earlier, [follow the upgrade
+steps](#upgrade-from-the-rust-application) first. The new application cannot
+read the old data.
 
 Install with npm. It is the same command on macOS with Apple silicon, Linux on
 x64 or arm64 with glibc, and Windows on x64.
@@ -60,6 +58,89 @@ gh attestation verify "$ARCHIVE" --repo ScriptedAlchemy/tracedecay \
 Extract the archive. On Windows use the x86_64 zip. Run
 `node package/plugin/t3/standalone.mjs --list-operations` to inspect the
 installed command set.
+
+## Upgrade from the Rust application
+
+`v1.0.0-beta.141` is the last release of the Rust application. Later versions
+are a different program with the same command name. They do not read your old
+data, and nothing converts it. The old files stay where they are until you
+delete them.
+
+### What was removed
+
+| Rust application | Now |
+| --- | --- |
+| `serve` and `tool <name>` | `tracedecay <checkout> --mcp`, or one command per read. See the [retired routes](../plugin/t3/STANDALONE.md#retired-rust-routes). |
+| `init`, `sync`, `status`, `branch`, `daemon` | Nothing to set up or keep running. Each command reads the checkout you name. |
+| Facts and `memory` | [Decisions](#save-and-recall-decisions) you save yourself, each tied to a file. |
+| `sessions`, transcript imports and session search | [Conversations](../plugin/t3/STANDALONE.md#local-conversations-and-cited-summaries), recorded only for sessions you grant. |
+| `install`, `reinstall`, `update-plugin`, `uninstall`, `doctor` | [Register each host](../plugin/README-host-bundles.md) with the host's own settings. |
+| `gain`, `cost`, `monitor`, `analytics`, `current-counter` | Removed. Nothing reports token savings or cost. |
+| `projects`, `list` | Removed. There is no project registry. |
+| `storage`, `wipe` | Removed. Your data is in the files you name, so delete those. |
+| `upgrade`, `update`, `channel` | npm or `install.sh`. |
+| `remote` | Removed. See [retiring Remote Brain](REMOTE-BRAIN-RETIREMENT.md). |
+| Source editing, managed skills and automatic fact extraction | Removed. [Automation](../plugin/t3/AUTOMATION.md) lists the jobs that remain. |
+
+### What happens to your data
+
+The Rust application keeps its data in `~/.tracedecay`, or in the directory
+named by `TRACEDECAY_DATA_DIR`. The new application ignores that directory. If
+you pass one of its SQLite databases to `--history`, the command answers
+`incompatible` and leaves the file unchanged.
+
+| Old data | After the upgrade |
+| --- | --- |
+| Project registry, in `global.db` | Not used. Pass the checkout to each command. |
+| Savings history, in `global.db` | Not readable. Export the daily totals first if you want them. |
+| Facts, in `user-memory.db` and `projects/<id>/` | Not readable and not imported. Save the ones you still need as decisions. |
+| Sessions, in `user-sessions.db` and `projects/<id>/` | Not readable, and there is no bulk export. Your hosts' own transcripts are not affected. |
+| Code index, in `projects/<id>/` | Not used. |
+| `.git/tracedecay-project.json` in each repository | Ignored. You can delete it. |
+
+### Upgrade steps
+
+Run steps 1 to 4 with the old `tracedecay`, before you install the new one.
+
+1. Export what you want to keep while the old daemon is running. Run the fact
+   export in each project. These files are for you to read. No version of
+   TraceDecay imports them.
+
+   ```sh
+   tracedecay projects list --limit 1000 --json > projects.json
+   tracedecay gain --all --range all --history --json > savings.json
+   tracedecay cost all --export csv > cost.csv
+   tracedecay tool fact_store_list --limit 100 --format json > facts.json
+   tracedecay tool fact_store_list --memory-scope user --limit 100 --format json > user-facts.json
+   ```
+
+   If a fact page has a `next_after` value, pass it as `--after` to get the next
+   page. If you used Remote Brain, follow [its own steps](REMOTE-BRAIN-RETIREMENT.md)
+   before you go on.
+2. Remove the host registrations with `tracedecay uninstall --yes`.
+3. Remove the service with `tracedecay daemon uninstall-service`. Stop any
+   daemon you started yourself.
+4. Decide about the old data. The new application cannot erase it. To delete
+   it, run `tracedecay wipe --all --yes`. This cannot be undone. It leaves a few
+   identity and settings files, which go when you delete the directory. To keep
+   the data, leave the directory alone and keep the old program somewhere off
+   your `PATH`. Only that program can read it.
+5. Delete the old `tracedecay` command. If `install.sh` installed it, delete
+   `tracedecay` and `tracedecay_sdk_node.node` from `~/.local/bin`.
+6. [Install the new version](#installing-tracedecay). Run
+   `tracedecay --list-operations` to check that the new command is the one on
+   your `PATH`.
+7. [Register your hosts](../plugin/README-host-bundles.md) again. To record a
+   session, choose a new history file and grant capture. Old consent does not
+   carry over.
+8. After a turn, [check that events arrive](../plugin/README-host-bundles.md#check-that-events-arrive).
+
+If you skipped step 2, your hosts still call commands that no longer exist. An
+old hook answers `retired-command`, records nothing and tells you to remove it.
+An old MCP registration that runs `tracedecay serve` fails to start. Delete both
+from the host's settings. An upgrade from an earlier beta can also leave
+`managing-work` and `managing-workflows` in `~/.codex/plugins/tracedecay/skills`.
+Nothing uses them, so delete them.
 
 ### Move Pi from the Rust CLI
 

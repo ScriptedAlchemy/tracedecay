@@ -72,7 +72,8 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
       .pipe(Effect.mapError(invalidInput));
     const { checkoutId } = selection;
     const { root } = yield* projects.authorize(selection);
-    yield* settled.withPermits(1)(Effect.gen(function* () {
+    // Settled land changes only when `more` is asked for, so it never waits for another project's count.
+    if (more || !places.has(placeIds.get(checkoutId))) yield* settled.withPermits(1)(Effect.gen(function* () {
       if (!loaded) {
         places = yield* store.places.pipe(Effect.mapError(unavailable));
         loaded = true;
