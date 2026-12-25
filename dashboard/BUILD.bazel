@@ -19,7 +19,6 @@ copy_to_bin(
             "public/**",
             "codegen/**",
             "e2e/**",
-            "stories/**",
             "scripts/bramblewick-index/*.mjs",
             "scripts/bramblewick-index/*.d.mts",
             "scripts/bramblewick-record/recorder.ts",
@@ -91,17 +90,11 @@ js_test(
     ],
 )
 
-_DASHBOARD_FONT_DIRS = [
-    ":node_modules/@fontsource-variable/archivo/dir",
-    ":node_modules/@fontsource-variable/ibm-plex-sans/dir",
-    ":node_modules/@fontsource/ibm-plex-mono/dir",
-]
-
 _PACKAGE_INPUTS = [
     ":app_dist",
     "//:LICENSE",
     "//:version.txt",
-] + _DASHBOARD_FONT_DIRS
+]
 
 run_binary(
     name = "workspace_package",
@@ -112,8 +105,7 @@ run_binary(
         "$(RULEDIR)/workspace-package",
         "--directory",
         "--bazel-tree",
-        "--font-dirs",
-    ] + ["$(execpath %s)" % target for target in _DASHBOARD_FONT_DIRS],
+    ],
     out_dirs = ["workspace-package"],
     tool = "//scripts:package_dashboard",
 )
@@ -123,7 +115,6 @@ genrule(
     srcs = _PACKAGE_INPUTS,
     tags = ["manual"],
     outs = ["tracedecay-dashboard.tgz"],
-    cmd = '"$(execpath //scripts:package_dashboard)" . "$(execpath :app_dist)" "$(@D)" --bazel-tree --font-dirs ' +
-          " ".join(['"$(execpath %s)"' % target for target in _DASHBOARD_FONT_DIRS]),
+    cmd = '"$(execpath //scripts:package_dashboard)" . "$(execpath :app_dist)" "$(@D)" --bazel-tree',
     tools = ["//scripts:package_dashboard"],
 )

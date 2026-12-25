@@ -17,11 +17,6 @@ from tempfile import TemporaryDirectory
 PACKAGE_NAME = "@tracedecay/dashboard"
 ARCHIVE_NAME = "tracedecay-dashboard.tgz"
 ASSET_MANIFEST = "asset-manifest.json"
-FONT_LICENSES = {
-    "archivo.txt": "@fontsource-variable/archivo",
-    "ibm-plex-sans.txt": "@fontsource-variable/ibm-plex-sans",
-    "ibm-plex-mono.txt": "@fontsource/ibm-plex-mono",
-}
 
 
 def bundle_inventory(bundle: Path, *, bazel_tree: bool) -> set[str]:
@@ -57,7 +52,6 @@ def pack(
     checkout: Path,
     bundle: Path,
     output: Path,
-    font_dirs: list[Path] | None,
     *,
     directory: bool = False,
     bazel_tree: bool = False,
@@ -86,22 +80,15 @@ def pack(
         "version": version,
         "description": "Production static assets for the TraceDecay dashboard",
         "license": "MIT",
-        "files": ["app-dist", "licenses"],
+        "files": ["app-dist"],
         "exports": {
             "./package.json": "./package.json",
             "./asset-manifest.json": f"./app-dist/{ASSET_MANIFEST}",
         },
         "tracedecayDashboard": {"formatVersion": 1, "bundleSha256": digest},
     }
-    if font_dirs is None:
-        modules = checkout / "dashboard" / "node_modules"
-        font_dirs = [modules / dependency for dependency in FONT_LICENSES.values()]
     payloads = {f"app-dist/{name}": bundle / name for name in actual}
     payloads["LICENSE"] = checkout / "LICENSE"
-    payloads.update(
-        (f"licenses/{name}", font_dir / "LICENSE")
-        for name, font_dir in zip(FONT_LICENSES, font_dirs, strict=True)
-    )
     payloads["package.json"] = (json.dumps(metadata, indent=2) + "\n").encode("utf-8")
 
     output.mkdir(parents=True, exist_ok=True)
@@ -147,13 +134,6 @@ def main() -> None:
     )
     parser.add_argument("output_dir", type=Path, help="directory for the npm tarball")
     parser.add_argument(
-        "--font-dirs",
-        type=Path,
-        nargs=len(FONT_LICENSES),
-        metavar=("ARCHIVO", "IBM_PLEX_SANS", "IBM_PLEX_MONO"),
-        help="font package directories when not using the checkout's node_modules",
-    )
-    parser.add_argument(
         "--directory", action="store_true", help="stage an unpacked workspace package"
     )
     parser.add_argument(
@@ -168,7 +148,6 @@ def main() -> None:
                 args.checkout.resolve(),
                 args.app_dist.resolve(),
                 args.output_dir.resolve(),
-                args.font_dirs,
                 directory=args.directory,
                 bazel_tree=args.bazel_tree,
             )

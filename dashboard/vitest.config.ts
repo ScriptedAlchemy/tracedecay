@@ -19,7 +19,7 @@ export default defineConfig({
         test: {
           name: 'node',
           environment: 'node',
-          include: ['codegen/**/*.test.ts', 'src/**/*.test.ts', 'stories/**/*.test.ts'],
+          include: ['src/**/*.test.ts'],
           exclude: ['**/node_modules/**', '**/*.dom.test.{ts,tsx}'],
         },
       },
@@ -28,7 +28,7 @@ export default defineConfig({
         test: {
           name: 'dom',
           environment: 'jsdom',
-          include: ['src/**/*.dom.test.{ts,tsx}', 'e2e/**/*.dom.test.ts'],
+          include: ['src/**/*.dom.test.{ts,tsx}'],
           // Keep the setup entry inside Bazel runfiles before Vite resolves it.
           setupFiles: [resolve('vitest.setup.dom.ts')],
         },

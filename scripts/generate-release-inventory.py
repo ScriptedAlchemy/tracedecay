@@ -29,11 +29,6 @@ TARGET = "//crates/tracedecay-engine-node:tracedecay-engine-node"
 SCOPE_FORMAT = "tracedecay-release-component-scope-v3"
 DASHBOARD_TARGET = "//dashboard:npm_package"
 DASHBOARD_PACKAGE = "@tracedecay/dashboard"
-FONT_LICENSES = {
-    "@fontsource-variable/archivo": "OFL-1.1",
-    "@fontsource-variable/ibm-plex-sans": "OFL-1.1",
-    "@fontsource/ibm-plex-mono": "OFL-1.1",
-}
 
 
 def sha256(path: Path) -> str:
@@ -467,10 +462,8 @@ def npm_components_from_lock(lock: dict[str, object]) -> list[dict[str, object]]
                 f"Dashboard runtime dependency graph in pnpm-lock.yaml; package {package_key}; "
                 f"integrity {resolution.get('integrity', 'NOASSERTION')}"
             ),
-            "license": FONT_LICENSES.get(name, "NOASSERTION"),
-            "license_evidence": (
-                "dashboard/src/theme/fonts.css" if name in FONT_LICENSES else None
-            ),
+            "license": "NOASSERTION",
+            "license_evidence": None,
             "checksum": checksum_from_sri(
                 str(resolution.get("integrity", ""))
             ),
@@ -924,16 +917,11 @@ def dashboard_inventory(
             raise ValueError("dashboard npm package has invalid bundle metadata")
         manifest_path = "package/app-dist/asset-manifest.json"
         manifest = json.load(packaged.extractfile(manifest_path))
-        font_licenses = {
-            name.split("/", 1)[1]: license_name
-            for name, license_name in FONT_LICENSES.items()
-        }
         expected_paths = {
             "package/package.json",
             "package/LICENSE",
             manifest_path,
             *(f"package/app-dist/{path}" for path in manifest["allFiles"]),
-            *(f"package/licenses/{font}.txt" for font in font_licenses),
         }
         if expected_paths != paths:
             raise ValueError("dashboard npm package contains unexpected or missing files")
@@ -943,12 +931,7 @@ def dashboard_inventory(
             with packaged.extractfile(member) as payload:
                 digest = hashlib.file_digest(payload, "sha256").hexdigest()
             filename = member.name.removeprefix("package/")
-            basename = PurePosixPath(filename).name
-            license_value = next(
-                (license_name for font, license_name in font_licenses.items()
-                 if basename.startswith((f"{font}-", f"{font}."))),
-                "MIT" if filename in {"LICENSE", "package.json"} else "NOASSERTION",
-            )
+            license_value = "MIT" if filename in {"LICENSE", "package.json"} else "NOASSERTION"
             file_entries.append({
                 "fileName": filename,
                 "SPDXID": "SPDXRef-Asset-" + hashlib.sha256(filename.encode()).hexdigest()[:20],
