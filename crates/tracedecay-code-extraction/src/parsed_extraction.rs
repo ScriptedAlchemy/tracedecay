@@ -157,18 +157,18 @@ impl ParsedExtraction {
 
 /// Visit direct root children selected by one full or changed extraction
 /// request. A top-level child is visited at most once even when ranges overlap.
-pub(crate) fn visit_root_children(
-    tree: &Tree,
+pub(crate) fn visit_root_children<'t>(
+    tree: &'t Tree,
     scope: ParsedExtractionScope<'_>,
-    visit: impl FnMut(TreeSitterNode<'_>),
+    visit: impl FnMut(TreeSitterNode<'t>),
 ) -> ParsedTraversalMetrics {
     crate::observe::measure_query(|| visit_root_children_unmeasured(tree, scope, visit))
 }
 
-fn visit_root_children_unmeasured(
-    tree: &Tree,
+fn visit_root_children_unmeasured<'t>(
+    tree: &'t Tree,
     scope: ParsedExtractionScope<'_>,
-    mut visit: impl FnMut(TreeSitterNode<'_>),
+    mut visit: impl FnMut(TreeSitterNode<'t>),
 ) -> ParsedTraversalMetrics {
     let root = tree.root_node();
     let mut cursor = root.walk();

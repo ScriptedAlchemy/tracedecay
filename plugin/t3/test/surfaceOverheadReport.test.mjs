@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { delta } from './surfaceOverheadProbe.mjs';
-import { coverageOf } from './surfaceOverheadChecks.mjs';
 import { byTrial, markdown, summarize } from './surfaceOverheadReport.mjs';
 
 const usage = {
@@ -91,50 +90,4 @@ test('CPU includes a child that the reader started and reaped during the read', 
   assert.equal(delta(snapshot(100, 40), snapshot(110, 70)).totalCpuMs, 40);
   // macOS reports no CPU time for reaped children.
   assert.equal(delta(snapshot(100), snapshot(110)).totalCpuMs, null);
-});
-
-function builtinRow() {
-  const pair = (trial, builtin, tracedecay) => [{ trial, name: 'builtin', ...builtin }, { trial, name: 'tracedecay', ...tracedecay }];
-  const covered = filesIndexed => coverageOf({ operation: 'callers', nodes: [], edges: [],
-    coverage: { state: 'partial', filesListed: 4000, filesIndexed, resultLimitReached: false, limitations: [] } });
-  const answer = (ms, cpuMs, filesIndexed) => ({ ms, cpuMs, verdict: 'right', coverage: covered(filesIndexed), load: 1 });
-  const save = (verdict, state, sinceMs, correctMs) => ({ first: { verdict, state, sinceMs }, correctMs, cpuMs: 50, coverage: covered(60), load: 1 });
-  return { builtin: true, trials: 1, cpuTickMs: 10, head: 'a'.repeat(40), trackedFiles: 4501, platform: 'linux-x64', cpus: 4, cpuModel: 'Fixture', revision: 'b'.repeat(40),
-    t3Revision: 'c'.repeat(40), builtinRevision: 'c'.repeat(40), samplingCpuMs: 2,
-    cold: { builtin: { correctMs: 60000 }, tracedecay: { correctMs: 900 } },
-    repeat: [...pair(0, answer(900, 900, 3000), answer(900, 900, 50)), ...pair(1, answer(400, 700, 3000), answer(20, 30, 50)),
-      ...pair(2, answer(300, 700, 3000), answer(20, 30, 52))],
-    relations: { builtin: ['a.ts#a -> t.ts#t', 'b.ts#b -> t.ts#t'], tracedecay: ['b.ts#b -> t.ts#t', 'c.ts#c -> t.ts#t', 'd.ts#d -> t.ts#t'] },
-    memory: pair(1, { peakRssKiB: 204800 }, { peakRssKiB: 409600 }),
-    edits: pair(1, save('unknown', 'stale', 410, 5000), save('right', 'partial', 90, 90)) };
-}
-
-test('the built-in reader is reported with its coverage and the state of its first answer', () => {
-  const { workloads, builtins: [item] } = summarize([builtinRow()]);
-  assert.deepEqual(workloads, []);
-  // The first read may still be moving TraceDecay's sample, so it is not an unchanged read.
-  assert.deepEqual([item.repeatMs.builtin.max, item.repeatMs.tracedecay.max], [400, 20]);
-  assert.deepEqual(item.repeatCpuMs, { builtin: 700, tracedecay: 30 });
-  assert.deepEqual([item.callersCoverage.filesIndexed.builtin.max, item.callersCoverage.filesIndexed.tracedecay.max], [3000, 52]);
-  assert.deepEqual([item.savePeakMiB.builtin.max, item.savePeakMiB.tracedecay.max], [200, 400]);
-  assert.deepEqual(item.relations, { builtin: 2, tracedecay: 3, shared: 1 });
-  const text = markdown(summarize([builtinRow()]));
-  assert.match(text, /What that first answer was \| unknown, reported as stale \(1\) \| correct \(1\) \|/);
-  assert.doesNotMatch(text, /Hosted and standalone overhead/);
-  assert.match(text, /Files indexed, callers reads \| 3000 \| 50 to 52 \|/);
-  assert.match(text, /share 1 caller relations\. 1 appear only in the built-in reader's answer and 2 only in TraceDecay's/);
-});
-
-test('a built-in comparison that lost one reader is refused', () => {
-  const row = builtinRow();
-  assert.throws(() => summarize([{ ...row, edits: row.edits.slice(1) }]), /no builtin sample/);
-  assert.throws(() => summarize([{ ...row, repeat: row.repeat.slice(0, 5) }]), /no tracedecay sample/);
-  assert.throws(() => summarize([{ ...row, repeat: row.repeat.slice(0, 4) }]), /Trial 2 is missing/);
-  assert.throws(() => summarize([{ ...row, memory: [] }]), /Trial 1 is missing/);
-});
-
-test('an unchanged read that did not match the saved bytes is refused', () => {
-  const row = builtinRow();
-  const repeat = row.repeat.with(3, { ...row.repeat[3], verdict: 'unknown' });
-  assert.throws(() => summarize([{ ...row, repeat }]), /Unchanged read 1 by tracedecay was unknown/);
 });

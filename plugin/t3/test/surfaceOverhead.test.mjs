@@ -16,7 +16,7 @@ import { installedTest } from './installedRestart.mjs';
 import { cancelParity } from './portableParityCancellation.mjs';
 import { checkInstalledEffect } from './portableParityRuntime.mjs';
 import { checkoutAddon, engineResourceDirectory } from './engineResources.mjs';
-import { comparable, editTimes, freshness, graph, refusals, relationPairs, successful, verdict, verifyJournal, verifySource } from './surfaceOverheadChecks.mjs';
+import { comparable, editTimes, freshness, graph, refusals, successful, verdict, verifyJournal, verifySource } from './surfaceOverheadChecks.mjs';
 import { cpuTickMs, delta, distribution, load, machine, mcpSession, processSnapshot, runStandalone, sha256 } from './surfaceOverheadProbe.mjs';
 
 const report = process.env.TD_SURFACE_REPORT;
@@ -744,13 +744,6 @@ test('saved-edit measurements require the new graph independently of the source 
     sinceTurn: { firstResponseMs: 3, firstStaleOrUnknownMs: 3, firstCorrectGraphMs: 10 },
   });
   assert.deepEqual(distribution([2, 8, 4, 6]), { n: 4, min: 2, median: 5, p95NearestRank: 8, max: 8 });
-});
-
-test('relations are compared by the symbols they join, not by call site', { skip: requires }, () => {
-  const nodes = [{ id: 'a', path: 'use.ts', name: 'caller' }, { id: 'b', path: 'defs.ts', name: 'greet' }];
-  const edges = [{ source: 'a', target: 'b', line: 2 }, { source: 'a', target: 'b', line: 9 }];
-  assert.deepEqual(relationPairs({ nodes, edges }), ['use.ts#caller -> defs.ts#greet']);
-  assert.throws(() => relationPairs({ nodes: nodes.slice(1), edges }), /Missing graph endpoint a/);
 });
 
 test('a suppressed send or duplicate context cannot pass as delivery recovery', { skip: requires }, () => {

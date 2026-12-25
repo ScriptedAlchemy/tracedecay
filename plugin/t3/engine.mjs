@@ -816,6 +816,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
   const { engines, cache } = owner;
   const { catalog, rankBatch } = api;
   let languages, placePage;
+  // Names parsed for a scan that a deadline stopped, for one checkout at a time.
+  let unfinished = { names: new Map() };
   const land = { desk: cache, projectId };
   const folder = folderBinding(workspaceRoot);
   // Undefined means Git was too slow to say. The next read asks again.
@@ -1014,7 +1016,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       const scan = native => use(files => native(engine => engine.declarationNames(files)));
       return previous ? scan(work => engines.runNative(previous, work)) : engines.temporary(root, scan);
     };
+    if (unfinished.checkoutId !== checkout.checkoutId) unfinished = { checkoutId: checkout.checkoutId, names: new Map() };
     const snapshot = yield* capture(root, path, { other, compare, partial: code?.operation === 'search' && input.partial === true, terms,
+      unfinished: unfinished.names,
       inventory: inspect && (retained?.directoryOnly || (!compare && !retained?.agent)),
       withParser: code ? withParser : undefined,
       retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths, editorDocuments, own });
@@ -1680,7 +1684,7 @@ function projectReport(checkoutPath, operation, languages, snapshot, current) {
     ? ['Indexed declaration names across Git-listed sources. Nodes count distinct names per file. No relation graph was built.']
     : [
       'Only a bounded sample of Git-listed source files is analyzed. Freshness compares the sampled roster and HEAD.' +
-        (current?.declarations?.size ? ` Declaration hints for ${current.declarations.size} files are cached separately.` : ''),
+        (operation === 'status' && current?.declarations?.size ? ` Declaration hints for ${current.declarations.size} files are cached separately.` : ''),
       'Static relations may miss or misresolve shadowed names. Test reachability does not establish execution.',
       'Unresolved sites belong to the returned declarations. They do not establish edges to the selection.',
       'Declaration spans use TraceDecay symbol anchors. Export flags reflect extractor public visibility.',

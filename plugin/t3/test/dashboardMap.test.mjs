@@ -125,6 +125,8 @@ describe('the saved map', { concurrency: 3 }, () => {
     const seen = await session(launch('one', ['two']), async dashboard => {
       const map = await dashboard.map();
       assert.match(await dashboard.page(), /data-history="disabled"/);
+      // The textures inside a building model load from blob addresses. Nothing else may leave this origin.
+      assert.match(await dashboard.policy(), /^default-src 'none';.* connect-src 'self' blob:;/);
       const impact = (await dashboard.request('fileImpact', { path: 'm.ts' })).body;
       assert.equal(impact.projectRevision, 0);
       const refused = await dashboard.request('remember', { path: 'm.ts', digest: 'a'.repeat(64), worktree: 'a'.repeat(64), note: 'Private note', projectRevision: 0 });

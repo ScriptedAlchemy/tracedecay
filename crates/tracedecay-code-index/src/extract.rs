@@ -292,7 +292,7 @@ impl TreeSitterExtractor {
     /// Names can prioritize a file, but only a sealed selection can cite it.
     pub(crate) fn declaration_names(&self, path: &str, source: &str) -> Option<DeclarationNames> {
         let parser = self.parsers.extractor_for_file(path)?;
-        let result = parser.extract_artifact(path, source).result;
+        let result = parser.extract_declarations(path, source).result;
         let mut names = result
             .nodes
             .into_iter()

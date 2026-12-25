@@ -876,13 +876,15 @@
   .td-walk > .td-coast-card { max-height: min(100%, 40cqh); }
   /* The walker stands mid-road and an agent at its file stands to the right. The card keeps to the left of both. */
   .td-walk > .td-gate-card { justify-self: start; margin-left: 2%; width: 40%; max-height: min(100%, 56cqh); padding: .7rem; }
-  /* With a colleague on the left too, the card sits below everyone's feet and scrolls. */
+  /* With an agent at the door too, the card sits below everyone's feet and scrolls. */
   .td-walk > .td-gate-card-low { justify-self: center; margin-left: 0; width: 96%; max-height: 18cqh; }
   /* A town's name hangs high and its notices at the walker's shoulders. Every control keeps above or below them. */
   .td-walk:has(> .td-town-card) {
     grid-template: max-content minmax(0, 1fr) / repeat(4, minmax(0, 1fr));
     gap: 0 .3rem;
   }
+  /* The observations note hangs in this corner. The buttons start below it. */
+  .td-squad:has(.td-squad-coverage) .td-walk:has(> .td-town-card) { padding-top: 3.2rem; }
   .td-walk:has(> .td-town-card) > .td-walk-actions { grid-area: 1 / 1 / 2 / 3; flex-flow: row; align-items: stretch; }
   .td-town-viewport .td-walk:has(> .td-town-card) > .td-symbol-open { grid-area: 1 / auto; width: 100%; white-space: normal; }
   .td-town-viewport .td-walk:has(> .td-town-card) > .td-symbol-open,

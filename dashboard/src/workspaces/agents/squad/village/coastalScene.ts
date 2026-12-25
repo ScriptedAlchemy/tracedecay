@@ -191,6 +191,7 @@ function raiseNow(steps: ReturnType<typeof raiseCoast>) {
 export function coastalScene(
   surface: ReturnType<ReturnType<typeof mountWorld>['streets']>,
   front: Frontage, wake: () => void, streetReady: (available: boolean) => void, raised?: PublicCoast,
+  presented?: () => void,
 ) {
   const { renderer, kit, software, map } = surface;
   const coast = surface.coast ?? raised ?? raiseNow(raiseCoast(surface.seed, software, surface.wake));
@@ -612,6 +613,11 @@ export function coastalScene(
       this.render();
       return true;
     },
+    /** Move the names on the frame now shown, without drawing another. */
+    relabel() {
+      const canvas = renderer.domElement;
+      if (canvas.dataset.scene) actors.labels(canvas, presentedCamera, !!drawn);
+    },
     resized() {
       return camera.aspect !== canvasAspect();
     },
@@ -692,6 +698,7 @@ export function coastalScene(
         const view = room ? ('file' in room ? 'file' : 'civic' in room ? 'civic' : 'function') : 'street';
         if (canvas.dataset.scene !== view) canvas.dataset.scene = view;
         actors.labels(canvas, presentedCamera, !!room);
+        presented?.();
       });
       if (software) stagedCamera.copy(camera);
       waiting?.();

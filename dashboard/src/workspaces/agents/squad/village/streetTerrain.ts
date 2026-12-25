@@ -12,7 +12,7 @@ import { streetPlanting } from './streetPlanting.ts';
 import { borderDepth, neighbourhoodBorder } from './neighbourhoodGate.ts';
 import { quarterStyle, type Quarter } from './quarter.ts';
 import { surface } from './surfaces.ts';
-import { bandSpan, crossLane, laneIndex, type LandShape, type Rise } from './worldPlan.ts';
+import { bandSpan, crossLane, laneIndex, laneKey as siteKey, type LandShape, type Rise } from './worldPlan.ts';
 import { avenueBridge, bridgeHalfSpan, creek, creekCut, creekHalfWidth, creeksBetween, seaFloor, terraceSetback, water } from './streetCreeks.ts';
 
 const span = 2 * laneSpacing;
@@ -39,6 +39,20 @@ const swings = (lane: number) => [-1, -.5, 0, .5, 1].map(side => avenueOffset(la
 /** Fixed columns stay between the avenue a lane opens from and the one a cross street comes from. */
 const lastColumn = (lane: number) => Math.floor(westEdge - .8 + Math.min(...swings(lane)));
 const firstColumn = (lane: number) => Math.ceil(eastEdge + .8 + Math.max(...swings(lane))) - avenuePitch;
+/**
+ * The bend of a terrace vertex. Neighbouring lanes can end their fixed columns at different places
+ * beside an avenue. Where they meet, both follow the line of the one that ends first.
+ */
+function columnBend(x: number, east: number, lane: number, dz: number, through: boolean) {
+  const bend = (column: number) => terraceBend(column + east, lane, dz);
+  if (Math.abs(dz) !== laneSpacing / 2) return bend(x);
+  const other = lane + Math.sign(dz) * laneSpacing, swing = avenueOffset(lane + dz);
+  const last = Math.min(lastColumn(lane), lastColumn(other));
+  if (x > last) return T.MathUtils.lerp(bend(last), 0, (x - last) / (westEdge + swing - last));
+  const first = Math.max(firstColumn(lane), firstColumn(other));
+  if (through && x < first) return T.MathUtils.lerp(bend(first), 0, (first - x) / (first - eastEdge - swing + avenuePitch));
+  return bend(x);
+}
 
 // Sweep the retaining wall, curb and paving along exactly the same sections.
 // Vertices stay local to the tile, even for a file millions of addresses away.
@@ -116,6 +130,8 @@ type Land = {
   street(column: number, lane: number): Street | undefined;
   /** How many avenues have ground at a lane. */
   columns(lane: number): number;
+  /** Whether a lane without a street is about to get one. */
+  awaited(column: number, lane: number): boolean;
   rise: LandShape['rise'];
 };
 /** Terrain is built in the coordinates of the coast avenue, then moved to its own avenue. */
@@ -176,7 +192,10 @@ function terraces(parent: T.Group, tile: Tile, fronts: ReadonlyMap<string, Front
     const low = creeksBetween(lane - laneSpacing / 2, lane - laneSpacing / 2).length ? terraceSetback : 0;
     const high = creeksBetween(lane + laneSpacing / 2, lane + laneSpacing / 2).length ? terraceSetback : 0;
     const depth = laneSpacing - low - high, shift = (low - high) / 2;
-    const top = (dz: number) => terraceTop(height, lane, dz) - bankFall(land, column, lane, dz);
+    // Beside open ground the last of the bank goes under the soil. A lip there would show its dark side.
+    const tuck = (dz: number) => land.street(column, lane + Math.sign(dz) * laneSpacing) ? 0
+      : .16 * T.MathUtils.smoothstep(Math.abs(dz), laneSpacing / 2 - 1.5, laneSpacing / 2);
+    const top = (dz: number) => terraceTop(height, lane, dz) - bankFall(land, column, lane, dz) - tuck(dz);
     const base = new T.BoxGeometry(width, y + 1.32, depth, width, 1, Math.ceil(depth * stepsPerMeter));
     const points = base.getAttribute('position'), uv = base.getAttribute('uv');
     const colors: number[] = [], earth = new T.Color('#8e8058');
@@ -188,7 +207,7 @@ function terraces(parent: T.Group, tile: Tile, fronts: ReadonlyMap<string, Front
       const back = through && points.getX(i) === -width / 2;
       const px = rim ? westEdge + avenueOffset(lane + dz) : back ? eastEdge + avenueOffset(lane + dz) - avenuePitch
         : leftEdge + width / 2 + points.getX(i);
-      const pz = rim || back ? dz : dz + terraceBend(px + east, lane, dz);
+      const pz = rim || back ? dz : dz + columnBend(px, east, lane, dz, through);
       if (points.getY(i) > 0) points.setY(i, points.getY(i) + top(dz) - y);
       points.setX(i, px);
       points.setZ(i, pz - shift);
@@ -371,8 +390,10 @@ function hillside(parent: T.Group, tile: Tile, seed: number) {
       const left = street && !street.through ? street.left : undefined;
       const crossing = !!land.street(home + 1, lane)?.through;
       const nearby = (lane: number) => !!land.street(home, lane);
-      const orchard = lane >= mouth + 6 && (!!street || nearby(lane - laneSpacing) || nearby(lane + laneSpacing));
-      const fields = !orchard && lane >= mouth + laneSpacing;
+      // Leave the lane bare for a street that is still loading. An orchard there would vanish under it.
+      const awaited = !street && land.awaited(home, lane);
+      const orchard = !awaited && lane >= mouth + 6 && (!!street || nearby(lane - laneSpacing) || nearby(lane + laneSpacing));
+      const fields = !awaited && !orchard && lane >= mouth + laneSpacing;
       if (fields) flowerFields(orchards, planting, lane, start, height, false, crossing);
       if (orchard) streetOrchard(orchards, planting, lane, start, !!street, height, crossing);
       if (left !== undefined) streetEnd(orchards, planting, lane, start, foundationEdge(left), height, home * avenuePitch);
@@ -390,7 +411,6 @@ function hillside(parent: T.Group, tile: Tile, seed: number) {
 }
 
 export type MapBounds = { center: T.Vector3; radius: number };
-const siteKey = (column: number, lane: number) => column + ',' + lane;
 const flat: LandShape = { width: () => 1, rise: () => undefined };
 
 export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) {
@@ -433,6 +453,7 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
       }
       return width;
     },
+    awaited: (column, lane) => !!planned.awaited?.has(siteKey(column, lane)),
     rise: (band, column) => column < 1 ? undefined : planned.rise(band, column),
   };
   let current: string | undefined, walker: { index: number; column: number } | undefined;
@@ -460,7 +481,7 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
       const own = section(lane) === index && siteKey(column, lane);
       parts.push(land.street(column, lane), land.street(column + 1, lane)?.through, Math.min(land.columns(lane), column + 2),
         [-1, 0, 1].map(step => land.rise(bandAt(lane), column + step)),
-        own && fronts.get(own), own && squares.get(own), own && quarters.get(own));
+        own && fronts.get(own), own && squares.get(own), own && quarters.get(own), own && land.awaited(column, lane));
     }
     return JSON.stringify(parts);
   }
