@@ -429,6 +429,23 @@ test('an overlong call in any language keeps its file and every other fact', asy
   assert.ok(facts.relations.every(edge => edge.kind !== 'calls' || edge.target !== run.id));
 });
 
+test('readers of the same files cut the same unresolved calls, whatever their project is', async () => {
+  const sources = [{ path: 'a.ts', source: 'export function target() {}\n' + Array.from({ length: 12 }, (_, i) =>
+    `export function user${i}() { target(); ${Array.from({ length: 5 }, (_, k) => `missing${i}x${k}();`).join(' ')} }\n`).join('') }];
+  const shown = [];
+  for (const project of ['one', 'two', 'three']) {
+    const engine = new CodeEngine(project, 'worktree');
+    await engine.index(sources);
+    const { unresolved } = await engine.selectProjectCodeV1('callers', 20, 1, 'a.ts', 'target');
+    shown.push(unresolved.map(row => row.name));
+    engine.close();
+  }
+  assert.equal(shown[0].length, 20);
+  assert.deepEqual(shown[1], shown[0]);
+  assert.deepEqual(shown[2], shown[0]);
+  assert.deepEqual(shown[0], shown[0].toSorted((a, b) => a.localeCompare(b, 'en', { numeric: true })));
+});
+
 test('a search over a limited transfer names the files it left out', async t => {
   const sources = { 'defs.ts': definition };
   for (let i = 0; i < 9; i++) sources[`left${i}.ts`] = `export function left${i}() {}\n`;

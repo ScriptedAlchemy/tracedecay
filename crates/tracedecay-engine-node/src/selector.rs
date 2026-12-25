@@ -1325,9 +1325,9 @@ impl<'a> Render<'a> {
     fn references(&mut self, id: usize) -> Result<()> {
         let (sources, sites) = self.member_calls(id)?;
         let (index, control) = (self.index, self.control);
-        let mut related = 0;
-        let mut supplemental = 0;
-        let mut incomplete = HashSet::new();
+        // Sealed rows follow digests, which differ between projects. Readers of the
+        // same files have to cut the same rows, so take them in source order.
+        let mut rows = Vec::new();
         for (ordinal, row) in index.unbound(control).enumerate() {
             let row = row?;
             if sites.contains(&ordinal) {
@@ -1337,25 +1337,36 @@ impl<'a> Render<'a> {
             let Some(source) = index.ordinal(&row.from_occurrence) else {
                 continue;
             };
-            let related_source = self.ids.contains(&Node::Symbol(source));
-            let count = if related_source {
-                &mut related
-            } else if sources.contains(&source) {
-                &mut supplemental
-            } else {
-                continue;
-            };
-            if row.reference_name.encode_utf16().count() > 512
-                || !index
+            let related = self.ids.contains(&Node::Symbol(source));
+            if (related || sources.contains(&source))
+                && row.reference_name.encode_utf16().count() <= 512
+                && index
                     .selectable(source)
                     .is_some_and(|anchor| anchor.has_site(row.evidence_span))
             {
-                continue;
+                rows.push((
+                    index.place(Node::Symbol(source)),
+                    row.evidence_span,
+                    row.reference_name.as_str(),
+                    source,
+                    related,
+                    row,
+                ));
             }
+        }
+        rows.sort_by(|a, b| (&a.0, a.1, a.2, a.3).cmp(&(&b.0, b.1, b.2, b.3)));
+        let (mut related_rows, mut supplemental) = (0, 0);
+        let mut incomplete = HashSet::new();
+        for (_, _, _, source, related, row) in rows {
+            let count = if related {
+                &mut related_rows
+            } else {
+                &mut supplemental
+            };
             if *count < self.limit {
                 *count += 1;
                 self.result.unresolved.push(facts::reference(row));
-            } else if related_source {
+            } else if related {
                 self.result.unresolved_truncated = true;
             } else if incomplete.insert(source)
                 && let Some(calls) = &mut self.result.member_calls
