@@ -137,6 +137,10 @@ test('the installed map stays on its ground when the panel is resized and mounte
           .some(option => option.value.startsWith('["path"')));
         // The walk is disabled until its coast stands. Keys pressed before that are dropped.
         await page.locator('.td-walk:not([aria-disabled="true"])').waitFor();
+        // A page opened again walks back to the door it closed at, which replaces the square's controls.
+        if (checkoutId) await page.waitForFunction(key =>
+          document.querySelector('.td-walk[data-zone="Gate"]:not([data-follow="walking"])')?.dataset.road === key,
+        JSON.stringify(['path', checkoutId, visited]));
         await walk.getByText('Find file', { exact: true }).click();
         await walk.getByRole('textbox', { name: 'Project file path' }).fill(visited);
         await walk.getByRole('button', { name: 'Walk to file' }).click();

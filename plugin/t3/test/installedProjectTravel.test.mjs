@@ -460,9 +460,13 @@ async function travel(t, id) {
         await page.waitForFunction(first => [...document.querySelectorAll('[aria-label="Village footpath"] option')]
           .some(option => option.textContent === first), signs[0]);
         // A street the walker approached earlier was already read.
-        const read = located ?? mapReads(since, project, operationId, directory)[0] ??
-          mapReads(0, project, operationId, directory).at(-1);
-        assert.ok(read, `${operationId} read ${directory || 'the root'} of ${project.id} through the runtime`);
+        // Every root is listed as "Project root", so the option above can still be the last project's.
+        const read = await t.waitFor(() => {
+          const read = located ?? mapReads(since, project, operationId, directory)[0] ??
+            mapReads(0, project, operationId, directory).at(-1);
+          assert.ok(read, `${operationId} read ${directory || 'the root'} of ${project.id} through the runtime`);
+          return read;
+        }, { timeout: 20_000 });
         const { value } = read.result;
         assert.equal(value.head, planted.get(project.id).head, 'the survey names the planted commit');
         assert.equal(value.branch, 'main');
