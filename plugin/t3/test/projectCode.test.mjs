@@ -1336,6 +1336,89 @@ test('a Rust answer is complete only when no macro, attribute, trait or other cr
   assert.ok(references.edges.every(edge => edge.kind !== 'annotates'));
 });
 
+const native = createRequire(import.meta.url)(nativeAddon);
+
+test('a branch that changes during a question never makes an answer complete without its callers', async t => {
+  const { root, reader, run, git } = await monorepo(t, {
+    'lib/s.ts': 'export function before() {}\n',
+    'lib/u.ts': "import { before } from './s';\nexport function user() { before(); }\n",
+  });
+  const inside = (...args) => git('-C', root, ...args);
+  inside('add', '.');
+  inside('commit', '-qm', 'one');
+  inside('branch', 'one');
+  await writeFile(join(root, 'lib/s.ts'), 'export function after() {}\n');
+  await writeFile(join(root, 'lib/u.ts'), "import { after } from './s';\nexport function user() { after(); }\n");
+  inside('commit', '-qam', 'two');
+  inside('branch', 'two');
+  inside('checkout', '-q', 'one');
+  const { refresh } = native.WordIndex.prototype;
+  t.after(() => { native.WordIndex.prototype.refresh = refresh; });
+  native.WordIndex.prototype.refresh = async function (...args) {
+    native.WordIndex.prototype.refresh = refresh;
+    const view = await refresh.apply(this, args);
+    inside('checkout', '-q', 'two');
+    return view;
+  };
+  const question = { operation: 'callers', symbol: { name: 'after', filePath: 'lib/s.ts' } };
+  assert.deepEqual(await reader.query(null, { projectCode: question }), { state: 'unavailable' });
+  const next = await run(question);
+  assert.deepEqual([names(next), next.coverage.state], [['after', 'user'], 'complete']);
+});
+
+test('a question with time reads the files that a slow one before it left out', async t => {
+  const padding = ('// ' + 'x'.repeat(76) + '\n').repeat(2500), numbers = [0, 1, 2, 3];
+  const { run } = await monorepo(t, {
+    'lib/base.ts': 'export function base() {}\n',
+    ...Object.fromEntries(numbers.flatMap(i => [
+      [`one/m${i}.ts`, `import { base } from '../lib/base';\nexport function middle${i}() { base(); }\n${padding}`],
+      [`two/t${i}.ts`, `import { middle${i} } from '../one/m${i}';\nexport function top${i}() { middle${i}(); }\n${padding}`],
+    ])),
+  });
+  const { now } = Date, engine = native.CodeEngine.prototype, { index, indexRetained } = engine;
+  t.after(() => { Date.now = now; Object.assign(engine, { index, indexRetained }); });
+  let late = 0;
+  Date.now = () => now() + late;
+  // The first large build takes nearly half of the time that a walk has.
+  for (const [name, build] of Object.entries({ index, indexRetained })) engine[name] = async function (files, ...rest) {
+    const built = await build.call(this, files, ...rest);
+    if (!late && files.length >= numbers.length) late = 5000;
+    return built;
+  };
+  const question = { operation: 'impact', symbol: { name: 'base', filePath: 'lib/base.ts' }, depth: 2 };
+  const tops = answer => names(answer).filter(name => /^top\d$/.test(name)).length;
+  const slow = await run(question);
+  assert.ok(late && tops(slow) < 4);
+  assert.equal(slow.coverage.state, 'partial');
+  const next = await run(question);
+  assert.deepEqual([tops(next), next.coverage.state], [4, 'complete']);
+});
+
+test('a declaration that becomes public is followed outside its module by the same question', async t => {
+  const { root, run } = await monorepo(t, {
+    'Cargo.toml': '[package]\nname = "demo"\n', 'src/lib.rs': 'mod a;\nmod b;\n',
+    'src/a.rs': 'fn hidden() {}\nfn near() { hidden(); }\n', 'src/b.rs': 'pub fn user() {}\n',
+  });
+  const question = { operation: 'callers', symbol: { name: 'hidden', filePath: 'src/a.rs' } };
+  assert.deepEqual(names(await run(question)), ['hidden', 'near']);
+  await writeFile(join(root, 'src/a.rs'), 'pub fn hidden() {}\nfn near() { hidden(); }\n');
+  await writeFile(join(root, 'src/b.rs'), 'pub fn user() { crate::a::hidden(); }\n');
+  const next = await run(question);
+  assert.deepEqual([names(next).sort(), next.coverage.state], [['hidden', 'near', 'user'], 'complete']);
+});
+
+test('a walk that grows past the files of an earlier answer is a new generation', async t => {
+  const { run } = await monorepo(t, {
+    'lib/base.ts': 'export function onlyBase() {}\n',
+    'app/use.ts': "import { onlyBase } from '../lib/base';\nexport function one() { onlyBase(); }\n",
+    'app/far.ts': "import { one } from './use';\nexport function two() { one(); }\n",
+  });
+  const search = await run({ operation: 'search', text: 'onlyBase' });
+  const impact = await run({ operation: 'impact', symbol: { name: 'onlyBase' } });
+  assert.notEqual(impact.stats.files, search.stats.files);
+  assert.ok(impact.index.generation > search.index.generation);
+});
+
 test('a Rust walk follows a module re-export and refuses a method name that is not unique', async t => {
   const { root, run } = await monorepo(t, {
     'crates/core/Cargo.toml': '[package]\nname = "acme-core"\n',

@@ -98,7 +98,8 @@ which nearby files matter. It asks the word index, and goes on step by step:
 One walk reads at most 400 files and 2,560 KiB. Once it is full it takes no
 further step. It also stops growing 11 seconds after the question, because T3 waits 18 seconds for a reply. Files close to the
 declaration come first. The next question about the same declaration goes on from the same
-walk, whatever its operation. Vendored folders are searched only for a
+walk, whatever its operation. If time ran short, it reads more of the files that were left out. If
+the kind or visibility of a followed declaration changed, it looks for the users of that one again. Vendored folders are searched only for a
 declaration inside one of them.
 
 ### When an answer is complete
@@ -111,7 +112,8 @@ same name, or another declaration that the name means there. Anything else makes
 the answer `partial`, and the first notes say why.
 
 Only `callers`, `references`, `impact`, `tests`, `affected` and `path` can be
-`complete`, and only within the depth of the question. Every condition has to hold:
+`complete`, and only within the depth of the question. HEAD has to stay
+the same from before the files are listed until the proof ends, or the question is `unavailable`. Every condition has to hold:
 
 | What could hide a use | Condition | Otherwise the note says |
 | --- | --- | --- |

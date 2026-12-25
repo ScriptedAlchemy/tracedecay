@@ -292,6 +292,8 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   const asked = yield* Clock.currentTimeMillis;
   const include = placeExtensions ? name => name === path || placeExtensions.has(placeSuffix(name)) : source;
   const listing = git(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']);
+  // HEAD comes first, so a branch that changes during the listing shows up in the last check.
+  const head = yield* readHead(root);
   const names = yield* listing;
   const listed = new Set(names.split('\0').filter(Boolean));
   for (const [name, document] of editorDocuments ?? []) {
@@ -318,7 +320,6 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
       if (dir === '.' || dir === '/') break;
     }
   }
-  const head = yield* readHead(root);
   const scan = (candidates, enough, phase) => parse =>
     discover(root, candidates, retained?.declarations, editorDocuments, parse, parse && unfinished, enough, phase, own);
   const captureDirectory = Effect.fn(function* () {
@@ -507,9 +508,11 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
 });
 
 const listCheckout = Effect.fn('TraceDecay.listCheckout')(function* (root) {
+  // Read before the files are listed and indexed, so the last check of HEAD covers both.
+  const head = yield* readHead(root);
   const [cached, others] = yield* Effect.all([['--cached'], ['--others', '--exclude-standard']].map(which =>
     Effect.map(git(root, ['ls-files', '-z', ...which]), text => text.split('\0').filter(name => name && logicalPath(name)))), { concurrency: 2 });
-  return { cached, others };
+  return { head, cached, others };
 });
 
 /** Whether a checkout holds more sources than one sample reads. */
@@ -525,7 +528,7 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
     if (!memo.has(key)) memo.set(key, yield* read());
     return memo.get(key);
   });
-  const { cached, others } = yield* once('listing', () => listCheckout(root));
+  const { head, cached, others } = yield* once('listing', () => listCheckout(root));
   const listed = new Set([...cached, ...others]);
   for (const [name, document] of editorDocuments ?? []) document ? listed.add(name) : listed.delete(name);
   const roots = starts.map(path => copiedPackage(path, listed)).filter(Boolean);
@@ -551,7 +554,7 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
     }
     return names;
   }));
-  return { once, listed, words, keep, read, load, tier, roots, workspacePackages,
+  return { head, once, listed, words, keep, read, load, tier, roots, workspacePackages,
     others: [...listed].filter(path => !source(path) && tier(path) < 2) };
 });
 
@@ -563,9 +566,8 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
 export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
   root, { starts, rounds, bytes = Infinity }, { retained, editorDocuments, own, api, memo = new Map() },
 ) {
-  const { once, listed, words, keep: project, load, tier, roots, read } = yield* openUses(root, starts, { editorDocuments, api, memo });
+  const { head, once, listed, words, keep: project, load, tier, roots, read } = yield* openUses(root, starts, { editorDocuments, api, memo });
   if (starts.some(path => !listed.has(path))) return null;
-  const head = yield* readHead(root);
   const copies = roots.length ? false : [...listed].some(path => copiedPackage(path, listed));
   const context = { listed, words, keep: project, read };
   const steps = (a, b) => {
