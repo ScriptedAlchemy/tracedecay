@@ -75,6 +75,13 @@ async function publishOne(cli, registry, item) {
   await waitUntilPublished(registry, item);
 }
 
+function refuseSuperseded(items, semver) {
+  const superseded = items.find(item => item.state === 'absent' && item.tagged && semver.gt(item.tagged, item.version));
+  if (superseded)
+    throw new Error(`${superseded.name}@${superseded.tag} is already ${superseded.tagged}. `
+      + `Publishing ${superseded.version} would move it back.`);
+}
+
 async function publishPackages(command, files, cli = process.env.NPM_CLI) {
   if (!cli) throw new Error('Set NPM_CLI to the reviewed npm-cli.js.');
   const semver = createRequire(resolve(cli))('semver');
@@ -87,12 +94,13 @@ async function publishPackages(command, files, cli = process.env.NPM_CLI) {
   if (unnamed.length)
     throw new Error(`npm has no package named ${unnamed.map(item => item.name).join(', ')}. A maintainer creates each name `
       + 'once by hand before trusted publishing works. See docs/RELEASE-AUTOMATION.md.');
-  const superseded = items.find(item => item.state === 'absent' && item.tagged && semver.gt(item.tagged, item.version));
-  if (superseded)
-    throw new Error(`${superseded.name}@${superseded.tag} is already ${superseded.tagged}. `
-      + `Publishing ${superseded.version} would move it back.`);
+  refuseSuperseded(items, semver);
   for (const item of items) {
     if (item.state === 'published') continue;
+    // Another release can finish while this one waits for the registry, so ask again right before publishing.
+    Object.assign(item, await stateOf(registry, item));
+    if (item.state === 'published') continue;
+    refuseSuperseded([item], semver);
     await publishOne(cli, registry, item);
     item.state = 'published-now';
   }

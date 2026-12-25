@@ -1,10 +1,10 @@
-const { mkdtemp, mkdir, readFile, realpath, rename, rm, writeFile } = require('node:fs/promises');
+const { mkdtemp, readFile, realpath, rename, rm, writeFile } = require('node:fs/promises');
 const { homedir, tmpdir } = require('node:os');
 const { basename, join, resolve } = require('node:path');
 const { parseArgs } = require('node:util');
 const { chromium } = require('@playwright/test');
 const { rspack } = require('@rsbuild/core');
-const { exportCollection } = require('./collection.cjs');
+const { exportCollection, writeJob } = require('./collection.cjs');
 
 const dashboard = resolve(__dirname, '../..');
 const jobsSetting = process.env.BRAMBLEWICK_JOBS_DIR ?? '~/.local/share/bramblewick-blender/jobs';
@@ -157,15 +157,10 @@ async function main() {
     }
 
     const { bytes, ...record } = await page.evaluate(input => window.bramblewick.prepare(input), options);
-    await mkdir(jobs, { recursive: true });
-    await mkdir(dir);
-    try {
-      await writeFile(join(dir, 'source.json'), JSON.stringify({ ...record, checkout: dashboard }, null, 2) + '\n');
-      await writeFile(join(dir, 'model.glb'), Buffer.from(bytes, 'base64'));
-    } catch (error) {
-      await rm(dir, { recursive: true, force: true });
-      throw error;
-    }
+    await writeJob(dir, {
+      'source.json': JSON.stringify({ ...record, checkout: dashboard }, null, 2) + '\n',
+      'model.glb': Buffer.from(bytes, 'base64'),
+    });
     return { dir, model, parts: record.parts?.length, frames: record.frames?.length };
   } finally {
     await browser.close();

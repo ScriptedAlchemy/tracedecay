@@ -87,6 +87,18 @@ test('changed bytes, unknown names and older versions stop before any publish', 
   assert.equal(registry.writes.length, 2);
 });
 
+test('a newer release that finishes meanwhile keeps its tag', async t => {
+  const { registry, pack, publish, tags } = await fixture(t);
+  const files = [await pack(engine, '1.0.0-beta.2'), await pack(main, '1.0.0-beta.2')];
+  registry.fail = name => {
+    if (name === engine) registry.add({ name: main, version: '1.0.0-beta.10' }, Buffer.from('newer'), ['beta']);
+    return false;
+  };
+  await assert.rejects(publish(files), /app@beta is already 1.0.0-beta.10. Publishing 1.0.0-beta.2 would move it back/);
+  assert.deepEqual(registry.writes, [`${engine}@1.0.0-beta.2`]);
+  assert.equal(tags(main).beta, '1.0.0-beta.10');
+});
+
 test('a stale registry answer neither republishes a version nor releases its dependents early', async t => {
   const { registry, pack, publish } = await fixture(t);
   const files = [await pack(engine, '1.0.0-beta.2'), await pack(main, '1.0.0-beta.2')];

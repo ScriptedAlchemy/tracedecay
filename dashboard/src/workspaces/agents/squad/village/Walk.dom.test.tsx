@@ -281,6 +281,21 @@ it('keeps a held key moving through slow paints without replaying a long stall',
   expect(bookmark.pose).toBe(stopped);
 });
 
+it('stops a held key when Command goes down, since macOS never reports its release', () => {
+  const { region, frames, step, bookmark } = mount();
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  expect(frames.size).toBe(1);
+  fireEvent.keyDown(region, { key: 'Meta', metaKey: true });
+  fireEvent.keyUp(region, { key: 'Meta' });
+  const stopped = bookmark.pose;
+  step(performance.now() + 500);
+  expect(bookmark.pose).toBe(stopped);
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  step(performance.now() + 600);
+  step(performance.now() + 700);
+  expect(bookmark.pose).not.toBe(stopped);
+});
+
 it('uses arrow keys to choose a road, walks to its gate and preserves the step through refresh', () => {
   const { region, bookmark, step, visit, props, rerender, unmount, frames } = mount();
   const first = bookmark.pose!.path;

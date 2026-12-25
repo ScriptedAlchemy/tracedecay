@@ -1,6 +1,6 @@
 const { createHash } = require('node:crypto');
-const { mkdir, readdir, readFile, rm, writeFile } = require('node:fs/promises');
-const { join, resolve } = require('node:path');
+const { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } = require('node:fs/promises');
+const { dirname, join, resolve } = require('node:path');
 const { gunzipSync } = require('node:zlib');
 
 const interiors = resolve(__dirname, '../../src/workspaces/agents/squad/village/interiors');
@@ -95,4 +95,22 @@ async function exportCollection(dir, entries, generate, packed = interiors) {
   }
 }
 
-module.exports = { exportCollection };
+/**
+ * Write a job under a name that no reader lists, then give it its own. The model server
+ * takes every named job for a finished one, also after a stopped export.
+ */
+async function writeJob(dir, files) {
+  const jobs = dirname(dir);
+  await mkdir(jobs, { recursive: true });
+  const staging = await mkdtemp(join(jobs, '.catalog-'));
+  try {
+    for (const [name, contents] of Object.entries(files)) await writeFile(join(staging, name), contents);
+    // An empty directory of that name must also be refused, and renaming would replace it.
+    await mkdir(dir);
+    await rename(staging, dir);
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+}
+
+module.exports = { exportCollection, writeJob };
