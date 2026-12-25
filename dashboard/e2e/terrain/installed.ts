@@ -65,7 +65,7 @@ const installedTerrain = {
     const { renderer, scene, camera } = current(), canvas = renderer.domElement;
     const ground = drawn(), box = canvas.getBoundingClientRect();
     const labels = new Map([...document.querySelectorAll<HTMLElement>('.td-town-gate:not(.td-town-gate-offscreen)')]
-      .map(label => [label.title, label.getBoundingClientRect()]));
+      .map(label => [label.title, label]));
     const doors = paths.flatMap(path => {
       const house = scene.getObjectByName(JSON.stringify(['path', checkoutId, path]));
       if (!house) return [];
@@ -75,10 +75,20 @@ const installedTerrain = {
       const at = ground.at({ x: Math.floor((1 + p.x) * ground.width / 2), y: Math.floor((1 - p.y) * ground.height / 2) });
       // coastalMap hangs a gate's label a tenth of a unit above its ground, from the middle of its top edge.
       const pin = gate.clone().setY(gate.y + .1).project(camera), label = labels.get(path);
+      // CivicLabels translates the button to avoid controls and other labels.
+      // Measure its visible position and undo only that translation to check the map pin.
+      let placement = null;
+      if (label) {
+        const rect = label.getBoundingClientRect();
+        const x = rect.left + rect.width / 2 - box.left - (1 + pin.x) * box.width / 2;
+        const y = rect.top - box.top - (1 - pin.y) * box.height / 2;
+        const translate = getComputedStyle(label).translate;
+        const [dx = 0, dy = 0] = translate === 'none' ? [] : translate.split(' ').map(parseFloat);
+        placement = { distance: Math.hypot(x, y), shift: Math.hypot(dx, dy), pinError: Math.hypot(x - dx, y - dy) };
+      }
       return [{
         path, gate: gate.toArray() as Point, drawn: at?.toArray() as Point | undefined, gap: at ? at.distanceTo(gate) : null,
-        label: label ? Math.hypot(label.left + label.width / 2 - box.left - (1 + pin.x) * box.width / 2,
-          label.top - box.top - (1 - pin.y) * box.height / 2) : null,
+        label: placement,
       }];
     });
     return {
