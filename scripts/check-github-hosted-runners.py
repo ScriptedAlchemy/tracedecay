@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Restrict Actions to GitHub-hosted runners and the owner's Mac for ARM64 jobs."""
+"""Restrict Actions to GitHub-hosted runners and approved Mac ARM64 jobs."""
 
 from __future__ import annotations
 
@@ -39,6 +39,21 @@ LITERAL_RUNNER_EXPRESSION = re.compile(
     r"&&\s*'([^']+)'\s*\|\|\s*'([^']+)'\s*\}\}"
 )
 RELEASE_WORKFLOWS = frozenset({"release.yml", "release-beta.yml"})
+# Release Please dispatches as github-actions[bot] after the release PR merges.
+# Both workflows validate the tag against master's history before the build job.
+RELEASE_MAC = {
+    workflow: (
+        "matrix.name == 'aarch64-macos' && "
+        "github.repository == 'ScriptedAlchemy/tracedecay' && "
+        "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && "
+        f"github.workflow_ref == 'ScriptedAlchemy/tracedecay/.github/workflows/{workflow}@refs/heads/master' && "
+        "(github.actor_id == github.repository_owner_id || "
+        "(github.actor_id == '41898282' && github.actor == 'github-actions[bot]')) && "
+        "(github.triggering_actor == github.repository_owner || github.triggering_actor == github.actor) && "
+        "'tracedecay-m1-pro' || matrix.runner"
+    )
+    for workflow in RELEASE_WORKFLOWS
+}
 OWNER_MAC = (
     "github.repository == 'ScriptedAlchemy/tracedecay' && "
     "github.actor_id == github.repository_owner_id && "
@@ -131,6 +146,8 @@ def validate_workflow(path: Path) -> None:
                 inline_matrix_runners(job, authority)
         elif "${{" not in runner:
             require_hosted_label(runner, authority)
+        elif name == "build" and path.name in RELEASE_WORKFLOWS and runner == "${{ " + RELEASE_MAC[path.name] + " }}":
+            continue
         elif runner == RELEASE_MATRIX_EXPRESSION and path.name in RELEASE_WORKFLOWS:
             # The shared release manifest is validated independently.
             continue

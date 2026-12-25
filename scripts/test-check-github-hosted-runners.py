@@ -96,6 +96,31 @@ class GitHubHostedRunnerPolicyTests(unittest.TestCase):
             with self.subTest(condition=condition):
                 self.assert_rejected(job + selector.replace(condition, "true"))
 
+    def test_release_bot_route_is_bound_to_the_master_build(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            for workflow, route in self.policy.RELEASE_MAC.items():
+                path = Path(directory) / workflow
+                job = "jobs:\n  build:\n    runs-on: ${{ " + route + " }}\n"
+                path.write_text(job)
+                self.policy.validate_workflow(path)
+                for condition in (
+                    "matrix.name == 'aarch64-macos'",
+                    "github.repository == 'ScriptedAlchemy/tracedecay'",
+                    "github.event_name == 'workflow_dispatch'",
+                    "github.ref == 'refs/heads/master'",
+                    "github.actor_id == '41898282'",
+                    "github.actor == 'github-actions[bot]'",
+                    "github.triggering_actor == github.actor",
+                ):
+                    with self.subTest(workflow=workflow, condition=condition):
+                        path.write_text(job.replace(condition, "true"))
+                        with self.assertRaises(self.policy.PolicyViolation):
+                            self.policy.validate_workflow(path)
+                for changed in (job.replace("  build:", "  publish:"), job.replace(workflow, "other.yml")):
+                    path.write_text(changed)
+                    with self.assertRaises(self.policy.PolicyViolation):
+                        self.policy.validate_workflow(path)
+
     def test_mac_rehearsal_still_checks_the_other_matrix_runners(self) -> None:
         route = self.policy.MAC_JOBS[("t3-companion-rehearsal.yml", "rehearse")]
         workflow = """jobs:
