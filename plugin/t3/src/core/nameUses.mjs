@@ -43,6 +43,7 @@ const target = (path, text) => ({ text, file: /^\.\.?(?:\/|$)/.test(text) ?
   posix.join(posix.dirname(path), text.replace(/[?#].*$/, '')).replace(script, '').replace(/\/$/, '') : undefined });
 const specifiers = (path, source) => Array.from(source.matchAll(specifier), ([, keyword, , text]) =>
   ({ forwards: keyword.startsWith('export'), ...target(path, text) }));
+const namespace = /\bimport\s*\*\s*as\s+([\w$]+)\s+from\s*(['"])([^'"\n]+)\2/g;
 // `* as name from '…'`, `import('…')` and `require('…')` bring in all of a module.
 const wholeModule = /\*\s*as\s+[\w$]+\s+from\s*(['"])([^'"\n]+)\1|\b(?:import|require)\s*\(\s*(['"`])([^'"`\n]+)\3\s*\)/g;
 
@@ -127,8 +128,9 @@ const scriptUses = Effect.fn('TraceDecay.scriptUses')(function* (wanted, { searc
       if (imports.has(path) || homes.has(path) || !keep(path) || !(near.has(path) || to.beside(path))) continue;
       const source = (yield* read(path)) ?? '', rows = specifiers(path, source);
       // `import { name } from` and a later `export { name }` forward it too.
-      if ((whole.has(path) && /\bexport\b/.test(source) && /\*\s*as\b/.test(source)) || listExports(source).some(list => listsOne.test(list)))
-        for (const row of rows) row.forwards = true;
+      if (listExports(source).some(list => listsOne.test(list))) for (const row of rows) row.forwards = true;
+      if (whole.has(path)) for (const [, name, , text] of source.matchAll(namespace))
+        if (new RegExp(`\\bexport\\b[^;]{0,200}?(?<![\\w$.])${RegExp.escape(name)}(?![\\w$]|\\s*\\.)`).test(source)) rows.push({ forwards: true, ...target(path, text) });
       imports.set(path, rows);
       renames(path, source);
     }

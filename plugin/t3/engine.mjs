@@ -1154,7 +1154,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         const followsUses = followed.has(code.operation) && ['matched', 'not-required'].includes(selection.state);
         const rows = followsUses && !untraced ? walked?.rows ?? (yield* native(reachedBy(code))) : undefined;
         const gaps = rows && knownGaps(report, { selection, rows, stopped: walked?.walk?.stopped, depth, asked: code.depth, snapshot });
-        const settled = rows && !gaps.length;
+        // The open places are worth a look unless the walk already left files out.
+        const settled = rows?.length && !walked?.walk?.stopped && !walkCoverage(snapshot.relevant, depth)?.omitted;
         if (selection.unresolvedImports) report.coverage.limitations.push(unresolvedImports);
         if (untraced) report.coverage.limitations.push(untracedTests);
         if (code.operation === 'affected' || code.operation === 'impact') report.coverage.limitations.push(
