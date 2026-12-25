@@ -27,6 +27,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 
 import { ContentDigestSchema } from '../../contracts/decoders.ts';
+import { settleControlReading } from './controlReading.ts';
 import { fetchPayloadWrite, type PayloadWriteResult } from './payload.ts';
 import { usePayload } from './usePayload.ts';
 import {
@@ -300,15 +301,8 @@ export function useDiagnosticsControl() {
       return fetchPayloadWrite(url, SnapshotSchema, init);
     },
     onSuccess: (result, _command, dispatch) => {
-      const target = dispatch.snapshotKey;
-      // Only a genuine reading may replace the cached one; a transport failure
-      // must leave the last real snapshot on screen, reported beside it.
-      if (result.outcome === 'ok') {
-        client.setQueryData(target, result);
-        return;
-      }
       if (result.outcome === 'not_dispatched') return;
-      void client.invalidateQueries({ queryKey: target });
+      return settleControlReading(client, dispatch.snapshotKey, result);
     },
   });
   return { ...mutation, writability };
@@ -344,7 +338,7 @@ export function controlFailure(result: DiagnosticsControlResult): string | null 
         ? 'the analyzer settings changed since this reading, so the edit was refused rather than applied over a change nobody here saw; the panel has re-read them'
         : `the broker did not apply this control (${result.detail})`;
     case 'offline':
-      return 'the daemon is not reachable, so nothing was applied';
+      return 'the daemon did not answer, so whether this control was applied is unknown';
     case 'unauthorized':
       return 'the daemon accepted no identity for this control';
     case 'denied':

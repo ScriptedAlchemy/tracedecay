@@ -162,6 +162,9 @@ async function openRefreshWithGap(source: FakeEventSource): Promise<void> {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal('EventSource', FakeEventSource);
+  // The provider reads the registry itself, so a refresh needs a daemon that
+  // answers it.
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(resolveFixture('/api/projects'))));
   FakeEventSource.instances = [];
   connection = null;
 });
@@ -469,6 +472,54 @@ describe('SSE canonical refresh, failure is not success', () => {
     });
     expect(refresh.spy).toHaveBeenCalledTimes(2);
     expect(refresh.spy).toHaveBeenLastCalledWith(undefined, { throwOnError: true });
+  });
+
+  it.each([
+    [{ outcome: 'offline' }, 'the daemon is unreachable'],
+    [{ outcome: 'transport', state: 'error', detail: 'HTTP 502' }, 'HTTP 502'],
+  ])('does not commit when a read resolves as %j', async (failure, reason) => {
+    const client = newClient();
+    const queryKey = ['dashboard-reading'];
+    client.setQueryData(queryKey, { outcome: 'ok', data: 'old' });
+    const observer = new QueryObserver<unknown>(client, {
+      queryKey,
+      staleTime: Infinity,
+      queryFn: async () => failure,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      mount(client);
+      await openRefreshWithGap(FakeEventSource.instances[0]!);
+      expect(reducerStats()).toMatchObject({
+        canonicalEpoch: 1,
+        supersededEpoch: 0,
+        reseed: { phase: 'failed', epoch: 1, reason },
+      });
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('commits when the daemon answered with a refusal', async () => {
+    const client = newClient();
+    const queryKey = ['dashboard-reading'];
+    client.setQueryData(queryKey, { outcome: 'ok', data: 'old' });
+    const observer = new QueryObserver<unknown>(client, {
+      queryKey,
+      staleTime: Infinity,
+      queryFn: async () => ({ outcome: 'denied' }),
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      mount(client);
+      await openRefreshWithGap(FakeEventSource.instances[0]!);
+      expect(reducerStats()).toMatchObject({
+        supersededEpoch: 1,
+        reseed: { phase: 'committed', epoch: 1 },
+      });
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('escalates a failed targeted refetch to the canonical path', async () => {

@@ -250,3 +250,70 @@ describe("a scheduler control under the all-projects default", () => {
     ).toBeUndefined();
   });
 });
+
+/** A daemon with one scheduler, whose status answers the test can hold back. */
+function stubScheduler() {
+  const daemon = { paused: false, hold: false, held: [] as Array<() => void> };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "POST") daemon.paused = String(input).endsWith("/pause");
+      const answer = jsonResponse(200, schedulerBody(daemon.paused));
+      if (init?.method === "POST" || !daemon.hold) return Promise.resolve(answer);
+      return new Promise<Response>((resolve) => daemon.held.push(() => resolve(answer)));
+    }),
+  );
+  return daemon;
+}
+
+function renderControlAndRead() {
+  return renderHook(
+    () => ({
+      control: useSchedulerControl(),
+      read: usePayload(automationSchedulerKey, schedulerStatusUrl, AutomationSchedulerStatusV1Schema),
+    }),
+    { wrapper },
+  );
+}
+
+function shownPaused(read: { data?: { outcome: string } | undefined }): unknown {
+  const data = read.data as { outcome: string; data?: { paused: boolean } } | undefined;
+  return data?.outcome === "ok" ? data.data?.paused : undefined;
+}
+
+describe("a scheduler control and the other readings of the same scheduler", () => {
+  it("keeps its answer when a status read taken before the change lands late", async () => {
+    const daemon = stubScheduler();
+    const { result } = renderControlAndRead();
+    await waitFor(() => expect(shownPaused(result.current.read)).toBe(false));
+
+    daemon.hold = true;
+    void client.invalidateQueries({ queryKey: automationSchedulerKey });
+    await waitFor(() => expect(daemon.held).toHaveLength(1));
+    await act(async () => { await result.current.control.mutateAsync(true); });
+    await waitFor(() => expect(shownPaused(result.current.read)).toBe(true));
+
+    await act(async () => {
+      daemon.held[0]?.();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(shownPaused(result.current.read)).toBe(true);
+  });
+
+  it.each([
+    ["the active project, seen from all projects", PROJECT_A, ALL_PROJECTS],
+    ["all projects, seen from the active project", ALL_PROJECTS, PROJECT_A],
+  ])("is visible after changing %s", async (_name, written, seen) => {
+    stubScheduler();
+    useScope.setState({ scope: seen });
+    const { result } = renderControlAndRead();
+    await waitFor(() => expect(shownPaused(result.current.read)).toBe(false));
+
+    act(() => useScope.setState({ scope: written }));
+    await waitFor(() => expect(shownPaused(result.current.read)).toBe(false));
+    await act(async () => { await result.current.control.mutateAsync(true); });
+
+    act(() => useScope.setState({ scope: seen }));
+    await waitFor(() => expect(shownPaused(result.current.read)).toBe(true));
+  });
+});

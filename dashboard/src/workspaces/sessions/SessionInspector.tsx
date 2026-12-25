@@ -398,16 +398,21 @@ function SessionTranscriptPage({ sessionId, initialMessage }: TranscriptProps) {
   );
   // Continuations belong to the authority's frozen retrieval manifest.
   useSessionRefresh(session, cursor == null);
+  const read = envelopeReadState(session.isPending, session.data, {
+    loading: 'reading transcript',
+    transport: 'transcript could not be read',
+  });
+  const previousPage = () => {
+    setCursorStack((stack) => stack.slice(0, -1));
+    setPageRequest((request) => request + 1);
+  };
 
   return (
     <section aria-label="Transcript" className="flex flex-col gap-2">
       <ReadSection
         title="Transcript"
         chrome="centered"
-        state={envelopeReadState(session.isPending, session.data, {
-          loading: 'reading transcript',
-          transport: 'transcript could not be read',
-        })}
+        state={read}
       >
         {(envelope) => {
           const payload = envelope.payload;
@@ -422,10 +427,7 @@ function SessionTranscriptPage({ sessionId, initialMessage }: TranscriptProps) {
               onCueChange={key => setPaused({ cursor, key })}
               payload={payload}
               pageNumber={cursorStack.length + 1}
-              onPreviousPage={() => {
-                setCursorStack((stack) => stack.slice(0, -1));
-                setPageRequest((request) => request + 1);
-              }}
+              onPreviousPage={previousPage}
               onNextPage={(nextCursor) => {
                 setCursorStack((stack) => [...stack, nextCursor]);
                 setPageRequest((request) => request + 1);
@@ -435,6 +437,25 @@ function SessionTranscriptPage({ sessionId, initialMessage }: TranscriptProps) {
           );
         }}
       </ReadSection>
+      {/* The page's own controls are drawn only with a page, so a read that
+        * failed would otherwise leave the reader nowhere to go. */}
+      {read.kind === 'blocked' && !session.isPending ? (
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {cursor === null ? null : (
+            <button type="button" className="td-hit" onClick={previousPage}>
+              Previous page
+            </button>
+          )}
+          <button
+            type="button"
+            className="td-hit disabled:opacity-40"
+            disabled={session.isFetching}
+            onClick={() => void session.refetch()}
+          >
+            Retry
+          </button>
+        </div>
+      ) : null}
     </section>
   );
 }

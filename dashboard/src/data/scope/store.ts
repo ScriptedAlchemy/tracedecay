@@ -385,6 +385,18 @@ export function scopeKey(
   return scope.kind === 'project' ? `project:${scope.projectId}` : 'all';
 }
 
+/**
+ * Whether two scope tokens can name the same project's state.
+ *
+ * An unprefixed write lands on the active project, and a project-scoped one is
+ * accepted only for the active project. So a write under either scope also
+ * changes what the other one shows, although they are separate cache entries.
+ */
+export function sharesActiveProject(dispatched: string, other: string): boolean {
+  const all = scopeKey({ kind: 'all' });
+  return dispatched !== other && (dispatched === all || other === all);
+}
+
 /** The token for a request that carries no project at all. */
 export const UNSCOPED_CACHE_KEY = 'unscoped';
 

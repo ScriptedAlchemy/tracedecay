@@ -1,5 +1,10 @@
-import { useEffect, useRef } from 'react';
-import { useSearchParams } from 'react-router';
+import { useContext, useEffect, useRef } from 'react';
+import {
+  UNSAFE_DataRouterContext as DataRouterContext,
+  useLocation,
+  useNavigate,
+  useSearchParams,
+} from 'react-router';
 import { useScope } from './store.ts';
 
 /** Two-way binding between URL and scope (plan 11: deep links capture opaque
@@ -8,7 +13,14 @@ import { useScope } from './store.ts';
  * param is the all-projects default; an unknown id still renders as a chip
  * whose reads resolve truthfully server-side. */
 export function ScopeUrlSync() {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const committed = useLocation();
+  // The router moves before React commits the page: a route whose chunk is
+  // still loading keeps the previous location on screen. A selection made in
+  // that window has to be written over the location being travelled to, which
+  // the hooks above cannot see.
+  const router = useContext(DataRouterContext)?.router;
   const scope = useScope((s) => s.scope);
   const selectProject = useScope((s) => s.selectProject);
   const selectAllProjects = useScope((s) => s.selectAllProjects);
@@ -59,7 +71,9 @@ export function ScopeUrlSync() {
     // hold a scope older than the store, echoing it would erase the deep
     // link the first effect just applied.
     if (scope !== useScope.getState().scope) return;
-    const current = searchParams.get('scope');
+    const location = router?.state.location ?? committed;
+    const params = new URLSearchParams(location.search);
+    const current = params.get('scope');
     const next = scope.kind === 'project' ? scope.projectId : null;
     // The label is compared as well as the id, so a label the registry
     // corrected reaches the address bar. Without this the URL would keep
@@ -67,9 +81,8 @@ export function ScopeUrlSync() {
     // name back on screen until the registry answered again. Reselection no
     // longer keys on the label, so writing it here cannot loop.
     const labelSettled =
-      scope.kind !== 'project' || searchParams.get('scopeLabel') === scope.label;
+      scope.kind !== 'project' || params.get('scopeLabel') === scope.label;
     if (current === next && labelSettled) return;
-    const params = new URLSearchParams(searchParams);
     if (current !== next) params.delete('brainSymbol');
     if (scope.kind === 'project') {
       params.set('scope', scope.projectId);
@@ -78,7 +91,7 @@ export function ScopeUrlSync() {
       params.delete('scope');
       params.delete('scopeLabel');
     }
-    setSearchParams(params, { replace: true });
+    void navigate({ pathname: location.pathname, search: params.toString() }, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope]);
 

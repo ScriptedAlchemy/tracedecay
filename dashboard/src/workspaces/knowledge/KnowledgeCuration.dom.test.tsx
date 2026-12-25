@@ -290,6 +290,36 @@ describe("curation console", () => {
   });
 });
 
+describe("a curator run across a project change", () => {
+  it("offers no second run while the first is unanswered, and follows it on return", async () => {
+    let settleRun!: (body: unknown) => void;
+    const fetchMock = stubRoutes({
+      runResponse: new Promise<unknown>((resolve) => { settleRun = resolve; }),
+    });
+    const running = () => screen.findByRole<HTMLButtonElement>("button", { name: /Running automatic curator/ });
+    useScope.getState().selectProject("project-a", "Project A", "active");
+    renderConsole();
+    fireEvent.click(await screen.findByRole("button", { name: "Run automatic curator now" }));
+    await running();
+
+    act(() => useScope.getState().selectProject("project-b", "Project B", "active"));
+    await screen.findByRole("button", { name: "Run automatic curator now" });
+    // All projects writes to the active project, so it is the same run.
+    act(() => useScope.getState().selectAllProjects());
+    expect((await running()).disabled).toBe(true);
+    act(() => useScope.getState().selectProject("project-a", "Project A", "active"));
+    expect((await running()).disabled).toBe(true);
+    fireEvent.click(await running());
+    const posts = fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "POST");
+    expect(posts).toHaveLength(1);
+
+    act(() => useScope.getState().selectProject("project-b", "Project B", "active"));
+    act(() => settleRun({ run: startedRun("request.dashboard.project-a") }));
+    act(() => useScope.getState().selectProject("project-a", "Project A", "active"));
+    expect(await screen.findByText(/run request\.dashboard\.project-a started/)).toBeTruthy();
+  });
+});
+
 function renderConsole() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },

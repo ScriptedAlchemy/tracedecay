@@ -181,6 +181,34 @@ describe('Session transcript drill-down', () => {
     }
   });
 
+  it('offers the previous page and a retry when a later page cannot be read', async () => {
+    let readable = false;
+    const first = fixtureEnvelope(
+      sessionPage({ messages: [message('first cursor page')], next_cursor: 'page-two' }), 'ready');
+    const second = fixtureEnvelope(
+      sessionPage({ messages: [message('second cursor page')], next_cursor: null }), 'ready');
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const later = String(input).includes('cursor=');
+      return new Response(JSON.stringify(later ? (readable ? second : {}) : first), {
+        status: later && !readable ? 410 : 200,
+      });
+    }));
+    renderWith(<SessionTranscript sessionId="session-a" />);
+    await screen.findByText('first cursor page');
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await screen.findByText(/HTTP 410/);
+    await userEvent.click(screen.getByRole('button', { name: 'Previous page' }));
+    expect(await screen.findByText('first cursor page')).toBeTruthy();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await screen.findByText(/HTTP 410/);
+    readable = true;
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('second cursor page')).toBeTruthy();
+  });
+
   it('follows opaque cursors forward and its cursor stack backward', async () => {
     const first = fixtureEnvelope(
       sessionPage({

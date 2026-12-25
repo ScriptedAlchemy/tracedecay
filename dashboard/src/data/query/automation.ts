@@ -16,15 +16,17 @@
  * last real reading on screen and reports the failure beside it.
  */
 import { dashboardFetch } from '../auth/credential.ts';
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQueryClient, type MutationState } from "@tanstack/react-query";
 
 import { fetchPayloadWrite, type PayloadResult, type PayloadWriteResult } from "./payload.ts";
+import { settleControlReading } from "./controlReading.ts";
 import { usePayload } from "./usePayload.ts";
 import {
   scopeKey,
   scopeWritable,
   scopedQueryKey,
   scopedUrl,
+  sharesActiveProject,
   useScope,
   type ScopeWritability,
 } from "../scope/store.ts";
@@ -177,17 +179,10 @@ export function useSchedulerControl() {
       // rather than to the render that dispatched. `onMutate` establishes this
       // before `mutationFn` runs, so a settled success always has one.
       const target = dispatch.statusKey;
-      // Only a genuine reading may replace the cached one. A transport failure
-      // or an unparseable body is reported by the caller from this same result
-      // and must leave the last real reading in place.
-      if (result.outcome === "ok") {
-        client.setQueryData(target, result);
-        return;
-      }
       // A write that never went out cannot have changed the server's reading,
       // so there is nothing to re-read.
       if (result.outcome === "not_dispatched") return;
-      void client.invalidateQueries({ queryKey: target });
+      return settleControlReading(client, target, result);
     },
   });
   return { ...mutation, writability };
@@ -419,22 +414,30 @@ export async function runAutomaticCurator(
   }
 }
 
+interface CuratorDispatch {
+  readonly scopeKey: string;
+  readonly url: string;
+  readonly writability: ScopeWritability;
+}
+interface CuratorSettlement {
+  readonly scopeKey: string;
+  readonly result: AutomaticCuratorResult;
+}
+
+const automaticCuratorKey = ["automation", "memory-curator", "run"] as const;
+
 export function useAutomaticCurator() {
   const scope = useScope((state) => state.scope);
   const writability = scopeWritable(scope);
   const currentScopeKey = scopeKey(scope);
   const client = useQueryClient();
-  const dispatch = {
+  const dispatch: CuratorDispatch = {
     scopeKey: currentScopeKey,
     url: scopedUrl(scope, "/api/application/retained/fact_store_curate"),
     writability,
   };
-  const mutation = useMutation<
-    { scopeKey: string; result: AutomaticCuratorResult },
-    never,
-    typeof dispatch
-  >({
-    mutationKey: ["automation", "memory-curator", "run", currentScopeKey],
+  const mutation = useMutation<CuratorSettlement, never, CuratorDispatch>({
+    mutationKey: [...automaticCuratorKey, currentScopeKey],
     mutationFn: async (issued) => ({
       scopeKey: issued.scopeKey,
       result:
@@ -459,14 +462,25 @@ export function useAutomaticCurator() {
       });
     },
   });
+  // Read from the mutation cache, not from this hook's observer: a scope change
+  // gives the observer a new key and it forgets a request that is still out, so
+  // returning to the project would offer to start a second run.
+  const runs = useMutationState({
+    filters: { mutationKey: automaticCuratorKey },
+    select: ({ state }) => state as MutationState<CuratorSettlement, never, CuratorDispatch>,
+  });
+  const latest = runs.filter((run) => run.variables?.scopeKey === currentScopeKey).at(-1);
   return {
     ...mutation,
-    isPending:
-      mutation.isPending && mutation.variables?.scopeKey === currentScopeKey,
-    data:
-      mutation.data?.scopeKey === currentScopeKey
-        ? mutation.data.result
-        : undefined,
+    isPending: runs.some(
+      ({ status, variables }) =>
+        status === "pending" &&
+        variables !== undefined &&
+        (variables.scopeKey === currentScopeKey ||
+          sharesActiveProject(variables.scopeKey, currentScopeKey)),
+    ),
+    data: latest?.data?.result,
+    submittedAt: latest?.submittedAt ?? 0,
     mutate: () => mutation.mutate(dispatch),
     mutateAsync: async () => (await mutation.mutateAsync(dispatch)).result,
     writability,

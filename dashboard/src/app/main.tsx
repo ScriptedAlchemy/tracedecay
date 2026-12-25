@@ -1,21 +1,14 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider } from 'react-router';
 import '../theme/tailwind.css';
 import { installDashboardAuthentication } from '../data/auth/install.ts';
+import { createDashboardQueryClient } from './queryClient.ts';
 import { createDashboardRouter } from './router.tsx';
 import { ScopedEventsProvider } from './runtime.tsx';
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      // Server state is revision-monotone; SSE invalidations drive refresh.
-      staleTime: 15_000,
-      retry: 1,
-    },
-  },
-});
+const queryClient = createDashboardQueryClient();
 
 installDashboardAuthentication();
 
