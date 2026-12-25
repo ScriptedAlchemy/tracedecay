@@ -185,18 +185,6 @@ pub(crate) fn sha256_hex_body<'a>(
     sha256_hex_suffix(value).ok_or(DomainError::NonCanonical { field })
 }
 
-/// A native Git object id, rejected as non-canonical at any other shape.
-///
-/// This is the shared body behind the identically-specified per-module Git
-/// object-id validators (repository state, retrieval anchors).
-pub(crate) fn validate_git_object_id(value: &str, field: &'static str) -> Result<(), DomainError> {
-    if is_git_object_id(value) {
-        Ok(())
-    } else {
-        Err(DomainError::NonCanonical { field })
-    }
-}
-
 /// Canonical bounded string that reports every rejection, empty included, as
 /// non-canonical.
 pub(crate) fn validate_canonical_identity(

@@ -1,9 +1,7 @@
 //! Generation, snapshot, relation, and test-attribution contracts shared
 //! across the workspace.
 //!
-//! These are storage-neutral logical records. The index stores only typed
-//! references to `GenerationDiagnosticV1` (`crate::diagnostics`), never a
-//! duplicate diagnostic record.
+//! These are storage-neutral logical records.
 //!
 //! Intake-rejection, extraction, and lineage records are owned by
 //! `tracedecay-code-index`, whose ports produce and consume them, so edits to
@@ -11,6 +9,7 @@
 
 use std::collections::BTreeSet;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::research::DomainError;
@@ -406,6 +405,34 @@ fn validate_language_revisions<T>(
         return Err(DomainError::NonCanonical { field });
     }
     Ok(())
+}
+
+/// Complete provider states remain distinct. Empty findings are clean only
+/// when every requested provider completed with complete supported coverage.
+#[derive(
+    Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderEvaluationStateV1 {
+    SupportedCompletedComplete,
+    Unsupported,
+    Absent,
+    Indexing,
+    Stale,
+    Cancelled,
+    TimedOut,
+    Failed,
+    Partial,
+    Unavailable,
+}
+
+/// Repository working-state evidence when it was observable.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum RepositoryDirtyStateV1 {
+    Clean,
+    Dirty,
+    Conflicted,
 }
 
 #[cfg(test)]
