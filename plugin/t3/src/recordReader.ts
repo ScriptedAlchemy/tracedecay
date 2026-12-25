@@ -1,21 +1,7 @@
 import {
-  FeatureEvidenceError, type FeatureEvidence, type FeatureEvidenceKind, type FeatureEvidenceRecord,
+  FeatureEvidenceError, type FeatureEvidence, type FeatureEvidenceKind, type FeatureEvidenceRecord, type FeatureEvidenceRecords,
 } from '@t3tools/plugin-api/feature-evidence';
 import * as Effect from 'effect/Effect';
-
-type WholeRecord = {
-  readonly id: string; readonly json: string; readonly characters: number; readonly recordRevision?: string;
-};
-// Delete this type and use FeatureEvidence['Service'] when T3_PIN_SHA includes ScriptedAlchemy/t3code#682.
-type EvidenceSource = FeatureEvidence['Service'] & {
-  readonly readRecords?: (query: {
-    readonly kind: FeatureEvidenceKind; readonly ids: readonly string[]; readonly revision: string;
-  }) => Effect.Effect<{
-    readonly revision: string;
-    readonly records: readonly WholeRecord[];
-    readonly omitted: readonly { readonly id: string; readonly reason: 'not-found' | 'too-large' | 'budget' }[];
-  }, FeatureEvidenceError>;
-};
 
 const maxBatchIds = 100;
 
@@ -30,13 +16,13 @@ export type RecordReader = {
 
 /** Reads the records of one kind at one revision, in batches when the host has them. `follow` names the records to read after one. */
 export function recordReader(
-  source: EvidenceSource, kind: FeatureEvidenceKind, revision: string, follow?: (json: string) => readonly string[],
+  source: FeatureEvidence['Service'], kind: FeatureEvidenceKind, revision: string, follow?: (json: string) => readonly string[],
 ): RecordReader {
   const wanted = new Set<string>();
-  const answers = new Map<string, { record: WholeRecord; points?: string[] } | 'not-found' | 'too-large'>();
+  const answers = new Map<string, { record: FeatureEvidenceRecords['records'][number]; points?: string[] } | 'not-found' | 'too-large'>();
   const want = (ids: Iterable<string>) => { for (const id of ids) if (!answers.has(id)) wanted.add(id); };
   const readBatch = Effect.fn('TraceDecay.readBatch')(function* (
-    id: string, readRecords: NonNullable<EvidenceSource['readRecords']>,
+    id: string, readRecords: NonNullable<FeatureEvidence['Service']['readRecords']>,
   ) {
     // The host always answers the first ID. It can leave later ones for another call.
     const ids = [...new Set([id, ...wanted])].slice(0, maxBatchIds);
