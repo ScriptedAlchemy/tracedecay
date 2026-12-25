@@ -64,7 +64,8 @@ test('emitted T3 workspace serves project evidence and the selected analysis cap
     const read = inspect(scope);
     const expectRoster = (names, links) => Effect.gen(function* () {
       const workers = yield* Workers.FeatureProjectWorkers;
-      const end = performance.now() + 10000;
+      // The worker rests up to five seconds between reads, so a busy machine needs more than two of them.
+      const end = performance.now() + 30000;
       const expected = Object.entries({ ...names, ...background }).sort();
       while (true) {
         const { outcome, first } = yield* readRoster();
