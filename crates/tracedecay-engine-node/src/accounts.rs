@@ -1,34 +1,61 @@
-//! What an answer that follows uses cannot prove.
+//! Whether an answer about uses is proven to be complete.
 //!
-//! The walk of such an answer follows relations. A use that the extractor did
-//! not turn into a relation would be missing without a trace. So look at every
-//! place where a followed name stands, and list those that no relation, import
-//! or other declaration of the name explains.
+//! The rule fails safe. Every place in the checkout where a followed name stands,
+//! in any file and in any form, needs an explanation. The places are found in the
+//! text alone, so a form that no parser understands is a place without one. What
+//! explains a place is short:
+//!
+//! 1. A resolved relation or import of the graph stands there.
+//! 2. It is the own name of a declaration.
+//! 3. It is a local variable, within its scope. TypeScript and Rust only.
+//! 4. The file declares the name itself at its top level, and it is a bare use.
+//! 5. It closes a tag, or, when calls are asked for, it is only a type.
+//!
+//! A followed declaration also has to be closed: see [`Openness`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use napi::Result;
 use napi_derive::napi;
-use tracedecay_code_index::name_sites::{NameRole, NameSite, NameSites, name_sites};
-use tracedecay_code_index::{ParserRegistry, is_test_framework_callback, is_test_marker};
+use tracedecay_code_index::name_sites::{
+    Export, NameRole, NameSite, NameSites, Openness, mentions, name_sites, openness,
+};
+use tracedecay_code_index::{ParserRegistry, is_test_framework_callback};
 use tracedecay_domain::{CanonicalRelationEdgeV1, RelationEdgeKindV1};
 
 use crate::capture::PreparedFile;
 use crate::selector::{GenerationIndex, Operation, Query};
+use crate::words::{Contents, read};
 use crate::{Control, facts};
-
-const SITES_SHOWN: usize = 20;
 
 /// A place that holds a followed name and that nothing explains.
 #[derive(Clone)]
 #[napi(object, object_from_js = false)]
-pub struct OpenSite {
+pub struct OpenPlace {
     pub path: String,
+    /// 0 for a file whose lines cannot be counted.
     pub line: u32,
     pub name: String,
-    /// The name comes from this module, which is not in the graph.
-    pub specifier: Option<String>,
+    /// What stands there, in a few words.
+    pub form: String,
+}
+
+/// What can reach a followed declaration without a mention in the checkout.
+#[napi(object, object_from_js = false)]
+pub struct OpenDeclaration {
+    pub path: String,
+    pub name: String,
+    pub hop: u32,
+    /// Decorators, attributes and annotations on it.
+    pub marks: Vec<String>,
+    /// A trait, an interface, a base class or a value can lead to it.
+    pub member: bool,
+    /// Code outside its package can name it, or that is not known.
+    pub exported: bool,
+    /// Files other than its own with a resolved use or import of it.
+    pub users: Vec<String>,
 }
 
 #[napi(object, object_from_js = false)]
@@ -36,17 +63,11 @@ pub struct OpenSite {
 pub struct Account {
     /// The walk stopped before it had seen every declaration it reaches.
     pub truncated: bool,
-    /// Files that hold a followed name and that no parser reads in full.
-    pub unread: Vec<String>,
-    /// The first of the open places. `open` counts all of them.
-    pub sites: Vec<OpenSite>,
-    pub open: u32,
-    /// Names that leave a file as its default export or under another name.
-    pub renamed: Vec<String>,
-    /// Methods that can be called through a trait, a base class or a value.
-    pub dispatched: Vec<String>,
-    /// Attributes that can hand a followed declaration to other code.
-    pub attributes: Vec<String>,
+    /// The places without an explanation, project code first.
+    pub places: Vec<OpenPlace>,
+    pub declarations: Vec<OpenDeclaration>,
+    /// Files that could not be read.
+    pub unreadable: Vec<String>,
     /// Reached code without a name, whose own users cannot be looked up.
     pub unnamed: u32,
 }
@@ -54,98 +75,53 @@ pub struct Account {
 struct Wanted {
     ids: HashSet<usize>,
     homes: HashSet<usize>,
-    member: bool,
 }
 
 struct Import<'a> {
     local: Option<&'a str>,
     span: (u64, u64),
-    specifier: &'a str,
-    file: Option<usize>,
     symbol: Option<usize>,
-    public: bool,
-}
-
-/// Attributes that only inform the compiler or a reader.
-fn is_inert(attribute: &str) -> bool {
-    // `ignore = "reason"` and `expect(lint)` are named with their arguments.
-    let path = attribute
-        .split(|next: char| !(next.is_alphanumeric() || matches!(next, '_' | ':')))
-        .next()
-        .unwrap_or(attribute);
-    matches!(
-        path.rsplit("::").next().unwrap_or(path),
-        "allow"
-            | "automatically_derived"
-            | "cfg"
-            | "cfg_attr"
-            | "cold"
-            | "deny"
-            | "deprecated"
-            | "derive"
-            | "doc"
-            | "expect"
-            | "ignore"
-            | "inline"
-            | "instrument"
-            | "must_use"
-            | "non_exhaustive"
-            | "repr"
-            | "should_panic"
-            | "target_feature"
-            | "track_caller"
-            | "warn"
-    )
 }
 
 fn is_member(kind: &str) -> bool {
-    kind.contains("method")
-        || kind.contains("field")
-        || kind.contains("property")
-        || kind.contains("variant")
-        || kind.contains("member")
+    ["method", "field", "property", "variant", "member"]
+        .iter()
+        .any(|part| kind.contains(part))
         || kind == "constructor"
 }
 
+/// Names with other letters are not looked for, so nothing about them is proven.
 fn is_name(name: &str) -> bool {
-    name.starts_with(|first: char| first.is_alphabetic() || first == '_' || first == '$')
+    name.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_' || first == '$')
         && name
-            .chars()
-            .all(|next| next.is_alphanumeric() || next == '_' || next == '$')
+            .bytes()
+            .all(|next| next.is_ascii_alphanumeric() || next == b'_' || next == b'$')
 }
 
-fn is_script(path: &str) -> bool {
-    matches!(
-        path.rsplit('.').next().unwrap_or_default(),
-        "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" | "svelte" | "astro"
-    )
-}
-
-/// The outcome for one place.
-enum Verdict {
-    Explained,
-    Open,
-    /// It depends on whether this module can lead to the declaration.
-    From(String),
-    Renamed,
+/// Everything in one file that a followed name stands in.
+struct Reading {
+    text: String,
+    sites: Option<NameSites>,
+    /// Lines mean nothing in it.
+    data: bool,
 }
 
 struct Accountant<'a> {
     index: &'a GenerationIndex,
     calls_only: bool,
-    wanted: HashMap<String, Wanted>,
-    /// Relations of the files in question by file and end of their evidence.
+    wanted: BTreeMap<String, Wanted>,
+    /// Relations by file and end of their evidence.
     relations: HashMap<(usize, u64), Vec<&'a CanonicalRelationEdgeV1>>,
     imports: HashMap<usize, Vec<Import<'a>>>,
-    /// Names that a file declares at its top level, and the declarations.
-    declared: HashMap<(usize, &'a str), Vec<usize>>,
 }
 
 pub(crate) fn account(
     index: &GenerationIndex,
     prepared: &BTreeMap<String, PreparedFile>,
     query: &Query,
-    sources: &[(String, String)],
+    sources: Vec<(String, String)>,
+    root: &str,
+    others: &[String],
     control: &Control,
 ) -> Result<Account> {
     let (rows, truncated) = index.reached(query, control)?;
@@ -154,125 +130,157 @@ pub(crate) fn account(
         ..Account::default()
     };
     let symbols = &index.sealed.symbols().symbols;
-    let mut wanted = HashMap::<String, Wanted>::new();
-    let mut followed = HashSet::new();
-    let mut dispatched = BTreeSet::new();
+    let parsers = ParserRegistry::new();
+    let texts = sources
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect::<HashMap<_, _>>();
+    let mut wanted = BTreeMap::<String, Wanted>::new();
     for (id, row) in rows.iter().filter(|(_, row)| row.hop < query.depth.max(1)) {
         let record = &symbols[*id];
-        followed.insert(*id);
         if !is_name(&row.name) {
             // The title of a test is no name that code could use.
-            if !is_test_framework_callback(record) && query.depth > 1 {
+            if !is_test_framework_callback(record) {
                 account.unnamed += 1;
             }
             continue;
         }
-        let member = is_member(&row.kind);
-        if member && !index.is_inherent_rust_method(*id) {
-            dispatched.insert(row.name.clone());
-        }
         let entry = wanted.entry(row.name.clone()).or_insert_with(|| Wanted {
             ids: HashSet::new(),
             homes: HashSet::new(),
-            member: false,
         });
-        entry.member |= member;
         entry.ids.insert(*id);
         entry.homes.extend(index.file_of(*id));
+        let open = match (texts.get(row.path.as_str()), index.location(*id)) {
+            (Some(text), Some((_, span))) => openness(
+                &parsers,
+                &row.path,
+                text,
+                &row.name,
+                span.start_byte as usize..span.end_byte as usize,
+            ),
+            _ => Openness::default(),
+        };
+        account.declarations.push(OpenDeclaration {
+            path: row.path.clone(),
+            name: row.name.clone(),
+            hop: row.hop,
+            marks: open.marks,
+            member: is_member(&row.kind) && !index.is_inherent_rust_method(*id),
+            exported: open.export == Export::Public,
+            users: Vec::new(),
+        });
     }
-    account.dispatched = dispatched.into_iter().collect();
-
-    let mut attributes = BTreeSet::new();
-    for edge in index.sealed.edges() {
-        if edge.kind == RelationEdgeKindV1::Annotates
-            && let Some(target) = index.ordinal(&edge.to_occurrence)
-            && followed.contains(&target)
-            && let Some(source) = index.ordinal(&edge.from_occurrence)
-            && !is_test_marker(&symbols[source])
-            && !is_inert(&symbols[source].simple_name)
-        {
-            attributes.insert(symbols[source].simple_name.clone());
-        }
-    }
-    account.attributes = attributes.into_iter().collect();
 
     let names = wanted.keys().map(String::as_str).collect::<BTreeSet<_>>();
-    let found = read_sites(sources, &names, control)?;
+    let files = sources
+        .iter()
+        .map(|(path, _)| path.clone())
+        .chain(others.iter().cloned())
+        .collect::<Vec<_>>();
+    let found = read_all(&parsers, Path::new(root), &files, &texts, &names, control)?;
     let accountant = Accountant::new(index, prepared, query, wanted, control)?;
-    let mut renamed = BTreeSet::new();
-    for ((path, _), sites) in sources.iter().zip(found) {
+    let mut users = HashMap::<usize, BTreeSet<&str>>::new();
+    for (at, (path, reading)) in files.iter().zip(&found).enumerate() {
         control.checkpoint()?;
-        let Some(sites) = sites else { continue };
-        let (Some(sites), Some(file)) = (sites, index.file(path)) else {
-            account.unread.push(path.clone());
+        let Some(reading) = reading else { continue };
+        let Some(reading) = reading else {
+            account.unreadable.push(path.clone());
             continue;
         };
-        if sites.broken && !sites.sites.is_empty() {
-            account.unread.push(path.clone());
-        }
-        for site in &sites.sites {
-            let specifier = match accountant.judge(file, path, site, &sites) {
-                Verdict::Explained => continue,
-                Verdict::Renamed => {
-                    renamed.insert(site.name.clone());
-                    continue;
-                }
-                Verdict::Open => None,
-                Verdict::From(specifier) => Some(specifier),
-            };
-            account.open += 1;
-            // The caller judges a module by its name, so it needs each of them.
-            if account.sites.len() < SITES_SHOWN || specifier.is_some() {
-                account.sites.push(OpenSite {
-                    path: path.clone(),
-                    line: site.line,
-                    name: site.name.clone(),
-                    specifier,
-                });
-            }
-        }
+        let file = (at < sources.len()).then(|| index.file(path)).flatten();
+        accountant.judge(path, file, reading, &mut account.places, &mut |id| {
+            users.entry(id).or_default().insert(path.as_str());
+        });
     }
-    account.renamed = renamed.into_iter().collect();
+    let mut declarations = account.declarations.iter_mut();
+    for (id, row) in rows
+        .iter()
+        .filter(|(_, row)| row.hop < query.depth.max(1) && is_name(&row.name))
+    {
+        let Some(declaration) = declarations.next() else {
+            break;
+        };
+        declaration.users = users
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter(|path| **path != row.path)
+            .map(|path| (*path).to_owned())
+            .collect();
+    }
     Ok(account)
 }
 
-/// For each source, nothing when it holds no name, and no sites when no parser reads it.
+/// Reads the files side by side. Nothing for a file without a mention, and an empty
+/// reading for one that cannot be read.
 #[allow(clippy::option_option)]
-fn read_sites(
-    sources: &[(String, String)],
+fn read_all(
+    parsers: &ParserRegistry,
+    root: &Path,
+    files: &[String],
+    texts: &HashMap<&str, &str>,
     names: &BTreeSet<&str>,
     control: &Control,
-) -> Result<Vec<Option<Option<NameSites>>>> {
-    let parsers = ParserRegistry::new();
+) -> Result<Vec<Option<Option<Reading>>>> {
+    let holds = |text: &str| {
+        names
+            .iter()
+            .any(|name| mentions(text, name).next().is_some())
+    };
     let next = AtomicUsize::new(0);
-    let read = || {
+    let work = || {
         let mut found = Vec::new();
         loop {
             let at = next.fetch_add(1, Ordering::Relaxed);
-            let Some((path, source)) = sources.get(at) else {
+            let Some(path) = files.get(at) else {
                 return found;
             };
             if control.checkpoint().is_err() {
                 return found;
             }
-            if names.iter().any(|name| source.contains(name)) {
-                found.push((at, name_sites(&parsers, path, source, names)));
+            let (text, data) = match texts.get(path.as_str()) {
+                Some(text) => ((*text).to_owned(), false),
+                None => match read(&root.join(path)) {
+                    Contents::Text(text) => (text, false),
+                    Contents::Data(bytes) => {
+                        // UTF-16 without a mark, or source with a stray NUL.
+                        let bytes = bytes
+                            .into_iter()
+                            .filter(|byte| *byte != 0)
+                            .collect::<Vec<_>>();
+                        (String::from_utf8_lossy(&bytes).into_owned(), true)
+                    }
+                    Contents::Unreadable => {
+                        found.push((at, None));
+                        continue;
+                    }
+                },
+            };
+            if holds(&text) {
+                let sites = if data {
+                    None
+                } else {
+                    name_sites(parsers, path, &text, names).filter(|sites| !sites.broken)
+                };
+                found.push((at, Some(Reading { text, sites, data })));
             }
         }
     };
     let threads = std::thread::available_parallelism()
         .map_or(4, usize::from)
         .min(8)
-        .min(sources.len().max(1));
-    let mut rows = vec![None; sources.len()];
+        .min(files.len().max(1));
+    let mut rows = Vec::new();
+    rows.resize_with(files.len(), || None);
     std::thread::scope(|scope| {
-        let running = (1..threads).map(|_| scope.spawn(read)).collect::<Vec<_>>();
-        let mut done = read();
+        let running = (1..threads).map(|_| scope.spawn(work)).collect::<Vec<_>>();
+        let mut done = work();
         for thread in running {
             done.extend(thread.join().unwrap_or_default());
         }
-        for (at, sites) in done {
-            rows[at] = Some(sites);
+        for (at, reading) in done {
+            rows[at] = Some(reading);
         }
     });
     control.checkpoint()?;
@@ -284,7 +292,7 @@ impl<'a> Accountant<'a> {
         index: &'a GenerationIndex,
         prepared: &'a BTreeMap<String, PreparedFile>,
         query: &Query,
-        wanted: HashMap<String, Wanted>,
+        wanted: BTreeMap<String, Wanted>,
         control: &'a Control,
     ) -> Result<Self> {
         let mut relations = HashMap::<_, Vec<_>>::new();
@@ -318,31 +326,15 @@ impl<'a> Accountant<'a> {
         let mut imports = HashMap::<_, Vec<_>>::new();
         for import in facts::imports(index, prepared, true, control)? {
             let import = import?;
-            let Some(&file) = files.get(import.row.logical_path.as_str()) else {
-                continue;
-            };
-            imports.entry(file).or_default().push(Import {
-                local: import.row.local_name.as_deref(),
-                span: (import.row.span.start_byte, import.row.span.end_byte),
-                specifier: &import.row.module_specifier,
-                file: import.target_path.and_then(|path| files.get(path).copied()),
-                symbol: import
-                    .target_symbol
-                    .as_ref()
-                    .and_then(|id| index.ordinal(id)),
-                public: import.row.is_public || import.row.is_glob,
-            });
-        }
-        let mut declared = HashMap::<_, Vec<_>>::new();
-        for (id, row) in index.sealed.symbols().symbols.iter().enumerate() {
-            if wanted.contains_key(&row.simple_name)
-                && row.qualified_name.matches("::").count() == 1
-                && let Some(file) = index.file_of(id)
-            {
-                declared
-                    .entry((file, row.simple_name.as_str()))
-                    .or_default()
-                    .push(id);
+            if let Some(&file) = files.get(import.row.logical_path.as_str()) {
+                imports.entry(file).or_default().push(Import {
+                    local: import.row.local_name.as_deref(),
+                    span: (import.row.span.start_byte, import.row.span.end_byte),
+                    symbol: import
+                        .target_symbol
+                        .as_ref()
+                        .and_then(|id| index.ordinal(id)),
+                });
             }
         }
         Ok(Self {
@@ -351,198 +343,211 @@ impl<'a> Accountant<'a> {
             wanted,
             relations,
             imports,
-            declared,
         })
     }
 
-    fn judge(&self, file: usize, path: &str, site: &NameSite, sites: &NameSites) -> Verdict {
-        let name = site.original.as_deref().unwrap_or(&site.name);
-        let Some(wanted) = self.wanted.get(name) else {
-            return Verdict::Explained;
-        };
-        if let Some(verdict) = self.related(file, site, wanted) {
-            return verdict;
-        }
-        match &site.role {
-            NameRole::Local
-            | NameRole::Closing
-            | NameRole::Export
-            | NameRole::Path
-            | NameRole::Declaration { default: false } => Verdict::Explained,
-            NameRole::Declaration { default: true } if !wanted.homes.contains(&file) => {
-                match self.bound_elsewhere(file, path, site, sites, wanted) {
-                    Verdict::Open => Verdict::Renamed,
-                    verdict => verdict,
+    /// Adds each place of the file that nothing explains. `file` is its place in the
+    /// graph, when the graph holds it.
+    fn judge(
+        &self,
+        path: &str,
+        file: Option<usize>,
+        reading: &Reading,
+        places: &mut Vec<OpenPlace>,
+        used: &mut dyn FnMut(usize),
+    ) {
+        let sites = reading
+            .sites
+            .iter()
+            .flat_map(|sites| &sites.sites)
+            .map(|site| (site.span.start, site))
+            .collect::<HashMap<_, _>>();
+        let mut open = Vec::new();
+        for (name, wanted) in &self.wanted {
+            for place in mentions(&reading.text, name) {
+                let site = sites.get(&place.start).filter(|site| site.span == place);
+                let explained = site.is_some_and(|site| {
+                    self.explained(file, path, site, reading.sites.as_ref(), wanted, used)
+                });
+                if !explained {
+                    open.push((place.start, name, site.copied()));
                 }
             }
-            NameRole::Declaration { default: true } => Verdict::Renamed,
-            NameRole::Renamed => match self.import_at(file, site) {
-                Some(import)
-                    if import
-                        .symbol
-                        .is_some_and(|symbol| !wanted.ids.contains(&symbol)) =>
-                {
-                    Verdict::Explained
-                }
-                _ => Verdict::Renamed,
-            },
-            NameRole::Import | NameRole::Type if self.calls_only => Verdict::Explained,
-            NameRole::Import => match self.import_at(file, site) {
-                Some(Import {
-                    symbol: Some(symbol),
-                    ..
-                }) => {
-                    // An answer lists the files that import a declaration, but
-                    // not that its own file does.
-                    if wanted.ids.contains(symbol) && wanted.homes.contains(&file) {
-                        Verdict::Open
-                    } else {
-                        Verdict::Explained
-                    }
-                }
-                Some(import) => Self::unplaced(import),
-                None => Verdict::Open,
-            },
-            NameRole::Member { root } => self.member(file, root.as_deref(), sites, wanted),
-            NameRole::Type | NameRole::Value => {
-                if self.within_own_declaration(file, site, wanted) {
-                    return Verdict::Explained;
-                }
-                self.bound_elsewhere(file, path, site, sites, wanted)
+        }
+        // What an import calls by another name here.
+        for site in sites.values().filter(|site| site.original.is_some()) {
+            let name = site.original.as_deref().unwrap_or(&site.name);
+            if let Some((name, wanted)) = self.wanted.get_key_value(name)
+                && !self.explained(file, path, site, reading.sites.as_ref(), wanted, used)
+            {
+                open.push((site.span.start, name, Some(site)));
+            }
+        }
+        open.sort_by_key(|(start, ..)| *start);
+        let (mut line, mut seen) = (1, 0);
+        for (start, name, site) in open {
+            line += reading.text.as_bytes()[seen..start]
+                .iter()
+                .filter(|byte| **byte == b'\n')
+                .count() as u32;
+            seen = start;
+            places.push(OpenPlace {
+                path: path.to_owned(),
+                line: if reading.data { 0 } else { line },
+                name: name.clone(),
+                form: form(reading, site, start).to_owned(),
+            });
+        }
+    }
+
+    fn explained(
+        &self,
+        file: Option<usize>,
+        path: &str,
+        site: &NameSite,
+        sites: Option<&NameSites>,
+        wanted: &Wanted,
+        used: &mut dyn FnMut(usize),
+    ) -> bool {
+        if let Some(file) = file {
+            if self.related(file, site, wanted, used) {
+                return true;
+            }
+            if site.role == NameRole::Import {
+                return self.imported(file, site, wanted, used);
+            }
+        }
+        let home = file.is_some_and(|file| wanted.homes.contains(&file));
+        match &site.role {
+            NameRole::Declaration { default, .. } => !(*default && home),
+            NameRole::Local => is_script(path) || path.ends_with(".rs"),
+            NameRole::Closing => true,
+            // Whoever imports it from here names it there.
+            NameRole::Export => home || file.is_some_and(|file| self.takes(file, site, |_| true)),
+            NameRole::Type => self.calls_only && (is_script(path) || path.ends_with(".rs")),
+            NameRole::Value => {
+                !home
+                    && (declares_itself(path, site, sites)
+                        || file.is_some_and(|file| {
+                            self.takes(file, site, |symbol| !wanted.ids.contains(symbol))
+                        }))
+            }
+            NameRole::Member { .. } | NameRole::Path | NameRole::Import | NameRole::Renamed => {
+                false
             }
         }
     }
 
-    /// What the relations at this place say, if there are any.
-    fn related(&self, file: usize, site: &NameSite, wanted: &Wanted) -> Option<Verdict> {
+    /// Whether a relation stands at this place that the answer shows, or one to
+    /// another declaration.
+    fn related(
+        &self,
+        file: usize,
+        site: &NameSite,
+        wanted: &Wanted,
+        used: &mut dyn FnMut(usize),
+    ) -> bool {
         let start = site.span.start as u64;
         let mut explained = false;
         for edge in self
             .relations
-            .get(&(file, site.span.end as u64))?
-            .iter()
+            .get(&(file, site.span.end as u64))
+            .into_iter()
+            .flatten()
             .filter(|edge| edge.evidence_span.start_byte <= start)
         {
-            let ours = self
-                .index
-                .ordinal(&edge.to_occurrence)
-                .is_some_and(|target| wanted.ids.contains(&target));
-            // Whoever gets a function as a value can call it.
-            if !ours || !self.calls_only || edge.kind == RelationEdgeKindV1::Calls {
+            let Some(target) = self.index.ordinal(&edge.to_occurrence) else {
+                continue;
+            };
+            if !wanted.ids.contains(&target) {
                 explained = true;
+            } else if !self.calls_only || edge.kind == RelationEdgeKindV1::Calls {
+                explained = true;
+                used(target);
             }
+            // Whoever gets a function as a value can call it.
         }
-        let type_only = self.calls_only && site.role == NameRole::Type;
-        (explained || type_only).then_some(Verdict::Explained)
+        explained
     }
 
-    fn within_own_declaration(&self, file: usize, site: &NameSite, wanted: &Wanted) -> bool {
-        wanted.homes.contains(&file)
-            && wanted.ids.iter().any(|&id| {
-                self.index.file_of(id) == Some(file)
-                    && self.index.location(id).is_some_and(|(_, span)| {
-                        span.start_byte <= site.span.start as u64
-                            && site.span.end as u64 <= span.end_byte
-                    })
-            })
+    /// The file takes the name from a declaration, and `right` for each it can be.
+    fn takes(&self, file: usize, site: &NameSite, right: impl Fn(&usize) -> bool) -> bool {
+        let rows = self.imports.get(&file).into_iter().flatten();
+        let mut rows = rows
+            .filter(|import| import.local == Some(site.name.as_str()))
+            .peekable();
+        rows.peek().is_some() && rows.all(|import| import.symbol.as_ref().is_some_and(&right))
     }
 
-    fn import_at(&self, file: usize, site: &NameSite) -> Option<&Import<'a>> {
-        let start = site.span.start as u64;
-        self.imports
-            .get(&file)?
-            .iter()
-            .find(|import| import.span.0 <= start && start < import.span.1)
-    }
-
-    fn unplaced(import: &Import<'_>) -> Verdict {
-        if import.specifier.starts_with('.') || import.file.is_some() {
-            Verdict::Open
-        } else {
-            Verdict::From(import.specifier.to_owned())
-        }
-    }
-
-    /// `root.name` can only mean a function or a class when `root` is a module.
-    fn member(
+    fn imported(
         &self,
         file: usize,
-        root: Option<&str>,
-        sites: &NameSites,
-        wanted: &Wanted,
-    ) -> Verdict {
-        if wanted.member || sites.loads_modules {
-            return Verdict::Open;
-        }
-        let Some(root) = root else {
-            return Verdict::Explained;
-        };
-        let mut verdict = Verdict::Explained;
-        for import in self.imports.get(&file).into_iter().flatten() {
-            if import.local != Some(root) || import.symbol.is_some() {
-                continue;
-            }
-            match import.file {
-                None => verdict = Self::unplaced(import),
-                Some(module) => {
-                    let forwards = self
-                        .imports
-                        .get(&module)
-                        .is_some_and(|rows| rows.iter().any(|row| row.public));
-                    if wanted.homes.contains(&module) || forwards {
-                        return Verdict::Open;
-                    }
-                }
-            }
-        }
-        verdict
-    }
-
-    /// Whether the bare name means something else in this file.
-    fn bound_elsewhere(
-        &self,
-        file: usize,
-        path: &str,
         site: &NameSite,
-        sites: &NameSites,
         wanted: &Wanted,
-    ) -> Verdict {
-        let mut imported = false;
-        let mut verdict = Verdict::Explained;
-        for import in self.imports.get(&file).into_iter().flatten() {
-            if import.local != Some(site.name.as_str()) {
-                continue;
+        used: &mut dyn FnMut(usize),
+    ) -> bool {
+        let start = site.span.start as u64;
+        let Some(symbol) = self
+            .imports
+            .get(&file)
+            .into_iter()
+            .flatten()
+            .find(|import| import.span.0 <= start && start < import.span.1)
+            .and_then(|import| import.symbol)
+        else {
+            return false;
+        };
+        if !wanted.ids.contains(&symbol) {
+            return true;
+        }
+        used(symbol);
+        // An answer lists the files that import a declaration, but not that its own
+        // file does.
+        self.calls_only || !wanted.homes.contains(&file)
+    }
+}
+
+/// The file declares the name at its top level and takes it from nowhere else.
+fn declares_itself(path: &str, site: &NameSite, sites: Option<&NameSites>) -> bool {
+    let known = is_script(path) || [".rs", ".py", ".go"].iter().any(|end| path.ends_with(end));
+    known
+        && site.original.is_none()
+        && sites.is_some_and(|sites| {
+            let same = || sites.sites.iter().filter(|other| other.name == site.name);
+            !sites.open_import
+                && same().any(|other| matches!(other.role, NameRole::Declaration { top: true, .. }))
+                && !same().any(|other| matches!(other.role, NameRole::Import | NameRole::Renamed))
+        })
+}
+
+fn is_script(path: &str) -> bool {
+    [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
+        .iter()
+        .any(|end| path.ends_with(end))
+}
+
+/// What stands at a place, for whoever decides about it.
+fn form(reading: &Reading, site: Option<&NameSite>, start: usize) -> &'static str {
+    match site.map(|site| &site.role) {
+        Some(NameRole::Member { .. }) => "a member of something",
+        Some(NameRole::Import | NameRole::Path) => "an import that was not resolved",
+        Some(NameRole::Renamed | NameRole::Export) => "an export",
+        Some(NameRole::Declaration { .. }) => "a default export",
+        Some(NameRole::Type) => "a type",
+        Some(_) => "a use that is no resolved call",
+        None if reading.sites.is_none() => "text",
+        None => {
+            let line = reading.text[..start].rfind('\n').map_or(0, |at| at + 1);
+            let before = reading.text[line..start].trim_start();
+            if before.contains("//")
+                || before.contains("/*")
+                || before.starts_with(['*', '#'])
+                || before.contains(" #")
+            {
+                "a comment"
+            } else {
+                "a string or comment"
             }
-            imported = true;
-            match import.symbol {
-                Some(symbol) if wanted.ids.contains(&symbol) => return Verdict::Open,
-                Some(_) => {}
-                None => match Self::unplaced(import) {
-                    Verdict::Open => return Verdict::Open,
-                    unplaced => verdict = unplaced,
-                },
-            }
-        }
-        if imported {
-            return verdict;
-        }
-        if wanted.homes.contains(&file) {
-            return Verdict::Open;
-        }
-        if is_script(path) {
-            // A module sees only what it declares or imports.
-            return Verdict::Explained;
-        }
-        let own = path.ends_with(".rs")
-            && self.declared.contains_key(&(file, site.name.as_str()))
-            && !sites
-                .sites
-                .iter()
-                .any(|other| other.name == site.name && other.role == NameRole::Import);
-        if own {
-            Verdict::Explained
-        } else {
-            Verdict::Open
         }
     }
 }

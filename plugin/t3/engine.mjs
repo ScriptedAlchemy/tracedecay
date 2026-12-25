@@ -61,7 +61,7 @@ const walkDepths = new Map([['symbols', 1], ['callers', 1], ['callees', 1], ['re
 const followed = new Set(['callers', 'references', 'impact', 'tests', 'affected', 'path']);
 // One round looks for at most this many names. A walk plans to finish in time
 // for the reply, which T3 awaits for 18 seconds.
-const roundNames = 400, walkMs = 11_000;
+const roundNames = 400, walkMs = 11_000, proofMs = 14_000;
 const staticAuthorities = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']);
 function validates(schema) {
   const decode = Schema.decodeUnknownOption(schema, { onExcessProperty: 'error' });
@@ -1154,7 +1154,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         const followsUses = followed.has(code.operation) && ['matched', 'not-required'].includes(selection.state);
         const rows = followsUses && !untraced ? walked?.rows ?? (yield* native(reachedBy(code))) : undefined;
         const gaps = rows && knownGaps(report, { selection, rows, stopped: walked?.walk?.stopped, depth, snapshot });
-        const settled = rows && !gaps.length && !unsettled(report, { snapshot, depth, indexed: current.indexed });
+        const settled = rows && !gaps.length;
         if (selection.unresolvedImports) report.coverage.limitations.push(unresolvedImports);
         if (untraced) report.coverage.limitations.push(untracedTests);
         if (code.operation === 'affected' || code.operation === 'impact') report.coverage.limitations.push(
@@ -1163,12 +1163,12 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         if (!checked) return unavailable;
         // A route that was found needs no proof that there is no other.
         const routed = code.operation === 'path' && selection.pathSearch?.found;
-        if (settled && !routed) gaps.push(...yield* prove({ code, rows, depth, walk: walked?.walk, files: checked.files, native, memo }));
+        if (settled && !routed) gaps.push(...yield* prove({ code, asked, rows, depth, walk: walked?.walk, files: checked.files, native, memo }));
         const complete = settled && !gaps.length;
-        if (rows) report.coverage.limitations.splice(0, 1, ...gaps, !complete ? report.coverage.limitations[0] : routed ? foundRoute : proven);
+        report.coverage.limitations.unshift(...gaps);
         while (limit > 0) {
           const rendered = fitAnswer(renderSelection(selection, report, checked, limit,
-            code.depth ?? walkDepths.get(code.operation)), complete);
+            code.depth ?? walkDepths.get(code.operation)), complete && (routed ? foundRoute : proven));
           // T3 accepts 16 notes. The ones that say what is missing come first.
           if (rendered.coverage) rendered.coverage.limitations = rendered.coverage.limitations.slice(0, 16);
           const size = Buffer.byteLength(JSON.stringify(rendered));
@@ -1218,17 +1218,17 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
   });
 
   /** What a finished walk cannot prove. It looks at every place in the checkout that holds a followed name. */
-  const proveIn = root => Effect.fn('TraceDecay.proveUses')(function* ({ code, rows, depth, walk, files, native, memo }) {
+  const proveIn = root => Effect.fn('TraceDecay.proveUses')(function* ({ code, asked, rows, depth, walk, files, native, memo }) {
+    const budget = asked + proofMs - (yield* Clock.currentTimeMillis);
+    if (budget <= 0) return ['There was no time left to search the checkout for other uses. Ask again to continue.'];
     const followed = rows.filter(row => row.hop < depth);
     // The files of the answer were just read and checked. Nothing here opens them again.
     const sample = files.map(file => ({ ...file, source: file.source.toString() }));
     for (const file of sample) memo.set(file.path, file);
     const uses = yield* openUses(root, walk?.starts ?? [...new Set(rows.filter(row => row.hop === 0).map(row => row.path))], { editorDocuments, api, memo });
-    // What the walk chose and another checkout or a limit then took away.
-    const chosen = (walk?.rounds ?? []).flatMap(round => memo.get(round)?.files ?? []);
     const { selector, filter } = walkSelector(code);
-    return yield* openEnds({ root, followed, chosen, sample, uses, account: native(engine => engine.account(code.operation, depth,
-      sample.map(({ path, source }) => ({ path, source })), selector.filePath, selector.name, filter)) });
+    return yield* openEnds({ root, followed, walk, sample, uses, budget, explain: others => native(engine => engine.account(code.operation, depth,
+      sample.map(({ path, source }) => ({ path, source })), root, others, selector.filePath, selector.name, filter)) });
   });
 
   // Ask the engine which declarations the walk has reached, add the files that
@@ -1805,25 +1805,18 @@ const walkSelector = code => {
   return { selector, filter: { line: selector.line, ranges: code.lineRanges,
     to: code.to && { path: code.to.filePath, name: code.to.name, line: code.to.line } } };
 };
-const proven = 'Every place in the listed source files that holds one of these names was looked at and explained. ' +
-  'Uses that only exist at run time, such as reflection, are not visible.';
-const foundRoute = 'The route was found, so the rest of the checkout was not searched. There can be others.';
+const proven = 'This answer is complete. Every place in the checkout that holds one of its names, in any kind of file, was looked at and explained. ' +
+  'Two things cannot be seen: files that Git ignores, and names that code puts together at run time.';
+const foundRoute = 'This answer is complete. The route was found, so the rest of the checkout was not searched. There can be others.';
 
 /** Names what a walk already knows to be missing from an answer that follows uses. */
 function knownGaps(report, { selection, rows, stopped, depth, snapshot }) {
   const gaps = [];
-  const missing = 'Callers or tests may be missing.';
-  const { untyped } = walkCoverage(snapshot.relevant, depth) ?? { untyped: 0 };
   if (stopped) gaps.push((stopped === 'time' ? `Time ran out after ${walkMs / 1000} seconds, before every use was followed. ` :
-    'More declarations were reached than one answer follows. ') + missing);
-  if (untyped) gaps.push(`${untyped} source ${untyped === 1 ? 'file calls' : 'files call'} a method of the same name on a value whose type is not known here. ` +
-    'Those files were not read. ' + missing);
-  const unbound = new Map(rows.filter(row => row.hop < depth && row.unresolved).map(row => [row.name, row.unresolved]));
-  if (unbound.size) {
-    const names = [...unbound.keys()], count = names.reduce((sum, name) => sum + unbound.get(name), 0);
-    gaps.push(`${count} ${count === 1 ? 'use' : 'uses'} of the name ${names.slice(0, 5).map(name => name.slice(0, 64)).join(', ')}` +
-      `${names.length > 5 ? ` and ${names.length - 5} more` : ''} could not be bound to a declaration. ` + missing);
-  }
+    'More declarations were reached than one answer follows. ') + 'Callers or tests may be missing.');
+  const { omitted, matched } = walkCoverage(snapshot.relevant, depth) ?? { omitted: 0 };
+  if (omitted) gaps.push(`${omitted} of ${matched} source files matching the query were not analyzed. ` +
+    `An answer reads at most ${sample.walk.files} files and ${sample.walk.bytes / 1024} KiB. Callers or tests may be missing.`);
   if (report.operation === 'impact' && depth > 1) {
     const within = new Set(selection.symbols.map(row => row.path));
     const outside = selection.nodes.filter(id => id.startsWith('file:') && !within.has(id.slice(5))).length;
@@ -1831,31 +1824,14 @@ function knownGaps(report, { selection, rows, stopped, depth, snapshot }) {
       'What depends on such a file was not followed.');
   }
   if (!rows.length) gaps.push('No declaration stands there, so nothing was followed.');
-  // Reads of a value, dynamic imports and the like leave a name in a file without a relation.
-  if (['references', 'impact'].includes(report.operation)) {
-    const constants = [...new Set(rows.filter(row => row.kind === 'const' && row.hop < depth).map(row => row.name.slice(0, 64)))];
-    if (constants.length) gaps.push(`Only calls of a constant are followed, not reads of its value: ${constants.slice(0, 5).join(', ')}${constants.length > 5 ? ', …' : ''}.`);
-    const placed = new Set([...rows, ...selection.symbols].map(row => row.path));
-    const silent = (snapshot.relevant?.rounds ?? []).slice(0, depth).flatMap(round => round.read)
-      .filter(path => !placed.has(path) && !selection.nodes.includes('file:' + path));
-    if (silent.length) gaps.push(`${silent.length} ${silent.length === 1 ? 'file mentions' : 'files mention'} one of these names without a use ` +
-      `that could be identified: ${silent.slice(0, 3).map(shortPath).join(', ')}${silent.length > 3 ? ', …' : ''}.`);
-  }
   return gaps;
-}
-
-/** Whether files are missing from the sample, which the report says elsewhere. */
-function unsettled({ coverage }, { snapshot, depth, indexed }) {
-  const { omitted } = walkCoverage(snapshot.relevant, depth) ?? snapshot;
-  return Boolean(omitted || coverage.filesFailed || snapshot.limited || snapshot.oversized || indexed.coverage.filesPartial ||
-    indexed.coverage.testAttributionLimited);
 }
 
 /** What a walk left out within `depth` steps. A deeper question may have gone further. */
 function walkCoverage(relevant, depth = Infinity) {
   if (!relevant?.rounds) return;
   const sum = key => relevant.rounds.slice(0, depth).reduce((total, round) => total + round[key], 0);
-  return { matched: sum('matched'), omitted: sum('omitted'), untyped: sum('untyped') };
+  return { matched: sum('matched'), omitted: sum('omitted') };
 }
 
 function projectReport(checkoutPath, operation, languages, snapshot, current, depth) {
@@ -1895,8 +1871,7 @@ function projectReport(checkoutPath, operation, languages, snapshot, current, de
   const leftOut = stale ? current.leftOut : snapshot.leftOut;
   if (leftOut) limitations.push(`${leftOut} source ${leftOut === 1 ? 'file is' : 'files are'} too large, unreadable or found no room in the word index.`);
   const walk = walkCoverage(relevant, depth);
-  if (walk?.omitted) limitations.push(`${walk.omitted} of ${walk.matched} source files matching the query were not analyzed. ` +
-    `An answer reads at most ${sample.walk.files} files and ${sample.walk.bytes / 1024} KiB. Callers or tests may be missing.`);
+  if (walk?.omitted && operation === 'status') limitations.push(`${walk.omitted} of ${walk.matched} source files matching the query were not analyzed.`);
   if (relevant?.vendoredFolders) limitations.push('Vendored folders were not searched. Name one of their files to follow its uses there.');
   if (relevant?.omitted) {
     const { omitted, matched, generated, vendored } = relevant;
@@ -2359,7 +2334,13 @@ function fitMatches(result) {
 // Give up the least useful bytes first, so relations are the last thing cut.
 function fitAnswer(result, complete) {
   if (!result.nodes) return result;
-  if (complete && !result.coverage.resultLimitReached) result.coverage.state = 'complete';
+  // One answer states one thing. How the engine read its files says nothing about a proven answer.
+  if (complete && !result.coverage.resultLimitReached) {
+    const { filesListed } = result.coverage;
+    Object.assign(result.coverage, { state: 'complete', filesIndexed: filesListed, filesSkipped: 0, filesUnsupported: 0, filesFailed: 0,
+      pendingReferences: 0, limitations: [complete] });
+    Object.assign(result, { stats: null, index: { ...result.index, state: 'ready' } });
+  }
   const size = () => Buffer.byteLength(JSON.stringify(result));
   let excess = size() - resultBytes;
   if (excess <= 0) return result;

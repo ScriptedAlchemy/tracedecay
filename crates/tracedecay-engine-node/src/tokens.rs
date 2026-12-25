@@ -52,6 +52,18 @@ enum Family {
     Braces,
 }
 
+/// Files that a parser reads. The words of all others are only words.
+fn is_code(path: &str) -> bool {
+    let extension = path.rsplit('.').next().unwrap_or_default();
+    [
+        "rs", "ts", "tsx", "js", "jsx", "cjs", "mjs", "cts", "mts", "py", "go", "java", "kt", "c",
+        "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "rb", "cs", "swift", "scala", "php", "sh",
+        "vue", "svelte",
+    ]
+    .iter()
+    .any(|code| code.eq_ignore_ascii_case(extension))
+}
+
 fn family(path: &str) -> Family {
     match path.rsplit('.').next().unwrap_or_default() {
         "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts" | "vue" | "svelte" => {
@@ -271,6 +283,9 @@ struct Reader<'a> {
 
 /// Calls `found` with every identifier in `source` and how it stands there.
 pub(crate) fn identifiers<'a>(path: &str, source: &'a str, mut found: impl FnMut(&'a str, u32)) {
+    if !is_code(path) {
+        return plain(source, USES, &mut found);
+    }
     let mut reader = Reader {
         bytes: source.as_bytes(),
         source,

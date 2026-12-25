@@ -54,7 +54,7 @@ async function sourceDigest(text: string) {
 }
 
 function sameCheckout(view: Result, baseline: Result) {
-  return view.index.state === 'partial' && ['partial', 'complete'].includes(view.coverage.state) &&
+  return ['partial', 'ready'].includes(view.index.state) && ['partial', 'complete'].includes(view.coverage.state) &&
     view.checkoutPath === baseline.checkoutPath && view.index.indexedCommit === baseline.index.indexedCommit &&
     view.index.headCommit === baseline.index.headCommit;
 }

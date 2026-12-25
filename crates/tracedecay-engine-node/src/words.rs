@@ -12,12 +12,13 @@ use std::hash::{BuildHasher, BuildHasherDefault, Hasher, RandomState};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use napi::bindgen_prelude::{AsyncTask, Uint8Array, Uint32Array};
 use napi::{Env, Result, Task};
 use napi_derive::napi;
-use regex::RegexSet;
+use regex::{Regex, RegexSet};
+use tracedecay_code_index::name_sites::mentions;
 
 use tracedecay_process_resources::resident_memory::release_process_allocator_memory_v1;
 
@@ -35,7 +36,12 @@ const MAX_CHECKOUTS: usize = 16;
 /// A file changed this recently may change again within one clock tick.
 const SETTLING: Duration = Duration::from_secs(2);
 const HEADER_LINES: usize = 10;
+const LONGEST_WORD: usize = 512;
+/// How many files a thread takes at once.
+const CHUNK: usize = 32;
 
+/// Its lines are far longer than people write them.
+const MINIFIED: &str = "minified code";
 /// One of the first lines says that the file is generated.
 const HEADER: &str = "generated header";
 /// The line has to say it of the file itself, not of what the file works with.
@@ -186,8 +192,18 @@ struct FileRow {
     stamp: Stamp,
     settled: bool,
     seen: u32,
-    /// Absent when the file is too large or found no room.
+    /// Absent when the words are not known.
     words: Option<FileWords>,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Text,
+    /// It has NUL bytes.
+    Data,
+    /// It leads to another place.
+    Link,
 }
 
 /// The rows of a checkout by a hash of each path. That two of a million paths
@@ -225,6 +241,119 @@ pub struct Buffer {
     pub text: String,
 }
 
+fn is_script(path: &str) -> bool {
+    matches!(
+        path.rsplit('.').next().unwrap_or_default(),
+        "ts" | "tsx"
+            | "mts"
+            | "cts"
+            | "js"
+            | "jsx"
+            | "mjs"
+            | "cjs"
+            | "vue"
+            | "svelte"
+            | "astro"
+            | "html"
+    )
+}
+
+fn is_minified(source: &str) -> bool {
+    source.len() > 4096
+        && source.len() / (source.bytes().filter(|byte| *byte == b'\n').count() + 1) > 400
+}
+
+static WHOLE: LazyLock<Option<[Regex; 6]>> = LazyLock::new(|| {
+    Some([
+        // `import * as name from 'module'` and `export * as name from 'module'`
+        Regex::new(r#"(import|export)\s*\*\s*as\s+([\w$]+)\s+from\s*['"]([^'"\n]+)['"]"#).ok()?,
+        // `import('module')` and `require('module')`, with what follows
+        Regex::new(r#"\b(?:import|require)\s*\(\s*['"`]([^'"`\n]+)['"`]\s*\)(\s*\.\s*[\w$]+)?"#)
+            .ok()?,
+        // `import a.module as name`
+        Regex::new(r"(?m)^\s*import\s+([\w.]+)(?:\s+as\s+(\w+))?").ok()?,
+        // `from a import module as name, other`
+        Regex::new(r"(?m)^\s*from\s+[\w.]+\s+import\s+\(?([^#\n]+)").ok()?,
+        // A path that is only known at run time.
+        Regex::new(r#"\b(?:import|require)\s*\(\s*(?:[^'"`\s)/]|`[^`]*\$\{|['"][^'"\n]*['"]\s*\+)|\bimport\.meta\.glob|\brequire\.context"#).ok()?,
+        Regex::new(r"\b(?:import_module|__import__|pkgutil|runpy|spec_from_file_location)\b").ok()?,
+    ])
+});
+
+/// Marks the modules that a file hands on as a whole, by the last part of their
+/// name. Whoever gets a module can use what is in it without naming it here.
+fn whole_modules(path: &str, source: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let Some([names, loads, plain, from, computed, listed]) = WHOLE.as_ref() else {
+        return found;
+    };
+    let tail = |module: &str| {
+        let mut parts = module.trim_end_matches('/').rsplit('/');
+        let last = parts.next().unwrap_or_default();
+        let stem = last.split('.').next().unwrap_or(last);
+        if stem == "index" {
+            parts.next().unwrap_or(stem)
+        } else {
+            stem
+        }
+        .to_owned()
+    };
+    // The name stands somewhere without a dot behind it.
+    let bare = |name: &str| {
+        mentions(source, name).any(|place| {
+            let line = source[..place.start].rfind('\n').map_or(0, |at| at + 1);
+            let head = source[line..place.start].trim_start();
+            !source[place.end..].trim_start().starts_with('.')
+                && !["import ", "from ", "export *", "import*"]
+                    .iter()
+                    .any(|start| head.starts_with(start))
+        })
+    };
+    if path.ends_with(".py") {
+        if listed.is_match(source) {
+            found.push("*".to_owned());
+        }
+        for row in plain.captures_iter(source) {
+            let module = &row[1];
+            let name = row.get(2).map_or(module, |name| name.as_str());
+            if bare(name) {
+                found.push(module.rsplit('.').next().unwrap_or(module).to_owned());
+            }
+        }
+        for row in from.captures_iter(source) {
+            for part in row[1].split(',') {
+                let mut words = part
+                    .trim_matches(['(', ')', ' ', '\\', '\r'])
+                    .split_whitespace();
+                let Some(module) = words.next() else { continue };
+                if bare(words.nth(1).unwrap_or(module)) {
+                    found.push(module.to_owned());
+                }
+            }
+        }
+    } else if is_script(path)
+        && (source.contains("import") || source.contains("require") || source.contains("* as "))
+    {
+        if computed.is_match(source) {
+            found.push("*".to_owned());
+        }
+        for row in names.captures_iter(source) {
+            if &row[1] == "export" || bare(&row[2]) {
+                found.push(tail(&row[3]));
+            }
+        }
+        for row in loads.captures_iter(source) {
+            if row.get(2).is_none() {
+                found.push(tail(&row[1]));
+            }
+        }
+    }
+    for module in &mut found {
+        module.insert_str(0, "whole module ");
+    }
+    found
+}
+
 fn is_generated(source: &str) -> bool {
     source.lines().take(HEADER_LINES).any(|line| {
         // A minified file is one long line.
@@ -233,8 +362,16 @@ fn is_generated(source: &str) -> bool {
     })
 }
 
-/// The text of a file. Nothing when it exists and cannot be read.
-fn read(path: &Path) -> Option<String> {
+/// What a file holds, as far as its words are concerned.
+pub(crate) enum Contents {
+    Text(String),
+    /// It has NUL bytes, so it is data, or source with a stray one.
+    Data(Vec<u8>),
+    /// It exists and cannot be read.
+    Unreadable,
+}
+
+pub(crate) fn read(path: &Path) -> Contents {
     let mut options = std::fs::File::options();
     options.read(true);
     #[cfg(unix)]
@@ -248,26 +385,72 @@ fn read(path: &Path) -> Option<String> {
         };
         options.custom_flags(FLAGS);
     }
-    let mut text = Vec::new();
+    let mut bytes = Vec::new();
     match options
         .open(path)
-        .and_then(|mut file| std::io::Read::read_to_end(&mut file, &mut text))
+        .and_then(|mut file| std::io::Read::read_to_end(&mut file, &mut bytes))
     {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return None,
-        // UTF-16, which no parser reads either.
-        Ok(_) if text.starts_with(&[0xff, 0xfe]) || text.starts_with(&[0xfe, 0xff]) => {
-            return None;
-        }
-        // Data, not source.
-        Ok(_) if text.contains(&0) => return Some(String::new()),
-        Ok(_) => {}
+        Ok(_) => decode(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Contents::Text(String::new()),
+        Err(_) => Contents::Unreadable,
+    }
+}
+
+fn decode(bytes: Vec<u8>) -> Contents {
+    let wide = |unit: fn([u8; 2]) -> u16| {
+        let units = bytes[2..]
+            .chunks_exact(2)
+            .map(|pair| unit([pair[0], pair[1]]));
+        char::decode_utf16(units)
+            .map(|next| next.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect()
+    };
+    if bytes.starts_with(&[0xff, 0xfe]) {
+        return Contents::Text(wide(u16::from_le_bytes));
+    }
+    if bytes.starts_with(&[0xfe, 0xff]) {
+        return Contents::Text(wide(u16::from_be_bytes));
+    }
+    if bytes.contains(&0) {
+        return Contents::Data(bytes);
     }
     // An old encoding spoils a comment, not the names around it.
-    Some(match String::from_utf8(text) {
+    Contents::Text(match String::from_utf8(bytes) {
         Ok(text) => text,
         Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
     })
+}
+
+/// Every word of a text, by its characters alone. The reader of code above can lose
+/// its place, and a proof that a name stands nowhere else cannot depend on it.
+fn every_word<'a>(source: &'a str, mut found: impl FnMut(&'a str)) {
+    let bytes = source.as_bytes();
+    let part = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 128;
+    let mut at = 0;
+    while at < bytes.len() {
+        if !part(bytes[at]) {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        let mut plain = true;
+        while at < bytes.len() && part(bytes[at]) {
+            plain &= bytes[at] < 128;
+            at += 1;
+        }
+        let word = &source[start..at];
+        // `\nused` is a line break and `used`.
+        let escaped = start > 0 && bytes[start - 1] == b'\\' && bytes[start] < 128;
+        let rest = if escaped { &word[1..] } else { word };
+        for word in [word, rest].into_iter().take(1 + usize::from(escaped)) {
+            if plain {
+                found(word);
+            } else {
+                word.split(|next: char| !(next.is_alphanumeric() || next == '_'))
+                    .for_each(&mut found);
+            }
+        }
+    }
 }
 
 /// One thread's share of a refresh.
@@ -279,6 +462,8 @@ struct Reader<'a> {
     buffers: &'a HashMap<&'a str, &'a str>,
     next: &'a AtomicUsize,
     stop: &'a AtomicBool,
+    /// When to go on with what there is.
+    until: Option<Instant>,
     now: SystemTime,
 }
 
@@ -290,12 +475,18 @@ impl Reader<'_> {
         let mut places = Vec::<(usize, usize)>::new();
         let mut file = 0;
         loop {
-            // Take a few at a time, so threads rarely meet.
-            let from = self.next.fetch_add(32, Ordering::Relaxed);
-            if from >= self.paths.len() || self.stop.load(Ordering::Relaxed) {
+            // Stop only before taking files, so every file that was taken was checked.
+            if self.until.is_some_and(|until| Instant::now() >= until)
+                || self.stop.load(Ordering::Relaxed)
+            {
                 return batch;
             }
-            for path in self.paths.iter().skip(from).take(32) {
+            // Take a few at a time, so threads rarely meet.
+            let from = self.next.fetch_add(CHUNK, Ordering::Relaxed);
+            if from >= self.paths.len() {
+                return batch;
+            }
+            for path in self.paths.iter().skip(from).take(CHUNK) {
                 let key = self.keys.hash_one(path);
                 let Some((row, source)) = self.source(path, key) else {
                     continue;
@@ -322,6 +513,17 @@ impl Reader<'_> {
                         }
                     };
                     identifiers(path, &source, &mut record);
+                    every_word(&source, |word| {
+                        if !word.is_empty() && word.len() <= LONGEST_WORD {
+                            record(word, USES);
+                        }
+                    });
+                    for module in whole_modules(path, &source) {
+                        record(&module, USES);
+                    }
+                    if is_minified(&source) {
+                        record(MINIFIED, USES);
+                    }
                     if is_generated(&source) {
                         record(HEADER, USES);
                     }
@@ -340,6 +542,7 @@ impl Reader<'_> {
             settled: false,
             seen: 0,
             words: None,
+            kind: Kind::Text,
         };
         if let Some(&text) = self.buffers.get(path) {
             row.stamp.size = text.len() as u64;
@@ -365,12 +568,23 @@ impl Reader<'_> {
                 .duration_since(changed)
                 .is_ok_and(|age| age >= SETTLING)
         });
-        if metadata.is_none_or(|metadata| !metadata.is_file()) {
-            // A link leads to a file with its own row, or out of the checkout.
+        if metadata.as_ref().is_none_or(|metadata| !metadata.is_file()) {
+            if metadata.is_some() {
+                row.kind = Kind::Link;
+            }
             return Some((row, Some(String::new())));
         }
-        let small = stamp.size <= MAX_FILE_BYTES;
-        Some((row, if small { read(&file) } else { None }))
+        if stamp.size > MAX_FILE_BYTES {
+            return Some((row, None));
+        }
+        Some(match read(&file) {
+            Contents::Text(text) => (row, Some(text)),
+            Contents::Data(_) => {
+                row.kind = Kind::Data;
+                (row, Some(String::new()))
+            }
+            Contents::Unreadable => (row, None),
+        })
     }
 }
 
@@ -382,6 +596,7 @@ impl Words {
         paths: &[String],
         buffers: &[Buffer],
         stop: &AtomicBool,
+        until: Option<Instant>,
     ) -> WordView {
         self.clock += 1;
         let clock = self.clock;
@@ -397,14 +612,16 @@ impl Words {
             .iter()
             .map(|buffer| (buffer.path.as_str(), buffer.text.as_str()))
             .collect::<HashMap<_, _>>();
+        let next = AtomicUsize::new(0);
         let reader = Reader {
             root: Path::new(root),
             paths,
             known: &checkout.files,
             keys: &self.keys,
             buffers: &buffers,
-            next: &AtomicUsize::new(0),
+            next: &next,
             stop,
+            until,
             now: SystemTime::now(),
         };
         let batches = std::thread::scope(|scope| {
@@ -415,22 +632,32 @@ impl Words {
             batches.extend(running.into_iter().filter_map(|thread| thread.join().ok()));
             batches
         });
+        let checked = next.load(Ordering::Relaxed);
         let changed = batches.iter().map(|batch| batch.files.len()).sum::<usize>();
         for (key, mut row, words) in self.number(batches) {
             row.words = words.and_then(|words| self.share(words));
             checkout.files.insert(key, row);
         }
-        let mut left_out = Vec::new();
+        let (mut left_out, mut data, mut links) = (Vec::new(), Vec::new(), Vec::new());
+        let mut pending = 0;
         let (sizes, files) = paths
             .iter()
-            .zip(0..)
+            .zip(0_u32..)
             .map(|(path, at)| {
-                let Some(row) = checkout.files.get_mut(&self.keys.hash_one(path)) else {
+                // The words of a file that was not checked again can be out of date.
+                let row = checkout.files.get_mut(&self.keys.hash_one(path));
+                let Some(row) = row.filter(|_| (at as usize) < checked) else {
+                    pending += 1;
                     return (0, None);
                 };
                 row.seen = checkout.turn;
                 if row.words.is_none() {
                     left_out.push(at);
+                }
+                match row.kind {
+                    Kind::Text => {}
+                    Kind::Data => data.push(at),
+                    Kind::Link => links.push(at),
                 }
                 let size = u32::try_from(row.stamp.size).unwrap_or(u32::MAX);
                 (size, row.words.clone())
@@ -457,6 +684,9 @@ impl Words {
             sizes,
             changed: u32::try_from(changed).unwrap_or(u32::MAX),
             left_out,
+            data,
+            links,
+            pending,
             bytes: self.bytes() as f64,
         }
     }
@@ -583,6 +813,7 @@ pub struct RefreshJob {
     buffers: Vec<Buffer>,
     ticket: u32,
     stop: Arc<AtomicBool>,
+    budget: Option<Duration>,
 }
 
 impl Task for RefreshJob {
@@ -595,6 +826,7 @@ impl Task for RefreshJob {
             &self.paths,
             &self.buffers,
             &self.stop,
+            self.budget.map(|budget| Instant::now() + budget),
         );
         self.shared
             .running
@@ -691,7 +923,8 @@ impl WordIndex {
 
     /// Brings a checkout up to date with its listed files and answers with a view
     /// of them. Paths are relative to `root`. A buffer replaces the file on disk.
-    /// `ticket` names this refresh for `cancel`.
+    /// `ticket` names this refresh for `cancel`. After `budgetMs` the view tells in
+    /// `pending` how many files are missing from it. The next refresh reads those.
     #[napi(ts_return_type = "Promise<WordView>")]
     pub fn refresh(
         &self,
@@ -699,6 +932,7 @@ impl WordIndex {
         paths: Vec<String>,
         ticket: u32,
         buffers: Option<Vec<Buffer>>,
+        budget_ms: Option<u32>,
     ) -> Result<AsyncTask<RefreshJob>> {
         let stop = Arc::new(AtomicBool::new(false));
         self.shared
@@ -713,6 +947,7 @@ impl WordIndex {
             buffers: buffers.unwrap_or_default(),
             ticket,
             stop,
+            budget: budget_ms.map(|budget| Duration::from_millis(budget.into())),
         }))
     }
 
@@ -748,6 +983,11 @@ pub struct WordView {
     #[napi(readonly)]
     pub changed: u32,
     left_out: Vec<u32>,
+    data: Vec<u32>,
+    links: Vec<u32>,
+    /// How many files the time did not suffice for. Their names are not known.
+    #[napi(readonly)]
+    pub pending: u32,
     /// About how much memory the whole index holds.
     #[napi(readonly)]
     pub bytes: f64,
@@ -773,6 +1013,18 @@ impl WordView {
     #[napi]
     pub fn left_out(&self) -> Uint32Array {
         self.left_out.clone().into()
+    }
+
+    /// The files with NUL bytes, whose words are not in the index.
+    #[napi]
+    pub fn data(&self) -> Uint32Array {
+        self.data.clone().into()
+    }
+
+    /// The listed links and other entries that are no files.
+    #[napi]
+    pub fn links(&self) -> Uint32Array {
+        self.links.clone().into()
     }
 
     /// The size of each listed file in bytes.

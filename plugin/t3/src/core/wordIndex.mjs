@@ -20,14 +20,20 @@ export function wordIndex({ WordIndex }) {
 export const wordParts = text => text.toLowerCase().split(/[^\w$\u0080-\uffff]+/).filter(Boolean);
 
 /** Brings the index up to date with these files and answers about them. */
-export const openWords = Effect.fn('TraceDecay.openWords')(function* (api, root, names, documents) {
+export const openWords = Effect.fn('TraceDecay.openWords')(function* (api, root, names, documents, budget) {
   const index = wordIndex(api), paths = [...names], ticket = tickets = (tickets + 1) % 2 ** 32;
   const buffers = [...documents ?? []].filter(([, document]) => document).map(([path, { text }]) => ({ path, text }));
-  const view = yield* drain(() => index.refresh(root, paths, ticket, buffers), Effect.sync(() => index.cancel(ticket)));
+  const view = yield* drain(() => index.refresh(root, paths, ticket, buffers, budget), Effect.sync(() => index.cancel(ticket)));
   const holders = names => view.holders(names).map(({ files, evidence }) => new Map(Array.from(files, (at, i) => [paths[at], evidence[i]])));
   return {
+    /** How many files there was no time for. */
+    pending: view.pending,
     /** Files that are too large, cannot be read or found no room in the index. */
     leftOut: Array.from(view.leftOut(), at => paths[at]),
+    /** Files with NUL bytes, whose words are not known. */
+    data: Array.from(view.data(), at => paths[at]),
+    /** Links, and the folders of submodules. */
+    links: Array.from(view.links(), at => paths[at]),
     /** The size of each file in bytes. */
     sizes: () => new Map(Array.from(view.sizes(), (size, at) => [paths[at], size])),
     /** For each file, the best score of an identifier and of a name that seems declared there, on the scale of `nameScorer`, and whether it holds every part. */

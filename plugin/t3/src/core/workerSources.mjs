@@ -508,8 +508,12 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
 
 const listCheckout = Effect.fn('TraceDecay.listCheckout')(function* (root) {
   const [cached, others] = yield* Effect.all([['--cached'], ['--others', '--exclude-standard']].map(which =>
-    Effect.map(git(root, ['ls-files', '-z', ...which]), text => text.split('\0').filter(name => name && logicalPath(name)))), { concurrency: 2 });
-  return { cached, others };
+    Effect.map(git(root, ['ls-files', '-z', ...which]), text => text.split('\0').filter(Boolean))), { concurrency: 2 });
+  const plain = names => names.filter(name => logicalPath(name));
+  // Git lists another repository in this folder as one name.
+  const nested = others.filter(name => name.endsWith('/'));
+  return { cached: plain(cached), others: plain(others), nested,
+    odd: [...cached, ...others].filter(name => !name.endsWith('/') && !logicalPath(name)) };
 });
 
 /** Whether a checkout holds more sources than one sample reads. */
@@ -525,7 +529,7 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
     if (!memo.has(key)) memo.set(key, yield* read());
     return memo.get(key);
   });
-  const { cached, others } = yield* once('listing', () => listCheckout(root));
+  const { cached, others, nested, odd } = yield* once('listing', () => listCheckout(root));
   const listed = new Set([...cached, ...others]);
   for (const [name, document] of editorDocuments ?? []) document ? listed.add(name) : listed.delete(name);
   const roots = starts.map(path => copiedPackage(path, listed)).filter(Boolean);
@@ -544,15 +548,9 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
   const read = path => load(path).pipe(Effect.map(file => file?.source));
   const keep = path => source(path) && listed.has(path) && tier(path) < 2;
   const words = yield* once('words', () => openWords(api, root, [...listed].filter(keep), editorDocuments));
-  const workspacePackages = () => once('packages', Effect.fn(function* () {
-    const names = new Set();
-    for (const path of listed) if (posix.basename(path) === 'package.json' && tier(path) < 2) {
-      try { names.add(JSON.parse((yield* read(path)) ?? '{}').name); } catch {}
-    }
-    return names;
-  }));
-  return { once, listed, words, keep, read, load, tier, roots, workspacePackages,
-    others: [...listed].filter(path => !source(path) && tier(path) < 2) };
+  // A name in a page, a script or a setting is no use that the engine sees, but it can be one.
+  const everyWord = budget => once('every word', () => openWords(api, root, [...listed, ...odd], editorDocuments, budget));
+  return { once, memo, listed, nested, words, everyWord, keep, read, load, tier, roots };
 });
 
 /**
@@ -576,17 +574,16 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
   };
   // Each file belongs to the first round that needs it.
   const order = new Map(starts.map(path => [path, undefined]));
-  const tally = [], matching = new Set();
+  const tally = [];
   for (const round of rounds) {
-    const { files, direct, support, untyped } = yield* once(round, () => usesOf(round, context));
-    const row = { matched: 0, omitted: 0, untyped, read: [] };
+    const { files, direct, support } = yield* once(round, () => usesOf(round, context));
+    const row = { matched: 0, omitted: 0 };
     tally.push(row);
     const near = new Map(files.map(path => [path, Math.min(...round.map(row => steps(path, row.path)))]));
     for (const path of [...round.map(({ path }) => path), ...support]) if (!order.has(path)) order.set(path, row);
     for (const path of [...files].sort((a, b) => tier(a) - tier(b) || direct.has(b) - direct.has(a) || near.get(a) - near.get(b) || (a < b ? -1 : 1))) {
       if (order.has(path)) continue;
       row.matched++;
-      matching.add(path);
       order.set(path, row);
     }
   }
@@ -608,7 +605,6 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
       row.omitted++;
       continue;
     }
-    if (row && matching.has(path)) row.read.push(path);
     for (const manifest of manifestsFor(path, listed)) yield* take(manifest, true);
   }
   if (own) files = yield* own(files);

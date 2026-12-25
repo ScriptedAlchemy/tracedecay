@@ -1207,13 +1207,14 @@ test('impact stops at a file that loads itself or only forwards the name, and na
   assert.ok(['plain.ts', 'labels.ts', 'sizes.ts'].every(name => !names(impact).includes(name)));
   const reads = await run({ operation: 'references', symbol: { name: 'limit', filePath: 'lib/base.ts' } });
   assert.equal(reads.coverage.state, 'partial');
-  assert.ok(reads.coverage.limitations.some(text => text === 'Only calls of a constant are followed, not reads of its value: limit.'));
+  assert.ok(reads.coverage.limitations[0].includes('app/page.ts:3 (a use that is no resolved call)'));
   // Two classes made in one function are two uses.
   assert.deepEqual(names(await run({ operation: 'callers', symbol: { name: 'Own', filePath: 'app/page.ts' } })).sort(), ['Own', 'make', 'page']);
 });
 
 test('an answer that follows uses says when it is complete and what can be missing', async t => {
   const { root, run } = await monorepo(t, {
+    'package.json': '{ "private": true }\n',
     'lib/a.ts': 'export function used() {}\nexport class Box { open() {} }\n',
     'lib/barrel.ts': "import { used } from './a';\nexport { used };\n",
     'app/one.ts': "import * as lib from '../lib/barrel';\nexport function one() { lib.used(); }\n",
@@ -1226,16 +1227,20 @@ test('an answer that follows uses says when it is complete and what can be missi
   const complete = await run(of('used'));
   assert.deepEqual(names(complete), ['used', 'one']);
   assert.equal(complete.coverage.state, 'complete');
-  assert.ok(said(complete, 'Every place in the listed source files that holds one of these names was looked at and explained.'));
+  // An agent takes a partial index beside a complete answer for a reason to doubt it.
+  assert.equal(complete.index.state, 'ready');
+  assert.equal(complete.coverage.filesIndexed, complete.coverage.filesListed);
+  assert.equal(complete.coverage.limitations.length, 1);
+  assert.ok(said(complete, 'Every place in the checkout that holds one of its names, in any kind of file, was looked at and explained.'));
   for (const name of ['Popup', 'Bar'])
     assert.deepEqual(names(await run({ operation: 'callers', symbol: { name, filePath: 'lib/menu.ts' } })), [name, 'menu']);
   const method = await run(of('open'));
   assert.equal(method.coverage.state, 'partial');
-  assert.ok(said(method, '1 source file calls a method of the same name on a value whose type is not known here.'));
+  assert.ok(said(method, 'app/box.ts:1 (a member of something)'));
   await writeFile(join(root, 'app/two.ts'), "import { used } from '../lib/a';\nexport function two() { [{ used }][0].used(); }\n");
   const unbound = await run(of('used'));
   assert.equal(unbound.coverage.state, 'partial');
-  assert.ok(said(unbound, '1 use of the name used could not be bound to a declaration. Callers or tests may be missing.'));
+  assert.ok(said(unbound, 'app/two.ts:2 (a use that is no resolved call)'));
   // A deeper question goes on from the same walk, so both answers share one index.
   const tests = await run({ operation: 'tests', symbol: of('used').symbol });
   assert.equal((await run(of('used'))).index.generation, tests.index.generation);
@@ -1269,27 +1274,41 @@ test('an answer is complete only when every place of the name is explained', asy
     'lib/a.ts': 'export function used() {}\n',
     'app/one.ts': from + 'export function one() { used(); }\n',
   }, question, [
-    ['a value that is passed on', { 'app/x.ts': from + 'export const list = [used];\n' }, 'used at app/x.ts:2'],
-    ['a member of a module that is read', { 'app/x.ts': "import * as lib from '../lib/a';\nexport const it = lib.used;\n" }, 'used at app/x.ts:2'],
-    ['a property of a loaded module', { 'app/x.ts': "const { used } = require('../lib/a');\nexport function x() { used(); }\n" }, 'used at app/x.ts:1'],
-    ['another name', { 'app/x.ts': "export { used as other } from '../lib/a';\n" }, 'under another name or as a default export: used'],
-    ['a default export', { 'lib/a.ts': 'export function used() {}\nexport default used;\n' }, 'under another name or as a default export: used'],
-    ['a module that is computed', { 'app/x.ts': 'export const x = path => import(path).then(lib => lib.used());\n' }, 'app/x.ts'],
-    ['a module that is not listed', { 'app/x.ts': "import { used } from '#generated/x';\nexport function x() { used(); }\n" }, 'could not be ruled out: app/x.ts'],
-    ['a template', { 'app/x.astro': `---\n${from}---\n<p>{used()}</p>\n` }, 'cannot be analyzed holds one of these names: app/x.astro'],
-    ['a component without a parser', { 'app/x.vue': `<script>\n${from}</script>\n` }, 'app/x.vue'],
-    ['a script without an extension', { 'bin/x': "#!/usr/bin/env node\nimport('../lib/a.js').then(lib => lib.used());\n" }, 'bin/x'],
-    ['a file that is too large', { 'app/x.ts': from + `used();\n// ${'-'.repeat(1024 * 1024)}\n` }, 'app/x.ts'],
-    ['text in an old encoding', { 'app/x.ts': Buffer.from(from + 'used(); // caf\xe9\n', 'latin1') }, 'app/x.ts'],
+    ['a value that is passed on', { 'app/x.ts': from + 'export const list = [used];\n' }, 'app/x.ts:2 (a use that is no resolved call)'],
+    ['a member of a module that is read', { 'app/x.ts': "import * as lib from '../lib/a';\nexport const it = lib.used;\n" }, 'app/x.ts:2'],
+    ['a property of a loaded module', { 'app/x.ts': "const { used } = require('../lib/a');\nexport function x() { used(); }\n" }, 'app/x.ts:1'],
+    ['another name', { 'app/x.ts': "export { used as other } from '../lib/a';\n" }, 'app/x.ts:1 (an export)'],
+    ['a default export', { 'lib/a.ts': 'export function used() {}\nexport default used;\n' }, 'lib/a.ts:2 (a default export)'],
+    ['a module that is computed', { 'app/x.ts': 'export const x = path => import(path).then(lib => Object.values(lib));\n' }, 'whole modules, so what they use has no name there: app/x.ts'],
+    ['a module that is passed on', { 'app/x.ts': "import * as lib from '../lib/a';\nexport const x = Object.values(lib);\n" }, 'whole modules, so what they use has no name there: app/x.ts'],
+    ['a module that is not listed', { 'app/x.ts': "import { used } from '#generated/x';\nexport function x() { used(); }\n" }, 'app/x.ts:1 (an import that was not resolved)'],
+    ['the same name from a package', { 'app/x.ts': "import { used } from 'outside';\nexport function x() { used(); }\n" }, 'app/x.ts:1'],
+    ['a member of something else', { 'app/x.ts': 'export function x(row) { return row.used; }\n' }, 'app/x.ts:1 (a member of something)'],
+    ['a template', { 'app/x.astro': `---\n${from}---\n<p>{used()}</p>\n` }, 'app/x.astro:2 (text), app/x.astro:4 (text)'],
+    ['a component', { 'app/x.vue': `<script>\n${from}</script>\n` }, 'app/x.vue:2'],
+    ['a script without an extension', { 'bin/x': "#!/usr/bin/env node\nimport('../lib/a.js').then(lib => lib.used());\n" }, 'bin/x:2 (text)'],
+    ['a build file', { 'Makefile': 'all:\n\tnode -e "require(\'./lib/a\').used()"\n' }, 'Makefile:2 (text)'],
+    ['a setting', { 'app.yaml': 'handler: lib/a.used\n' }, 'app.yaml:1 (text)'],
+    ['a comment and a text', { 'app/x.ts': "// used\nexport const x = 'used';\n" }, 'app/x.ts:1 (a comment), app/x.ts:2 (a string or comment)'],
+    ['prose', { 'notes.md': 'Call `used` first.\n' }, 'notes.md:1 (text)'],
+    ['a file that is too large', { 'app/x.ts': from + `used();\n// ${'-'.repeat(1024 * 1024)}\n` }, 'app/x.ts:2'],
+    ['a stray zero byte', { 'app/x.ts': from + 'used("\0");\n' }, 'app/x.ts (text)'],
+    ['text in an old encoding', { 'app/x.ts': Buffer.from(from + 'used(); // caf\xe9\n', 'latin1') }, 'app/x.ts:1'],
+    ['a decorator', { 'lib/a.ts': '@register\nexport function used() {}\n' }, 'used (@register register)'],
+    ['a package that others install', { 'package.json': '{ "name": "root", "version": "1.0.0" }\n' }, 'are exported or are entry points: used'],
+    ['no use but in a test', { 'app/one.ts': '', 'app/one.test.ts': from + 'used();\n' }, 'are exported or are entry points: used'],
+    ['code that Git ignores', { '.gitignore': 'gen/\n', 'gen/x.ts': from + 'used();\n' }, 'not searched: gen/'],
 
     ['only its type', { 'app/x.ts': from + 'export type X = ReturnType<typeof used>;\n' }],
-    ['a comment and a text', { 'app/x.ts': "// used\nexport const x = 'used';\n" }],
     ['a parameter of that name', { 'app/x.ts': 'export function x(used) { return used(); }\n' }],
-    ['a member of something else', { 'app/x.ts': 'export function x(row) { return row.used; }\n' }],
-    ['the same name from a package', { 'app/x.ts': "import { used } from 'outside';\nexport function x() { used(); }\n" }],
-    ['the same name from another file', { 'app/x.ts': "import { used } from './y';\nexport const x = [used];\n", 'app/y.ts': 'export function used() {}\n' }],
-    ['prose', { 'notes.md': 'Call `used` first.\n' }],
+    ['the same name from another file', { 'app/x.ts': "import { used } from './y';\nexport const x = [used];\n", 'app/y.ts': 'export function used() {}\n' }, 'app/x.ts:1 (an import that was not resolved)'],
+    ['what an install left behind', { '.gitignore': 'node_modules\n', 'node_modules/x/index.js': 'used();\n' }],
   ]);
+  // Another repository inside this one. Git lists it as one name.
+  git('init', '-q', join(root, 'inner'));
+  await writeFile(join(root, 'inner/x.ts'), from);
+  assert.match((await run(question)).coverage.limitations[0], /^Submodules, other repositories .* not searched: inner\/\./);
+  await rm(join(root, 'inner'), { recursive: true });
   // Whoever owns this checkout did not fetch all of its files.
   await writeFile(join(root, 'app/away.ts'), from + 'export function away() { used(); }\n');
   git('-C', root, 'add', '.');
@@ -1302,22 +1321,24 @@ test('an answer is complete only when every place of the name is explained', asy
 
 test('a Rust answer is complete only when no macro, attribute, trait or other crate can hide a use', async t => {
   const own = 'crates/core/src/lib.rs', body = 'pub fn limit() {}\npub struct Rows;\nimpl Rows { pub fn total() {} }\npub fn outer() { fn inner() { limit(); } inner(); Rows::total(); }\n';
-  const base = { 'crates/core/Cargo.toml': '[package]\nname = "acme-core"\n', [own]: body,
+  const base = { 'crates/core/Cargo.toml': '[package]\nname = "acme-core"\npublish = false\n', [own]: body,
     'crates/app/Cargo.toml': '[package]\nname = "app"\n', 'crates/app/src/lib.rs': 'use acme_core::limit;\npub fn caller() { limit(); }\n' };
   const of = (name, operation = 'callers') => ({ operation, symbol: { name, filePath: own } });
   const extra = text => ({ [own]: body + text });
   const { run } = await claims(t, base, of('limit'), [
-    ['a function value', extra('pub fn all() { [1].iter().map(limit); }\n'), 'limit at ' + own],
-    ['the body of a macro', extra('macro_rules! go { () => { limit() } }\n'), 'limit at ' + own],
-    ['a text in an attribute', extra('#[derive(Deserialize)]\npub struct Read { #[serde(default = "limit")] a: u8 }\n'), 'limit at ' + own],
-    ['an attribute that registers it', { [own]: '#[napi]\n' + body }, 'can hand these declarations to code that is not visible: napi'],
-    ['another name', extra('pub use self::limit as other;\n'), 'under another name'],
+    ['a function value', extra('pub fn all() { [1].iter().map(limit); }\n'), own + ':5 (a use that is no resolved call)'],
+    ['the body of a macro', extra('macro_rules! go { () => { limit() } }\n'), own + ':5'],
+    ['a text in an attribute', extra('#[derive(Deserialize)]\npub struct Read { #[serde(default = "limit")] a: u8 }\n'), own + ':6'],
+    ['an attribute that registers it', { [own]: '#[napi]\n' + body }, 'without a visible relation: limit (napi)'],
+    ['another name', extra('pub use self::limit as other;\n'), own + ':5'],
     ['a crate that passes it on', { 'crates/facade/Cargo.toml': '[package]\nname = "facade"\n', 'crates/facade/src/lib.rs': 'pub use acme_core::*;\n',
-      'crates/user/Cargo.toml': '[package]\nname = "user"\n', 'crates/user/src/lib.rs': 'use facade::limit;\npub fn user() { limit(); }\n' }, 'could not be ruled out: crates/user/src/lib.rs'],
-    ['a library with a name of its own', { 'crates/core/Cargo.toml': '[package]\nname = "acme-core"\n[lib]\nname = "rows"\n',
-      'crates/app/src/lib.rs': 'use rows::limit;\npub fn caller() { limit(); }\n' }, 'could not be bound to a declaration'],
+      'crates/user/Cargo.toml': '[package]\nname = "user"\n', 'crates/user/src/lib.rs': 'use facade::limit;\npub fn user() { limit(); }\n' }, 'crates/user/src/lib.rs:1'],
+    ['a library with a name of its own', { 'crates/core/Cargo.toml': '[package]\nname = "acme-core"\npublish = false\n[lib]\nname = "rows"\n',
+      'crates/app/src/lib.rs': 'use rows::limit;\npub fn caller() { limit(); }\n' }, 'crates/app/src/lib.rs:1'],
     ['a crate under another name', { 'crates/user/Cargo.toml': '[package]\nname = "user"\n[dependencies]\nshort = { package = "acme-core" }\n',
-      'crates/user/src/lib.rs': 'use short::limit;\npub fn user() { limit(); }\n' }, 'could not be ruled out: crates/user/src/lib.rs'],
+      'crates/user/src/lib.rs': 'use short::limit;\npub fn user() { limit(); }\n' }, 'crates/user/src/lib.rs:1'],
+
+    ['a crate that others install', { 'crates/core/Cargo.toml': '[package]\nname = "acme-core"\n' }, 'are exported or are entry points: limit'],
 
     ['a local variable', extra('pub fn local() { let limit = 1; limit; }\n')],
     ['harmless attributes', { [own]: '#[must_use]\n#[inline]\n' + body }],
@@ -1325,7 +1346,8 @@ test('a Rust answer is complete only when no macro, attribute, trait or other cr
   ]);
   // The call in a function that is declared inside another belongs to the outer one.
   assert.deepEqual(names(await run(of('limit'))).sort(), ['caller', 'limit', 'outer']);
-  assert.equal((await run(of('total'))).coverage.state, 'complete');
+  const total = await run(of('total'));
+  assert.equal(total.coverage.state, 'complete', total.coverage.limitations[0]);
   await writeFile(join(await run(of('limit')).then(answer => answer.checkoutPath), own), body.replace('impl Rows {', 'trait Total { fn total(); }\nimpl Total for Rows {').replace('pub fn total', 'fn total'));
   const dispatched = await run({ operation: 'callers', symbol: { name: 'total', filePath: own, line: 4 } });
   assert.equal(dispatched.coverage.state, 'partial');

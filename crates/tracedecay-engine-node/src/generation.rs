@@ -512,11 +512,21 @@ impl Generation {
     pub(crate) fn account(
         &self,
         query: &Query,
-        sources: &[(String, String)],
+        sources: Vec<(String, String)>,
+        root: &str,
+        others: &[String],
         control: &Control,
     ) -> Result<Account> {
         match &self.sealed {
-            Some(sealed) => account(&sealed.index, &self.prepared, query, sources, control),
+            Some(sealed) => account(
+                &sealed.index,
+                &self.prepared,
+                query,
+                sources,
+                root,
+                others,
+                control,
+            ),
             None => Ok(Account {
                 truncated: true,
                 ..Account::default()
