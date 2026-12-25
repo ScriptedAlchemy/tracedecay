@@ -64,6 +64,7 @@ test('a project event during the message scan leaves a quiet thread readable', {
     async () => ({ featurePlugin: { ...featurePlugin, projectWorkers } }))
     .pipe(Layer.provideMerge(host.infrastructure));
   const { outcome } = await host.run(Effect.gen(function* () {
+    yield* host.keepReading(projectId);
     // The second wait follows the window that holds the project event.
     yield* Deferred.await(ready).pipe(Effect.timeout('20 seconds'));
     let roster;

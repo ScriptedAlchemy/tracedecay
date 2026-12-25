@@ -199,6 +199,17 @@ a named coverage gap. Delegated
 children that leave the project are covered by the
 [roster membership check](#interpreting-native-hook-events).
 
+### When the worker reads
+
+The worker reads threads for the squad and delegation reads, and only until about
+30 seconds after the last of them. With no reader it makes no evidence calls. An open
+panel refreshes a changing thread at most every five seconds. The workers of all
+projects take turns for each thread. A first scan also rests after each thread.
+
+A delegation query waits up to seven seconds for the threads it needs. Otherwise its
+`roster` is `rebuilding` and it is not `complete`. The [models](test/model) cover a
+resumed scan and the answers to readers.
+
 ### Unreadable threads
 
 One thread that cannot be read does not hold back the others. The worker

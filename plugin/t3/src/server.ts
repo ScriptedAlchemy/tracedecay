@@ -16,11 +16,13 @@ import {
   FeatureInvocation, implementFeatureOperation, type ServerFeaturePlugin,
 } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceError, FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
-import * as Clock from 'effect/Clock';
+import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
+import * as Option from 'effect/Option';
 import * as Result from 'effect/Result';
 import * as Schedule from 'effect/Schedule';
 import * as Schema from 'effect/Schema';
+import * as Semaphore from 'effect/Semaphore';
 import type { FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 
 import { codeQuery, codeRepositories } from './codeQuery.ts';
@@ -50,6 +52,7 @@ import { peerActivity, threadActivity } from './peerActivity.ts';
 import { listMembers } from './projectMembers.ts';
 import { MappedPage, MemberIdentity, type surveyInput } from './core/survey.ts';
 import { Checkpoint, ThreadSummary, rowFormat, generationModels, identity, openIssues, readSquad, projectRepositories, projectMembers, projectLand, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
+import { askRoster, demandFor, nowMs, projectKey, settleWants, untilAsked } from './rosterDemand.ts';
 import { activeWorkspace } from './workspaceScope.ts';
 
 const PREFIX = 'thread/';
@@ -69,6 +72,16 @@ const maxUnreadThreads = 64;
 const maxUnreadRetryMs = 60_000;
 // Any project event can cut a scan short, so many threads can owe one. A pass repeats a few and then looks for new activity.
 const maxRescans = 8;
+// An open panel asks every five seconds. A thread that changes many times a second is read no more often than that.
+const refreshMs = 5000;
+// T3 runs the workers of all projects in its main thread, so they read one thread at a time between them. A first scan
+// also rests after each thread for as long as the read took.
+const readTurn = Semaphore.makeUnsafe(1);
+const maxScanRestMs = 250;
+// A read that hangs must not keep the turn from the other projects. Its thread is read again later.
+const maxReadMs = 30_000;
+// A scan can take minutes. Saving it this often shows its threads early and keeps them when the reader leaves.
+const saveScanMs = 5000;
 const isStorageKey = Schema.is(FeatureProjectStorageRecord.fields.key);
 
 const isEvidenceError = Schema.is(FeatureEvidenceError);
@@ -82,8 +95,6 @@ const transient = (error: unknown) =>
   (isStorageError(error) && ['unavailable', 'storage', 'conflict', 'stale'].includes(error.reason));
 
 type Owed = Map<ThreadId, { dueAt: number; delay: number }>;
-/** The clock of every retry. Timeouts use the same one, and it never goes back. */
-const nowMs = Effect.map(Clock.monotonicTimeNanos, nanos => Number(nanos) / 1e6);
 /** Each thread waits for its own time. */
 const readLater = (owed: Owed, id: ThreadId) => Effect.map(nowMs, now => {
   const delay = owed.get(id)?.delay ?? 100;
@@ -96,8 +107,6 @@ type Progress = {
   readonly worktrees: FeatureProjectWorker['Service']['worktrees'];
 };
 const workers = new Map<string, Progress>();
-const projectKey = (scope: { environmentId: string; projectId: string }) =>
-  JSON.stringify([scope.environmentId, scope.projectId]);
 
 function bounded(thread: ThreadSummary) {
   const actors = [...thread.actors];
@@ -216,11 +225,14 @@ function bounded(thread: ThreadSummary) {
   return encodeThread(value);
 }
 
+/** Keep the saved rows current for as long as somebody reads them. Returns when nobody has for a while. */
 const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   const context = yield* FeatureProjectWorker;
   const evidence = yield* FeatureProjectEvidence;
   const storage = yield* FeatureProjectStorage;
   const writer = yield* FeatureProjectStorageWriter;
+  const demand = demandFor(projectKey(context.project));
+  const unattended = Effect.map(nowMs, now => demand.until <= now);
   const initial = yield* storage.read(collection.localId, CHECKPOINT_KEY);
   const checkpoint = initial.record && (yield* decodeCheckpoint(initial.record.value));
   const cache = context.cache.revision;
@@ -228,6 +240,12 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   // The format that every saved row has reached. An older one needs a rebuild, but the replay boundary still holds.
   let savedFormat = saved ? saved.rowFormat : rowFormat;
   let cursor = savedFormat === rowFormat ? saved?.cursor ?? null : null;
+  // test/model/scanResume.tla.ts checks that a resumed scan skips no thread.
+  let unfinished = saved?.cursor === null && saved.scan?.rowFormat === rowFormat ? saved.scan : undefined;
+  if (unfinished?.after === null) {
+    cursor = unfinished.cursor;
+    unfinished = undefined;
+  }
   let watermark = saved?.watermark;
   let lastReplayGap = saved?.lastReplayGap;
   let revision = initial.revision;
@@ -260,19 +278,21 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     readable = true;
   });
   const savedThreads = Effect.fn('TraceDecay.savedThreads')(function* () {
-    const rows: { id: ThreadId; interrupted: boolean }[] = [];
+    const rows: { id: ThreadId; interrupted: boolean; sequence: number }[] = [];
     let after: FeatureProjectStoragePage['nextCursor'];
     do {
       const page: FeatureProjectStoragePage = yield* storage.list(collection.localId, {
         prefix: PREFIX, limit: 64, ...(after && { cursor: after }),
       });
       for (const { key, value } of page.records) rows.push({ id: key.slice(PREFIX.length) as ThreadId,
-        interrupted: JSON.stringify(value).includes(interruptedScanGap) });
+        interrupted: JSON.stringify(value).includes(interruptedScanGap),
+        // The last part of a thread's revision is the event that changed it last.
+        sequence: Number(/\d+$/.exec(String((value as { revision?: unknown }).revision))?.[0] ?? 0) });
       after = page.complete ? undefined : page.nextCursor;
     } while (after);
     return rows;
   });
-  const checkpointChange = (cursor: string | null) => ({
+  const checkpointChange = (cursor: string | null, scan?: typeof unfinished) => ({
     type: 'put', key: CHECKPOINT_KEY, value: {
       type: 'checkpoint', cache, cursor,
       // A partial rebuild leaves older rows behind, so only its last commit can raise the format.
@@ -280,6 +300,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       ...(watermark !== undefined && { watermark }),
       ...(lastReplayGap && { lastReplayGap }),
       ...(unread.size > 0 && { unread: [...unread.keys()] }),
+      ...(scan && { scan }),
     },
   }) as const;
   // Keep what was last known about the thread and say that it is incomplete.
@@ -315,121 +336,244 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   });
 
   // The row and the cursor commit together, so the rows of the last run say which scans it still owed.
-  if (cursor !== null) for (const { id, interrupted } of yield* savedThreads())
+  if (cursor !== null || unfinished) for (const { id, interrupted } of yield* savedThreads())
     if (interrupted) rescans.set(id, { dueAt: 0, delay: 100 });
 
-  while (true) {
-    const { page, members } = yield* readWindow(cursor).pipe(
-      Effect.catchIf(error => cursor !== null && rejectedCursor(error), () => readWindow(null)),
-    );
+  // T3 can have deleted the events that the unfinished scan still owes. Then only a new scan finds every change.
+  const resume = Effect.fn('TraceDecay.resume')(function* () {
+    if (!unfinished) return;
+    const { cursor, watermark, after } = unfinished;
+    unfinished = undefined;
+    const owed = yield* evidence.readChanges({ limit: 1, cursor }).pipe(Effect.catchIf(rejectedCursor, () => Effect.undefined));
+    if (owed && owed.completeness !== 'resync-required')
+      return { page: { cursor, watermark, completeness: 'resync-required' }, members: new Map(), after: after ?? '' } satisfies Window;
+    unread.clear();
+    rescans.clear();
+  });
+  type Read = Effect.Success<ReturnType<typeof readWindow>>;
+  type Window = Pick<Read, 'members'> & {
+    readonly page: Pick<Read['page'], 'cursor' | 'watermark' | 'completeness'>;
+    /** The last thread, in T3's order, that an earlier attempt at this scan saved. */
+    readonly after?: string;
+  };
+  const isRunning = (id: ThreadId) => readTurn.withPermits(1)(evidence.thread(id).pipe(
+    Effect.flatMap(thread => thread.query({ kind: 'run', activeOnly: true, limit: 1 })),
+    Effect.map(page => page.items.length > 0), Effect.timeoutOrElse({ duration: maxReadMs, orElse: () => Effect.succeed(false) }),
+    Effect.orElseSucceed(() => false)));
+
+  /** Read and save every thread of the window. False when the last reader left before that. */
+  const advance = Effect.fn('TraceDecay.advance')(function* ({ page, members, after: resumed }: Window, windowAt: number) {
     const rebuild = page.completeness === 'resync-required';
+    const present: ThreadId[] = [];
+    let candidates: ThreadId[] = [];
     if (rebuild) {
       histories.clear();
       scans.clear();
       members.clear();
-      unread.clear();
-      rescans.clear();
-      // Departed threads go first, so the first commit already drops them.
-      if (readable) for (const { id } of yield* savedThreads()) members.set(id, 'removed');
-      const present: ThreadId[] = [];
-      let batch = yield* context.worktrees({ limit: 64 });
+      if (resumed === undefined) {
+        unread.clear();
+        rescans.clear();
+      }
+      const savedRows = readable ? yield* savedThreads() : [];
+      if (resumed === undefined) for (const { id } of savedRows) members.set(id, 'removed');
+      // A thread that departed after the first attempt began has a change event behind its cursor.
+      let batch = yield* context.worktrees({ limit: 64, ...(resumed && { afterThreadId: resumed as ThreadId }) });
       while (true) {
         for (const row of batch.items) if (!row.archived) present.push(row.threadId);
         if (batch.complete) break;
         batch = yield* context.worktrees({ limit: 64, afterThreadId: batch.nextThreadId! });
       }
-      for (const id of present) {
-        members.delete(id);
-        members.set(id, 'present');
-      }
+      for (const id of present) members.delete(id);
+      // Threads without a row are new. Among the others, the one that changed last is the likeliest to run.
+      const sequences = new Map(savedRows.map(({ id, sequence }) => [id, sequence]));
+      const changedAt = (id: ThreadId) => sequences.get(id) ?? Infinity;
+      candidates = present.toSorted((a, b) => changedAt(a) === changedAt(b) ? 0 : changedAt(b) - changedAt(a));
     }
+    const departed = rebuild ? [...members.keys()] : [];
+    for (const id of present) members.set(id, 'present');
     const changed = members.size > 0;
     const started = yield* nowMs;
     for (const [id, { dueAt }] of unread) if (dueAt <= started && !members.has(id)) members.set(id, 'present');
     const overdue = [...rescans].filter(([id, { dueAt }]) => dueAt <= started && !members.has(id))
       .sort(([, a], [, b]) => a.dueAt - b.dueAt);
     for (const [id] of overdue.slice(0, maxRescans)) members.set(id, 'present');
+    // Threads outside the window are as current as the window.
+    if (!rebuild) settleWants(demand, windowAt, id => id !== null && !members.has(id as ThreadId) && !unread.has(id as ThreadId));
+
+    let changes: Change[] = [];
+    let reset = rebuild && !readable;
+    const clearing = reset;
+    let bytes = 0, savedAt = started;
+    /** Somebody waits for an unsaved row, or its thread is running. */
+    let urgent = false;
+    /** When each thread of this pass was read, and which of those reads are not saved yet. */
+    const readAt = new Map<string, number>(), unsaved = new Map<string, number>();
+    let ordered = 0, after = resumed;
+    /** What a later attempt can rely on once the rows so far are saved. */
+    const position = () => {
+      if (!rebuild) return cursor === null ? undefined : { cursor, watermark: watermark ?? page.watermark, rowFormat, after: null };
+      // A later attempt does not look for departed threads again.
+      if (!departed.every(id => readAt.has(id))) return;
+      while (ordered < present.length && readAt.has(present[ordered]!)) after = present[ordered++];
+      return { cursor: page.cursor, watermark: page.watermark, rowFormat, after: after ?? '' };
+    };
+    const save = Effect.fn('TraceDecay.save')(function* (checkpoint: Change) {
+      yield* publish(checkpoint, changes, reset);
+      reset = false;
+      changes = [];
+      bytes = 0;
+      urgent = false;
+      savedAt = yield* nowMs;
+      for (const [id, at] of unsaved) settleWants(demand, at, wanted => wanted === id);
+      unsaved.clear();
+    });
+    const wanted = () => {
+      for (const { threadId, at } of demand.wants)
+        if (threadId !== null && !((readAt.get(threadId) ?? -Infinity) >= at)) return threadId as ThreadId;
+    };
     // An empty window can advance past other projects' events. Persist that
     // progress so a restart does not replay the window or hit a pruned cursor.
-    if (rebuild || members.size > 0 || cursor !== page.cursor) {
-      let changes: Change[] = [];
-      const clearing = rebuild && !readable;
-      let reset = clearing;
-      let bytes = 0;
-      for (const [id, membership] of members) {
-        const key = PREFIX + id;
-        let change: Change = { type: 'delete', key };
-        const scan = scans.get(id);
-        const holdScan = (rescans.get(id)?.dueAt ?? 0) > started;
-        const history: ThreadHistory = { ...histories.get(id), ...(scan && { messages: scan }), holdScan };
-        histories.delete(id);
-        scans.delete(id);
-        if (membership === 'present') {
-          const source = yield* evidence.thread(id).pipe(
+    if (!rebuild && members.size === 0 && cursor === page.cursor) return true;
+    const queue = members.entries();
+    let dropped = 0, checked = 0;
+    while (true) {
+      if (yield* unattended) {
+        if (changes.length || rebuild) yield* save(checkpointChange(null, position()));
+        return false;
+      }
+      const asked = wanted();
+      // A long scan shows these rows before it goes on.
+      if (rebuild && changes.length && (urgent && asked === undefined || (yield* nowMs) - savedAt > saveScanMs))
+        yield* save(checkpointChange(null, position()));
+      let id: ThreadId, membership: 'present' | 'removed' = 'present';
+      if (asked !== undefined && members.get(asked) !== 'removed') {
+        id = asked;
+        urgent = true;
+      } else if (dropped < departed.length) {
+        // Departed threads go before the others, so the first commit already drops them.
+        id = departed[dropped++]!;
+        membership = 'removed';
+      } else if (checked < candidates.length) {
+        id = candidates[checked++]!;
+        if (readAt.has(id) || !(yield* isRunning(id))) continue;
+        urgent = true;
+      } else {
+        const next = queue.next();
+        if (next.done) break;
+        [id, membership] = next.value;
+        if (readAt.has(id)) continue;
+      }
+      const key = PREFIX + id;
+      let change: Change = { type: 'delete', key };
+      const scan = scans.get(id);
+      const holdScan = (rescans.get(id)?.dueAt ?? 0) > started;
+      const history: ThreadHistory = { ...histories.get(id), ...(scan && { messages: scan }), holdScan };
+      histories.delete(id);
+      scans.delete(id);
+      let at = yield* nowMs;
+      if (membership === 'present') {
+        const source = yield* readTurn.withPermits(1)(Effect.gen(function* () {
+          at = yield* nowMs;
+          const result = yield* evidence.thread(id).pipe(
             Effect.flatMap((thread) => readThread(thread, id, context.project, history, evidence.thread)),
             // A thread that is still being written can change during its read.
             Effect.retry({ times: 2, schedule: Schedule.spaced('100 millis'),
               while: error => isEvidenceError(error) && error.reason === 'stale' }),
+            Effect.timeoutOrElse({ duration: maxReadMs, orElse: () => Effect.fail(new FeatureEvidenceError({ reason: 'unavailable' })) }),
             Effect.result,
           );
-          if (Result.isSuccess(source)) {
-            unread.delete(id);
-            if (history.messages?.settled !== false) rescans.delete(id);
-            else if (!holdScan) yield* readLater(rescans, id);
-            change = { type: 'put', key, value: bounded(source.success) };
-            if (history.messages) keepScan(id, history.messages);
-            delete history.messages;
-            histories.set(id, history);
-            if (histories.size > maxRetainedHistories) {
-              const oldest = histories.keys().next();
-              if (!oldest.done) histories.delete(oldest.value);
-            }
-          } else if (source.failure._tag !== 'FeatureEvidenceError' || source.failure.reason !== 'invalid-scope') {
-            const failing = unread.has(id);
-            if (!failing && unread.size === maxUnreadThreads) return yield* source.failure;
-            if (scan) keepScan(id, scan);
-            // The marker commits with the cursor, so a restart reads this
-            // thread again even though its change event is behind the cursor.
-            yield* readLater(unread, id);
-            // Its next successful read scans again.
-            rescans.delete(id);
-            if (failing) continue;
-            change = { type: 'put', key, value: yield* unreadThread(id, !clearing) };
-          }
-        }
-        if (change.type === 'delete') {
+          const spent = (yield* nowMs) - at;
+          if (rebuild && spent > 0) yield* Effect.sleep(Math.min(maxScanRestMs, spent));
+          return result;
+        }));
+        if (Result.isSuccess(source)) {
           unread.delete(id);
+          if (history.messages?.settled !== false) rescans.delete(id);
+          else if (!holdScan) yield* readLater(rescans, id);
+          change = { type: 'put', key, value: bounded(source.success) };
+          if (history.messages) keepScan(id, history.messages);
+          delete history.messages;
+          histories.set(id, history);
+          if (histories.size > maxRetainedHistories) {
+            const oldest = histories.keys().next();
+            if (!oldest.done) histories.delete(oldest.value);
+          }
+        } else if (source.failure._tag !== 'FeatureEvidenceError' || source.failure.reason !== 'invalid-scope') {
+          const failing = unread.has(id);
+          if (!failing && unread.size === maxUnreadThreads) return yield* source.failure;
+          if (scan) keepScan(id, scan);
+          // The marker commits with the cursor, so a restart reads this
+          // thread again even though its change event is behind the cursor.
+          yield* readLater(unread, id);
+          // Its next successful read scans again.
           rescans.delete(id);
+          readAt.set(id, at);
+          if (failing) continue;
+          change = { type: 'put', key, value: yield* unreadThread(id, !clearing) };
         }
-        const size = byteLength(change);
-        if (changes.length >= (reset ? 62 : 63) || bytes + size > 230000) {
-          yield* publish(checkpointChange(null), changes, reset);
-          reset = false;
-          changes = [];
-          bytes = 0;
-        }
-        changes.push(change);
-        bytes += size;
       }
-      // Incomplete batches retain the last published boundary. A snapshot
-      // recovers current membership but cannot replay the intervening events.
-      if (watermark !== undefined) {
-        if (page.watermark < watermark) lastReplayGap = undefined;
-        else if (rebuild && page.watermark > watermark)
-          lastReplayGap = { afterSequence: watermark, throughSequence: page.watermark };
+      if (change.type === 'delete') {
+        unread.delete(id);
+        rescans.delete(id);
       }
-      watermark = page.watermark;
-      // Another failed retry has nothing to add to the last publication.
-      if (rebuild || changed || changes.length > 0 || cursor !== page.cursor)
-        yield* publish(checkpointChange(page.cursor), changes, reset);
-      if (page.cursor !== null) savedFormat = rowFormat;
+      const size = byteLength(change);
+      if (changes.length >= (reset ? 62 : 63) || bytes + size > 230000) yield* save(checkpointChange(null, position()));
+      changes.push(change);
+      bytes += size;
+      readAt.set(id, at);
+      // A thread that could not be read is saved as such, which answers nobody.
+      if (!unread.has(id)) unsaved.set(id, at);
     }
+    // Incomplete batches retain the last published boundary. A snapshot
+    // recovers current membership but cannot replay the intervening events.
+    if (watermark !== undefined) {
+      if (page.watermark < watermark) lastReplayGap = undefined;
+      else if (rebuild && page.watermark > watermark)
+        lastReplayGap = { afterSequence: watermark, throughSequence: page.watermark };
+    }
+    watermark = page.watermark;
+    // Another failed retry has nothing to add to the last publication.
+    if (rebuild || changed || changes.length > 0 || cursor !== page.cursor) yield* save(checkpointChange(page.cursor));
+    savedFormat = rowFormat;
+    return true;
+  });
+
+  // An older request that is still open waits for a thread that could not be read. Its retry answers that one.
+  const askedSince = (windowAt: number) => [...demand.wants].some(want => want.at > windowAt);
+  /** Why the worker has to look again. */
+  const nextWork = Effect.fn('TraceDecay.nextWork')(function* (cursor: string, windowAt: number) {
+    while (true) {
+      if (yield* unattended) return 'unattended' as const;
+      if (askedSince(windowAt)) return 'asked' as const;
+      const { signal, until } = demand;
+      const now = yield* nowMs;
+      const nextDue = Math.min(...Array.from([...unread.values(), ...rescans.values()], ({ dueAt }) => dueAt));
+      const woke = yield* evidence.awaitChange(cursor).pipe(Effect.as('changed' as const),
+        Effect.raceFirst(Effect.as(Deferred.await(signal), 'asked' as const)),
+        Effect.timeoutOption(Math.max(0, Math.min(nextDue, until) - now)));
+      if (Option.isSome(woke)) return woke.value;
+      if (nextDue > until) continue;
+      // A timer can fire a little early, and nothing is due before its time.
+      const early = nextDue - (yield* nowMs);
+      if (early > 0) yield* Effect.sleep(early);
+      return 'due' as const;
+    }
+  });
+
+  while (true) {
+    const windowAt = yield* nowMs;
+    const next = yield* readWindow(cursor).pipe(
+      Effect.catchIf(error => cursor !== null && rejectedCursor(error), () => readWindow(null)),
+    );
+    const resumed = next.page.completeness === 'resync-required' ? yield* resume() : undefined;
+    const { page } = resumed ?? next;
+    if (!(yield* advance(resumed ?? next, windowAt))) return;
     cursor = page.cursor;
+    // A resumed scan still owes the changes since it first began.
+    if (resumed) continue;
     progress.state = 'ready';
-    const wait = evidence.awaitChange(cursor);
-    const nextDue = Math.min(...Array.from([...unread.values(), ...rescans.values()], ({ dueAt }) => dueAt));
-    const woke = yield* (nextDue === Infinity ? wait
-      : wait.pipe(Effect.timeoutOption(Math.max(0, nextDue - (yield* nowMs))))).pipe(Effect.result);
+    settleWants(demand, windowAt, id => id === null ? unread.size === 0 : !unread.has(id as ThreadId));
+    const woke = yield* nextWork(cursor, windowAt).pipe(Effect.result);
     if (Result.isFailure(woke)) {
       if (!rejectedCursor(woke.failure)) return yield* Effect.fail(woke.failure);
       cursor = null;
@@ -438,7 +582,14 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       progress.state = 'retrying';
       yield* Effect.sleep('100 millis');
     } else {
+      if (woke.success === 'unattended') return;
       progress.delay = 100;
+      if (woke.success === 'changed') {
+        // Something changed that this worker has not read, so it is not current while it waits.
+        progress.state = 'updating';
+        const rest = windowAt + refreshMs - (yield* nowMs);
+        if (rest > 0 && !askedSince(windowAt)) yield* Effect.raceFirst(Effect.sleep(rest), Deferred.await(demand.signal));
+      }
     }
   }
 });
@@ -450,8 +601,13 @@ export const synchronize = Effect.gen(function* () {
   const progress: Progress = { state: 'updating', delay: 100, cache: cache.revision, worktrees };
   const run = Effect.gen(function* () {
     while (true) {
+      yield* untilAsked(demandFor(key));
       const result = yield* follow(progress).pipe(Effect.result);
-      if (Result.isSuccess(result)) return;
+      if (Result.isSuccess(result)) {
+        // Nobody reads the rows, so they can fall behind. The saved checkpoint says how far they got.
+        progress.state = 'updating';
+        continue;
+      }
       if (!transient(result.failure)) return yield* Effect.fail(result.failure);
       progress.state = 'retrying';
       yield* Effect.sleep(progress.delay);
@@ -531,6 +687,7 @@ const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(
   const { scope } = yield* FeatureServiceInvocation;
   if (scope.type !== 'project') return yield* new FeatureProjectStorageError({ reason: 'unavailable' });
   const key = projectKey(scope);
+  yield* askRoster(key);
   const progress = workers.get(key);
   const { revision, record } = yield* storage.read(collection.localId, CHECKPOINT_KEY);
   const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });

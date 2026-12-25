@@ -274,6 +274,7 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
         }
         return { cursor, rows };
       });
+      yield* host.keepReading(project, otherProject);
       const initial = yield* waitFor(0, project);
       yield* waitFor(0, otherProject);
       const initialActor = busyRow(yield* roster()).actors[0];
