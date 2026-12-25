@@ -1832,11 +1832,11 @@ impl TypeScriptExtractor {
                     "call_expression" => child.named_child(0).map(|callee| (callee, child)),
                     // `new Foo()` is a constructor call site of `Foo`. Omitting
                     // it left callers of a class empty while the disk still
-                    // had `new` invocations.
+                    // had `new` invocations. The name is the site, as for a call.
                     "new_expression" => child
                         .child_by_field_name("constructor")
                         .or_else(|| child.named_child(0))
-                        .map(|callee| (callee, child)),
+                        .map(|callee| (callee, callee)),
                     "jsx_opening_element" | "jsx_self_closing_element" => child
                         .child_by_field_name("name")
                         .filter(|name| Self::is_jsx_component_name(state, *name))
@@ -1907,6 +1907,28 @@ impl TypeScriptExtractor {
         state
             .value_uses
             .retain(|site| site.owner != fn_node_id || !shadows.contains(site.name));
+    }
+
+    /// A test binds a call of an import that a local of the same name hides.
+    /// Its other locals are declarations of their own, so their calls stay.
+    fn suppress_shadowed_imports(
+        state: &mut ExtractionState<'_>,
+        callback: TsNode<'_>,
+        test_id: &str,
+    ) {
+        let mut locals = ShadowedCallNames::default();
+        Self::collect_shadowed_names(state, callback, callback, &mut locals);
+        let mut shadows = ShadowedCallNames::default();
+        for name in state
+            .imports
+            .iter()
+            .filter_map(|row| row.local_name.as_deref())
+        {
+            if locals.contains(name) {
+                shadows.record(name);
+            }
+        }
+        shadows.retain_unshadowed_calls(&mut state.unresolved_refs, test_id);
     }
 
     fn collect_shadowed_names(

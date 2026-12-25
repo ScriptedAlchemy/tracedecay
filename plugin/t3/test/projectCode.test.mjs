@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import childProcess, { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import { PluginOperationJson } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
@@ -124,7 +125,7 @@ test('project queries preserve native symbol and call evidence, UTF-16 locations
   assert.deepEqual(names(await run({ operation: 'callees', symbol: { name: 'caller' } })), ['caller', 'greet']);
   const impact = await run({ operation: 'impact', symbol });
   assert.deepEqual(names(impact), ['greet', 'caller', 'use.ts', 'reaches', 'reach.test.ts']);
-  assert.deepEqual(impact.edges.map(edge => edge.kind), ['calls', 'imports', 'calls', 'imports', 'imports']);
+  assert.deepEqual(impact.edges.map(edge => edge.kind), ['calls', 'imports', 'calls', 'imports']);
   const route = { operation: 'path', from: { name: 'reaches' }, to: symbol };
   assert.equal((await run({ ...route, depth: 1 })).pathSearch.found, false);
   const found = await run(route);
@@ -354,15 +355,15 @@ test('declaration discovery excludes tracked files that now belong to a nested c
   const { root, run, git } = await fixture(t);
   const member = join(root, 'member');
   await mkdir(member);
-  await writeFile(join(member, 'private.ts'), 'export function memberOnly() {}\n');
+  await writeFile(join(member, 'private.ts'), 'export function memberOnly() {}\nexport const x = 2;\n');
   git('-C', root, 'add', 'member/private.ts');
   git('-C', member, 'init', '-q', '-b', 'main');
   git('-C', member, 'add', 'private.ts');
   git('-C', member, 'commit', '-qm', 'member');
   await Promise.all(Array.from({ length: 70 }, (_, i) => writeFile(join(root, i + '.ts'), 'export const x = 1;\n')));
   const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
-  const batches = t.mock.method(CodeEngine.prototype, 'declarationNames');
-  await run({ operation: 'status' });
+  const batches = t.mock.method(CodeEngine.prototype, 'outline');
+  await run({ operation: 'search', text: 'x' });
   const parsed = batches.mock.calls.flatMap(call => call.arguments[0].map(row => row.path));
   assert.ok(parsed.includes('0.ts'));
   assert.ok(!parsed.includes('member/private.ts'));
@@ -384,23 +385,20 @@ test('checkout discovery finds a late method behind misleading mentions and refr
   const fresh = createReader({ projectId: 'fresh', workspaceRoot: root }, nativeAddon);
   t.after(() => fresh.close());
   const read = async projectCode => validateResult(await fresh.query(null, { projectCode }));
-  const status = await read({ operation: 'status' });
-  assert.equal(status.coverage.filesIndexed, 525);
-  assert.equal(status.coverage.filesSkipped, 1);
-  assert.equal(status.stats.files, 525);
-  assert.ok(status.coverage.limitations.some(text => text.includes('declaration names')));
-  const parsed = () => batches.mock.calls.flatMap(call => call.arguments[0].map(row => row.path));
-  assert.equal(parsed().length, 525);
-  assert.deepEqual(await read({ operation: 'status' }), status);
-  assert.equal(parsed().length, 525);
+  // A checkout that nobody asked about is not analyzed to say so.
+  for (const operation of ['status', 'freshness']) {
+    const cold = await read({ operation });
+    assert.equal(cold.index.state, 'unindexed');
+    assert.equal(cold.coverage.filesListed, 526);
+  }
+  assert.equal(batches.mock.callCount(), 0);
+  assert.deepEqual(names(await read(query)), ['readReceipt']);
+  assert.equal((await read({ operation: 'status' })).index.state, 'partial');
   await writeFile(join(root, file), method('readInvoice'));
   const stale = await read({ operation: 'freshness' });
-  assert.deepEqual(stale.index.changedPaths, [file]);
+  // Another file can take its place in the sample.
+  assert.ok(stale.index.changedPaths.includes(file));
   assert.equal(stale.index.state, 'stale');
-  assert.equal(parsed().length, 525);
-  const next = await read({ operation: 'status' });
-  assert.equal(next.index.generation, status.index.generation + 1);
-  assert.deepEqual(parsed().slice(525), [file]);
   assert.deepEqual(names(await read(query)), []);
   await writeFile(join(root, file), method('readReceipt'));
   const search = await read({ operation: 'search', text: 'readReceipt' });
@@ -408,7 +406,6 @@ test('checkout discovery finds a late method behind misleading mentions and refr
   assert.equal(search.sourceDigests.find(row => row.path === file)?.verified, true);
   assert.ok(search.coverage.filesIndexed < 525);
   assert.ok(Buffer.byteLength(JSON.stringify(search)) < 65536);
-  assert.deepEqual(parsed().slice(526), [file]);
   // Cached names belong to the reader, not the answer. A fresh reader answers the same query with the same text.
   const cached = answer => answer.coverage.limitations.some(text => text.includes('cached separately'));
   const again = await read(query);
@@ -421,39 +418,23 @@ test('the byte budget can hide a method even when all paths fit the file limit',
   const method = 'export class Reader { readReceipt() {} }\n';
   await writeFile(join(root, 'a.ts'), '// function readReceipt() {}' + 'x'.repeat(512 * 1024));
   await writeFile(join(root, 'z.ts'), method);
-  const status = await run({ operation: 'status' });
-  assert.equal(status.coverage.filesIndexed, 6);
   assert.deepEqual(names(await run({ operation: 'symbols', name: 'readReceipt' })), ['readReceipt']);
 });
 
-test('declaration discovery rechecks Git membership and keeps the incumbent after a rejected refresh', async t => {
+test('a search refuses a file that Git started to ignore while it ran', async t => {
   const { root, run, reader } = await fixture(t);
-  const file = 'z-tail.ts';
-  const write = (name, body) => writeFile(join(root, name), body);
-  await Promise.all(Array.from({ length: 65 }, (_, i) => write('entry' + i + '.ts', 'export const a = 1;')));
-  await write(file, 'export const start = 1;');
-  await write('large.ts', ' '.repeat(1024 * 1024 + 1));
-  await symlink(join(root, file), join(root, 'alias.ts'));
-  const status = { operation: 'status' };
-  const before = await run(status);
-  assert.equal(before.coverage.filesIndexed, 70);
-  assert.equal(before.coverage.filesFailed, 2);
-  assert.ok(before.coverage.limitations.some(text => text.includes('1 MiB')));
-  await write(file, 'export const final = 2;');
+  await Promise.all(Array.from({ length: 70 }, (_, i) => writeFile(join(root, 'entry' + i + '.ts'), 'export const a = 1;')));
+  await writeFile(join(root, 'z-tail.ts'), 'export const lateName = 1;');
+  const search = { operation: 'search', text: 'lateName' };
   const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
-  const discover = CodeEngine.prototype.declarationNames;
-  t.mock.method(CodeEngine.prototype, 'declarationNames', async function (rows) {
-    const result = await discover.call(this, rows);
-    await write('.gitignore', file + '\n');
+  const outline = CodeEngine.prototype.outline;
+  t.mock.method(CodeEngine.prototype, 'outline', async function (...args) {
+    const result = await outline.apply(this, args);
+    await writeFile(join(root, '.gitignore'), 'z-tail.ts\n');
     return result;
   }, { times: 1 });
-  assert.deepEqual(await reader.query(null, { projectCode: status }), { state: 'unavailable' });
-  const stale = await run({ operation: 'freshness' });
-  assert.equal(stale.index.generation, before.index.generation);
-  assert.deepEqual(stale.index.changedPaths, [file]);
-  const next = await run(status);
-  assert.equal(next.index.generation, before.index.generation + 1);
-  assert.equal(next.coverage.filesIndexed, 69);
+  assert.deepEqual(await reader.query(null, { projectCode: search }), { state: 'unavailable' });
+  assert.deepEqual(names(await run(search)), []);
 });
 
 test('literal queries can find late paths and status preserves the focused generation', async t => {
@@ -569,10 +550,11 @@ test('multiword search samples a late file with every word before files that dec
 
 test('a search parses only files that can match and resumes a scan that was stopped', async t => {
   const { root, reader, run } = await fixture(t);
+  // The word index takes these for declarations. The parser does not list them.
   await Promise.all(Array.from({ length: 600 }, (_, i) =>
-    writeFile(join(root, 'a' + String(i).padStart(3, '0') + '.ts'), '// bundle\nexport const entry' + i + ' = 1;\n')));
+    writeFile(join(root, 'a' + String(i).padStart(3, '0') + '.ts'), 'declare module "x" { const bundle: 1; }\nexport const entry' + i + ' = 1;\n')));
   await Promise.all(Array.from({ length: 300 }, (_, i) =>
-    writeFile(join(root, 'b' + i + '.ts'), '// release bundle\nexport const other' + i + ' = 1;\n')));
+    writeFile(join(root, 'b' + i + '.ts'), 'declare module "x" { const release: 1, bundle: 1; }\nexport const other' + i + ' = 1;\n')));
   await writeFile(join(root, 'zz.ts'), 'export class SignedBundleRelease {}\n');
   const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
   const discover = CodeEngine.prototype.declarationNames;
@@ -586,7 +568,9 @@ test('a search parses only files that can match and resumes a scan that was stop
   // A name with both words can only come from a file with both words.
   const both = await run({ operation: 'search', text: 'bundle release' });
   assert.equal(names(both)[0], 'SignedBundleRelease');
-  assert.equal(batches.flat().length, 301);
+  // Of the files that hold the words apart, only some are read.
+  assert.equal(batches.flat()[0], 'zz.ts');
+  assert.equal(batches.flat().length, 257);
   assert.ok(batches.flat().every(path => !path.startsWith('a')));
 
   const single = { operation: 'search', text: 'bundle' };
@@ -596,98 +580,216 @@ test('a search parses only files that can match and resumes a scan that was stop
   assert.equal(parsed, 512);
   stopAt = Infinity;
   batches.length = 0;
-  assert.deepEqual(names(await run(single)), ['SignedBundleRelease']);
-  // 901 files mention the word. Neither the first search's files nor the finished batch are parsed again.
+  // The standalone server closes a reader when a deadline stops its query.
+  await reader.close();
+  const next = createReader({ projectId: 'fixture', workspaceRoot: root }, nativeAddon);
+  t.after(() => next.close());
+  assert.deepEqual(names(await next.query(null, { projectCode: single })), ['SignedBundleRelease']);
+  // 901 files seem to declare the word. Neither the first search's files nor the finished batch are parsed again.
   const again = batches.flat();
   assert.equal(new Set(again).size, again.length);
   assert.ok(again.length <= 901 - parsed, `parsed ${again.length} files again`);
+});
+
+test('a search reads project files, then generated ones, then vendored ones', async t => {
+  const { root, run, git } = await fixture(t);
+  const write = async (path, text) => {
+    await mkdir(join(root, path, '..'), { recursive: true });
+    await writeFile(join(root, path), text);
+  };
+  const many = (count, path, text) => Promise.all(Array.from({ length: count }, (_, i) => write(path(i), text(i))));
+  // The first three folders sort before `src`, so path order alone would read them first.
+  await many(150, i => `.repos/pkg/v${i}.ts`, i => `export const beacon = ${i};\n`);
+  await many(60, i => `api/g${i}.ts`, i => `// Generated by a script. DO NOT EDIT.\nexport const beacon = ${i};\n`);
+  await many(60, i => `marked/m${i}.ts`, i => `export const beacon = ${i};\n`);
+  await write('.gitattributes', 'marked/** linguist-generated\n');
+  await many(30, i => `src/p${i}.ts`, i => `export const beacon = ${i};\n`);
+  await write('src/late.ts', `${'\n'.repeat(20)}// Generated by hand.\nexport const beacon = 0;\n`);
+  git('-C', root, 'add', '.');
+  const search = limit => run({ operation: 'search', text: 'beacon', limit });
+  const folders = result => [...new Set(result.matches.map(({ symbol }) => symbol.path.split('/')[0]))];
+  const noted = result => result.coverage.limitations.find(text => text.includes('Project files are read first'));
+
+  const few = await search(10);
+  assert.deepEqual([few.matches.length, folders(few)], [10, ['src']]);
+  assert.equal(few.coverage.resultLimitReached, true);
+  assert.ok(few.coverage.filesIndexed < 20);
+  assert.match(noted(few), /more matches than the answer shows.* 120 of those left out are generated and 150 are vendored/);
+
+  const more = await search(40);
+  assert.equal(more.matches.length, 40);
+  assert.ok(folders(more)[0] === 'src' && folders(more).slice(1).every(folder => ['api', 'marked'].includes(folder)));
+  assert.equal(more.matches.filter(({ symbol }) => symbol.path.startsWith('src/')).length, 31);
+  assert.match(noted(more), / and 150 are vendored/);
+
+  // A question that names a vendored file reads its package like project code.
+  const named = await run({ operation: 'symbols', filePath: '.repos/pkg/v7.ts' });
+  assert.deepEqual(names(named), ['beacon']);
+  await write('.repos/pkg/only.ts', 'export const vendoredBeacon = 1;\n');
+  assert.deepEqual(names(await run({ operation: 'search', text: 'vendoredBeacon' })), ['vendoredBeacon']);
+});
+
+test('a search never leaves out an exact name for weaker matches', async t => {
+  const { root, run, git } = await fixture(t);
+  const write = async (path, text) => {
+    await mkdir(join(root, path, '..'), { recursive: true });
+    await writeFile(join(root, path), text);
+  };
+  await Promise.all(Array.from({ length: 300 }, (_, i) =>
+    write(`src/p${i}.ts`, `export const beaconPart${i} = 1;\nexport const oldBeacon${i} = 1;\n`)));
+  await Promise.all(Array.from({ length: 90 }, (_, i) => write(`.repos/pkg/v${i}.ts`, `export const beaconCopy${i} = 1;\n`)));
+  await write('.repos/pkg/zz.ts', 'export class Holder {\n  Beacon() {}\n}\n');
+  await write('node_modules/pkg/index.ts', 'export namespace Light { export const x = 1; }\n');
+  git('-C', root, 'add', '-f', '.');
+  const found = await run({ operation: 'search', text: 'Beacon', limit: 10 });
+  assert.deepEqual([names(found)[0], found.matches[0].symbol.path, found.matches.length], ['Beacon', '.repos/pkg/zz.ts', 10]);
+  assert.ok(found.matches.slice(1).every(({ symbol }) => symbol.path.startsWith('src/')));
+  assert.ok(found.coverage.limitations.some(text =>
+    / None of them declares exactly this name, but other matches may be among them\. .* 90 are vendored\. A match may be in one of them\./.test(text)));
+});
+
+test('a project file is not taken for generated or vendored code because of a word', async t => {
+  const { root, run, git } = await fixture(t);
+  const headers = {
+    order: '// Do not edit the order of these.', ids: '// Maps ids generated by the server.', wrapped: '/*\n * ids\n * generated by the server\n */',
+    module: '// This module caches keys that were generated from a seed.',
+  };
+  const markers = {
+    plain: '// DO NOT EDIT.', tool: '// Generated by buf 1.2', go: '// Code generated by protoc-gen-go. DO NOT EDIT.', at: '/* @generated SignedSource<<1>> */',
+    file: '# This file is automatically generated.', auto: '// Auto-generated from schema.json', hand: '// Do not modify this file by hand',
+  };
+  const write = async (path, text) => {
+    await mkdir(join(root, path, '..'), { recursive: true });
+    await writeFile(join(root, path), text);
+  };
+  const body = 'export const lantern = 1;\n';
+  await Promise.all([
+    ...Object.entries(headers).map(([name, text]) => write(`own/${name}.ts`, text + '\n' + body)),
+    ...['a', 'b', 'c'].map(name => write(`src/vendor/${name}/index.ts`, body)),
+    ...Object.entries(markers).map(([name, text]) => write(`own/marked-${name}.ts`, text + '\n' + body)),
+    ...['vendor/pkg/i.ts', 'svc/vendor/pkg/i.ts', 'third_party/pkg/i.ts', 'web/node_modules/@a/b/i.ts'].map(path => write(path, body)),
+    write('svc/go.mod', 'module svc\n'),
+    ...Array.from({ length: 300 }, (_, i) => write(`zz/f${i}.ts`, `export const lanternPart${i} = 1;\n`)),
+  ]);
+  git('-C', root, 'add', '-f', '.');
+  const search = await run({ operation: 'search', text: 'lantern', limit: 18 });
+  const paths = search.matches.map(({ symbol }) => symbol.path);
+  const own = paths.slice(0, 7), generated = paths.slice(7, 14), vendored = paths.slice(14);
+  assert.deepEqual(own.sort(), [...Object.keys(headers).map(name => `own/${name}.ts`), ...['a', 'b', 'c'].map(name => `src/vendor/${name}/index.ts`)].sort());
+  assert.deepEqual(generated.sort(), Object.keys(markers).map(name => `own/marked-${name}.ts`).sort());
+  assert.deepEqual(vendored.sort(), ['svc/vendor/pkg/i.ts', 'third_party/pkg/i.ts', 'vendor/pkg/i.ts', 'web/node_modules/@a/b/i.ts']);
+});
+
+test('a search shortens long signatures before it leaves a match out', async t => {
+  const { root, run } = await fixture(t);
+  const wide = Array.from({ length: 25 }, (_, i) => `parameterWithALongName${i}: ReadonlyMap<string, number>`).join(', ');
+  await writeFile(join(root, 'src/wide.ts'), Array.from({ length: 50 }, (_, i) => `export function wide${i}(${wide}) {}\n`).join(''));
+  const { matches, nodes } = await run({ operation: 'search', text: 'wide', limit: 50 });
+  assert.equal(matches.length, 50);
+  assert.deepEqual(matches.map(match => match.symbol), nodes);
+  assert.ok(matches.every(({ symbol }) => symbol.signature.startsWith('wide') || symbol.signature.includes('function wide')));
+  const [one] = (await run({ operation: 'search', text: 'wide7', limit: 50 })).matches;
+  assert.ok(one.symbol.signature.length > 1000);
+});
+
+test('a search reads the checkout once and then only the files that changed', async t => {
+  const { root, reader } = await fixture(t);
+  await Promise.all(Array.from({ length: 80 }, (_, i) => writeFile(join(root, `f${i}.ts`), `export const beacon${i} = 1;\n`)));
+  await writeFile(join(root, 'quiet.ts'), 'export const silent = 1;\n');
+  // A change this recent could hide a second one, so such a file is read again.
+  await setTimeout(2100);
+  const { WordIndex } = createRequire(import.meta.url)(nativeAddon), { refresh } = WordIndex.prototype;
+  let read;
+  t.mock.method(WordIndex.prototype, 'refresh', async function (...args) {
+    const view = await refresh.apply(this, args);
+    read = view.changed;
+    return view;
+  });
+  const search = from => from.query(null, { projectCode: { operation: 'search', text: 'beacon', limit: 200 } });
+  const first = await search(reader);
+  assert.ok(read > 80);
+  await reader.close();
+  // The index belongs to the process, so another reader starts from it.
+  const next = createReader({ projectId: 'fixture', workspaceRoot: root }, nativeAddon);
+  t.after(() => next.close());
+  assert.deepEqual(names(await search(next)), names(first));
+  assert.equal(read, 0);
+  const { atime, mtime } = await stat(join(root, 'quiet.ts'));
+  await writeFile(join(root, 'quiet.ts'), 'export const beacon = 1;\n');
+  await utimes(join(root, 'quiet.ts'), atime, mtime);
+  assert.equal(names(await search(next))[0], 'beacon');
+  assert.equal(read, 1);
+  await rm(join(root, 'f7.ts'));
+  await writeFile(join(root, 'added.ts'), 'export const beaconAdded = 1;\n');
+  const later = names(await search(next));
+  assert.ok(later.includes('beaconAdded') && !later.includes('beacon7'));
+  assert.equal(read, 2);
 });
 
 test('a search that runs out of time is reported as incomplete or as a timeout', async t => {
   const { root, git } = await fixture(t);
   await Promise.all(Array.from({ length: 260 }, (_, i) =>
     writeFile(join(root, 'a' + i + '.ts'), 'export const bundle' + i + ' = 1;\n')));
-  await writeFile(join(root, 'zy.ts'), 'export class Release {}\n');
-  await writeFile(join(root, 'zz.ts'), 'export class SignedBundleRelease {}\n');
+  await writeFile(join(root, 'zz.ts'), 'export class Bundle {}\n');
   git('-C', root, 'add', '.');
 
-  let slow = [], stalled = [], pending, settled;
-  const { execFile } = childProcess;
+  // `started` settles once the slow Git command of a read runs.
+  let slow, started;
+  const { execFile } = childProcess, stalled = [];
   const mock = t.mock.method(childProcess, 'execFile', (file, args, ...rest) => {
-    const pass = !args.includes('grep') ? undefined :
-      args.includes('--all-match') ? 'every' : args.includes('-w') ? 'declarations' : 'mentions';
-    const settle = () => { if (pending.delete(pass) && !pending.size) settled(); };
-    if (!slow.includes(pass)) return execFile(file, args, ...rest).once('close', settle);
-    const child = execFile('sleep', ['60'], ...rest);
-    stalled.push(child);
-    settle();
-    return child;
+    if (!args.includes(slow)) return execFile(file, args, ...rest);
+    stalled.push(execFile('sleep', ['60'], ...rest));
+    setImmediate(started);
+    return stalled.at(-1);
   });
   syncBuiltinESMExports();
   t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
 
   const worker = createWorker({ projectId: 'fixture', workspaceRoot: root }, createRequire(import.meta.url)(nativeAddon));
   t.after(() => worker.close());
-  const timed = async (read, text, ...passes) => {
-    slow = passes;
-    stalled = [];
-    pending = new Set(passes.includes('mentions') ? passes : ['declarations', ...(text?.includes(' ') ? ['every'] : [])]);
-    // The clock moves once each slow pass has started and each other pass has finished.
-    const waiting = new Promise(resolve => { settled = () => setImmediate(resolve); });
-    const result = await Effect.runPromise(Effect.gen(function* () {
+  const timed = (read, command) => {
+    slow = command;
+    const waiting = new Promise(resolve => { started = resolve; });
+    return Effect.runPromise(Effect.gen(function* () {
       const fiber = yield* Effect.forkChild(read);
-      if (passes.length) {
-        // A read that ends early never starts its passes. Let its own result fail the test.
+      if (command) {
+        // A read that ends early never gets there. Let its own result fail the test.
         yield* Effect.race(Effect.promise(() => waiting), Fiber.await(fiber));
         yield* TestClock.adjust(10_000);
       }
       return yield* Fiber.join(fiber);
     }).pipe(Effect.provide(TestClock.layer())));
-    assert.deepEqual(stalled.map(child => child.signalCode), passes.map(() => 'SIGKILL'));
-    return result;
   };
-  // An editor's symbol list has no place for the limitation, so it must fail instead.
   const standalone = use => Effect.scoped(Effect.flatMap(openStandaloneQueries({ root }), use));
   const editor = standalone(queries => makeLspFeatures({
     checkout: { root, bases: [root], outputBase: root, checkoutId: queries.checkoutId },
     withQueries: (_stage, use) => use(queries),
-  })['workspace/symbol']({ query: 'bundle release' }, { documents: new Map(), desynchronized: false }));
-  const refused = responseError(await timed(Effect.flip(editor), 'bundle release', 'every', 'declarations'), root);
+  })['workspace/symbol']({ query: 'bundle' }, { documents: new Map(), desynchronized: false }));
+  const refused = responseError(await timed(Effect.flip(editor), 'ls-files'), root);
   assert.equal(refused.code, -32803);
   assert.match(refused.data.diagnostic.recovery, /^Git did not finish reading .* in time/);
-  assert.ok((await timed(editor, 'bundle release')).some(symbol => symbol.name === 'SignedBundleRelease'));
+  assert.ok(stalled.length && stalled.every(child => child.signalCode === 'SIGKILL'));
+  // An editor's symbol list has no place for the limitation, so it waits for the whole scan.
+  const [quick, slowly] = [await timed(editor), await timed(editor, 'check-attr')];
+  assert.equal(quick[0].name, 'Bundle');
+  assert.deepEqual(slowly, quick);
 
-  const ask = (query, ...passes) => timed(worker.read({ input: { projectCode: query, partial: true } }), query.text, ...passes);
-  const search = (text, ...passes) => ask({ operation: 'search', text, limit: 20 }, ...passes);
+  const ask = (query, command) => timed(worker.read({ input: { projectCode: query, partial: true } }), command);
+  const query = { operation: 'search', text: 'bundle', limit: 20 };
   const incomplete = result => validateResult(result).coverage.limitations.some(text => text.startsWith('This search is incomplete.'));
-  const found = result => result.matches.map(({ symbol }) => symbol.name);
-
-  const neither = await search('bundle release', 'every', 'declarations');
-  assert.ok(incomplete(neither));
-  assert.equal(neither.matches.length, 20);
+  // The files that can hold the best name are parsed first.
+  const cut = await ask(query, 'check-attr');
+  assert.ok(incomplete(cut));
+  assert.equal(cut.matches[0].symbol.name, 'Bundle');
   // The complete ranking picks other files, which must not read as an edit.
   assert.equal((await ask({ operation: 'freshness' })).state, 'unavailable');
-
-  const everyWord = await search('bundle release', 'declarations');
-  assert.ok(incomplete(everyWord));
-  assert.equal(found(everyWord)[0], 'SignedBundleRelease');
-  const declared = await search('bundle release', 'every');
-  assert.ok(incomplete(declared));
-  assert.equal(found(declared)[0], 'Release');
-
-  const single = await search('bundle', 'declarations');
-  assert.ok(incomplete(single));
-  assert.equal(single.matches.length, 20);
-
-  for (const text of ['bundle', 'bundle release']) {
-    assert.equal((await search(text, 'mentions')).state, 'unavailable');
-    assert.equal(incomplete(await search(text)), false);
-  }
-
-  const query = { operation: 'search', text: 'bundle release' };
-  assert.deepEqual(await timed(worker.read({ input: { projectCode: query } }), query.text, 'every', 'declarations'),
-    { state: 'unavailable', cause: 'timeout' });
-  assert.ok(incomplete(await timed(standalone(queries => queries.partialProjectCode(query)), query.text, 'every', 'declarations')));
+  const whole = await ask(query);
+  assert.equal(incomplete(whole), false);
+  assert.equal(whole.matches[0].symbol.name, 'Bundle');
+  assert.equal(whole.matches.length, 20);
+  assert.equal((await ask(query, 'ls-files')).cause, 'timeout');
+  assert.deepEqual(await timed(worker.read({ input: { projectCode: query } }), 'ls-files'), { state: 'unavailable', cause: 'timeout' });
+  assert.ok(incomplete(await timed(standalone(queries => queries.partialProjectCode(query)), 'check-attr')));
 });
 
 test('name-only queries extract a late declaration when earlier mentions fill the sample', async t => {
@@ -708,6 +810,7 @@ test('name-only queries extract a late declaration when earlier mentions fill th
   const caller = calls.nodes.find(node => node.name === 'directCaller' && node.path === 'a-caller.ts');
   assert.ok(calls.edges.some(edge => edge.source === caller?.id && edge.target === declaration.id &&
     edge.kind === 'calls' && edge.evidenceGrade === 'static-candidate'));
+  // The files left out do not hold the name.
   assert.equal(calls.coverage.state, 'partial');
   assert.ok(calls.coverage.filesSkipped > 0);
 
@@ -908,7 +1011,9 @@ test('name-only Rust receiver evidence stays heuristic, direct and separate from
   assert.deepEqual(limitedReferences.edges, answer.edges);
   assert.equal(limitedReferences.unresolvedReferences.length, 2);
   assert.deepEqual(limitedReferences.unresolvedReferences[0], answer.unresolvedReferences[0]);
-  assert.equal(limitedReferences.coverage.resultLimitReached, true);
+  // Every relation is shown. Only calls that belong to the shown declarations were cut.
+  assert.equal(limitedReferences.coverage.resultLimitReached, false);
+  assert.ok(limitedReferences.coverage.limitations.some(text => text.startsWith('Some unresolved calls were left out')));
 
   await writeFile(join(root, 'elsewhere.rs'), 'pub struct Other;\nimpl Other {\n  pub fn set_prevent_integration(&mut self, value: bool) {}\n}\n');
   assert.deepEqual(names(await run({ operation: 'callers', symbol })), [symbol.name]);
@@ -959,8 +1064,10 @@ test('callers and importers beyond the old 64-file sample stay in one fresh rost
   assert.equal(stale.index.state, 'stale');
   assert.deepEqual(stale.index.changedPaths, [late]);
   const next = await run({ operation: 'callers', symbol, limit: 200 });
-  assert.equal(next.index.generation, tests.index.generation + 1);
+  assert.ok(next.index.generation > tests.index.generation);
   assert.equal(names(next).includes('c89'), false);
+  // The same question again starts from the walk that answered it.
+  assert.deepEqual(await run({ operation: 'callers', symbol, limit: 200 }), next);
 });
 
 test('large matching sources yield to the byte budget and the omission is reported', async t => {
@@ -970,7 +1077,7 @@ test('large matching sources yield to the byte budget and the omission is report
   await Promise.all([
     ...Array.from({ length: 70 }, (_, i) => writeFile(join(root, 'fill', 'f' + i + '.ts'),
       'export function filler' + i + '() {}\n')),
-    ...Array.from({ length: 5 }, (_, i) => writeFile(join(root, 'big', 'm' + i + '.ts'),
+    ...Array.from({ length: 14 }, (_, i) => writeFile(join(root, 'big', 'm' + i + '.ts'),
       'import { greet } from "../src/defs";\nexport function big' + i + '() { greet(); }\n' + padding)),
     writeFile(join(root, 'zfar', 'late.ts'), 'import { greet } from "../src/defs";\nexport function late() { greet(); }\n'),
   ]);
@@ -978,10 +1085,10 @@ test('large matching sources yield to the byte budget and the omission is report
   assert.ok(names(callers).includes('late'));
   assert.ok(names(callers).includes('caller'));
   const bigs = names(callers).filter(name => name.startsWith('big'));
-  assert.ok(bigs.length >= 1 && bigs.length < 5);
+  assert.ok(bigs.length >= 1 && bigs.length < 14);
   assert.equal(callers.coverage.state, 'partial');
   const omission = callers.coverage.limitations.find(text => text.includes('matching the query were not analyzed'));
-  assert.match(omission, new RegExp('^' + (5 - bigs.length) + ' of 7 source files'));
+  assert.match(omission, new RegExp('^' + (14 - bigs.length) + ' of 16 source files'));
   const status = await run({ operation: 'status' });
   assert.ok(status.coverage.limitations.includes(omission));
   await writeFile(join(root, 'zfar', 'late.ts'), 'export function late() {}\n');
@@ -990,12 +1097,12 @@ test('large matching sources yield to the byte budget and the omission is report
   assert.ok(stale.coverage.limitations.includes(omission));
 });
 
-test('large checkout discovery reports its scope and keeps explicit untracked endpoints outside it', async t => {
+test('a walk in a large checkout finds an untracked caller in another folder', async t => {
   const { root, run, git } = await fixture(t);
   // Populate only the Git index, like a checkout with an absent vendor tree.
   const blob = git('-C', root, 'hash-object', '-w', symbol.filePath).toString().trim();
   execFileSync('git', ['-C', root, 'update-index', '--index-info'], {
-    input: Array.from({ length: 4200 }, (_, i) => `100644 ${blob}\tvendor/file${i}.ts\n`).join(''),
+    input: Array.from({ length: 4200 }, (_, i) => `100644 ${blob}\tvendor/pkg/file${i}.ts\n`).join(''),
     env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
   });
   await mkdir(join(root, 'client'));
@@ -1003,13 +1110,319 @@ test('large checkout discovery reports its scope and keeps explicit untracked en
     'import { greet } from "../src/defs";\nexport function outside() { greet(); }\n');
   const callers = await run({ operation: 'callers', symbol });
   assert.equal(callers.coverage.state, 'partial');
-  assert.ok(callers.coverage.limitations.some(text => text.includes('src/')));
-  assert.deepEqual(names(callers), ['greet', 'caller']);
+  assert.ok(callers.coverage.limitations.some(text => text.startsWith('Vendored folders were not searched')));
+  // The caller sits outside the folder of the declaration and is not tracked yet.
+  assert.deepEqual(names(callers).sort(), ['caller', 'greet', 'outside']);
   const path = await run({ operation: 'path', from: { name: 'outside', filePath: 'client/remote.ts' }, to: symbol });
   assert.equal(path.pathSearch.found, true);
   assert.deepEqual(names(path), ['outside', 'greet']);
   await writeFile(join(root, symbol.filePath), 'export function replacement() {}\n');
   assert.deepEqual((await run({ operation: 'freshness' })).index.changedPaths, [symbol.filePath]);
+});
+
+// More sources than one sample holds, so every file read has to be found.
+async function monorepo(t, files) {
+  const made = await fixture(t);
+  const all = { ...Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`filler/f${i}.ts`, `export const filler${i} = ${i};\n`])), ...files };
+  for (const [path, text] of Object.entries(all)) {
+    await mkdir(join(made.root, path, '..'), { recursive: true });
+    await writeFile(join(made.root, path), text);
+  }
+  return made;
+}
+
+test('a walk crosses packages, barrels and several hops', async t => {
+  const exports = { '.': './src/index.ts', './deep/thing-name': './src/deep/thingName.ts',
+    ...Object.fromEntries(Array.from({ length: 900 }, (_, i) => [`./unused/${i}`, `./src/unused/${i}.ts`])) };
+  const { run } = await monorepo(t, {
+    'packages/core/package.json': JSON.stringify({ name: '@acme/core', exports }, null, 2),
+    'packages/core/src/index.ts': "export * from './deep/thingName';\n",
+    'packages/core/src/deep/thingName.ts': 'const make = f => f;\nexport function target() {}\nexport const built = make(target);\n',
+    'apps/one/use.ts': "import { target } from '@acme/core';\nexport function direct() { target(); }\n",
+    'apps/two/use.ts': "import { target } from '@acme/core/deep/thing-name';\nexport function byPath() { target(); }\n",
+    'apps/two/far.ts': "import { byPath } from './use';\nexport function second() { byPath(); }\n",
+    'apps/two/far.test.ts': "import { second } from './far';\ntest('reaches', () => { second(); });\n",
+    'apps/two/beside.ts': "import { nothing } from './use';\nexport function beside() { nothing(); }\n",
+    'apps/two/built.ts': "import { built } from '@acme/core';\nexport function usesConstant() { built(); }\n",
+    // The same name from elsewhere, and a local that hides the import.
+    'apps/three/other.ts': "import { target } from 'elsewhere';\nexport function unrelated() { target(); }\n",
+    'apps/three/hidden.test.ts': "import { target } from '@acme/core';\ntest('hides it', () => wrap(() => { const target = () => 1; target(); }));\n",
+  });
+  const thing = { name: 'target', filePath: 'packages/core/src/deep/thingName.ts' };
+  const callers = await run({ operation: 'callers', symbol: thing });
+  assert.deepEqual(names(callers).sort(), ['byPath', 'direct', 'target']);
+  // Each round of a walk builds a graph, but one question makes one generation.
+  assert.equal(callers.index.generation, 1);
+  assert.ok(callers.coverage.filesIndexed < 20);
+  assert.deepEqual(names(await run({ operation: 'callers', symbol: { ...thing, name: 'built' } })).sort(), ['built', 'usesConstant']);
+  const tests = await run({ operation: 'tests', symbol: thing });
+  assert.deepEqual(groupNames(tests, 'tests'), ['reaches']);
+  const impact = names(await run({ operation: 'impact', symbol: thing }));
+  assert.ok(['direct', 'byPath', 'second', 'reaches'].every(name => impact.includes(name)));
+  assert.equal(impact.includes('unrelated'), false);
+  // This file imports `use.ts` for something that never reaches the target.
+  assert.equal(impact.includes('beside.ts'), false);
+  const path = await run({ operation: 'path', from: { name: 'reaches', filePath: 'apps/two/far.test.ts' }, to: thing });
+  assert.deepEqual(names(path), ['reaches', 'second', 'byPath', 'target']);
+  const affected = await run({ operation: 'affected', filePath: thing.filePath, lineRanges: [{ start: 2, end: 2 }] });
+  assert.deepEqual([groupNames(affected, 'callers').sort(), groupNames(affected, 'tests')], [['byPath', 'direct'], ['reaches']]);
+  const nowhere = await run({ operation: 'affected', filePath: thing.filePath, lineRanges: [{ start: 900, end: 900 }] });
+  assert.equal(nowhere.coverage.state, 'partial');
+});
+
+test('impact stops at a file that loads itself or only forwards the name, and names the constants whose reads it cannot follow', async t => {
+  const { run } = await monorepo(t, {
+    'lib/base.ts': 'export function base() {}\nexport const limit = 5;\n',
+    'app/page.ts': "import { base, limit } from '../lib/base';\nexport class Own {}\nexport function page() { base(); new Own(); return limit; }\nexport const again = () => import('./page');\nexport const plain = 1;\n",
+    'app/plain.ts': "import { plain } from './page';\nexport const shown = [plain];\n",
+    'app/facade.ts': "export { base } from '../lib/base';\nexport const label = 'facade';\n",
+    'app/through.ts': "import { base } from './facade';\nexport function through() { base(); }\n",
+    'app/labels.ts': "import { label } from './facade';\nexport const labels = [label];\n",
+    'app/typed.ts': "import type { base } from '../lib/base';\nexport type Base = ReturnType<typeof base>;\nexport const size = 2;\n",
+    'app/sizes.ts': "import { size } from './typed';\nexport const sizes = [size];\n",
+    'app/make.ts': "import { Own } from './page';\nclass Local {}\nexport function make() { return [new Own(), new Local()]; }\n",
+  });
+  const impact = await run({ operation: 'impact', symbol: { name: 'base', filePath: 'lib/base.ts' } });
+  assert.ok(['page', 'through', 'facade.ts'].every(name => names(impact).includes(name)));
+  assert.ok(['plain.ts', 'labels.ts', 'sizes.ts'].every(name => !names(impact).includes(name)));
+  const reads = await run({ operation: 'references', symbol: { name: 'limit', filePath: 'lib/base.ts' } });
+  assert.equal(reads.coverage.state, 'partial');
+  assert.ok(reads.coverage.limitations[0].includes('app/page.ts:3 (a use that is no resolved call)'));
+  // Two classes made in one function are two uses.
+  assert.deepEqual(names(await run({ operation: 'callers', symbol: { name: 'Own', filePath: 'app/page.ts' } })).sort(), ['Own', 'make', 'page']);
+});
+
+test('an answer that follows uses lists the mentions that it cannot explain and never says that it is complete', async t => {
+  const { root, run } = await monorepo(t, {
+    'lib/a.ts': 'export function used() {}\nexport class Box { open() {} }\n',
+    'lib/barrel.ts': "import { used } from './a';\nexport { used };\n",
+    'app/one.ts': "import * as lib from '../lib/barrel';\nexport function one() { lib.used(); }\n",
+    'app/box.ts': 'export function other(box) { box.open(); }\n',
+    'lib/menu.ts': 'function Popup() {}\nfunction Bar() {}\nexport { Popup as Dropdown };\nexport default Bar;\n',
+    'app/menu.ts': "import Anything, { Dropdown } from '../lib/menu';\nexport function menu() { Dropdown(); Anything(); }\n",
+  });
+  const of = name => ({ operation: 'callers', symbol: { name, filePath: 'lib/a.ts' } });
+  const said = (answer, text) => answer.coverage.limitations.some(row => row.includes(text));
+  const plain = await run(of('used'));
+  assert.deepEqual(names(plain), ['used', 'one']);
+  assert.deepEqual([plain.coverage.state, plain.index.state], ['partial', 'partial']);
+  assert.match(plain.coverage.limitations[0], /^Looked at every mention of `used` in \d+ searched files\. Each is a relation .* does not prove that nothing else uses it\.$/);
+  assert.equal(plain.coverage.limitations[1], 'Not searched: files that Git ignores.');
+  for (const name of ['Popup', 'Bar'])
+    assert.deepEqual(names(await run({ operation: 'callers', symbol: { name, filePath: 'lib/menu.ts' } })), [name, 'menu']);
+  const method = await run(of('open'));
+  assert.ok(said(method, 'app/box.ts:1 (a member of something)'));
+  await writeFile(join(root, 'app/two.ts'), "import { used } from '../lib/a';\nexport function two() { [{ used }][0].used(); }\n");
+  const unbound = await run(of('used'));
+  assert.ok(said(unbound, 'app/two.ts:2 (a use that is no resolved call)'));
+  // A deeper question goes on from the same walk, so both answers share one index.
+  const tests = await run({ operation: 'tests', symbol: of('used').symbol });
+  assert.equal((await run(of('used'))).index.generation, tests.index.generation);
+});
+
+// Each row adds files to a checkout where every mention is explained. The last item
+// is a place that the answer then has to list, or nothing when there is still none.
+async function lists(t, base, question, rows) {
+  const { root, run, git } = await monorepo(t, base);
+  git('-C', root, 'add', '.');
+  for (const [label, files, place] of [['nothing', {}], ...rows]) {
+    for (const [path, text] of Object.entries(files)) {
+      await mkdir(join(root, path, '..'), { recursive: true });
+      await writeFile(join(root, path), text);
+    }
+    const [note] = (await run(question)).coverage.limitations;
+    assert.ok(place ? note.includes(place) : note.includes(' Each is a relation '), `${label}: ${note}`);
+    for (const path of Object.keys(files)) await (path in base ? writeFile(join(root, path), base[path]) : rm(join(root, path)));
+  }
+  return { root, run, git };
+}
+
+test('an answer lists each place of the name that nothing explains', async t => {
+  const from = "import { used } from '../lib/a';\n", question = { operation: 'callers', symbol: { name: 'used', filePath: 'lib/a.ts' } };
+  const { root, run, git } = await lists(t, {
+    'package.json': '{ "name": "root", "dependencies": { "outside": "^1.0.0" } }\n',
+    'lib/a.ts': 'export function used() {}\n',
+    'app/one.ts': from + 'export function one() { used(); }\n',
+  }, question, [
+    ['a value that is passed on', { 'app/x.ts': from + 'export const list = [used];\n' }, 'app/x.ts:2 (a use that is no resolved call)'],
+    ['a member of a module that is read', { 'app/x.ts': "import * as lib from '../lib/a';\nexport const it = lib.used;\n" }, 'app/x.ts:2'],
+    ['a property of a loaded module', { 'app/x.ts': "const { used } = require('../lib/a');\nexport function x() { used(); }\n" }, 'app/x.ts:1'],
+    ['another name', { 'app/x.ts': "export { used as other } from '../lib/a';\n" }, 'app/x.ts:1 (an export)'],
+    ['a default export', { 'lib/a.ts': 'export function used() {}\nexport default used;\n' }, 'lib/a.ts:2 (a default export)'],
+    ['a default export of another file', { 'app/x.ts': from + 'export default used;\n' }, 'app/x.ts:2 (a default export)'],
+    ['another name that is passed on', { 'app/x.ts': "import { used as other } from '../lib/a';\nexport { other };\n" }, 'app/x.ts:2 (an export)'],
+    ['a module that is not listed', { 'app/x.ts': "import { used } from '#generated/x';\nexport function x() { used(); }\n" }, 'app/x.ts:1 (an import that was not resolved)'],
+    ['the same name from a package', { 'app/x.ts': "import { used } from 'outside';\nexport function x() { used(); }\n" }, 'app/x.ts:1'],
+    ['a member of something else', { 'app/x.ts': 'export function x(row) { return row.used; }\n' }, 'app/x.ts:1 (a member of something)'],
+    ['a template', { 'app/x.astro': `---\n${from}---\n<p>{used()}</p>\n` }, 'app/x.astro:2 (text), app/x.astro:4 (text)'],
+    ['a component', { 'app/x.vue': `<script>\n${from}</script>\n` }, 'app/x.vue:2'],
+    ['a script without an extension', { 'bin/x': "#!/usr/bin/env node\nimport('../lib/a.js').then(lib => lib.used());\n" }, 'bin/x:2 (text)'],
+    ['a build file', { 'Makefile': 'all:\n\tnode -e "require(\'./lib/a\').used()"\n' }, 'Makefile:2 (text)'],
+    ['a setting', { 'app.yaml': 'handler: lib/a.used\n' }, 'app.yaml:1 (text)'],
+    ['a comment and a text', { 'app/x.ts': "// used\nexport const x = 'used';\n" }, 'app/x.ts:1 (a comment), app/x.ts:2 (a string or comment)'],
+    ['prose', { 'notes.md': 'Call `used` first.\n' }, 'notes.md:1 (text)'],
+    ['a file that is too large', { 'app/x.ts': from + `used();\n// ${'-'.repeat(1024 * 1024)}\n` }, 'app/x.ts:2'],
+    ['a stray zero byte', { 'app/x.ts': from + 'used("\0");\n' }, 'app/x.ts (text)'],
+    ['text in an old encoding', { 'app/x.ts': Buffer.from(from + 'used(); // caf\xe9\n', 'latin1') }, 'app/x.ts:1'],
+
+    ['only its type', { 'app/x.ts': from + 'export type X = ReturnType<typeof used>;\n' }],
+    ['a file of that name', { 'app/used.ts': 'export const it = 1;\n', 'app/x.ts': "import { it } from './used';\nexport const x = it;\n" }],
+    ['a parameter of that name', { 'app/x.ts': 'export function x(used) { return used(); }\n' }],
+    ['the same name from another file', { 'app/x.ts': "import { used } from './y';\nexport const x = [used];\n", 'app/y.ts': 'export function used() {}\n' }, 'app/x.ts:1 (an import that was not resolved)'],
+  ]);
+  await writeFile(join(root, 'logo.png'), Buffer.from('\x89PNG\0used', 'latin1'));
+  assert.match((await run(question)).coverage.limitations[1], /ignores; 1 images, fonts, archives and the like\.$/);
+  await rm(join(root, 'logo.png'));
+  // Another repository inside this one. Git lists it as one name.
+  git('init', '-q', join(root, 'inner'));
+  await writeFile(join(root, 'inner/x.ts'), from);
+  assert.match((await run(question)).coverage.limitations[1], /^Not searched: files that Git ignores; submodules and other repositories: inner\/\.$/);
+  await rm(join(root, 'inner'), { recursive: true });
+  // Whoever owns this checkout did not fetch all of its files.
+  await writeFile(join(root, 'app/away.ts'), from + 'export function away() { used(); }\n');
+  git('-C', root, 'add', '.');
+  git('-C', root, 'update-index', '--skip-worktree', 'app/away.ts');
+  await rm(join(root, 'app/away.ts'));
+  const sparse = await run(question);
+  assert.ok(sparse.coverage.limitations[1].includes('files that this sparse checkout leaves out: app/away.ts'));
+});
+
+test('a Rust answer lists the places in macros, attributes and other crates', async t => {
+  const own = 'crates/core/src/lib.rs', body = 'pub fn limit() {}\npub struct Rows;\nimpl Rows { pub fn total() {} }\npub fn outer() { fn inner() { limit(); } inner(); Rows::total(); }\n';
+  const base = { 'crates/core/Cargo.toml': '[package]\nname = "acme-core"\n', [own]: body,
+    'crates/app/Cargo.toml': '[package]\nname = "app"\n', 'crates/app/src/lib.rs': 'use acme_core::limit;\npub fn caller() { limit(); }\n' };
+  const of = (name, operation = 'callers') => ({ operation, symbol: { name, filePath: own } });
+  const extra = text => ({ [own]: body + text });
+  const { root, run } = await lists(t, base, of('limit'), [
+    ['a function value', extra('pub fn all() { [1].iter().map(limit); }\n'), own + ':5 (a use that is no resolved call)'],
+    ['the body of a macro', extra('macro_rules! go { () => { limit() } }\n'), own + ':5'],
+    ['a text in an attribute', extra('#[derive(Deserialize)]\npub struct Read { #[serde(default = "limit")] a: u8 }\n'), own + ':6'],
+    ['another name', extra('pub use self::limit as other;\n'), own + ':5'],
+    ['a crate that passes it on', { 'crates/facade/Cargo.toml': '[package]\nname = "facade"\n', 'crates/facade/src/lib.rs': 'pub use acme_core::*;\n',
+      'crates/user/Cargo.toml': '[package]\nname = "user"\n', 'crates/user/src/lib.rs': 'use facade::limit;\npub fn user() { limit(); }\n' }, 'crates/user/src/lib.rs:1'],
+    ['a library with a name of its own', { 'crates/core/Cargo.toml': '[package]\nname = "acme-core"\n[lib]\nname = "rows"\n',
+      'crates/app/src/lib.rs': 'use rows::limit;\npub fn caller() { limit(); }\n' }, 'crates/app/src/lib.rs:1'],
+    ['a crate under another name', { 'crates/user/Cargo.toml': '[package]\nname = "user"\n[dependencies]\nshort = { package = "acme-core" }\n',
+      'crates/user/src/lib.rs': 'use short::limit;\npub fn user() { limit(); }\n' }, 'crates/user/src/lib.rs:1'],
+
+
+    ['a local variable', extra('pub fn local() { let limit = 1; limit; }\n')],
+    ['an unrelated crate', { 'crates/user/Cargo.toml': '[package]\nname = "user"\n', 'crates/user/src/lib.rs': 'fn limit() {}\npub fn user() { limit(); }\n' }],
+  ]);
+  // The call in a function that is declared inside another belongs to the outer one.
+  assert.deepEqual(names(await run(of('limit'))).sort(), ['caller', 'limit', 'outer']);
+  // Nothing calls a type. What uses it looks different, and is listed.
+  await writeFile(join(root, own), body + '#[test]\nfn makes_rows() { let _ = Rows; }\n');
+  const [note] = (await run({ operation: 'tests', symbol: { name: 'Rows', filePath: own, line: 2 } })).coverage.limitations;
+  assert.ok(note.includes(own + ':6'), note);
+  // An answer about references lists importing files, but not that a file imports from itself.
+  await writeFile(join(root, own), body + 'mod tests { use super::limit; }\n');
+  const references = await run(of('limit', 'references'));
+  assert.ok(references.coverage.limitations[0].includes(own + ':5'));
+  assert.ok(references.edges.every(edge => edge.kind !== 'annotates'));
+});
+
+const native = createRequire(import.meta.url)(nativeAddon);
+
+test('a branch that changes during a question never gives an answer without its callers', async t => {
+  const { root, reader, run, git } = await monorepo(t, {
+    'lib/s.ts': 'export function before() {}\n',
+    'lib/u.ts': "import { before } from './s';\nexport function user() { before(); }\n",
+  });
+  const inside = (...args) => git('-C', root, ...args);
+  inside('add', '.');
+  inside('commit', '-qm', 'one');
+  inside('branch', 'one');
+  await writeFile(join(root, 'lib/s.ts'), 'export function after() {}\n');
+  await writeFile(join(root, 'lib/u.ts'), "import { after } from './s';\nexport function user() { after(); }\n");
+  inside('commit', '-qam', 'two');
+  inside('branch', 'two');
+  inside('checkout', '-q', 'one');
+  const { refresh } = native.WordIndex.prototype;
+  t.after(() => { native.WordIndex.prototype.refresh = refresh; });
+  native.WordIndex.prototype.refresh = async function (...args) {
+    native.WordIndex.prototype.refresh = refresh;
+    const view = await refresh.apply(this, args);
+    inside('checkout', '-q', 'two');
+    return view;
+  };
+  const question = { operation: 'callers', symbol: { name: 'after', filePath: 'lib/s.ts' } };
+  assert.deepEqual(await reader.query(null, { projectCode: question }), { state: 'unavailable' });
+  const next = await run(question);
+  assert.deepEqual(names(next), ['after', 'user']);
+});
+
+test('a question with time reads the files that a slow one before it left out', async t => {
+  const padding = ('// ' + 'x'.repeat(76) + '\n').repeat(2500), numbers = [0, 1, 2, 3];
+  const { run } = await monorepo(t, {
+    'lib/base.ts': 'export function base() {}\n',
+    ...Object.fromEntries(numbers.flatMap(i => [
+      [`one/m${i}.ts`, `import { base } from '../lib/base';\nexport function middle${i}() { base(); }\n${padding}`],
+      [`two/t${i}.ts`, `import { middle${i} } from '../one/m${i}';\nexport function top${i}() { middle${i}(); }\n${padding}`],
+    ])),
+  });
+  const { now } = Date, engine = native.CodeEngine.prototype, { index, indexRetained } = engine;
+  t.after(() => { Date.now = now; Object.assign(engine, { index, indexRetained }); });
+  let late = 0;
+  Date.now = () => now() + late;
+  // The first large build takes nearly half of the time that a walk has.
+  for (const [name, build] of Object.entries({ index, indexRetained })) engine[name] = async function (files, ...rest) {
+    const built = await build.call(this, files, ...rest);
+    if (!late && files.length >= numbers.length) late = 5000;
+    return built;
+  };
+  const question = { operation: 'impact', symbol: { name: 'base', filePath: 'lib/base.ts' }, depth: 2 };
+  const tops = answer => names(answer).filter(name => /^top\d$/.test(name)).length;
+  const slow = await run(question);
+  assert.ok(late && tops(slow) < 4);
+  const next = await run(question);
+  assert.equal(tops(next), 4);
+});
+
+test('a declaration that becomes public is followed outside its module by the same question', async t => {
+  const { root, run } = await monorepo(t, {
+    'Cargo.toml': '[package]\nname = "demo"\n', 'src/lib.rs': 'mod a;\nmod b;\n',
+    'src/a.rs': 'fn hidden() {}\nfn near() { hidden(); }\n', 'src/b.rs': 'pub fn user() {}\n',
+  });
+  const question = { operation: 'callers', symbol: { name: 'hidden', filePath: 'src/a.rs' } };
+  assert.deepEqual(names(await run(question)), ['hidden', 'near']);
+  await writeFile(join(root, 'src/a.rs'), 'pub fn hidden() {}\nfn near() { hidden(); }\n');
+  await writeFile(join(root, 'src/b.rs'), 'pub fn user() { crate::a::hidden(); }\n');
+  const next = await run(question);
+  assert.deepEqual(names(next).sort(), ['hidden', 'near', 'user']);
+});
+
+test('a walk that grows past the files of an earlier answer is a new generation', async t => {
+  const { run } = await monorepo(t, {
+    'lib/base.ts': 'export function onlyBase() {}\n',
+    'app/use.ts': "import { onlyBase } from '../lib/base';\nexport function one() { onlyBase(); }\n",
+    'app/far.ts': "import { one } from './use';\nexport function two() { one(); }\n",
+  });
+  const search = await run({ operation: 'search', text: 'onlyBase' });
+  const impact = await run({ operation: 'impact', symbol: { name: 'onlyBase' } });
+  assert.notEqual(impact.stats.files, search.stats.files);
+  assert.ok(impact.index.generation > search.index.generation);
+});
+
+test('a Rust walk follows a module re-export and refuses a method name that is not unique', async t => {
+  const { root, run } = await monorepo(t, {
+    'crates/core/Cargo.toml': '[package]\nname = "acme-core"\n',
+    'crates/core/src/lib.rs': 'mod build;\npub mod user;\n',
+    'crates/core/src/build/mod.rs': 'mod bound;\npub(crate) use bound::{limit, other};\n',
+    'crates/core/src/build/bound.rs': 'pub(crate) fn limit() {}\npub(crate) fn other() {}\npub struct Rows;\nimpl Rows { pub fn next(&self) {} }\n',
+    'crates/core/src/user.rs': 'use crate::build::limit;\npub fn caller(rows: crate::build::Rows) { limit(); rows.next(); }\nstruct Near;\nimpl Near { fn new() -> Self { Near } }\n#[cfg(test)]\nmod tests;\n',
+    'crates/core/src/user/tests.rs': 'use super::*;\n#[test]\nfn reaches_limit() { limit(); }\n#[test]\nfn builds_near() { Near::new(); }\n',
+  });
+  const filePath = 'crates/core/src/build/bound.rs';
+  assert.deepEqual(names(await run({ operation: 'callers', symbol: { name: 'limit', filePath } })), ['limit', 'caller', 'reaches_limit']);
+  assert.deepEqual(names(await run({ operation: 'callers', symbol: { name: 'new', filePath: 'crates/core/src/user.rs' } })), ['new', 'builds_near']);
+  const next = { operation: 'callers', symbol: { name: 'next', filePath } };
+  const guesses = answer => answer.edges.filter(edge => edge.evidenceGrade === 'heuristic-candidate').length;
+  await writeFile(join(root, 'crates/core/src/user.rs'), 'use crate::build::Rows;\npub fn caller(rows: Rows) { rows.next(); }\n');
+  assert.equal(guesses(await run(next)), 1);
+  // A second method of that name, in a file this walk has no reason to read.
+  await writeFile(join(root, 'crates/core/src/cursor.rs'), 'pub struct Cursor;\nimpl Cursor { pub fn next(&self) {} }\n');
+  assert.equal(guesses(await run(next)), 0);
 });
 
 test('a line that holds a credential supplies its declaration and leaves later call sites in place', async t => {

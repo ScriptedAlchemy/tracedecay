@@ -1057,7 +1057,7 @@ where
         && is_rust
         && (CROSS_FILE_REFERENCE_BLOCKLIST.contains(&simple_name)
             || cross_file_reference_name_is_blocklisted(&reference.reference_name, false))
-        && rust_qualified_owner_is_project_attested(rust, file, &reference.reference_name);
+        && rust_qualified_owner_is_project_attested(files, rust, file, &reference.reference_name)?;
     // Retention already narrows names, but carried artifacts outlive policy
     // revisions; apply the current blocklist to every retained reference.
     if simple_name.is_empty()
@@ -1169,6 +1169,19 @@ where
                     }
             }
             Some(binding) => match binding.module_kind {
+                // The path may lead to a module that only re-exports the item.
+                ImportModuleKindV1::ProjectRelative if is_rust => {
+                    rust_project_import_resolves_to_target(
+                        files,
+                        rust,
+                        index,
+                        index,
+                        &binding.logical_path,
+                        binding,
+                        target,
+                        "",
+                    )?
+                }
                 ImportModuleKindV1::ProjectRelative => project_import_matches(
                     rust,
                     binding,
@@ -1270,14 +1283,14 @@ struct RustSymbolTargetV1<'a> {
 }
 
 #[derive(Default)]
-struct RustFileIndexV1 {
+pub(super) struct RustFileIndexV1 {
     explicit_bin_roots: BTreeMap<String, Option<usize>>,
     modules: BTreeMap<(String, String), Option<usize>>,
     crate_roots: BTreeMap<String, Option<usize>>,
 }
 
 impl RustFileIndexV1 {
-    fn new<T>(files: &[T]) -> Result<Self, CodeIndexProductionErrorV1>
+    pub(super) fn new<T>(files: &[T]) -> Result<Self, CodeIndexProductionErrorV1>
     where
         T: ResolutionFileV1,
     {
@@ -1488,6 +1501,83 @@ fn insert_unique_index<K: Ord>(index: &mut BTreeMap<K, Option<usize>>, key: K, v
         .or_insert(Some(value));
 }
 
+/// The enclosing modules whose names `file` sees through `use super::*;`.
+/// Rust lets a nested module name everything an enclosing one can, private
+/// items and imports included, so no visibility check applies. An outer module
+/// may have such an import of its own; callers follow it from there. Every step
+/// leads strictly outward.
+fn rust_enclosing_globs<'a>(
+    rust: &'a RustFileIndexV1,
+    file: &'a dyn ResolutionFileFactsV1,
+) -> impl Iterator<Item = usize> + 'a {
+    let path = file.logical_path();
+    file.imports()
+        .iter()
+        .filter(|binding| binding.is_glob)
+        .filter_map(move |binding| {
+            let module = rust_relative_module(rust, &binding.module_specifier, path)?;
+            let relative = path
+                .strip_prefix(rust.source_root(path)?)?
+                .strip_prefix('/')?;
+            let own = rust_file_module(relative)?;
+            (own != module && rust_module_contains(&module, own))
+                .then(|| rust.module(path, &module))
+                .flatten()
+        })
+}
+
+/// The declaration that a `use` in the file `access_index` names, when exactly
+/// one does.
+pub(super) fn rust_import_target<T>(
+    files: &[T],
+    rust: &RustFileIndexV1,
+    by_simple_name: &dyn SymbolsByNameV1,
+    access_index: usize,
+    binding: &CodeIndexImportEvidenceV1,
+) -> Result<Option<(usize, SymbolOccurrenceId)>, CodeIndexProductionErrorV1>
+where
+    T: ResolutionFileV1,
+{
+    let Some(imported_name) = binding
+        .imported_name
+        .as_deref()
+        .filter(|_| !binding.is_glob)
+    else {
+        return Ok(None);
+    };
+    let mut found = None;
+    for (index, symbol) in by_simple_name.get(imported_name)?.unwrap_or_default() {
+        if files[index].language() != "rust"
+            || !relation_target_kind_is_compatible(RelationEdgeKindV1::Uses, &symbol.kind)
+        {
+            continue;
+        }
+        let target = RustSymbolTargetV1 {
+            index,
+            symbol: &symbol,
+        };
+        let matches = match binding.module_kind {
+            ImportModuleKindV1::BareModule => {
+                rust_bare_import_matches(files, rust, access_index, binding, target, "")?
+            }
+            ImportModuleKindV1::ProjectRelative => rust_project_import_resolves_to_target(
+                files,
+                rust,
+                access_index,
+                access_index,
+                &binding.logical_path,
+                binding,
+                target,
+                "",
+            )?,
+        };
+        if matches && found.replace((index, symbol.occurrence.clone())).is_some() {
+            return Ok(None);
+        }
+    }
+    Ok(found)
+}
+
 fn rust_parent_glob_import_matches<T>(
     files: &[T],
     rust: &RustFileIndexV1,
@@ -1499,35 +1589,40 @@ fn rust_parent_glob_import_matches<T>(
 where
     T: ResolutionFileV1,
 {
-    let source = files[source_index].binding()?;
-    for binding in source.imports().iter().filter(|binding| {
-        binding.is_glob
-            && (binding.module_specifier == "super"
-                || binding.module_specifier.starts_with("super::"))
-    }) {
-        let Some(module) =
-            rust_relative_module(rust, &binding.module_specifier, source.logical_path())
-        else {
-            continue;
-        };
-        let Some(scope_index) = rust.module(source.logical_path(), &module) else {
-            continue;
-        };
-        let Some(binding) = unique_import(files[scope_index].binding()?, local_name, relation)
-        else {
-            continue;
-        };
-        let matches = match binding.module_kind {
-            ImportModuleKindV1::ProjectRelative => project_import_matches(
-                rust,
-                binding,
-                &binding.logical_path,
-                files[target.index].logical_path(),
-                &target.symbol.qualified_name,
-            ),
-            ImportModuleKindV1::BareModule => {
+    for scope_index in rust_enclosing_globs(rust, files[source_index].binding()?) {
+        let scope = files[scope_index].binding()?;
+        if target.index == scope_index
+            && target
+                .symbol
+                .qualified_name
+                .strip_prefix(scope.logical_path())
+                .and_then(|path| path.strip_prefix("::"))
+                == Some(local_name)
+        {
+            return Ok(true);
+        }
+        let matches = match unique_import(scope, local_name, relation) {
+            Some(binding) if binding.module_kind == ImportModuleKindV1::BareModule => {
                 rust_bare_import_matches(files, rust, source_index, binding, target, "")?
             }
+            Some(binding) => rust_project_import_resolves_to_target(
+                files,
+                rust,
+                scope_index,
+                scope_index,
+                &binding.logical_path,
+                binding,
+                target,
+                "",
+            )?,
+            None => rust_parent_glob_import_matches(
+                files,
+                rust,
+                scope_index,
+                local_name,
+                relation,
+                target,
+            )?,
         };
         if matches {
             return Ok(true);
@@ -1547,8 +1642,20 @@ fn rust_bare_import_matches<T>(
 where
     T: ResolutionFileV1,
 {
+    let Some(imported_name) = binding.imported_name.as_deref() else {
+        return Ok(false);
+    };
     let mut chain = Vec::new();
-    rust_bare_import_chain(files, rust, access_index, binding, member, &mut chain)?;
+    rust_bare_import_chain(
+        files,
+        rust,
+        access_index,
+        binding,
+        imported_name,
+        member,
+        &mut BTreeSet::new(),
+        &mut chain,
+    )?;
     rust_export_chain_matches(files, rust, &chain, target)
 }
 
@@ -1616,7 +1723,7 @@ impl RustQualifiedWalkV1 {
         {
             return Ok(None);
         }
-        let Some((origin, path)) = rust_expand_path_head(rust, file, &segments) else {
+        let Some((origin, path)) = rust_expand_path_head(files, rust, file, &segments)? else {
             return Ok(None);
         };
         // A path into another workspace crate binds only public targets.
@@ -1676,7 +1783,28 @@ impl RustQualifiedWalkV1 {
 /// workspace crate name becomes that crate's root, and any other name is a
 /// module beside the referencing one. A path whose head is not attested by
 /// any of those is `None`.
-fn rust_expand_path_head(
+fn rust_expand_path_head<T>(
+    files: &[T],
+    rust: &RustFileIndexV1,
+    file: &dyn ResolutionFileFactsV1,
+    segments: &[&str],
+) -> Result<Option<(RustPathOriginV1, Vec<String>)>, CodeIndexProductionErrorV1>
+where
+    T: ResolutionFileV1,
+{
+    if !rust_names_path_head(rust, file, segments[0]) {
+        for scope_index in rust_enclosing_globs(rust, file) {
+            let scope = files[scope_index].binding()?;
+            if rust_sees_path_head(files, rust, scope, segments[0])? {
+                return rust_expand_path_head(files, rust, scope, segments);
+            }
+        }
+    }
+    Ok(rust_expand_own_path_head(rust, file, segments))
+}
+
+/// [`rust_expand_path_head`] with only what `file` itself declares and imports.
+fn rust_expand_own_path_head(
     rust: &RustFileIndexV1,
     file: &dyn ResolutionFileFactsV1,
     segments: &[&str],
@@ -1729,14 +1857,71 @@ fn rust_expand_path_head(
 /// a type this file defines. `fs` from `use std::fs` is none of those, so
 /// `fs::read` is judged by its member, while `ignore::WalkBuilder::new`
 /// behind a workspace crate is not.
-fn rust_qualified_owner_is_project_attested(
+fn rust_qualified_owner_is_project_attested<T>(
+    files: &[T],
     rust: &RustFileIndexV1,
     file: &dyn ResolutionFileFactsV1,
     reference_name: &str,
-) -> bool {
+) -> Result<bool, CodeIndexProductionErrorV1>
+where
+    T: ResolutionFileV1,
+{
     let Some((head, _)) = reference_name.split_once("::") else {
-        return false;
+        return Ok(false);
     };
+    if rust_own_path_head_is_project_attested(rust, file, head) {
+        return Ok(true);
+    }
+    if rust_names_path_head(rust, file, head) {
+        return Ok(false);
+    }
+    for scope_index in rust_enclosing_globs(rust, file) {
+        let scope = files[scope_index].binding()?;
+        if rust_sees_path_head(files, rust, scope, head)? {
+            return rust_qualified_owner_is_project_attested(files, rust, scope, reference_name);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `file` itself says what `head` names, as project code or not.
+fn rust_names_path_head(
+    rust: &RustFileIndexV1,
+    file: &dyn ResolutionFileFactsV1,
+    head: &str,
+) -> bool {
+    file.imports()
+        .iter()
+        .any(|binding| !binding.is_glob && binding.local_name.as_deref() == Some(head))
+        || rust_own_path_head_is_project_attested(rust, file, head)
+}
+
+/// Whether `file` or a module it sees through `use super::*;` names `head`.
+fn rust_sees_path_head<T>(
+    files: &[T],
+    rust: &RustFileIndexV1,
+    file: &dyn ResolutionFileFactsV1,
+    head: &str,
+) -> Result<bool, CodeIndexProductionErrorV1>
+where
+    T: ResolutionFileV1,
+{
+    if rust_names_path_head(rust, file, head) {
+        return Ok(true);
+    }
+    for scope_index in rust_enclosing_globs(rust, file) {
+        if rust_sees_path_head(files, rust, files[scope_index].binding()?, head)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn rust_own_path_head_is_project_attested(
+    rust: &RustFileIndexV1,
+    file: &dyn ResolutionFileFactsV1,
+    head: &str,
+) -> bool {
     if matches!(head, "crate" | "self" | "super") {
         return true;
     }
@@ -1976,6 +2161,53 @@ where
     });
     let binding = match (bindings.next(), bindings.next()) {
         (Some(binding), None) => binding,
+        (None, _) => {
+            chain.push(hop);
+            // `pub use child::*;` forwards the name unless this module declares it.
+            let own = format!("{scope_path}::{exported_name}");
+            if scope
+                .symbols()
+                .iter()
+                .any(|symbol| symbol.qualified_name == own)
+            {
+                return Ok(());
+            }
+            for glob in scope.imports().iter().filter(|binding| {
+                binding.is_glob
+                    && rust_reexport_visible(rust, files, binding, access_index, scope_index)
+            }) {
+                if glob.module_kind == ImportModuleKindV1::BareModule {
+                    rust_bare_import_chain(
+                        files,
+                        rust,
+                        access_index,
+                        glob,
+                        exported_name,
+                        member,
+                        visited,
+                        chain,
+                    )?;
+                    continue;
+                }
+                let next_scope = rust_relative_module(rust, &glob.module_specifier, scope_path)
+                    .and_then(|module| rust.module(scope_path, &module));
+                if let Some(next_scope) = next_scope {
+                    rust_export_chain(
+                        files,
+                        rust,
+                        origin_index,
+                        next_scope,
+                        access_index,
+                        exported_name,
+                        member,
+                        requires_public,
+                        visited,
+                        chain,
+                    )?;
+                }
+            }
+            return Ok(());
+        }
         _ => {
             chain.push(hop);
             return Ok(());
@@ -1984,7 +2216,18 @@ where
     match binding.module_kind {
         ImportModuleKindV1::BareModule => {
             chain.push(hop);
-            rust_bare_import_chain(files, rust, access_index, binding, member, chain)?;
+            if let Some(imported_name) = binding.imported_name.as_deref() {
+                rust_bare_import_chain(
+                    files,
+                    rust,
+                    access_index,
+                    binding,
+                    imported_name,
+                    member,
+                    visited,
+                    chain,
+                )?;
+            }
         }
         ImportModuleKindV1::ProjectRelative => {
             let Some(imported_name) = binding.imported_name.as_deref() else {
@@ -2027,27 +2270,52 @@ where
 /// that crate's root: its `Name` export, then whatever that re-exports. Such
 /// a walk binds only public targets and starts a fresh revisit set, so a
 /// cross-crate re-export cycle is the crate authors' problem, as before.
+#[allow(clippy::too_many_arguments)]
 fn rust_bare_import_chain<T>(
     files: &[T],
     rust: &RustFileIndexV1,
     access_index: usize,
     binding: &CodeIndexImportEvidenceV1,
+    imported_name: &str,
     member: &str,
+    visited: &mut BTreeSet<(usize, String)>,
     chain: &mut Vec<RustExportHopV1>,
 ) -> Result<(), CodeIndexProductionErrorV1>
 where
     T: ResolutionFileV1,
 {
-    let Some(imported_name) = binding.imported_name.as_deref() else {
-        return Ok(());
-    };
     let mut module = binding.module_specifier.split("::");
     let Some(crate_name) = module.next() else {
         return Ok(());
     };
     let module = module.collect::<Vec<_>>().join("/");
     let Some(root_index) = rust.crate_root(crate_name) else {
-        return Ok(());
+        // `mod child; pub use child::Name;` names a module declared here.
+        let Some(qualified) = rust_import_qualified_name(
+            rust,
+            &format!("self::{}", binding.module_specifier),
+            imported_name,
+            &binding.logical_path,
+        ) else {
+            return Ok(());
+        };
+        let (module, name) = qualified.rsplit_once("::").unwrap_or(("", &qualified));
+        let Some(scope_index) = rust.module(&binding.logical_path, &module.replace("::", "/"))
+        else {
+            return Ok(());
+        };
+        return rust_export_chain(
+            files,
+            rust,
+            scope_index,
+            scope_index,
+            access_index,
+            name,
+            member,
+            false,
+            visited,
+            chain,
+        );
     };
     let scope_index = if module.is_empty() {
         root_index

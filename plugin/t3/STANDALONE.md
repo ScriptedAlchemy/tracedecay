@@ -479,10 +479,9 @@ or use one MCP session. The hosted project worker also retains its reader
 across requests. See
 [Comparing results after a save](CODEGRAPH.md#comparing-results-after-a-save).
 
-On a large checkout an initial `status` indexes declaration names in batches.
-The first scan can take longer than a focused lookup. You can start with
-`search` or `symbols` directly. Keep one MCP session open to reuse parsed
-names. After a focused query, `status` reports the selected graph and identifies
+On a large checkout an initial `status` answers `unindexed`. Ask your question
+directly. Keep one MCP session open to reuse what it read. After a focused
+query, `status` reports the selected graph and identifies
 cached discovery hints separately. See [what the counts cover](CODEGRAPH.md#what-the-counts-cover).
 
 Graph coverage describes a bounded sample in both environments. Survey checkout

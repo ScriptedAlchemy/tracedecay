@@ -2446,6 +2446,7 @@ fn resolve_file_references(
         HashSet::new()
     };
     let mut resolved = Vec::new();
+    let mut resolved_sites = BTreeSet::new();
     let mut retained = Vec::new();
     // A receiver call is gap evidence only; one site per caller and callee
     // spelling is all of it, so a minified loop does not retain thousands.
@@ -2496,7 +2497,12 @@ fn resolve_file_references(
                 .iter()
                 .copied()
                 .filter(|target| {
-                    reference_target_kind_is_compatible(reference.reference_kind, &target.kind)
+                    (reference_target_kind_is_compatible(reference.reference_kind, &target.kind)
+                        // `const decode = Schema.decode(Row)` holds a function,
+                        // and a bare call of its name can only mean that value.
+                        || typescript
+                            && reference.reference_kind == EdgeKind::Calls
+                            && is_module_constant(&target.kind, &target.qualified_name))
                         && !hidden_by_function_import
                         && !(excludes_methods
                             && matches!(
@@ -2556,9 +2562,11 @@ fn resolve_file_references(
                 let Some(kind) = canonical_relation_kind(&reference.reference_kind) else {
                     continue;
                 };
-                let evidence_span =
-                    reference_evidence_span(source, offsets, &references_by_site, reference)
-                        .unwrap_or(from.span);
+                let site = reference_evidence_span(source, offsets, &references_by_site, reference);
+                if let Some(span) = site {
+                    resolved_sites.insert((from.occurrence.clone(), kind, span));
+                }
+                let evidence_span = site.unwrap_or(from.span);
                 for target in &compatible {
                     if target.node_id == reference.from_node_id
                         && dotted_duplicate_sites.contains(&(
@@ -2601,10 +2609,7 @@ fn resolve_file_references(
     // The parser may describe one invocation both as a receiver expression
     // and as a type-qualified call. A proved edge covers that exact call site;
     // keeping the receiver form would falsely report a missing caller there.
-    let resolved_sites = resolved
-        .iter()
-        .map(|edge| (edge.from_occurrence.clone(), edge.kind, edge.evidence_span))
-        .collect::<BTreeSet<_>>();
+    // Sites whose name was not found in the text have no span to compare.
     retained.retain(|reference| {
         !resolved_sites.contains(&(
             reference.from_occurrence.clone(),
@@ -2773,6 +2778,12 @@ pub(crate) fn is_typescript_family(language: &str) -> bool {
         language,
         "typescript" | "tsx" | "javascript" | "astro" | "svelte"
     )
+}
+
+/// Whether a TypeScript declaration is a constant of the module itself. Its
+/// qualified name is the file's path and its own name.
+pub(crate) fn is_module_constant(kind: &str, qualified_name: &str) -> bool {
+    kind == NodeKind::Const.as_str() && qualified_name.matches("::").count() == 1
 }
 
 /// Whether `target` is declared directly in a function-like scope whose span
@@ -4907,7 +4918,7 @@ pub fn real_symbol() {}
     }
 
     /// Same-file Calls edges for one file, as `(caller, callee)` short names.
-    fn same_file_calls(path: &str, language: &str, source: &str) -> Vec<(String, String)> {
+    fn index_source(path: &str, language: &str, source: &str) -> CodeFileIndexArtifactsV1 {
         let file = validated_file_in(language, path, source.as_bytes());
         let descriptor = StaticLanguageRegistry::new()
             .descriptor(&id::<LanguageId>(language))
@@ -4916,7 +4927,7 @@ pub fn real_symbol() {}
         let extraction = TreeSitterExtractor::new()
             .extract(&file, &descriptor, &NeverCancelled)
             .expect("fixture extraction");
-        let artifacts = chunker()
+        chunker()
             .index_file_with_authority_from_extraction(
                 &file,
                 &extraction,
@@ -4924,7 +4935,11 @@ pub fn real_symbol() {}
                 &NeverCancelled,
             )
             .expect("indexing succeeds")
-            .0;
+            .0
+    }
+
+    fn same_file_calls(path: &str, language: &str, source: &str) -> Vec<(String, String)> {
+        let artifacts = index_source(path, language, source);
         let name = |occurrence: &SymbolOccurrenceId| {
             artifacts
                 .symbols
@@ -5069,6 +5084,21 @@ pub fn real_symbol() {}
                 "repeat"
             );
         }
+    }
+
+    #[test]
+    fn a_local_constructor_call_does_not_hide_an_imported_one() {
+        let source = "import { Imported } from './other';\nclass Local {}\nfunction make() { new Imported(); new Local(); }\n";
+        let artifacts = index_source("use.ts", "typescript", source);
+        let sites = artifacts
+            .unresolved_references
+            .iter()
+            .map(|reference| {
+                let span = reference.evidence_span;
+                &source[span.start_byte as usize..span.end_byte as usize]
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(sites, ["Imported"]);
     }
 
     #[test]

@@ -444,9 +444,14 @@ fn nested_call() {}
             .result;
         assert!(result.errors.is_empty(), "errors: {result:?}");
 
+        // A `let` hides the item only from its own statement on.
         assert_eq!(
             call_names_for_owner(&result, "shadowed_calls"),
-            vec!["nested_call".to_owned(), "retained".to_owned()]
+            vec![
+                "nested_call".to_owned(),
+                "retained".to_owned(),
+                "shadowed_value".to_owned(),
+            ]
         );
         assert_eq!(
             call_names_for_owner(&result, "legitimate_calls"),

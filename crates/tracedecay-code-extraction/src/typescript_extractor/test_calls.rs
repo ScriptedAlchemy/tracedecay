@@ -223,6 +223,7 @@ pub(super) fn visit_test_call<'t>(state: &mut ExtractionState<'t>, call: TsNode<
         // Expression-bodied callback: `it('x', () => foo())`.
         TypeScriptExtractor::extract_call_sites(state, callback, &id);
     }
+    TypeScriptExtractor::suppress_shadowed_imports(state, callback, &id);
     state.node_stack.pop();
 }
 

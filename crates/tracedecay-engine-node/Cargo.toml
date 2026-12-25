@@ -15,6 +15,7 @@ doctest = false
 [dependencies]
 napi = { version = "3.15.0", default-features = false, features = ["napi8", "dyn-symbols"] }
 napi-derive = "3.6.13"
+regex = "1"
 serde_json.workspace = true
 tracedecay-code-index = { path = "../tracedecay-code-index", default-features = false, features = ["lite", "medium", "full"] }
 tracedecay-domain = { path = "../tracedecay-domain" }
