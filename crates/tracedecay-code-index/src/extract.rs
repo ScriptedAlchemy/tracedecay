@@ -265,6 +265,8 @@ pub const MAX_EXTRACTION_SOURCE_BYTES: usize = 1024 * 1024;
 /// identical descriptor revisions produces identical digests.
 pub struct TreeSitterExtractor {
     parsers: tracedecay_code_extraction::LanguageRegistry,
+    /// Whether a build records the clone fingerprints of callable bodies.
+    pub(crate) clone_bodies: bool,
 }
 
 /// Hints for choosing which files to seal. They carry no occurrence IDs,
@@ -287,6 +289,7 @@ impl TreeSitterExtractor {
     pub fn new() -> Self {
         Self {
             parsers: tracedecay_code_extraction::LanguageRegistry::new(),
+            clone_bodies: true,
         }
     }
 

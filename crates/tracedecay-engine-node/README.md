@@ -42,6 +42,8 @@ run().then(console.log, error => {
 
 Updates build privately over the active sealed generation after the canonical code-index compatibility check. Unchanged snapshot rows reuse their sealed extraction artifacts; the canonical planner decides whether graph and index pages can carry forward or must be rebuilt. This also applies when callers supply all source bodies through `index`. Changed files still parse through the current extraction kernel; the addon does not retain mutable Tree-sitter edit state between jobs.
 
+The addon does not fingerprint function bodies for clone detection, which no query here uses. That saves a quarter or more of the indexing time.
+
 The active store holds one manifest and its bounded physical pack roster. A candidate shares immutable parent payloads, then drops superseded store history before it can replace the active generation. Decoded query state and the sealed store become visible together only after the job's final cancellation check. Failed or cancelled candidates leave the incumbent intact, and closing the engine releases its retained generation and packs.
 
 ## Shared checkout reads

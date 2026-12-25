@@ -186,7 +186,9 @@ pub(crate) fn build_generation(
         None => Ok(MemorySealedPublicationStoreV1::default()),
     }
     .map_err(production_error)?;
-    let mut owner = CodeIndexProductionOwnerV1::new(config, store.clone()).map_err(native_error)?;
+    let mut owner = CodeIndexProductionOwnerV1::new(config, store.clone())
+        .map_err(native_error)?
+        .without_clone_bodies();
     // Captured bytes request extraction, even during a cold fallback. Reuse only
     // rows matched against the decoded seal after the owner's compatibility check.
     let incumbent = if let Some(previous) = previous
