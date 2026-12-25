@@ -105,6 +105,8 @@ const arrows = [
 ] as const;
 
 const editing = 'input, textarea, select, [contenteditable]';
+/** A finger that moves farther than this is dragging, not tapping. */
+const tapSlop = 10;
 
 export function GuidedWalk({
   start, village, plots, graphics, bookmark, exit, visit, inspectable, hasRooms, review, overview = false,
@@ -143,7 +145,9 @@ export function GuidedWalk({
     elapsed: number } | undefined>(undefined);
   const interrupt = useRef<() => void>(() => {});
   // Interrupting a course replaces the frame effect while the pointer is still captured.
-  const drag = useRef<{ id: number; x: number; y: number } | undefined>(undefined);
+  // A press on a name is only a drag once it moves. Until then `name` is set and the press can still open the agent.
+  const drag = useRef<{ id: number; x: number; y: number; name?: boolean } | undefined>(undefined);
+  const draggedName = useRef(false);
   const ownKeys = useRef(new Map<string, Set<string | number>>());
   const keys = held ?? ownKeys;
   // Only the keyboard's own repeat proves that a key is still down after the page around it was replaced.
@@ -303,19 +307,32 @@ export function GuidedWalk({
       return;
     }
     function grab(event: PointerEvent) {
-      if (opening || event.target !== target || event.button !== 0 || drag.current) return;
+      // Names hang over the middle of the street and follow the people in it, so a drag can start on one.
+      const name = event.target !== target && !!(event.target as Element).closest('[data-character]');
+      if (opening || (event.target !== target && !name) || event.button !== 0 || (drag.current && !drag.current.name)) return;
       const panel = target.querySelector<HTMLElement>('.td-symbols');
       if (panel) {
         panel.focus({ preventScroll: true });
         return;
       }
+      drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, name };
+      if (!name) capture(event.pointerId);
+    }
+    function capture(pointerId: number) {
       interrupt.current();
-      target.setPointerCapture(event.pointerId);
-      drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+      target.setPointerCapture(pointerId);
     }
     function turn(event: PointerEvent) {
       const pointer = drag.current;
       if (!pointer || event.pointerId !== pointer.id) return;
+      if (pointer.name) {
+        if (!event.buttons) return release(event);
+        if (Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) <= tapSlop) return;
+        pointer.name = false;
+        draggedName.current = true;
+        target.focus({ preventScroll: true });
+        capture(pointer.id);
+      }
       if (bookmark.free) {
         const { bearing, tilt } = bookmark.free;
         bookmark.free = { ...bookmark.free, bearing: bearing - (event.clientX - pointer.x) * .004,
@@ -338,6 +355,8 @@ export function GuidedWalk({
       paint();
     }
     function release(event: PointerEvent) {
+      // A touch belongs to the name it began on until the walk takes it over. Losing that hold does not end the drag.
+      if (event.type === 'lostpointercapture' && event.target !== target && !drag.current?.name) return;
       if (event.pointerId === drag.current?.id) drag.current = undefined;
     }
     // A brief stop leaves time to read the sign or release forward at the gate.
@@ -630,6 +649,7 @@ export function GuidedWalk({
     }
     target.addEventListener('pointerdown', grab);
     target.addEventListener('pointermove', turn);
+    target.addEventListener('pointerup', release);
     target.addEventListener('pointercancel', release);
     target.addEventListener('lostpointercapture', release);
     suspendWalk.current = suspend;
@@ -639,6 +659,7 @@ export function GuidedWalk({
       syncTravel.current = undefined;
       target.removeEventListener('pointerdown', grab);
       target.removeEventListener('pointermove', turn);
+      target.removeEventListener('pointerup', release);
       target.removeEventListener('pointercancel', release);
       target.removeEventListener('lostpointercapture', release);
     };
@@ -715,7 +736,7 @@ export function GuidedWalk({
     },
     onPointerMove(e) {
       const tap = buttonTap.current;
-      if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 10) buttonTap.current = undefined;
+      if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > tapSlop) buttonTap.current = undefined;
     },
     onPointerCancel() { buttonTap.current = undefined; },
     onPointerUp(e) {
@@ -726,7 +747,7 @@ export function GuidedWalk({
       if (recent.size >= 8) recent.delete(recent.keys().next().value!);
       recent.add(e.pointerId);
       lastRelease.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
-      if (tap?.id === e.pointerId && tap.button === e.currentTarget && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) <= 10)
+      if (tap?.id === e.pointerId && tap.button === e.currentTarget && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) <= tapSlop)
         tap.button.click();
     },
   };
@@ -740,7 +761,7 @@ export function GuidedWalk({
       // A compatibility mouse click has no pointer ID. Only match the last
       // release position until another pointer goes down.
       if (!native.sourceCapabilities?.firesTouchEvents || !last ||
-        Math.hypot(event.clientX - last.x, event.clientY - last.y) > 10) return false;
+        Math.hypot(event.clientX - last.x, event.clientY - last.y) > tapSlop) return false;
       id = last.id;
     }
     if (last?.id === id) lastRelease.current = undefined;
@@ -762,9 +783,11 @@ export function GuidedWalk({
         buttonTap.current = undefined;
         lastRelease.current = undefined;
         releasedTaps.current.delete(e.pointerId);
+        draggedName.current = false;
       }}
       onClickCapture={e => {
-        if ((e.detail && consumeRelease(e.nativeEvent)) || (opening && (e.target as Element).closest('[aria-disabled]')!.getAttribute('aria-disabled') === 'true')) {
+        const dragged = !!e.detail && draggedName.current && !!(e.target as Element).closest('[data-character]');
+        if (dragged || (e.detail && consumeRelease(e.nativeEvent)) || (opening && (e.target as Element).closest('[aria-disabled]')!.getAttribute('aria-disabled') === 'true')) {
           e.preventDefault();
           e.stopPropagation();
           return;

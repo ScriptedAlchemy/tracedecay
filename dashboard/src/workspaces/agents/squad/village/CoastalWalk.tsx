@@ -261,6 +261,17 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     const { bookmark: { pose }, lane } = location;
     return before ? { departure: pose && { pose, ...(lane && { lane }) }, moved: true } : { departure: arrival, moved: false };
   });
+  // T3 empties the project list of a page it is about to replace. The gates go at once. The walker keeps
+  // standing on the road to one, and the next page starts from there.
+  const listed = !!projectTravel;
+  const [wasListed, setListed] = useState(listed);
+  if (listed !== wasListed) {
+    setListed(listed);
+    const { pose, look, free } = location.bookmark;
+    const site = underfoot.current.find(site => site.key === pose?.path);
+    if (!listed && pose && (site?.project || site?.region))
+      setLocation({ ...location, ...onward({ ...roadPosition(pose, site), look, free }) });
+  }
   // A host lists the next project's neighbors in a layout effect, after the first render that names it.
   // Settle in the update that follows, before anything is painted, so no building is torn down between them.
   const [landed, land] = useScopedState(scope, before => before === undefined);
