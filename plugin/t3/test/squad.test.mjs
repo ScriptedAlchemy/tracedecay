@@ -645,7 +645,7 @@ function workerStore() {
 }
 
 /** Counts whole reads of a thread. Each asks for the thread itself once, unlike the question whether it is running. */
-const counted = (reads, projectId = 'project') => id => {
+const countingReads = (reads, projectId = 'project') => id => {
   const source = sourceFor(id, {}, false, false, { scope: { projectId } });
   return { ...source, query: query => { if (query.kind === 'thread') reads.push(id); return source.query(query); } };
 };
@@ -700,7 +700,7 @@ test('an interrupted scan withholds the cursor and continues after the last save
   const store = workerStore();
   const ids = Array.from({ length: 130 }, (_, i) => 'thread-' + i).sort();
   const reads = [];
-  const threadSource = counted(reads);
+  const threadSource = countingReads(reads);
   await store.run(ids, 1, { threadSource });
   assert.equal(checkpointOf(store).cursor, null);
   const done = threadKeys(store).map(key => key.slice('thread/'.length));
@@ -731,7 +731,7 @@ test('nobody reads the roster, so 100 changes read no thread, and the next reade
   const scope = projectKey({ environmentId: 'environment', projectId: 'project' });
   demandFor(scope).until = -Infinity;
   const states = [];
-  const done = store.run(ids, undefined, { unread: true, threadSource: counted(reads), window, wakes: Array(100).fill(false),
+  const done = store.run(ids, undefined, { unread: true, threadSource: countingReads(reads), window, wakes: Array(100).fill(false),
     onReady: async () => { states.push((await readSquadPage(store)).state); } });
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.deepEqual(reads, []);
@@ -760,13 +760,13 @@ test('rows saved by version 42 stay, and only what changed since is read again',
   const v42 = { type, cache, rowFormat: format, cursor, watermark };
   assert.deepEqual(checkpointOf(store), v42, 'a finished checkpoint has not changed its shape');
   const reads = [], window = at => ({ cursor: 'checkpoint-2', completeness: 'complete', items: at === 'checkpoint-1' ? [changed(ids[3])] : [] });
-  await store.run(ids, undefined, { threadSource: counted(reads), window });
+  await store.run(ids, undefined, { threadSource: countingReads(reads), window });
   assert.deepEqual(reads, [ids[3]]);
   // It stopped in its first scan. The rows stay readable, and the scan starts over because nothing says how far it got.
   reads.length = 0;
   store.records.set('checkpoint', { ...v42, cursor: null });
   let first;
-  await store.run(ids, undefined, { threadSource: counted(reads), onWindow: async () => { first ??= await readSquadPage(store); } });
+  await store.run(ids, undefined, { threadSource: countingReads(reads), onWindow: async () => { first ??= await readSquadPage(store); } });
   assert.notEqual(first.state, 'ready');
   assert.ok(first.threads.length > 0);
   assert.deepEqual(reads, ids);
@@ -786,14 +786,14 @@ test('a reader who leaves during a scan stops it, and the next one continues it'
         Effect.runSync(askRoster(scope, Infinity));
       }, 200);
     }
-    return counted(reads, 'leaves')(id);
+    return countingReads(reads, 'leaves')(id);
   };
   await store.run(ids, undefined, { projectId: 'leaves', threadSource });
   assert.deepEqual(paused, { reads: 41, cursor: null, rows: 41 }, 'nothing is read while nobody asks');
   assert.deepEqual(reads, ids, 'every thread once');
   assert.equal(checkpointOf(store).cursor, 'checkpoint-1');
   const whole = workerStore();
-  await whole.run(ids, undefined, { projectId: 'leaves', threadSource: counted([], 'leaves') });
+  await whole.run(ids, undefined, { projectId: 'leaves', threadSource: countingReads([], 'leaves') });
   assert.deepEqual([...store.records].filter(([key]) => key !== 'checkpoint').sort(), [...whole.records].filter(([key]) => key !== 'checkpoint').sort());
 });
 
@@ -803,7 +803,7 @@ test('two readers wait for their own threads, which come before the rest of a sc
   const store = workerStore(), reads = [], answers = [];
   const ask = id => Effect.runPromise(awaitRoster(scope, [id], 10_000)).then(current => answers.push([id, current, store.records.has('thread/' + id), reads.length]));
   const asked = [ask('thread-120'), ask('thread-100')];
-  await store.run(ids, undefined, { projectId: 'two-readers', threadSource: counted(reads, 'two-readers') });
+  await store.run(ids, undefined, { projectId: 'two-readers', threadSource: countingReads(reads, 'two-readers') });
   await Promise.all(asked);
   assert.deepEqual(reads.slice(0, 2).sort(), ['thread-100', 'thread-120']);
   assert.deepEqual([...reads].sort(), ids, 'and each is still read once');
@@ -831,7 +831,7 @@ test('a reader who waits for an unreadable thread does not keep the worker busy'
 test('running threads are read before the others', async () => {
   const ids = ['a', 'b', 'c', 'd'], store = workerStore(), reads = [];
   const threadSource = id => {
-    const source = counted(reads)(id);
+    const source = countingReads(reads)(id);
     return id !== 'c' ? source : { ...source, query: query => query.kind === 'run' && query.activeOnly && query.revision === undefined
       ? Effect.succeed({ items: [{ id: 'run', runId: 'run', characters: 2 }], revision: 'core:2:1', watermark: 1, nextCursor: null, completeness: 'complete' }) : source.query(query) };
   };
@@ -857,7 +857,7 @@ test('a scan starts over when T3 deleted the changes it still owed', async () =>
     const reads = [];
     // The worker asks for the present first, and then whether the unfinished scan can go on.
     const window = cursor => ({ cursor: 'checkpoint-9', completeness: cursor === 'checkpoint-9' ? 'complete' : 'resync-required', items: [] });
-    await store.run(ids, undefined, { window, threadSource: counted(reads),
+    await store.run(ids, undefined, { window, threadSource: countingReads(reads),
       ...(lost === 'stale' && { failures: { readChanges: [undefined, 'stale'] } }) });
     assert.deepEqual(reads, ids);
     assert.equal(checkpointOf(store).cursor, 'checkpoint-9');
