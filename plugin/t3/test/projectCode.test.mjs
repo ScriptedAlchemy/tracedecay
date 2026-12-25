@@ -567,6 +567,42 @@ test('multiword search samples a late file with every word before files that dec
   assert.ok(search.coverage.limitations.some(text => text.startsWith('5 of 261 source files matching the query')));
 });
 
+test('a search parses only files that can match and resumes a scan that was stopped', async t => {
+  const { root, reader, run } = await fixture(t);
+  await Promise.all(Array.from({ length: 600 }, (_, i) =>
+    writeFile(join(root, 'a' + String(i).padStart(3, '0') + '.ts'), '// bundle\nexport const entry' + i + ' = 1;\n')));
+  await Promise.all(Array.from({ length: 300 }, (_, i) =>
+    writeFile(join(root, 'b' + i + '.ts'), '// release bundle\nexport const other' + i + ' = 1;\n')));
+  await writeFile(join(root, 'zz.ts'), 'export class SignedBundleRelease {}\n');
+  const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
+  const discover = CodeEngine.prototype.declarationNames;
+  const batches = [];
+  let stopAt = Infinity;
+  t.mock.method(CodeEngine.prototype, 'declarationNames', function (rows) {
+    if (batches.length === stopAt) return Promise.reject(new Error('stopped'));
+    batches.push(rows.map(row => row.path));
+    return discover.call(this, rows);
+  });
+  // A name with both words can only come from a file with both words.
+  const both = await run({ operation: 'search', text: 'bundle release' });
+  assert.equal(names(both)[0], 'SignedBundleRelease');
+  assert.equal(batches.flat().length, 301);
+  assert.ok(batches.flat().every(path => !path.startsWith('a')));
+
+  const single = { operation: 'search', text: 'bundle' };
+  stopAt = batches.length + 1;
+  assert.deepEqual(await reader.query(null, { projectCode: single }), { state: 'unavailable' });
+  const parsed = batches.at(-1).length;
+  assert.equal(parsed, 512);
+  stopAt = Infinity;
+  batches.length = 0;
+  assert.deepEqual(names(await run(single)), ['SignedBundleRelease']);
+  // 901 files mention the word. Neither the first search's files nor the finished batch are parsed again.
+  const again = batches.flat();
+  assert.equal(new Set(again).size, again.length);
+  assert.ok(again.length <= 901 - parsed, `parsed ${again.length} files again`);
+});
+
 test('a search that runs out of time is reported as incomplete or as a timeout', async t => {
   const { root, git } = await fixture(t);
   await Promise.all(Array.from({ length: 260 }, (_, i) =>

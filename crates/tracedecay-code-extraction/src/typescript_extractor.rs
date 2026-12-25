@@ -58,6 +58,8 @@ struct ExtractionState<'s> {
     timestamp: u64,
     /// Whether the current declaration is inside an `export_statement`.
     in_export: bool,
+    /// Whether the caller reads call sites as well as declarations.
+    calls: bool,
 }
 
 struct ValueUse<'s> {
@@ -68,7 +70,7 @@ struct ValueUse<'s> {
 }
 
 impl<'s> ExtractionState<'s> {
-    fn new(file_path: &str, source: &'s str) -> Self {
+    fn new(file_path: &str, source: &'s str, tree: &'s Tree) -> Self {
         let timestamp = crate::common::unix_timestamp_secs();
         Self {
             nodes: Vec::new(),
@@ -78,12 +80,13 @@ impl<'s> ExtractionState<'s> {
             errors: Vec::new(),
             imports: Vec::new(),
             typescript_types: Vec::new(),
-            receivers: receiver_types::ReceiverLookup::default(),
+            receivers: receiver_types::ReceiverLookup::new(tree.root_node()),
             node_stack: Vec::new(),
             file_path: file_path.to_string(),
             source: source.as_bytes(),
             timestamp,
             in_export: false,
+            calls: true,
         }
     }
 
@@ -203,7 +206,26 @@ impl TypeScriptExtractor {
             return full;
         }
         let start = Instant::now();
-        let mut state = ExtractionState::new(file_path, source);
+        let (state, metrics) = Self::visit_document(file_path, source, tree, scope, true);
+        crate::parsed_extraction::ParsedExtractionArtifactV1::complete(
+            Self::build_artifact(state, start),
+            scope,
+            metrics,
+        )
+    }
+
+    fn visit_document<'s>(
+        file_path: &str,
+        source: &'s str,
+        tree: &'s Tree,
+        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
+        calls: bool,
+    ) -> (
+        ExtractionState<'s>,
+        crate::parsed_extraction::ParsedTraversalMetrics,
+    ) {
+        let mut state = ExtractionState::new(file_path, source, tree);
+        state.calls = calls;
 
         let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
         let file_node_id = file_node.id.clone();
@@ -219,12 +241,7 @@ impl TypeScriptExtractor {
 
         state.node_stack.pop();
         state.resolve_value_uses(&file_node_id);
-
-        crate::parsed_extraction::ParsedExtractionArtifactV1::complete(
-            Self::build_artifact(state, start),
-            scope,
-            metrics,
-        )
+        (state, metrics)
     }
 
     fn node_name(state: &ExtractionState<'_>, node: TsNode<'_>) -> String {
@@ -375,7 +392,11 @@ impl TypeScriptExtractor {
         );
         let before = state.unresolved_refs.len();
         let before_values = state.value_uses.len();
+        // These calls decide whether the owner exists, so a declaration walk
+        // reads them too.
+        let calls = std::mem::replace(&mut state.calls, true);
         Self::extract_owned_call_sites(state, statement, &owner.id);
+        state.calls = calls;
         if state.unresolved_refs.len() > before || state.value_uses.len() > before_values {
             state.nodes.push(owner);
             state.edges.push(contains);
@@ -1770,6 +1791,9 @@ impl TypeScriptExtractor {
     /// enclosing symbol. A JSX element naming a component (`<Card />`,
     /// `<Layout.Header>`) renders, and so calls, that component.
     fn extract_call_sites<'t>(state: &mut ExtractionState<'t>, node: TsNode<'t>, fn_node_id: &str) {
+        if !state.calls {
+            return;
+        }
         let mut lookup = std::mem::take(&mut state.receivers);
         Self::extract_call_sites_with_lookup(state, node, fn_node_id, &mut lookup);
         state.receivers = lookup;
@@ -1862,6 +1886,9 @@ impl TypeScriptExtractor {
         scope: TsNode<'t>,
         owner_id: &str,
     ) {
+        if !state.calls {
+            return;
+        }
         Self::extract_call_sites(state, scope, owner_id);
         Self::suppress_shadowed_calls(state, scope, owner_id);
     }
@@ -2183,12 +2210,55 @@ impl crate::LanguageExtractor for TypeScriptExtractor {
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
         TypeScriptExtractor::extract_tree_artifact(file_path, source, tree, scope)
     }
+
+    fn extract_declarations(&self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
+        let extension = file_path.rsplit('.').next().unwrap_or("ts");
+        let Ok(tree) = Self::parse_source(source, extension) else {
+            return self.extract_document(file_path, source, false);
+        };
+        let start = Instant::now();
+        let scope = crate::parsed_extraction::ParsedExtractionScope::FullDocument;
+        let (state, _) = Self::visit_document(file_path, source, &tree, scope, false);
+        Self::build_artifact(state, start)
+    }
 }
 
 #[cfg(test)]
 mod value_use_tests {
     use super::*;
     use crate::LanguageExtractor;
+
+    #[test]
+    fn a_declaration_walk_finds_every_declaration_and_records_no_calls() {
+        let source = r#"
+import { run } from './run';
+export const schema = z.object({ id: z.string() });
+export class Store { read(id: string): Row { return this.rows.get(id); } rows = new Map(); }
+export function outer() { function inner() { run(); } return inner(); }
+interface Row { id: string; load(): void }
+namespace Inner { run(); export const nested = () => run(); }
+describe('a suite', () => { it('a case', () => { run(schema); }); });
+run(schema);
+"#;
+        let names = |artifact: ExtractionArtifactV1| {
+            artifact
+                .result
+                .nodes
+                .into_iter()
+                .map(|node| (node.kind, node.name, node.start_line))
+                .collect::<Vec<_>>()
+        };
+        let walked = TypeScriptExtractor.extract_declarations("a.ts", source);
+        let full = TypeScriptExtractor.extract_artifact("a.ts", source);
+        let calls = |artifact: &ExtractionArtifactV1| artifact.result.unresolved_refs.len();
+        assert!(calls(&walked) < calls(&full));
+        assert!(walked.clone_bodies.is_empty() && !full.clone_bodies.is_empty());
+        let mut walked = names(walked);
+        walked.sort_by(|a, b| (a.2, &a.1).cmp(&(b.2, &b.1)));
+        let mut full = names(full);
+        full.sort_by(|a, b| (a.2, &a.1).cmp(&(b.2, &b.1)));
+        assert_eq!(walked, full);
+    }
 
     #[test]
     fn callbacks_and_dispatch_tables_are_uses_without_call_claims() {
