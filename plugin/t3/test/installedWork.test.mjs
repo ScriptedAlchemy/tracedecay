@@ -76,6 +76,7 @@ const expected = {
 
 // T3 admits one plugin host per process. Set TOUCH=1 for the phone view.
 const width = process.env.TOUCH ? 460 : 1280;
+const playerTitle = 'Agent tests running the complete integration suite for the current checkout';
 // The panel's own thread, `tests`, is the player. Every other thread is a resident.
 test(`each recorded activity plays at its thread’s last known file at ${width} px`, { skip, timeout: 420_000 }, async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'td-work-')));
@@ -98,7 +99,7 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
     yield* host.createProjectAt(projectId, root);
     const sink = yield* host.Sink.EventSinkV2;
     for (const [threadId, events] of Object.entries(work))
-      yield* sink.write({ events: [host.threadCreated({ projectId, threadId }, { title: 'Agent ' + threadId,
+      yield* sink.write({ events: [host.threadCreated({ projectId, threadId }, { title: threadId === 'tests' ? playerTitle : 'Agent ' + threadId,
         // T3 lets a panel read the edits of its own thread and of the work it delegated.
         ...(['parcel', 'packs'].includes(threadId) && { createdBy: 'agent', creationSource: 'mcp', forkedFrom: { type: 'node', nodeId: 'task-' + threadId },
           lineage: { parentThreadId: 'tests', relationshipToParent: 'subagent', rootThreadId: 'tests' } }) }), ...events] });
@@ -185,9 +186,15 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
         const { buttons, labels } = await walk.evaluate(root => {
           const boxes = selector => [...root.querySelectorAll(selector)].filter(node => node.checkVisibility())
             .map(node => ({ name: node.innerText, ...node.getBoundingClientRect().toJSON() }));
-          return { buttons: boxes('.td-walk-sign button, .td-symbol-open, .td-walk-enter'), labels: boxes('[data-character]') };
+          return { buttons: boxes('.td-walk-sign button, .td-symbol-open, .td-walk-enter, .td-walk-dock button'),
+            labels: boxes('[data-character]') };
         });
-        assert.ok(await walk.locator('[data-character="traveller"]').isVisible(), `missing player at ${width}px`);
+        const player = walk.locator('[data-character="traveller"]');
+        assert.ok(await player.isVisible(), `missing player at ${width}px`);
+        assert.ok((await player.getAttribute('aria-label')).includes(playerTitle));
+        const lines = await player.locator('[data-character-name]').evaluate(name =>
+          name.getBoundingClientRect().height / parseFloat(getComputedStyle(name).lineHeight));
+        assert.ok(lines > 0 && lines <= 2.1, `player name takes ${lines} lines at ${width}px`);
         assert.ok(buttons.some(button => button.name === 'Return to square'));
         for (const label of labels) for (const button of buttons)
           assert.ok(label.right <= button.left || button.right <= label.left || label.bottom <= button.top || button.bottom <= label.top,

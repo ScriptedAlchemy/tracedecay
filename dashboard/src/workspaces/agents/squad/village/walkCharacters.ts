@@ -27,7 +27,8 @@ const livelyRange = 22;
 const workReach = 1.4;
 /** Panels over the street that a name must not cover. */
 // Narrow layouts use display: contents for the navigation row. Measure the actual targets.
-const panels = '.td-coast-card, .td-walk-action, .td-walk-work, .td-walk-sign :is(button, select), .td-walk-actions button, .td-symbol-open, .td-walk-enter';
+const panels = '.td-coast-card, .td-walk-action, .td-walk-work, .td-walk-sign :is(button, select), ' +
+  '.td-walk-actions button, .td-symbol-open, .td-walk-enter, .td-walk-dock, .td-walk-views';
 
 export function walkCharacters(
   scene: T.Scene,
@@ -209,7 +210,10 @@ export function walkCharacters(
       const { offsetWidth: width, offsetHeight: height } = button;
       return { left: Math.min(Math.max(0, x * frame.clientWidth - width / 2), frame.clientWidth - width), bottom: y * frame.clientHeight, width, height };
     });
-    const obstacles = Array.from(viewport!.querySelectorAll(panels), panel => {
+    const targets = Array.from(viewport!.querySelectorAll(panels));
+    const observations = viewport!.closest('.td-squad')?.querySelector('.td-squad-status .td-squad-coverage');
+    if (observations) targets.push(observations);
+    const obstacles = targets.map(panel => {
       const { left, bottom, width, height } = panel.getBoundingClientRect();
       return { left: left - origin.left, bottom: bottom - origin.top, width, height };
     }).filter(panel => panel.width && panel.height);

@@ -69,7 +69,7 @@ it('raises the label of the thread behind when two stand at one door', () => {
   expect(labels[1]!.style.top).toBe(before);
   expect(labels[1]!.hidden).toBe(false);
   // A file card, or the note of what the player just sent, hides a name that would lie on it.
-  for (const name of ['td-coast-card', 'td-walk-action', 'td-symbol-open', 'td-walk-enter']) {
+  for (const name of ['td-coast-card', 'td-walk-action', 'td-symbol-open', 'td-walk-enter', 'td-walk-dock', 'td-walk-views']) {
     const panel = document.createElement('section');
     panel.className = name;
     panel.getBoundingClientRect = () => ({ left: 300, bottom: 800, width: 400, height: 800 }) as DOMRect;

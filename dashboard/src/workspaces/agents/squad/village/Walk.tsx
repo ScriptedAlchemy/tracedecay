@@ -886,7 +886,7 @@ export function GuidedWalk({
               (matches ? ` · Last search matched ${matches} files. A sign marks each one on the loaded streets.` : '')}
           aria-label={'Visit ' + name + ' · ' + (!role.startsWith('file-') ? role : visit?.path === undefined ? 'doorstep' : 'file gate') + ' · ' + threadId}
           onClick={() => visitResident(actorId)}>
-          {action && 'You · '}{name}
+          <span data-character-name>{action && 'You · '}{name}</span>
           {visit && <small data-inferred style={{ display: 'none' }}>Inferred travel</small>}
           {status !== 'unknown' && !(status === 'active' && doing.length) && <small>{requests > 0 ? requests + (requests === 1 ? ' request' : ' requests') :
             residentStatusLabels[status]}</small>}

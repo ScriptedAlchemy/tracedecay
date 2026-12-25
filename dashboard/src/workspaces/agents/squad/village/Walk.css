@@ -113,7 +113,10 @@
 .td-walk [data-character][data-status='stopped'] small { color: #ffc98a; }
 .td-walk button[data-character] small[data-work] {
   color: #fff3d6;
-  /* Give short activities a second line while keeping long file names bounded. */
+}
+/* Keep names and work readable without letting one long title fill the street. */
+.td-walk button[data-character] [data-character-name],
+.td-walk button[data-character] small[data-work] {
   white-space: normal;
   overflow-wrap: anywhere;
   display: -webkit-box;

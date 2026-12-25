@@ -31,7 +31,9 @@ export function placeLabels(boxes: readonly LabelBox[], panels: readonly LabelBo
   const rises = labelRises(boxes, panels);
   const positions = boxes.map((box, i) => {
     const rise = rises[i];
-    return rise === undefined ? undefined : { ...box, bottom: box.bottom - rise };
+    // A tall stack can put the player far above their figure. Try the sides too.
+    if (rise === undefined || box.bottom - rise < box.height || (i === player && rise > box.height)) return undefined;
+    return { ...box, bottom: box.bottom - rise };
   });
   const occupied = [...panels, ...positions.filter(box => box !== undefined)];
   const missing = boxes.map((_, i) => i).filter(i => !positions[i]);

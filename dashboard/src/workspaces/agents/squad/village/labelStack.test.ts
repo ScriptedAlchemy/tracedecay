@@ -48,3 +48,12 @@ it.each([320, 360, 390, 460])('finds room beside a busy door at %ipx without cov
   expect(name!.left).toBeGreaterThanOrEqual(0);
   expect(name!.left + name!.width).toBeLessThanOrEqual(width);
 });
+
+it('keeps the player beside a tall resident instead of above the whole stack', () => {
+  const player = { left: 115, bottom: 300, width: 90, height: 45 };
+  const busy = { ...player, bottom: 310, height: 160 };
+  const controls = [{ left: 0, bottom: 400, width: 320, height: 88 }];
+  const [name] = placeLabels([player, busy], controls, 320, 400, 0);
+  expect(name!.bottom).toBe(player.bottom);
+  expect(Math.abs(name!.left - player.left)).toBe(player.width + 2);
+});
