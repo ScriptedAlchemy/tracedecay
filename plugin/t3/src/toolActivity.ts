@@ -5,6 +5,7 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import { commandKind } from '../../../dashboard/src/workspaces/agents/squad/commandKind.ts';
 import type { ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { recordReader } from './recordReader.ts';
 
 const item = Schema.Struct({
   id: Schema.String,
@@ -94,9 +95,11 @@ export const toolActivity = Effect.fn('TraceDecay.toolActivity')(function* (
   }
   if (query.success.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
   if (query.success.nextCursor) gaps.add('Some active tools have no detail.');
-  for (const row of query.success.items) {
-    if (row.characters > 8192) continue;
-    const body = yield* source.readRecord({ kind: 'turn-item', id: row.id, revision, offset: 0, limit: 8192 });
+  const rows = query.success.items.filter(row => row.characters <= 8192);
+  const records = recordReader(source, 'turn-item', revision);
+  records.want(rows.map(row => row.id));
+  for (const row of rows) {
+    const body = yield* records.read(row.id, 0, 8192);
     if (body.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
     if (body.nextOffset !== null) continue;
     const parsed = decode(body.json);
