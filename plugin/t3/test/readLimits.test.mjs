@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import * as Deferred from 'effect/Deferred';
+import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Fiber from 'effect/Fiber';
@@ -14,7 +15,7 @@ import { createReader, createWorker } from '../engine.mjs';
 import { deadlineState } from '../src/core/deadline.ts';
 import { makeReads, ReaderBusy, standaloneReads, workerReads } from '../src/core/readLimits.ts';
 import { checkoutIdentity } from '../src/core/standaloneIdentity.ts';
-import { acquireQueryReader, openStandaloneQuerySession } from '../src/core/standaloneQuerySession.ts';
+import { acquireQueryReader, openStandaloneQuerySession, readerIdleTime } from '../src/core/standaloneQuerySession.ts';
 
 const require = createRequire(import.meta.url);
 const input = { path: 'lib.rs', symbol: 'target' };
@@ -183,4 +184,29 @@ test('a standalone deadline above the worker default is not cut short, and later
     assert.equal((yield* Fiber.join(first)).state, 'ready');
     assert.deepEqual([(yield* Fiber.join(second)).reused, api.log], [true, ['index']]);
   })));
+});
+
+test('an idle session frees its index, and the next query opens a new reader', async t => {
+  const { root, adapter, api, project } = await fixture(t);
+  const { checkoutId } = await Effect.runPromise(checkoutIdentity(root));
+  const reads = makeReads(standaloneReads);
+  const idle = Duration.toMillis(readerIdleTime);
+  const freed = ['index', 'cancel', 'close'];
+  await timed(Effect.scoped(Effect.gen(function* () {
+    const use = yield* openStandaloneQuerySession({ root, reads, open: () => Effect.map(
+      acquireQueryReader(() => createReader(project, adapter), () => new Error('unavailable')),
+      query => ({ checkoutId, query })) });
+    const ask = use(({ query }) => query(input));
+    assert.equal((yield* ask).state, 'ready');
+    // A query restarts the idle time.
+    yield* TestClock.adjust(idle - 1);
+    assert.equal((yield* ask).reused, true);
+    yield* TestClock.adjust(idle - 1);
+    assert.deepEqual(api.log, ['index']);
+    yield* TestClock.adjust(1);
+    assert.deepEqual(api.log, freed);
+    assert.equal((yield* ask).state, 'ready');
+    assert.deepEqual(api.log, [...freed, 'index']);
+  })));
+  assert.deepEqual(api.log, [...freed, ...freed]);
 });

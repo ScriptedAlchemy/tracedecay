@@ -498,6 +498,11 @@ active read releases the reader. The next query can open another one for the
 same checkout. Restart the server if the repository at that path is replaced.
 The server closes the reader on exit.
 
+After 15 minutes without a query the server closes the reader and frees its
+index. The next query opens another one and indexes again, so it takes as long
+as the first. Until a graph query runs, `freshness` reports `index.state:
+"unindexed"` again.
+
 ### Read within an Effect scope
 
 Pass your checkout root and cancellation signal to `readCheckout`.
