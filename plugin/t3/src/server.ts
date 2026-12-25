@@ -286,7 +286,9 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     const { record } = known ? yield* storage.read(collection.localId, PREFIX + threadId) : { record: null };
     const previous = record && (yield* decodeThread(record.value));
     if (previous) {
-      const carried = { ...previous, gaps: [...new Set([...previous.gaps, unreadGap])] };
+      // A newer compaction may have replaced this status while the read was unavailable.
+      const { compaction: _lastCompaction, ...knownActivity } = previous;
+      const carried = { ...knownActivity, gaps: [...new Set([...previous.gaps, unreadGap])] };
       return savedFormat === rowFormat ? encodeThread(carried) : bounded(withoutAttribution(carried));
     }
     return encodeThread({

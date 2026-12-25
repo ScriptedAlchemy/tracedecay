@@ -32,6 +32,9 @@ async function transferredThread() {
     Story.when(Thread.create(threadId)),
     Story.when(Thread.send(threadId, 'first')),
     Story.turnStarts(threadId, 'first', { provider: first }),
+    Story.emit(Provider.turnItem(threadId, {
+      id: 'compact-before-switch', type: 'compaction', status: 'completed', driver: null, summary: 'private summary',
+    })),
     edit('replaced'),
     Story.when(Thread.restart(threadId, 'second', { modelSelection: selection(shadow) })),
     Story.turnInterrupts(threadId, { provider: first }),
@@ -61,12 +64,14 @@ test('a worker that was stopped during provider transfers names the earlier prov
       const deadline = performance.now() + 30_000;
       while (true) {
         const { outcome } = yield* host.readRoster();
-        const actor = outcome.threads?.find(row => row.threadId === threadId)?.actors
+        const thread = outcome.threads?.find(row => row.threadId === threadId);
+        const actor = thread?.actors
           .find(row => row.id === threadKey(threadId));
         const files = actor?.files?.filter(row => row.kind === 'file_change') ?? [];
         if (outcome.status === 'complete' && actor?.provider === provider && files.length === count) {
-          assert.doesNotMatch(JSON.stringify(outcome), /private patch/);
-          return { actor, files: new Map(files.map(row => [row.path, row])) };
+          assert.doesNotMatch(JSON.stringify(outcome), /private patch|private summary/);
+          assert.equal(thread.compaction?.status, 'completed');
+          return { actor, compaction: thread.compaction, files: new Map(files.map(row => [row.path, row])) };
         }
         if (performance.now() > deadline) assert.fail('The roster never showed the edits: ' + JSON.stringify(outcome).slice(0, 2000));
         yield* Effect.sleep('50 millis');
@@ -81,15 +86,18 @@ test('a worker that was stopped during provider transfers names the earlier prov
       yield* write(events.slice(0, transfer));
       return yield* edits(1, primary);
     }));
+    assert.equal(before.compaction.provider, primary);
     assert.ok(!Object.hasOwn(before.files.get('src/replaced.ts'), 'provider'));
 
     // T3 can stop after it records the transfer and before the new provider does any work.
     await host.run(write(events.slice(transfer, resumed)), host.infrastructure);
     const interrupted = await host.run(edits(1, shadow));
+    assert.equal(interrupted.compaction.provider, undefined);
     assert.equal(interrupted.files.get('src/replaced.ts').provider, null);
 
     await host.run(write(events.slice(resumed)), host.infrastructure);
-    const { files } = await host.run(edits(3, primary));
+    const { files, compaction } = await host.run(edits(3, primary));
+    assert.deepEqual(compaction, interrupted.compaction, 'returning to the account does not prove the original attempt');
     // T3 kept the run but replaced this attempt, and its evidence does not say which account the attempt used.
     assert.equal(files.get('src/replaced.ts').provider, null);
     assert.equal(files.get('src/transferred.ts').provider, shadow);

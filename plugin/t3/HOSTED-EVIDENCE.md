@@ -159,7 +159,11 @@ T3's recorded provider transcripts through T3's own adapters. It then
 reads them through the project worker. CI runs it against the built plugin
 and again against the installed package. No live provider is contacted. The
 roster status must match the newest canonical compaction row, and no provider
-summary text may appear in derived records.
+summary text may appear in derived records. The panel names the current provider
+only when the change history places the run and item after the last provider
+switch. A restart can reuse a run ID. If the history is incomplete or tied
+items disagree on attribution, the provider stays unconfirmed. An unreadable
+thread shows no compaction status until its next successful read.
 
 | Provider | Recorded inputs | Roster result |
 | --- | --- | --- |

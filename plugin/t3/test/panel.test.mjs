@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
+import { unreadGap } from '../src/projection.ts';
 import { currentFixtureHost } from './fixtureHost.mjs';
 import { openPanel, openTools } from './openPanel.mjs';
 
@@ -29,7 +30,7 @@ async function openWorkspace(t, locale) {
 test('emitted workspace panel retries an uncertain decision with its original command and loses stale access',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
     const { page, remote, errors } = await openWorkspace(t);
-    await page.evaluate(async () => {
+    await page.evaluate(async unread => {
       const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
       window.saves = [];
       window.opened = [];
@@ -92,12 +93,13 @@ test('emitted workspace panel retries an uncertain decision with its original co
             return { ok: false, code: 'unavailable', retryable: true };
           if (operation.localId === 'squad' && window.state === 'retrying')
             return { ok: true, value: { revision: 1, state: 'retrying', next: null, threads: [] } };
-          if (operation.localId === 'squad' && input.knownRevision === 1)
-            return { ok: true, value: { revision: 1, state: 'unchanged', next: null, threads: [] } };
+          const rosterRevision = window.rosterRevision ?? 1;
+          if (operation.localId === 'squad' && input.knownRevision === rosterRevision)
+            return { ok: true, value: { revision: rosterRevision, state: 'unchanged', next: null, threads: [] } };
           if (operation.localId === 'squad') return { ok: true, value: {
-            revision: 1, state: 'ready', next: null, threads: [{
-              type: 'thread', threadId: 'thread', revision: 'opaque', watermark: 1, gaps: [], operations: [],
-              compaction: { status: 'interrupted', updatedAt: '2026-12-12T00:02:00.000Z' },
+            revision: rosterRevision, state: 'ready', next: null, threads: [{
+              type: 'thread', threadId: 'thread', revision: 'opaque', watermark: 1, gaps: window.state === 'unread' ? [unread] : [], operations: [],
+              compaction: { ...(rosterRevision > 1 && { provider: 'codex' }), status: 'interrupted', updatedAt: '2026-12-12T00:02:00.000Z' },
               requests: [{ kind: 'command', reason: 'Check the proposal', owner: { ...scope, requestId: 'proposal' },
                 implicated: { actorId: JSON.stringify(['thread','thread']), precision: 'exact' }, response: { type: 'live' } }],
               actors: [{ id: JSON.stringify(['thread','thread']), name: 'Scout', provider: 'codex', status: 'running', parentId: null,
@@ -142,7 +144,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
           },
         },
       });
-    });
+    }, unreadGap);
     const button = name => page.getByRole('button', { name, exact: true });
     await button('Requests').waitFor();
     const tools = page.locator('details.td-world-tools');
@@ -390,6 +392,16 @@ test('emitted workspace panel retries an uncertain decision with its original co
     await button('Requests').click();
     const openRequest = page.getByRole('button', { name: 'Open request' });
     const change = state => page.evaluate(state => { window.state = state; window.refresh(); }, state);
+    assert.match(await compaction.textContent(), /Provider unconfirmed/);
+    const refreshRoster = state => page.evaluate(state => {
+      window.rosterRevision = (window.rosterRevision ?? 1) + 1;
+      window.state = state;
+      window.refresh();
+    }, state);
+    await refreshRoster('unread');
+    await compaction.waitFor({ state: 'detached' });
+    await refreshRoster('ready');
+    await compaction.filter({ hasText: 'codex' }).waitFor();
     for (const state of ['retrying', 'offline']) {
       await openRequest.waitFor();
       await change(state);

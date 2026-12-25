@@ -111,6 +111,8 @@ export const ThreadSummary = Schema.Struct({
   operations: Schema.Array(operation),
   compaction: Schema.optionalKey(Schema.Struct({
     status: OrchestrationV2TurnItemStatus, updatedAt: IsoDateTime,
+    /** Absent when the event history cannot establish the provider. */
+    provider: Schema.optionalKey(Schema.String),
   })),
   requests: Schema.Array(request),
   deliveries: Schema.optionalKey(Schema.Array(Schema.Struct({
@@ -127,7 +129,7 @@ const ReplayGap = Schema.Struct({ afterSequence: sequence, throughSequence: sequ
 export type ReplayGap = typeof ReplayGap.Type;
 
 /** Raise this when saved rows need a rebuild. The worker's version would also delete its cache. */
-export const rowFormat = 1;
+export const rowFormat = 2;
 export const Checkpoint = Schema.Struct({
   type: Schema.Literal('checkpoint'),
   cache: Schema.String,

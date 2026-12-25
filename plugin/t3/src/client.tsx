@@ -17,7 +17,7 @@ import type { ProjectSnapshot } from './loom/project.ts';
 import { ImpactPanel } from './ImpactPanel.tsx';
 import { SummaryPanel } from './SummaryPanel.tsx';
 import { ProjectNavigation, useProjectsSettling, useProjectTravel } from './ProjectNavigation.tsx';
-import { sourceOwner, squadForProject, threadKey } from './projection.ts';
+import { sourceOwner, squadForProject, threadKey, unreadGap } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { createRepositorySelection, projectFolderLabel, repositoryLabels } from './repositorySelection.ts';
 import { boatChecks } from './impact.ts';
@@ -304,7 +304,8 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
         setRefused(false);
         if (outcome.status === 'saved' || outcome.status === 'complete') {
           const saved = outcome.status === 'saved';
-          setCompaction(outcome.threads.find(thread => thread.threadId === threadId)?.compaction);
+          const owner = outcome.threads.find(thread => thread.threadId === threadId);
+          setCompaction(owner?.gaps.includes(unreadGap) ? undefined : owner?.compaction);
           setSnapshot({
             squad: squadForProject(squadScope, outcome.threads, outcome.truncated,
               saved ? undefined : outcome.actorCount, outcome.lastReplayGap, saved),
@@ -418,7 +419,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
       {canInspect && <SummaryPanel scope={workspace.scope} activity={workspace.activity} />}
       <AdoptedPanel scope={workspace.scope} activity={workspace.activity} />
       {canInspect && !notice && compaction && <p role="status" className="td-world-compaction">
-        Provider compaction {compaction.status} · <time dateTime={compaction.updatedAt}>
+        Provider compaction {compaction.status} · {compaction.provider ?? 'Provider unconfirmed'} · <time dateTime={compaction.updatedAt}>
           {new Date(compaction.updatedAt).toLocaleString()}
         </time>
       </p>}

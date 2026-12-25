@@ -698,13 +698,19 @@ test('a transient read failure is retried with backoff and never publishes parti
 test('one unreadable thread leaves its siblings current and is read again after a restart', async () => {
   const store = workerStore();
   const ids = ['one', 'pi', 'two'];
-  await store.run(ids);
+  const records = { thread: [appThread('pi')], 'turn-item': [
+    { id: 'compact', type: 'compaction', threadId: 'pi', runId: 'run', status: 'completed', updatedAt: timestamp },
+  ] };
+  await store.run(ids, undefined, { records });
+  const compacted = (await readSquadPage(store)).threads.filter(row => row.compaction);
+  assert.deepEqual(compacted.map(row => row.threadId), ['pi']);
+  assert.equal(compacted[0].compaction.provider, 'codex');
   const change = threadId => ({ sequence: 1, subject: 'thread', eventType: 'message.updated', threadId, membership: 'present' });
   let reason = 'internal';
   const reads = [];
   const threadSource = (id, archived) => {
     reads.push(id);
-    const source = sourceFor(id, {}, archived, false, undefined);
+    const source = sourceFor(id, records, archived, false, undefined);
     return id === 'pi' && reason ? { ...source, readWorkspace: Effect.fail(new FeatureEvidenceError({ reason })) } : source;
   };
   const window = cursor => ({ cursor: 'checkpoint-2', completeness: 'complete',
@@ -719,6 +725,7 @@ test('one unreadable thread leaves its siblings current and is read again after 
     assert.doesNotMatch(two.gaps.join(' '), /could not be read/);
     assert.equal(pi.actors.length, 1, 'the last known evidence stays visible');
     assert.match(pi.gaps.join(' '), /could not be read/);
+    assert.equal(pi.compaction, undefined);
     assert.doesNotMatch(one.gaps.join(' '), /could not be read/);
     const { coverage } = squadForProject('project', page.threads, false);
     assert.equal(coverage.actors, 'partial');
@@ -741,6 +748,7 @@ test('one unreadable thread leaves its siblings current and is read again after 
   await store.run(ids, undefined, { threadSource, window, onReady: async () => {
     const { threads } = await readSquadPage(store);
     assert.doesNotMatch(JSON.stringify(threads), /could not be read/);
+    assert.deepEqual(threads.find(row => row.threadId === 'pi').compaction, compacted[0].compaction);
   } });
   assert.deepEqual(reads, ['pi']);
   assert.equal(checkpointOf(store).unread, undefined);
@@ -3056,6 +3064,17 @@ test('projects only T3 compaction metadata, including terminal failure and inter
   }
   assert.equal(await read([]), undefined);
   assert.equal(await read([item('completed'), item('running', timestamp, 'another')]), undefined);
+  const change = (eventType, entityId) => ({ subject: 'thread', eventType, entityId });
+  const history = [change('thread.created', 'lead'), change('run.created', 'old'),
+    change('thread.provider-switched', 'lead'), change('turn-item.updated', 'first'),
+    change('run.created', 'new'), change('turn-item.updated', 'second')];
+  const old = { ...item('completed'), runId: 'old' };
+  const current = { ...old, id: 'second', runId: 'new' };
+  const unknown = { status: 'completed', updatedAt: timestamp };
+  assert.deepEqual(await read([old], { changes: history }), unknown);
+  assert.deepEqual(await read([current], { changes: history }), { ...unknown, provider: 'codex' });
+  assert.deepEqual(await read([current], { changes: history, prunedThroughSequence: 5 }), unknown);
+  for (const tied of [[current, old], [old, current]]) assert.deepEqual(await read(tied, { changes: history }), unknown);
   for (const compactionError of ['invalid-input', 'undeclared']) {
     const summary = await Effect.runPromise(readThread(sourceFor('lead', {
       thread: [appThread('lead')], 'turn-item': [item('completed')],

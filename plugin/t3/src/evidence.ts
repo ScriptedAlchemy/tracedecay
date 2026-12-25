@@ -101,6 +101,7 @@ const latestCompaction = Effect.fn('TraceDecay.latestCompaction')(function* (
   if (page.nextCursor !== null || page.completeness !== 'complete' || page.items.length > 100)
     return incomplete();
   let latest: ThreadSummary['compaction'];
+  const candidates: Array<{ id: string; runId: string | null }> = [];
   let ambiguous = false;
   const seen = new Map<string, FeatureEvidencePage['items'][number]>();
   for (const row of page.items) {
@@ -112,10 +113,16 @@ const latestCompaction = Effect.fn('TraceDecay.latestCompaction')(function* (
     seen.set(id, row);
     if (!latest || Date.parse(latest.updatedAt) < Date.parse(updatedAt)) {
       latest = { status, updatedAt };
+      candidates.length = 0;
       ambiguous = false;
-    } else if (Date.parse(latest.updatedAt) === Date.parse(updatedAt) && latest.status !== status) ambiguous = true;
+    }
+    if (Date.parse(latest.updatedAt) === Date.parse(updatedAt)) {
+      if (latest.status !== status) ambiguous = true;
+      candidates.push({ id, runId });
+    }
   }
-  return ambiguous ? incomplete() : latest;
+  if (ambiguous) return incomplete();
+  return latest && { latest, candidates };
 });
 
 const maxRunPages = 4;
@@ -511,7 +518,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   if (!thread) gaps.add(threadMetadataGap);
   if (thread && (thread.id !== threadId || thread.projectId !== scope.projectId))
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
-  const compaction = yield* latestCompaction(source, revision, gaps);
+  const observedCompaction = yield* latestCompaction(source, revision, gaps);
   const pending = yield* read('runtime-request', OrchestrationV2RuntimeRequestJson, true);
   const nodes = yield* read('node', OrchestrationV2ExecutionNodeJson, true);
   const children = yield* read('subagent', OrchestrationV2SubagentJson, false);
@@ -616,6 +623,14 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     Effect.catch(error => ['undeclared', 'invalid-input', 'unavailable'].includes(error.reason)
       ? Effect.succeed(undefined) : Effect.fail(error)),
   ) : Effect.succeed(undefined));
+  // A restart can keep its run ID across a provider switch. Compaction headers
+  // have no node ID, so a run record alone cannot identify the original attempt.
+  let compaction = observedCompaction?.latest;
+  if (observedCompaction && thread) {
+    const history = yield* binding;
+    if (history && observedCompaction.candidates.every(item => item.runId !== null && history.usedCurrentProvider(item)))
+      compaction = { ...observedCompaction.latest, provider: thread.providerInstanceId };
+  }
   const observationCheckout = Effect.fn('TraceDecay.observationCheckout')(function* (
     actorId: string, item: { readonly id: string; readonly runId: string | null }, observationGaps: Set<string>,
   ) {
