@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fixtureEnvelope } from '../../test/fixtureEnvelope.ts';
 import { makeStandaloneProjectWork } from './standaloneWorld.ts';
-import { SourceVerificationError, type MapQuery } from './squad/model.ts';
+import { SourceVerificationError, SupersededReadError, type MapQuery } from './squad/model.ts';
 import { locateStreet } from './squad/village/threadTravel.ts';
 import { surveySize } from './squad/village/coastalDistrict.ts';
 import { worldMap } from './squad/village/worldmap.ts';
@@ -350,6 +350,34 @@ describe('verified standalone project survey', () => {
     await expect(graph).rejects.toThrow('Directory changed');
     await expect(source).rejects.toBeInstanceOf(SourceVerificationError);
     await expect(readSource({ ...replacement, path: 'build.rs' }, signal())).resolves.toMatchObject({ path: 'build.rs' });
+  });
+
+  it.each(['older', 'newer'])('answers two overlapping surveys of one index when the %s one arrives first', async first => {
+    const releases: (() => void)[] = [];
+    serve(paths, () => new Promise<void>(resolve => { releases.push(resolve); }));
+    const { readMap } = work();
+    const reads = [readMap(root, signal()), readMap({ ...root, directory: 'src' }, signal())];
+    await vi.waitFor(() => expect(releases).toHaveLength(2));
+    const order = first === 'older' ? [0, 1] : [1, 0];
+    for (const index of order) {
+      releases[index]!();
+      await reads[index];
+    }
+    const [survey, folder] = await Promise.all(reads);
+    expect(survey!.count).toBe(5);
+    expect(folder!.count).toBe(2);
+  });
+
+  it('discards a delayed survey of an older index after a newer one arrived', async () => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const fetch = serve(paths, () => held);
+    const { readMap } = work();
+    const older = readMap(root, signal());
+    fetch.mockImplementationOnce(async () => Response.json(directory(paths, { revision: 'next' })));
+    await expect(readMap(root, signal())).resolves.toMatchObject({ head: 'next' });
+    release();
+    await expect(older).rejects.toBeInstanceOf(SupersededReadError);
   });
 
   it('discards a delayed authorized survey after a newer request loses access', async () => {

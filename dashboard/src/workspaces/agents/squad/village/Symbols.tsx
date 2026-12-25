@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
-import { directoryFor, readPlace, readProgram, type Definition, type InteriorView, type SourceFile } from './program.ts';
+import { ChangedPlaceError, directoryFor, readPlace, readProgram, type Definition, type InteriorView, type SourceFile } from './program.ts';
 import type { Journey, RoomAddress } from './threadTravel.ts';
 import type { pickWorkshop } from './functionRoom.ts';
 import { rerun } from './operationLabel.ts';
@@ -90,6 +90,8 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
   const filePath = source ?? path;
   const [error, fail] = useState('');
   const [busy, reading] = useState(false);
+  // A file whose read was lost, with the room and the way back that were asked for.
+  const [lost, lose] = useState<{ path: string; hit?: PlaceHit | undefined; address?: RoomAddress | SymbolTrip | undefined }>();
   const [changing, openChange] = useState<ChangeView>();
   const [board, pin] = useState<ChangeBoard>();
   const pending = useRef<AbortController | null>(null);
@@ -238,6 +240,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
     selectSource(undefined);
     setExcerpt(undefined);
     openChange(undefined);
+    lose(undefined);
   }
   async function openFile(name: string, hit?: PlaceHit, address?: RoomAddress | SymbolTrip) {
     if (!readPlaces || !checkoutId || revision === undefined) return;
@@ -287,8 +290,10 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
       setRoute(address && 'back' in address ? address.back : []);
       walk(bench?.distance ?? 1);
     } catch (error) {
-      if (!controller.signal.aborted)
-        fail(error instanceof Error && !(error instanceof SyntaxError) ? error.message.slice(0, 200) : 'File index unavailable.');
+      if (controller.signal.aborted) return;
+      fail(error instanceof Error && !(error instanceof SyntaxError) ? error.message.slice(0, 200) : 'File index unavailable.');
+      // A changed file has no such room any more, so only an unanswered read is asked again with its address.
+      if (!(error instanceof ChangedPlaceError)) lose({ path: name, hit, address });
     } finally {
       finishRequest(controller);
     }
@@ -792,7 +797,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
             <button type="button" onClick={() => { cancelRequest(); found(undefined); }}>Clear results</button>
           </section>}
           {!results && !program && path && !busy &&
-            <button type="button" onClick={() => void openFile(path)}>Retry {path}</button>}
+            <button type="button" onClick={() => void (lost ? openFile(lost.path, lost.hit, lost.address) : openFile(path))}>Retry {lost?.path ?? path}</button>}
           {!path && !results && !program && !busy && <p>Find a declaration here, or walk to a file and open its directory.</p>}
         </>}
       </>}

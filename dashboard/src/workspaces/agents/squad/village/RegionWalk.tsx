@@ -42,6 +42,8 @@ export type HomeStreets = {
 const root: PageAddress = { directory: '', offset: 0 };
 const noStreets: Street[] = [];
 const settleDelay = 120, retryDelay = 10_000, freshFor = 120_000;
+const unreadNotice = ({ label }: TravelPlace) =>
+  'The next streets of ' + (label || 'this project') + ' could not be read. Retrying shortly.';
 const civic: ReadonlySet<string> = new Set(landmarks);
 const addresses = (page: RepositorySurvey) =>
   JSON.stringify([page.neighbourhood?.row, page.entries.map(({ path, folder, parcel, entrance }) => [path, folder, parcel ?? entrance?.row])]);
@@ -306,13 +308,13 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
         return;
       }
       admit(project, address, survey);
+      tell(before => before === unreadNotice(project) ? '' : before);
     } catch {
       if (signal.aborted) return;
       // Loaded doors keep their last verified page. Forget the route ahead and find it again.
       indexes.current.delete(project.id);
       resting.current.set(project.id, Date.now() + retryDelay);
-      tell('The next streets of ' + (project.label || 'this project') + ' could not be read. Retrying shortly.');
-      wake(retryDelay);
+      tell(unreadNotice(project));
     }
   }
   async function streamProfiles(street: Street, signal: AbortSignal) {
@@ -339,7 +341,12 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     trim(centre);
     const next = nextPage(centre);
     const street = next ? undefined : held.current.find(row => row.rows && !row.profiled && row.survey !== home?.page);
-    if (!next && !street) return;
+    if (!next && !street) {
+      // Every step replaces the timer, so the end of a rest is set again here.
+      const rests = readable().map(({ id }) => resting.current.get(id) ?? 0).filter(until => until > Date.now() && until < Infinity);
+      if (rests.length) wake(Math.min(...rests) - Date.now());
+      return;
+    }
     const current = job.current = { controller: new AbortController(), graph: !next };
     if (next) await streamPage(next, current.controller.signal);
     else await streamProfiles(street!, current.controller.signal);

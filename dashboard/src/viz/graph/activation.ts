@@ -12,6 +12,8 @@ interface ActivationOptions {
 export class ActivationField {
   private heat = new Map<string, number>();
   private lastTick = 0;
+  /** Struck since the last tick. The field cannot tell when, so these start to fade at the next one. */
+  private readonly fresh = new Set<string>();
   private readonly halfLifeMs: number;
   private readonly floor: number;
   private readonly listeners = new Set<() => void>();
@@ -33,6 +35,7 @@ export class ActivationField {
     let struck = false;
     for (const id of ids) {
       this.heat.set(id, Math.min(1, (this.heat.get(id) ?? 0) + energy));
+      this.fresh.add(id);
       struck = true;
     }
     if (struck) for (const listener of this.listeners) listener();
@@ -51,6 +54,8 @@ export class ActivationField {
 
   /** Advance decay to `now` (ms clock). Returns true while anything is warm. */
   tick(now: number): boolean {
+    const fresh = new Set(this.fresh);
+    this.fresh.clear();
     if (this.lastTick === 0) {
       this.lastTick = now;
       return this.heat.size > 0;
@@ -60,6 +65,7 @@ export class ActivationField {
     if (dt <= 0) return this.heat.size > 0;
     const factor = Math.pow(0.5, dt / this.halfLifeMs);
     for (const [id, value] of this.heat) {
+      if (fresh.has(id)) continue;
       const next = value * factor;
       if (next < this.floor) this.heat.delete(id);
       else this.heat.set(id, next);
@@ -77,6 +83,7 @@ export class ActivationField {
 
   clear(): void {
     this.heat.clear();
+    this.fresh.clear();
   }
 }
 
