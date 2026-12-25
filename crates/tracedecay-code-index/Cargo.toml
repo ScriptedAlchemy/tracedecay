@@ -88,6 +88,7 @@ ignore = "0.4"
 tempfile.workspace = true
 tracedecay-code-extraction = { path = "../tracedecay-code-extraction", default-features = false, features = ["lite", "test-helpers"] }
 tracedecay-graph-db = { path = "../tracedecay-graph-db", features = ["test-helpers"] }
+tree-sitter.workspace = true
 
 [[bench]]
 name = "code_index_chunks"
