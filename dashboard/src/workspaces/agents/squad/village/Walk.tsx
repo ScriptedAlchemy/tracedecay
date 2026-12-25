@@ -41,6 +41,8 @@ type GuidedProps = {
       { point: FootPosition; door?: WalkPose } | undefined;
     cast(people: readonly WalkCharacter[], boats: readonly Vessel[]): void;
     release(): void;
+    /** Place the names again around the cards now on screen. */
+    relabel?(): void;
   };
   start: () => Street[];
   bookmark: WalkBookmark;
@@ -682,6 +684,23 @@ export function GuidedWalk({
     };
   }, [overview]);
   useLayoutEffect(() => () => graphics.release(), [graphics]);
+  // A card can open or grow while the street stands still. Move the names before the browser paints it over them.
+  useLayoutEffect(() => {
+    if (overview || typeof ResizeObserver !== 'function') return;
+    const target = root.current!;
+    const sizes = new ResizeObserver(() => graphics.relabel?.());
+    const watch = () => {
+      sizes.disconnect();
+      for (const card of target.querySelectorAll(':scope > .td-coast-card')) sizes.observe(card);
+    };
+    const cards = new MutationObserver(watch);
+    cards.observe(target, { childList: true });
+    watch();
+    return () => {
+      cards.disconnect();
+      sizes.disconnect();
+    };
+  }, [graphics, overview]);
   useLayoutEffect(() => {
     graphics.cast(characters, boats);
   }, [graphics, characters, boats]);

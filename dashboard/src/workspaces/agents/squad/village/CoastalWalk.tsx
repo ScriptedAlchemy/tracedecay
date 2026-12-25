@@ -110,7 +110,7 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
       district = next;
       scene?.updateDistrict(...next);
     },
-    mount(world: World, createScene: typeof coastalScene, raised?: PublicCoast) {
+    mount(world: World, createScene: typeof coastalScene, raised?: PublicCoast, presented?: () => void) {
       if (!district) return raised?.dispose();
       surface = world.streets(() => {
         if (!scene || !last) return;
@@ -125,7 +125,7 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
         if (scene.flowing) ripple = setTimeout(() => surface?.wake(), 85);
       });
       // An asynchronously completed room can change the camera without a step.
-      scene = createScene(surface, district[2], position, ready, raised);
+      scene = createScene(surface, district[2], position, ready, raised, presented);
       scene.updateDistrict(...district);
       scene.moor(vessels);
       scene.cast(occupants);
@@ -145,6 +145,7 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
       scene?.room(view, status);
       position();
     },
+    relabel() { scene?.relabel(); },
     pickDefinition(x: number, y: number) {
       return scene?.pickDefinition(x, y);
     },
@@ -666,6 +667,9 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   }, [holding, graphics, district, pipes, workshop, hall, growth, housing.doors, ground, roads]);
   const [built, setBuilt] = useState<{ graphics: typeof graphics; world: World }>();
   const opening = !world || built?.graphics !== graphics || built.world !== world;
+  // Software rendering can take seconds to show the first frame of a finished coast.
+  const [painted, setPainted] = useState<typeof built>();
+  const blank = opening || painted !== built;
   useLayoutEffect(() => {
     if (!world) return;
     let cancelled = false;
@@ -680,8 +684,10 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
           const step = steps?.next();
           if (step && !step.done) construction = setTimeout(build, 0);
           else {
-            graphics.mount(world, coastalScene, step?.value);
-            setBuilt({ graphics, world });
+            // Every frame reports the same object, so only the first one renders the page again.
+            const coast = { graphics, world };
+            graphics.mount(world, coastalScene, step?.value, () => { if (!cancelled) setPainted(coast); });
+            setBuilt(coast);
           }
         } catch {
           unavailable();
@@ -1262,7 +1268,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     })}
     {namedPlot && <span className="td-town-gate-path" aria-hidden="true"
       style={{ '--gate-x': named!.x + 'px', '--gate-y': named!.y + 'px' } as CSSProperties}>{namedPlot.label}</span>}
-    {!overview && world && opening && !stance && <span className="td-town-loading" role="status">Opening streets…</span>}
+    {!overview && world && blank && !stance && <span className="td-town-loading" role="status">Opening streets…</span>}
     <GuidedWalk opening={opening} unavailable={replay || !!(projectWork?.readMap && !reader)} overview={overview} review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
     held={held} carried={stance?.keys} bookmark={location.bookmark} exit={exit} traveller={continuous || !actorsAvailable || replay ? undefined : traveller} boats={boats}
@@ -1278,7 +1284,11 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
             } }) });
         } : undefined,
       requests: <>{agentsControl}
-        {requests && <button type="button" onClick={event => requests(event.currentTarget)}>Requests</button>}
+        {requests && <button type="button" aria-label="Requests" onClick={event => requests(event.currentTarget)}
+          aria-description={requestCount === undefined ? undefined
+            : `${requestCount}${partialRequests ? '+' : ''} pending ${requestCount === 1 && !partialRequests ? 'request' : 'requests'}`}>
+          Requests{!!requestCount && <b aria-hidden="true">{requestCount}{partialRequests && '+'}</b>}
+        </button>}
       </>,
       inner: site => site.entry && memberPlace(projectTravel?.places, projectTravel?.currentId, site.entry)?.label,
       shop: actorsAvailable && !replay && owner ? [owner, ...team].filter(row => !follow?.destination || row !== follow.target) : [], harbor, gate, arrive, guide, navigation, landing, directoryStatus, search, symbols }}

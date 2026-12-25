@@ -149,5 +149,6 @@ export async function openDashboard(t, { cli, env }, scratch, args, { shell } = 
     return { status: response.status, body: await response.json() };
   };
   return { pid: child.pid, request, close, page: () => fetch(url.origin).then(response => response.text()),
+    policy: () => fetch(url.origin).then(response => response.headers.get('content-security-policy')),
     notices: () => stderr.split('\n').filter(Boolean).map(row => JSON.parse(row)) };
 }

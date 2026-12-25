@@ -200,6 +200,8 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
   const stamp = seed ^ squadHash(key);
   const house = group(parent, x, y, z);
   house.name = key;
+  // Tubs, signs and trim would hang in the air until the shell arrives. A wayside gate has no shell.
+  house.visible = !!site.gateway;
   if (side > 0) house.rotation.y = Math.PI;
   house.translateZ(-doorstep.landing - doorstep.threshold);
   let style = streetStyle(site);
@@ -266,9 +268,11 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
       }
       return true;
     },
-    furnish(facades: Facades) {
+    /** Without models, the sign and doorstep still mark the address. */
+    furnish(facades: Facades | undefined) {
+      house.visible = true;
       // A folder is never a building, even where its streets are unknown.
-      if (site.gateway) return;
+      if (site.gateway || !facades) return;
       building = facades(style);
       house.add(building);
     },
@@ -285,14 +289,15 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
   const homes = new Map<string, ReturnType<typeof parcel> | ReturnType<typeof gateway> | ReturnType<typeof townLot>>();
   const kit = shared ?? streetKit();
   let facades = kit.current;
-  let loading = false;
+  let loading = false, settled = !!facades;
   let released = false;
   async function load() {
     loading = true;
     const models = await kit.load();
     if (released) return;
     facades = models;
-    if (models) for (const home of homes.values()) home.furnish(models);
+    settled = true;
+    for (const home of homes.values()) home.furnish(models);
     ready?.(!!models);
   }
   function clear() {
@@ -400,7 +405,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
               const home = site.project ? townLot(scene, site, kit, signs.get(site.key), () => facades && ready?.(true))
                 : onLane(site) ? gateway(scene, site, seed, signs.get(site.key)) : parcel(scene, site, seed, signs.get(site.key));
               homes.set(site.key, home);
-              if (facades) home.furnish(facades);
+              if (settled) home.furnish(facades);
               else if (!loading) void load();
               changed = true;
             }
