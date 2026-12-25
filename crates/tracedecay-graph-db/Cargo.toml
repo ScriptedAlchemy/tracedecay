@@ -8,7 +8,7 @@ description = "Embedded graph storage boundary for TraceDecay"
 repository = "https://github.com/ScriptedAlchemy/tracedecay"
 
 [features]
-test-helpers = []
+test-helpers = ["dep:tracing-subscriber"]
 eval-helpers = []
 
 [dependencies]
@@ -44,35 +44,19 @@ tracing.workspace = true
 # The sealed build's column spool: an anonymous file in the staging
 # directory that the OS removes even when the process is killed.
 tempfile.workspace = true
+tracing-subscriber = { version = "0.3", optional = true, default-features = false, features = ["fmt"] }
 
 [dev-dependencies]
 criterion.workspace = true
-tracedecay-rusqlite-runtime = { path = "../tracedecay-rusqlite-runtime" }
-tracedecay-runtime-core = { path = "../tracedecay-runtime-core", features = ["test-helpers"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 
 [[bench]]
 name = "native_state_100k"
 harness = false
 required-features = ["test-helpers"]
 
-[[bench]]
-name = "code_traversal"
-harness = false
-required-features = ["test-helpers"]
-
-[[bench]]
-name = "mixed_read_write"
-harness = false
-required-features = ["test-helpers"]
-
-[[bench]]
-name = "replay_after_mismatch"
-harness = false
-required-features = ["test-helpers"]
-
-[[bench]]
-name = "publication_scale"
-harness = false
+[[test]]
+name = "tracing_capture_keepalive"
 required-features = ["test-helpers"]
 
 # Every contract suite that needs the `test-helpers` fixture surface is a

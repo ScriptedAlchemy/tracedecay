@@ -6,7 +6,7 @@
 
 use std::thread;
 
-use tracedecay_runtime_core::logging::capture_formatted_tracing;
+use tracedecay_graph_db::tracing_capture::capture_formatted_tracing;
 
 fn probe_event() {
     tracing::info!(target: "fleet.keepalive.probe", "fleet keepalive probe");

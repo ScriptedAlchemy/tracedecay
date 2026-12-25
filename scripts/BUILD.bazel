@@ -8,12 +8,6 @@ py_binary(
 )
 
 py_binary(
-    name = "check_rusqlite_storage_boundary",
-    srcs = ["check-rusqlite-storage-boundary.py"],
-    main = "check-rusqlite-storage-boundary.py",
-)
-
-py_binary(
     name = "package_dashboard",
     srcs = [
         "check-dashboard-bundle.py",
@@ -34,16 +28,6 @@ py_test(
 )
 
 py_test(
-    name = "rusqlite_storage_boundary_test",
-    size = "small",
-    srcs = [
-        "check-rusqlite-storage-boundary.py",
-        "test-check-rusqlite-storage-boundary.py",
-    ],
-    main = "test-check-rusqlite-storage-boundary.py",
-)
-
-py_test(
     name = "unused_tool_context_measure_test",
     size = "small",
     srcs = [
@@ -51,16 +35,6 @@ py_test(
         "test-measure-unused-tool-context.py",
     ],
     main = "test-measure-unused-tool-context.py",
-)
-
-py_test(
-    name = "sqlite_plan_stability_check_test",
-    size = "small",
-    srcs = [
-        "check-sqlite-plan-stability.py",
-        "test-check-sqlite-plan-stability.py",
-    ],
-    main = "test-check-sqlite-plan-stability.py",
 )
 
 py_test(

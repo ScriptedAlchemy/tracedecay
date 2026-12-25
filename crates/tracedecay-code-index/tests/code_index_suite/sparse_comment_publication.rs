@@ -17,7 +17,7 @@ use tracedecay_domain::{
     CodeSnapshotFileV1, FileOccurrenceId, LanguageId, ManifestDigest, RelationEdgeKindV1,
     SnapshotFileDispositionV1, SymbolOccurrenceId,
 };
-use tracedecay_runtime_core::logging::set_tracing_capture;
+use tracedecay_graph_db::tracing_capture::set_tracing_capture;
 
 use crate::{
     production_orchestration::{ActiveControl, config, request_with_source},

@@ -353,7 +353,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let container = seeded_family(temp.path());
 
-        let (error, logs) = tracedecay_runtime_core::logging::capture_formatted_tracing(|| {
+        let (error, logs) = crate::tracing_capture::capture_formatted_tracing(|| {
             recover_deterministically_corrupt_container(
                 &container,
                 "block 18 CRC mismatch",
