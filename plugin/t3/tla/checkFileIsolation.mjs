@@ -25,3 +25,7 @@ await verify('fileIsolation.tla.ts', ['sealed = true;', `
 // A read that leaves a file out without saying so.
 await verify('factsTransfer.tla.ts', ["states[i] = 'left out';\n    named[i] = true;", "states[i] = 'left out';"],
   'everyFileIsKeptOrNamed');
+
+// A refresh that keeps only walks to a file's door, and strands the walker on the way to the square.
+await verify('guidedWalk.tla.ts', ['walking = walking && stands();', "walking = walking && to === 'door' && opened;"],
+  'aWalkEndsAtItsDestinationOrWithoutOne');
