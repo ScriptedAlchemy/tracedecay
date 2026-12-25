@@ -472,9 +472,13 @@ async function travel(t, id) {
         assert.equal(value.branch, 'main');
         assert.equal(value.total, all.length);
         assert.deepEqual(value.entries.map(({ path, folder, files }) => ({ path, folder, files })), expected);
-        const shown = (await roads()).filter(road => road.path !== undefined);
-        const own = shown.filter(road => road.checkoutId === value.checkoutId).map(road => road.label);
-        assert.deepEqual(own.filter(label => signs.includes(label)), signs, 'every address of the street is listed in order');
+        // The read is recorded as T3 answers it, before the page has drawn it.
+        const shown = await t.waitFor(async () => {
+          const shown = (await roads()).filter(road => road.path !== undefined);
+          const own = shown.filter(road => road.checkoutId === value.checkoutId).map(road => road.label);
+          assert.deepEqual(own.filter(label => signs.includes(label)), signs, 'every address of the street is listed in order');
+          return shown;
+        }, { timeout: 20_000 });
         // Neighbouring streets of this checkout and of other projects may be loaded too, each door once.
         assert.equal(new Set(shown.map(road => road.value)).size, shown.length, 'no door is listed twice');
         for (const road of shown.filter(road => road.path && road.checkoutId === value.checkoutId))
