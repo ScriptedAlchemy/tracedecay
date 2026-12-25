@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { constants, writeFileSync } from 'node:fs';
 import { mkdir, open, rm } from 'node:fs/promises';
@@ -44,7 +44,7 @@ function posixGitProcesses() {
     size = tree.size;
     for (const row of rows) if (tree.has(row.parent)) tree.add(row.pid);
   }
-  return rows.filter(row => tree.has(row.pid) && /\bgit\b.* ls-files /.test(row.args + ' '))
+  return rows.filter(row => tree.has(row.pid) && /\bgit\b.* ls-files .*--exclude-standard\b/.test(row.args))
     .map(row => ({ pid: row.pid, ageMs: ageMs(row.elapsed) }));
 }
 
@@ -66,15 +66,25 @@ function alive({ pid }) {
 //   exited     resolves when all of those processes have exited, or rejects
 //              after `ms`. The file stays blocked meanwhile, so Git cannot
 //              finish by itself and pass for one that was stopped.
-//   release    ends any of them still running, then unblocks the file
+//   release    unblocks the file after the exit check or a failed query
 function posixGate(info) {
   const exclude = join(info, 'exclude');
   execFileSync('mkfifo', [exclude]);
   return async () => {
-    const writer = open(exclude, constants.O_WRONLY);
+    let released = false;
     let processes = [];
+    // Opening the write end lets Git stat the zero-length FIFO and skip
+    // reading it. Keep the open blocked until cancellation has been proved.
+    const entered = async () => {
+      while (!released) {
+        processes = posixGitProcesses();
+        if (processes.length) return processes;
+        await wait(25);
+      }
+      return [];
+    };
     return {
-      entered: writer.then(() => processes = posixGitProcesses()),
+      entered: entered(),
       interrupt: child => assert.ok(child.kill('SIGINT')),
       exited: async ms => {
         const deadline = performance.now() + ms;
@@ -86,11 +96,10 @@ function posixGate(info) {
         }
       },
       release: async () => {
-        for (const row of processes) if (alive(row)) process.kill(row.pid, 'SIGKILL');
-        // Git may never have opened the FIFO. A reader lets the writer settle.
-        const reader = await open(exclude, constants.O_RDONLY | constants.O_NONBLOCK);
-        await (await writer).close();
-        await reader.close();
+        released = true;
+        // Also works if the query failed before it ever started Git.
+        const writer = await open(exclude, constants.O_RDWR | constants.O_NONBLOCK);
+        await writer.close();
       },
     };
   };
@@ -176,7 +185,7 @@ export async function reachEnumeration(gate, done) {
 async function cancelDuringEnumeration(hold, reader, { start, cancel, stop }) {
   const gate = await hold();
   try {
-    const done = start();
+    const done = start(gate);
     const processes = await reachEnumeration(gate, done);
     const at = performance.now();
     const budgetMs = cancelledGitAgeMs - Math.max(...processes.map(row => row.ageMs));
@@ -209,7 +218,7 @@ export const cancelParity = Effect.fn('cancelParity')(function* (checkout, stand
 
     let child, stdout = '', stderr = '';
     const local = await cancelDuringEnumeration(hold, 'standalone', {
-      start: () => {
+      start: gate => {
         const args = [standalone.cli, checkout, '--project-code', JSON.stringify(input)];
         if (gate.launcher) args.unshift(process.execPath, '--cli-arguments');
         child = spawn(gate.launcher ?? process.execPath, args,
@@ -219,8 +228,18 @@ export const cancelParity = Effect.fn('cancelParity')(function* (checkout, stand
         return once(child, 'close');
       },
       cancel: gate => gate.interrupt(child),
-      // kill() returns false once the CLI has exited.
-      stop: async () => { if (child?.kill('SIGKILL')) await once(child, 'exit'); },
+      stop: async () => {
+        if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+        if (process.platform !== 'win32') {
+          if (child.kill('SIGKILL')) await once(child, 'exit');
+          return;
+        }
+        // On failure, stop both the launcher and its CLI before releasing Git.
+        const exited = once(child, 'exit');
+        spawnSync(join(process.env.SystemRoot, 'System32/taskkill.exe'), ['/T', '/F', '/PID', String(child.pid)],
+          { stdio: 'ignore', windowsHide: true, timeout: 5_000 });
+        await within(exited, 'Stopping the CLI', 10_000);
+      },
     });
     assert.deepEqual(local.result, [130, null], stderr || stdout);
     assert.deepEqual(JSON.parse(stdout), { state: 'cancelled' });
