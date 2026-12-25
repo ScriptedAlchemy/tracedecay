@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { after, before, test } from 'node:test';
@@ -23,7 +24,7 @@ let helper;
 let scratchRoot;
 
 before(async () => {
-  scratchRoot = await realpath(await mkdtemp('/tmp/td-reader-identity-'));
+  scratchRoot = await realpath(await mkdtemp(join(tmpdir(), 'td-reader-identity-')));
   // The worker loads the emitted addon from beside its entry point.
   helper = join(scratchRoot, 'helper');
   await mkdir(helper);
