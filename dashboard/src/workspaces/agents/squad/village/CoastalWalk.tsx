@@ -660,7 +660,8 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   const activeId = projectTravel?.currentId ?? '';
   // Pages arrive often and hills never change, so compare what they say.
   const relief = JSON.stringify([...region.hills, ...(value?.hills ? [[activeId, value.hills]] : [])]);
-  const ground = useMemo(() => landShape(region.table, new Map(JSON.parse(relief))), [region.table, relief]);
+  const ground = useMemo(() => ({ ...landShape(region.table, new Map(JSON.parse(relief))), awaited: region.awaited }),
+    [region.table, relief, region.awaited]);
   const start = useCallback(() => {
     if (!holding) graphics.updateDistrict(district, pipes, { workshop, hall, growth }, housing.doors, ground);
     return roads;
@@ -912,7 +913,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
       doorstepFile(row));
     const name = row && actorLabel(row.actor, discriminators);
     return (
-      <section className={'td-coast-card' + (gateway ? ' td-gate-card' : '')} aria-label={gateway ? 'Neighbourhood entrance' : 'Doorstep'}>
+      <section className={'td-coast-card' + (gateway ? ' td-gate-card' : '') + (row ? ' td-gate-card-low' : '')} aria-label={gateway ? 'Neighbourhood entrance' : 'Doorstep'}>
         {row && <>
           <strong>{path ?? name}</strong>
           <small>{[name, checkout?.branch, row.requests ? row.requests + ' pending' : ''].filter(Boolean).join(' · ')}</small>
