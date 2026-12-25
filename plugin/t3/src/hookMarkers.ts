@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import * as Effect from 'effect/Effect';
-import { historySql, openPrivateSqlite } from './historyFile.ts';
+import { historyFileIdentity, historySql, openPrivateSqlite, privateFileIdentity } from './historyFile.ts';
 import { hash } from './lcm/standaloneConversation.ts';
 
 // A reserved writer still allows consent reads, but no writes to the history.
@@ -12,8 +12,10 @@ const schema = `CREATE TABLE pending (
   event TEXT NOT NULL, afterSequence INTEGER NOT NULL, started INTEGER NOT NULL, pid INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID`;
 const lifetime = 24 * 60 * 60 * 1000;
-const journal = <A>(file: string, create: boolean, work: (db: DatabaseSync) => A) =>
+const journal = <A>(file: string, create: boolean, work: (db: DatabaseSync) => A, owned: Effect.Effect<boolean, unknown> = Effect.succeed(true)) =>
   Effect.scoped(Effect.gen(function* () {
+    // SQLite would recover from, or write old rows to, a journal that others can read.
+    yield* privateFileIdentity(file + '.hooks-journal');
     const { db, verifyIdentity } = yield* openPrivateSqlite(file + '.hooks', { create, write: true, busyTimeoutMs: 50 });
     const result = yield* historySql(() => {
       if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete') throw new Error('journal mode');
@@ -27,6 +29,7 @@ const journal = <A>(file: string, create: boolean, work: (db: DatabaseSync) => A
       return work(db);
     });
     yield* verifyIdentity;
+    if (!(yield* owned)) return yield* Effect.fail(new Error('history replaced'));
     yield* historySql(() => db.exec('COMMIT'));
     return result;
   }));
@@ -34,7 +37,7 @@ const journal = <A>(file: string, create: boolean, work: (db: DatabaseSync) => A
 // Sweep by live grant so a retry after a crash needs no withdrawn revision.
 // The caller holds a history read transaction until the journal commits, and
 // passes no history when it has no consent ledger, since no grant is then live.
-export const forgetWithdrawn = (file: string, history: DatabaseSync | undefined) => journal(file, false, db => {
+const sweepWithdrawn = (db: DatabaseSync, history: DatabaseSync | undefined) => {
   if (!history) {
     db.exec('DELETE FROM pending');
     return;
@@ -50,7 +53,9 @@ export const forgetWithdrawn = (file: string, history: DatabaseSync | undefined)
   }
   const remove = db.prepare('DELETE FROM pending WHERE grantKey=?');
   for (const key of stale) remove.run(key);
-});
+};
+export const forgetWithdrawn = (file: string, history: DatabaseSync | undefined) =>
+  journal(file, false, db => sweepWithdrawn(db, history));
 
 // An event without a native ID carries its marker's event in its run ID. The
 // history commit alone then proves the delivery, whatever happens to the journal.
@@ -60,18 +65,25 @@ const deliveryEvent = (revision: string, runId: string) =>
   /^[^:]+:cursor:\d+:hook:([a-f0-9]{64})$/u.exec(runId)?.[1] ?? hash([revision, runId]);
 export const lostRunId = (revision: string, runId: string) => 'hook-lost:' + deliveryEvent(revision, runId);
 
+// The marker is returned even if the journal fails. An error can follow the
+// commit, and the run must still carry the event of a marker that was saved.
+// `history` holds the read transaction in which the caller found its consent.
 export const markHook = (file: string, identity: string, revision: string,
-  runId: string | undefined, afterSequence: number) => journal(file, true, db => {
+  runId: string | undefined, afterSequence: number, history: DatabaseSync) => {
   const id = randomUUID();
   const grantKey = hash(revision);
   const owner = hash([file, identity, revision]);
   const event = deliveryEvent(revision, runId ?? id);
-  db.prepare('DELETE FROM pending WHERE grantKey=? AND owner<>?').run(grantKey, owner);
-  db.prepare('INSERT INTO pending VALUES (?,?,?,?,?,?,?)')
-    .run(id, grantKey, owner, event, afterSequence, Date.now(), process.pid);
-  db.exec('DELETE FROM pending WHERE id IN (SELECT id FROM pending ORDER BY started DESC, id LIMIT -1 OFFSET 256)');
-  return { owner, event };
-});
+  return journal(file, true, db => {
+    sweepWithdrawn(db, history);
+    db.prepare('DELETE FROM pending WHERE grantKey=? AND owner<>?').run(grantKey, owner);
+    db.prepare('INSERT INTO pending VALUES (?,?,?,?,?,?,?)')
+      .run(id, grantKey, owner, event, afterSequence, Date.now(), process.pid);
+    db.exec('DELETE FROM pending WHERE id IN (SELECT id FROM pending ORDER BY started DESC, id LIMIT -1 OFFSET 256)');
+  // A history deleted or moved meanwhile must not leave a marker behind.
+  }, historyFileIdentity(file).pipe(Effect.map(current => current === identity))).pipe(
+    Effect.catch(() => Effect.logDebug('Hook journal unavailable')), Effect.as({ owner, event }));
+};
 
 export type Marker = { owner: string; event: string };
 
