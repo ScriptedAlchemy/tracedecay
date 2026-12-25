@@ -155,7 +155,7 @@ export function ProjectionGap({ state, className }: { state: LaneState; classNam
 }
 
 function notServed(sha: string | null): string {
-  return sha === null ? '— not served' : shortSha(sha);
+  return sha === null ? 'not served' : shortSha(sha);
 }
 
 export function IdentityPanel({ model, row }: { model: ReviewModel; row: DeliveryInboxPullRequestV1 }) {
@@ -176,7 +176,7 @@ export function IdentityPanel({ model, row }: { model: ReviewModel; row: Deliver
       <IdentityRow label="merge-base" value={notServed(identity.mergeBase)} />
       <IdentityRow
         label="fetched (UTC)"
-        value={identity.fetchedAtMicros === null ? '— not served' : formatMicrosUtc(identity.fetchedAtMicros)}
+        value={identity.fetchedAtMicros === null ? 'not served' : formatMicrosUtc(identity.fetchedAtMicros)}
       />
       {pullRequestItem !== null ? null : pullRequests.value === null ? (
         <ProjectionGap state={pullRequests.state} className="mt-2" />

@@ -691,7 +691,7 @@ async function travel(t, id) {
         if (!by) return;
         const name = await control.getAttribute('aria-label') ?? await control.textContent();
         covered.push({ place, control: name, ...by });
-        assert.equal(by.center, false, place + ' — ' + name + ' is covered by ' + by.under);
+        assert.equal(by.center, false, place + ', ' + name + ' is covered by ' + by.under);
       }
 
       /** A drawn character's body stays clear of the card that describes the people here. */

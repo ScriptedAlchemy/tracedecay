@@ -102,9 +102,9 @@ describe('Code diagnostics panel', () => {
   });
 
   it.each([
-    [{ state: 'no_publication' }, 'Retained — no publication'],
-    [{ state: 'stale_publication' }, 'Retained — stale publication'],
-    [{ state: 'root_failed' }, 'Retained — workspace failed'],
+    [{ state: 'no_publication' }, 'Retained, no publication'],
+    [{ state: 'stale_publication' }, 'Retained, stale publication'],
+    [{ state: 'root_failed' }, 'Retained, workspace failed'],
     [{ state: 'published', version_verified: false, content_digest: `sha256:${'ab'.repeat(32)}` }, 'Version unverified'],
   ])('labels incomplete publication evidence and keeps its diagnostic visible: %j', async (publication, label) => {
     stubSnapshot(snapshot({
@@ -129,7 +129,7 @@ describe('Code diagnostics panel', () => {
       diagnostics: [diagnostic()],
     }));
     renderPanel();
-    expect(await screen.findByText('Retained — outside latest refresh')).toBeTruthy();
+    expect(await screen.findByText('Retained, outside latest refresh')).toBeTruthy();
     expect(screen.queryByText('Verified publication')).toBeNull();
   });
 

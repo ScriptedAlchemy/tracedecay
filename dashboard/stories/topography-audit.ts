@@ -469,7 +469,7 @@ async function main(): Promise<void> {
       }
     }
 
-    // Read the type system once, at the showcase width in dark, with the
+    // Read the type system once, at 1440 px wide in dark, with the
     // richest surface on screen.
     await page.setViewportSize({ width: 1440, height: VIEWPORT_HEIGHT });
     await setTheme(page, 'dark');

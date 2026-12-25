@@ -386,13 +386,13 @@ function publicationLabel(publication: DiagnosticDocumentCoverage | undefined): 
     case 'published':
       return publication.version_verified ? 'Verified publication' : 'Version unverified';
     case 'no_publication':
-      return 'Retained — no publication';
+      return 'Retained, no publication';
     case 'stale_publication':
-      return 'Retained — stale publication';
+      return 'Retained, stale publication';
     case 'root_failed':
-      return 'Retained — workspace failed';
+      return 'Retained, workspace failed';
     case undefined:
-      return 'Retained — outside latest refresh';
+      return 'Retained, outside latest refresh';
   }
 }
 

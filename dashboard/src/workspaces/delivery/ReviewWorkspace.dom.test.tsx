@@ -158,7 +158,7 @@ describe('ReviewWorkspace · exact review coverage', () => {
 
     expect(within(region('Commits (2)')).getByText('feat(ingest): add retry backoff')).toBeTruthy();
     expect(within(laneButton('current')).getByText('—')).toBeTruthy();
-    expect(within(region('Identity (exact)')).getAllByText('— not served').length).toBeGreaterThan(0);
+    expect(within(region('Identity (exact)')).getAllByText('not served').length).toBeGreaterThan(0);
   });
 
   it('renders a denied overview as the centered plate and discloses no thread or check', async () => {
