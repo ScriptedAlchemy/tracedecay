@@ -9,6 +9,8 @@
 //! constructs are preserved as evidence; extraction never invents successful
 //! structure.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use tracedecay_code_extraction::{
     ExtractedImportEvidenceV1, ExtractedSchemaEvidenceV1, ExtractedTypeScriptTypeRowV1,
@@ -640,34 +642,81 @@ fn validate_descriptor(
     Ok(())
 }
 
-/// Leave room for sibling files in the 8 MiB facts transfer. Canonical
-/// ordering already bounded each call name, so one long call cannot make a
-/// graph record oversized or cost the file its other facts. Charge before
-/// hashing, chunking or resolving any rows for this file.
-fn exceeds_file_budget(artifact: &ExtractionArtifactV1) -> bool {
-    let result = &artifact.result;
-    let symbols = result.nodes.iter().map(|node| {
+/// One file may fill half of the 8 MiB facts transfer. The transfer itself
+/// admits the smallest files first, so a large file cannot push out others.
+const MAX_FILE_FACTS_BYTES: usize = 4 * 1024 * 1024;
+
+/// Cut a file's facts to its budget, before any row is hashed, chunked or
+/// resolved. Returns whether anything was left out.
+///
+/// Declarations come first in source order, each with the edge that says what
+/// contains it, so a declaration never loses the one that encloses it. Other
+/// edges, imports and then calls take what remains.
+fn fit_file_budget(artifact: &mut ExtractionArtifactV1) -> bool {
+    let declaration = |node: &tracedecay_domain::Node| {
         256 + node.file_path.len()
             + node.name.len()
             + node.qualified_name.len()
             + node.signature.as_ref().map_or(0, String::len)
-    });
-    let references = result
-        .unresolved_refs
-        .iter()
-        .map(|row| 256 + row.reference_name.len());
-    let imports = artifact.imports.iter().map(|row| {
+    };
+    let import = |row: &tracedecay_code_extraction::ExtractedImportEvidenceV1| {
         512 + row.logical_path.len()
             + row.module_specifier.len()
             + row.imported_name.as_ref().map_or(0, String::len)
+    };
+    let call = |row: &tracedecay_domain::UnresolvedRef| 256 + row.reference_name.len();
+    let result = &artifact.result;
+    let total = result.nodes.iter().map(declaration).sum::<usize>()
+        + result.edges.len() * 256
+        + artifact.imports.iter().map(import).sum::<usize>()
+        + result.unresolved_refs.iter().map(call).sum::<usize>();
+    if total <= MAX_FILE_FACTS_BYTES {
+        return false;
+    }
+
+    let mut remaining = MAX_FILE_FACTS_BYTES;
+    // Nothing follows the first row that does not fit, so what is kept is a
+    // prefix of the file.
+    let mut fits = |cost: usize| {
+        let rest = remaining.checked_sub(cost);
+        remaining = rest.unwrap_or(0);
+        rest.is_some()
+    };
+    let result = &mut artifact.result;
+    let mut declarations = result.nodes.iter().collect::<Vec<_>>();
+    declarations.sort_by_key(|node| (node.start_line, node.start_column));
+    let kept = declarations
+        .into_iter()
+        .take_while(|node| fits(declaration(node) + 256))
+        .map(|node| node.id.clone())
+        .collect::<HashSet<_>>();
+    result.nodes.retain(|node| kept.contains(&node.id));
+    result.edges.retain(|edge| {
+        kept.contains(&edge.source)
+            && kept.contains(&edge.target)
+            && (edge.kind == tracedecay_domain::EdgeKind::Contains || fits(256))
     });
-    symbols
-        .chain(references)
-        .chain(imports)
-        .try_fold(2_usize * 1024 * 1024, |remaining, cost| {
-            remaining.checked_sub(cost)
-        })
-        .is_none_or(|remaining| result.edges.len() > remaining / 256)
+    artifact.imports.retain(|row| fits(import(row)));
+    result
+        .unresolved_refs
+        .sort_by_key(|row| (row.line, row.column));
+    result
+        .unresolved_refs
+        .retain(|row| kept.contains(&row.from_node_id) && fits(call(row)));
+    result.canonicalize_order();
+    artifact
+        .clone_bodies
+        .retain(|row| kept.contains(&row.symbol_occurrence_id));
+    artifact
+        .callable_arities
+        .retain(|row| kept.contains(&row.node_id));
+    artifact
+        .go_method_sets
+        .retain(|row| kept.contains(&row.node_id));
+    artifact
+        .typescript_types
+        .retain(|row| kept.contains(&row.node_id));
+    true
 }
 
 fn finish_extraction(
@@ -679,13 +728,12 @@ fn finish_extraction(
     source_was_capped: bool,
     cancellation: &dyn ExtractionCancellation,
 ) -> Result<ExtractedCodeFileV1, ExtractionFailureV1> {
-    let parsed_len = if exceeds_file_budget(&artifact) {
-        artifact =
-            ExtractionArtifactV1::unread("extracted facts exceed the per-file budget".to_owned());
-        0
-    } else {
-        parsed_len
-    };
+    if fit_file_budget(&mut artifact) {
+        artifact
+            .result
+            .errors
+            .insert(0, "extracted facts exceed the per-file budget".to_owned());
+    }
     if source_was_capped && let Some(evidence) = &mut artifact.schema_evidence {
         evidence.mark_partial(SchemaEvidenceIssueV1::SourceTruncated);
     }
@@ -784,6 +832,57 @@ mod tests {
 
     use crate::intake::{CodeIndexIntake, SnapshotCodeIntake};
     use crate::languages::{LanguageRegistry, StaticLanguageRegistry};
+
+    #[test]
+    fn a_file_over_its_facts_budget_keeps_a_consistent_prefix() {
+        let source = (0..6000)
+            .map(|i| format!("export function caller{i}() {{ first{i}(); second{i}(); }}\n"))
+            .collect::<String>();
+        let parsers = tracedecay_code_extraction::LanguageRegistry::new();
+        let parser = parsers.extractor_for_file("a.ts").expect("TypeScript");
+        let mut artifact = parser.extract_artifact("a.ts", &source);
+        let whole = artifact.clone();
+        assert!(fit_file_budget(&mut artifact));
+
+        let result = &artifact.result;
+        let ids = result
+            .nodes
+            .iter()
+            .map(|node| &node.id)
+            .collect::<HashSet<_>>();
+        assert!(
+            result
+                .edges
+                .iter()
+                .all(|edge| { ids.contains(&edge.source) && ids.contains(&edge.target) })
+        );
+        assert!(
+            result
+                .unresolved_refs
+                .iter()
+                .all(|row| ids.contains(&row.from_node_id))
+        );
+        assert!(
+            artifact
+                .clone_bodies
+                .iter()
+                .all(|row| ids.contains(&row.symbol_occurrence_id))
+        );
+        // Every declaration fits here, so only calls near the end are cut.
+        assert_eq!(result.nodes.len(), whole.result.nodes.len());
+        let last = result.unresolved_refs.iter().map(|row| row.line).max();
+        assert!(last.is_some_and(|line| line > 100 && line < 5999));
+        assert!(result.unresolved_refs.len() < whole.result.unresolved_refs.len());
+
+        let mut small = parser.extract_artifact("a.ts", "export function one() { two(); }");
+        let before = small.clone();
+        assert!(!fit_file_budget(&mut small));
+        assert_eq!(small.result.nodes.len(), before.result.nodes.len());
+        assert_eq!(
+            small.result.unresolved_refs.len(),
+            before.result.unresolved_refs.len()
+        );
+    }
 
     struct AlwaysCancelled;
 
@@ -887,10 +986,10 @@ mod tests {
         // non-callable struct targets; v22 bounds call names and parser work.
         // The revision is part of the batch identity, so the pinned digest
         // moves with it.
-        assert_eq!(descriptor.extractor_revision.as_str(), "extractor.rust.v22");
+        assert_eq!(descriptor.extractor_revision.as_str(), "extractor.rust.v23");
         assert_eq!(
             extraction.batch().rows_digest.as_str(),
-            "sha256:d62f9ff9a8debd287de1681d095249675ffcc557065519c4083426551fb4265e"
+            "sha256:630ca2ac0e86fbd0fcab963e3ac9d48249ae2f44a316e17d88412c6063fa87fc"
         );
     }
 
