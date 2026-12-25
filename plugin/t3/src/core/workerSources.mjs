@@ -289,6 +289,8 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   const asked = yield* Clock.currentTimeMillis;
   const include = placeExtensions ? name => name === path || placeExtensions.has(placeSuffix(name)) : source;
   const listing = git(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']);
+  // HEAD comes first, so a branch that changes during the listing shows up in the last check.
+  const head = yield* readHead(root);
   const names = yield* listing;
   const listed = new Set(names.split('\0').filter(Boolean));
   for (const [name, document] of editorDocuments ?? []) {
@@ -315,7 +317,6 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
       if (dir === '.' || dir === '/') break;
     }
   }
-  const head = yield* readHead(root);
   const scan = (candidates, enough, phase) => parse =>
     discover(root, candidates, retained?.declarations, editorDocuments, parse, parse && unfinished, enough, phase, own);
   const words = terms?.literals?.length && !visiblePaths && paths.size > sample.context.files
@@ -494,12 +495,14 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
 });
 
 const listCheckout = Effect.fn('TraceDecay.listCheckout')(function* (root) {
+  // Read before the files are listed and indexed, so the last check of HEAD covers both.
+  const head = yield* readHead(root);
   const [cached, others] = yield* Effect.all([['--cached'], ['--others', '--exclude-standard']].map(which =>
     Effect.map(git(root, ['ls-files', '-z', ...which]), text => text.split('\0').filter(Boolean))), { concurrency: 2 });
   const plain = names => names.filter(name => logicalPath(name));
   // Git lists another repository in this folder as one name.
   const nested = others.filter(name => name.endsWith('/'));
-  return { cached: plain(cached), others: plain(others), nested,
+  return { head, cached: plain(cached), others: plain(others), nested,
     odd: [...cached, ...others].filter(name => !name.endsWith('/') && !logicalPath(name)) };
 });
 
@@ -516,7 +519,7 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
     if (!memo.has(key)) memo.set(key, yield* read());
     return memo.get(key);
   });
-  const { cached, others, nested, odd } = yield* once('listing', () => listCheckout(root));
+  const { head, cached, others, nested, odd } = yield* once('listing', () => listCheckout(root));
   const listed = new Set([...cached, ...others]);
   for (const [name, document] of editorDocuments ?? []) document ? listed.add(name) : listed.delete(name);
   const roots = starts.map(path => copiedPackage(path, listed)).filter(Boolean);
@@ -537,7 +540,7 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
   const words = yield* once('words', () => openWords(api, root, [...listed].filter(keep), editorDocuments));
   // A name in a page, a script or a setting is no use that the engine sees, but it can be one.
   const everyWord = budget => once('every word', () => openWords(api, root, [...listed, ...odd], editorDocuments, budget));
-  return { once, memo, listed, nested, words, everyWord, keep, read, load, tier, roots };
+  return { head, once, memo, listed, nested, words, everyWord, keep, read, load, tier, roots };
 });
 
 /**
@@ -548,9 +551,8 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
 export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
   root, { starts, rounds, bytes = Infinity }, { retained, editorDocuments, own, api, memo = new Map() },
 ) {
-  const { once, listed, words, keep: project, load, tier, roots, read } = yield* openUses(root, starts, { editorDocuments, api, memo });
+  const { head, once, listed, words, keep: project, load, tier, roots, read } = yield* openUses(root, starts, { editorDocuments, api, memo });
   if (starts.some(path => !listed.has(path))) return null;
-  const head = yield* readHead(root);
   const copies = roots.length ? false : [...listed].some(path => copiedPackage(path, listed));
   const context = { listed, words, keep: project, read };
   const steps = (a, b) => {

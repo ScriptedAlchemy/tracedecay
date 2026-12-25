@@ -1039,13 +1039,13 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const walks = code && (inspect ? retained?.walk !== undefined : followed.has(code.operation) && path && (!code.to || other));
     // Every question about one declaration goes on from the last one's walk.
     const walkKey = code && JSON.stringify([code.filePath, code.lineRanges, code.symbol, code.from, code.to]);
-    let walk = walks ? (inspect || retained?.walk?.key === walkKey ? retained.walk :
+    let walk = walks ? (inspect ? retained.walk : retained?.walk?.key === walkKey ? resumed(retained.walk) :
       { key: walkKey, starts: [...new Set([path, other].filter(Boolean))], rounds: [] }) : undefined;
     const memo = new Map(), prove = proveIn(root);
     // Nobody has asked about this checkout yet. Counting its declarations would mean parsing all of it.
     if (inspect && !retained?.agent && (yield* largerThanSample(root, memo))) {
-      const { cached, others } = memo.get('listing');
-      return projectReport(checkoutPath, code.operation, languages, { listed: cached.length + others.length, failed: 0, head: yield* readHead(root) });
+      const { head, cached, others } = memo.get('listing');
+      return projectReport(checkoutPath, code.operation, languages, { listed: cached.length + others.length, failed: 0, head });
     }
     const sampleWalk = walk => captureWalk(root, walk, { retained, editorDocuments, own, memo, api });
     let snapshot = walk && (inspect || (yield* largerThanSample(root, memo))) ? yield* sampleWalk(walk) : (walk = undefined, yield* capture(root, path, { other, compare, partial: code?.operation === 'search' && input.partial === true, terms,
@@ -1075,13 +1075,12 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     // The retained sample holds these names from here on.
     if (code) unfinishedNames(checkout).clear();
     const native = use => engines.runNative(slot, use);
-    let built = !reused;
+    // Until this question makes a generation of its own, the last one belongs to an earlier answer.
+    const answered = retained?.generation;
     const walked = code && followed.has(code.operation) && (walk || (!graph && !path && snapshot.omitted > 0))
-      ? yield* followWalk({ code, asked, key: walkKey, walk, sampled: snapshot, native, sampleWalk, index: next => {
-        const further = built;
-        built = true;
-        return engines.index(checkout, next.snapshot, { ...sampleSelector, relevant: next.snapshot.relevant, walk: next.walk }, further);
-      } }) : undefined;
+      ? yield* followWalk({ code, asked, key: walkKey, walk, sampled: snapshot, native, sampleWalk, index: next =>
+        engines.index(checkout, next.snapshot, { ...sampleSelector, relevant: next.snapshot.relevant, walk: next.walk },
+          slot.current.generation !== answered) }) : undefined;
     if (walked?.slot) ({ slot, snapshot } = walked), reused = false;
     if (walked) sampleSelector = { ...sampleSelector, relevant: snapshot.relevant, walk: walked.walk };
     const { current } = slot;
@@ -1161,6 +1160,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         const routed = code.operation === 'path' && selection.pathSearch?.found;
         if (settled && !routed) gaps.push(...yield* prove({ code, asked, rows, depth, walk: walked?.walk, files: checked.files, native, memo }));
         const complete = settled && !gaps.length;
+        // The proof read files outside the sample. They have to belong to the same commit.
+        if (complete && !routed && !(yield* confirmSample(memo.get('listing').head, checked.files))) return unavailable;
         report.coverage.limitations.unshift(...gaps ?? []);
         while (limit > 0) {
           const rendered = fitAnswer(renderSelection(selection, report, checked, limit,
@@ -1232,10 +1233,12 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
   const followWalk = Effect.fn('TraceDecay.followWalk')(function* ({ code, asked, key: walkKey, walk, sampled, native, sampleWalk, index }) {
     const depth = walkDepth(code);
     const key = row => JSON.stringify([row.path, row.qualifiedName]);
-    const seen = new Set(walk?.rounds.flat().map(key));
     let slot, snapshot, rows, stopped = 'names', rate = walk?.rate ?? 0, size = 0;
+    let rounds = walk?.rounds ?? [], seen;
+    // The rate of an earlier question is what new files cost. The engine still holds the ones it read then.
+    let held = rate ? sampled.files.reduce((total, file) => total + file.size, 0) : 0;
     // Files that found no room leave none for another round. Its rebuild would add next to nothing.
-    const full = () => (walk?.bytes ?? Infinity) >= sample.walk.bytes && (snapshot ?? sampled).relevant?.rounds?.some(round => round.omitted);
+    const full = () => (walk?.bytes ?? Infinity) >= sample.walk.bytes && (snapshot ?? sampled).relevant?.rounds?.slice(0, rounds.length).some(round => round.omitted);
     // Each round reaches at least one hop further.
     for (let round = 0; round <= depth; round++) {
       rows = yield* native(reachedBy(code));
@@ -1246,14 +1249,25 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         walk = { key: walkKey, starts: [...origins, ...(code.operation === 'path' && code.from.filePath ? [code.from.filePath] : [])], rounds: [] };
       }
       if (code.operation === 'path' && rows.some(row => row.name === code.from.name && (!code.from.filePath || row.path === code.from.filePath))) { stopped = undefined; break; }
+      if (!seen) {
+        // Who can use a declaration depends on its kind and visibility. After an edit of
+        // either, the walk goes on from the round before it.
+        const now = new Map(rows.map(row => [key(row), row]));
+        const changed = rounds.findIndex(round => round.some(row => {
+          const current = now.get(key(row));
+          return current && (current.kind !== row.kind || current.visibility !== row.visibility);
+        }));
+        if (changed >= 0) rounds = rounds.slice(0, changed);
+        seen = new Set(rounds.flat().map(key));
+      }
       const fresh = rows.filter(row => row.hop < depth && !seen.has(key(row)) && !row.name.startsWith('<')).slice(0, roundNames);
       if (!fresh.length || full()) { stopped = undefined; break; }
       for (const row of fresh) seen.add(key(row));
       // A rebuild costs about as much per byte as the last one did.
-      const affordable = Effect.map(Clock.currentTimeMillis, now => now > asked + walkMs ? 0 : rate ? (asked + walkMs - now) / rate : Infinity);
+      const affordable = Effect.map(Clock.currentTimeMillis, now => now > asked + walkMs ? 0 : rate ? held + (asked + walkMs - now) / rate : Infinity);
       const bytes = yield* affordable;
       if (bytes <= size) { stopped = 'time'; break; }
-      let next = { ...walk, bytes, rounds: [...walk.rounds, fresh.map(({ path, name, qualifiedName, kind, visibility }) =>
+      let next = { ...walk, bytes, rounds: [...rounds, fresh.map(({ path, name, qualifiedName, kind, visibility }) =>
         ({ path, name, qualifiedName, kind, visibility }))] };
       let grown = yield* sampleWalk(next);
       if (!grown) break;
@@ -1266,6 +1280,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         if (!grown) break;
       }
       walk = next;
+      ({ rounds } = walk);
       const before = snapshot?.fingerprint;
       snapshot = grown;
       size = grown.files.reduce((total, file) => total + file.size, 0);
@@ -1273,7 +1288,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       const began = yield* Clock.currentTimeMillis;
       slot = yield* index({ snapshot, walk });
       // Small samples mostly measure the fixed cost.
-      if (size > sample.context.bytes) walk.rate = rate = ((yield* Clock.currentTimeMillis) - began) / size;
+      if (size > sample.context.bytes) walk.rate = rate = ((yield* Clock.currentTimeMillis) - began) / size, held = 0;
     }
     return { slot, snapshot, rows, walk: { ...walk, stopped } };
   });
@@ -1790,6 +1805,8 @@ function generationCensus({ nodes, edges, files, indexedLanguages, pending }, la
   return { stats: { nodes, edges, files, lastUpdated }, indexedLanguages, pending };
 }
 
+/** A walk that ran short of time has a new question's time to read more. The engine still holds what it read before. */
+const resumed = walk => walk.rate ? { ...walk, bytes: walk.bytes + walkMs / walk.rate } : walk;
 const walkDepth = code => code.operation === 'references' ? 1 : code.depth ?? walkDepths.get(code.operation);
 /** Asks the engine which declarations a question's walk has reached. */
 const reachedBy = code => engine => {

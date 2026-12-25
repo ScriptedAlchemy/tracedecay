@@ -96,7 +96,8 @@ which nearby files matter. It asks the word index, and goes on step by step:
 One walk reads at most 400 files and 2,560 KiB. Once it is full it takes no
 further step. It also stops growing 11 seconds after the question, because T3 waits 18 seconds for a reply. Files close to the
 declaration come first. The next question about the same declaration goes on from the same
-walk, whatever its operation. Vendored folders are searched only for a
+walk, whatever its operation. If time ran short, it reads more of the files that were left out. If
+the kind or visibility of a followed declaration changed, it looks for the users of that one again. Vendored folders are searched only for a
 declaration inside one of them.
 
 ### When an answer is complete
@@ -114,7 +115,8 @@ list the ways in which a use can hide, but the few things that explain a mention
    - the own name of a declaration;
    - a local variable within its scope, in TypeScript and Rust;
    - a bare use in a file that declares the name itself at its top level;
-   - a closing tag or, when the question is about calls, only a type.
+   - a closing tag, or only the type of a function whose calls are asked for;
+   - the path in a static import of TypeScript, which names a file.
 2. **Nothing else can call the declaration.** It has no decorator, attribute or
    annotation, apart from a few of Rust's own that call nothing. No value, base
    class or trait leads to it. Nobody outside can import it: a package is private
@@ -125,6 +127,8 @@ list the ways in which a use can hide, but the few things that explain a mention
    repositories inside this one, links that lead out of it, sparse checkouts,
    unreadable files, ignored code outside the usual folders of tools, and for any
    limit of time, files or steps.
+4. **It is one state of the checkout.** HEAD has to stay the same from before the
+   files are listed until the proof ends, or the question is `unavailable`.
 
 Everything else is `partial`. The first notes then name the open places with
 file, line and what stands there, so a caller can look at them. Many languages
