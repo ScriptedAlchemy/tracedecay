@@ -905,6 +905,8 @@ villageTest('installed village walks to a linked checkout and a local branch on 
       const checkout = path => createHash('sha256').update(JSON.stringify([host.scope.environmentId, path])).digest('hex');
       assert.deepEqual(JSON.parse(root), ['checkout', checkout(host.workspaceRoot)]);
       assert.deepEqual(JSON.parse(linked), ['checkout', checkout(host.otherRoot)]);
+      // The walk ignores its buttons while the coast is opening.
+      await page.locator('.td-walk:not([aria-disabled="true"])').waitFor();
       await activate(button('Local branches'));
       const local = await picker.getByRole('option', { name: 'Local branch · archive/read' }).getAttribute('value');
       assert.equal(await current.getAttribute('value'), root);
