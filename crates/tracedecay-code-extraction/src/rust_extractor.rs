@@ -1951,8 +1951,17 @@ impl RustExtractor {
                     "token_tree" => {
                         Self::extract_calls_in_token_tree(state, child, fn_node_id);
                     }
-                    // Skip nested function definitions. They are handled separately.
-                    "function_item" => {}
+                    // A function declared in a body has no symbol of its own.
+                    // Its calls belong to the function around it. What types
+                    // its receivers have is not known here.
+                    "function_item" => {
+                        Self::extract_call_sites(
+                            state,
+                            child,
+                            fn_node_id,
+                            &ReceiverTypes::default(),
+                        );
+                    }
                     _ => {
                         Self::extract_call_sites(state, child, fn_node_id, receivers);
                     }
@@ -2701,8 +2710,15 @@ impl RustExtractor {
     ) {
         let binding = match node.kind() {
             // A closure records its own parameters below.
-            "parameter" if node.parent().and_then(|list| list.parent()) == Some(function) => {
-                Some(("pattern", function.start_position(), function))
+            "parameter" => node
+                .parent()
+                .and_then(|list| list.parent())
+                .filter(|owner| *owner == function || owner.kind() == "function_item")
+                .map(|owner| ("pattern", owner.start_position(), owner)),
+            // A function declared in a block is known in all of it.
+            "function_item" if node != function => {
+                let scope = node.parent().unwrap_or(function);
+                Some(("name", scope.start_position(), scope))
             }
             "let_declaration" => Some((
                 "pattern",
@@ -2725,9 +2741,6 @@ impl RustExtractor {
             let mut names = ShadowedCallNames::default();
             record_binding_pattern(pattern, state.source, &mut names);
             shadows.push((start..scope.end_position(), names));
-        }
-        if node != function && node.kind() == "function_item" {
-            return;
         }
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
