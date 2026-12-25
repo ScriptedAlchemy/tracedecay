@@ -11,7 +11,7 @@ use crate::extraction_artifact::{
     ExtractedTypeScriptTypeRowV1, TypeScriptReceiverV1, TypeScriptTypeRowV1,
 };
 
-/// Reuse facts about the exact retained tree while walking one owner's calls.
+/// Reuse facts about the exact retained tree while walking one file's calls.
 /// A declaration's position is checked separately at every call site, so an
 /// earlier use cannot borrow a later call's proof. This cache never survives
 /// extraction or crosses into another tree. Index every name together so
@@ -548,9 +548,9 @@ pub(super) fn record_call<'t>(
     });
 }
 
-pub(super) fn record_callable(
-    state: &mut ExtractionState<'_>,
-    node: TsNode<'_>,
+pub(super) fn record_callable<'t>(
+    state: &mut ExtractionState<'t>,
+    node: TsNode<'t>,
     owner: &str,
     instance: bool,
 ) {
@@ -567,44 +567,40 @@ pub(super) fn record_callable(
             row: TypeScriptTypeRowV1::InstanceMethod,
         });
     }
-    let Some(annotation) = node.child_by_field_name("return_type") else {
-        return;
-    };
-    let Some(mut ty) = annotation.named_child(0) else {
-        return;
-    };
-    let mut lookup = ReceiverLookup::default();
+    let mut lookup = std::mem::take(&mut state.receivers);
+    if let Some((name, promise)) = callable_return(state, node, &mut lookup) {
+        state.typescript_types.push(ExtractedTypeScriptTypeRowV1 {
+            node_id: owner.to_owned(),
+            row: TypeScriptTypeRowV1::CallableReturn { name, promise },
+        });
+    }
+    state.receivers = lookup;
+}
+
+fn callable_return<'t>(
+    state: &ExtractionState<'_>,
+    node: TsNode<'t>,
+    lookup: &mut ReceiverLookup<'t>,
+) -> Option<(String, bool)> {
+    let mut ty = node.child_by_field_name("return_type")?.named_child(0)?;
     let promise = ty.kind() == "generic_type"
         && ty
             .child_by_field_name("name")
             .is_some_and(|name| state.node_text(name) == "Promise");
     if promise {
         // A project declaration called Promise is not the built-in wrapper.
-        if binding(state, ty, "Promise", &mut lookup).is_some()
-            || module_name(state, ty, "Promise".to_owned(), &mut lookup).is_none()
-        {
-            return;
+        if binding(state, ty, "Promise", lookup).is_some() {
+            return None;
         }
-        let Some(arguments) = ty.child_by_field_name("type_arguments") else {
-            return;
-        };
+        module_name(state, ty, "Promise".to_owned(), lookup)?;
+        let arguments = ty.child_by_field_name("type_arguments")?;
         if arguments.named_child_count() != 1 {
-            return;
+            return None;
         }
-        let Some(inner) = arguments.named_child(0) else {
-            return;
-        };
-        ty = inner;
+        ty = arguments.named_child(0)?;
     }
-    let Some(name) =
-        named_type(state, ty).and_then(|name| module_name(state, ty, name, &mut lookup))
-    else {
-        return;
-    };
-    state.typescript_types.push(ExtractedTypeScriptTypeRowV1 {
-        node_id: owner.to_owned(),
-        row: TypeScriptTypeRowV1::CallableReturn { name, promise },
-    });
+    let name = module_name(state, ty, named_type(state, ty)?, lookup)?;
+    Some((name, promise))
 }
 
 #[cfg(test)]
@@ -668,6 +664,24 @@ mod tests {
                 "doubling receiver sites must not rescan the whole scope per call: {small} -> {large}, written={written}",
             );
         }
+    }
+
+    #[test]
+    fn module_scope_walks_are_shared_by_every_declaration() {
+        let visits = |count: usize| {
+            let source = (0..count)
+                .map(|i| format!("export const row{i} = z.lazy(() => row{i});\nexport function f{i}(): Row {{ return z.row(); }}\n"))
+                .collect::<String>();
+            SCOPE_LOOKUP_NODE_VISITS.with(|visits| visits.set(0));
+            TypeScriptExtractor.extract_artifact("declarations.ts", &source);
+            SCOPE_LOOKUP_NODE_VISITS.with(|visits| visits.replace(0))
+        };
+        let (small, large) = (visits(64), visits(128));
+        assert!(small > 0);
+        assert!(
+            large <= small * 3,
+            "doubling declarations must not rescan the module for each one: {small} -> {large}",
+        );
     }
 
     fn distinct_receiver_walk(calls: usize, written: bool) -> usize {

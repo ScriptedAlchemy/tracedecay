@@ -48,6 +48,9 @@ struct ExtractionState<'s> {
     errors: Vec<String>,
     imports: Vec<ExtractedImportEvidenceV1>,
     typescript_types: Vec<ExtractedTypeScriptTypeRowV1>,
+    // Every owner in the file asks about the same tree. A lookup per owner
+    // walked the module scope again for each top-level declaration.
+    receivers: receiver_types::ReceiverLookup<'s>,
     /// Stack of (name, `node_id`) for building qualified names and parent edges.
     node_stack: Vec<(String, String)>,
     file_path: String,
@@ -75,6 +78,7 @@ impl<'s> ExtractionState<'s> {
             errors: Vec::new(),
             imports: Vec::new(),
             typescript_types: Vec::new(),
+            receivers: receiver_types::ReceiverLookup::default(),
             node_stack: Vec::new(),
             file_path: file_path.to_string(),
             source: source.as_bytes(),
@@ -271,7 +275,7 @@ impl TypeScriptExtractor {
     }
 
     /// Visit all children of a node.
-    fn visit_children(state: &mut ExtractionState<'_>, node: TsNode<'_>) {
+    fn visit_children<'t>(state: &mut ExtractionState<'t>, node: TsNode<'t>) {
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
             loop {
@@ -285,7 +289,7 @@ impl TypeScriptExtractor {
     }
 
     /// Visit a single AST node, dispatching on its type.
-    fn visit_node(state: &mut ExtractionState<'_>, node: TsNode<'_>) {
+    fn visit_node<'t>(state: &mut ExtractionState<'t>, node: TsNode<'t>) {
         match node.kind() {
             "export_statement" => Self::visit_export_statement(state, node),
             "function_declaration" | "generator_function_declaration" => {
@@ -354,10 +358,10 @@ impl TypeScriptExtractor {
     }
 
     /// Give a module-scope statement's unowned calls a `<module>` owner.
-    fn visit_module_scope_calls(
-        state: &mut ExtractionState<'_>,
+    fn visit_module_scope_calls<'t>(
+        state: &mut ExtractionState<'t>,
         file_node_id: &str,
-        statement: TsNode<'_>,
+        statement: TsNode<'t>,
     ) {
         if !Self::has_unowned_calls(state, statement) {
             return;
@@ -446,9 +450,9 @@ impl TypeScriptExtractor {
         (!name.is_empty() && name != "<invalid utf8>").then_some(name)
     }
 
-    fn visit_commonjs_export(
-        state: &mut ExtractionState<'_>,
-        assignment: TsNode<'_>,
+    fn visit_commonjs_export<'t>(
+        state: &mut ExtractionState<'t>,
+        assignment: TsNode<'t>,
         name: String,
     ) {
         let text = state.node_text(assignment);
@@ -503,7 +507,7 @@ impl TypeScriptExtractor {
 
     /// Visit an `export_statement`. Sets `in_export` flag and recurses into the
     /// inner declaration.
-    fn visit_export_statement(state: &mut ExtractionState<'_>, node: TsNode<'_>) {
+    fn visit_export_statement<'t>(state: &mut ExtractionState<'t>, node: TsNode<'t>) {
         let prev_in_export = state.in_export;
         state.in_export = true;
 
@@ -589,7 +593,7 @@ impl TypeScriptExtractor {
     }
 
     /// Extract a function declaration node.
-    fn visit_function(state: &mut ExtractionState<'_>, node: TsNode<'_>) {
+    fn visit_function<'t>(state: &mut ExtractionState<'t>, node: TsNode<'t>) {
         let name = Self::child_name(state, find_direct_child_by_kind(node, "identifier"));
         let visibility = if state.in_export {
             Visibility::Pub
@@ -662,9 +666,9 @@ impl TypeScriptExtractor {
     /// and variable declarations. An arrow binding owns its body's calls;
     /// other initializer calls belong to `initializer_owner` when given (a
     /// test callback that maps its setup to sources), else to the binding.
-    fn visit_lexical_declaration(
-        state: &mut ExtractionState<'_>,
-        node: TsNode<'_>,
+    fn visit_lexical_declaration<'t>(
+        state: &mut ExtractionState<'t>,
+        node: TsNode<'t>,
         initializer_owner: Option<&str>,
     ) {
         let variable_kind = if Self::has_child_kind(node, "const") {
@@ -768,10 +772,10 @@ impl TypeScriptExtractor {
     }
 
     /// Extract an arrow function from a `variable_declarator` node.
-    fn visit_arrow_function(
-        state: &mut ExtractionState<'_>,
-        declarator: TsNode<'_>,
-        arrow_node: TsNode<'_>,
+    fn visit_arrow_function<'t>(
+        state: &mut ExtractionState<'t>,
+        declarator: TsNode<'t>,
+        arrow_node: TsNode<'t>,
     ) {
         let name = Self::child_name(state, find_direct_child_by_kind(declarator, "identifier"));
         let visibility = if state.in_export {
@@ -919,7 +923,7 @@ impl TypeScriptExtractor {
     }
 
     /// Extract a class declaration node.
-    fn visit_class(state: &mut ExtractionState<'_>, node: TsNode<'_>) {
+    fn visit_class<'t>(state: &mut ExtractionState<'t>, node: TsNode<'t>) {
         // TS uses type_identifier, JS uses identifier for class names.
         let name = Self::child_name(
             state,
@@ -1001,7 +1005,7 @@ impl TypeScriptExtractor {
     }
 
     /// Visit the body of a class, extracting methods and fields.
-    fn visit_class_body(state: &mut ExtractionState<'_>, body: TsNode<'_>) {
+    fn visit_class_body<'t>(state: &mut ExtractionState<'t>, body: TsNode<'t>) {
         let mut cursor = body.walk();
         if cursor.goto_first_child() {
             loop {
@@ -1028,7 +1032,7 @@ impl TypeScriptExtractor {
     }
 
     /// Extract a `method_definition` from a class body.
-    fn visit_method(state: &mut ExtractionState<'_>, node: TsNode<'_>) {
+    fn visit_method<'t>(state: &mut ExtractionState<'t>, node: TsNode<'t>) {
         let name = Self::child_name(
             state,
             find_direct_child_by_kind(node, "property_identifier"),
@@ -1100,7 +1104,7 @@ impl TypeScriptExtractor {
     }
 
     /// Extract a field from a class body (`public_field_definition`).
-    fn visit_field(state: &mut ExtractionState<'_>, node: TsNode<'_>) {
+    fn visit_field<'t>(state: &mut ExtractionState<'t>, node: TsNode<'t>) {
         let name = Self::child_name(
             state,
             find_direct_child_by_kind(node, "property_identifier"),
@@ -1166,7 +1170,7 @@ impl TypeScriptExtractor {
     }
 
     /// Extract an interface declaration node.
-    fn visit_interface(state: &mut ExtractionState<'_>, node: TsNode<'_>) {
+    fn visit_interface<'t>(state: &mut ExtractionState<'t>, node: TsNode<'t>) {
         let name = Self::child_name(state, find_direct_child_by_kind(node, "type_identifier"));
         let visibility = if state.in_export {
             Visibility::Pub
@@ -1257,7 +1261,7 @@ impl TypeScriptExtractor {
     }
 
     /// Visit the body of an interface, extracting method signatures.
-    fn visit_interface_body(state: &mut ExtractionState<'_>, body: TsNode<'_>) {
+    fn visit_interface_body<'t>(state: &mut ExtractionState<'t>, body: TsNode<'t>) {
         let mut cursor = body.walk();
         if cursor.goto_first_child() {
             loop {
@@ -1273,7 +1277,7 @@ impl TypeScriptExtractor {
     }
 
     /// Extract a `method_signature` from an interface body.
-    fn visit_interface_method(state: &mut ExtractionState<'_>, node: TsNode<'_>) {
+    fn visit_interface_method<'t>(state: &mut ExtractionState<'t>, node: TsNode<'t>) {
         let name = Self::child_name(
             state,
             find_direct_child_by_kind(node, "property_identifier"),
@@ -1332,7 +1336,7 @@ impl TypeScriptExtractor {
     }
 
     /// Extract an enum declaration node.
-    fn visit_enum(state: &mut ExtractionState<'_>, node: TsNode<'_>) {
+    fn visit_enum<'t>(state: &mut ExtractionState<'t>, node: TsNode<'t>) {
         let name = Self::child_name(state, find_direct_child_by_kind(node, "identifier"));
         let visibility = if state.in_export {
             Visibility::Pub
@@ -1394,7 +1398,7 @@ impl TypeScriptExtractor {
     }
 
     /// Visit the body of an enum, extracting variants.
-    fn visit_enum_body(state: &mut ExtractionState<'_>, body: TsNode<'_>) {
+    fn visit_enum_body<'t>(state: &mut ExtractionState<'t>, body: TsNode<'t>) {
         let mut cursor = body.walk();
         if cursor.goto_first_child() {
             loop {
@@ -1532,7 +1536,7 @@ impl TypeScriptExtractor {
 
     /// Extract a `namespace` (`internal_module`) or `module` declaration.
     /// `namespace A.B {}` nests `B` in `A`, so it qualifies as `A::B`.
-    fn visit_namespace(state: &mut ExtractionState<'_>, node: TsNode<'_>) {
+    fn visit_namespace<'t>(state: &mut ExtractionState<'t>, node: TsNode<'t>) {
         let name_node = node.child_by_field_name("name");
         let mut name = Self::child_name(state, name_node);
         if name_node.is_some_and(|n| n.kind() == "nested_identifier") {
@@ -1765,9 +1769,10 @@ impl TypeScriptExtractor {
     /// bodies (`.map((row) => format(row))`, JSX event handlers) belong to the
     /// enclosing symbol. A JSX element naming a component (`<Card />`,
     /// `<Layout.Header>`) renders, and so calls, that component.
-    fn extract_call_sites(state: &mut ExtractionState<'_>, node: TsNode<'_>, fn_node_id: &str) {
-        let mut lookup = receiver_types::ReceiverLookup::default();
+    fn extract_call_sites<'t>(state: &mut ExtractionState<'t>, node: TsNode<'t>, fn_node_id: &str) {
+        let mut lookup = std::mem::take(&mut state.receivers);
         Self::extract_call_sites_with_lookup(state, node, fn_node_id, &mut lookup);
+        state.receivers = lookup;
     }
 
     fn extract_call_sites_with_lookup<'t>(
@@ -1852,9 +1857,9 @@ impl TypeScriptExtractor {
 
     /// Call sites owned by the symbol `owner_id`, less calls to names a
     /// binding inside `scope` shadows.
-    fn extract_owned_call_sites(
-        state: &mut ExtractionState<'_>,
-        scope: TsNode<'_>,
+    fn extract_owned_call_sites<'t>(
+        state: &mut ExtractionState<'t>,
+        scope: TsNode<'t>,
         owner_id: &str,
     ) {
         Self::extract_call_sites(state, scope, owner_id);
