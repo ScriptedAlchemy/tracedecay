@@ -485,6 +485,16 @@ jobs:
             echo "Companion SHA-256 $COMPANION_SHA256"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Verify installed decisions and worker recovery on Linux
+        if: runner.os == 'Linux'
+        run: |
+          "$T3_ROOT/apps/web/node_modules/.bin/playwright" install --only-shell chromium
+          TD_QUALIFY_SHA256="$COMPANION_SHA256" \
+          T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$RUNNER_TEMP/verified/companion/plugin-artifacts" \
+            bash .github/tools/remote-canary/node-test.sh \
+              plugin/t3/test/durability.test.mjs plugin/t3/test/retraction.test.mjs \
+              plugin/t3/test/installedWorkerRecovery.test.mjs
+
       - name: Retain the qualified companion and both runtime receipts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

@@ -12,6 +12,9 @@ import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Layer from 'effect/Layer';
+import { decisionCurationDomain, decisionFeedbackCollection, recordDecisionFeedback } from '../src/curation/definition.ts';
+import { readDecisions } from '../src/decisionSearchDefinition.ts';
+import { decisionDomain, decisions, remember, retract } from '../src/impact.ts';
 import { hostedSummaryStorage } from '../src/lcm/hosted.ts';
 import { configureHostedSummary, hostedSummaryDomain, hostedSummaryHistoryDefinition } from '../src/lcm/hostedDefinition.ts';
 import { openPanel } from './openPanel.mjs';
@@ -32,6 +35,7 @@ const summarized = 'summarized';
 const statement = 'The decision stays in a persistent store.';
 const path = 'src/library.ts';
 const note = 'Keep this independent decision through worker recovery.';
+const erasedNote = 'Erase this independent decision before worker recovery.';
 const changed = ['changed-owner', 'changed-message'];
 const scope = (host, projectId, threadId) => ({ environmentId: host.environmentId, projectId, threadId });
 const git = (cwd, ...args) => execFileSync('git', args, {
@@ -62,15 +66,68 @@ function readDurable(root, projectId) {
   try {
     return {
       collections: all(`SELECT collection_id, revision, schema_version FROM plugin_project_collections
-        WHERE plugin_id = ? AND project_id = ? AND collection_id IN ('decisions', 'summaries') ORDER BY collection_id`),
+        WHERE plugin_id = ? AND project_id = ? AND collection_id IN ('decision-feedback', 'decisions', 'summaries') ORDER BY collection_id`),
       records: all(`SELECT collection_id, record_key, schema_version, value_json FROM plugin_project_records
-        WHERE plugin_id = ? AND project_id = ? AND collection_id IN ('decisions', 'summaries')
+        WHERE plugin_id = ? AND project_id = ? AND collection_id IN ('decision-feedback', 'decisions', 'summaries')
         ORDER BY collection_id, record_key`),
     };
   } finally {
     db.close();
   }
 }
+
+// Every ordinary and shadow table, so a copy outside the decision collection also counts.
+function containsErasedNote(root) {
+  const db = new DatabaseSync(join(root, 'host.sqlite'), { readOnly: true });
+  try {
+    const tables = db.prepare("SELECT name FROM pragma_table_list WHERE schema = 'main' AND type IN ('table', 'shadow')").all();
+    for (const { name } of tables) {
+      const rows = db.prepare(`SELECT * FROM main."${name.replaceAll('"', '""')}"`).iterate();
+      for (const row of rows) if (JSON.stringify(row).includes(erasedNote)) return true;
+    }
+    return false;
+  } finally {
+    db.close();
+  }
+}
+
+// The cleared vote and the source tombstone outlive the decision. Its text must not.
+function verifyErasure(root) {
+  assert.ok(!containsErasedNote(root), 'the retracted note must stay erased from host storage');
+  assert.deepEqual(Object.values(readRecords(root, b, decisions.localId)).map(row => row.note), [note]);
+  assert.deepEqual(Object.values(readRecords(root, b, decisionFeedbackCollection.localId))
+    .map(row => [row.decisionRevision, row.feedbackRevision, row.verdict]), [[2, 2, null]]);
+  const db = new DatabaseSync(join(root, 'host.sqlite'), { readOnly: true });
+  try {
+    assert.deepEqual(db.prepare('SELECT DISTINCT source_id FROM plugin_context_source_tombstones WHERE project_id = ?')
+      .all(b).map(row => row.source_id), ['decisions/2']);
+  } finally {
+    db.close();
+  }
+}
+
+// Save a second decision, vote on it, clear the vote, then retract it. A later process
+// repeats the same commands and must get the original receipts without writing again.
+const eraseDecision = (host, runtime, release, root, { digest, worktree }, replayed) => Effect.gen(function* () {
+  const domain = yield* host.Domain.DomainCommit;
+  const vote = { path, digest, worktree, decisionRevision: 2 };
+  const commands = [
+    [decisionDomain, remember, { path, digest, worktree, note: erasedNote, projectRevision: 1 }, { decisionRevision: 2 }],
+    ...['unhelpful', null].map((verdict, feedbackRevision) => [decisionCurationDomain, recordDecisionFeedback,
+      { ...vote, feedbackRevision, verdict }, { decisionRevision: 2, feedbackRevision: feedbackRevision + 1, verdict }]),
+    [decisionDomain, retract, { path, revision: 2, projectRevision: 2 }, { projectRevision: 3 }],
+  ];
+  for (const [index, [{ localId: domainId }, command, input, value]] of commands.entries()) {
+    if (!replayed && command === retract)
+      assert.ok(containsErasedNote(root), 'the note must be observable before its retraction');
+    const receipt = yield* domain.execute({
+      pluginId, releaseId: release.releaseId, hostApiVersion: release.hostApiVersion, scope: scope(host, b, adoptee),
+      generation: runtime.catalog[0].generation, domainId, commandName: command.localId, commandVersion: command.version,
+      commandId: 'recovery-erasure-' + index, requestId: (replayed ? 'erasure-retry-' : 'erasure-') + index, input,
+    }, host.principal);
+    assert.deepEqual([receipt.replayed, receipt.value], [replayed, value], command.localId);
+  }
+});
 
 // Two ordered citations, committed through T3's own project storage and receipts.
 const saveSummary = host => Effect.gen(function* () {
@@ -250,17 +307,30 @@ async function child(root, mode) {
     assert.ok(result.index.generation > 0, JSON.stringify(result.index));
     const impact = yield* invoke('impact', owner, { path });
     if (mode === 'seed') {
-      const remember = release.domains.find(domain => domain.localId === 'knowledge').commands
-        .find(command => command.localId === 'remember');
       yield* (yield* host.Domain.DomainCommit).execute({
         pluginId, releaseId: release.releaseId, hostApiVersion: release.hostApiVersion, scope: owner,
         generation: runtime.catalog[0].generation, domainId: 'knowledge', commandName: 'remember',
         commandVersion: remember.version, commandId: 'recovery-remember', requestId: 'recovery-save',
         input: { path, note, digest: impact.analysis.digest, worktree: impact.analysis.worktree, projectRevision: 0 },
       }, host.principal);
+      yield* eraseDecision(host, runtime, release, root, impact.analysis, false);
     } else {
-      assert.equal(impact.decisions[0]?.note, note);
+      assert.deepEqual(impact.decisions.map(item => item.note), [note]);
     }
+    if (mode === 'recover' || mode === 'clean') {
+      const [vote] = Object.values(readRecords(root, b, decisionFeedbackCollection.localId));
+      yield* eraseDecision(host, runtime, release, root, vote, true);
+      // Both notes match these words, so only the retraction keeps the second out.
+      for (const [input, notes] of [
+        [{ path, query: 'independent decision worker recovery' }, [note]], [{ path, revision: 2 }, []],
+      ]) {
+        const found = yield* invoke(readDecisions.localId, owner, input);
+        assert.equal(found.state, 'ready');
+        assert.equal(found.projectRevision, 3);
+        assert.deepEqual(found.decisions.map(item => item.note), notes);
+      }
+    }
+    if (mode === 'seed') verifyErasure(root);
     const expanded = yield* expandSummary(host, invoke);
     const status = workers.statuses().find(entry => entry.projectId === b);
     assert.equal(status?.status, 'running');
@@ -572,8 +642,8 @@ if (process.send) {
     assert.deepEqual(seed.expanded, expanded);
     const saved = readRecords(root, b);
     const durable = readDurable(root, b);
-    assert.deepEqual(durable.collections.map(row => row.collection_id), ['decisions', 'summaries']);
-    assert.deepEqual([...new Set(durable.records.map(row => row.collection_id))], ['decisions', 'summaries']);
+    assert.deepEqual(durable.collections.map(row => row.collection_id), ['decision-feedback', 'decisions', 'summaries']);
+    assert.deepEqual([...new Set(durable.records.map(row => row.collection_id))], ['decision-feedback', 'decisions', 'summaries']);
     verifyPublication(root, seed);
     assert.deepEqual(seed.symbols, ['beforeRecovery']);
     assert.ok(saved['thread/' + moved]);
@@ -626,6 +696,7 @@ if (process.send) {
     // The kill lost the native generation and the held checkpoint, never the records people made.
     assert.equal(readRecords(root, b).checkpoint.cursor, null);
     assert.deepEqual(readDurable(root, b), durable);
+    verifyErasure(root);
 
     const abandoned = await readdir(stage);
     assert.equal(abandoned.length, 1);
@@ -637,6 +708,7 @@ if (process.send) {
     verifyPublication(root, recovered);
     assert.notEqual(recovered.workerGeneration, interrupted.workerGeneration);
     assert.deepEqual(readDurable(root, b), durable);
+    verifyErasure(root);
     assert.deepEqual(recovered.expanded, expanded, 'the plugin expands the same cited summary after the kill');
     assert.deepEqual(recovered.symbols, interrupted.symbols);
     assert.equal(recovered.checkout, linked);
@@ -683,6 +755,7 @@ if (process.send) {
       assert.deepEqual(readDurable(root, b), durable);
       await writer(saveSummary(host));
       assert.deepEqual(readDurable(root, b), durable);
+      verifyErasure(root);
       for (const [index, projectId] of projectIds.entries()) {
         const { checkpoint, ...rows } = readRecords(root, projectId);
         assert.ok(checkpoint.cursor);

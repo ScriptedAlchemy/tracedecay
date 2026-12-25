@@ -5,6 +5,7 @@ plugin/t3/test/dashboardMap.test.mjs
 plugin/t3/test/districtPlan.test.mjs
 plugin/t3/test/evidenceFreshnessNative.test.mjs
 plugin/t3/test/graphSelection.test.mjs
+plugin/t3/test/hookAdmission.test.mjs
 plugin/t3/test/invocationDeadlineNative.test.mjs
 plugin/t3/test/archivedLand.test.mjs
 plugin/t3/test/lastingMap.test.mjs
