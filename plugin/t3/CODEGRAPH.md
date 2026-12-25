@@ -127,55 +127,6 @@ checkout. `hostedInterruptMs` ends when the caller sees the
 interrupt. It does not show when the engine stopped. `standaloneSigintToExitMs`
 ends when the process has exited. MCP cancellation is not measured.
 
-### Compare with T3's built-in reader
-
-[surfaceOverheadBuiltin.mjs](test/surfaceOverheadBuiltin.mjs) runs the code
-reader built into T3 beside the installed TraceDecay reader. Both read one
-disposable clone. T3's reader runs in its own process from `T3_BUILTIN_ROOT`,
-which can be the pinned host or another T3 checkout. Install that checkout and
-run `node --run build:bundle` in its `apps/server` first.
-
-```sh
-T3_BUILTIN_ROOT=/tmp/t3 T3_BUILTIN_BIN=/tmp/t3/apps/server/dist/bin.mjs \
-TD_SURFACE_REPOSITORY=/tmp/repo TD_SURFACE_TARGET='{"path":"src/file.ts","symbol":"name"}' \
-TD_SURFACE_REPORT="$PWD/builtin.jsonl" node --test plugin/t3/test/surfaceOverheadBuiltin.mjs
-```
-
-The Linux job in `td-remote-t3-bazel.yml` runs this against the pinned T3, with
-the TraceDecay checkout as the repository.
-
-Set the installed host variables as above. Set `TD_SURFACE_TRIALS` to 1 for a
-short check. Each reader gets its own save. The test asks for the file's symbols
-until an answer cites the saved bytes and names the new declaration. Every
-unchanged callers read must also pass that check. `first` is
-the first answer and its verdict. `correctMs` is the time to the correct one. The
-run fails if either reader never gets there, or if TraceDecay presents old
-content as current.
-
-T3 indexes the whole checkout in the background and answers at once from its
-last generation. TraceDecay waits for the selected graph or declaration index.
-Compare the coverage scope and `filesIndexed` before comparing times. Every
-sample keeps the coverage of its own answer. An unchanged read's CPU includes
-the index check T3 runs after it answers. Its latency does not. T3's service is
-called directly, without its RPC layer. TraceDecay's times include T3's plugin
-runtime and authorization.
-
-`relations` lists the distinct caller and target pairs from each reader. T3
-returns one edge per caller, and TraceDecay can return one per call site, so do
-not compare edge counts. T3 also counts importing files and plain references as
-callers. TraceDecay does not call an importing file a caller. The overlap does
-not say which reader is right.
-
-Nothing samples processes during a timed save. `memory` comes from further saves
-that record no times. It is read every 100 ms and can miss a short peak.
-TraceDecay's figure includes the test's T3 host. The first index build has no
-memory reading, and this comparison does not measure cancellation.
-
-The built-in service loads from the T3 sources. Its queries and index builds run
-in processes started from the server bundle at `T3_BUILTIN_BIN`. CI builds that
-bundle from the pinned commit with `build:bundle`. It is not a released T3
-package or desktop build. T3 runs its index builds at lower priority.
-
 ### Measure a reader under load
 
 [readerLoad.mjs](test/readerLoad.mjs) runs the portable worker against a large
