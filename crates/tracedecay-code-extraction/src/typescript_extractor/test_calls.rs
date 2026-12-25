@@ -138,7 +138,7 @@ fn truncate_title(title: &str) -> String {
 /// The node is deliberately `NodeKind::Function` so it passes `is_callable`
 /// filters and the Function|Method coverage universes. The framework callee
 /// itself (e.g. `describe`) does NOT get a Calls ref.
-pub(super) fn visit_test_call(state: &mut ExtractionState<'_>, call: TsNode<'_>) {
+pub(super) fn visit_test_call<'t>(state: &mut ExtractionState<'t>, call: TsNode<'t>) {
     // The arguments node holds the title and callback.
     let Some(args) = find_direct_child_by_kind(call, "arguments") else {
         return;
@@ -242,7 +242,7 @@ fn defines_own_callable(stmt: TsNode<'_>) -> bool {
 /// Walk the statement block of a test callback: recurse into nested
 /// test-framework calls, and for every other statement both register nested
 /// declarations (helpers/consts) AND attribute call sites to `test_id`.
-fn visit_test_body(state: &mut ExtractionState<'_>, body: TsNode<'_>, test_id: &str) {
+fn visit_test_body<'t>(state: &mut ExtractionState<'t>, body: TsNode<'t>, test_id: &str) {
     let mut cursor = body.walk();
     if !cursor.goto_first_child() {
         return;
