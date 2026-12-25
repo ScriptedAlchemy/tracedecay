@@ -69,10 +69,6 @@ pub fn superseded_sealed_generation_revision(revision: u32) -> CodeIndexProducti
     CodeIndexProductionErrorV1::SupersededSealedGenerationRevision(revision)
 }
 
-/// The largest sealed generation file readers admit. Two GiB admits real
-/// large-repository generations while keeping decode memory bounded.
-pub const MAX_SEALED_CODE_GENERATION_BYTES_V1: u64 = 2 * 1024 * 1024 * 1024;
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PersistedFileGenerationArtifactsV1 {
@@ -139,13 +135,6 @@ impl FileScopeIdentityV1 {
             project_id: manifest.project_id.clone(),
             repository_id: snapshot.repository.clone(),
         }
-    }
-
-    pub(super) fn retained_bytes(&self) -> usize {
-        self.project_id
-            .as_str()
-            .len()
-            .saturating_add(self.repository_id.as_str().len())
     }
 
     pub(super) fn update_content_digest(&self, hasher: &mut Sha256) {
@@ -1232,7 +1221,6 @@ pub(super) fn assemble_published_generation(
         repository_parse_identity,
         ignored_source_roster,
         files,
-        content: Some(content),
         chunks,
         symbols,
         lineage,
@@ -1240,14 +1228,10 @@ pub(super) fn assemble_published_generation(
         edges,
         unresolved_calls,
         edge_abstentions,
-        clone_payloads_reused: 0,
-        clone_payloads_computed: 0,
-        clone_stale_invalidations: 0,
         coverage,
         capability,
         projection,
         validated: OnceLock::new(),
-        admitted: OnceLock::new(),
         attribution: Arc::new(OnceLock::new()),
         attribution_build: Arc::new(Mutex::new(
             tracedecay_domain::ProviderEvaluationStateV1::Indexing,

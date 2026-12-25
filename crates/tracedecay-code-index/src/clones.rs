@@ -19,22 +19,6 @@ const CONSERVATIVE_DIGEST_DOMAIN: &str = "tracedecay.clone-conservative.v1";
 const RENAME_DIGEST_DOMAIN: &str = "tracedecay.clone-rename.v1";
 const PAYLOAD_DIGEST_DOMAIN: &str = "tracedecay.clone-payload.v1";
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[serde(rename_all = "snake_case")]
-#[repr(u8)]
-pub enum CloneNormalizationClassV1 {
-    Conservative = 1,
-    Rename = 2,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(deny_unknown_fields)]
-pub struct CloneExactKeyV1 {
-    pub class: CloneNormalizationClassV1,
-    pub normalization_revision: u16,
-    pub digest: ManifestDigest,
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CloneBodyPayloadV1 {
@@ -419,30 +403,6 @@ impl CloneBodyPayloadV1 {
         })
     }
 
-    pub fn exact_keys(&self, eligibility: CloneBodyEligibilityV1) -> Vec<CloneExactKeyV1> {
-        if eligibility != CloneBodyEligibilityV1::Eligible
-            || self.tokenization_status != CloneBodyTokenizationStatusV1::Complete
-        {
-            return Vec::new();
-        }
-        let mut keys = vec![CloneExactKeyV1 {
-            class: CloneNormalizationClassV1::Conservative,
-            normalization_revision: self.conservative_normalization_revision,
-            digest: self.conservative_digest.clone(),
-        }];
-        if let (Some(normalization_revision), Some(digest)) = (
-            self.rename_normalization_revision,
-            self.rename_digest.clone(),
-        ) {
-            keys.push(CloneExactKeyV1 {
-                class: CloneNormalizationClassV1::Rename,
-                normalization_revision,
-                digest,
-            });
-        }
-        keys
-    }
-
     pub fn validate(&self) -> Result<(), String> {
         let digests = clone_payload_digests(ClonePayloadDigestInputV1 {
             language: &self.language,
@@ -466,42 +426,6 @@ impl CloneBodyPayloadV1 {
         }
         Ok(())
     }
-}
-
-pub fn verify_exact_clone_payload(
-    source: &CloneBodyPayloadV1,
-    candidate: &CloneBodyPayloadV1,
-    key: &CloneExactKeyV1,
-) -> bool {
-    fn tokens_for_key<'a>(
-        payload: &'a CloneBodyPayloadV1,
-        key: &CloneExactKeyV1,
-    ) -> Option<&'a CloneTokenStreamV1> {
-        match key.class {
-            CloneNormalizationClassV1::Conservative
-                if payload.conservative_normalization_revision == key.normalization_revision
-                    && payload.conservative_digest == key.digest =>
-            {
-                Some(&payload.conservative_tokens)
-            }
-            CloneNormalizationClassV1::Rename
-                if payload.rename_normalization_revision == Some(key.normalization_revision)
-                    && payload.rename_digest.as_ref() == Some(&key.digest) =>
-            {
-                payload.rename_tokens.as_ref()
-            }
-            CloneNormalizationClassV1::Conservative | CloneNormalizationClassV1::Rename => None,
-        }
-    }
-
-    source.validate().is_ok()
-        && candidate.validate().is_ok()
-        && source.language == candidate.language
-        && source.symbol_kind == candidate.symbol_kind
-        && matches!(
-            (tokens_for_key(source, key), tokens_for_key(candidate, key)),
-            (Some(source), Some(candidate)) if source == candidate
-        )
 }
 
 #[cfg(test)]
@@ -608,11 +532,10 @@ mod payload_digest_tests {
 #[cfg(test)]
 mod exact_verification_tests {
     use tracedecay_code_extraction::{
-        CloneBodyEligibilityV1, CloneTokenStreamV1, ConservativeCloneTokenV1, LanguageExtractor,
-        TypeScriptExtractor,
+        CloneTokenStreamV1, ConservativeCloneTokenV1, LanguageExtractor, TypeScriptExtractor,
     };
 
-    use super::{CloneBodyPayloadV1, CloneNormalizationClassV1, verify_exact_clone_payload};
+    use super::CloneBodyPayloadV1;
 
     #[test]
     fn a_forced_body_digest_collision_cannot_validate_other_token_bytes() {
@@ -636,48 +559,5 @@ mod exact_verification_tests {
             colliding.validate(),
             Err("clone payload digests do not match their canonical tokens".to_owned())
         );
-    }
-
-    #[test]
-    fn exact_clone_verification_compares_canonical_token_bytes_after_digest_lookup() {
-        let source = TypeScriptExtractor.extract_artifact(
-            "src/source.ts",
-            "function source(input) { const one = parse(input); const two = use(one); const three = use(two); return finish(three, input, one, two); }",
-        );
-        let renamed = TypeScriptExtractor.extract_artifact(
-            "src/renamed.ts",
-            "function renamed(value) { const first = parse(value); const second = use(first); const third = use(second); return finish(third, value, first, second); }",
-        );
-        let different = TypeScriptExtractor.extract_artifact(
-            "src/different.ts",
-            "function different(value) { const first = open(value); const second = store(first); const third = store(second); return close(third, value, first, second); }",
-        );
-        let source = CloneBodyPayloadV1::from_extracted(
-            source.clone_bodies.first().expect("source clone body"),
-        )
-        .expect("source payload");
-        let renamed = CloneBodyPayloadV1::from_extracted(
-            renamed.clone_bodies.first().expect("renamed clone body"),
-        )
-        .expect("renamed payload");
-        let different = CloneBodyPayloadV1::from_extracted(
-            different
-                .clone_bodies
-                .first()
-                .expect("different clone body"),
-        )
-        .expect("different payload");
-        let rename_key = source
-            .exact_keys(CloneBodyEligibilityV1::Eligible)
-            .into_iter()
-            .find(|key| key.class == CloneNormalizationClassV1::Rename)
-            .expect("rename key");
-
-        assert!(verify_exact_clone_payload(&source, &renamed, &rename_key));
-        assert!(!verify_exact_clone_payload(
-            &source,
-            &different,
-            &rename_key
-        ));
     }
 }

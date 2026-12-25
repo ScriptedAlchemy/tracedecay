@@ -24,10 +24,7 @@ mod receiver_types;
 mod string_literals;
 mod test_calls;
 
-pub use module_references::{
-    TypeScriptModuleReference, TypeScriptModuleReferenceKind, TypeScriptModuleReferences,
-    TypeScriptModuleSpecifier,
-};
+pub use module_references::TypeScriptModuleReferenceKind;
 pub use test_calls::is_test_framework_call_signature;
 
 /// Extracts code graph nodes and edges from TypeScript/JavaScript source files
@@ -165,21 +162,6 @@ impl<'s> ExtractionState<'s> {
 }
 
 impl TypeScriptExtractor {
-    /// Read module references from the exact tree and source already owned by
-    /// the caller. This does not construct graph, complexity, or clone facts.
-    /// Conditional `require` and dynamic `import` references express possible
-    /// reachability, not unconditional execution or file-scoped bindings.
-    pub fn extract_module_references(source: &str, tree: &Tree) -> TypeScriptModuleReferences {
-        module_references::extract_module_references(source, tree)
-    }
-
-    /// Cook a parser-recognized string or substitution-free template literal.
-    /// `None` is a nonliteral expression; errors identify syntax or values that
-    /// cannot be decoded exactly. The node must belong to this exact source.
-    pub fn string_literal_value(source: &str, node: TsNode<'_>) -> Result<Option<String>, String> {
-        string_literals::string_literal_value(source.as_bytes(), node)
-    }
-
     fn extract_tree_artifact(
         file_path: &str,
         source: &str,

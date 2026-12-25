@@ -36,7 +36,6 @@ mod grammar_limits;
 pub mod incremental;
 pub(crate) mod observe;
 pub mod parsed_extraction;
-pub mod source_mask;
 pub mod syntax;
 pub(crate) mod traversal;
 pub mod ts_provider;
@@ -153,8 +152,7 @@ pub use scala_extractor::ScalaExtractor;
 pub use svelte_extractor::SvelteExtractor;
 pub use swift_extractor::SwiftExtractor;
 pub use typescript_extractor::{
-    TypeScriptExtractor, TypeScriptModuleReference, TypeScriptModuleReferenceKind,
-    TypeScriptModuleReferences, TypeScriptModuleSpecifier, is_test_framework_call_signature,
+    TypeScriptExtractor, TypeScriptModuleReferenceKind, is_test_framework_call_signature,
 };
 
 // Medium
@@ -254,13 +252,6 @@ pub trait LanguageExtractor: Send + Sync {
 
     /// Human-readable language name.
     fn language_name(&self) -> &str;
-
-    /// Whether this extractor indexes configuration documents: manifest and
-    /// settings keys that resolvers read, not executable code that calls or
-    /// is called.
-    fn indexes_configuration(&self) -> bool {
-        matches!(self.language_name(), "JSON" | "TOML")
-    }
 
     /// Grammar key used by the shared retained parser for this path.
     fn retained_grammar_key(&self, file_path: &str) -> String {
@@ -532,12 +523,6 @@ impl LanguageRegistry {
                 .get(ext)
                 .map(|&index| self.extractors[index].as_ref())
         })
-    }
-
-    /// Whether `path` is a configuration document rather than code.
-    pub fn is_configuration_file(&self, path: &str) -> bool {
-        self.extractor_for_file(path)
-            .is_some_and(|extractor| extractor.indexes_configuration())
     }
 
     /// Returns all supported file extensions across all extractors.

@@ -4,9 +4,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroU64;
 use std::path::{Component, Path};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 use mach2::{
@@ -19,21 +18,10 @@ use mach2::{
 };
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 use tokio::sync::watch;
-use tracedecay_domain::process_heap::installed_process_allocator_release_v1;
 use tracedecay_domain::{CodeGenerationId, ProjectId, WorktreeId};
 
 #[cfg(target_os = "linux")]
 mod linux;
-mod owners;
-
-pub use owners::{
-    RESIDENT_OWNER_IDLE_WINDOW_V1, RESIDENT_OWNER_SHED_ORDER_V1, ResidentHoldingV1,
-    ResidentOwnerBytesV1, ResidentOwnerHolderV1, ResidentOwnerKindV1,
-    ResidentOwnerRegistrationFailureV1, ResidentOwnerRegistrationV1, ResidentOwnerReleaseCauseV1,
-    ResidentOwnerReleaseV1, ResidentOwnerReleasedV1, ResidentOwnerReportRowV1,
-    ResidentOwnerSampleV1, ResidentOwnerScopeV1, ResidentOwnerV1, ResidentOwnersReportV1,
-    ResidentOwnersV1, ResidentSharedContentV1, process_resident_owners_v1,
-};
 
 /// Conservative fallback when the host cannot report physical memory.
 ///
@@ -266,18 +254,6 @@ pub const RESIDENT_MEMORY_PRESSURE_LOW_WATERMARK_PERMILLE_V1: u64 = 750;
 /// class of admission that turned a 16GiB configured limit into a 42GiB
 /// resident process, so it waits for pressure to fall.
 pub const RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1: u64 = 8 * 1024 * 1024;
-
-/// Shortest gap between two kernel reads taken by
-/// [`ResidentMemoryPressureV1::sample_for_checkpoint`].
-///
-/// Checkpoints are polled from per-row loops. One sample opens and formats
-/// `/proc/self/status` and every cgroup memory file up the hierarchy, which
-/// on a large, busy cgroup costs far more than the row it guards: a sealed
-/// graph build of a 200k-symbol repository spent most of its wall time in
-/// those reads and never finished inside its budget (#2505). Within this gap
-/// the standing observation answers, so a build can outgrow a sample by at
-/// most what it allocates in 10 ms.
-pub const RESIDENT_MEMORY_CHECKPOINT_SAMPLE_INTERVAL_V1: Duration = Duration::from_millis(10);
 
 /// Resolve one watermark in bytes from a permille fraction of the limit.
 #[must_use]
@@ -544,42 +520,6 @@ pub fn sampled_process_resident_bytes_v1() -> Option<u64> {
 /// Where a pressure cell reads the process's resident set.
 pub type ProcessResidentSamplerV1 = dyn Fn() -> Option<ProcessResidentSampleV1> + Send + Sync;
 
-/// Share of the last ten seconds, in percent, that some task in this process's
-/// cgroup stalled on memory, at or above which the daemon sheds retained state
-/// even while RSS is under its watermark. Under `MemoryHigh` the kernel
-/// reclaims by stalling the cgroup; a sustained tenth of wall time lost to
-/// that means retained caches are costing serving latency.
-pub const RESIDENT_MEMORY_PSI_SOME_AVG10_SHED_PERCENT_V1: f64 = 10.0;
-
-/// PSI memory `some avg10` for this process's cgroup (`memory.pressure`), or
-/// the host's (`/proc/pressure/memory`) when the cgroup does not expose it.
-/// `None` where the kernel has no PSI; callers treat that as unobserved.
-#[must_use]
-pub fn sampled_memory_pressure_some_avg10_v1() -> Option<f64> {
-    let cgroup = cgroup_v2_process_directory_v1(
-        Path::new(PROC_SELF_CGROUP_V1),
-        Path::new(CGROUP_V2_ROOT_V1),
-    )
-    .map(|directory| directory.join("memory.pressure"));
-    cgroup
-        .into_iter()
-        .chain(std::iter::once(std::path::PathBuf::from(
-            "/proc/pressure/memory",
-        )))
-        .find_map(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| psi_some_avg10_v1(&text))
-}
-
-fn psi_some_avg10_v1(text: &str) -> Option<f64> {
-    text.lines()
-        .find_map(|line| line.strip_prefix("some "))?
-        .split_whitespace()
-        .find_map(|field| field.strip_prefix("avg10="))?
-        .parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite())
-}
-
 /// Admission pressure from the last process sample and shared cgroup headroom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResidentMemoryPressureStateV1 {
@@ -622,32 +562,6 @@ impl ResidentMemoryPressureStateV1 {
     }
 }
 
-/// The measurement handed to pressure reclaimers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ResidentMemoryPressureReleaseRequestV1 {
-    pub observed_bytes: u64,
-    pub limit_bytes: u64,
-    pub high_watermark_bytes: u64,
-    /// Measured bytes above the high watermark.
-    pub excess_bytes: u64,
-}
-
-/// Releases retained state that is reclaimable without losing durable truth,
-/// returning the bytes it dropped. Reclaimers must never revoke work that is
-/// already admitted and running.
-pub type ResidentMemoryPressureReclaimerV1 =
-    dyn Fn(ResidentMemoryPressureReleaseRequestV1) -> u64 + Send + Sync + 'static;
-
-#[derive(Default)]
-struct ResidentMemoryPressureReclaimerStateV1 {
-    reclaimers: BTreeMap<(u32, u64), Arc<ResidentMemoryPressureReclaimerV1>>,
-    next_sequence: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("resident-memory pressure reclaimer registration sequence exhausted")]
-pub struct ResidentMemoryPressureRegistrationFailureV1;
-
 /// The measured side of the memory accounting loop.
 ///
 /// One dedicated reader samples the process (`/proc/self/status` on Linux)
@@ -669,12 +583,7 @@ pub struct ResidentMemoryPressureV1 {
     /// Authorities holding a refused request, settled on every observation.
     waiting: std::sync::Mutex<Vec<Weak<ProcessResidentMemoryV1>>>,
     any_waiting: AtomicBool,
-    state: std::sync::Mutex<ResidentMemoryPressureReclaimerStateV1>,
     sampler: Arc<ProcessResidentSamplerV1>,
-    checkpoint_epoch: Instant,
-    /// Microseconds after `checkpoint_epoch` before which a checkpoint keeps
-    /// the standing observation; `u64::MAX` while one checkpoint is reading.
-    next_checkpoint_sample_micros: AtomicU64,
 }
 
 impl fmt::Debug for ResidentMemoryPressureV1 {
@@ -741,10 +650,7 @@ impl ResidentMemoryPressureV1 {
             headroom: watch::channel(0).0,
             waiting: Mutex::new(Vec::new()),
             any_waiting: AtomicBool::new(false),
-            state: Mutex::new(ResidentMemoryPressureReclaimerStateV1::default()),
             sampler,
-            checkpoint_epoch: Instant::now(),
-            next_checkpoint_sample_micros: AtomicU64::new(0),
         }
     }
 
@@ -757,7 +663,7 @@ impl ResidentMemoryPressureV1 {
         Some((sample, self.publish_sample(sample)))
     }
 
-    /// Last successful kernel sample, without sampling or running reclaimers.
+    /// Last successful kernel sample, without sampling.
     /// Admission occupancy can include swap and shared cgroup pressure; this
     /// cached sample retains the raw process RSS for resident accounting.
     /// `None` until a sample has been published. A failed sample leaves the
@@ -770,55 +676,8 @@ impl ResidentMemoryPressureV1 {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Publish a fresh admission sample without running pressure reclaimers.
-    ///
-    /// Capture and graph checkpoints run on the indexing pool. A reclaimer
-    /// sheds retained owners and trims the allocator; doing that on a pool
-    /// thread once RSS crosses the watermark overflows that thread's stack.
-    /// The latch is what stops the allocating pass. [`Self::sample_and_publish`]
-    /// remains the path that reclaims, from admission and the maintenance sampler.
-    ///
-    /// At most one checkpoint per [`RESIDENT_MEMORY_CHECKPOINT_SAMPLE_INTERVAL_V1`]
-    /// reads the process; the others, and any checkpoint racing that read,
-    /// answer the standing observation. If sampling fails, the last published
-    /// pressure verdict remains authoritative.
-    pub fn sample_for_checkpoint(&self) -> ResidentMemoryPressureStateV1 {
-        let now = self.checkpoint_micros();
-        let next = self.next_checkpoint_sample_micros.load(Ordering::Acquire);
-        if now < next
-            || self
-                .next_checkpoint_sample_micros
-                .compare_exchange(next, u64::MAX, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-        {
-            return self.state();
-        }
-        let sample = (self.sampler)();
-        let interval = u64::try_from(RESIDENT_MEMORY_CHECKPOINT_SAMPLE_INTERVAL_V1.as_micros())
-            .unwrap_or(u64::MAX);
-        self.next_checkpoint_sample_micros.store(
-            self.checkpoint_micros().saturating_add(interval),
-            Ordering::Release,
-        );
-        if let Some(sample) = sample {
-            self.publish_observation(sample);
-        }
-        self.state()
-    }
-
-    /// Refresh pressure after reclaim without running reclaimers recursively.
-    fn resample_after_reclaim(&self) {
-        if let Some(sample) = (self.sampler)() {
-            self.publish_observation(sample);
-        }
-    }
-
-    fn checkpoint_micros(&self) -> u64 {
-        u64::try_from(self.checkpoint_epoch.elapsed().as_micros()).unwrap_or(u64::MAX - 1)
-    }
-
     /// [`Self::sample_and_publish`] reduced to the admission bytes: the
-    /// post-reclaim observation, or zero when the process cannot be read.
+    /// observation, or zero when the process cannot be read.
     pub fn measure_admission_bytes(&self) -> u64 {
         self.sample_and_publish().map_or(0, |(sample, state)| {
             state
@@ -846,10 +705,7 @@ impl ResidentMemoryPressureV1 {
     ///
     /// The latch rises at the high watermark and clears only at the low
     /// watermark; between them the previous verdict stands, so admission does
-    /// not flap while RSS hovers. Reaching the high watermark also runs the
-    /// registered pressure reclaimers as the emergency response, because
-    /// refusing new admissions alone cannot shrink state that is already
-    /// retained.
+    /// not flap while RSS hovers.
     pub fn publish_observed_resident_bytes(
         &self,
         observed_bytes: u64,
@@ -863,10 +719,7 @@ impl ResidentMemoryPressureV1 {
     }
 
     fn publish_sample(&self, sample: ProcessResidentSampleV1) -> ResidentMemoryPressureStateV1 {
-        let observed_bytes = self.publish_observation(sample);
-        if observed_bytes >= self.high_watermark_bytes {
-            self.run_pressure_reclaimers(observed_bytes);
-        }
+        self.publish_observation(sample);
         self.state()
     }
 
@@ -877,7 +730,7 @@ impl ResidentMemoryPressureV1 {
             .map(|sample| sample.admission_bytes(limit_bytes))
     }
 
-    fn publish_observation(&self, sample: ProcessResidentSampleV1) -> u64 {
+    fn publish_observation(&self, sample: ProcessResidentSampleV1) {
         let observed_bytes = sample.admission_bytes(self.limit_bytes());
         *self
             .observation
@@ -891,7 +744,6 @@ impl ResidentMemoryPressureV1 {
             self.note_headroom();
         }
         self.settle_waiting();
-        observed_bytes
     }
 
     /// Changes each time work refused for memory could be admitted again.
@@ -959,82 +811,6 @@ impl ResidentMemoryPressureV1 {
             high_watermark_bytes: self.high_watermark_bytes,
         }
     }
-
-    /// Register a reclaimer run when measured RSS reaches the high watermark.
-    /// Lower priorities run first; the registration unregisters on drop.
-    pub fn register_pressure_reclaimer(
-        self: &Arc<Self>,
-        priority: u32,
-        callback: Arc<ResidentMemoryPressureReclaimerV1>,
-    ) -> Result<ResidentMemoryPressureRegistrationV1, ResidentMemoryPressureRegistrationFailureV1>
-    {
-        let mut state = self.lock_state();
-        let sequence = state.next_sequence;
-        state.next_sequence = sequence
-            .checked_add(1)
-            .ok_or(ResidentMemoryPressureRegistrationFailureV1)?;
-        state.reclaimers.insert((priority, sequence), callback);
-        Ok(ResidentMemoryPressureRegistrationV1 {
-            pressure: Arc::downgrade(self),
-            priority,
-            sequence,
-        })
-    }
-
-    fn run_pressure_reclaimers(&self, observed_bytes: u64) -> u64 {
-        let reclaimers: Vec<Arc<ResidentMemoryPressureReclaimerV1>> = {
-            let state = self.lock_state();
-            state.reclaimers.values().map(Arc::clone).collect()
-        };
-        if reclaimers.is_empty() {
-            return 0;
-        }
-        let request = ResidentMemoryPressureReleaseRequestV1 {
-            observed_bytes,
-            limit_bytes: self.limit_bytes.get(),
-            high_watermark_bytes: self.high_watermark_bytes,
-            excess_bytes: observed_bytes.saturating_sub(self.high_watermark_bytes),
-        };
-        let mut released_bytes = 0_u64;
-        for reclaimer in reclaimers {
-            released_bytes = released_bytes.saturating_add(reclaimer(request));
-        }
-        released_bytes
-    }
-
-    fn lock_state(&self) -> std::sync::MutexGuard<'_, ResidentMemoryPressureReclaimerStateV1> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-pub struct ResidentMemoryPressureRegistrationV1 {
-    pressure: Weak<ResidentMemoryPressureV1>,
-    priority: u32,
-    sequence: u64,
-}
-
-impl fmt::Debug for ResidentMemoryPressureRegistrationV1 {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ResidentMemoryPressureRegistrationV1")
-            .field("priority", &self.priority)
-            .field("sequence", &self.sequence)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Drop for ResidentMemoryPressureRegistrationV1 {
-    fn drop(&mut self) {
-        let Some(pressure) = self.pressure.upgrade() else {
-            return;
-        };
-        pressure
-            .lock_state()
-            .reclaimers
-            .remove(&(self.priority, self.sequence));
-    }
 }
 
 fn advance_headroom_epoch(epoch: &watch::Sender<u64>) {
@@ -1064,14 +840,6 @@ pub fn process_resident_memory_pressure_v1() -> &'static Arc<ResidentMemoryPress
     })
 }
 
-/// The allocator trim runs after every state reclaimer, so the pages those
-/// reclaimers just freed are returned in the same pass.
-const PROCESS_ALLOCATOR_TRIM_PRESSURE_PRIORITY_V1: u32 = u32::MAX;
-
-static PROCESS_ALLOCATOR_TRIM_REGISTRATION_V1: OnceLock<
-    Result<ResidentMemoryPressureRegistrationV1, ResidentMemoryPressureRegistrationFailureV1>,
-> = OnceLock::new();
-
 /// Bytes of RSS returned by one allocator trim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProcessAllocatorTrimV1 {
@@ -1083,39 +851,17 @@ pub struct ProcessAllocatorTrimV1 {
     pub after_bytes: Option<u64>,
 }
 
-impl ProcessAllocatorTrimV1 {
-    /// RSS the trim returned to the kernel; zero when it was not measurable.
-    #[must_use]
-    pub fn released_bytes(self) -> u64 {
-        match (self.before_bytes, self.after_bytes) {
-            (Some(before), Some(after)) => before.saturating_sub(after),
-            _ => 0,
-        }
-    }
-}
-
 /// Return freed-but-retained allocator pages to the kernel.
 ///
 /// Allocators keep freed pages for reuse: glibc inside its per-thread arenas
 /// (indexing a 68 MB source tree on four cores measured 8.5 GB of arena
-/// system memory with 3.5 GB live, and one `malloc_trim(0)` returned 3.9 GB),
-/// mimalloc in pages it purges only after a delay or on collection. Measured
-/// RSS is what admission trusts, so those pages refuse real work until the
-/// allocator is asked for them.
-///
-/// The composition root that installs an allocator routes `SQLite` and
-/// tree-sitter through it, so its release returns their pages too. Without
-/// one, glibc serves everything and is trimmed.
+/// system memory with 3.5 GB live, and one `malloc_trim(0)` returned 3.9 GB).
+/// Measured RSS is what admission trusts, so those pages refuse real work
+/// until the allocator is asked for them. Other allocators are left alone.
 #[must_use]
 pub fn release_process_allocator_memory_v1() -> ProcessAllocatorTrimV1 {
     let before_bytes = sampled_process_resident_bytes_v1();
-    let trimmed = match installed_process_allocator_release_v1() {
-        Some(release) => {
-            (release.release)();
-            true
-        }
-        None => glibc_trim(),
-    };
+    let trimmed = glibc_trim();
     let after_bytes = sampled_process_resident_bytes_v1();
 
     ProcessAllocatorTrimV1 {
@@ -1138,126 +884,6 @@ fn glibc_trim() -> bool {
     {
         false
     }
-}
-
-/// Register the allocator trim as the last pressure reclaimer of `pressure`.
-fn register_process_allocator_pressure_reclaimer_v1(
-    pressure: &Arc<ResidentMemoryPressureV1>,
-) -> Result<ResidentMemoryPressureRegistrationV1, ResidentMemoryPressureRegistrationFailureV1> {
-    let pressure_weak = Arc::downgrade(pressure);
-    pressure.register_pressure_reclaimer(
-        PROCESS_ALLOCATOR_TRIM_PRESSURE_PRIORITY_V1,
-        Arc::new(move |request| {
-            let trim = release_process_allocator_memory_v1();
-            if let Some(pressure) = pressure_weak.upgrade() {
-                pressure.resample_after_reclaim();
-            }
-            tracing::info!(
-                event = "process_allocator_trimmed",
-                trimmed = trim.trimmed,
-                released_bytes = trim.released_bytes(),
-                observed_bytes = request.observed_bytes,
-                high_watermark_bytes = request.high_watermark_bytes,
-                "returned freed allocator pages under resident-memory pressure"
-            );
-            trim.released_bytes()
-        }),
-    )
-}
-
-/// Retained owners are the largest reclaimable state, so the inventory sheds
-/// first and later reclaimers (the allocator trim last) return what it freed.
-const RESIDENT_OWNERS_PRESSURE_PRIORITY_V1: u32 = 0;
-
-/// Shed retained owners in [`RESIDENT_OWNER_SHED_ORDER_V1`] whenever `pressure`
-/// reaches its high watermark, until the measured excess is freed.
-fn register_resident_owners_pressure_reclaimer_v1(
-    pressure: &Arc<ResidentMemoryPressureV1>,
-    owners: &Arc<ResidentOwnersV1>,
-) -> Result<ResidentMemoryPressureRegistrationV1, ResidentMemoryPressureRegistrationFailureV1> {
-    let owners = Arc::downgrade(owners);
-    pressure.register_pressure_reclaimer(
-        RESIDENT_OWNERS_PRESSURE_PRIORITY_V1,
-        Arc::new(move |request| {
-            let Some(owners) = owners.upgrade() else {
-                return 0;
-            };
-            owners
-                .shed(request.excess_bytes, std::time::Instant::now())
-                .iter()
-                .map(|released| {
-                    log_resident_owner_release_v1(released);
-                    released.bytes.measured().unwrap_or(0)
-                })
-                .fold(0, u64::saturating_add)
-        }),
-    )
-}
-
-/// The one operator log line for a retained-owner release.
-pub fn log_resident_owner_release_v1(released: &ResidentOwnerReleasedV1) {
-    tracing::info!(
-        event = "resident_owner_released",
-        project_id = released.scope.project_id.as_str(),
-        worktree_id = released.scope.worktree_id.as_str(),
-        kind = released.kind.as_str(),
-        holding = released.holding.as_str(),
-        bytes = released.bytes.measured(),
-        cause = match released.cause {
-            ResidentOwnerReleaseCauseV1::Idle => "idle",
-            ResidentOwnerReleaseCauseV1::Pressure => "pressure",
-        },
-        "released retained memory"
-    );
-}
-
-static PROCESS_RESIDENT_OWNERS_PRESSURE_REGISTRATION_V1: OnceLock<
-    Result<ResidentMemoryPressureRegistrationV1, ResidentMemoryPressureRegistrationFailureV1>,
-> = OnceLock::new();
-
-/// Bind the process inventory to the process pressure cell, once.
-pub fn install_process_resident_owners_pressure_reclaimer_v1()
--> Result<(), ResidentMemoryPressureRegistrationFailureV1> {
-    install_pressure_reclaimer_once(&PROCESS_RESIDENT_OWNERS_PRESSURE_REGISTRATION_V1, || {
-        register_resident_owners_pressure_reclaimer_v1(
-            process_resident_memory_pressure_v1(),
-            process_resident_owners_v1(),
-        )
-    })
-    .map(|_| ())
-}
-
-/// Install the allocator trim reclaimer on the process pressure cell, once.
-///
-/// Returns whether this call installed it; later calls are no-ops that
-/// return `false`. Registration failure remains typed, and the registration
-/// lives for the process.
-pub fn install_process_allocator_pressure_reclaimer_v1()
--> Result<bool, ResidentMemoryPressureRegistrationFailureV1> {
-    let pressure = process_resident_memory_pressure_v1();
-    install_pressure_reclaimer_once(&PROCESS_ALLOCATOR_TRIM_REGISTRATION_V1, || {
-        register_process_allocator_pressure_reclaimer_v1(pressure)
-    })
-}
-
-fn install_pressure_reclaimer_once(
-    registration: &OnceLock<
-        Result<ResidentMemoryPressureRegistrationV1, ResidentMemoryPressureRegistrationFailureV1>,
-    >,
-    register: impl FnOnce() -> Result<
-        ResidentMemoryPressureRegistrationV1,
-        ResidentMemoryPressureRegistrationFailureV1,
-    >,
-) -> Result<bool, ResidentMemoryPressureRegistrationFailureV1> {
-    let mut installed = false;
-    let result = registration.get_or_init(|| {
-        installed = true;
-        register()
-    });
-    result
-        .as_ref()
-        .map(|_| installed)
-        .map_err(|failure| *failure)
 }
 
 /// Stable component label inside one exact generation identity.

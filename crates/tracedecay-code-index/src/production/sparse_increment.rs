@@ -112,8 +112,6 @@ pub(super) struct EditedFileV1<'s> {
     pub(super) file: &'s CodeSnapshotFileV1,
     pub(super) before: Arc<FileGenerationArtifactsV1>,
     pub(super) after: Arc<FileGenerationArtifactsV1>,
-    clone_stats: ClonePayloadBuildStatsV1,
-    stale_invalidations: u64,
 }
 
 pub(super) fn contract(message: &str) -> CodeIndexProductionErrorV1 {
@@ -205,7 +203,7 @@ impl SparseBuildV1<'_> {
         {
             return Ok(Err(CodeIndexColdBuildReasonV1::ChangedShare));
         }
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
         let edited = self.extract_edited(parent, &edited_rows, &manifest)?;
         let artifact_bytes = edited_artifact_bytes(&edited);
         memory.resize(count(artifact_bytes)?)?;
@@ -221,7 +219,7 @@ impl SparseBuildV1<'_> {
         }) {
             return Ok(Err(CodeIndexColdBuildReasonV1::MovesGoMethodSets));
         }
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
 
         let generation_id = manifest.generation_id.clone();
         let parent_id = parent.manifest().generation_id.clone();
@@ -266,7 +264,7 @@ impl SparseBuildV1<'_> {
             .map_err(CodeIndexProductionErrorV1::Capability)?;
         let sealed = SealedSuccessorV1::new(parent, &manifest, snapshot, &edited)?;
         let resolution = sealed.resolve(parent, &edited, self.construction_operation)?;
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
         let lineage = edited_lineage(&parent_id, &generation_id, &edited)?;
         let carried_symbols = parent
             .statistics()
@@ -317,7 +315,7 @@ impl SparseBuildV1<'_> {
         memory.resize(count(artifact_bytes.saturating_add(
             super::resident_bytes::projection_heap_bytes(&projection),
         ))?)?;
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
 
         let rosters = FileChunkRostersV1::new(
             edited
@@ -371,12 +369,6 @@ impl SparseBuildV1<'_> {
             manifest_base,
             &mut |bytes| memory.resize(bytes),
         )?;
-        let (mut reused, mut computed, mut stale) = (0_u64, 0_u64, 0_u64);
-        for file in &edited {
-            reused = reused.saturating_add(file.clone_stats.reused);
-            computed = computed.saturating_add(file.clone_stats.computed);
-            stale = stale.saturating_add(file.stale_invalidations);
-        }
         let prepared_base = manifest_base
             .saturating_add(manifest_bytes.capacity())
             .saturating_add(manifest_bytes.len())
@@ -387,7 +379,6 @@ impl SparseBuildV1<'_> {
             Arc::from(manifest_bytes),
             projection,
             None,
-            (reused, computed, stale),
             &mut |needed| memory.resize(count(prepared_base.saturating_add(needed))?),
         )?;
         drop(content_packs);
@@ -417,9 +408,9 @@ impl SparseBuildV1<'_> {
             rows,
             |file| (&file.logical_path, &file.content_digest),
             |file| {
-                lexical_page_source::checkpoint(self.control)?;
+                sealed_metadata::checkpoint(self.control)?;
                 let before = parent.decode_parent_file(&file.logical_path)?;
-                let (reuse_key, after, clone_stats) = extract_file(
+                let (reuse_key, after, _) = extract_file(
                     self.config,
                     self.physical_artifacts,
                     self.retained_parses,
@@ -435,27 +426,16 @@ impl SparseBuildV1<'_> {
                     self.captured_files,
                     self.control,
                 )?;
-                let stale_invalidations = before.stale_clone_bindings(&after);
-                Ok::<_, CodeIndexProductionErrorV1>((
-                    reuse_key,
-                    before,
-                    after,
-                    clone_stats,
-                    stale_invalidations,
-                ))
+                Ok::<_, CodeIndexProductionErrorV1>((reuse_key, before, after))
             },
         )?;
         let mut edited = Vec::with_capacity(extracted.len());
-        for (file, (reuse_key, before, after, clone_stats, stale_invalidations)) in
-            rows.iter().zip(extracted)
-        {
+        for (file, (reuse_key, before, after)) in rows.iter().zip(extracted) {
             self.physical_artifacts.insert(reuse_key, &after);
             edited.push(EditedFileV1 {
                 file,
                 before,
                 after,
-                clone_stats,
-                stale_invalidations,
             });
         }
         Ok(edited)
@@ -656,7 +636,6 @@ mod tests {
     use std::sync::Arc;
 
     use super::EditedFileV1;
-    use crate::clones::ClonePayloadBuildStatsV1;
     use crate::production::sealed_parent::SealedParentGenerationV1;
     use crate::production::sparse_increment_tests::{owner, request, scope};
     use crate::production::sparse_successor::SealedSuccessorV1;
@@ -733,8 +712,6 @@ mod tests {
                     .unwrap(),
             ),
             after: Arc::clone(artifact),
-            clone_stats: ClonePayloadBuildStatsV1::default(),
-            stale_invalidations: 0,
         }];
         let successor =
             SealedSuccessorV1::new(&parent, &decoded.manifest, &decoded.snapshot, &edited).unwrap();

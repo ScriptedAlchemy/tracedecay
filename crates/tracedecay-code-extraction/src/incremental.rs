@@ -351,25 +351,6 @@ impl RetainedParseDocument {
         )
     }
 
-    pub fn open_prepared(
-        identity: ParseDocumentIdentity,
-        language_id: impl Into<String>,
-        grammar_key: impl Into<String>,
-        source: impl Into<String>,
-        parsed_source: impl Into<String>,
-        limits: ParseLimits,
-    ) -> Result<(Self, ParseReport), ParseError> {
-        Self::open_prepared_with_control(
-            identity,
-            language_id,
-            grammar_key,
-            source,
-            parsed_source,
-            limits,
-            None,
-        )
-    }
-
     /// Resume expired parse quanta while the enclosing operation remains admitted.
     /// The control is checked by Tree-sitter between parse actions and is never retained.
     pub fn open_prepared_with_control(
@@ -479,34 +460,6 @@ impl RetainedParseDocument {
 
     pub fn retained_source_bytes(&self) -> usize {
         self.source.len()
-    }
-
-    pub fn apply_edits(
-        &mut self,
-        next_identity: ParseDocumentIdentity,
-        edits: &[ParseInputEdit],
-        new_source: impl Into<String>,
-    ) -> Result<ParseReport, ParseError> {
-        self.apply_edits_normalized(next_identity, edits, new_source.into(), None, None, None)
-    }
-
-    pub fn apply_edits_prepared(
-        &mut self,
-        next_identity: ParseDocumentIdentity,
-        edits: &[ParseInputEdit],
-        new_source: impl Into<String>,
-        new_parsed_source: impl Into<String>,
-    ) -> Result<ParseReport, ParseError> {
-        let new_source = new_source.into();
-        let new_parsed_source = normalize_parsed_source(&new_source, new_parsed_source.into());
-        self.apply_edits_normalized(
-            next_identity,
-            edits,
-            new_source,
-            new_parsed_source,
-            None,
-            None,
-        )
     }
 
     fn apply_edits_normalized(
@@ -673,26 +626,6 @@ impl RetainedParseDocument {
             Some(edit),
             control,
         )
-    }
-
-    /// Parse a whole-document replacement without consulting the prior tree.
-    pub fn replace(
-        &mut self,
-        next_identity: ParseDocumentIdentity,
-        new_source: impl Into<String>,
-    ) -> Result<ParseReport, ParseError> {
-        self.replace_normalized(next_identity, new_source.into(), None, None)
-    }
-
-    pub fn replace_prepared(
-        &mut self,
-        next_identity: ParseDocumentIdentity,
-        new_source: impl Into<String>,
-        new_parsed_source: impl Into<String>,
-    ) -> Result<ParseReport, ParseError> {
-        let new_source = new_source.into();
-        let new_parsed_source = normalize_parsed_source(&new_source, new_parsed_source.into());
-        self.replace_normalized(next_identity, new_source, new_parsed_source, None)
     }
 
     fn replace_normalized(

@@ -962,6 +962,35 @@ pub(super) fn file_bytes(file: &FileGenerationArtifactsV1) -> usize {
         .saturating_add(exact_authority_bytes)
 }
 
+impl DecodedGenerationContentV1 {
+    /// Every page with the chunk and symbol records it holds; a generation
+    /// over these pages counts the same records through its own index.
+    pub(super) fn measure_resident_bytes(&self) -> usize {
+        self.files.iter().fold(
+            size_of::<Self>()
+                .saturating_add(self.files.capacity().saturating_mul(size_of::<Arc<()>>())),
+            |bytes, file| {
+                let records = file
+                    .artifacts
+                    .chunks
+                    .chunks
+                    .iter()
+                    .map(|chunk| chunk_bytes(chunk))
+                    .chain(
+                        file.artifacts
+                            .symbols
+                            .iter()
+                            .map(|symbol| symbol_bytes(symbol)),
+                    )
+                    .fold(0_usize, usize::saturating_add);
+                bytes
+                    .saturating_add(file_bytes(file))
+                    .saturating_add(records)
+            },
+        )
+    }
+}
+
 impl CodeIndexPublishedGenerationV1 {
     pub(super) fn measure_resident_bytes(&self) -> usize {
         let snapshot = &self.snapshot;
@@ -1017,34 +1046,5 @@ impl CodeIndexPublishedGenerationV1 {
             ))
             .saturating_add(projection)
             .saturating_add(snapshot_bytes)
-    }
-}
-
-impl DecodedGenerationContentV1 {
-    /// Every page with the chunk and symbol records it holds; a generation
-    /// over these pages counts the same records through its own index.
-    pub(super) fn measure_resident_bytes(&self) -> usize {
-        self.files.iter().fold(
-            size_of::<Self>()
-                .saturating_add(self.files.capacity().saturating_mul(size_of::<Arc<()>>())),
-            |bytes, file| {
-                let records = file
-                    .artifacts
-                    .chunks
-                    .chunks
-                    .iter()
-                    .map(|chunk| chunk_bytes(chunk))
-                    .chain(
-                        file.artifacts
-                            .symbols
-                            .iter()
-                            .map(|symbol| symbol_bytes(symbol)),
-                    )
-                    .fold(0_usize, usize::saturating_add);
-                bytes
-                    .saturating_add(file_bytes(file))
-                    .saturating_add(records)
-            },
-        )
     }
 }

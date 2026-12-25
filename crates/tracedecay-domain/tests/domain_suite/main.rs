@@ -7,6 +7,3 @@
 
 mod canonical_identity_wire_stability;
 mod code_intelligence_types;
-mod observation_contract;
-mod repository_scope_contract;
-mod sanitization_schema_contract;

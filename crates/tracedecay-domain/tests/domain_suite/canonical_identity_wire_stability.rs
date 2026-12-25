@@ -7,15 +7,14 @@
 //! strings, computed independently of this crate.
 
 use tracedecay_domain::code_intelligence::{CodeGenerationId, ContentDigest};
-use tracedecay_domain::configuration::UserProfileId;
-use tracedecay_domain::research::{DomainError, EntityId, canonical_sha256};
+use tracedecay_domain::research::{DomainError, ProjectId, RepositoryId, canonical_sha256};
 
 /// Every family serializes as the bare string, with no wrapper object.
 #[test]
 fn identity_families_serialize_transparently() {
     let cases: Vec<(String, &str)> = vec![
         (
-            serde_json::to_string(&EntityId::new("entity-1").unwrap()).unwrap(),
+            serde_json::to_string(&ProjectId::new("entity-1").unwrap()).unwrap(),
             "\"entity-1\"",
         ),
         (
@@ -23,7 +22,7 @@ fn identity_families_serialize_transparently() {
             "\"gen-1\"",
         ),
         (
-            serde_json::to_string(&UserProfileId::new("profile-1").unwrap()).unwrap(),
+            serde_json::to_string(&RepositoryId::new("profile-1").unwrap()).unwrap(),
             "\"profile-1\"",
         ),
     ];
@@ -37,9 +36,9 @@ fn identity_families_serialize_transparently() {
 #[test]
 fn identity_families_digest_is_stable() {
     let digest = canonical_sha256(&(
-        EntityId::new("entity-1").unwrap(),
+        ProjectId::new("entity-1").unwrap(),
         CodeGenerationId::new("gen-1").unwrap(),
-        UserProfileId::new("profile-1").unwrap(),
+        RepositoryId::new("profile-1").unwrap(),
     ))
     .unwrap();
     assert_eq!(
@@ -80,8 +79,8 @@ fn identity_families_reject_the_same_values() {
             }
         };
         assert_eq!(
-            EntityId::new(bad).unwrap_err(),
-            domain("EntityId"),
+            ProjectId::new(bad).unwrap_err(),
+            domain("ProjectId"),
             "{bad:?}"
         );
         assert_eq!(
@@ -92,32 +91,32 @@ fn identity_families_reject_the_same_values() {
             "{bad:?}"
         );
         assert_eq!(
-            UserProfileId::new(bad).unwrap_err(),
-            domain("user profile id"),
+            RepositoryId::new(bad).unwrap_err(),
+            domain("RepositoryId"),
             "{bad:?}"
         );
     }
     let accepted = "x".repeat(512);
     assert_eq!(
-        EntityId::new(accepted.clone())
+        ProjectId::new(accepted.clone())
             .expect("512-byte identity")
             .as_str(),
         accepted
     );
     assert_eq!(
-        EntityId::new("x".repeat(513)).unwrap_err(),
-        DomainError::NonCanonical { field: "EntityId" }
+        ProjectId::new("x".repeat(513)).unwrap_err(),
+        DomainError::NonCanonical { field: "ProjectId" }
     );
     assert_eq!(
-        UserProfileId::new(accepted.clone())
-            .expect("512-byte profile id")
+        RepositoryId::new(accepted.clone())
+            .expect("512-byte repository id")
             .as_str(),
         accepted
     );
     assert_eq!(
-        UserProfileId::new("x".repeat(513)).unwrap_err(),
+        RepositoryId::new("x".repeat(513)).unwrap_err(),
         DomainError::NonCanonical {
-            field: "user profile id"
+            field: "RepositoryId"
         }
     );
 }

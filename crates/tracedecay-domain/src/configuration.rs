@@ -1,19 +1,9 @@
-//! Profile identity and code-index worker settings.
-
-use std::fmt;
+//! Code-index worker settings.
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
-use crate::canonical_text::{validate_canonical_string, validated_string_newtype};
 use crate::research::DomainError;
-
-validated_string_newtype!(
-    schema,
-    DomainError,
-    validate_canonical_string;
-    UserProfileId => "user profile id",
-);
 
 /// Profile-level worker-count intent for the process-wide code-index pool.
 /// `Automatic` delegates the concrete count to runtime resource admission;
@@ -45,7 +35,6 @@ pub enum CodeIndexWorkerLimitingReasonV1 {
 #[serde(deny_unknown_fields)]
 pub struct CodeIndexWorkerStatusV1 {
     pub configured: CodeIndexWorkerSelectionV1,
-    pub environment_override_workers: Option<u16>,
     pub effective_workers: u16,
     pub available_logical_cpus: u16,
     pub memory_safe_workers: u16,
@@ -94,7 +83,6 @@ mod code_index_worker_selection_tests {
         assert_eq!(
             serde_json::to_value(CodeIndexWorkerStatusV1 {
                 configured: CodeIndexWorkerSelectionV1::Automatic {},
-                environment_override_workers: None,
                 effective_workers: 64,
                 available_logical_cpus: 128,
                 memory_safe_workers: 80,
@@ -103,7 +91,6 @@ mod code_index_worker_selection_tests {
             .unwrap(),
             serde_json::json!({
                 "configured": { "mode": "automatic" },
-                "environment_override_workers": null,
                 "effective_workers": 64,
                 "available_logical_cpus": 128,
                 "memory_safe_workers": 80,

@@ -2,26 +2,20 @@
 //!
 //! Automatic sizing races small machines at full width and reserves half of a
 //! larger host for serving. A conservative per-worker resident budget then
-//! caps that CPU target. Exact profile or environment selections are never
-//! silently narrowed: an unsafe count is a typed startup refusal.
+//! caps that CPU target. Exact selections are never silently narrowed: an
+//! unsafe count is a typed refusal.
 
 use std::cell::RefCell;
 use std::fmt;
 use std::marker::PhantomData;
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use tracedecay_code_extraction::depth::EXTRACTION_STACK_BYTES;
 use tracedecay_domain::configuration::{
     CodeIndexWorkerLimitingReasonV1, CodeIndexWorkerSelectionV1, CodeIndexWorkerStatusV1,
 };
-use tracedecay_domain::process_heap::collect_calling_thread_allocator_v1;
 use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
-
-/// Operator override for the indexing width. It has higher precedence than
-/// the profile setting and must be a positive `u16`.
-const INDEXING_WORKERS_ENV: &str = "TRACEDECAY_INDEX_WORKERS";
 
 /// Conservative V1 scratch-RSS admission per active parser/artifact worker.
 ///
@@ -43,7 +37,6 @@ const INDEX_NON_WORKER_MEMORY_HEADROOM_BYTES_V1: u64 = 512 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct CodeIndexWorkerPlanV1 {
     configured: CodeIndexWorkerSelectionV1,
-    environment_override_workers: Option<u16>,
     requested_workers: usize,
     effective_workers: usize,
     available_logical_cpus: usize,
@@ -57,7 +50,6 @@ impl CodeIndexWorkerPlanV1 {
     fn status(self) -> CodeIndexWorkerStatusV1 {
         CodeIndexWorkerStatusV1 {
             configured: self.configured,
-            environment_override_workers: self.environment_override_workers,
             effective_workers: saturating_u16(self.effective_workers),
             available_logical_cpus: saturating_u16(self.available_logical_cpus),
             memory_safe_workers: saturating_u16(self.memory_safe_workers),
@@ -68,10 +60,6 @@ impl CodeIndexWorkerPlanV1 {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CodeIndexWorkerPlanErrorV1 {
-    MalformedEnvironment {
-        value: String,
-    },
-    NonUnicodeEnvironment,
     NoMemorySafeWorker {
         available_bytes: u64,
     },
@@ -91,14 +79,6 @@ pub enum CodeIndexWorkerPlanErrorV1 {
 impl fmt::Display for CodeIndexWorkerPlanErrorV1 {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MalformedEnvironment { value } => write!(
-                formatter,
-                "{INDEXING_WORKERS_ENV} must be a positive integer no greater than {}, got {value:?}",
-                u16::MAX
-            ),
-            Self::NonUnicodeEnvironment => {
-                write!(formatter, "{INDEXING_WORKERS_ENV} must be valid Unicode")
-            }
             Self::NoMemorySafeWorker { available_bytes } => write!(
                 formatter,
                 "code-index worker admission needs {INDEX_WORKER_RESIDENT_BUDGET_BYTES_V1} scratch bytes after non-worker headroom, but only {available_bytes} total bytes are available"
@@ -130,13 +110,7 @@ impl std::error::Error for CodeIndexWorkerPlanErrorV1 {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CodeIndexWorkerPlanInstallErrorV1 {
     Invalid(CodeIndexWorkerPlanErrorV1),
-    PoolBuild {
-        message: String,
-    },
-    ConflictingPlan {
-        existing: CodeIndexWorkerStatusV1,
-        requested: CodeIndexWorkerStatusV1,
-    },
+    PoolBuild { message: String },
 }
 
 impl fmt::Display for CodeIndexWorkerPlanInstallErrorV1 {
@@ -149,13 +123,6 @@ impl fmt::Display for CodeIndexWorkerPlanInstallErrorV1 {
                     "code-index worker pool could not start: {message}"
                 )
             }
-            Self::ConflictingPlan {
-                existing,
-                requested,
-            } => write!(
-                formatter,
-                "code-index worker plan is already installed as {existing:?}, not requested {requested:?}"
-            ),
         }
     }
 }
@@ -168,60 +135,14 @@ impl From<CodeIndexWorkerPlanErrorV1> for CodeIndexWorkerPlanInstallErrorV1 {
     }
 }
 
-/// Background CPU admission shares the indexing pool's width. Live checkout
-/// search gets a separate pool so a verification sweep cannot starve grep.
-/// Hosts that supply captured files only need the indexing pool.
+/// Background CPU admission shares the indexing pool's width.
 struct InstalledCodeIndexWorkerRuntimeV1 {
     plan: CodeIndexWorkerPlanV1,
-    indexing: WorkerPoolV1,
+    indexing: rayon::ThreadPool,
     background_cpu: Arc<ProcessBackgroundCpuV1>,
 }
 
-/// Tracks the pool's fan-outs and pending allocator collections.
-struct WorkerPoolV1 {
-    threads: rayon::ThreadPool,
-    running: AtomicUsize,
-    collect_pending: AtomicBool,
-}
-
-struct RunningFanOutV1<'pool>(&'pool WorkerPoolV1);
-
-impl<'pool> RunningFanOutV1<'pool> {
-    fn new(pool: &'pool WorkerPoolV1) -> Self {
-        pool.running.fetch_add(1, Ordering::AcqRel);
-        Self(pool)
-    }
-}
-
-impl Drop for RunningFanOutV1<'_> {
-    fn drop(&mut self) {
-        self.0.collect_pending.store(true, Ordering::Release);
-        self.0.running.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-impl WorkerPoolV1 {
-    /// Queue collection behind whatever the workers run next, without waiting.
-    fn collect_idle_heaps(&self) -> bool {
-        if self.running.load(Ordering::Acquire) != 0
-            || !self.collect_pending.swap(false, Ordering::AcqRel)
-        {
-            return false;
-        }
-        self.threads
-            .spawn_broadcast(|_| collect_calling_thread_allocator_v1());
-        true
-    }
-}
-
 impl InstalledCodeIndexWorkerRuntimeV1 {
-    fn installed_plan(&self) -> InstalledCodeIndexWorkerPlanV1 {
-        InstalledCodeIndexWorkerPlanV1 {
-            status: self.plan.status(),
-            background_cpu: Arc::clone(&self.background_cpu),
-        }
-    }
-
     /// Run a fan-out on the pool.
     ///
     /// This is the pool boundary: the caller is not a leaf waiting on stolen
@@ -232,23 +153,8 @@ impl InstalledCodeIndexWorkerRuntimeV1 {
         F: FnOnce() -> R + Send,
         R: Send,
     {
-        let _running = RunningFanOutV1::new(&self.indexing);
         self.background_cpu
-            .with_yielded_permits(|| self.indexing.threads.install(operation))
-    }
-
-    fn collect_worker_heaps_when_idle(&self) {
-        self.indexing.collect_pending.store(true, Ordering::Release);
-    }
-
-    /// Workers return their allocator pages once the pool has gone idle after
-    /// a fan-out. Workers allocate a build's rows and scratch; other threads
-    /// free most of it after the build, and those frees reach the kernel only
-    /// when the owning worker collects its heap. Measured on a 36-worker
-    /// process settled after a cold index: 233 MB of anonymous RSS held that
-    /// way, 6.5 MB per worker.
-    fn collect_idle_worker_heaps(&self) -> bool {
-        self.indexing.collect_idle_heaps()
+            .with_yielded_permits(|| self.indexing.install(operation))
     }
 
     /// Run one admitted work unit of `requested_units` on the calling thread.
@@ -256,25 +162,6 @@ impl InstalledCodeIndexWorkerRuntimeV1 {
         self.background_cpu.with_permits(requested_units, operation)
     }
 }
-
-/// Receipt of [`install_worker_plan`]: the configuration status projection
-/// and the process background CPU authority the plan installed. The
-/// composition root injects `background_cpu` into session preparation and
-/// host admission; index and semantic fan-outs on the indexing pool reach
-/// the same authority through this module's leaf admission helpers.
-/// Live source scans use a separate pool.
-#[derive(Clone, Debug)]
-pub struct InstalledCodeIndexWorkerPlanV1 {
-    pub status: CodeIndexWorkerStatusV1,
-    pub background_cpu: Arc<ProcessBackgroundCpuV1>,
-}
-
-/// The composition root's plan. A process that runs one owner (the daemon)
-/// installs it once; owners that coexist in one process (in-process test
-/// schedulers) enter their own [`CodeIndexWorkerRuntimeV1`] instead, so one
-/// owner's plan never meters another owner's work.
-static WORKER_RUNTIME: OnceLock<CodeIndexWorkerRuntimeV1> = OnceLock::new();
-static WORKER_RUNTIME_INSTALL: Mutex<()> = Mutex::new(());
 
 /// One owner's worker runtime: its plan, pool, and background CPU authority.
 ///
@@ -299,30 +186,21 @@ thread_local! {
 }
 
 impl CodeIndexWorkerRuntimeV1 {
-    /// Build a runtime for one owner without touching the process plan.
-    ///
-    /// The width comes from these inputs alone: neither the host's core count
-    /// nor the operator environment override reaches an owner built here, so
-    /// in-process owners that coexist (test schedulers) never size from the
-    /// machine they happen to run on.
+    /// Build a runtime for one owner. The width comes from these inputs alone,
+    /// so owners that coexist in one process never size from each other.
     pub fn build(
         configured: CodeIndexWorkerSelectionV1,
         available_logical_cpus: usize,
         available_memory_bytes: u64,
     ) -> Result<Self, CodeIndexWorkerPlanInstallErrorV1> {
-        let plan = worker_plan_from(
-            configured,
-            available_logical_cpus,
-            available_memory_bytes,
-            None,
-        )?;
+        let plan = worker_plan_from(configured, available_logical_cpus, available_memory_bytes)?;
         Self::from_plan(plan)
     }
 
     fn from_plan(plan: CodeIndexWorkerPlanV1) -> Result<Self, CodeIndexWorkerPlanInstallErrorV1> {
         let owner = Arc::new(OnceLock::<Weak<InstalledCodeIndexWorkerRuntimeV1>>::new());
         let pool_owner = Arc::clone(&owner);
-        let threads = rayon::ThreadPoolBuilder::new()
+        let indexing = rayon::ThreadPoolBuilder::new()
             .num_threads(plan.effective_workers)
             .stack_size(EXTRACTION_STACK_BYTES)
             .thread_name(|index| format!("tracedecay-index-{index}"))
@@ -335,11 +213,7 @@ impl CodeIndexWorkerRuntimeV1 {
             })?;
         let runtime = Arc::new(InstalledCodeIndexWorkerRuntimeV1 {
             plan,
-            indexing: WorkerPoolV1 {
-                threads,
-                running: AtomicUsize::new(0),
-                collect_pending: AtomicBool::new(false),
-            },
+            indexing,
             background_cpu: Arc::new(ProcessBackgroundCpuV1::new(
                 NonZeroUsize::new(plan.effective_workers).unwrap_or(NonZeroUsize::MIN),
             )),
@@ -357,8 +231,8 @@ impl CodeIndexWorkerRuntimeV1 {
         self.0.plan.status()
     }
 
-    #[must_use]
-    pub fn background_cpu(&self) -> Arc<ProcessBackgroundCpuV1> {
+    #[cfg(test)]
+    pub(crate) fn background_cpu(&self) -> Arc<ProcessBackgroundCpuV1> {
         Arc::clone(&self.0.background_cpu)
     }
 
@@ -381,8 +255,8 @@ impl Drop for EnteredCodeIndexWorkerRuntimeV1 {
     }
 }
 
-/// The runtime this thread's work belongs to: the entered owner, the owner
-/// of the pool thread running it, or the composition root's plan.
+/// The runtime this thread's work belongs to: the entered owner, or the owner
+/// of the pool thread running it.
 fn current_runtime() -> Option<Arc<InstalledCodeIndexWorkerRuntimeV1>> {
     ENTERED_RUNTIME
         .with(|slot| slot.borrow().clone())
@@ -394,7 +268,6 @@ fn current_runtime() -> Option<Arc<InstalledCodeIndexWorkerRuntimeV1>> {
                     .and_then(Weak::upgrade)
             })
         })
-        .or_else(|| WORKER_RUNTIME.get().map(|runtime| Arc::clone(&runtime.0)))
 }
 
 /// Automatic CPU target: use every logical CPU through eight, then floor half.
@@ -448,38 +321,27 @@ fn worker_plan_from(
     configured: CodeIndexWorkerSelectionV1,
     available_logical_cpus: usize,
     available_memory_bytes: u64,
-    environment_override: Option<&str>,
 ) -> Result<CodeIndexWorkerPlanV1, CodeIndexWorkerPlanErrorV1> {
-    let environment_override_workers = parse_environment_override(environment_override)?;
     let available_logical_cpus = available_logical_cpus.max(1);
-    let (requested_workers, explicit, mut limiting_reason) =
-        if let Some(workers) = environment_override_workers {
-            (
-                usize::from(workers),
-                true,
-                CodeIndexWorkerLimitingReasonV1::EnvironmentOverride,
-            )
-        } else {
-            match configured {
-                CodeIndexWorkerSelectionV1::Automatic {} => (
-                    indexing_worker_target(available_logical_cpus),
-                    false,
-                    if available_logical_cpus <= 8 {
-                        CodeIndexWorkerLimitingReasonV1::AutomaticAllCores
-                    } else {
-                        CodeIndexWorkerLimitingReasonV1::AutomaticHalfCores
-                    },
-                ),
-                CodeIndexWorkerSelectionV1::Exact { workers } if workers > 0 => (
-                    usize::from(workers),
-                    true,
-                    CodeIndexWorkerLimitingReasonV1::ConfiguredExact,
-                ),
-                CodeIndexWorkerSelectionV1::Exact { workers } => {
-                    return Err(CodeIndexWorkerPlanErrorV1::InvalidExactWorkerCount { workers });
-                }
-            }
-        };
+    let (requested_workers, explicit, mut limiting_reason) = match configured {
+        CodeIndexWorkerSelectionV1::Automatic {} => (
+            indexing_worker_target(available_logical_cpus),
+            false,
+            if available_logical_cpus <= 8 {
+                CodeIndexWorkerLimitingReasonV1::AutomaticAllCores
+            } else {
+                CodeIndexWorkerLimitingReasonV1::AutomaticHalfCores
+            },
+        ),
+        CodeIndexWorkerSelectionV1::Exact { workers } if workers > 0 => (
+            usize::from(workers),
+            true,
+            CodeIndexWorkerLimitingReasonV1::ConfiguredExact,
+        ),
+        CodeIndexWorkerSelectionV1::Exact { workers } => {
+            return Err(CodeIndexWorkerPlanErrorV1::InvalidExactWorkerCount { workers });
+        }
+    };
     let memory_safe_workers = memory_safe_worker_count(available_memory_bytes);
     if memory_safe_workers == 0 {
         return Err(CodeIndexWorkerPlanErrorV1::NoMemorySafeWorker {
@@ -506,7 +368,6 @@ fn worker_plan_from(
     }
     Ok(CodeIndexWorkerPlanV1 {
         configured,
-        environment_override_workers,
         requested_workers,
         effective_workers,
         available_logical_cpus,
@@ -515,125 +376,6 @@ fn worker_plan_from(
         limiting_reason,
         reservation_bytes: worker_reservation_bytes(effective_workers),
     })
-}
-
-fn parse_environment_override(
-    environment_override: Option<&str>,
-) -> Result<Option<u16>, CodeIndexWorkerPlanErrorV1> {
-    environment_override
-        .map(|raw| {
-            raw.trim()
-                .parse::<u16>()
-                .ok()
-                .filter(|workers| *workers > 0)
-                .ok_or_else(|| CodeIndexWorkerPlanErrorV1::MalformedEnvironment {
-                    value: raw.to_owned(),
-                })
-        })
-        .transpose()
-}
-
-fn environment_override_value() -> Result<Option<String>, CodeIndexWorkerPlanErrorV1> {
-    match std::env::var(INDEXING_WORKERS_ENV) {
-        Ok(value) => Ok(Some(value)),
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => {
-            Err(CodeIndexWorkerPlanErrorV1::NonUnicodeEnvironment)
-        }
-    }
-}
-
-fn compare_installed_plan(
-    existing: &CodeIndexWorkerPlanV1,
-    requested: &CodeIndexWorkerPlanV1,
-) -> Result<(), CodeIndexWorkerPlanInstallErrorV1> {
-    if existing == requested {
-        Ok(())
-    } else {
-        Err(CodeIndexWorkerPlanInstallErrorV1::ConflictingPlan {
-            existing: existing.status(),
-            requested: requested.status(),
-        })
-    }
-}
-
-/// Install the process-resident plan before the first code-index build.
-/// Repeating the byte-identical plan is idempotent and returns the same
-/// installed authority; a second owner asking for a different process-wide
-/// pool is refused.
-pub fn install_worker_plan(
-    configured: CodeIndexWorkerSelectionV1,
-    available_memory_bytes: u64,
-) -> Result<InstalledCodeIndexWorkerPlanV1, CodeIndexWorkerPlanInstallErrorV1> {
-    // Planning and pool construction are one initialization transaction. This
-    // prevents concurrent registrars from constructing duplicate large pools
-    // from different instantaneous memory snapshots before the OnceLock wins.
-    let _installation = WORKER_RUNTIME_INSTALL
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let environment_override = environment_override_value()?;
-    let environment_override_workers = parse_environment_override(environment_override.as_deref())?;
-    if let Some(installed) = WORKER_RUNTIME.get()
-        && installed.0.plan.configured == configured
-        && installed.0.plan.environment_override_workers == environment_override_workers
-    {
-        return Ok(installed.0.installed_plan());
-    }
-    let requested = worker_plan_from(
-        configured,
-        detected_cores(),
-        available_memory_bytes,
-        environment_override.as_deref(),
-    )?;
-    if let Some(existing) = WORKER_RUNTIME.get() {
-        compare_installed_plan(&existing.0.plan, &requested)?;
-        return Ok(existing.0.installed_plan());
-    }
-    let runtime = CodeIndexWorkerRuntimeV1::from_plan(requested)?;
-    let installed = runtime.0.installed_plan();
-    WORKER_RUNTIME
-        .set(runtime)
-        .map_err(|_| CodeIndexWorkerPlanInstallErrorV1::PoolBuild {
-            message: "worker runtime installation did not settle".to_owned(),
-        })?;
-    Ok(installed)
-}
-
-/// Run `operation` once on every thread of the process's installed pool and
-/// wait for all of them, so per-thread state (the thread's allocator heap) is
-/// released on the thread that owns it before the caller measures. A process
-/// without an installed plan has no pool and runs nothing.
-pub fn run_on_every_installed_worker(operation: fn()) {
-    if let Some(runtime) = WORKER_RUNTIME.get() {
-        runtime.0.indexing.threads.broadcast(|_| operation());
-    }
-}
-
-/// Have the installed pool's workers collect their heaps again once they are
-/// idle. A fan-out's rows outlive it: the build that ran it and the serving
-/// swap that retires the generation it replaced free them on other threads
-/// after the fan-out's own collection, and those pages reach the kernel only
-/// when the worker that owns them collects.
-pub fn collect_installed_worker_heaps_when_idle() {
-    if let Some(runtime) = WORKER_RUNTIME.get() {
-        runtime.0.collect_worker_heaps_when_idle();
-    }
-}
-
-/// Queue an allocator collection on every worker of the installed pool when
-/// it is idle and has a collection pending: a fan-out finished, or
-/// [`collect_installed_worker_heaps_when_idle`] asked. Returns whether a
-/// collection was queued.
-pub fn collect_idle_installed_worker_heaps() -> bool {
-    WORKER_RUNTIME
-        .get()
-        .is_some_and(|runtime| runtime.0.collect_idle_worker_heaps())
-}
-
-/// Canonical runtime status for configuration/dashboard projection.
-#[must_use]
-pub fn installed_worker_status() -> Option<CodeIndexWorkerStatusV1> {
-    current_runtime().map(|runtime| runtime.plan.status())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -754,20 +496,6 @@ pub fn with_background_cpu_permit<R>(operation: impl FnOnce() -> R) -> R {
     with_background_cpu_permits(1, operation)
 }
 
-/// Request-bound leaf work relinquishes its queued demand on cancellation.
-pub fn with_background_cpu_permit_cancellable<R>(
-    is_cancelled: impl Fn() -> bool,
-    operation: impl FnOnce() -> R,
-) -> Option<R> {
-    match current_runtime() {
-        Some(runtime) => runtime
-            .background_cpu
-            .with_permit_cancellable(is_cancelled, operation),
-        None if is_cancelled() => None,
-        None => Some(operation()),
-    }
-}
-
 /// Run `operation` on the configured indexing pool.
 ///
 /// CPU admission happens inside each active parallel work unit through
@@ -842,9 +570,6 @@ fn standalone_pool() -> Result<&'static rayon::ThreadPool, CodeIndexParallelismE
 mod tests {
     use super::*;
     use tracedecay_domain::configuration::CodeIndexWorkerSelectionV1;
-    use tracedecay_domain::process_heap::{
-        ProcessAllocatorReleaseV1, install_process_allocator_release_v1,
-    };
 
     /// Two owners in one process run concurrently, each under its own plan:
     /// its width, its pool, and the width its pool's leaves report.
@@ -914,70 +639,6 @@ mod tests {
         assert!(install(extract).expect("owner pool"));
     }
 
-    static COLLECTED_ON_INDEXING_WORKERS: AtomicUsize = AtomicUsize::new(0);
-
-    fn count_worker_collect() {
-        if rayon::current_thread_index().is_none() {
-            return;
-        }
-        COLLECTED_ON_INDEXING_WORKERS.fetch_add(1, Ordering::SeqCst);
-    }
-
-    fn wait_for_collects(counter: &AtomicUsize, expected: usize) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while counter.load(Ordering::SeqCst) < expected && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        assert_eq!(counter.load(Ordering::SeqCst), expected);
-    }
-
-    fn release_nothing() {}
-
-    /// A pool's workers return their allocator heaps once per idle period:
-    /// not while a fan-out on it runs, once on every one of its workers after
-    /// it ends, and not again until another fan-out ran or a release of what
-    /// one built asked for it.
-    #[test]
-    fn an_idle_pool_collects_every_worker_heap_once_after_a_fan_out() {
-        install_process_allocator_release_v1(ProcessAllocatorReleaseV1 {
-            release: release_nothing,
-            collect_calling_thread: count_worker_collect,
-        })
-        .expect("the only allocator release installed in this binary");
-        let owner = CodeIndexWorkerRuntimeV1::build(
-            CodeIndexWorkerSelectionV1::Exact { workers: 2 },
-            2,
-            64 * 1024 * 1024 * 1024,
-        )
-        .expect("two-worker owner");
-        let runtime = &owner.0;
-        assert!(!runtime.collect_idle_worker_heaps());
-
-        let (started, started_rx) = std::sync::mpsc::channel();
-        let (finish, finish_rx) = std::sync::mpsc::channel::<()>();
-        std::thread::scope(|scope| {
-            scope.spawn(move || {
-                runtime.install(move || {
-                    started.send(()).expect("test waits for the fan-out");
-                    finish_rx.recv().expect("test ends the fan-out");
-                });
-            });
-            started_rx.recv().expect("fan-out started");
-            assert!(!runtime.collect_idle_worker_heaps());
-            finish.send(()).expect("fan-out waits for the test");
-        });
-        assert_eq!(COLLECTED_ON_INDEXING_WORKERS.load(Ordering::SeqCst), 0);
-
-        assert!(runtime.collect_idle_worker_heaps());
-        wait_for_collects(&COLLECTED_ON_INDEXING_WORKERS, 2);
-        assert!(!runtime.collect_idle_worker_heaps());
-
-        runtime.collect_worker_heaps_when_idle();
-        assert!(runtime.collect_idle_worker_heaps());
-        wait_for_collects(&COLLECTED_ON_INDEXING_WORKERS, 4);
-        assert!(!runtime.collect_idle_worker_heaps());
-    }
-
     #[test]
     fn automatic_owner_width_follows_its_constructor_not_the_host() {
         let owner = CodeIndexWorkerRuntimeV1::build(
@@ -1018,7 +679,6 @@ mod tests {
                 CodeIndexWorkerSelectionV1::Exact { workers: 17 },
                 8,
                 32 * INDEX_WORKER_RESIDENT_BUDGET_BYTES_V1,
-                None,
             ),
             Err(
                 CodeIndexWorkerPlanErrorV1::ExplicitWidthExceedsLogicalCpus {
@@ -1036,32 +696,9 @@ mod tests {
                 CodeIndexWorkerSelectionV1::Exact { workers: 0 },
                 8,
                 8 * INDEX_WORKER_RESIDENT_BUDGET_BYTES_V1,
-                None,
             ),
             Err(CodeIndexWorkerPlanErrorV1::InvalidExactWorkerCount { workers: 0 })
         );
-    }
-
-    #[test]
-    fn malformed_environment_override_is_a_typed_refusal() {
-        assert!(matches!(
-            worker_plan_from(
-                CodeIndexWorkerSelectionV1::Automatic {},
-                8,
-                8 * INDEX_WORKER_RESIDENT_BUDGET_BYTES_V1,
-                Some("many"),
-            ),
-            Err(CodeIndexWorkerPlanErrorV1::MalformedEnvironment { .. })
-        ));
-        assert!(matches!(
-            worker_plan_from(
-                CodeIndexWorkerSelectionV1::Automatic {},
-                8,
-                8 * INDEX_WORKER_RESIDENT_BUDGET_BYTES_V1,
-                Some("0"),
-            ),
-            Err(CodeIndexWorkerPlanErrorV1::MalformedEnvironment { .. })
-        ));
     }
 
     #[test]
@@ -1070,7 +707,6 @@ mod tests {
             CodeIndexWorkerSelectionV1::Exact { workers: 9 },
             128,
             12 * INDEX_WORKER_RESIDENT_BUDGET_BYTES_V1,
-            None,
         )
         .expect_err("unsafe exact width must be refused");
 
@@ -1081,29 +717,5 @@ mod tests {
                 memory_safe_workers: 8,
             }
         );
-    }
-
-    #[test]
-    fn plan_identity_accepts_repetition_and_refuses_conflict() {
-        let plan = worker_plan_from(
-            CodeIndexWorkerSelectionV1::Automatic {},
-            20,
-            20 * INDEX_WORKER_RESIDENT_BUDGET_BYTES_V1,
-            None,
-        )
-        .expect("automatic plan");
-
-        assert_eq!(compare_installed_plan(&plan, &plan), Ok(()));
-        let conflicting = worker_plan_from(
-            CodeIndexWorkerSelectionV1::Exact { workers: 4 },
-            20,
-            20 * INDEX_WORKER_RESIDENT_BUDGET_BYTES_V1,
-            None,
-        )
-        .expect("exact plan");
-        assert!(matches!(
-            compare_installed_plan(&plan, &conflicting),
-            Err(CodeIndexWorkerPlanInstallErrorV1::ConflictingPlan { .. })
-        ));
     }
 }

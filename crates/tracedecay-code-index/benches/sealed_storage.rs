@@ -47,10 +47,8 @@ use tracedecay_code_index::{
         CodeIndexPublishedGenerationV1, CodeIndexRepositoryParseIdentityV1,
         CodeIndexSealedGenerationV1, CodeIndexSealedPublicationV1, MemoryCodeIndexPreparationV1,
         MemorySealedPublicationStoreV1, SealedGenerationContentRosterV1,
-        SealedGenerationPackReadFactoryV1, SealedGenerationPackReadPassV1,
-        SealedGenerationSegmentIdentityV1, SealedGenerationSegmentPublicationV1,
-        SealedSegmentReaderV1, SharedDecodedContentPoolV1, VerifiedSealedLexicalPageReadV1,
-        VerifiedSealedLexicalPageSourceV1,
+        SealedGenerationPackReadFactoryV1, SealedGenerationSegmentIdentityV1,
+        SealedGenerationSegmentPublicationV1, SealedSegmentReaderV1, SharedDecodedContentPoolV1,
     },
 };
 use tracedecay_domain::{
@@ -64,10 +62,6 @@ const REV_ENV: &str = "SEALED_STORAGE_REV";
 /// Matches `tracedecay_index_bench`: prime, so edits spread across languages.
 const EDIT_STRIDE: usize = 17;
 const EDIT_APPEND: &[u8] = b"\n// sealed-storage successor edit\n";
-/// The daemon's text-artifact page bounds; a real repository holds clone
-/// bodies larger than a smaller page admits.
-const LEXICAL_PAGE_CHUNKS: usize = 256;
-const LEXICAL_PAGE_BYTES: usize = 4 * 1024 * 1024;
 
 struct SourceFile {
     logical_path: String,
@@ -237,13 +231,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
 
     let mut decoded = Sha256::new();
-    let clean_restore_ms =
-        digest_decoded(clean.sealed_generation(), &mut decoded, &clean_operation)?;
-    let successor_restore_ms = digest_decoded(
-        successor.sealed_generation(),
-        &mut decoded,
-        &successor_operation,
-    )?;
+    let clean_restore_ms = digest_decoded(clean.sealed_generation(), &mut decoded)?;
+    let successor_restore_ms = digest_decoded(successor.sealed_generation(), &mut decoded)?;
 
     let mut sections = BTreeMap::new();
     let mut segment_kinds = clean_sealed.segment_kinds.clone();
@@ -662,11 +651,10 @@ impl CodeIndexAtomicPublicationPort for ObservedStoreV1 {
 }
 
 /// Restore the real published generation and hash everything restore and
-/// the lexical drain hand readers. Write observations remain the section report.
+/// hands readers. Write observations remain the section report.
 fn digest_decoded(
     sealed: &CodeIndexSealedGenerationV1,
     digest: &mut Sha256,
-    operation: &ResidentMemoryOperationV1,
 ) -> Result<u128, Box<dyn Error>> {
     let reader = sealed.begin_read_pass()?;
     let started = Instant::now();
@@ -683,38 +671,11 @@ fn digest_decoded(
     digest.update(serde_json::to_vec(generation.edges())?);
     digest.update(serde_json::to_vec(generation.imports())?);
 
-    drop(reader);
-    let state_digest = ManifestDigest::from_sha256_bytes(&Sha256::digest(sealed.manifest_bytes()))?;
-    let lexical_sealed = sealed.clone();
-    let mut source = VerifiedSealedLexicalPageSourceV1::open_partitioned_sealed(
-        sealed.manifest_bytes(),
-        state_digest,
-        move |_control, _layout| {
-            let reader = lexical_sealed.begin_read_pass()?;
-            let read_pass: Box<SealedGenerationPackReadPassV1> =
-                Box::new(move |request, buffer, _control| reader(request, buffer));
-            Ok(read_pass)
-        },
-        LEXICAL_PAGE_CHUNKS,
-        LEXICAL_PAGE_BYTES,
-        operation,
-    )?;
-    let mut read_pass = source.begin_read_pass(&ActiveControl)?;
-    loop {
-        match source.next_page(&ActiveControl, read_pass.as_mut())? {
-            VerifiedSealedLexicalPageReadV1::Page(page) => {
-                for chunk in page.chunks() {
-                    digest.update(serde_json::to_vec(chunk.chunk())?);
-                }
-                digest.update(serde_json::to_vec(page.clone_bodies())?);
-                digest.update(serde_json::to_vec(page.imports())?);
-            }
-            VerifiedSealedLexicalPageReadV1::Complete(receipt) => {
-                receipt.verify_completion(Some(source.cursor()))?;
-                return Ok(restore_ms);
-            }
-        }
+    for chunk in generation.chunks().chunks() {
+        digest.update(serde_json::to_vec(chunk)?);
     }
+    drop(reader);
+    Ok(restore_ms)
 }
 
 /// Split one stored segment by its production publication kind and payload section. The stored bytes are

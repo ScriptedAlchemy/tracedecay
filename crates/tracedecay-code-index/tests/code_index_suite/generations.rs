@@ -117,9 +117,7 @@ fn retained_call_graph_revisions_reextract_unchanged_sources() {
         id::<tracedecay_domain::ProjectId>("project.incremental"),
         id::<RepositoryId>("repository.incremental"),
         current_registry,
-        id::<ChunkerRevision>(
-            tracedecay_code_index::production::DAEMON_CODE_INDEX_CHUNKER_REVISION,
-        ),
+        id::<ChunkerRevision>("chunker.daemon.v6"),
     );
     let prior_snapshot = snapshot(
         previous_revisions

@@ -503,23 +503,6 @@ fn cold_finalization_denies_before_emitting_and_preserves_sealed_wire_bytes() {
 }
 
 #[test]
-fn cold_publication_reports_computed_clone_payloads() {
-    let source = b"pub fn transform(input: u32) -> u32 { let doubled = input * 2; let shifted = doubled + 3; shifted * shifted + doubled }\n";
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(worker_config(), WorkerPublicationStore::default())
-            .expect("production owner");
-    let built = owner
-        .build_and_publish(
-            worker_request_with_source("file.worker.clone-statistics", 1_100_000, source),
-            &UninterruptibleCodeIndexControlV1,
-        )
-        .expect("cold publication");
-    let decoded = decoded_generation(&built);
-    assert!(!decoded.files[0].artifacts.clone_bodies.is_empty());
-    assert_eq!(built.publication().clone_update_statistics(), (0, 0, true));
-}
-
-#[test]
 fn fresh_generation_resolves_seal_references_once() {
     let mut owner =
         CodeIndexProductionOwnerV1::new(worker_config(), WorkerPublicationStore::default())
@@ -586,20 +569,11 @@ fn sealed_generation_is_reusable_by_a_later_build_with_the_same_stored_shape() {
             .collect::<Vec<_>>(),
         [CodeIndexGenerationIncompatibilityV1::ChunkerRevision]
     );
-    assert!(
-        rechunked.may_serve_while_rebuilding(),
-        "a chunker-only change keeps the sealed bytes serving until the successor is ready"
-    );
-
     let foreign = restored.compatibility_with(&CodeIndexProductionConfigV1 {
         project_id: worker_id("project.other"),
         ..later_build
     });
     assert!(!foreign.is_reusable());
-    assert!(
-        !foreign.may_serve_while_rebuilding(),
-        "bytes sealed for another project must not serve"
-    );
 }
 
 /// Keep the real store's preparation, reads, verification, and CAS. The test

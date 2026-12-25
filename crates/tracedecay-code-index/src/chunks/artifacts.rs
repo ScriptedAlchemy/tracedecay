@@ -9,15 +9,14 @@ use tracedecay_code_extraction::{
     SchemaEvidenceLanguageV1, SchemaEvidenceStatusV1, TypeScriptTypeRowV1, import_module_kind,
 };
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, CodeGenerationId, EdgeKind, FileOccurrenceId, ManifestDigest,
-    RelationEdgeKindV1, SourceSpan, SymbolOccurrenceId, UnmodeledImportShapeV1,
+    CanonicalRelationEdgeV1, CodeGenerationId, EdgeKind, FileOccurrenceId, RelationEdgeKindV1,
+    SourceSpan, SymbolOccurrenceId, UnmodeledImportShapeV1,
 };
 
 use super::{ChunkingFailureV1, CodeFileChunksV1, canonical_edge_key, symbol_occurrence_id};
 use crate::clones::CodeIndexCloneBodyV1;
 use crate::extract::ExtractionBatchV1;
 use crate::extract::parser_import_rows_digest;
-use crate::intake::BoundCodeFileAuthorityV1;
 use crate::lineage::LineageSymbolRecordV1;
 
 /// One file-bound import binding observed directly by the language parser.
@@ -570,28 +569,6 @@ impl CodeFileIndexArtifactsV1 {
         Ok(())
     }
 
-    pub(crate) fn validate_generation_clone_authority(
-        &self,
-        authority: &BoundCodeFileAuthorityV1,
-        extraction: &ExtractionBatchV1,
-        snapshot_digest: &ManifestDigest,
-    ) -> Result<(), ChunkingFailureV1> {
-        let _ = snapshot_digest;
-        // `snapshot_digest` on clone bodies is the snapshot of last extraction /
-        // rematerialize. Carried Arc-shared pages keep that provenance across
-        // successor publishes; path/project/content binding is the live check.
-        if self.clone_bodies.iter().any(|body| {
-            body.occurrence.project_id != authority.project_id
-                || body.occurrence.repository_id != authority.repository_id
-                || body.occurrence.worktree_id.is_some()
-                || body.occurrence.source_generation != extraction.generation_id
-                || body.occurrence.path != authority.logical_path
-        }) {
-            return Err(ChunkingFailureV1::GenerationMismatch);
-        }
-        Ok(())
-    }
-
     fn validate_schema_evidence(&self) -> Result<(), ChunkingFailureV1> {
         let Some(evidence) = &self.schema_evidence else {
             return Ok(());
@@ -724,15 +701,6 @@ impl CodeFileIndexArtifactsV1 {
             }
         }
         Ok(())
-    }
-
-    /// Carry parser-backed file evidence into a new immutable generation.
-    pub fn rematerialize_for_generation(
-        &self,
-        generation_id: CodeGenerationId,
-        file_occurrence_id: FileOccurrenceId,
-    ) -> Result<Self, ChunkingFailureV1> {
-        self.rematerialize_for_generation_inner(generation_id, file_occurrence_id, true)
     }
 
     pub(crate) fn rematerialize_for_generation_reusing_clone_payloads(

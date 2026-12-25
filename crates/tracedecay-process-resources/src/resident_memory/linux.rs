@@ -150,8 +150,7 @@ pub(super) fn sampled_process_resident_v1() -> Option<ProcessResidentSampleV1> {
         Path::new(PROC_SELF_CGROUP_V1),
         Path::new(CGROUP_V2_ROOT_V1),
     )
-    // The guard ends here, before the caller publishes pressure or invokes a
-    // reclaimer that may take another sample.
+    // The guard ends here, before the caller publishes pressure.
 }
 
 #[cfg(test)]
@@ -160,7 +159,6 @@ mod tests {
     use std::fs;
     use std::num::NonZeroU64;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use tempfile::TempDir;
@@ -375,31 +373,12 @@ mod tests {
             )
             .unwrap();
         let opened = locked_inputs_v1(&inputs).open_attempts;
-        let reclaimed = Arc::new(AtomicBool::new(false));
-        let reclaimed_in_callback = Arc::clone(&reclaimed);
-        let reclaimer_inputs = Arc::clone(&inputs);
-        let reclaimer_fixture = Arc::clone(&fixture);
-        let _reclaimer = memory
-            .pressure()
-            .register_pressure_reclaimer(
-                0,
-                Arc::new(move |_| {
-                    let mut inputs = reclaimer_inputs
-                        .try_lock()
-                        .expect("sampling releases its inputs before pressure reclaim");
-                    reclaimer_fixture.sample(&mut inputs);
-                    reclaimed_in_callback.store(true, Ordering::SeqCst);
-                    0
-                }),
-            )
-            .unwrap();
         fixture.group("first", 128 * MIB, 127 * MIB, 0, 0);
         assert!(matches!(
             charge.try_grow(NonZeroU64::new(MIB).unwrap()),
             Err(ResidentMemoryAdmissionFailureV1::ObservedOverBudget { .. })
         ));
         assert_eq!(charge.reserved_bytes(), 16 * MIB);
-        assert!(reclaimed.load(Ordering::SeqCst));
         assert_eq!(locked_inputs_v1(&inputs).open_attempts, opened);
         fixture.group("first", 128 * MIB, 0, 0, 0);
         charge.try_grow(NonZeroU64::new(MIB).unwrap()).unwrap();

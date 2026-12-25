@@ -13,8 +13,8 @@ use sha2::{Digest, Sha256};
 use tracedecay_domain::{CodeGenerationId, ManifestDigest};
 use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
-use super::lexical_page_source::checkpoint;
 use super::resident_bytes::{ARC_HEADER_BYTES, btree_bytes, hash_table_bytes, hash_table_capacity};
+use super::sealed_metadata::checkpoint;
 use super::{
     CodeIndexAtomicPublicationPort, CodeIndexExecutionControlV1, CodeIndexGenerationScopeV1,
     CodeIndexPreparationPort, CodeIndexProductionErrorV1, CodeIndexPublicationStoreErrorV1,
@@ -165,16 +165,6 @@ impl MemorySealedPublicationStoreV1 {
     /// Internal content-pack assembly copies count only as physical reads.
     pub fn segment_reads(&self, digest: &ManifestDigest) -> u64 {
         self.state().reads.get(digest).copied().unwrap_or_default()
-    }
-
-    /// Bytes every stored segment holds.
-    pub fn segment_bytes(&self) -> u64 {
-        self.state()
-            .segments
-            .iter()
-            .filter_map(|(digest, owner)| owner.packs.get(digest))
-            .map(|bytes| bytes.len() as u64)
-            .sum()
     }
 
     /// Scopes with an active generation.

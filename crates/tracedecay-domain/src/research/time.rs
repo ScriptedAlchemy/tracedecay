@@ -7,10 +7,3 @@ use serde::{Deserialize, Serialize};
 )]
 #[serde(transparent)]
 pub struct UtcMicros(pub i64);
-
-impl UtcMicros {
-    #[must_use]
-    pub const fn from_unix_seconds(seconds: i64) -> Self {
-        Self(seconds.saturating_mul(1_000_000))
-    }
-}

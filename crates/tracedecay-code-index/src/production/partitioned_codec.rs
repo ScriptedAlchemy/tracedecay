@@ -50,13 +50,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::io::{Read, Write as IoWrite};
 use std::mem::size_of;
-use std::sync::{Mutex, PoisonError};
 
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+use std::sync::{Mutex, PoisonError};
+
 use sha2::{Digest, Sha256};
 use tracedecay_domain::{
     FileOccurrenceId, ManifestDigest, SymbolIdentityDigest, SymbolOccurrenceId,
@@ -69,7 +70,6 @@ use super::canonical_json::{
 use super::file_evidence_rows::{
     FileEvidenceV1, PersistedFileEvidenceV1, compact_file_evidence, identity_lineage,
 };
-use super::lexical_page_source::{LEXICAL_FILE_PREFETCH_BYTES_V1, checkpoint};
 use super::projection_rows::{
     FileChunkRostersV1, PersistedBatchReceiptRefV1, PersistedBatchReceiptV1,
     PersistedProjectionRequestRefV1, PersistedProjectionRequestV1,
@@ -95,12 +95,13 @@ const FILE_SEGMENT_FORMAT_REVISION: u32 = 7;
 /// The zlib default. Changing it changes stored bytes and therefore every
 /// segment's content address, which only costs one generation's reuse.
 const FILE_SEGMENT_COMPRESSION_LEVEL: u32 = 6;
+/// The most sealed file bytes one decode window reads ahead of the pool.
+const DECODE_WINDOW_BYTES_V1: u64 = 64 * 1024 * 1024;
 const GENERATION_ID_MARKER: &str = "$tracedecay:g";
 const SNAPSHOT_DIGEST_MARKER: &str = "$tracedecay:snapshot";
 const FILE_OCCURRENCE_ID_MARKER: &str = "$tracedecay:f";
 const SYMBOL_OCCURRENCE_ID_MARKER_PREFIX: &str = "$tracedecay:s:";
 const GENERATION_EVIDENCE_PAGE_MAX_BYTES_V1: usize = 256 * 1024;
-const PAYLOAD_VERIFY_WINDOW_BYTES_V1: u64 = 64 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -446,22 +447,6 @@ impl SealedGenerationContentRosterV1 {
             ));
         }
         Ok(())
-    }
-
-    /// The pack and extent holding one logical digest, if this roster has it.
-    pub fn locate(
-        &self,
-        digest: &ManifestDigest,
-    ) -> Option<(
-        &SealedGenerationContentPackV1,
-        &SealedGenerationContentExtentV1,
-    )> {
-        self.packs.iter().find_map(|pack| {
-            pack.extents
-                .binary_search_by(|extent| extent.digest.cmp(digest))
-                .ok()
-                .map(|index| (pack, &pack.extents[index]))
-        })
     }
 
     /// The physical packs this roster addresses, deduplicated against the
@@ -816,76 +801,6 @@ fn validate_pack_roles(
     Ok(())
 }
 
-fn verify_payload_digest(
-    digest: &ManifestDigest,
-    size_bytes: u64,
-    into: &mut Vec<u8>,
-    read_pack: &mut impl FnMut(
-        SealedGenerationSegmentReadV1<'_>,
-        &mut Vec<u8>,
-    ) -> Result<(), CodeIndexProductionErrorV1>,
-) -> Result<(), CodeIndexProductionErrorV1> {
-    verify_payload_extent(digest, size_bytes, into, |offset, length, buffer| {
-        read_pack(
-            SealedGenerationSegmentReadV1::Range {
-                digest,
-                size_bytes,
-                offset,
-                length,
-            },
-            buffer,
-        )
-    })
-}
-
-fn verify_payload_extent(
-    digest: &ManifestDigest,
-    size_bytes: u64,
-    into: &mut Vec<u8>,
-    mut read_range: impl FnMut(u64, u64, &mut Vec<u8>) -> Result<(), CodeIndexProductionErrorV1>,
-) -> Result<(), CodeIndexProductionErrorV1> {
-    let _span = tracing::trace_span!("code_index.sealed_verify.pack", bytes = size_bytes).entered();
-    let mut hasher = Sha256::new();
-    let mut offset = 0_u64;
-    loop {
-        let length = (size_bytes - offset).min(PAYLOAD_VERIFY_WINDOW_BYTES_V1);
-        into.clear();
-        // An empty stream's digest alone cannot prove a physical file exists.
-        // Its zero-length read still asks the owner to authenticate the file.
-        if let Err(error) = read_range(offset, length, into) {
-            into.clear();
-            return Err(error);
-        }
-        if u64::try_from(into.len()).ok() != Some(length) {
-            into.clear();
-            return Err(CodeIndexProductionErrorV1::Contract(
-                "sealed physical pack read differs from its authenticated length".to_owned(),
-            ));
-        }
-        hasher.update(into.as_slice());
-        offset += length;
-        if offset == size_bytes {
-            break;
-        }
-    }
-    into.clear();
-    require_payload_digest(digest, hasher)
-}
-
-fn require_payload_digest(
-    digest: &ManifestDigest,
-    hasher: Sha256,
-) -> Result<(), CodeIndexProductionErrorV1> {
-    let actual = ManifestDigest::from_sha256_bytes(&hasher.finalize())
-        .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
-    if actual != *digest {
-        return Err(CodeIndexProductionErrorV1::Contract(
-            "sealed physical pack does not match its content address".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
 #[derive(Serialize)]
 pub(super) struct PartitionedPublishedGenerationRefV1<'a> {
     pub(super) format_revision: u32,
@@ -944,82 +859,6 @@ struct PartitionedRawEnvelopeV1<'a> {
 #[derive(Deserialize)]
 struct PartitionedFormatProbeV1 {
     format_revision: u32,
-}
-
-/// Minimal streaming projection used by retention after the generation file's
-/// outer content address has already been verified. It retains every field
-/// needed to prove that the segment list is complete and canonically keyed,
-/// while omitting snapshot bodies and symbol marker maps.
-#[derive(Deserialize)]
-struct PartitionedSegmentIdentityEnvelopeV1 {
-    #[serde(rename = "state_digest")]
-    _state_digest: ManifestDigest,
-    generation: PartitionedSegmentIdentityGenerationV1,
-}
-
-#[derive(Deserialize)]
-struct PartitionedSegmentIdentityGenerationV1 {
-    format_revision: u32,
-    snapshot: PartitionedSegmentIdentitySnapshotV1,
-    file_segments: Vec<PartitionedFileSegmentIdentityV1>,
-    /// Absent from retired manifests, which reach the revision gate and
-    /// abstain; a current one always carries the list.
-    #[serde(default)]
-    file_evidence: Vec<PartitionedFileEvidenceIdentityV1>,
-    /// Retired manifests reach the revision gate before this is required.
-    #[serde(default)]
-    content_packs: Option<SealedGenerationContentRosterV1>,
-    generation_evidence: PartitionedEvidenceSegmentIdentityV1,
-    /// Absent from retired manifests, which abstain at the revision gate.
-    #[serde(default)]
-    resolution_index: Option<PartitionedResolutionIndexDescriptorV1>,
-}
-
-#[derive(Deserialize)]
-struct PartitionedSegmentIdentitySnapshotV1 {
-    files: Vec<PartitionedSnapshotFileIdentityV1>,
-}
-
-#[derive(Deserialize)]
-struct PartitionedSnapshotFileIdentityV1 {
-    file_occurrence_id: FileOccurrenceId,
-    logical_path: String,
-    disposition: SnapshotFileDispositionV1,
-}
-
-#[derive(Deserialize)]
-struct PartitionedFileSegmentIdentityV1 {
-    file_key: u32,
-    segment_digest: ManifestDigest,
-    segment_size_bytes: u64,
-    file_occurrence_id: FileOccurrenceId,
-}
-
-#[derive(Deserialize)]
-struct PartitionedFileEvidenceIdentityV1 {
-    file_key: u32,
-    file_occurrence_id: FileOccurrenceId,
-    segment_digest: ManifestDigest,
-    segment_size_bytes: u64,
-}
-
-/// Retention projects the descriptor before its revision gate, so a retired
-/// manifest without a page table must still reach that gate and abstain; a
-/// current-revision manifest without one fails the shared layout validator.
-#[derive(Deserialize)]
-struct PartitionedEvidenceSegmentIdentityV1 {
-    segment_digest: ManifestDigest,
-    segment_size_bytes: u64,
-    #[serde(default)]
-    pages: Vec<PartitionedEvidencePageIdentityV1>,
-}
-
-#[derive(Deserialize)]
-struct PartitionedEvidencePageIdentityV1 {
-    page_ordinal: u32,
-    #[serde(rename = "page_digest")]
-    _page_digest: ManifestDigest,
-    page_size_bytes: u64,
 }
 
 /// The stored file segment envelope. Encoding writes the two fields directly
@@ -1384,6 +1223,39 @@ where
         Ok(())
     }
 
+    fn position(&self) -> u64 {
+        self.segment_size_bytes
+    }
+
+    fn take_publish_error(&mut self) -> Option<CodeIndexProductionErrorV1> {
+        self.publish_error.take()
+    }
+
+    #[cfg(test)]
+    fn retained_owned_bytes(&self) -> usize {
+        self.page
+            .capacity()
+            .saturating_add(
+                self.descriptors
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<PartitionedEvidencePageDescriptorV1>()),
+            )
+            .saturating_add(
+                self.descriptors
+                    .iter()
+                    .map(|descriptor| descriptor.page_digest.as_str().len())
+                    .sum::<usize>(),
+            )
+    }
+
+    #[cfg(test)]
+    fn observe_retained_owned_bytes(&mut self) {
+        self.peak_page_capacity = self.peak_page_capacity.max(self.page.capacity());
+        self.peak_retained_owned_bytes = self
+            .peak_retained_owned_bytes
+            .max(self.retained_owned_bytes());
+    }
+
     fn finish(
         &mut self,
         evidence_size_bytes: u64,
@@ -1416,39 +1288,6 @@ where
             evidence_size_bytes,
             pages: std::mem::take(&mut self.descriptors),
         })
-    }
-
-    fn position(&self) -> u64 {
-        self.segment_size_bytes
-    }
-
-    fn take_publish_error(&mut self) -> Option<CodeIndexProductionErrorV1> {
-        self.publish_error.take()
-    }
-
-    #[cfg(test)]
-    fn retained_owned_bytes(&self) -> usize {
-        self.page
-            .capacity()
-            .saturating_add(
-                self.descriptors
-                    .capacity()
-                    .saturating_mul(std::mem::size_of::<PartitionedEvidencePageDescriptorV1>()),
-            )
-            .saturating_add(
-                self.descriptors
-                    .iter()
-                    .map(|descriptor| descriptor.page_digest.as_str().len())
-                    .sum::<usize>(),
-            )
-    }
-
-    #[cfg(test)]
-    fn observe_retained_owned_bytes(&mut self) {
-        self.peak_page_capacity = self.peak_page_capacity.max(self.page.capacity());
-        self.peak_retained_owned_bytes = self
-            .peak_retained_owned_bytes
-            .max(self.retained_owned_bytes());
     }
 }
 
@@ -1577,6 +1416,7 @@ where
         self.read_error.take()
     }
 
+    #[cfg(test)]
     fn finish(mut self) -> Result<(), CodeIndexProductionErrorV1> {
         if let Some(error) = self.read_error.take() {
             return Err(error);
@@ -2856,212 +2696,6 @@ pub(super) fn snapshot_file_keys<'a>(
     Ok(keys)
 }
 
-/// Physical pack reads owned by one active lexical operation. The source
-/// retains only the factory; parking a cursor never keeps these handles alive.
-pub type SealedGenerationPackReadPassV1 = dyn FnMut(
-        SealedGenerationSegmentReadV1<'_>,
-        &mut Vec<u8>,
-        &dyn CodeIndexExecutionControlV1,
-    ) -> Result<(), CodeIndexProductionErrorV1>
-    + Send;
-
-type SealedGenerationPackReadFactoryV1 = dyn Fn(
-        &dyn CodeIndexExecutionControlV1,
-        &SealedGenerationPackLayoutV1,
-    ) -> Result<Box<SealedGenerationPackReadPassV1>, CodeIndexProductionErrorV1>
-    + Send;
-
-pub(super) struct PartitionedLexicalFileSourceV1 {
-    generation_id: CodeGenerationId,
-    snapshot_digest: ManifestDigest,
-    scope: FileScopeIdentityV1,
-    descriptors: Vec<PartitionedFileSegmentDescriptorV1>,
-    layout: SealedGenerationPackLayoutV1,
-    open_read_pass: Box<SealedGenerationPackReadFactoryV1>,
-    // Drop the map before releasing its charge, including a parked source.
-    layout_memory: ConstructionMemoryV1,
-}
-
-impl std::fmt::Debug for PartitionedLexicalFileSourceV1 {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("PartitionedLexicalFileSourceV1")
-            .field("generation_id", &self.generation_id)
-            .field("file_count", &self.descriptors.len())
-            .finish_non_exhaustive()
-    }
-}
-
-impl PartitionedLexicalFileSourceV1 {
-    pub(super) fn retain_pack_layout(&mut self) -> Result<(), CodeIndexProductionErrorV1> {
-        self.layout_memory
-            .resize(self.layout.retained_bytes() as u64)
-    }
-
-    pub(super) fn admitted_pack_layout_bytes(&self) -> usize {
-        self.layout.retained_bytes()
-    }
-
-    pub(super) fn begin_read_pass(
-        &self,
-        control: &dyn CodeIndexExecutionControlV1,
-    ) -> Result<Box<SealedGenerationPackReadPassV1>, CodeIndexProductionErrorV1> {
-        checkpoint(control)?;
-        let opened = (self.open_read_pass)(control, &self.layout);
-        checkpoint(control)?;
-        opened
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.descriptors.len()
-    }
-
-    /// Every input the content of the pages this source emits depends on
-    /// apart from the generation's route identity: each file segment in
-    /// order (its key, occurrence, content address, and symbol identities).
-    /// Worktrees that seal identical trees agree on it; where pages are cut
-    /// can still differ with route identity widths, which changes no row.
-    pub(super) fn content_digest(&self, hasher: &mut Sha256) {
-        hasher.update((self.descriptors.len() as u64).to_le_bytes());
-        for descriptor in &self.descriptors {
-            hasher.update(descriptor.file_key.to_le_bytes());
-            for field in [
-                descriptor.file_occurrence_id.as_str(),
-                descriptor.segment_digest.as_str(),
-                descriptor.symbol_identities_digest.as_str(),
-            ] {
-                hasher.update((field.len() as u64).to_le_bytes());
-                hasher.update(field.as_bytes());
-            }
-        }
-    }
-
-    /// Each file's snapshot key, in file ordinal order.
-    pub(super) fn file_keys(&self) -> impl Iterator<Item = u32> + '_ {
-        self.descriptors
-            .iter()
-            .map(|descriptor| descriptor.file_key)
-    }
-
-    /// Whether file `ordinal` seals the same segment as `parent`'s file
-    /// `parent_ordinal`, so both emit the same pages.
-    pub(super) fn same_segment(
-        &self,
-        ordinal: usize,
-        parent: &Self,
-        parent_ordinal: usize,
-    ) -> bool {
-        match (
-            self.descriptors.get(ordinal),
-            parent.descriptors.get(parent_ordinal),
-        ) {
-            (Some(child), Some(parent)) => {
-                child.segment_digest == parent.segment_digest
-                    && child.file_occurrence_id == parent.file_occurrence_id
-                    && child.symbol_identities_digest == parent.symbol_identities_digest
-            }
-            _ => false,
-        }
-    }
-
-    pub(super) fn lexical_byte_offsets(&self) -> Result<Vec<u64>, CodeIndexProductionErrorV1> {
-        let mut offsets = Vec::with_capacity(self.descriptors.len().saturating_add(1));
-        offsets.push(0_u64);
-        for descriptor in &self.descriptors {
-            let next = offsets
-                .last()
-                .copied()
-                .and_then(|offset| offset.checked_add(descriptor.segment_size_bytes))
-                .ok_or_else(|| {
-                    CodeIndexProductionErrorV1::Contract(
-                        "partitioned lexical byte total exceeds u64".to_owned(),
-                    )
-                })?;
-            offsets.push(next);
-        }
-        Ok(offsets)
-    }
-
-    pub(super) fn maximum_file_bytes(&self) -> u64 {
-        self.descriptors
-            .iter()
-            .map(|descriptor| descriptor.decoded_size_bytes)
-            .max()
-            .unwrap_or(0)
-    }
-
-    pub(super) fn retained_layout_bytes(&self) -> usize {
-        self.descriptors.iter().fold(
-            self.descriptors
-                .capacity()
-                .saturating_mul(std::mem::size_of::<PartitionedFileSegmentDescriptorV1>())
-                .saturating_add(self.generation_id.as_str().len())
-                .saturating_add(self.scope.retained_bytes())
-                .saturating_add(self.layout.retained_bytes()),
-            |bytes, descriptor| {
-                bytes
-                    .saturating_add(descriptor.segment_digest.as_str().len())
-                    .saturating_add(descriptor.file_occurrence_id.as_str().len())
-                    .saturating_add(descriptor.symbol_identities_digest.as_str().len())
-            },
-        )
-    }
-
-    pub(super) fn read_window(
-        &mut self,
-        start: usize,
-        maximum_files: usize,
-        maximum_bytes: u64,
-        control: &dyn CodeIndexExecutionControlV1,
-        read_pack: &mut SealedGenerationPackReadPassV1,
-    ) -> Result<Vec<Arc<FileGenerationArtifactsV1>>, CodeIndexProductionErrorV1> {
-        let Self {
-            generation_id,
-            snapshot_digest,
-            scope,
-            descriptors,
-            layout,
-            ..
-        } = self;
-        let descriptors = descriptors.get(start..).ok_or_else(|| {
-            CodeIndexProductionErrorV1::Contract(
-                "sealed lexical file ordinal is unavailable".to_owned(),
-            )
-        })?;
-        let mut buffers = vec![Vec::new(); maximum_files.max(1)];
-        let read = read_segment_window(
-            descriptors,
-            &mut buffers,
-            maximum_bytes,
-            |descriptor, segment| {
-                checkpoint(control)?;
-                let read = layout.read(
-                    SealedGenerationSegmentReadV1::Whole {
-                        digest: &descriptor.segment_digest,
-                        size_bytes: descriptor.segment_size_bytes,
-                    },
-                    segment,
-                    |request, segment| read_pack(request, segment, control),
-                );
-                checkpoint(control)?;
-                read
-            },
-        )?;
-        if read == 0 {
-            return Err(CodeIndexProductionErrorV1::Contract(
-                "sealed lexical file window is empty".to_owned(),
-            ));
-        }
-        restore_file_pages(decode_segment_window(
-            &descriptors[..read],
-            &buffers[..read],
-            generation_id,
-            snapshot_digest,
-            scope,
-        )?)
-    }
-}
-
 /// Read the next window of segment bytes on the calling thread into
 /// `buffers`, one slot per file: at least one file, then as many as fit within
 /// `buffers.len()` and `maximum_bytes` of decoded segment JSON, the bytes the
@@ -3170,7 +2804,7 @@ fn decode_file_pages(
         let read = read_segment_window(
             pending,
             &mut buffers,
-            LEXICAL_FILE_PREFETCH_BYTES_V1,
+            DECODE_WINDOW_BYTES_V1,
             |descriptor, segment| {
                 read_segment(
                     SealedGenerationSegmentReadV1::Whole {
@@ -3192,200 +2826,6 @@ fn decode_file_pages(
     {
         let _span = tracing::trace_span!("code_index.sealed_decode.page_restore").entered();
         restore_file_pages(files)
-    }
-}
-
-/// Reads one sealed segment's bytes into the buffer it is handed.
-pub type SealedGenerationSegmentReaderV1<'a> = dyn FnMut(SealedGenerationSegmentReadV1<'_>, &mut Vec<u8>) -> Result<(), CodeIndexProductionErrorV1>
-    + 'a;
-
-/// Files one window of a sealed generation's segments decodes at a time.
-pub(super) const FILE_WINDOW_FILES_PER_WORKER_V1: usize = 4;
-
-/// A sealed generation's file segments, decoded back one bounded window of
-/// files at a time without assembling the generation.
-///
-/// Only the authenticated partitioned manifest is resident: the snapshot and
-/// the ordered segment descriptors. Every window's segments are verified
-/// against their content addresses as they decode, and a window's decoded
-/// rows are the caller's to drop before the next window is read.
-pub struct SealedGenerationFileWindowsV1 {
-    generation: PartitionedPublishedGenerationV1,
-}
-
-impl std::fmt::Debug for SealedGenerationFileWindowsV1 {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("SealedGenerationFileWindowsV1")
-            .field("generation_id", &self.generation.manifest.generation_id)
-            .field("files", &self.generation.file_segments.len())
-            .finish_non_exhaustive()
-    }
-}
-
-impl SealedGenerationFileWindowsV1 {
-    /// Authenticates the partitioned manifest `manifest_bytes` and indexes its
-    /// file segments. No segment is read.
-    pub fn open(manifest_bytes: &[u8]) -> Result<Self, CodeIndexProductionErrorV1> {
-        let generation = parse_partitioned_manifest(manifest_bytes)?;
-        Ok(Self { generation })
-    }
-
-    /// Admit transient decoded allocations before they occur, then release
-    /// parsing workspace while retaining this source's exact owned footprint.
-    /// The caller keeps that reservation alive for the source's lifetime.
-    pub fn open_admitted(
-        manifest_bytes: &[u8],
-        admit: &mut dyn FnMut(usize) -> Result<(), CodeIndexProductionErrorV1>,
-    ) -> Result<Self, CodeIndexProductionErrorV1> {
-        let generation = parse_partitioned_manifest_admitted(manifest_bytes, admit)?;
-        let source = Self { generation };
-        admit(source.retained_bytes())?;
-        Ok(source)
-    }
-
-    #[must_use]
-    pub fn retained_bytes(&self) -> usize {
-        super::resident_bytes::partitioned_manifest_retained_bytes(&self.generation)
-    }
-
-    /// The complete content roster across every physical pack.
-    #[must_use]
-    pub fn content_packs(&self) -> &SealedGenerationContentRosterV1 {
-        &self.generation.content_packs
-    }
-
-    #[must_use]
-    pub fn evidence_pack(&self) -> (&ManifestDigest, u64) {
-        (
-            &self.generation.generation_evidence.segment_digest,
-            self.generation.generation_evidence.segment_size_bytes,
-        )
-    }
-
-    /// Every physical file this generation addresses: its content packs and
-    /// its evidence pack, deduplicated when one file serves both roles.
-    #[must_use]
-    pub fn pack_identities(&self) -> Vec<SealedGenerationSegmentIdentityV1> {
-        self.generation
-            .content_packs
-            .pack_identities(&SealedGenerationSegmentIdentityV1 {
-                digest: self.generation.generation_evidence.segment_digest.clone(),
-                size_bytes: self.generation.generation_evidence.segment_size_bytes,
-            })
-    }
-
-    /// Resolve a logical proof identity or an exact physical role. Every
-    /// returned address borrows this authenticated source, not request input.
-    pub fn resolve_pack_request(
-        &self,
-        request: SealedGenerationSegmentReadV1<'_>,
-    ) -> Result<SealedGenerationSegmentReadV1<'_>, CodeIndexProductionErrorV1> {
-        let (digest, size_bytes, offset, length) = match request {
-            SealedGenerationSegmentReadV1::Whole { digest, size_bytes } => {
-                (digest, size_bytes, 0, size_bytes)
-            }
-            SealedGenerationSegmentReadV1::Range {
-                digest,
-                size_bytes,
-                offset,
-                length,
-            } => (digest, size_bytes, offset, length),
-        };
-        let content = self.content_packs();
-        if let Some(pack) = content.packs.iter().find(|pack| pack.digest == *digest) {
-            if size_bytes != pack.size_bytes
-                || offset
-                    .checked_add(length)
-                    .is_none_or(|end| end > size_bytes)
-            {
-                return Err(CodeIndexProductionErrorV1::Contract(
-                    "sealed physical content request differs from its authenticated extent"
-                        .to_owned(),
-                ));
-            }
-            return Ok(match request {
-                SealedGenerationSegmentReadV1::Whole { .. } => {
-                    SealedGenerationSegmentReadV1::Whole {
-                        digest: &pack.digest,
-                        size_bytes,
-                    }
-                }
-                SealedGenerationSegmentReadV1::Range { .. } => {
-                    SealedGenerationSegmentReadV1::Range {
-                        digest: &pack.digest,
-                        size_bytes,
-                        offset,
-                        length,
-                    }
-                }
-            });
-        }
-        SealedGenerationPackLayoutRefV1 {
-            content,
-            evidence_digest: &self.generation.generation_evidence.segment_digest,
-            evidence_size_bytes: self.generation.generation_evidence.segment_size_bytes,
-        }
-        .resolve(request)
-    }
-
-    /// The verifier uses one hash window or one pre-sized evidence page.
-    /// Their allocations do not coexist.
-    #[must_use]
-    pub fn verification_scratch_bytes(&self) -> usize {
-        self.generation
-            .generation_evidence
-            .pages
-            .iter()
-            .fold(PAYLOAD_VERIFY_WINDOW_BYTES_V1 as usize, |bytes, page| {
-                bytes.max(page.page_size_bytes as usize)
-            })
-    }
-
-    pub fn verify_segments(
-        &self,
-        already_verified: impl FnMut(&ManifestDigest, u64) -> bool,
-        read_pack: impl FnMut(
-            SealedGenerationSegmentReadV1<'_>,
-            &mut Vec<u8>,
-        ) -> Result<(), CodeIndexProductionErrorV1>,
-    ) -> Result<(), CodeIndexProductionErrorV1> {
-        verify_partitioned_generation(&self.generation, already_verified, read_pack)
-    }
-
-    #[must_use]
-    pub fn generation_id(&self) -> &CodeGenerationId {
-        &self.generation.manifest.generation_id
-    }
-
-    #[must_use]
-    pub fn snapshot(&self) -> &CodeSnapshotV1 {
-        &self.generation.snapshot
-    }
-
-    #[must_use]
-    pub fn manifest(&self) -> &CodeGenerationManifestV1 {
-        &self.generation.manifest
-    }
-
-    /// Read a logical extent through the map this source already authenticated.
-    /// The callback owns physical pack I/O for the surrounding graph operation.
-    pub fn read_segment(
-        &self,
-        request: SealedGenerationSegmentReadV1<'_>,
-        buffer: &mut Vec<u8>,
-        read_pack: impl FnMut(
-            SealedGenerationSegmentReadV1<'_>,
-            &mut Vec<u8>,
-        ) -> Result<(), CodeIndexProductionErrorV1>,
-    ) -> Result<(), CodeIndexProductionErrorV1> {
-        self.generation.read_segment(request, buffer, read_pack)
-    }
-
-    /// The bytes the pack map holds. A separately admitted complete source
-    /// must charge this allocation once.
-    pub fn retained_pack_bytes(&self) -> usize {
-        self.generation.content_packs.retained_bytes()
     }
 }
 
@@ -3459,106 +2899,6 @@ pub(super) fn seal_partitioned_manifest_charged(
                 retain,
             )
         }
-    }
-}
-
-impl VerifiedSealedLexicalPageSourceV1 {
-    /// Admit the canonical manifest before decoding and retain the physical
-    /// pack map on the producing operation for this source's entire lifetime.
-    /// Borrowed input, lexical metadata, and page payloads remain the caller's
-    /// existing admission responsibility; only the new map stays charged here.
-    pub fn open_partitioned_sealed(
-        manifest_bytes: &[u8],
-        source_state_digest: ManifestDigest,
-        open_read_pass: impl Fn(
-            &dyn CodeIndexExecutionControlV1,
-            &SealedGenerationPackLayoutV1,
-        ) -> Result<
-            Box<SealedGenerationPackReadPassV1>,
-            CodeIndexProductionErrorV1,
-        > + Send
-        + 'static,
-        maximum_page_chunks: usize,
-        maximum_page_bytes: usize,
-        operation: &ResidentMemoryOperationV1,
-    ) -> Result<Self, CodeIndexProductionErrorV1> {
-        let mut layout_memory = ConstructionMemoryV1::new(operation.clone())?;
-        let generation = parse_partitioned_manifest_admitted(manifest_bytes, &mut |bytes| {
-            layout_memory.resize(bytes as u64)
-        })?;
-        let retained = super::resident_bytes::partitioned_manifest_retained_bytes(&generation);
-        let validation = super::resident_bytes::btree_bytes(
-            generation.snapshot.files.len(),
-            size_of::<&FileOccurrenceId>(),
-        )
-        .saturating_add(super::resident_bytes::btree_bytes(
-            generation.snapshot.files.len(),
-            size_of::<&String>(),
-        ));
-        let positions = generation
-            .file_segments
-            .len()
-            .saturating_mul(size_of::<(u64, u64)>())
-            .saturating_add(
-                generation
-                    .file_segments
-                    .len()
-                    .saturating_add(1)
-                    .saturating_mul(size_of::<u64>()),
-            );
-        let identities = generation
-            .manifest
-            .generation_id
-            .as_str()
-            .len()
-            .saturating_add(generation.manifest.project_id.as_str().len())
-            .saturating_add(generation.snapshot.repository.as_str().len())
-            .saturating_add(6 * 71);
-        let hashing = super::metadata_hash_workspace(&generation.manifest, &generation.snapshot)?;
-        layout_memory.resize(
-            retained
-                .saturating_add(validation)
-                .saturating_add(positions)
-                .saturating_add(identities)
-                .saturating_add(hashing)
-                .saturating_add(super::canonical_scratch_workspace_bytes())
-                .saturating_add(std::mem::size_of_val(&open_read_pass)) as u64,
-        )?;
-        let sources = super::lexical_page_source::SealedGenerationSourcesV1 {
-            repository_parse_identity: generation.repository_parse_identity,
-            ignored_source_admissions: generation.ignored_source_admissions,
-            ignored_source_admissions_digest: generation.ignored_source_admissions_digest,
-        };
-        let layout = SealedGenerationPackLayoutV1 {
-            content: generation.content_packs,
-            evidence: SealedGenerationSegmentIdentityV1 {
-                digest: generation.generation_evidence.segment_digest,
-                size_bytes: generation.generation_evidence.segment_size_bytes,
-            },
-        };
-        let source = PartitionedLexicalFileSourceV1 {
-            generation_id: generation.manifest.generation_id.clone(),
-            snapshot_digest: generation.manifest.snapshot_digest.clone(),
-            scope: FileScopeIdentityV1::of(&generation.manifest, &generation.snapshot),
-            descriptors: generation.file_segments,
-            layout,
-            open_read_pass: Box::new(open_read_pass),
-            layout_memory,
-        };
-        drop(generation.file_evidence);
-        drop(generation.resolution_index);
-        drop(generation.capability);
-        drop(generation.generation_evidence.pages);
-        Self::open_partitioned_parts(
-            generation.manifest,
-            generation.snapshot,
-            generation.statistics,
-            sources,
-            source,
-            source_state_digest,
-            maximum_page_chunks,
-            maximum_page_bytes,
-        )
     }
 }
 
@@ -3953,27 +3293,6 @@ impl CodeIndexPublishedGenerationV1 {
         Self::partitioned_metadata_admitted(bytes, &mut |_| Ok(())).map(|(metadata, _, _)| metadata)
     }
 
-    /// Move metadata and its pack map out of one admitted canonical parse.
-    /// The callback excludes borrowed input and retains the returned owners.
-    pub fn partitioned_metadata_and_layout_admitted(
-        bytes: &[u8],
-        admit: &mut dyn FnMut(usize) -> Result<(), CodeIndexProductionErrorV1>,
-    ) -> Result<
-        (
-            VerifiedSealedTextGenerationMetadataV1,
-            SealedGenerationPackLayoutV1,
-        ),
-        CodeIndexProductionErrorV1,
-    > {
-        let (metadata, _, layout) = Self::partitioned_metadata_admitted(bytes, admit)?;
-        admit(
-            metadata
-                .retained_bytes()
-                .saturating_add(layout.retained_bytes()),
-        )?;
-        Ok((metadata, layout))
-    }
-
     pub(super) fn partitioned_metadata_admitted(
         bytes: &[u8],
         admit: &mut dyn FnMut(usize) -> Result<(), CodeIndexProductionErrorV1>,
@@ -4005,7 +3324,7 @@ impl CodeIndexPublishedGenerationV1 {
         )?;
         let canonical_scratch = super::ConstructionCanonicalScratchV1;
         let chunk_count = generation.chunk_count;
-        let sources = super::lexical_page_source::SealedGenerationSourcesV1 {
+        let sources = super::sealed_metadata::SealedGenerationSourcesV1 {
             repository_parse_identity: generation.repository_parse_identity,
             ignored_source_admissions: generation.ignored_source_admissions,
             ignored_source_admissions_digest: generation.ignored_source_admissions_digest,
@@ -4082,264 +3401,6 @@ impl CodeIndexPublishedGenerationV1 {
         }
         .pack_identities())
     }
-
-    /// Stream only current-revision physical pack identities from a generation
-    /// manifest.
-    ///
-    /// This projection intentionally does not re-materialize the enclosing
-    /// manifest. Retention must first authenticate the complete outer file
-    /// against its content-addressed name. It must never replace
-    /// [`Self::verify_partitioned_sealed`] at a serving boundary.
-    ///
-    /// Unlike the decoding readers, a revision this build does not write is
-    /// abstained rather than refused: retention marks the segments it can
-    /// prove live and must stay able to plan a store that still holds a
-    /// retired generation, whose own segments are then unreferenced.
-    ///
-    /// That abstention is deliberately asymmetric, and it is what keeps a
-    /// store holding a retired generation collectable: the generation's
-    /// segments become sweepable while its manifest is still retained, so a
-    /// retained retired manifest can outlive the segments it addresses. It is
-    /// fail-safe only because every decoding reader refuses that manifest at
-    /// the revision gate before requesting one segment, nothing can observe
-    /// the missing bytes. A future revision that decoded a retired manifest
-    /// instead of refusing it would have to mark its segments live here first.
-    pub fn partitioned_pack_identities_from_reader(
-        reader: impl Read,
-    ) -> Result<Option<Vec<SealedGenerationSegmentIdentityV1>>, CodeIndexProductionErrorV1> {
-        let envelope: PartitionedSegmentIdentityEnvelopeV1 = serde_json::from_reader(reader)
-            .map_err(|error| {
-                CodeIndexProductionErrorV1::Contract(format!(
-                    "sealed generation segment descriptor decoding failed: {error}"
-                ))
-            })?;
-        let generation = envelope.generation;
-        if generation.format_revision != SEALED_GENERATION_FORMAT_REVISION_V1 {
-            return Ok(None);
-        }
-        validate_partitioned_generation_layout(
-            generation
-                .file_segments
-                .iter()
-                .map(|segment| (segment.file_key, &segment.file_occurrence_id)),
-            generation
-                .snapshot
-                .files
-                .iter()
-                .enumerate()
-                .filter(|(_, file)| file.disposition == SnapshotFileDispositionV1::Present)
-                .map(|(key, file)| (key, &file.file_occurrence_id)),
-            generation.generation_evidence.segment_size_bytes,
-            generation
-                .generation_evidence
-                .pages
-                .iter()
-                .map(|page| (page.page_ordinal, page.page_size_bytes)),
-        )?;
-        validate_file_evidence_layout(
-            generation
-                .file_evidence
-                .iter()
-                .map(|evidence| (evidence.file_key, &evidence.file_occurrence_id)),
-            generation
-                .snapshot
-                .files
-                .iter()
-                .enumerate()
-                .filter(|(_, file)| file.disposition == SnapshotFileDispositionV1::Present)
-                .map(|(key, file)| (key, &file.file_occurrence_id)),
-        )?;
-        let mut identities = Vec::with_capacity(
-            generation
-                .file_segments
-                .len()
-                .saturating_add(generation.file_evidence.len())
-                .saturating_add(1),
-        );
-        for (digest, size_bytes) in generation
-            .file_segments
-            .into_iter()
-            .map(|segment| (segment.segment_digest, segment.segment_size_bytes))
-            .chain(
-                generation
-                    .file_evidence
-                    .into_iter()
-                    .map(|evidence| (evidence.segment_digest, evidence.segment_size_bytes)),
-            )
-        {
-            identities.push(SealedGenerationSegmentIdentityV1 { digest, size_bytes });
-        }
-        let resolution_index = generation.resolution_index.ok_or_else(|| {
-            CodeIndexProductionErrorV1::Contract(
-                "sealed generation has no resolution index".to_owned(),
-            )
-        })?;
-        resolution_index.validate()?;
-        identities.extend(resolution_index.segments().map(|segment| {
-            SealedGenerationSegmentIdentityV1 {
-                digest: segment.segment_digest.clone(),
-                size_bytes: segment.segment_size_bytes,
-            }
-        }));
-        let content_packs = generation.content_packs.ok_or_else(|| {
-            CodeIndexProductionErrorV1::Contract("sealed generation has no content pack".to_owned())
-        })?;
-        content_packs.validate(&canonicalize_segment_identities(identities)?)?;
-        validate_pack_roles(
-            &content_packs,
-            &generation.generation_evidence.segment_digest,
-            generation.generation_evidence.segment_size_bytes,
-        )?;
-        Ok(Some(
-            SealedGenerationPackLayoutV1 {
-                content: content_packs,
-                evidence: SealedGenerationSegmentIdentityV1 {
-                    digest: generation.generation_evidence.segment_digest,
-                    size_bytes: generation.generation_evidence.segment_size_bytes,
-                },
-            }
-            .pack_identities(),
-        ))
-    }
-
-    /// Authenticate both physical packs and every logical segment against
-    /// their content addresses. The callback reads physical pack requests.
-    pub fn verify_partitioned_sealed(
-        bytes: &[u8],
-        already_verified: impl FnMut(&ManifestDigest, u64) -> bool,
-        read_pack: impl FnMut(
-            SealedGenerationSegmentReadV1<'_>,
-            &mut Vec<u8>,
-        ) -> Result<(), CodeIndexProductionErrorV1>,
-    ) -> Result<(), CodeIndexProductionErrorV1> {
-        let generation = parse_partitioned_manifest(bytes)?;
-        verify_partitioned_generation(&generation, already_verified, read_pack)
-    }
-}
-
-/// The canonical proof over an already authenticated, admitted manifest. An
-/// identity witness binds the unchanged physical file and logical extent.
-fn verify_partitioned_generation(
-    generation: &PartitionedPublishedGenerationV1,
-    mut already_verified: impl FnMut(&ManifestDigest, u64) -> bool,
-    mut read_pack: impl FnMut(
-        SealedGenerationSegmentReadV1<'_>,
-        &mut Vec<u8>,
-    ) -> Result<(), CodeIndexProductionErrorV1>,
-) -> Result<(), CodeIndexProductionErrorV1> {
-    let mut segment = Vec::with_capacity(PAYLOAD_VERIFY_WINDOW_BYTES_V1 as usize);
-    let layout = SealedGenerationPackLayoutRefV1 {
-        content: &generation.content_packs,
-        evidence_digest: &generation.generation_evidence.segment_digest,
-        evidence_size_bytes: generation.generation_evidence.segment_size_bytes,
-    };
-    for pack in &layout.content.packs {
-        verify_content_pack(
-            pack,
-            layout.evidence_digest,
-            &mut already_verified,
-            &mut segment,
-            &mut read_pack,
-        )?;
-    }
-    let evidence_descriptor = &generation.generation_evidence;
-    let mut evidence_hasher = (!layout
-        .content
-        .packs
-        .iter()
-        .any(|pack| pack.digest == *layout.evidence_digest)
-        && !already_verified(layout.evidence_digest, layout.evidence_size_bytes))
-    .then(Sha256::new);
-    if evidence_descriptor.pages.is_empty() && evidence_hasher.take().is_some() {
-        verify_payload_digest(
-            layout.evidence_digest,
-            layout.evidence_size_bytes,
-            &mut segment,
-            &mut read_pack,
-        )?;
-    }
-    let mut read_segment = |request: SealedGenerationSegmentReadV1<'_>, into: &mut Vec<u8>| {
-        layout.read(request, into, &mut read_pack)?;
-        if let Some(hasher) = &mut evidence_hasher {
-            hasher.update(into.as_slice());
-        }
-        Ok(())
-    };
-    // Only one payload buffer lives at a time. Evidence keeps its existing
-    // page validator and preallocates the largest declared page once, so its
-    // possibly larger page buffer never overlaps the hash window or grows.
-    drop(segment);
-    {
-        let mut evidence =
-            PartitionedEvidencePageReaderV1::new(evidence_descriptor, &mut read_segment);
-        let page_bytes = evidence_descriptor
-            .pages
-            .iter()
-            .map(|page| page.page_size_bytes as usize)
-            .max()
-            .unwrap_or(0);
-        evidence.page.reserve_exact(page_bytes);
-        std::io::copy(&mut evidence, &mut std::io::sink()).map_err(|error| {
-            evidence.take_read_error().unwrap_or_else(|| {
-                CodeIndexProductionErrorV1::Contract(format!(
-                    "sealed generation evidence verification failed: {error}"
-                ))
-            })
-        })?;
-        evidence.finish()?;
-    }
-    if let Some(hasher) = evidence_hasher {
-        require_payload_digest(layout.evidence_digest, hasher)?;
-    }
-    Ok(())
-}
-
-fn verify_content_pack(
-    pack: &SealedGenerationContentPackV1,
-    evidence_digest: &ManifestDigest,
-    already_verified: &mut impl FnMut(&ManifestDigest, u64) -> bool,
-    buffer: &mut Vec<u8>,
-    read_pack: &mut impl FnMut(
-        SealedGenerationSegmentReadV1<'_>,
-        &mut Vec<u8>,
-    ) -> Result<(), CodeIndexProductionErrorV1>,
-) -> Result<(), CodeIndexProductionErrorV1> {
-    let mut pack_hasher = (!already_verified(&pack.digest, pack.size_bytes)).then(Sha256::new);
-    if pack.extents.is_empty() && pack_hasher.is_some() {
-        return verify_payload_digest(&pack.digest, pack.size_bytes, buffer, read_pack);
-    }
-
-    for extent in &pack.extents {
-        let extent_verified = extent.digest != *evidence_digest
-            && already_verified(&extent.digest, extent.size_bytes);
-        if extent_verified && pack_hasher.is_none() {
-            continue;
-        }
-        verify_payload_extent(
-            &extent.digest,
-            extent.size_bytes,
-            buffer,
-            |offset, length, into| {
-                read_pack(
-                    SealedGenerationSegmentReadV1::Range {
-                        digest: &pack.digest,
-                        size_bytes: pack.size_bytes,
-                        offset: extent.offset + offset,
-                        length,
-                    },
-                    into,
-                )?;
-                if let Some(hasher) = &mut pack_hasher {
-                    hasher.update(into.as_slice());
-                }
-                Ok(())
-            },
-        )?;
-    }
-    if let Some(hasher) = pack_hasher {
-        require_payload_digest(&pack.digest, hasher)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -4393,43 +3454,6 @@ mod tests {
             },
             bytes,
         )
-    }
-
-    #[test]
-    fn a_content_pack_proves_both_physical_and_logical_digests() {
-        let (layout, bytes) = content_pack_fixture();
-        let verify = |layout: &SealedGenerationPackLayoutV1, bytes: &[u8]| {
-            layout.content.packs.iter().try_for_each(|pack| {
-                verify_content_pack(
-                    pack,
-                    &layout.evidence.digest,
-                    &mut |_, _| false,
-                    &mut Vec::new(),
-                    &mut |request, into| {
-                        let SealedGenerationSegmentReadV1::Range { offset, length, .. } = request
-                        else {
-                            panic!("proof must request bounded ranges");
-                        };
-                        let start = usize::try_from(offset).unwrap();
-                        let end = start + usize::try_from(length).unwrap();
-                        into.extend_from_slice(&bytes[start..end]);
-                        Ok(())
-                    },
-                )
-            })
-        };
-        verify(&layout, &bytes).unwrap();
-
-        let mut wrong_address = layout.clone();
-        wrong_address.content.packs[0].digest =
-            ManifestDigest::from_sha256_bytes(&Sha256::digest(b"a different pack")).unwrap();
-        assert!(verify(&wrong_address, &bytes).is_err());
-
-        let mut wrong_content = bytes;
-        wrong_content[0] ^= 1;
-        wrong_address.content.packs[0].digest =
-            ManifestDigest::from_sha256_bytes(&Sha256::digest(&wrong_content)).unwrap();
-        assert!(verify(&wrong_address, &wrong_content).is_err());
     }
 
     #[test]
@@ -4490,75 +3514,6 @@ mod tests {
         large_roster[0].size_bytes = u64::MAX;
         let error = overflowing.validate(&large_roster).unwrap_err();
         assert!(error.to_string().contains("overflowed"), "{error}");
-    }
-
-    #[test]
-    fn overlapping_pack_extents_cannot_substitute_the_physical_digest() {
-        let physical = b"abc";
-        let mut extents = [(0_u64, b"ab".as_slice()), (1_u64, b"bc".as_slice())]
-            .into_iter()
-            .map(|(offset, bytes)| {
-                (
-                    SealedGenerationContentExtentV1 {
-                        digest: ManifestDigest::from_sha256_bytes(&Sha256::digest(bytes)).unwrap(),
-                        offset,
-                        size_bytes: bytes.len() as u64,
-                    },
-                    bytes,
-                )
-            })
-            .collect::<Vec<_>>();
-        extents.sort_unstable_by(|(left, _), (right, _)| left.digest.cmp(&right.digest));
-        // The old roster gate admitted overlapping ranges, allowing the
-        // physical hasher to authenticate their concatenation instead of the
-        // actual file. No SHA-256 collision is needed for that substitution.
-        let claimed_bytes = extents
-            .iter()
-            .flat_map(|(_, bytes)| bytes.iter().copied())
-            .collect::<Vec<_>>();
-        let pack = SealedGenerationContentPackV1 {
-            digest: ManifestDigest::from_sha256_bytes(&Sha256::digest(&claimed_bytes)).unwrap(),
-            size_bytes: physical.len() as u64,
-            extents: extents.into_iter().map(|(extent, _)| extent).collect(),
-        };
-        assert_ne!(
-            pack.digest,
-            ManifestDigest::from_sha256_bytes(&Sha256::digest(physical)).unwrap()
-        );
-        let required = pack
-            .extents
-            .iter()
-            .map(|extent| SealedGenerationSegmentIdentityV1 {
-                digest: extent.digest.clone(),
-                size_bytes: extent.size_bytes,
-            })
-            .collect::<Vec<_>>();
-        let roster = SealedGenerationContentRosterV1 { packs: vec![pack] };
-        let evidence = ManifestDigest::from_sha256_bytes(&Sha256::digest(b"evidence")).unwrap();
-        let mut reads = 0;
-        let result = roster.validate(&required).and_then(|()| {
-            verify_content_pack(
-                &roster.packs[0],
-                &evidence,
-                &mut |_, _| false,
-                &mut Vec::new(),
-                &mut |request, into| {
-                    let SealedGenerationSegmentReadV1::Range { offset, length, .. } = request
-                    else {
-                        panic!("nonempty pack proof must read ranges");
-                    };
-                    reads += 1;
-                    into.clear();
-                    into.extend_from_slice(&physical[offset as usize..(offset + length) as usize]);
-                    Ok(())
-                },
-            )
-        });
-        assert!(
-            result.is_err(),
-            "overlap must not prove a different physical digest"
-        );
-        assert_eq!(reads, 0, "reject the malformed physical layout before I/O");
     }
 
     #[test]
@@ -4755,151 +3710,7 @@ mod tests {
     }
 
     #[test]
-    fn physical_pack_verification_hashes_every_byte_in_bounded_windows() {
-        let window = usize::try_from(PAYLOAD_VERIFY_WINDOW_BYTES_V1).unwrap();
-        let bytes: Vec<u8> = (0..window * 2 + 17)
-            .map(|index| u8::try_from(index % 251).unwrap())
-            .collect();
-        let size_bytes = u64::try_from(bytes.len()).unwrap();
-        let digest = ManifestDigest::from_sha256_bytes(&Sha256::digest(&bytes)).unwrap();
-        let mut ranges = Vec::new();
-        let mut output = b"prior data".to_vec();
-        verify_payload_digest(&digest, size_bytes, &mut output, &mut |request, into| {
-            let SealedGenerationSegmentReadV1::Range {
-                digest: requested_digest,
-                size_bytes: requested_size,
-                offset,
-                length,
-            } = request
-            else {
-                panic!("physical verification must be bounded");
-            };
-            assert_eq!(requested_digest, &digest);
-            assert_eq!(requested_size, size_bytes);
-            ranges.push((offset, length));
-            let start = usize::try_from(offset).unwrap();
-            let end = start + usize::try_from(length).unwrap();
-            into.extend_from_slice(&bytes[start..end]);
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(
-            ranges,
-            [
-                (0, PAYLOAD_VERIFY_WINDOW_BYTES_V1),
-                (
-                    PAYLOAD_VERIFY_WINDOW_BYTES_V1,
-                    PAYLOAD_VERIFY_WINDOW_BYTES_V1
-                ),
-                (PAYLOAD_VERIFY_WINDOW_BYTES_V1 * 2, 17)
-            ]
-        );
-        assert!(output.is_empty());
-
-        let mut changed = bytes;
-        changed[window + 7] ^= 1;
-        let error =
-            verify_payload_digest(&digest, size_bytes, &mut output, &mut |request, into| {
-                let SealedGenerationSegmentReadV1::Range { offset, length, .. } = request else {
-                    panic!("physical verification must be bounded");
-                };
-                let start = usize::try_from(offset).unwrap();
-                let end = start + usize::try_from(length).unwrap();
-                into.extend_from_slice(&changed[start..end]);
-                Ok(())
-            })
-            .unwrap_err();
-        assert!(error.to_string().contains("content address"));
-        assert!(output.is_empty());
-        let error = verify_payload_digest(&digest, size_bytes, &mut output, &mut |_, into| {
-            into.extend_from_slice(&changed[..window - 1]);
-            Ok(())
-        })
-        .unwrap_err();
-        assert!(error.to_string().contains("authenticated length"));
-        assert!(output.is_empty());
-    }
-
-    #[test]
-    fn empty_pack_verification_still_authenticates_a_physical_file() {
-        let digest = ManifestDigest::from_sha256_bytes(&Sha256::digest([])).unwrap();
-        let mut output = b"stale data".to_vec();
-        let mut reads = 0;
-        let error = verify_payload_digest(&digest, 0, &mut output, &mut |request, into| {
-            reads += 1;
-            assert_eq!(
-                request,
-                SealedGenerationSegmentReadV1::Range {
-                    digest: &digest,
-                    size_bytes: 0,
-                    offset: 0,
-                    length: 0
-                }
-            );
-            assert!(into.is_empty());
-            Err(CodeIndexProductionErrorV1::Contract(
-                "physical pack is absent".to_owned(),
-            ))
-        })
-        .unwrap_err();
-        assert_eq!(reads, 1);
-        assert!(error.to_string().contains("physical pack is absent"));
-        assert!(output.is_empty());
-        verify_payload_digest(&digest, 0, &mut output, &mut |_, _| Ok(())).unwrap();
-    }
-
-    #[test]
-    fn streamed_segment_projection_refuses_an_incomplete_descriptor_set() {
-        let digest = format!("sha256:{}", "0".repeat(64));
-        let manifest = serde_json::json!({
-            "state_digest": digest,
-            "generation": {
-                "format_revision": SEALED_GENERATION_FORMAT_REVISION_V1,
-                "snapshot": {
-                    "files": [
-                        {
-                            "file_occurrence_id": FIXTURE_FILE,
-                            "logical_path": "src/lib.rs",
-                            "disposition": "present"
-                        },
-                        {
-                            "file_occurrence_id": "file.partitioned.missing",
-                            "logical_path": "src/missing.rs",
-                            "disposition": "present"
-                        }
-                    ]
-                },
-                "file_segments": [{
-                    "file_key": 0,
-                    "segment_digest": format!("sha256:{}", "1".repeat(64)),
-                    "segment_size_bytes": 12,
-                    "file_occurrence_id": FIXTURE_FILE
-                }],
-                "generation_evidence": {
-                    "segment_digest": format!("sha256:{}", "2".repeat(64)),
-                    "segment_size_bytes": 8,
-                    "pages": [{
-                        "page_ordinal": 0,
-                        "page_digest": format!("sha256:{}", "3".repeat(64)),
-                        "page_size_bytes": 8
-                    }]
-                }
-            }
-        });
-        let bytes = serde_json::to_vec(&manifest).expect("encode malformed manifest");
-
-        let error = CodeIndexPublishedGenerationV1::partitioned_pack_identities_from_reader(
-            bytes.as_slice(),
-        )
-        .expect_err("a partial descriptor set must not authorize segment sweeping");
-        assert!(
-            error.to_string().contains("segment count"),
-            "unexpected projection error: {error}"
-        );
-    }
-
-    #[test]
-    fn missing_or_null_evidence_pages_are_rejected_by_both_readers() {
+    fn missing_or_null_evidence_pages_are_rejected() {
         let missing = serde_json::json!({
             "segment_digest": "sha256:56f954431e92b5e2ef9b1355bc229acf516a8d3409b7e48e9cd9fb7856411f29",
             "segment_size_bytes": 1
@@ -4909,7 +3720,7 @@ mod tests {
             "segment_size_bytes": 1,
             "pages": null
         });
-        for descriptor in [missing.clone(), explicit_null.clone()] {
+        for descriptor in [missing, explicit_null] {
             assert!(
                 serde_json::from_value::<PartitionedGenerationEvidenceDescriptorV1>(
                     descriptor.clone()
@@ -4918,25 +3729,6 @@ mod tests {
                 "the full parser requires a page table: {descriptor}"
             );
         }
-        assert!(
-            serde_json::from_value::<PartitionedEvidenceSegmentIdentityV1>(explicit_null).is_err(),
-            "the retention reader refuses an explicit null page table"
-        );
-        let identity: PartitionedEvidenceSegmentIdentityV1 =
-            serde_json::from_value(missing).expect("retention reaches its revision gate");
-        assert!(identity.pages.is_empty());
-        let file = FileOccurrenceId::new("file.partitioned.only").unwrap();
-        let error = validate_partitioned_generation_layout(
-            [(0, &file)].into_iter(),
-            [&file].into_iter().enumerate(),
-            identity.segment_size_bytes,
-            identity
-                .pages
-                .iter()
-                .map(|page| (page.page_ordinal, page.page_size_bytes)),
-        )
-        .expect_err("a current descriptor without pages is malformed");
-        assert!(error.to_string().contains("has no pages"), "{error}");
     }
 
     #[test]

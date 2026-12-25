@@ -14,7 +14,7 @@ use crate::research::{DomainError, canonical_sha256};
 
 use super::identity::{
     ChunkerRevision, CodeGenerationId, CodeSearchChunkId, ContentDigest, FileOccurrenceId,
-    LanguageDescriptorRevision, QueryNormalizationRevision, SourceSpan, SymbolOccurrenceId,
+    LanguageDescriptorRevision, SourceSpan, SymbolOccurrenceId,
 };
 use super::token_grammar;
 
@@ -22,8 +22,6 @@ use super::token_grammar;
 /// oversized bodies split on deterministic structural boundaries or pinned
 /// fallback windows before reaching this limit).
 pub const MAX_CHUNK_TEXT_BYTES: usize = 64 * 1024;
-/// Maximum query bytes held in one request-local query view.
-pub const MAX_EPHEMERAL_QUERY_VIEW_BYTES: usize = 4 * 1024;
 
 const CHANGED_CODE_CHUNK_SET_DIGEST_DOMAIN: &str = "tracedecay.changed-code-chunks.v2";
 const CODE_SOURCE_PARENT_DELTA_DIGEST_DOMAIN: &str = "tracedecay.code-source-parent-delta.v1";
@@ -85,52 +83,6 @@ impl<'de> Deserialize<'de> for BoundedChunkText {
         D: serde::Deserializer<'de>,
     {
         Self::new(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
-    }
-}
-
-/// Trimmed, bounded query text for one retrieval.
-#[derive(Debug, PartialEq, Eq)]
-pub struct CodeQueryTextV1 {
-    text: String,
-    normalization_revision: QueryNormalizationRevision,
-}
-
-impl CodeQueryTextV1 {
-    pub fn new(
-        raw_text: impl Into<String>,
-        normalization_revision: QueryNormalizationRevision,
-    ) -> Result<Self, DomainError> {
-        let raw_text = raw_text.into();
-        let text = raw_text.trim().to_owned();
-        if text.is_empty() {
-            return Err(DomainError::Empty {
-                field: "code query text",
-            });
-        }
-        if raw_text.len() > MAX_EPHEMERAL_QUERY_VIEW_BYTES
-            || text.len() > MAX_EPHEMERAL_QUERY_VIEW_BYTES
-            || text.chars().any(char::is_control)
-        {
-            return Err(DomainError::UnsafeText {
-                field: "code query text",
-            });
-        }
-        Ok(Self {
-            text,
-            normalization_revision,
-        })
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.text
-    }
-
-    pub fn as_bytes(&self) -> &[u8] {
-        self.text.as_bytes()
-    }
-
-    pub fn normalization_revision(&self) -> &QueryNormalizationRevision {
-        &self.normalization_revision
     }
 }
 
@@ -587,21 +539,6 @@ pub struct CodeSearchChunkV1 {
     /// Language-profiled subtokens, in deterministic source order.
     pub subtokens: Vec<String>,
     pub text: BoundedChunkText,
-}
-
-/// Type-state boundary for chunks re-admitted by parser-backed extraction.
-///
-/// Consumers may accept this contract without depending on the concrete
-/// extraction engine. Implementations remain owned by that engine and return
-/// the native domain chunk after their authority checks have succeeded.
-///
-/// # Safety
-///
-/// Implementors must only wrap chunks whose authority-sensitive exact terms
-/// were produced or revalidated by parser-backed extraction. Implementing this
-/// trait for untrusted chunks can admit forged exact-index evidence.
-pub unsafe trait ExtractionAdmittedChunkV1 {
-    fn into_admitted_chunk(self) -> CodeSearchChunkV1;
 }
 
 impl<'de> Deserialize<'de> for CodeSearchChunkV1 {
@@ -1504,24 +1441,6 @@ mod tests {
     use crate::test_fixtures::id;
 
     use crate::test_fixtures::repeated_sha256_text as digest;
-
-    #[test]
-    fn query_text_is_trimmed_and_bounded() {
-        let view = CodeQueryTextV1::new(
-            "  query text ",
-            id::<QueryNormalizationRevision>("normalization.query.v1"),
-        )
-        .expect("bounded query view");
-
-        assert_eq!(view.as_bytes(), b"query text");
-        assert!(
-            CodeQueryTextV1::new(
-                "x".repeat(MAX_EPHEMERAL_QUERY_VIEW_BYTES + 1),
-                id::<QueryNormalizationRevision>("normalization.query.v1"),
-            )
-            .is_err()
-        );
-    }
 
     fn change(chunk_id: &str, prior: Option<char>, current: Option<char>) -> ChangedCodeChunkV1 {
         ChangedCodeChunkV1 {

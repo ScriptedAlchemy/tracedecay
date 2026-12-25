@@ -23,9 +23,7 @@ use tracedecay_code_index::{
         CodeIndexExecutionControlV1, CodeIndexPreparationPort, CodeIndexProductionConfigV1,
         CodeIndexProductionErrorV1, CodeIndexProductionOwnerV1, CodeIndexPublicationStoreErrorV1,
         CodeIndexPublishedGenerationV1, CodeIndexRepositoryParseIdentityV1,
-        MemorySealedPublicationStoreV1, SealedGenerationPackReadPassV1,
-        SealedGenerationSegmentReadV1, SharedDecodedContentPoolV1, VerifiedSealedLexicalPageReadV1,
-        VerifiedSealedLexicalPageSourceV1,
+        MemorySealedPublicationStoreV1, SealedGenerationSegmentReadV1, SharedDecodedContentPoolV1,
     },
 };
 use tracedecay_domain::{
@@ -105,7 +103,6 @@ struct Measurement {
     vm_hwm_bytes: u64,
     encode_wall: Distribution,
     decode_and_open_wall: Distribution,
-    lexical_drain_wall: Distribution,
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -119,13 +116,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     for _ in 0..warmups {
         black_box(encode_once(&generation)?);
         decode_and_open(&fixture)?;
-        drain_lexical(&fixture)?;
     }
 
     reset_peak_rss()?;
     let mut encode_wall = Vec::with_capacity(measured);
     let mut decode_wall = Vec::with_capacity(measured);
-    let mut lexical_drain_wall = Vec::with_capacity(measured);
     for _ in 0..measured {
         let started = Instant::now();
         let encoded = {
@@ -142,12 +137,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             decode_and_open(&fixture)?
         };
         decode_wall.push(duration_ns(started.elapsed())?);
-        let started = Instant::now();
-        {
-            let _span = tracing::trace_span!("code_index.lexical.drain").entered();
-            drain_lexical(&fixture)?
-        };
-        lexical_drain_wall.push(duration_ns(started.elapsed())?);
     }
 
     let segment_bytes = fixture.segments.values().map(Vec::len).sum::<usize>();
@@ -171,7 +160,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         vm_hwm_bytes: proc_value("/proc/self/status", "VmHWM:")?.saturating_mul(1024),
         encode_wall: distribution(encode_wall),
         decode_and_open_wall: distribution(decode_wall),
-        lexical_drain_wall: distribution(lexical_drain_wall),
     };
     println!("{}", serde_json::to_string_pretty(&measurement)?);
     Ok(())
@@ -421,46 +409,7 @@ fn decode_and_open(fixture: &EncodedFixture) -> Result<(), CodeIndexProductionEr
         &mut |_| Ok(()),
     )?;
     black_box(decoded);
-    black_box(open_lexical(fixture)?);
     Ok(())
-}
-
-#[tracing::instrument(name = "code_index.lexical.open", level = "trace", skip_all)]
-fn open_lexical(
-    fixture: &EncodedFixture,
-) -> Result<VerifiedSealedLexicalPageSourceV1, CodeIndexProductionErrorV1> {
-    let source_digest = ManifestDigest::from_sha256_bytes(&Sha256::digest(&fixture.manifest))
-        .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
-    let segments = Arc::clone(&fixture.segments);
-    VerifiedSealedLexicalPageSourceV1::open_partitioned_sealed(
-        &fixture.manifest,
-        source_digest,
-        move |_control, _layout| {
-            let segments = Arc::clone(&segments);
-            let reader: Box<SealedGenerationPackReadPassV1> =
-                Box::new(move |request, buffer, _control| read_pack(&segments, request, buffer));
-            Ok(reader)
-        },
-        256,
-        1024 * 1024,
-        &fixture.operation,
-    )
-}
-
-fn drain_lexical(fixture: &EncodedFixture) -> Result<(), CodeIndexProductionErrorV1> {
-    let mut source = open_lexical(fixture)?;
-    let mut read_pass = source.begin_read_pass(&ActiveControl)?;
-    loop {
-        match source.next_page(&ActiveControl, read_pass.as_mut())? {
-            VerifiedSealedLexicalPageReadV1::Page(page) => {
-                black_box(page);
-            }
-            VerifiedSealedLexicalPageReadV1::Complete(receipt) => {
-                receipt.verify_completion(Some(source.cursor()))?;
-                return Ok(());
-            }
-        }
-    }
 }
 
 fn assert_fixture_identity(

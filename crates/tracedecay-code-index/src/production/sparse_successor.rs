@@ -537,7 +537,7 @@ pub(super) fn resolve_staged_generation(
     let mut resolution_work = 0_u64;
     let facts_loaded = (|| -> Result<(), CodeIndexProductionErrorV1> {
         for descriptor in &ordered {
-            super::lexical_page_source::checkpoint(control)?;
+            super::sealed_metadata::checkpoint(control)?;
             let file = source.decode_file(descriptor.file_key)?;
             coverage = super::helpers::add_coverage(coverage, super::helpers::file_coverage(&file));
             let bytes = super::generation_statistics::checked_source_total(std::iter::once(
@@ -615,7 +615,7 @@ pub(super) fn resolve_staged_generation(
     trace_cold_resolution_facts(&facts, retained, ordered_bytes, facts_loaded.is_ok());
     facts_loaded?;
     drop(facts_span);
-    super::lexical_page_source::checkpoint(control)?;
+    super::sealed_metadata::checkpoint(control)?;
     let facts_bytes = retained.saturating_add(
         ordered
             .capacity()
@@ -789,7 +789,7 @@ pub(super) fn resolve_staged_generation(
         &manifest.generation_id,
         &mut |workspace| retain_facts(count(phase_base)?.saturating_add(workspace)),
         &mut |index, evidence, workspace, retain| {
-            super::lexical_page_source::checkpoint(control)?;
+            super::sealed_metadata::checkpoint(control)?;
             if evidence.is_empty() {
                 return Ok(());
             }

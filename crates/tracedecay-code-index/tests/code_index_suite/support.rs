@@ -14,9 +14,9 @@ use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry}
 use tracedecay_code_index::production::{
     CodeIndexAtomicPublicationPort, CodeIndexGenerationScopeV1, CodeIndexPreparationPort,
     CodeIndexProductionErrorV1, CodeIndexPublishedBuildV1, CodeIndexPublishedGenerationV1,
-    MemorySealedPublicationStoreV1, SealedGenerationPackLayoutV1, SealedGenerationPackReadPassV1,
+    MemorySealedPublicationStoreV1, SealedGenerationPackLayoutV1,
     SealedGenerationSegmentIdentityV1, SealedGenerationSegmentPublicationV1,
-    SealedGenerationSegmentReadV1, SharedDecodedContentPoolV1, VerifiedSealedLexicalPageSourceV1,
+    SealedGenerationSegmentReadV1, SharedDecodedContentPoolV1,
 };
 use tracedecay_domain::{
     CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, LanguageDescriptorV1,
@@ -201,41 +201,6 @@ impl PartitionedSealV1 {
 
     pub fn envelope(&self) -> Value {
         serde_json::from_slice(&self.manifest).expect("partitioned manifest envelope")
-    }
-
-    /// The manifest's content address, the lexical source state digest.
-    pub fn state_digest(&self) -> ManifestDigest {
-        ManifestDigest::from_sha256_bytes(&Sha256::digest(&self.manifest))
-            .expect("manifest digest is canonical")
-    }
-
-    /// Every sealed byte: the manifest plus each physical pack.
-    pub fn byte_len(&self) -> usize {
-        self.segments.values().map(Vec::len).sum::<usize>() + self.manifest.len()
-    }
-
-    pub fn lexical_source(
-        &self,
-        maximum_page_chunks: usize,
-        maximum_page_bytes: usize,
-        operation: &ResidentMemoryOperationV1,
-    ) -> Result<VerifiedSealedLexicalPageSourceV1, CodeIndexProductionErrorV1> {
-        let segments = Arc::new(self.segments.clone());
-        VerifiedSealedLexicalPageSourceV1::open_partitioned_sealed(
-            &self.manifest,
-            self.state_digest(),
-            move |_control, _layout| {
-                let segments = Arc::clone(&segments);
-                let reader: Box<SealedGenerationPackReadPassV1> =
-                    Box::new(move |request, buffer, _control| {
-                        read_pack_bytes(&segments, request, buffer)
-                    });
-                Ok(reader)
-            },
-            maximum_page_chunks,
-            maximum_page_bytes,
-            operation,
-        )
     }
 
     /// A copy of this seal whose file segment at `file_index` carries

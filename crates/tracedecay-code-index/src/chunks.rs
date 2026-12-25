@@ -24,11 +24,11 @@ use tracedecay_domain::{
     BoundedChunkText, CanonicalRelationEdgeV1, ChunkLogicalIdentityV1, ChunkerRevision,
     CodeGenerationId, CodeSearchChunkAnchorV1, CodeSearchChunkGrainV1, CodeSearchChunkId,
     CodeSearchChunkV1, ComplexityAnalysisV1, ContentDigest, ELIDED_CALL_TEXT, Edge,
-    EdgeAuthorityV1, EdgeKind, ExactTechnicalTermKindV1, ExactTechnicalTermV1,
-    ExtractionAdmittedChunkV1, FileIdentityDigest, FileOccurrenceId, LanguageDescriptorV1,
-    MAX_CHUNK_TEXT_BYTES, Node, NodeKind, RelationEdgeKindV1, RepositoryId, SourceSpan,
-    SymbolIdentityDigest, SymbolOccurrenceId, UnresolvedRef, ValidatedCodeFileV1, canonical_sha256,
-    classify_technical_token, split_subtokens, technical_tokens,
+    EdgeAuthorityV1, EdgeKind, ExactTechnicalTermKindV1, ExactTechnicalTermV1, FileIdentityDigest,
+    FileOccurrenceId, LanguageDescriptorV1, MAX_CHUNK_TEXT_BYTES, Node, NodeKind,
+    RelationEdgeKindV1, RepositoryId, SourceSpan, SymbolIdentityDigest, SymbolOccurrenceId,
+    UnresolvedRef, ValidatedCodeFileV1, canonical_sha256, classify_technical_token,
+    split_subtokens, technical_tokens,
 };
 
 use super::{
@@ -180,21 +180,6 @@ pub struct ExtractionAdmittedCodeSearchChunkV1 {
 impl ExtractionAdmittedCodeSearchChunkV1 {
     pub fn chunk(&self) -> &CodeSearchChunkV1 {
         &self.chunk
-    }
-
-    /// Consume the authority-bearing wrapper and return its admitted chunk.
-    /// A row still shared with its generation is copied out; page-scale
-    /// consumers hold a bounded number of rows at once.
-    pub fn into_chunk(self) -> CodeSearchChunkV1 {
-        Arc::try_unwrap(self.chunk).unwrap_or_else(|shared| (*shared).clone())
-    }
-}
-
-// SAFETY: values are only created by `ExactExtractionAuthorityV1::admit`,
-// after the parser-backed chunk digest has been validated.
-unsafe impl ExtractionAdmittedChunkV1 for ExtractionAdmittedCodeSearchChunkV1 {
-    fn into_admitted_chunk(self) -> CodeSearchChunkV1 {
-        self.into_chunk()
     }
 }
 
@@ -354,17 +339,6 @@ impl ExactExtractionAuthorityV1 {
     ) -> Result<ExtractionAdmittedCodeSearchChunkV1, ChunkingFailureV1> {
         self.validate_chunk(&chunk)?;
         Ok(ExtractionAdmittedCodeSearchChunkV1 { chunk })
-    }
-
-    pub fn admit_all(
-        &self,
-        chunks: Vec<Arc<CodeSearchChunkV1>>,
-    ) -> Result<Vec<ExtractionAdmittedCodeSearchChunkV1>, ChunkingFailureV1> {
-        chunks
-            .into_iter()
-            .enumerate()
-            .map(|(index, chunk)| contain_chunk_unit(index, || self.admit(chunk)))
-            .collect()
     }
 
     /// Rebind an exact authority only after every prior parser-backed chunk
@@ -1917,18 +1891,6 @@ impl DeterministicCodeChunker {
     }
 }
 
-/// Chunks can repeat a symbol across retrieval grains. Borrow each ID so
-/// callers can deduplicate before taking ownership, if they need to.
-pub(crate) fn published_symbol_occurrences<'a>(
-    chunks: &'a [Arc<CodeSearchChunkV1>],
-    symbols: &'a [Arc<LineageSymbolRecordV1>],
-) -> impl Iterator<Item = &'a SymbolOccurrenceId> {
-    chunks
-        .iter()
-        .filter_map(|chunk| chunk.anchor.symbol_occurrence_id.as_ref())
-        .chain(symbols.iter().map(|symbol| &symbol.occurrence))
-}
-
 /// Canonical source span recorded for each published symbol.
 ///
 /// Retrieval grains may expand to absorb adjacent whitespace, so both symbol
@@ -3291,35 +3253,14 @@ mod tests {
     /// the same parent holding the role on every batch.
     #[test]
     fn ordered_chunk_sweep_does_not_return_the_callers_cpu_unit() {
-        // The installed authority is global. Run this scenario alone so its
-        // queue counters cannot be advanced by another test's admissions.
-        if std::env::var_os("TRACEDECAY_CHUNK_SWEEP_ROLE_CHILD").is_none() {
-            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-                .arg("--exact")
-                .arg(std::thread::current().name().expect("named libtest thread"))
-                .arg("--nocapture")
-                .env("TRACEDECAY_CHUNK_SWEEP_ROLE_CHILD", "1")
-                .output()
-                .expect("run isolated admission test");
-            assert!(
-                output.status.success(),
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
-            return;
-        }
-        let installed = crate::parallelism::install_worker_plan(
-            CodeIndexWorkerSelectionV1::Automatic {},
+        let runtime = crate::parallelism::CodeIndexWorkerRuntimeV1::build(
+            CodeIndexWorkerSelectionV1::Exact { workers: 2 },
+            2,
             DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1.get(),
         )
-        .expect("install the automatic worker plan");
-        let authority = installed.background_cpu;
+        .expect("two-worker runtime");
+        let authority = runtime.background_cpu();
         let width = authority.width().get();
-        if width < 2 {
-            return;
-        }
         // Above the old batch threshold so a reverted join still admits leaves.
         let chunks =
             std::iter::repeat_n(Arc::clone(&file_chunks().chunks[0]), 64).collect::<Vec<_>>();
@@ -3332,7 +3273,9 @@ mod tests {
             let holder_admitted = Arc::clone(&holder_admitted);
             let head_queued = Arc::clone(&head_queued);
             let head_finished = Arc::clone(&head_finished);
+            let runtime = runtime.clone();
             std::thread::spawn(move || {
+                let _entered = runtime.enter();
                 crate::parallelism::with_background_cpu_permit(|| {
                     holder_admitted.store(true, Ordering::SeqCst);
                     wait_until("full-width head request queued", || {
@@ -3363,6 +3306,7 @@ mod tests {
         let head = {
             let head_finished = Arc::clone(&head_finished);
             std::thread::spawn(move || {
+                let _entered = runtime.enter();
                 crate::parallelism::with_background_cpu_permits(width, || {
                     head_finished.store(true, Ordering::SeqCst);
                 });
@@ -3599,12 +3543,13 @@ mod tests {
             .validate_all(&chunks.chunks)
             .expect("ordered validation accepts its own chunks");
 
-        let admitted = authority
-            .admit_all(chunks.chunks.clone())
-            .expect("ordered admission");
-        let readmitted = admitted
-            .into_iter()
-            .map(ExtractionAdmittedCodeSearchChunkV1::into_chunk)
+        let readmitted = chunks
+            .chunks
+            .iter()
+            .map(|chunk| {
+                let admitted = authority.admit(Arc::clone(chunk)).expect("admission");
+                admitted.chunk().clone()
+            })
             .collect::<Vec<_>>();
         let expected = chunks
             .chunks
@@ -4655,56 +4600,6 @@ pub fn real_symbol() {}
                 .any(|edge| edge.kind == RelationEdgeKindV1::Calls),
             "a same-file call must still seal, so the empty probe is not a dead path: {:?}",
             calling.edges
-        );
-    }
-
-    /// A body larger than the extractor's traversal budget reaches this path
-    /// as an incomplete analysis: the lineage record carries the state and
-    /// offers no exact counters, while ordinary bodies stay exact.
-    #[test]
-    fn incomplete_complexity_walk_reaches_lineage_records_as_unavailable_counters() {
-        let mut source = String::from("pub fn huge(mut x: u64) -> u64 {\n");
-        // Dense statements keep the file under the extraction byte cap.
-        for _ in 0..tracedecay_code_extraction::complexity::TRAVERSAL_BUDGET / 4 {
-            source.push_str("x+=1;");
-        }
-        source.push_str("    if x > 3 { return x; }\n    x\n}\n\npub fn small(x: u64) -> u64 {\n    if x > 3 { return x; }\n    x\n}\n");
-        let file = validated_file("src/lib.rs", source.as_bytes());
-        let artifacts = index_rust(&file).expect("indexing succeeds").0;
-        let record = |name: &str| {
-            artifacts
-                .symbols
-                .iter()
-                .find(|symbol| symbol.qualified_name == format!("src/lib.rs::{name}"))
-                .unwrap_or_else(|| panic!("{name} lineage record"))
-        };
-
-        let huge = record("huge");
-        assert_eq!(
-            huge.complexity_analysis,
-            ComplexityAnalysisV1::TraversalBudgetExhausted
-        );
-        assert_eq!(
-            huge.exact_complexity(),
-            None,
-            "an incomplete walk must not surface counters as exact"
-        );
-        let wire = serde_json::to_value(huge).expect("lineage record");
-        assert_eq!(
-            wire["complexity_analysis"],
-            serde_json::json!("traversal_budget_exhausted")
-        );
-
-        let small = record("small");
-        assert_eq!(small.complexity_analysis, ComplexityAnalysisV1::Complete);
-        let exact = small.exact_complexity().expect("complete walk is exact");
-        assert_eq!((exact.branches, exact.max_nesting), (1, 2));
-        assert!(
-            serde_json::to_value(small)
-                .expect("lineage record")
-                .get("complexity_analysis")
-                .is_none(),
-            "complete records keep their pinned wire shape"
         );
     }
 
