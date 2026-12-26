@@ -142,7 +142,7 @@ A hook event that never arrives cannot be detected. The ledger numbers only the 
 Cline, Roo Code, Kilo, Gemini, Copilot, Devin, Zed, Antigravity, and Vibe can use the
 stdio command above where their host settings allow it. This bundle has no verified
 native event adapter for those hosts. The Cline family label does not identify a provider.
-Cursor cloud registration depends on the host and has no desktop extension.
+Cursor cloud agents may register hooks differently from Cursor desktop.
 No host receives the retired daemon guidance, transcript imports, or native diagnostics.
 
 The [isolated CLI test](t3/test/providerHook.test.mjs) replays
