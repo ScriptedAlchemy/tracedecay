@@ -1152,13 +1152,15 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         const followedAll = rows?.length && !walked?.walk?.stopped && !walkCoverage(snapshot.relevant, depth)?.omitted;
         if (selection.unresolvedImports) report.coverage.limitations.push(unresolvedImports);
         if (untraced) report.coverage.limitations.push(untracedTests);
+        if (followed.has(code.operation) && selection.state === 'ambiguous') report.coverage.limitations.unshift(
+          'Several declarations have this name, so no users were looked for. Ask again with the line of one of them.');
         if (code.operation === 'affected' || code.operation === 'impact') report.coverage.limitations.push(
           'Import edges indicate static dependencies. Only calls establish direct callers and test paths.');
         const checked = yield* verifySnapshot;
         if (!checked) return unavailable;
         // Whoever asked for a route has it.
         if (followedAll && !(code.operation === 'path' && selection.pathSearch?.found))
-          gaps.push(...yield* mentions({ code, asked, rows, depth, walk: walked?.walk, files: checked.files, native, memo }));
+          gaps.unshift(...yield* mentions({ code, asked, selection, rows, depth, walk: walked?.walk, files: checked.files, native, memo }));
         report.coverage.limitations.unshift(...gaps ?? []);
         while (limit > 0) {
           const rendered = fitAnswer(renderSelection(selection, report, checked, limit,
@@ -1212,7 +1214,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
   });
 
   /** Where else in the checkout the names of a finished walk stand. */
-  const mentionsIn = root => Effect.fn('TraceDecay.findMentions')(function* ({ code, asked, rows, depth, walk, files, native, memo }) {
+  const mentionsIn = root => Effect.fn('TraceDecay.findMentions')(function* ({ code, asked, selection, rows, depth, walk, files, native, memo }) {
     const budget = asked + mentionMs - (yield* Clock.currentTimeMillis);
     if (budget <= 0) return ['There was no time left to look for other mentions. Ask again to continue.'];
     const followed = rows.filter(row => row.hop < depth);
@@ -1222,7 +1224,12 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const starts = walk?.starts ?? [...new Set(rows.filter(row => row.hop === 0).map(row => row.path))];
     const uses = yield* openUses(root, starts, { editorDocuments, api, memo });
     const { selector, filter } = walkSelector(code);
-    return yield* openMentions({ root, followed, sample, uses, budget, explain: others => native(engine => engine.account(code.operation, depth,
+    const origins = new Set(rows.filter(row => row.hop === 0).map(row => JSON.stringify([row.path, row.qualifiedName])));
+    const own = selection.symbols.filter(row => origins.has(JSON.stringify([row.path, row.qualifiedName])));
+    // A declaration's own file always holds it, which is no use.
+    const known = new Set(own.flatMap(row => [row.id, 'file:' + row.path]));
+    const used = selection.nodes.some(id => !known.has(id));
+    return yield* openMentions({ root, operation: code.operation, selected: own, used, followed, sample, uses, budget, explain: others => native(engine => engine.account(code.operation, depth,
       sample.map(({ path, source }) => ({ path, source })), root, others, selector.filePath, selector.name, filter)) });
   });
 

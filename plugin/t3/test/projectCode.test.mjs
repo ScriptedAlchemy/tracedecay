@@ -1206,8 +1206,8 @@ test('an answer that follows uses lists the mentions that it cannot explain and 
   const plain = await run(of('used'));
   assert.deepEqual(names(plain), ['used', 'one']);
   assert.deepEqual([plain.coverage.state, plain.index.state], ['partial', 'partial']);
-  assert.match(plain.coverage.limitations[0], /^Looked at every mention of `used` in \d+ searched files\. Each is a relation .* does not prove that nothing else uses it\.$/);
-  assert.equal(plain.coverage.limitations[1], 'Not searched: files that Git ignores.');
+  assert.equal(plain.coverage.limitations[0], 'There can be more uses of `used` than shown: code can be loaded and called without its name.');
+  assert.equal(plain.coverage.limitations[1], 'Not searched: all files that Git ignores.');
   for (const name of ['Popup', 'Bar'])
     assert.deepEqual(names(await run({ operation: 'callers', symbol: { name, filePath: 'lib/menu.ts' } })), [name, 'menu']);
   const method = await run(of('open'));
@@ -1231,7 +1231,7 @@ async function lists(t, base, question, rows) {
       await writeFile(join(root, path), text);
     }
     const [note] = (await run(question)).coverage.limitations;
-    assert.ok(place ? note.includes(place) : note.includes(' Each is a relation '), `${label}: ${note}`);
+    assert.ok(place ? note.includes(place) : !note.includes(' not resolved: '), `${label}: ${note}`);
     for (const path of Object.keys(files)) await (path in base ? writeFile(join(root, path), base[path]) : rm(join(root, path)));
   }
   return { root, run, git };
@@ -1271,12 +1271,12 @@ test('an answer lists each place of the name that nothing explains', async t => 
     ['the same name from another file', { 'app/x.ts': "import { used } from './y';\nexport const x = [used];\n", 'app/y.ts': 'export function used() {}\n' }, 'app/x.ts:1 (an import that was not resolved)'],
   ]);
   await writeFile(join(root, 'logo.png'), Buffer.from('\x89PNG\0used', 'latin1'));
-  assert.match((await run(question)).coverage.limitations[1], /ignores; 1 images, fonts, archives and the like\.$/);
+  assert.match((await run(question)).coverage.limitations[1], /^Not searched: 1 images, fonts, archives and the like; all files/);
   await rm(join(root, 'logo.png'));
   // Another repository inside this one. Git lists it as one name.
   git('init', '-q', join(root, 'inner'));
   await writeFile(join(root, 'inner/x.ts'), from);
-  assert.match((await run(question)).coverage.limitations[1], /^Not searched: files that Git ignores; submodules and other repositories: inner\/\.$/);
+  assert.match((await run(question)).coverage.limitations[1], /^Not searched: all files that Git ignores; submodules and other repositories: inner\/\.$/);
   await rm(join(root, 'inner'), { recursive: true });
   // Whoever owns this checkout did not fetch all of its files.
   await writeFile(join(root, 'app/away.ts'), from + 'export function away() { used(); }\n');
@@ -1285,6 +1285,34 @@ test('an answer lists each place of the name that nothing explains', async t => 
   await rm(join(root, 'app/away.ts'));
   const sparse = await run(question);
   assert.ok(sparse.coverage.limitations[1].includes('files that this sparse checkout leaves out: app/away.ts'));
+});
+
+test('an answer without users warns that the declaration can still be used, and says how', async t => {
+  const { run } = await monorepo(t, {
+    'lib/index-tasks.ts': 'export function rebuildIndex() {}\nfunction hidden() {}\n', 'lib/plain.ts': "import { other } from './index-tasks';\n",
+    'bin/task': '#!/usr/bin/env node\nimport * as tasks from "../lib/index-tasks.ts";\nawait tasks[process.argv[2]]();\n',
+    'api/app.py': "app = make()\n\n@app.template_filter(\n    'money'\n)\ndef format_money(cents):\n    return cents\n\ndef lonely():\n    return 0\n",
+    'lib.rs': '#[inline]\nfn quiet() {}\n#[no_mangle]\npub extern "C" fn loud() {}\n',
+    'store/store.ts': 'export interface Store { purgeExpired(): void }\nexport class DiskStore implements Store {\n  purgeExpired() {}\n}\n',
+    'store/use.ts': "import type { Store } from './store';\nexport function sweep(store: Store) { store.purgeExpired(); }\n",
+  });
+  const first = async (name, filePath, more) => (await run({ operation: 'callers', symbol: { name, filePath, ...more } })).coverage.limitations[0];
+  const none = name => `No use of \`${name}\` was found. That does not show that it is unused: `;
+  const outside = 'it is public or exported, so code outside this repository or a framework can use it';
+  const always = 'code can be loaded and called without its name.';
+  assert.equal(await first('rebuildIndex', 'lib/index-tasks.ts'), none('rebuildIndex') +
+    `these files load the whole module and can use it without naming it: bin/task; ${outside}; ${always}`);
+  assert.equal(await first('hidden', 'lib/index-tasks.ts'), none('hidden') + always);
+  assert.ok((await first('format_money', 'api/app.py')).startsWith(none('format_money') + '`format_money` has @app.template_filter, so a framework'));
+  assert.equal(await first('lonely', 'api/app.py'), none('lonely') + `${outside}; ${always}`);
+  assert.equal(await first('quiet', 'lib.rs'), none('quiet') + always);
+  assert.ok((await first('loud', 'lib.rs')).includes('`loud` has #[no_mangle], so'));
+  // The call goes through the interface, and can run the method of the class.
+  assert.ok((await first('purgeExpired', 'store/store.ts', { line: 3 })).startsWith(none('purgeExpired') +
+    '1 place holds the name and was not resolved: store/use.ts:2 (a member of something); '));
+  assert.match(await first('purgeExpired', 'store/store.ts'), /^Several declarations have this name, so no users were looked for\./);
+  const tests = await run({ operation: 'tests', symbol: { name: 'rebuildIndex', filePath: 'lib/index-tasks.ts' } });
+  assert.match(tests.coverage.limitations[0], /^No test of `rebuildIndex` was found\. That does not show that it is untested: /);
 });
 
 test('a Rust answer lists the places in macros, attributes and other crates', async t => {

@@ -108,7 +108,10 @@ by a path that is computed, listed by a framework, or run from a script.
 
 A walk that left no file out also looks at the names themselves. The word index
 holds the words of every text file that Git lists: code, pages, settings, scripts,
-prose and vendored copies. The first notes list the places that name a followed
+prose and vendored copies. When no use was found, the first note says so and warns
+that the declaration can still be used. It gives the reasons that apply: unresolved
+places, a decorator or attribute, files that load the whole module, and a public or
+exported declaration. The note lists the places that name a followed
 declaration and that nothing explains, with file, line and what stands there. An
 agent can look at these places itself. A place is explained when it is:
 
