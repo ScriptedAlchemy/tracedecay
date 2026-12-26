@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
-import { decisionResultKey } from '../src/backgroundConsumerSearch.ts';
+import { decisionResultKey } from '../src/decisionSearchSource.ts';
 import { workspaceFiles } from './fixtureHost.mjs';
 import { installedHostCode, symbol } from './hostCodeFixture.mjs';
 import { openPanel, openTools } from './openPanel.mjs';

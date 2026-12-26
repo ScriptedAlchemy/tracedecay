@@ -1,4 +1,4 @@
-plugin/t3/test/backgroundConsumer.test.mjs
+plugin/t3/test/backgroundComposer.test.mjs
 plugin/t3/test/captureEvidence.test.mjs
 plugin/t3/test/checkModels.test.mjs
 plugin/t3/test/checkoutRoot.test.mjs

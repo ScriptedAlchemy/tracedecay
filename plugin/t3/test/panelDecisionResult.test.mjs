@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { decisionResultKey } from '../src/backgroundConsumerSearch.ts';
+import { decisionResultKey } from '../src/decisionSearchSource.ts';
 import { openPanel } from './openPanel.mjs';
 
 test('the project page reopens a decision only in the selected thread and revision',

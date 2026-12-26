@@ -176,11 +176,11 @@ test('adopted panel shows a reviewed snapshot read-only and closes on unavailabl
 test('palette selection rereads only the exact adopted match and labels its source',
   { skip, timeout: 30000 }, async () => {
     const { act, createElement, createRoot, FeatureClientProvider, fixture: f } = await load();
-    const { DecisionSearchResult } = await import('../src/backgroundConsumerResult.tsx');
-    const { searchBackgroundConsumers } = await import('../src/backgroundConsumerSearch.ts');
+    const { DecisionSearchResult } = await import('../src/DecisionSearchResult.tsx');
+    const { searchDecisions } = await import('../src/decisionSearchSource.ts');
     const scope = { environmentId: 'host', projectId: 'source-project', threadId: 'thread' };
     const match = { id: 'fact-1', index: 7, revision: 4 };
-    const { results: [hit] } = await searchBackgroundConsumers({
+    const { results: [hit] } = await searchDecisions({
       query: 'adopted: Bazel', limit: 10, scope, signal: new AbortController().signal,
       invoke: async () => f.ok({ state: 'matches', adoption: f.adoption(), matches: [match] }),
     });
