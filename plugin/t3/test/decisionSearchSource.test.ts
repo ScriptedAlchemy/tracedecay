@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from '@rstest/core';
+import type { PluginSearchQuery } from '@t3tools/plugin-api/ui';
 import {
   boundedDecisionTitle, decisionResultKey, readDecisionResultKey, searchDecisions, stableDecisionKey,
 } from '../src/decisionSearchSource.ts';
@@ -8,14 +9,15 @@ import { adoption, closed, decisionsPage, ok, retracted } from './adoptedConsume
 import { readDecisions } from '../src/decisionSearch.ts';
 import { identity } from '../src/schema.ts';
 
-function invokeStub(result) {
-  const calls = [];
+function invokeStub(result: unknown, abort?: AbortController) {
+  const calls: { operation: unknown; input: unknown }[] = [];
   return {
     calls,
-    invoke: async (operation, input) => {
+    invoke: (async (operation: unknown, input: unknown) => {
       calls.push({ operation, input });
+      abort?.abort();
       return result;
-    },
+    }) as PluginSearchQuery,
   };
 }
 
@@ -28,11 +30,11 @@ test('search source maps ready decisions to validated palette destinations', asy
     },
   });
   const page = await searchDecisions({
-    query: 'foo', limit: 10, signal: new AbortController().signal, ...stub,
+    scope: {}, query: 'foo', limit: 10, signal: new AbortController().signal, ...stub,
   });
   assert.equal(stub.calls.length, 1);
   assert.equal(stub.calls[0]?.operation, readDecisions);
-  assert.equal(stub.calls[0]?.input.query, 'foo');
+  assert.deepEqual(stub.calls[0]?.input, { query: 'foo', limit: 10, page: true });
   const resultKey = stableDecisionKey('src/foo.ts', 7);
   assert.match(resultKey, /^decision:7:[0-9a-f]{8}$/);
   assert.deepEqual(page.results, [{
@@ -66,15 +68,18 @@ test('the palette preserves the canonical collection cursor and exact destinatio
     revision: 140, prefix: '', afterKey: '360/' + '界'.repeat(360) + '/9007199254740990',
   };
   const stub = invokeStub({ ok: true, value: { state: 'ready', decisions: [], next } });
-  const request = { query: 'needle', limit: 10, signal: new AbortController().signal, ...stub };
+  const request = { scope: {}, query: 'needle', limit: 10, signal: new AbortController().signal, ...stub };
   const first = await searchDecisions(request);
   assert.deepEqual(first, { results: [], nextCursor: JSON.stringify(next) });
   const second = invokeStub({ ok: true, value: {
     state: 'ready', decisions: [{ path: 'src/needle.ts', revision: 1 }], next: null,
   } });
+  assert.ok(first.nextCursor);
   const found = await searchDecisions({ ...request, ...second, cursor: first.nextCursor });
-  assert.deepEqual(second.calls[0].input, { query: 'needle', limit: 10, page: true, cursor: next });
-  assert.deepEqual(readDecisionResultKey(found.results[0].destination.resultKey), { path: 'src/needle.ts', revision: 1 });
+  assert.deepEqual(second.calls[0]?.input, { query: 'needle', limit: 10, page: true, cursor: next });
+  const destination = found.results[0]?.destination;
+  assert.ok(destination);
+  assert.deepEqual(readDecisionResultKey(destination.resultKey), { path: 'src/needle.ts', revision: 1 });
   assert.equal(found.nextCursor, undefined);
   const invalid = invokeStub({ ok: true });
   assert.deepEqual(await searchDecisions({ ...request, ...invalid, cursor: '{"revision":1}' }), { results: [] });
@@ -84,25 +89,25 @@ test('the palette preserves the canonical collection cursor and exact destinatio
 test('empty queries and unavailable reads make no search invocation', async () => {
   const empty = invokeStub({ ok: true, value: { state: 'ready', decisions: [] } });
   assert.deepEqual(await searchDecisions({
-    query: '  ', limit: 10, signal: new AbortController().signal, ...empty,
+    scope: {}, query: '  ', limit: 10, signal: new AbortController().signal, ...empty,
   }), { results: [] });
   assert.equal(empty.calls.length, 0);
 
   const unavailable = invokeStub({ ok: false, code: 'unavailable', retryable: false });
   assert.deepEqual(await searchDecisions({
-    query: 'foo', limit: 10, signal: new AbortController().signal, ...unavailable,
+    scope: {}, query: 'foo', limit: 10, signal: new AbortController().signal, ...unavailable,
   }), { results: [] });
 });
 
 test('cancelled searches skip dispatch and discard late replies', async () => {
   const hit = { ok: true, value: { state: 'ready', decisions: [{ path: 'src/foo.ts', revision: 7 }] } };
   const stub = invokeStub(hit);
-  const request = { query: 'foo', limit: 1, signal: AbortSignal.abort(), ...stub };
+  const request = { scope: {}, query: 'foo', limit: 1, signal: AbortSignal.abort(), ...stub };
   assert.deepEqual(await searchDecisions(request), { results: [] });
   assert.equal(stub.calls.length, 0);
   const controller = new AbortController();
   assert.deepEqual(await searchDecisions({
-    ...request, signal: controller.signal, invoke: async () => { controller.abort(); return hit; },
+    ...request, signal: controller.signal, ...invokeStub(hit, controller),
   }), { results: [] });
 });
 
@@ -112,12 +117,13 @@ test('explicit adopted searches require thread scope, bound requests and never f
   const value = { state: 'matches', adoption: adoption(), matches: [match] };
   const stub = invokeStub(ok(value));
   const request = { query: ' Adopted: Invoice ', scope, limit: 100, signal: new AbortController().signal, ...stub };
-  for (const change of [{ query: 'adopted: ' }, { scope: {} }, { scope: { ...scope, threadId: undefined } },
+  for (const change of [{ query: 'adopted: ' }, { scope: {} }, { scope: { environmentId: scope.environmentId, projectId: scope.projectId } },
     { signal: AbortSignal.abort() }, { limit: 0 }])
     assert.deepEqual(await searchDecisions({ ...request, ...change }), { results: [] });
   assert.equal(stub.calls.length, 0);
   const { results: [hit] } = await searchDecisions(request);
   assert.deepEqual(stub.calls, [{ operation: readAdoptedDecisions, input: { recall: { query: 'Invoice', limit: 10 } } }]);
+  assert.ok(hit?.destination);
   assert.match(hit.title, /^Adopted · …x+ · revision 11$/);
   assert.ok(hit.title.length <= 200);
   assert.match(hit.id, /^decision:adopted:[a-f0-9]{64}:73$/);
@@ -132,5 +138,5 @@ test('explicit adopted searches require thread scope, bound requests and never f
   }
   const controller = new AbortController();
   assert.deepEqual(await searchDecisions({ ...request, signal: controller.signal,
-    invoke: async () => { controller.abort(); return ok(value); } }), { results: [] });
+    ...invokeStub(ok(value), controller) }), { results: [] });
 });
