@@ -190,20 +190,6 @@ impl ExtractedCodeFileV1 {
     ) {
         (self.authority, self.batch, self.parse_artifact)
     }
-
-    /// Rebind carried extraction evidence onto a new generation-scoped file
-    /// occurrence without re-parsing.
-    ///
-    /// The target file must share the original logical path and content digest
-    /// that minted `rows_digest`. Identical bytes at a different path cannot
-    /// reuse another file's parser rows.
-    pub fn rebind_file_occurrence(
-        &mut self,
-        file: &BoundCodeFileV1,
-    ) -> Result<(), ExtractionFailureV1> {
-        self.batch = rebind_extraction_batch(&self.authority, &self.batch, file)?;
-        Ok(())
-    }
 }
 
 pub(crate) fn rebind_extraction_batch(
@@ -1004,52 +990,6 @@ mod tests {
             extractor.extract(&file, &rust_descriptor(), &AlwaysCancelled),
             Err(ExtractionFailureV1::Cancelled)
         ));
-    }
-
-    #[test]
-    fn rebind_rejects_identical_bytes_at_a_different_logical_path() {
-        let extractor = TreeSitterExtractor::new();
-        let path_a = validated_file("src/a.rs", RUST_SOURCE.as_bytes());
-        let mut extraction = extractor
-            .extract(&path_a, &rust_descriptor(), &NeverCancelled)
-            .expect("extraction for path A");
-        let original_digest = extraction.batch().rows_digest.clone();
-        let original_occurrence = extraction.batch().file_occurrence_id.clone();
-        let path_b = validated_file("src/b.rs", RUST_SOURCE.as_bytes());
-
-        assert!(matches!(
-            extraction.rebind_file_occurrence(&path_b),
-            Err(ExtractionFailureV1::IncompatibleDescriptor { .. })
-        ));
-        assert_eq!(extraction.batch().rows_digest, original_digest);
-        assert_eq!(extraction.batch().file_occurrence_id, original_occurrence);
-        assert_eq!(extraction.logical_path(), "src/a.rs");
-    }
-
-    #[test]
-    fn rebind_allows_same_project_path_across_linked_worktrees() {
-        let extractor = TreeSitterExtractor::new();
-        let primary = validated_file_in_worktree(
-            "src/lib.rs",
-            RUST_SOURCE.as_bytes(),
-            Some(WorktreeId::new("worktree.primary").expect("valid worktree")),
-        );
-        let linked = validated_file_in_worktree(
-            "src/lib.rs",
-            RUST_SOURCE.as_bytes(),
-            Some(WorktreeId::new("worktree.linked").expect("valid worktree")),
-        );
-        let mut extraction = extractor
-            .extract(&primary, &rust_descriptor(), &NeverCancelled)
-            .expect("primary extraction");
-
-        extraction
-            .rebind_file_occurrence(&linked)
-            .expect("same project, repository, path, and content may be physically reused");
-        assert_eq!(
-            extraction.batch().content_digest,
-            linked.authority().content_digest
-        );
     }
 
     #[test]

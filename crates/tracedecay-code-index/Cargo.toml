@@ -9,32 +9,17 @@ description = "In-process structural code search for TraceDecay"
 
 [package.metadata.bazel.test_features.code_index_suite]
 default-features = false
-features = ["lite", "medium", "live-source"]
+features = ["lite", "medium"]
 
 [features]
-default = [
-    "lite",
-    "medium",
-    "full",
-    "live-source",
-]
-# The hosted engine receives a roster of supplied files. Only live checkout
-# search and auditing need repository discovery and working-tree traversal.
-live-source = [
-    "dep:ast-grep-core",
-    "dep:gix",
-    "dep:ignore",
-    "dep:regex",
-    "dep:tracedecay-runtime-core",
-]
+default = ["lite", "medium", "full"]
 # Core documentation and package manifests are admitted with `lite`, see the
 # extraction crate's feature. Local aliases keep grammar-specific consumers
 # aligned with the forwarded extraction tier.
 lite = ["tracedecay-code-extraction/lite", "lang-markdown", "lang-json", "lang-toml"]
 medium = ["tracedecay-code-extraction/medium"]
 full = ["tracedecay-code-extraction/full", "lang-markdown"]
-test-helpers = ["tracedecay-graph-db/test-helpers"]
-eval-helpers = ["tracedecay-graph-db/eval-helpers"]
+test-helpers = []
 # Cargo requires these aliases at this public package boundary so downstream
 # crates can still select one language at a time. The extraction crate owns
 # which aliases each aggregate tier enables.
@@ -78,40 +63,28 @@ lang-toml = ["tracedecay-code-extraction/lang-toml"]
 lang-lean = ["tracedecay-code-extraction/lang-lean"]
 
 [dependencies]
-ast-grep-core = { version = "0.50", optional = true }
 flate2.workspace = true
-gix = { workspace = true, optional = true }
-miniz_oxide.workspace = true
-base64.workspace = true
 hex.workspace = true
-ignore = { version = "0.4", optional = true }
 rayon.workspace = true
-regex = { version = "1", optional = true }
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 thiserror.workspace = true
 toml.workspace = true
-tracedecay-contracts = { path = "../tracedecay-contracts", default-features = false }
 tracedecay-code-extraction = { path = "../tracedecay-code-extraction", default-features = false }
 tracedecay-domain = { path = "../tracedecay-domain" }
-tracedecay-graph-db = { path = "../tracedecay-graph-db" }
 tracedecay-process-resources = { path = "../tracedecay-process-resources" }
-tracedecay-runtime-core = { path = "../tracedecay-runtime-core", optional = true }
 tracing.workspace = true
-tree-sitter.workspace = true
 
 [dev-dependencies]
 # Self dev-dependency: the integration suite forces indexing width through
 # the `test-helpers` hooks; production builds never select them.
 tracedecay-code-index = { path = ".", default-features = false, features = ["test-helpers"] }
 criterion.workspace = true
+ignore = "0.4"
 tempfile.workspace = true
 tracedecay-code-extraction = { path = "../tracedecay-code-extraction", default-features = false, features = ["lite", "test-helpers"] }
-tracedecay-graph-db = { path = "../tracedecay-graph-db", features = ["test-helpers"] }
-tracedecay-runtime-core = { path = "../tracedecay-runtime-core", features = ["test-helpers"] }
-tracedecay-rusqlite-runtime = { path = "../tracedecay-rusqlite-runtime" }
-tracedecay-store = { path = "../tracedecay-store" }
+tree-sitter.workspace = true
 
 [[bench]]
 name = "code_index_chunks"
@@ -127,7 +100,6 @@ test = false
 name = "partitioned_codec"
 harness = false
 test = false
-required-features = ["live-source"]
 
 [[bench]]
 name = "sealed_storage"
@@ -136,16 +108,5 @@ test = false
 
 [[bench]]
 name = "restore_generation"
-harness = false
-test = false
-
-[[bench]]
-name = "source_search"
-harness = false
-test = false
-required-features = ["live-source"]
-
-[[bench]]
-name = "git_ancestry"
 harness = false
 test = false

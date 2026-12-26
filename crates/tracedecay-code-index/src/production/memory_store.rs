@@ -1,8 +1,7 @@
 //! An in-memory sealed publication store.
 //!
-//! Benchmarks, evaluation tools, and tests publish through the same sealed
-//! format the daemon store writes: bounded content packs, a generation evidence
-//! pack, and each scope's active manifest. Logical segments exist only in an
+//! The addon keeps each engine's generation here: bounded content packs, a
+//! generation evidence pack, and each scope's active manifest. Logical segments exist only in an
 //! unpublished preparation; committed readers resolve their packed extents.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -13,8 +12,8 @@ use sha2::{Digest, Sha256};
 use tracedecay_domain::{CodeGenerationId, ManifestDigest};
 use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
-use super::lexical_page_source::checkpoint;
 use super::resident_bytes::{ARC_HEADER_BYTES, btree_bytes, hash_table_bytes, hash_table_capacity};
+use super::sealed_metadata::checkpoint;
 use super::{
     CodeIndexAtomicPublicationPort, CodeIndexExecutionControlV1, CodeIndexGenerationScopeV1,
     CodeIndexPreparationPort, CodeIndexProductionErrorV1, CodeIndexPublicationStoreErrorV1,
@@ -165,16 +164,6 @@ impl MemorySealedPublicationStoreV1 {
     /// Internal content-pack assembly copies count only as physical reads.
     pub fn segment_reads(&self, digest: &ManifestDigest) -> u64 {
         self.state().reads.get(digest).copied().unwrap_or_default()
-    }
-
-    /// Bytes every stored segment holds.
-    pub fn segment_bytes(&self) -> u64 {
-        self.state()
-            .segments
-            .iter()
-            .filter_map(|(digest, owner)| owner.packs.get(digest))
-            .map(|bytes| bytes.len() as u64)
-            .sum()
     }
 
     /// Scopes with an active generation.
@@ -583,12 +572,7 @@ impl CodeIndexPreparationPort for MemoryCodeIndexPreparationV1 {
             }
             SealedGenerationSegmentPublicationV1::File { digest, bytes }
             | SealedGenerationSegmentPublicationV1::FileEvidence { digest, bytes }
-            | SealedGenerationSegmentPublicationV1::ResolutionIndex { digest, bytes }
-            | SealedGenerationSegmentPublicationV1::CodeGraphPage {
-                page_digest: digest,
-                bytes,
-                ..
-            } => {
+            | SealedGenerationSegmentPublicationV1::ResolutionIndex { digest, bytes } => {
                 if ManifestDigest::from_sha256_bytes(&Sha256::digest(bytes))
                     .map_err(|error| Self::unavailable(&error.to_string()))?
                     != *digest
@@ -1154,7 +1138,7 @@ mod tests {
     use super::*;
     use crate::production::sparse_differential_tests::publish;
     use crate::production::worker_tests::{
-        decoded_generation, worker_config, worker_request_with_source,
+        decoded_generation, sealed_rows, worker_config, worker_request_with_source,
     };
     use crate::production::{CodeIndexInterruptionV1, CodeIndexProductionOwnerV1};
 
@@ -1345,7 +1329,7 @@ mod tests {
                 cold.metadata().generation_statistics(),
             );
             if edited.cold_reason().is_none() {
-                assert_eq!(edited.lane_digest(), cold.lane_digest());
+                assert_eq!(sealed_rows(&edited), sealed_rows(&cold));
             }
             let active_generation = edited.manifest().generation_id.clone();
             let retained = successor

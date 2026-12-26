@@ -883,7 +883,7 @@
     grid-template: max-content minmax(0, 1fr) / repeat(4, minmax(0, 1fr));
     gap: 0 .3rem;
   }
-  /* The observations note hangs in this corner. The buttons start below it. */
+  /* The observations note is in this corner. The buttons start below it. */
   .td-squad:has(.td-squad-coverage) .td-walk:has(> .td-town-card) { padding-top: 3.2rem; }
   .td-walk:has(> .td-town-card) > .td-walk-actions { grid-area: 1 / 1 / 2 / 3; flex-flow: row; align-items: stretch; }
   .td-town-viewport .td-walk:has(> .td-town-card) > .td-symbol-open { grid-area: 1 / auto; width: 100%; white-space: normal; }

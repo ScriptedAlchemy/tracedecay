@@ -1,4 +1,4 @@
-import type { PluginProjectDestination, PluginProjectNavigation, WorkspaceActionResult } from '@t3tools/plugin-api/ui';
+import type { PluginProjectNavigation, WorkspaceActionResult } from '@t3tools/plugin-api/ui';
 import type { ProjectTravel } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { createContext, useCallback, useContext, useMemo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
@@ -6,7 +6,7 @@ import { mapNotice, noteMap, noticeScope } from './mapNotice.ts';
 import { squadForProject } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { identity, projectGraph, projectPlaces, projectLand, projectSurvey, readSquad } from './schema.ts';
-import { useProjectMembers } from './useProjectMembers.ts';
+import { useProjectMembers, type Destination } from './useProjectMembers.ts';
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
 const projectPage = 'tracedecay/workspace/squad';
@@ -25,8 +25,6 @@ export function useProjectsSettling() {
   return useContext(Settling);
 }
 
-// Newer hosts name each project incarnation. The pinned SDK predates that field.
-type Destination = PluginProjectDestination & { readonly generation?: string };
 const noProjects: ReturnType<PluginProjectNavigation['getSnapshot']> = [];
 const empty = () => noProjects;
 const idle = () => () => {};

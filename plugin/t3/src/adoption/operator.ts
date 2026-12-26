@@ -13,6 +13,7 @@ import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import { sha256Hex as Digest } from '../core/hex.ts';
 import { verifyAdoptionLineage } from './lineage.ts';
 import { AdoptionError, sameProject } from './schema.ts';
 import { adoptionCollection, applyAdoption, applyAdoptionHandoff, readAdoption } from './store.ts';
@@ -28,7 +29,6 @@ const task = {
   localId: 'adopt', version: 1, lane: 'maintenance', recovery: 'process-bound',
   maxAttempts: 1, timeoutMs: 30_000, retryDelayMs: 0,
 } as const;
-const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 const Action = Schema.Literals(['apply', 'handoff', 'inspect', 'verify-lineage']);
 const StoredMetadata = Schema.Struct({
   type: Schema.Literals(['snapshot', 'retraction']),

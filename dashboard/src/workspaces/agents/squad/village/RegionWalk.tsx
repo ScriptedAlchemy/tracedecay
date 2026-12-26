@@ -8,7 +8,7 @@ import { buildingDescription, type BuildingProfile } from './buildingProfile.ts'
 import { worldMap } from './worldmap.ts';
 import { awaitedRows, discoveryBudget, guessCost, landNeeded, pageBudget, pageRows, reach, retention, rowDistance, rowsNear, streetIndex,
   type PageAddress } from './neighborhood.ts';
-import { estateOf, laneKey, terraceLane, type Estate, type Place } from './worldPlan.ts';
+import { estateOf, siteKey, terraceLane, type Estate, type Place } from './worldPlan.ts';
 import type { Course } from './threadTravel.ts';
 import { closedReason, memberPlace, ownerOf } from './members.ts';
 import { routeFailures } from './useThreadTravel.ts';
@@ -558,7 +558,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   const awaiting = JSON.stringify([...new Set(open.flatMap(({ project, survey, offset, rows }) =>
     rows ? awaitedRows(survey, offset, rows).flatMap(row => {
       const site = terraceLane(estateOf(table, project.id), row);
-      return site ? [laneKey(site.column, site.lane)] : [];
+      return site ? [siteKey(site.column, site.lane)] : [];
     }) : []))].sort());
   const awaited = useMemo(() => new Set<string>(JSON.parse(awaiting)), [awaiting]);
   const homeStreets = useMemo(() => open.filter(street => street.project.id === activeId), [open, activeId]);

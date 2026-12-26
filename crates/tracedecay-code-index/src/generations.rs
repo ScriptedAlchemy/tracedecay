@@ -187,11 +187,6 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
         &self.repository
     }
 
-    /// The language registry backing revision pins.
-    pub fn registry(&self) -> &R {
-        &self.registry
-    }
-
     /// The per-repository discriminator binding generation identity to this
     /// planner's repository.
     fn discriminator(&self) -> Result<String, GenerationPlanningErrorV1> {

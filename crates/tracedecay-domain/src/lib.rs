@@ -3,358 +3,46 @@
 //! This crate contains values and validation only. It performs no I/O,
 //! persistence, query execution, policy evaluation, host integration, or async work.
 
-mod application_problem_detail;
-pub mod automation;
 pub mod canonical_text;
 pub mod code_intelligence;
 pub mod configuration;
-pub mod cursor_binding;
-pub mod diagnostics;
-pub mod errors;
-pub mod external_source;
-pub mod feedback;
-pub mod framed_log;
-pub mod git;
-pub mod integration;
-pub mod memory;
-pub mod multi_root;
-pub mod observability;
-pub mod observation;
-pub mod process_heap;
-pub mod remote;
-pub mod repository;
 pub mod research;
-pub mod resource_policy;
-pub mod retrieval;
-pub mod session;
-pub mod session_derived;
-pub mod source_path_policy;
 pub mod test_fixtures;
 pub mod text;
 
-pub use application_problem_detail::{
-    ApplicationProblemDetailV1, DaemonServiceUnitObservationV1, DiagnosticsSearchedTsconfigV1,
-};
-pub use automation::{SESSION_EVIDENCE_BUDGET_EXHAUSTED, SESSION_EVIDENCE_BUDGET_SUPPRESSED};
-pub use canonical_text::{
-    encode_lowercase_hex, nonnegative_sha256_prefix, sha256_hex_suffix, sha256_prefix16,
-};
+pub use canonical_text::{encode_lowercase_hex, sha256_hex_suffix};
 pub use code_intelligence::{
     BoundedChunkText, CanonicalRelationEdgeV1, ChangedCodeChunkSetV1, ChangedCodeChunkV1,
     ChunkLogicalIdentityV1, ChunkerRevision, CodeChunkProjectionReceiptV1, CodeGenerationId,
     CodeGenerationManifestV1, CodeGenerationSourceCommitmentsV1, CodeIndexCapabilityManifestV1,
-    CodeQueryTextV1, CodeSearchChunkAnchorV1, CodeSearchChunkGrainV1, CodeSearchChunkId,
-    CodeSearchChunkV1, CodeSnapshotFileV1, CodeSnapshotV1, CodeSourceOmissionReasonV1,
-    ComplexityAnalysisV1, ContentDigest, CoverageSummaryV1, ELIDED_CALL_TEXT, Edge,
-    EdgeAuthorityV1, EdgeKind, ExactTechnicalTermKindV1, ExactTechnicalTermV1, ExpandoBehaviorV1,
-    ExtractionAdmittedChunkV1, ExtractionResult, ExtractorRevision, FileIdentityDigest,
-    FileOccurrenceId, GenerationPlannerIdV1, GenerationSealV1, GenerationTestAttributionV1,
-    GrammarRevision, GraphStats, LanguageCapabilitySetV1, LanguageDescriptorRevision,
-    LanguageDescriptorV1, LanguageId, LanguageRegistryRevision, MAX_CALL_NAME_BYTES,
-    MAX_CHUNK_TEXT_BYTES, MAX_EPHEMERAL_QUERY_VIEW_BYTES, Node, NodeKind, OmittedCodeSourceV1,
-    PROJECTION_PUBLICATION_SEPARATOR, PolicyRevisionId, ProjectionBatchReceiptV1,
-    ProjectionBatchRequestV1, ProjectionKeyV1, ProjectionKindV1, ProjectionOperationV1,
-    ProjectionOutcomeV1, ProjectionReplayReasonV1, QueryNormalizationRevision, RelationEdgeKindV1,
-    SnapshotFileDispositionV1, SourceSpan, SymbolIdentityDigest, SymbolOccurrenceId,
-    TestAttributionEvidenceClassV1, UnmodeledImportShapeV1, UnresolvedRef, ValidatedCodeFileV1,
-    Visibility, bounded_call_name, classify_technical_token,
+    CodeSearchChunkAnchorV1, CodeSearchChunkGrainV1, CodeSearchChunkId, CodeSearchChunkV1,
+    CodeSnapshotFileV1, CodeSnapshotV1, CodeSourceOmissionReasonV1, ComplexityAnalysisV1,
+    ContentDigest, CoverageSummaryV1, ELIDED_CALL_TEXT, Edge, EdgeAuthorityV1, EdgeKind,
+    ExactTechnicalTermKindV1, ExactTechnicalTermV1, ExpandoBehaviorV1, ExtractionResult,
+    ExtractorRevision, FileIdentityDigest, FileOccurrenceId, GenerationPlannerIdV1,
+    GenerationSealV1, GenerationTestAttributionV1, GrammarRevision, LanguageCapabilitySetV1,
+    LanguageDescriptorRevision, LanguageDescriptorV1, LanguageId, LanguageRegistryRevision,
+    MAX_CALL_NAME_BYTES, MAX_CHUNK_TEXT_BYTES, Node, NodeKind, OmittedCodeSourceV1,
+    PROJECTION_PUBLICATION_SEPARATOR, ProjectionBatchReceiptV1, ProjectionBatchRequestV1,
+    ProjectionKeyV1, ProjectionKindV1, ProjectionOperationV1, ProjectionOutcomeV1,
+    ProjectionReplayReasonV1, ProviderEvaluationStateV1, RelationEdgeKindV1,
+    RepositoryDirtyStateV1, SnapshotFileDispositionV1, SourceSpan, SymbolIdentityDigest,
+    SymbolOccurrenceId, TestAttributionEvidenceClassV1, UnmodeledImportShapeV1, UnresolvedRef,
+    ValidatedCodeFileV1, Visibility, bounded_call_name, classify_technical_token,
     code_reused_partition_arc_share_digest, code_reused_partition_digest,
-    code_source_parent_delta_digest, exact_search_canonical, generate_node_id, generate_node_id_at,
-    is_cli_flag_token, is_commit_hash, is_commit_identifier_token, is_compiler_error_code_token,
+    code_source_parent_delta_digest, generate_node_id, generate_node_id_at, is_cli_flag_token,
+    is_commit_hash, is_commit_identifier_token, is_compiler_error_code_token,
     is_configuration_key_token, is_identifier_token, is_path_shape, is_path_token,
     is_qualified_name_token, is_runtime_error_code_token, is_technical_token_char,
-    is_tool_name_token, path_matches_scope, projection_batch_publication_digest,
-    projection_publication_digest_for_receipts, repository_path_matches_scope, split_subtokens,
-    technical_tokens, validate_code_logical_path,
+    is_tool_name_token, projection_batch_publication_digest,
+    projection_publication_digest_for_receipts, split_subtokens, technical_tokens,
+    validate_code_logical_path,
 };
 pub use configuration::{
-    ACCESS_RULES_SETTING_KEY, ANALYZER_SETTINGS_SETTING_KEY, AUTOMATION_SETTINGS_SETTING_KEY,
-    AccessRuleId, AnalyzerEnvironmentVariable, AnalyzerExecutableId, AnalyzerExecutableReferenceV1,
-    AnalyzerLanguageId, AnalyzerLanguageSelectionV1, AnalyzerPrivacyClassV1,
-    AnalyzerResourceLimitsV1, AnalyzerRestartPolicyV1, AnalyzerSettingsV1,
-    AnalyzerStructuredValueV1, AuthorityRef, AutomationBackendV1, AutomationHostModeV1,
-    AutomationSettingsV1, AutomationTaskSetV1, AutomationTaskSettingsV1,
-    CONFIGURATION_SETTING_KEYS_V1, CONTEXT_SCOUT_SETTINGS_SETTING_KEY, CandidateDispositionV1,
-    CapabilityResolutionContextV1, ChangePlanId, CodeIndexWorkerLimitingReasonV1,
-    CodeIndexWorkerSelectionV1, CodeIndexWorkerStatusV1, ConfigurationAuditEvent,
-    ConfigurationAuditEventId, ConfigurationAuditEventKindV1, ConfigurationCandidateV1,
-    ConfigurationGrantId, ConfigurationGrantReceiptId, ConfigurationIdempotencyKey,
-    ConfigurationLayerIdV1, ConfigurationLayerKindV1, ConfigurationMutationEffectV1,
-    ConfigurationMutationGrantReceiptV1, ConfigurationMutationOperationV1,
-    ConfigurationMutationSinkV1, ConfigurationReceiptId, ConfigurationRevisionId,
-    ConfigurationSettlementAuthorityV1, ConfigurationSnapshotId, ConfigurationSnapshotV1,
-    ConfigurationValueKindV1, ConfigurationValueV1, ContextScoutConfigurationLimitsV1,
-    ContextScoutConfigurationModeV1, ContextScoutConfigurationStateV1,
-    ContextScoutConfiguredModelPathV1, ContextScoutSettingsV1, CredentialReferenceId,
-    GIT_REVIEW_POLICY_SETTING_KEY, GitHubStackedPullRequestPolicyV1, INDEX_EXCLUDE_SETTING_KEY,
-    INDEX_EXTRACT_DOCSTRINGS_SETTING_KEY, INDEX_INCLUDE_SETTING_KEY,
-    INDEX_INCLUDE_SUBMODULES_SETTING_KEY, INDEX_MAX_FILE_SIZE_SETTING_KEY,
-    INDEX_NATIVE_GRAPH_ACTIVATION_SETTING_KEY, INDEX_TRACK_CALL_SITES_SETTING_KEY,
-    LCM_SUMMARIZER_EXECUTABLES_SETTING_KEY, LcmSummarizerExecutableV1, LcmSummarizerExecutablesV1,
-    ProtectedApplyRequest, ProtectedChange, ProtectedChangePlan, ProtectedChangeSnapshotError,
-    QueryCollectionId, RedactedConfigurationChangeV1, RestartRequirementV1,
-    RestrictiveCapabilityResolutionV1, ReviewTopologyKindV1, ReviewTopologyPolicyV1,
-    RollbackModeV1, RuleEffect, SOURCE_BINDINGS_SETTING_KEY, SYNC_AUTO_INIT_SETTING_KEY,
-    SYNC_AUTO_WATCH_SETTING_KEY, SYNC_BACKSTOP_INTERVAL_MINS_SETTING_KEY,
-    SYNC_BRANCH_GC_DAYS_SETTING_KEY, SYNC_READ_COOLDOWN_SECS_SETTING_KEY,
-    SYNC_READ_REFRESH_SETTING_KEY, SYNC_SESSION_START_STALE_THRESHOLD_SECS_SETTING_KEY,
-    SYNC_SESSION_START_SYNC_SETTING_KEY, SYNC_WATCH_DEBOUNCE_MS_SETTING_KEY,
-    SYNC_WATCH_LINKED_WORKTREES_SETTING_KEY, SYNC_WATCH_MAX_DELAY_MS_SETTING_KEY,
-    SYNC_WATCH_MAX_PROJECTS_SETTING_KEY, ScopeAccessRule, ScopeAccessSubjectV1,
-    ScopeControlOperationV1, ScopeSourceBinding, SettingDefinitionV1, SettingKey, SettingScopeV1,
-    SettingSensitivityV1, SourceBindingId, SourceKindV1, TELEMETRY_TIMINGS_SETTING_KEY,
-    USER_CODE_INDEX_WORKERS_SETTING_KEY, USER_EXTRACTION_TIMEOUT_SECS_SETTING_KEY,
-    USER_REPEATED_QUERY_HINTS_SETTING_KEY, USER_SESSION_COMPACTION_DAYS_SETTING_KEY,
-    USER_SESSION_HISTORY_IMPORT_ENABLED_SETTING_KEY, USER_SESSION_RETENTION_DAYS_SETTING_KEY,
-    USER_SESSION_RETENTION_ENABLED_SETTING_KEY, USER_WATCHER_DEBOUNCE_MS_SETTING_KEY,
-    UserProfileId, resolve_restrictive_capabilities, safe_git_review_policy_v1,
-};
-pub use cursor_binding::{
-    CURSOR_INVALID_CODE, CURSOR_PARAMETER_CHANGED_CODE, CursorBindingBuilderV1,
-    CursorBindingMismatchV1, CursorBindingStampV1, CursorBindingV1, decode_bound_cursor,
-    encode_bound_cursor,
-};
-pub use diagnostics::{
-    DiagnosticEvidenceClassV1, DiagnosticProducerKindV1, DiagnosticProvenanceV1,
-    DiagnosticRecordStateV1, DiagnosticSeverityV1, GenerationDiagnosticV1, MAX_DIAGNOSTIC_CODE_LEN,
-    MAX_DIAGNOSTIC_MESSAGE_BYTES,
-};
-pub use errors::{AutomationErrorMessage, Result, SqliteDriverError, TraceDecayError};
-pub use external_source::{
-    MAX_SOURCE_PARTITIONS_V1, SourceAcquisitionCapabilitiesV1, SourceAcquisitionContractV1,
-    SourceAggregateFrontierV1, SourceBindingIdentityV1, SourceBindingOwnerV1, SourceBindingV1,
-    SourceCaptureModeV1, SourceContentStateV1, SourceCoverageV1, SourceCursorV1,
-    SourceDefinitionV1, SourceDeletionSemanticsV1, SourceEnvelopeKindV1,
-    SourceEventAdmissionDispositionV1, SourceEventAdmissionReceiptV1, SourceEventKeyV1,
-    SourceEventV1, SourceNativeObjectIdV1, SourceObjectObservationV1, SourceObjectRevisionV1,
-    SourcePartitionFrontierV1, SourcePartitionIdV1, SourceProviderEnvelopeV1,
-    SourceRefetchStrategyV1, SourceRefreshCauseV1, SourceRefreshReceiptV1,
-    SourceSnapshotCompletionV1, SourceSnapshotIdV1, SourceWholeRootStageV1,
-};
-pub use feedback::{
-    CiCallerRelationV1, CiFailureBranchEvidenceV1, CiFailureCallerEvidenceV1, CiFailureCoverageV1,
-    CiFailureGenerationEvidenceV1, CiFailureKindV1, CiFailureLocalizationResultV1,
-    CiFailureLocalizationStateV1, CiFailureParserIdentityV1, CiFailureRateLimitCheckpointV1,
-    CiFailureRunIdentityV1, CiFailureSourceDegradationV1, CiFailureSourceFailureV1,
-    CiFailureSymbolEvidenceV1, CiFailureTestEvidenceV1, CiInertRerunHintV1, CiInertRerunTargetV1,
-    FeedbackActorContextV1, FeedbackAdvisoryProviderStateV1, FeedbackAuthoritativeRuntimeStateV1,
-    FeedbackBaselineHorizonV1, FeedbackBaselineStateV1, FeedbackBudgetV1,
-    FeedbackContentIdentityV1, FeedbackCycleId, FeedbackCycleObservationV1, FeedbackCycleRequestV1,
-    FeedbackCycleResultV1, FeedbackCycleRuntimeSnapshotV1, FeedbackCycleTerminationV1,
-    FeedbackDedupeClaimId, FeedbackDedupeKeyV1, FeedbackDiagnosticBaselineIdentityV1,
-    FeedbackDiagnosticBaselineV1, FeedbackDiagnosticClassificationV1, FeedbackDiagnosticProducerV1,
-    FeedbackDiagnosticProjectionV1, FeedbackDiagnosticV1, FeedbackDurabilityV1,
-    FeedbackEvaluationInputV1, FeedbackEvaluationStageV1, FeedbackEvidencePacketV1,
-    FeedbackFindingId, FeedbackFindingLifecycleV1, FeedbackFindingV1, FeedbackImpactStateV1,
-    FeedbackImpactV1, FeedbackObservationKindV1, FeedbackPacketId, FeedbackResultId,
-    FeedbackSavedDedupeKeyV1, FeedbackSavedEvaluationV1, FeedbackScopeV1,
-    FeedbackSessionDiagnosticV1, FeedbackTargetV1, FeedbackTriggerV1, GitHubPullRequestIdV1,
-    GitHubPullRequestSnapshotV1, GitHubPullRequestStateV1, GitHubReviewAuthorClassV1,
-    GitHubReviewCommentIdV1, GitHubReviewCoverageV1, GitHubReviewCurrentBranchRemapV1,
-    GitHubReviewCursorV1, GitHubReviewEtagV1, GitHubReviewIdV1, GitHubReviewImmutableAnchorV1,
-    GitHubReviewIngressProviderOutcomeV1, GitHubReviewIngressResultV1, GitHubReviewItemV1,
-    GitHubReviewLifecycleV1, GitHubReviewRateLimitCheckpointV1, GitHubReviewReadCheckpointV1,
-    GitHubReviewReadOperationV1, GitHubReviewRemapStateV1, GitHubReviewStateV1,
-    GitHubReviewThreadIdV1, MAX_CI_FAILURE_CALLER_EVIDENCE_V1, MAX_CI_FAILURE_RERUN_HINTS_V1,
-    MAX_CI_FAILURE_TEST_EVIDENCE_V1, MAX_GITHUB_PULL_REQUEST_TITLE_BYTES_V1,
-    MAX_GITHUB_REVIEW_THREAD_PATH_BYTES_V1, PROXIMITY_RELATIONSHIP_HINTS_SETTING_KEY_V1,
-    ProviderEvaluationStateV1, ProximityAddressV1, ProximityContributionIdV1,
-    ProximityContributionV1, ProximityCoverageV1, ProximityInclusionV1, ProximityObservationIdV1,
-    ProximityRelationPathKindV1, ProximityRelationPathV1, ProximityWarningClassV1,
-    derive_feedback_finding_id, derive_overlay_feedback_finding_id,
-};
-pub use git::{
-    BranchGraphPublicationEpochV1, GIT_INDEX_PREVIEW_DIGEST_DOMAIN_V1,
-    GIT_INDEX_RECEIPT_DIGEST_DOMAIN_V1, GIT_INDEX_SNAPSHOT_DIGEST_DOMAIN_V1,
-    GitBlameAvailabilityV1, GitBlameLineV1, GitBlamePreviousV1, GitBlameV1, GitBlobExpectationV1,
-    GitChangeKindV1, GitCommitIdentityV1, GitCommitMetadataV1, GitCoverageV1, GitDegradationV1,
-    GitDiffScopeV1, GitDiffV1, GitFileDiffV1, GitFileModeV1, GitHeadStateV1, GitHistoryV1,
-    GitHunkV1, GitIndexEntryExpectationV1, GitIndexIdempotencyKey, GitIndexJournalPhaseV1,
-    GitIndexPreviewDispositionV1, GitIndexPreviewId, GitIndexPreviewInputV1, GitIndexPreviewV1,
-    GitIndexReceiptId, GitIndexReceiptOutcomeV1, GitIndexTransactionId,
-    GitIndexTransactionJournalV1, GitIndexTransactionOperationV1, GitIndexTransactionReceiptV1,
-    GitIndexUnsupportedStateV1, GitObjectFormatV1, GitOidV1, GitOperationStateV1, GitStatusEntryV1,
-    GitStatusV1, GitTrackedStatusV1, HUNK_REF_DIGEST_DOMAIN, HUNK_REF_SCHEMA_VERSION_V1,
-    HunkDirectionV1, HunkRefV1, MAX_GIT_INDEX_PREVIEW_INPUT_HUNKS,
-    MAX_GIT_INDEX_PREVIEW_INPUT_LIFETIME_MICROS, ParsedHunkHeader, RepositoryIndexSnapshotV1,
-    RepositoryIndexStateV1, RepositoryStateSnapshotId, RepositoryStateSnapshotV1,
-    RepositoryWorkingTreeSnapshotV1, RepositoryWorkingTreeStateV1, StackSignalKindV1,
-    full_hunk_selection_bitmap, parse_hunk_header,
-};
-pub use integration::{
-    HOST_INTEGRATION_CATALOG_SCHEMA_VERSION_V1, HostCapabilityRecordV1, HostCapabilityStateV1,
-    HostCapabilityUnavailableReasonV1, HostCapabilityV1, HostCapabilityViewV1, HostComponentV1,
-    HostDescriptorV1, HostIntegrationCatalogV1, HostIntegrationIdV1, HostKindV1,
-    IntegrationCapabilityV1, IntegrationCatalogError, IntegrationDaemonActionV1,
-    IntegrationDaemonApiV1, IntegrationDaemonRequirementV1, IntegrationEffectClassV1,
-    IntegrationPrivacyClassV1, NativeHostIdentityV1, StockHostCapabilityViewV1,
-    TraceDecayProfileBindingV1, host_integration_catalog_v1, stock_host_capabilities,
-};
-pub use memory::{
-    FactAssertionKindV1, FactAssertionV1, FactCategoryV1, FactCurationActionV1, FactEvidenceRefV1,
-    FactEvidenceRelationV1, FactIdentityMaterialV1, FactIdentitySourceV1, FactLineageEventKindV1,
-    FactLineageEventV1, FactOwnerV1, FactPayloadV1, FactRelationKindV1, FactRelationProvenanceV1,
-    FactRelationV1, ProjectMemoryGraphRelationKindV1,
-};
-pub use multi_root::{
-    CollectionRevision, RootGenerationV1, RootScopeOutcomeV1, ScopeOutcome, ScopePartialReasonV1,
-    ScopeSetId, ScopeSetRevision, ScopeUnavailableReasonV1, StackRevision,
-};
-pub use observability::{
-    ActivityObservedV1, AdoptionEligibilityObservedV1, AdoptionOutcomeLinkedV1,
-    AnalyticsConsentChangedV1, AnalyticsModeV1, AppropriateRelianceObservedV1,
-    AutomationFunnelObservedV1, AutomationTerminalV1, ContextOutcomeObservedV1, CoverageStateV1,
-    DeliveryChannelIdentityV1, DeliveryDropReasonV1, DeliveryEventClassV1, DeliveryFanout,
-    DeliverySettlementAttemptV1, DeliverySettlementCensusV1, DeliverySettlementOutcomeV1,
-    DeliverySettlementV1, DeliverySurfaceFamilyV1, DurationBucketV1, GitIntegrationTransition,
-    GitStackDrift, HealthDimensionObservedV1, HealthSnapshotObservedV1, IndexObservationKindV1,
-    IndexObservedV1, IndexOutcomeV1, IntegrationOperationKindV1, IntegrationOwnerReceiptV1,
-    IntegrationPhaseV1, IntegrationResultV1, IntegrationScopeClassV1, IntervalStateV1,
-    LatencyObservedV1, LatencyStageV1, MAX_DELIVERY_RECIPIENTS_V1, MAX_LOCAL_ANCHORS_V1,
-    McpDispatchCancellationV1, McpDispatchDeadlineV1, McpDispatchObservedV1, McpDispatchTerminalV1,
-    NoProgressEscalationV1, NoProgressObservedV1, ObservabilityEnvelopeV1, ObservabilityPayloadV1,
-    ObservabilityRetentionClassV1, ObservabilityTerminalResultV1, ObservedTernaryV1,
-    OperationActivationOutcomeV1, OperationAvailabilityV1, OperationPhaseTimingV1,
-    OperationPhaseV1, OperationReadinessV1, OperationResourceObservedV1, OperationStageTimingV1,
-    OperationStageV1, ProviderAttemptTerminalV1, ProviderReliabilityObservedV1, QueueDepthBucketV1,
-    RejectedArgumentErrorClassV1, RejectedArgumentNameV1, RejectedArgumentObservedV1,
-    RejectedArgumentSurfaceV1, RelianceDecisionV1, RelianceVerificationV1,
-    RemoteCoverageObservedV1, RemoteOperationV1, RetrievalAblationObservedV1,
-    RetrievalPlannerObservedV1, RetrievalQueryObservedV1, RetrievalSourceObservedV1,
-    RetrievalSynthesisObservedV1, RetrieverObservedV1, StackDriftKindV1, StorageObservationKindV1,
-    StorageObservedV1, TaskCalibrationEvidenceV1, TaskDecisionDispositionV1,
-    TaskIntelligenceDecisionObservedV1, TaskIntelligenceOutcomeObservedV1, TaskOutcomeV1,
-    TelemetryDropObservedV1, validate_local_ref,
-};
-pub use observation::{
-    CANONICAL_OBSERVATION_ENVELOPE_VERSION_V1, CanonicalBoundaryKindV1,
-    CanonicalClaudeSanitizationReceiptMaterialV1, CanonicalGitEvidenceKindV1,
-    CanonicalMessageRoleV1, CanonicalObservationEnvelopeV1, CanonicalObservationEvidenceV1,
-    CanonicalObservationFactV1, CanonicalObservationIdV1, CanonicalObservationRelationsV1,
-    CanonicalReasoningVisibilityV1, CanonicalUnknownStateV1, CanonicalWorkflowEvidenceKindV1,
-    CanonicalWorkflowSemanticKindV1, ClineTranscriptStream, DurableObservationV1,
-    MAX_CANONICAL_OBSERVATION_FACTS_V1, MAX_OBSERVATION_RECORD_BYTES,
-    MAX_OBSERVATION_STRUCTURE_DEPTH, MAX_OBSERVATION_STRUCTURE_VALUES,
-    ObservationCollisionOutcomeV1, ObservationContractError, ObservationIdentityMaterialV1,
-    ObservationOrderingDomainV1, ObservationPositionalOccurrenceV1, ObservationScopeV1,
-    ObservationSourceCursorV1, ObservationSourceGenerationV1, ObservationSourceIdentityV1,
-    ObservationSourceRangeV1, PayloadDigestV1, PayloadReferenceV1,
-    ProviderUsageContractDimensionV1, ProviderUsageCounterSemanticsV1, ProviderUsageCountersV1,
-    ProviderUsageCursorV1, ProviderUsageModelV1, ProviderUsageObservationV1, ProviderUsageReadV1,
-    ProviderUsageScopeV1, SanitizationReceiptV1, SanitizerDispositionV1, SensitivityV1,
-    classify_observation_collision, cline_task_native_observation_id, codex_rollout_siblings,
-    is_codex_rollout_source, is_replayed_occurrence, tool_result_output_cut_state,
-    tool_result_visible_text,
-};
-pub use remote::{
-    CredentialRevocationReceiptV1, CredentialRotationReceiptV1, CurrentRemoteAuthorityStateV1,
-    CurrentRemoteAuthorityV1, EnrollmentCredentialRecordV1, EnrollmentCredentialStateV1,
-    EnrollmentGrantV1, MAX_REMOTE_CREDENTIAL_BYTES, MIN_REMOTE_CREDENTIAL_BYTES,
-    RemoteAuthorityUnavailableReasonV1, RemoteCapabilityV1, RemoteCredentialFingerprintV1,
-    RemotePlacementRevisionV1, RemoteRepositoryScopeV1, RemoteWriterFenceV1,
-    remote_recovery_authority_key, validate_remote_secret_length,
-};
-pub use repository::{
-    EvidenceAvailabilityV1, GenerationBoundRepositoryProvenanceV1, RepositoryDirtyStateV1,
-    RepositoryEvidenceV1, RepositoryProvenanceV1, RepositoryRemoteIdentityV1,
+    CodeIndexWorkerLimitingReasonV1, CodeIndexWorkerSelectionV1, CodeIndexWorkerStatusV1,
 };
 pub use research::{
-    AccessPolicyDigest, ActorId, AgentInstanceId, AnchorDurabilityClass, AnchorLineageRef,
-    AnchorOwnerBindingV1, AnchorProvenanceRelation, AnchorResolutionStateV2,
-    AnchorSourceGeneration, ApplyReceiptAnchorRefV1, AuthorityEpoch, AuthorizedAnchorResolution,
-    BlobId, BoundedVec, BrainId, BrainNodeId, BrainNodeRoleV1, BranchStackEdgeV1, BranchStackId,
-    BranchStackNodeV1, BranchStackRevisionId, BranchStackRevisionV1, BranchStackSourceV1,
-    CapabilityId, CatalogGenerationId, CheckSnapshotAnchorRefV1, CommitId, ComponentVersion,
-    Confidence, ConflictEvidenceAnchorRefV1, CoverageReportV1, CoverageUniverseKnowledgeV1,
-    DataVersionDigest, DomainError, EntityId, EntityKind, EntityRef, EntityVersionId,
-    EvidenceClass, EvidenceRetentionWatermark, FactAssertionId, FactEventId, FactEvidenceId,
-    FactId, FrozenBranchStackSnapshotV1, FrozenIndependentBranchSelectionV1,
-    FrozenWatermarkResolutionV1, GitHubStackCapabilitySnapshotV1, GitHubStackCapabilityStateV1,
-    GitHubStackLayerSnapshotV1, GitHubStackSnapshotV1, GitTopologyAnchorTargetV1,
-    GitTopologyGenerationRefV1, GitTopologySourceRoleV1, HostInstanceId,
-    IntegrationReceiptAnchorRefV1, LocatorDigest, LogSafeText, ManifestDigest,
-    ManifestDigestHasher, MechanicalIntegrationModeV1, MessageId, NativeAlias, NativeAliasKind,
-    NativeGitObjectAnchorRefV1, NativeGitObjectKindV1, NativeIntegrationAnalysisAnchorV1,
-    NativeIntegrationAnalysisCoverageV1, NativeIntegrationAnalysisGapV1,
-    NativeIntegrationAnalysisLaneV1, NativeIntegrationAnalysisReportV1,
-    NativeIntegrationApprovalId, NativeIntegrationApprovalV1, NativeIntegrationDirectionV1,
-    NativeIntegrationGenerationBindingV1, NativeIntegrationPhaseV1,
-    NativeIntegrationPreviewDispositionV1, NativeIntegrationPreviewId, NativeIntegrationPreviewV1,
-    NativeIntegrationReceiptV1, NativeIntegrationRepositorySnapshotV1,
-    NativeIntegrationSelectionV1, NativeIntegrationSemanticConflictKindV1,
-    NativeIntegrationSemanticConflictV1, NativeIntegrationTerminalOutcomeV1,
-    NativeIntegrationTransactionId, NativeIntegrationTransactionStatusV1,
-    NativeIntegrationUnavailabilityV1, NativeWorktreeCleanupCommandV1,
-    NativeWorktreeCleanupOutcomeV1, NativeWorktreeCleanupPhaseV1, NativeWorktreeCleanupReceiptV1,
-    NativeWorktreeCleanupTransactionV1, NonEmptyUniqueVec, ObservationId,
-    OrderedGitTopologySourceV1, PayloadAccessState, PreflightPreviewAnchorRefV1,
-    PrivacyDomainBoundLocatorDigest, PrivacyDomainId, ProjectId, ProjectionGenerationId,
-    ProvenanceId, ProviderId, PullRequestSnapshotAnchorRefV1, ReadConsistencyV1, RefId,
-    RefSnapshotAnchorRefV1, RefSnapshotKindV1, RegistryManifestDigest, RemoteCoverageV1,
-    RemoteShardCoverageV1, RepositoryCaptureAnchorRefV1, RepositoryCaptureId, RepositoryId,
-    ResolutionAuthorizationV1, RetentionClass, RetrievalAnchorId, RetrievalAnchorRecord,
-    RetrievalAnchorRecordParts, RetrievalAnchorTarget, ReviewSnapshotAnchorRefV1, RunId,
-    SanitizationProofV1, SanitizationReceiptId, SanitizationReceiptRefV1,
-    SanitizationReceiptResolverV1, SanitizedTextRefV1, SanitizedTextV1, ScopeResolutionId,
-    SessionId, ShardDispositionV1, ShardId, ShardWatermark, SourceInstanceId, SourcePosition,
-    SourceStoreId, StackDeliveryWatermarkId, StackNodeId, StackSignalId, StoreAuthorityId,
-    ThreadId, TimeInterval, ToolInvocationId, TreeId, TurnId, UseCaseId, UtcMicros,
-    VectorWatermark, VerifiedCacheGrantSnapshotV1, WatermarkDriftV1, WorktreeCaptureAnchorRefV1,
-    WorktreeId, WorktreeInventoryEpoch, WorktreeInventorySnapshotId,
-    authority_access_policy_digest, canonical_json_bytes, canonical_json_bytes_and_sha256,
-    canonical_json_value, canonical_sha256, decode_with_canonical_digest,
-    derive_exact_observation_anchor_id, derive_git_topology_anchor_id,
+    CommitId, ComponentVersion, DomainError, ManifestDigest, ProjectId, RefId, RepositoryId,
+    TreeId, UtcMicros, WorktreeId, canonical_json_bytes, canonical_sha256,
 };
-pub use resource_policy::host_cpu_target;
-pub use retrieval::{
-    AuthorizationRevision, CalibrationProfileId, CandidateContribution, CandidateSetDigest,
-    CodeSourceCursorBindingV1, CompactCandidate, ComponentRevision, CursorPayloadDigest,
-    DiversityPolicy, DiversityPolicyId, EvaluationDecisionId, EvidenceRole, ExactAdmissionProof,
-    ExactAdmissionRuleRevision, ExactAdmissionValidator, ExactClass, ExactFieldV1,
-    FallbackSubpayloadDigest, FixedPointScore, FreshnessCompatibilityV1, FreshnessVectorDigest,
-    FusedCandidate, FusionProfile, FusionProfileId, HydrationReceipt, HydrationRevision,
-    LogicalCopyClusterId, LogicalEvidenceId, OccurrenceProvenance, PrincipalId,
-    PublicRetrieverStatus, QUERY_FALLBACK_SUBPAYLOAD_DIGEST_DOMAIN, QueryDigest,
-    QueryFallbackSubpayload, QueryMac, RankedCandidate, RankingDecision, RankingDecisionKind,
-    RankingRevision, RetrievalBudget, RetrievalBudgetUsage, RetrievalContractError,
-    RetrievalCursor, RetrievalCursorKeyId, RetrievalError, RetrievalFailure, RetrievalRequest,
-    RetrievalScope, RetrievalSnapshot, RetrievalSourceRoleV1, RetrieverBatch,
-    RetrieverContinuation, RetrieverCoverage, RetrieverKind, RetrieverOutcome,
-    ScoreDomainCalibrationV1, ScoreDomainId, SessionOrThreadId, SingleRootScopeV1, SourceFreshness,
-    SourceInstanceKey, SourceNamespace, SourceOccurrenceId, TemporalCandidateChannelV1,
-    TemporalCandidateContributionV1, TemporalLaneEvidenceV1,
-};
-pub use session::{
-    ByteRangeV1, ClosedUtcIntervalV1, CompactContextBundleV1, CompactContextConflictV1,
-    CompactContextLineageEdgeV1, CompactContextOmissionV1, CompactContextRecordV1,
-    ContextOmissionReasonV1, CopyProofV1, CursorManifestLimitKindV1, GroupingProvenanceV1,
-    HydrationStateV1, LogicalCopyRecordV1, MessageOccurrenceIdV1, MessageOccurrenceRecordV1,
-    ProjectionOutputOrdinalV1, RetrievalGrainV1, SESSION_TEMPORAL_CURSOR_MAX_CANONICAL_BYTES,
-    SESSION_TEMPORAL_CURSOR_MAX_PARTICIPANTS, SessionAuthorityClassV1, SessionContractError,
-    SessionCursorKeyIdV1, SessionCursorVersionV1, SessionEvidenceMetadataV1,
-    SessionProjectionGenerationV1, SessionRefreshKeyV1, SessionRefreshOperationIdV1,
-    SessionRefreshSourceTargetV1, SessionSourceCoverageAggregateStateV1,
-    SessionSourceCoverageIntervalV1, SessionSourceCoverageReasonV1, SessionSourceCoverageReceiptV1,
-    SessionSourceCoverageStateV1, SessionSourceCoverageV1, SessionSourceFrontierV1,
-    SessionSourceIdV1, SessionSummaryIdV1, SessionSummaryRecordV1,
-    SessionTemporalCoverageRequestV1, SignedCursorKeyRefV1, SummaryPublicationMetadataV1,
-    SummarySourceHorizonV1, TemporalAssertionIdV1, TemporalAssertionKindV1,
-    TemporalAssertionRecordV1, TemporalCoverageCountsV1, TemporalModeV1, TemporalValidityV1,
-    ValidCoverageIntervalV1,
-};
-pub use session_derived::{
-    DerivedEvidenceDeltaV1, DerivedEvidenceIdV1, DerivedEvidenceKindV1,
-    DerivedEvidenceMemberRoleV1, DerivedEvidenceMemberV1, DerivedEvidenceOccurrenceRefV1,
-    DerivedEvidenceTailV1, EvidenceSpanIdV1, SESSION_DERIVED_BURST_ALGORITHM_V1,
-    SESSION_DERIVED_SPAN_ALGORITHM_V1, SESSION_DERIVED_SPAN_MAX_MEMBERS_V1,
-    SessionDerivedEvidencePolicyV1, SessionDerivedEvidenceRecordV1,
-    derive_session_evidence_from_occurrences, extend_session_evidence,
-};
-pub use source_path_policy::{
-    GENERATED_DIR_SEGMENTS, IndexPathPatternError, IndexPathPolicyV1, is_generated_dir_segment,
-    validate_index_path_patterns,
-};
-pub use text::{
-    blank_json_comments, collapse_whitespace, fold_control_characters, forward_slash_path,
-    forward_slash_text, utf8_prefix_at_or_before,
-};
+pub use text::blank_json_comments;

@@ -37,7 +37,6 @@ pub mod incremental;
 pub mod name_sites;
 pub(crate) mod observe;
 pub mod parsed_extraction;
-pub mod source_mask;
 pub mod syntax;
 pub(crate) mod traversal;
 pub mod ts_provider;
@@ -154,8 +153,7 @@ pub use scala_extractor::ScalaExtractor;
 pub use svelte_extractor::SvelteExtractor;
 pub use swift_extractor::SwiftExtractor;
 pub use typescript_extractor::{
-    TypeScriptExtractor, TypeScriptModuleReference, TypeScriptModuleReferenceKind,
-    TypeScriptModuleReferences, TypeScriptModuleSpecifier, is_test_framework_call_signature,
+    TypeScriptExtractor, TypeScriptModuleReferenceKind, is_test_framework_call_signature,
 };
 
 // Medium
@@ -591,12 +589,6 @@ impl LanguageRegistry {
                 .get(ext)
                 .map(|&index| self.extractors[index].as_ref())
         })
-    }
-
-    /// Whether `path` is a configuration document rather than code.
-    pub fn is_configuration_file(&self, path: &str) -> bool {
-        self.extractor_for_file(path)
-            .is_some_and(|extractor| extractor.indexes_configuration())
     }
 
     /// Returns all supported file extensions across all extractors.

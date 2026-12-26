@@ -5,7 +5,7 @@
 //! the successor seals is either a segment the parent already stores, kept
 //! by its content address, or a function of the replaced files and the
 //! sites resolution re-decides for them: the edited files' segments, the
-//! cross-file evidence and graph pages of the files whose resolution moved,
+//! cross-file evidence of the files whose resolution moved,
 //! the resolution index pages the edited names reach, and the generation
 //! evidence. Aggregate facts (statistics, coverage, chunk count and policy
 //! census) move by the replaced files' terms. So the successor decodes the
@@ -21,16 +21,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
-use sha2::{Digest, Sha256};
 use tracedecay_domain::{
     ChangedCodeChunkSetV1, ChangedCodeChunkV1, CodeGenerationId, CodeGenerationManifestV1,
     CodeGenerationSourceCommitmentsV1, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId,
-    ManifestDigest, ProjectionKeyV1, SnapshotFileDispositionV1,
+    ProjectionKeyV1, SnapshotFileDispositionV1,
 };
 
 use super::ignored_sources::IgnoredSourceRosterV1;
 use super::partitioned_codec::{
-    PartitionedCodeGraphPageDescriptorV1, PartitionedFileSegmentDescriptorV1,
     PartitionedGenerationEvidenceRefV1, PartitionedPublishedGenerationRefV1,
     SealedGenerationSegmentPublicationV1, content_segment_identities,
     seal_partitioned_manifest_charged, write_generation_evidence,
@@ -114,8 +112,6 @@ pub(super) struct EditedFileV1<'s> {
     pub(super) file: &'s CodeSnapshotFileV1,
     pub(super) before: Arc<FileGenerationArtifactsV1>,
     pub(super) after: Arc<FileGenerationArtifactsV1>,
-    clone_stats: ClonePayloadBuildStatsV1,
-    stale_invalidations: u64,
 }
 
 pub(super) fn contract(message: &str) -> CodeIndexProductionErrorV1 {
@@ -207,7 +203,7 @@ impl SparseBuildV1<'_> {
         {
             return Ok(Err(CodeIndexColdBuildReasonV1::ChangedShare));
         }
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
         let edited = self.extract_edited(parent, &edited_rows, &manifest)?;
         let artifact_bytes = edited_artifact_bytes(&edited);
         memory.resize(count(artifact_bytes)?)?;
@@ -223,7 +219,7 @@ impl SparseBuildV1<'_> {
         }) {
             return Ok(Err(CodeIndexColdBuildReasonV1::MovesGoMethodSets));
         }
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
 
         let generation_id = manifest.generation_id.clone();
         let parent_id = parent.manifest().generation_id.clone();
@@ -268,7 +264,7 @@ impl SparseBuildV1<'_> {
             .map_err(CodeIndexProductionErrorV1::Capability)?;
         let sealed = SealedSuccessorV1::new(parent, &manifest, snapshot, &edited)?;
         let resolution = sealed.resolve(parent, &edited, self.construction_operation)?;
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
         let lineage = edited_lineage(&parent_id, &generation_id, &edited)?;
         let carried_symbols = parent
             .statistics()
@@ -296,7 +292,6 @@ impl SparseBuildV1<'_> {
             lineage_prior,
             &mut publish,
         )?;
-        let code_graph_pages = sealed.graph_pages(parent, &edited, &resolution, &mut publish)?;
         let statistics = successor_statistics(parent, &edited, &cross_file_edges, &resolution)?;
         drop(resolution);
         let resolution_index = reseal_resolution_index(
@@ -320,7 +315,7 @@ impl SparseBuildV1<'_> {
         memory.resize(count(artifact_bytes.saturating_add(
             super::resident_bytes::projection_heap_bytes(&projection),
         ))?)?;
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
 
         let rosters = FileChunkRostersV1::new(
             edited
@@ -344,16 +339,11 @@ impl SparseBuildV1<'_> {
         let roster_workspace = super::resident_bytes::content_pack_roster_workspace_bytes(
             &file_segments,
             &file_evidence,
-            &code_graph_pages,
             &resolution_index,
         );
         memory.resize(count(manifest_base.saturating_add(roster_workspace))?)?;
-        let content_segments = content_segment_identities(
-            &file_segments,
-            &file_evidence,
-            &code_graph_pages,
-            &resolution_index,
-        )?;
+        let content_segments =
+            content_segment_identities(&file_segments, &file_evidence, &resolution_index)?;
         let content_packs = preparation.finalize_content_pack(&content_segments)?;
         drop(content_segments);
         let manifest_base = manifest_base.saturating_add(content_packs.retained_bytes());
@@ -373,19 +363,12 @@ impl SparseBuildV1<'_> {
                 coverage,
                 capability: &capability,
                 generation_evidence: &generation_evidence,
-                code_graph_pages: &code_graph_pages,
                 resolution_index: &resolution_index,
                 content_packs: &content_packs,
             },
             manifest_base,
             &mut |bytes| memory.resize(bytes),
         )?;
-        let (mut reused, mut computed, mut stale) = (0_u64, 0_u64, 0_u64);
-        for file in &edited {
-            reused = reused.saturating_add(file.clone_stats.reused);
-            computed = computed.saturating_add(file.clone_stats.computed);
-            stale = stale.saturating_add(file.stale_invalidations);
-        }
         let prepared_base = manifest_base
             .saturating_add(manifest_bytes.capacity())
             .saturating_add(manifest_bytes.len())
@@ -396,13 +379,11 @@ impl SparseBuildV1<'_> {
             Arc::from(manifest_bytes),
             projection,
             None,
-            (reused, computed, stale),
             &mut |needed| memory.resize(count(prepared_base.saturating_add(needed))?),
         )?;
         drop(content_packs);
         drop(file_segments);
         drop(file_evidence);
-        drop(code_graph_pages);
         drop(resolution_index);
         drop(generation_evidence);
         drop(sealed);
@@ -427,9 +408,9 @@ impl SparseBuildV1<'_> {
             rows,
             |file| (&file.logical_path, &file.content_digest),
             |file| {
-                lexical_page_source::checkpoint(self.control)?;
+                sealed_metadata::checkpoint(self.control)?;
                 let before = parent.decode_parent_file(&file.logical_path)?;
-                let (reuse_key, after, clone_stats) = extract_file(
+                let (reuse_key, after, _) = extract_file(
                     self.config,
                     self.physical_artifacts,
                     self.retained_parses,
@@ -445,27 +426,16 @@ impl SparseBuildV1<'_> {
                     self.captured_files,
                     self.control,
                 )?;
-                let stale_invalidations = before.stale_clone_bindings(&after);
-                Ok::<_, CodeIndexProductionErrorV1>((
-                    reuse_key,
-                    before,
-                    after,
-                    clone_stats,
-                    stale_invalidations,
-                ))
+                Ok::<_, CodeIndexProductionErrorV1>((reuse_key, before, after))
             },
         )?;
         let mut edited = Vec::with_capacity(extracted.len());
-        for (file, (reuse_key, before, after, clone_stats, stale_invalidations)) in
-            rows.iter().zip(extracted)
-        {
+        for (file, (reuse_key, before, after)) in rows.iter().zip(extracted) {
             self.physical_artifacts.insert(reuse_key, &after);
             edited.push(EditedFileV1 {
                 file,
                 before,
                 after,
-                clone_stats,
-                stale_invalidations,
             });
         }
         Ok(edited)
@@ -661,35 +631,11 @@ fn successor_statistics(
     })
 }
 
-/// The digest determinism checks compare: the successor's content identity,
-/// its file segments, and its graph pages, which hold every edge. Cold and
-/// sparse seals of one tree agree on it.
-pub(super) fn lane_digest(
-    snapshot: &CodeSnapshotV1,
-    file_segments: &[PartitionedFileSegmentDescriptorV1],
-    pages: &[PartitionedCodeGraphPageDescriptorV1],
-) -> Result<ManifestDigest, CodeIndexProductionErrorV1> {
-    let mut hasher = Sha256::new();
-    hasher.update(b"tracedecay.code-index-lane.v1\0");
-    hasher.update(snapshot.content_identity.as_str().as_bytes());
-    for segment in file_segments {
-        hasher.update(b"\0f");
-        hasher.update(segment.segment_digest.as_str().as_bytes());
-    }
-    for page in pages {
-        hasher.update(b"\0p");
-        hasher.update(page.page_digest.as_str().as_bytes());
-    }
-    ManifestDigest::from_sha256_bytes(&hasher.finalize())
-        .map_err(|error| contract(&error.to_string()))
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use super::EditedFileV1;
-    use crate::clones::ClonePayloadBuildStatsV1;
     use crate::production::sealed_parent::SealedParentGenerationV1;
     use crate::production::sparse_increment_tests::{owner, request, scope};
     use crate::production::sparse_successor::SealedSuccessorV1;
@@ -766,8 +712,6 @@ mod tests {
                     .unwrap(),
             ),
             after: Arc::clone(artifact),
-            clone_stats: ClonePayloadBuildStatsV1::default(),
-            stale_invalidations: 0,
         }];
         let successor =
             SealedSuccessorV1::new(&parent, &decoded.manifest, &decoded.snapshot, &edited).unwrap();
@@ -778,20 +722,6 @@ mod tests {
         let held = resolution._output_memory.as_ref().unwrap().charged_bytes;
         assert!(held > 0);
         assert_eq!(memory.snapshot().used_bytes, before + held);
-        let mut staged = 0;
-        successor
-            .graph_pages(&parent, &edited, &resolution, &mut |_| {
-                assert_eq!(memory.snapshot().used_bytes, before + held);
-                staged += 1;
-                Ok(())
-            })
-            .unwrap();
-        assert!(staged > 0);
-        assert_eq!(
-            memory.snapshot().used_bytes,
-            before + held,
-            "sealing must retain the resolution reservation"
-        );
         drop(resolution);
         assert_eq!(memory.snapshot().used_bytes, before);
     }

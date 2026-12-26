@@ -12,6 +12,19 @@ use tracedecay_domain::{
 
 use super::*;
 
+/// The content identity and file segments a build sealed. A cold and an
+/// incremental build of one tree agree on them. Their evidence rows differ,
+/// because only the incremental build continues a lineage.
+pub(crate) fn sealed_rows(build: &CodeIndexPublishedBuildV1) -> (String, Vec<ManifestDigest>) {
+    let sealed = partitioned_codec::parse_partitioned_manifest(build.manifest_bytes())
+        .expect("sealed manifest parses");
+    let segments = sealed.file_segments.iter().map(|row| &row.segment_digest);
+    (
+        sealed.snapshot.content_identity.to_string(),
+        segments.cloned().collect(),
+    )
+}
+
 pub(super) type WorkerPublicationStore = MemorySealedPublicationStoreV1;
 
 pub(super) fn decoded_generation(
@@ -435,7 +448,6 @@ fn cold_finalization_denies_before_emitting_and_preserves_sealed_wire_bytes() {
         coverage: parsed.coverage,
         capability: &parsed.capability,
         generation_evidence: &parsed.generation_evidence,
-        code_graph_pages: &parsed.code_graph_pages,
         resolution_index: &parsed.resolution_index,
     };
     assert!(
@@ -488,23 +500,6 @@ fn cold_finalization_denies_before_emitting_and_preserves_sealed_wire_bytes() {
     drop(denied_memory);
     assert_eq!(ledger.snapshot().used_bytes, 0);
     assert_eq!(denied_ledger.snapshot().used_bytes, 0);
-}
-
-#[test]
-fn cold_publication_reports_computed_clone_payloads() {
-    let source = b"pub fn transform(input: u32) -> u32 { let doubled = input * 2; let shifted = doubled + 3; shifted * shifted + doubled }\n";
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(worker_config(), WorkerPublicationStore::default())
-            .expect("production owner");
-    let built = owner
-        .build_and_publish(
-            worker_request_with_source("file.worker.clone-statistics", 1_100_000, source),
-            &UninterruptibleCodeIndexControlV1,
-        )
-        .expect("cold publication");
-    let decoded = decoded_generation(&built);
-    assert!(!decoded.files[0].artifacts.clone_bodies.is_empty());
-    assert_eq!(built.publication().clone_update_statistics(), (0, 0, true));
 }
 
 #[test]
@@ -574,20 +569,11 @@ fn sealed_generation_is_reusable_by_a_later_build_with_the_same_stored_shape() {
             .collect::<Vec<_>>(),
         [CodeIndexGenerationIncompatibilityV1::ChunkerRevision]
     );
-    assert!(
-        rechunked.may_serve_while_rebuilding(),
-        "a chunker-only change keeps the sealed bytes serving until the successor is ready"
-    );
-
     let foreign = restored.compatibility_with(&CodeIndexProductionConfigV1 {
         project_id: worker_id("project.other"),
         ..later_build
     });
     assert!(!foreign.is_reusable());
-    assert!(
-        !foreign.may_serve_while_rebuilding(),
-        "bytes sealed for another project must not serve"
-    );
 }
 
 /// Keep the real store's preparation, reads, verification, and CAS. The test
@@ -1012,7 +998,7 @@ fn unchanged_successor_carries_every_parent_segment() {
         .expect("unchanged successor");
 
     assert_eq!(next.cold_reason(), None);
-    assert_eq!(next.lane_digest(), first.lane_digest());
+    assert_eq!(sealed_rows(&next), sealed_rows(&first));
     assert_eq!(owner.retained_parse_stats().full_extractions, extractions);
     assert_eq!(
         next.projection().request().changes.reused_count,

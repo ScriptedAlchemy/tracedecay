@@ -201,7 +201,6 @@ pub(super) struct CompactFileResolutionV1 {
     typescript_types: Vec<CodeIndexTypeScriptTypeRowV1>,
     edges: Vec<CanonicalRelationEdgeV1>,
     edge_abstentions: Vec<CodeIndexEdgeAbstentionV1>,
-    graph_owners: Vec<tracedecay_domain::SymbolOccurrenceId>,
 }
 
 /// Compose the decoded file's existing canonical allocation authorities. No
@@ -273,58 +272,23 @@ fn resolution_rows_bytes(file: &dyn ResolutionFileFactsV1, cloned: bool) -> usiz
 }
 
 impl CompactFileResolutionV1 {
-    /// Admit every copied allocation and graph-owner workspace from borrowed
-    /// artifacts before either the borrowed set or the first clone is built.
+    /// Admit every copied allocation from borrowed artifacts before the first
+    /// clone is built.
     /// The caller keeps this bound until its source owner has also dropped.
     pub(super) fn from_file(
         file: &FileGenerationArtifactsV1,
         retain: &mut dyn FnMut(u64) -> Result<(), CodeIndexProductionErrorV1>,
     ) -> Result<Self, CodeIndexProductionErrorV1> {
-        let mut owner_count = 0_usize;
-        let mut owner_heaps = 0_usize;
-        for owner in file.symbol_occurrences() {
-            owner_count = owner_count.checked_add(1).ok_or_else(|| {
-                CodeIndexProductionErrorV1::Contract("resolution owner count overflowed".to_owned())
-            })?;
-            owner_heaps = owner_heaps
-                .checked_add(owner.as_str().len())
-                .ok_or_else(|| {
-                    CodeIndexProductionErrorV1::Contract(
-                        "resolution owner bytes overflowed".to_owned(),
-                    )
-                })?;
-        }
-        let graph_vec = owner_count
-            .checked_mul(size_of::<tracedecay_domain::SymbolOccurrenceId>())
-            .and_then(|bytes| bytes.checked_add(owner_heaps))
-            .ok_or_else(|| {
-                CodeIndexProductionErrorV1::Contract("resolution owner bytes overflowed".to_owned())
-            })?;
         let copy_bytes = size_of::<Self>()
             .checked_add(file.authority.logical_path.len())
             .and_then(|bytes| bytes.checked_add(file.extraction.language.as_str().len()))
             .and_then(|bytes| bytes.checked_add(resolution_rows_bytes(file, true)))
-            .and_then(|bytes| bytes.checked_add(graph_vec))
             .ok_or_else(|| {
                 CodeIndexProductionErrorV1::Contract("resolution clone bytes overflowed".to_owned())
             })?;
-        let bound = owner_count
-            .checked_mul(size_of::<&tracedecay_domain::SymbolOccurrenceId>())
-            .and_then(|workspace| copy_bytes.checked_add(workspace))
-            .ok_or_else(|| {
-                CodeIndexProductionErrorV1::Contract(
-                    "resolution clone workspace overflowed".to_owned(),
-                )
-            })?;
-        retain(u64::try_from(bound).map_err(|_| {
+        retain(u64::try_from(copy_bytes).map_err(|_| {
             CodeIndexProductionErrorV1::Contract("resolution clone bytes exceed u64".to_owned())
         })?)?;
-        let mut owners = Vec::<&_>::with_capacity(owner_count);
-        owners.extend(file.symbol_occurrences());
-        owners.sort_unstable();
-        owners.dedup();
-        let mut graph_owners = Vec::with_capacity(owners.len());
-        graph_owners.extend(owners.into_iter().cloned());
         let facts = Self {
             logical_path: file.authority.logical_path.clone(),
             language: file.extraction.language.as_str().to_owned(),
@@ -336,7 +300,6 @@ impl CompactFileResolutionV1 {
             typescript_types: file.artifacts.typescript_types.clone(),
             edges: file.artifacts.edges.clone(),
             edge_abstentions: file.artifacts.edge_abstentions.clone(),
-            graph_owners,
         };
         if facts
             .retained_bytes()
@@ -353,15 +316,6 @@ impl CompactFileResolutionV1 {
         std::mem::take(&mut self.edges)
     }
 
-    pub(super) fn graph_owners(&self) -> &[tracedecay_domain::SymbolOccurrenceId] {
-        &self.graph_owners
-    }
-
-    /// The graph phase needs only occurrence ownership after resolution is sealed.
-    pub(super) fn into_graph_owners(self) -> Vec<tracedecay_domain::SymbolOccurrenceId> {
-        self.graph_owners
-    }
-
     pub(super) fn owned_symbol_bytes(&self) -> usize {
         self.symbols.iter().map(|symbol| symbol_bytes(symbol)).sum()
     }
@@ -370,19 +324,12 @@ impl CompactFileResolutionV1 {
         resolution_rows_bytes(self, false)
     }
 
-    pub(super) fn graph_owner_bytes(&self) -> usize {
-        vec_bytes(&self.graph_owners, self.graph_owners.capacity(), |id| {
-            id.as_str().len()
-        })
-    }
-
     pub(super) fn retained_bytes(&self) -> usize {
         size_of::<Self>()
             .saturating_add(self.logical_path.capacity())
             .saturating_add(self.language.capacity())
             .saturating_add(self.retained_row_bytes())
             .saturating_add(self.owned_symbol_bytes())
-            .saturating_add(self.graph_owner_bytes())
     }
 }
 

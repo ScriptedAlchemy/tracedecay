@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tracedecay_domain::EdgeAuthorityV1;
 
 use super::sparse_differential_tests::{FIXTURE_ROOT, fixture_files, language_for, publish};
-use super::worker_tests::{WorkerPublicationStore, decoded_generation, worker_config};
+use super::worker_tests::{WorkerPublicationStore, decoded_generation, sealed_rows, worker_config};
 use super::*;
 use crate::lineage::LineageKindV1;
 
@@ -426,8 +426,11 @@ fn a_body_edit_re_resolves_none_of_the_files_sharing_its_names() {
             .expect("cold owner");
     let (rebuilt, _) = publish(&mut cold, &edited_tree, Some(hub), false, 2_100_000);
     assert_eq!(
-        edited.lane_digest(),
-        rebuilt.lane_digest(),
-        "the re-pointed successor seals the cold build's segments and graph pages"
+        sealed_rows(&edited),
+        sealed_rows(&rebuilt),
+        "the re-pointed successor seals the cold build's segments"
     );
+    let (edited, rebuilt) = (decoded_generation(&edited), decoded_generation(&rebuilt));
+    assert_eq!(edited.edges(), rebuilt.edges());
+    assert_eq!(edited.unresolved_calls, rebuilt.unresolved_calls);
 }

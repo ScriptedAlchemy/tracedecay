@@ -23,7 +23,7 @@ export type CheckoutIdentity = {
   readonly commonDirectory: string;
 };
 
-const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+export const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 const changed = (checkoutPath: string) => new CheckoutIdentityError({
   reason: 'unavailable',

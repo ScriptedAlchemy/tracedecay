@@ -34,8 +34,7 @@ use super::{
     chunks::{
         ChunkingFailureV1, CodeFileIndexArtifactsV1, CodeIndexEdgeAbstentionV1,
         CodeIndexImportEvidenceV1, CodeIndexUnresolvedReferenceV1, DeterministicCodeChunker,
-        ExactExtractionAuthorityV1, ExtractionAdmittedCodeSearchChunkV1, content_digest,
-        published_symbol_occurrences,
+        ExactExtractionAuthorityV1, content_digest,
     },
     clones::{ClonePayloadBuildStatsV1, CodeIndexCloneBodyV1},
     extract::{ExtractionCancellation, TreeSitterExtractor, rebind_extraction_batch},
@@ -79,7 +78,6 @@ mod ignored_sources;
 use ignored_sources::IgnoredSourceRosterV1;
 pub use ignored_sources::{
     CodeIndexBuildRequestV1, CodeIndexIgnoredSourceAdmissionV1, CodeIndexRepositoryParseIdentityV1,
-    MAX_IGNORED_DEPENDENCY_ENTRYPOINT_BYTES_V1,
 };
 mod import_evidence;
 use import_evidence::{derive_import_evidence, validate_import_evidence};
@@ -93,23 +91,10 @@ mod generation_attribution;
 pub use generation_attribution::PublishedGenerationTestAttributionAuthorityV1;
 mod generation_statistics;
 pub use generation_statistics::CodeIndexGenerationStatisticsV1;
-mod lexical_page_source;
-pub use lexical_page_source::VerifiedSealedLexicalCursorRestoreErrorV1;
-pub use lexical_page_source::{
-    SealedLexicalFileReplacementV1, VerifiedSealedLexicalCursorV1,
-    VerifiedSealedLexicalPageBatchBoundsV1, VerifiedSealedLexicalPageBatchReadV1,
-    VerifiedSealedLexicalPageReadV1, VerifiedSealedLexicalPageSourceV1,
-    VerifiedSealedLexicalPageV1, VerifiedSealedLexicalSourceReceiptV1,
-    VerifiedSealedLexicalSymbolDisplayV1, VerifiedSealedTextGenerationMetadataV1,
-    advance_import_dictionary_digest, initial_import_dictionary_digest,
-};
+mod sealed_metadata;
+pub use sealed_metadata::VerifiedSealedTextGenerationMetadataV1;
 mod decoded_content;
 pub use decoded_content::{DecodedGenerationContentV1, SharedDecodedContentPoolV1};
-mod graph_build_bound;
-pub use graph_build_bound::CodeGraphBuildBoundV1;
-pub(crate) use graph_build_bound::{layered_page_graph_build_bound, sealed_page_graph_build_bound};
-mod graph_page_store;
-mod graph_pages;
 mod memory_store;
 pub use memory_store::{MemoryCodeIndexPreparationV1, MemorySealedPublicationStoreV1};
 mod sealed_parent;
@@ -120,39 +105,21 @@ pub use sealed_parent::{
 mod sparse_increment;
 pub use sparse_increment::CodeIndexColdBuildReasonV1;
 use sparse_increment::SparseBuildV1;
-mod sparse_resolution;
-mod sparse_successor;
-#[cfg(test)]
-pub(crate) use graph_page_store::CodeGraphPageBuildFootprintV1;
-pub(crate) use graph_page_store::{
-    CodeGraphPageDescriptorV1, CodeGraphPageStoreV1, CodeGraphPageStoreWriterV1,
-    FileCodeGraphPageStoreV1, SealedCodeGraphPageStoreV1,
-};
-pub(crate) use graph_pages::PersistedCodeGraphPageV1;
 mod partitioned_codec;
 pub(crate) mod resident_bytes;
 mod resolution_outputs;
+mod sparse_resolution;
+mod sparse_successor;
 pub use partitioned_codec::{
     MAX_SEALED_GENERATION_CONTENT_PACKS_V1, SealedGenerationContentExtentV1,
-    SealedGenerationContentPackV1, SealedGenerationContentRosterV1, SealedGenerationFileWindowsV1,
-    SealedGenerationPackLayoutV1, SealedGenerationPackReadPassV1,
+    SealedGenerationContentPackV1, SealedGenerationContentRosterV1, SealedGenerationPackLayoutV1,
     SealedGenerationSegmentIdentityV1, SealedGenerationSegmentPublicationV1,
-    SealedGenerationSegmentReadV1, SealedGenerationSegmentReaderV1,
+    SealedGenerationSegmentReadV1,
 };
-pub(crate) use resolution_outputs::unresolved_call_limitations;
 mod sealed_codec;
 pub use sealed_codec::{
-    MAX_SEALED_CODE_GENERATION_BYTES_V1, SEALED_GENERATION_FORMAT_REVISION_V1,
-    superseded_sealed_generation_revision,
+    SEALED_GENERATION_FORMAT_REVISION_V1, superseded_sealed_generation_revision,
 };
-
-/// Current daemon chunker identity shared by production indexing and native
-/// semantic evaluation fixtures. Historical revisions remain decodable but
-/// must never be emitted as current activation evidence.
-///
-/// `v5` resolves constructor and associated owner uses to type definitions
-/// and preserves each parser-observed call token as its relation evidence.
-pub const DAEMON_CODE_INDEX_CHUNKER_REVISION: &str = "chunker.daemon.v6";
 
 /// Immutable configuration retained by one production index owner.
 #[derive(Clone, Debug)]
@@ -218,6 +185,10 @@ pub struct CodeIndexGenerationCompatibilityV1 {
 }
 
 impl CodeIndexGenerationCompatibilityV1 {
+    pub fn incompatibilities(&self) -> &BTreeSet<CodeIndexGenerationIncompatibilityV1> {
+        &self.incompatibilities
+    }
+
     fn observe_submodule_policy(
         &mut self,
         identity: &CodeIndexRepositoryParseIdentityV1,
@@ -247,21 +218,8 @@ impl CodeIndexGenerationCompatibilityV1 {
         Self { incompatibilities }
     }
 
-    pub fn incompatibilities(&self) -> &BTreeSet<CodeIndexGenerationIncompatibilityV1> {
-        &self.incompatibilities
-    }
-
     pub fn is_reusable(&self) -> bool {
         self.incompatibilities.is_empty()
-    }
-
-    pub fn may_serve_while_rebuilding(&self) -> bool {
-        self.incompatibilities.iter().all(|reason| {
-            matches!(
-                reason,
-                CodeIndexGenerationIncompatibilityV1::ChunkerRevision
-            )
-        })
     }
 }
 
@@ -277,7 +235,12 @@ pub struct CodeIndexCapturedFileV1 {
 
 /// Successful pre-seal capture, parse, or resolution work before a generation seals.
 /// These observations never represent durable text or native graph commits.
-pub use tracedecay_contracts::code_index_freshness::CodeIndexPresealWorkPhaseV1;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeIndexPresealWorkPhaseV1 {
+    Capture,
+    ParseEvidence,
+    Resolution,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CodeIndexPresealWorkV1 {
@@ -287,13 +250,12 @@ pub struct CodeIndexPresealWorkV1 {
     pub total_items: Option<u64>,
 }
 
-/// Synchronous checkpoints exposed by an application/daemon request.
+/// Synchronous checkpoints exposed by one request.
 pub trait CodeIndexExecutionControlV1: Sync {
     fn is_cancelled(&self) -> bool;
     fn is_deadline_exceeded(&self) -> bool;
 
-    /// Only a daemon-bound attempt has a progress owner. A benchmark,
-    /// historical read or standalone extraction has none to update.
+    /// Reports progress to a caller that tracks it. The default ignores it.
     fn observed_preseal_work(&self, _work: CodeIndexPresealWorkV1) {}
 
     /// Construction has left capture, parsing and resolution for publication.
@@ -720,14 +682,10 @@ fn emit_cold_capability(
 pub struct CodeIndexSealedPublicationV1 {
     metadata: Arc<VerifiedSealedTextGenerationMetadataV1>,
     manifest_bytes: Arc<[u8]>,
-    lane_digest: ManifestDigest,
     pack_layout: Arc<SealedGenerationPackLayoutV1>,
     chunk_count: u64,
     projection: ProjectionPublicationHandoffV1,
     cold_reason: Option<CodeIndexColdBuildReasonV1>,
-    clone_payloads_reused: u64,
-    clone_payloads_computed: u64,
-    clone_stale_invalidations: u64,
     metadata_memory: Option<Arc<ProcessSharedMemoryReservationV1>>,
     construction_memory: Option<Arc<ConstructionMemoryV1>>,
 }
@@ -737,14 +695,10 @@ impl CodeIndexSealedPublicationV1 {
         manifest_bytes: Arc<[u8]>,
         projection: ProjectionPublicationHandoffV1,
         cold_reason: Option<CodeIndexColdBuildReasonV1>,
-        clone_stats: (u64, u64, u64),
         admit: &mut dyn FnMut(usize) -> Result<(), CodeIndexProductionErrorV1>,
     ) -> Result<Self, CodeIndexProductionErrorV1> {
-        let (metadata, lane_digest, chunk_count, pack_layout) =
-            CodeIndexPublishedGenerationV1::partitioned_metadata_and_lane_admitted(
-                &manifest_bytes,
-                admit,
-            )?;
+        let (metadata, chunk_count, pack_layout) =
+            CodeIndexPublishedGenerationV1::partitioned_metadata_admitted(&manifest_bytes, admit)?;
         let request = projection.request();
         let expected_chunks = u64::try_from(request.changes.added_or_changed.len())
             .ok()
@@ -761,14 +715,10 @@ impl CodeIndexSealedPublicationV1 {
         Ok(Self {
             metadata: Arc::new(metadata),
             manifest_bytes,
-            lane_digest,
             pack_layout: Arc::new(pack_layout),
             chunk_count,
             projection,
             cold_reason,
-            clone_payloads_reused: clone_stats.0,
-            clone_payloads_computed: clone_stats.1,
-            clone_stale_invalidations: clone_stats.2,
             metadata_memory: None,
             construction_memory: None,
         })
@@ -846,13 +796,6 @@ impl CodeIndexSealedPublicationV1 {
     pub fn pack_layout(&self) -> &SealedGenerationPackLayoutV1 {
         &self.pack_layout
     }
-    pub fn clone_update_statistics(&self) -> (u64, u64, bool) {
-        (
-            self.clone_payloads_reused,
-            self.clone_stale_invalidations,
-            self.clone_payloads_computed > 0 || self.clone_stale_invalidations > 0,
-        )
-    }
     pub fn cold_reason(&self) -> Option<CodeIndexColdBuildReasonV1> {
         self.cold_reason
     }
@@ -865,7 +808,6 @@ pub struct CodeIndexPublishedBuildV1 {
     publication: CodeIndexSealedPublicationV1,
     metadata: Arc<VerifiedSealedTextGenerationMetadataV1>,
     manifest_bytes: Arc<[u8]>,
-    lane_digest: ManifestDigest,
     sealed: CodeIndexSealedGenerationV1,
 }
 
@@ -885,7 +827,6 @@ impl CodeIndexPublishedBuildV1 {
         Ok(Self {
             metadata: Arc::clone(&publication.metadata),
             manifest_bytes,
-            lane_digest: publication.lane_digest.clone(),
             publication,
             sealed,
         })
@@ -915,18 +856,8 @@ impl CodeIndexPublishedBuildV1 {
         &self.manifest_bytes
     }
 
-    /// The digest of the published content identity, file segments, and
-    /// graph pages; cold and sparse builds of one tree agree on it.
-    pub fn lane_digest(&self) -> &ManifestDigest {
-        &self.lane_digest
-    }
-
     pub fn publication(&self) -> &CodeIndexSealedPublicationV1 {
         &self.publication
-    }
-
-    pub fn clone_update_statistics(&self) -> (u64, u64, bool) {
-        self.publication.clone_update_statistics()
     }
 
     /// Why the build ran whole; `None` for a sparse successor.
@@ -978,7 +909,7 @@ pub fn discover_declarations(
 ) -> Result<Vec<Option<DeclarationNames>>, CodeIndexProductionErrorV1> {
     let extractor = TreeSitterExtractor::new();
     collect_bounded_ordered(files, |(path, source)| {
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
         Ok(extractor.declaration_names(path, source))
     })
 }
@@ -1001,9 +932,8 @@ pub fn discover_declarations(
 /// Per-unit work parses arbitrary user source, so a panic in one unit is
 /// contained here and converted into that unit's typed
 /// [`crate::parallelism::CodeIndexParallelismErrorV1::WorkerPanic`]. Letting
-/// it unwind out of the pool instead aborted the whole fan-out and surfaced in
-/// the daemon only as an opaque `JoinError`, so a single malformed file took
-/// down every other file's work in the same generation.
+/// it unwind out of the pool would abort the whole fan-out, so one malformed
+/// file would take down every other file's work in the same generation.
 fn collect_bounded_ordered<T, R, E, F>(items: &[T], operation: F) -> Result<Vec<R>, E>
 where
     T: Sync,
@@ -1230,44 +1160,6 @@ impl SharedPhysicalCodeArtifactPoolV1 {
 }
 
 impl FileGenerationArtifactsV1 {
-    fn symbol_occurrences(&self) -> impl Iterator<Item = &SymbolOccurrenceId> {
-        published_symbol_occurrences(&self.artifacts.chunks.chunks, &self.artifacts.symbols)
-    }
-
-    fn stale_clone_bindings(&self, current: &Self) -> u64 {
-        let current = current
-            .artifacts
-            .clone_bodies
-            .iter()
-            .map(|body| {
-                (
-                    (
-                        body.occurrence.path.as_str(),
-                        body.occurrence.body_span.start_byte,
-                        body.occurrence.body_span.end_byte,
-                        body.payload.symbol_kind.as_str(),
-                    ),
-                    &body.payload.payload_digest,
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-        u64::try_from(
-            self.artifacts
-                .clone_bodies
-                .iter()
-                .filter(|body| {
-                    current.get(&(
-                        body.occurrence.path.as_str(),
-                        body.occurrence.body_span.start_byte,
-                        body.occurrence.body_span.end_byte,
-                        body.payload.symbol_kind.as_str(),
-                    )) != Some(&&body.payload.payload_digest)
-                })
-                .count(),
-        )
-        .unwrap_or(u64::MAX)
-    }
-
     fn rematerialize_for_file(
         &self,
         file: &BoundCodeFileV1,
@@ -1318,10 +1210,6 @@ pub struct CodeIndexPublishedGenerationV1 {
     repository_parse_identity: CodeIndexRepositoryParseIdentityV1,
     ignored_source_roster: IgnoredSourceRosterV1,
     files: Vec<Arc<FileGenerationArtifactsV1>>,
-    /// The decoded pages `files` references, shared with every generation
-    /// that sealed the same content. A generation built in this process
-    /// owns its pages outright and has none.
-    content: Option<Arc<DecodedGenerationContentV1>>,
     chunks: GenerationChunkManifestV1,
     symbols: GenerationSymbolIndexV1,
     lineage: Vec<SymbolLineageCandidateV1>,
@@ -1333,9 +1221,6 @@ pub struct CodeIndexPublishedGenerationV1 {
     unresolved_calls: Vec<CodeIndexUnresolvedReferenceV1>,
     edge_abstentions: Vec<CodeIndexEdgeAbstentionV1>,
     statistics: CodeIndexGenerationStatisticsV1,
-    clone_payloads_reused: u64,
-    clone_payloads_computed: u64,
-    clone_stale_invalidations: u64,
     coverage: CoverageSummaryV1,
     capability: CodeIndexCapabilityManifestV1,
     projection: ProjectionPublicationHandoffV1,
@@ -1348,12 +1233,6 @@ pub struct CodeIndexPublishedGenerationV1 {
     /// full check on every call. Clones inherit the mark because a clone is
     /// deep-equal to an already-verified value.
     validated: OnceLock<()>,
-    /// Reclaimable parser-backed exact-admission staging. `admit_all`
-    /// re-canonicalizes and re-hashes every chunk, so concurrent consumers
-    /// share one build while any consumer still owns it. Once the retained
-    /// exact and lexical query owners have consumed the staging corpus, the
-    /// weak memo lets its duplicate chunk allocation be reclaimed.
-    admitted: OnceLock<Arc<Mutex<Weak<Vec<ExtractionAdmittedCodeSearchChunkV1>>>>>,
     /// Amortized test-attribution join. The traversal and its evidence digest
     /// are a pure function of the immutable generation. Only success is cached.
     attribution: Arc<OnceLock<PublishedGenerationTestAttributionAuthorityV1>>,
@@ -1379,6 +1258,17 @@ pub struct ResolvedImport<'a> {
 }
 
 impl CodeIndexPublishedGenerationV1 {
+    /// Whether this in-memory generation has already passed its canonical
+    /// integrity validation.
+    ///
+    /// A generation only reports `true` after a full successful check, so this
+    /// distinguishes an amortized O(1) admission from a first verification. It
+    /// never short-circuits the gate: an unvalidated generation still refuses
+    /// to seal or serve until the complete check passes.
+    pub fn is_validated(&self) -> bool {
+        self.validated.get().is_some()
+    }
+
     /// Stage a validated decoded or restored generation through the canonical
     /// writer. The caller retains its decoded input; the returned publication
     /// owns only authenticated metadata and its projection proof. This does
@@ -1403,7 +1293,6 @@ impl CodeIndexPublishedGenerationV1 {
             Arc::from(manifest),
             self.projection.clone(),
             None,
-            (0, 0, 0),
             &mut |needed| memory.resize(base.saturating_add(needed) as u64),
         )?;
         publication.retain_construction_memory(memory)?;
@@ -1459,7 +1348,7 @@ impl CodeIndexPublishedGenerationV1 {
             ImportBindingOutcomeV1, ModuleTargetV1, TypeScriptModuleIndexV1,
         };
 
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
         let modules = TypeScriptModuleIndexV1::new(&self.files)?;
         let names = resolution_view::FileSymbolsByNameV1::new(&self.files)?;
         let files = self
@@ -1484,7 +1373,7 @@ impl CodeIndexPublishedGenerationV1 {
             .then(|| module_resolution::ModuleImportIndexV1::new(&self.files))
             .transpose()?;
         Ok(self.imports.iter().map(move |binding| {
-            lexical_page_source::checkpoint(control)?;
+            sealed_metadata::checkpoint(control)?;
             let importer = files.get(binding.logical_path.as_str());
             if let Some(rust) = &rust
                 && let Some(&(index, "rust")) = importer
@@ -1548,6 +1437,13 @@ impl CodeIndexPublishedGenerationV1 {
         })
     }
 
+    /// Call sites the seal could not bind, and interfaces whose implementors it
+    /// could not decide.
+    #[cfg(feature = "test-helpers")]
+    pub fn unresolved_calls(&self) -> &[CodeIndexUnresolvedReferenceV1] {
+        &self.unresolved_calls
+    }
+
     /// Call sites whose import binding names project code the seal could not
     /// bind; see [`helpers::unresolved_import_calls`].
     pub fn unresolved_import_calls(
@@ -1584,36 +1480,6 @@ impl CodeIndexPublishedGenerationV1 {
 
     pub fn projection(&self) -> &ProjectionPublicationHandoffV1 {
         &self.projection
-    }
-
-    /// Whether this in-memory generation has already passed its canonical
-    /// integrity validation.
-    ///
-    /// A generation only reports `true` after a full successful check, so this
-    /// distinguishes an amortized O(1) admission from a first verification. It
-    /// never short-circuits the gate: an unvalidated generation still refuses
-    /// to seal or serve until the complete check passes.
-    pub fn is_validated(&self) -> bool {
-        self.validated.get().is_some()
-    }
-
-    /// Whether this generation's parser-backed exact-admission staging still
-    /// has a live consumer.
-    ///
-    /// [`Self::admitted_chunks`] re-canonicalizes and re-hashes every chunk on
-    /// its first call, so concurrent callers share a single build. The memo is
-    /// deliberately weak: persistent query owners retain their serving
-    /// projections, not this duplicate staging corpus. Like
-    /// [`Self::is_validated`] it reports memo state only and never
-    /// short-circuits a gate.
-    pub fn is_exact_admission_warm(&self) -> bool {
-        self.admitted.get().is_some_and(|admitted| {
-            let admitted = match admitted.lock() {
-                Ok(admitted) => admitted,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            admitted.strong_count() > 0
-        })
     }
 
     /// Compare every owner-controlled generation input against this immutable
@@ -1655,25 +1521,8 @@ impl CodeIndexPublishedGenerationV1 {
         decode.saturating_add(attribution)
     }
 
-    /// What decoding this generation from its sealed bytes cost at its peak,
-    /// as measured when this copy was decoded; `None` for a generation built
-    /// in memory. Admission charges this, not [`Self::retained_bytes`], for
-    /// the next decode of the same generation.
-    #[must_use]
-    pub fn decode_peak_growth_bytes(&self) -> Option<u64> {
-        self.decode_peak_growth_bytes
-    }
-
     fn measure_decode_bytes(&self) -> usize {
         self.measure_resident_bytes()
-    }
-
-    /// The decoded pages this generation shares with every generation that
-    /// sealed the same content; `None` for a generation built in process.
-    /// Their bytes are part of [`Self::retained_bytes`].
-    #[must_use]
-    pub fn shared_content(&self) -> Option<&Arc<DecodedGenerationContentV1>> {
-        self.content.as_ref()
     }
 
     /// Read the immutable authority without joining cold construction. The
@@ -1740,7 +1589,7 @@ impl CodeIndexPublishedGenerationV1 {
         &self,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<PublishedGenerationTestAttributionAuthorityV1, CodeIndexProductionErrorV1> {
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
         let indexing = tracing::trace_span!("code_index.test_attribution.index").entered();
         let mut file_by_occurrence = HashMap::new();
         for file in &self.snapshot.files {
@@ -1755,7 +1604,7 @@ impl CodeIndexPublishedGenerationV1 {
             (FileOccurrenceId, tracedecay_domain::ContentDigest),
         > = HashMap::new();
         for chunk in self.chunks.chunks() {
-            lexical_page_source::checkpoint(control)?;
+            sealed_metadata::checkpoint(control)?;
             let Some(occurrence) = &chunk.anchor.symbol_occurrence_id else {
                 continue;
             };
@@ -1846,7 +1695,7 @@ impl CodeIndexPublishedGenerationV1 {
             .collect::<HashMap<_, _>>();
         let mut outgoing = vec![Vec::new(); occurrences_by_index.len()];
         for edge in &self.edges {
-            lexical_page_source::checkpoint(control)?;
+            sealed_metadata::checkpoint(control)?;
             if let (Some(&from), Some(&to)) = (
                 occurrence_indices.get(&edge.from_occurrence),
                 occurrence_indices.get(&edge.to_occurrence),
@@ -1869,13 +1718,13 @@ impl CodeIndexPublishedGenerationV1 {
         let mut covered = Vec::new();
         let mut retained = 0;
         for (visit, (test_occurrence, test_index)) in test_occurrences.into_iter().enumerate() {
-            lexical_page_source::checkpoint(control)?;
+            sealed_metadata::checkpoint(control)?;
             covered.clear();
             covered.push(test_index);
             visited[test_index] = visit;
             let mut cursor = 0;
             while cursor < covered.len() {
-                lexical_page_source::checkpoint(control)?;
+                sealed_metadata::checkpoint(control)?;
                 for &destination in &outgoing[covered[cursor]] {
                     if visited[destination] != visit {
                         visited[destination] = visit;
@@ -1925,7 +1774,7 @@ impl CodeIndexPublishedGenerationV1 {
             }
         };
         let eligible = attributions.len() as u64;
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
         let joining = tracing::trace_span!("code_index.test_attribution.join").entered();
         let snapshot = ValidatedCodeSnapshotV1 {
             snapshot: self.snapshot.clone(),
@@ -1946,7 +1795,7 @@ impl CodeIndexPublishedGenerationV1 {
             other => CodeIndexProductionErrorV1::Contract(other.to_string()),
         })?;
         drop(joining);
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
         let (provider_state, coverage) = if unknown == 0 {
             (
                 ProviderEvaluationStateV1::SupportedCompletedComplete,
@@ -1977,48 +1826,12 @@ impl CodeIndexPublishedGenerationV1 {
             .as_ref()
             .map_or(0, GenerationTestJoinV1::retained_bytes);
         drop(measuring);
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
         Ok(PublishedGenerationTestAttributionAuthorityV1 {
             generation_id: self.manifest.generation_id.clone(),
             read: Arc::new(read),
             retained_bytes,
         })
-    }
-
-    /// Return chunks re-admitted through their parser-backed exact authority.
-    /// Downstream exact/phrase/BM25 projections must consume this value rather
-    /// than raw chunks, preserving the non-demotable exact tier.
-    ///
-    /// The admitted sweep is shared while a consumer owns it, then reclaimed
-    /// after the persistent query owners have built their serving projections.
-    /// Returning an owned `Vec` here deep-copied ~150K chunks (content included)
-    /// on every memo hit, which put an O(store) memcpy on every search's request
-    /// path. Holding the memo lock through construction preserves single-flight
-    /// admission for concurrent cold consumers.
-    pub fn admitted_chunks(
-        &self,
-    ) -> Result<Arc<Vec<ExtractionAdmittedCodeSearchChunkV1>>, ChunkingFailureV1> {
-        let admitted = self
-            .admitted
-            .get_or_init(|| Arc::new(Mutex::new(Weak::new())));
-        let mut memo = match admitted.lock() {
-            Ok(memo) => memo,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if let Some(admitted) = memo.upgrade() {
-            return Ok(admitted);
-        }
-        let mut chunks = Vec::new();
-        for file in &self.files {
-            chunks.extend(
-                file.exact_authority
-                    .admit_all(file.artifacts.chunks.chunks.clone())?,
-            );
-        }
-        chunks.sort_by(|left, right| left.chunk().id.cmp(&right.chunk().id));
-        let chunks = Arc::new(chunks);
-        *memo = Arc::downgrade(&chunks);
-        Ok(chunks)
     }
 
     /// Amortized integrity gate for an already-constructed generation.
@@ -2312,8 +2125,7 @@ pub enum CodeIndexProductionErrorV1 {
     /// A sealed generation whose envelope revision this build no longer reads.
     ///
     /// A generation is a pure function of its source tree, so a superseded
-    /// envelope is refused rather than migrated: the daemon abstains from the
-    /// stale artifact and rebuilds it.
+    /// envelope is refused rather than migrated, and the caller rebuilds it.
     #[error(
         "sealed generation format revision {0} predates this build; the generation will be rebuilt from source"
     )]
@@ -2419,12 +2231,6 @@ where
 
     pub fn retained_parse_stats(&self) -> RetainedParsePoolStats {
         self.retained_parses.stats()
-    }
-
-    /// The documents increments retain, as a handle the resident-memory
-    /// inventory samples and releases.
-    pub fn retained_parse_pool(&self) -> SharedRetainedParsePool {
-        self.retained_parses.clone()
     }
 
     pub fn physical_artifact_pool_stats(&self) -> PhysicalCodeArtifactPoolStatsV1 {
@@ -2548,15 +2354,6 @@ where
         result
     }
 
-    /// The construction requirement witnessed before its regions unwind.
-    /// Callers apply it only when discarding construction; retaining the
-    /// preparation retries commit without reacquiring these bytes.
-    pub fn take_reconstruction_requirement(
-        &mut self,
-    ) -> Option<ResidentMemoryReconstructionDemandV1> {
-        self.reconstruction_requirement.take()
-    }
-
     fn build_in_operation(
         &mut self,
         request: CodeIndexBuildRequestV1,
@@ -2565,7 +2362,7 @@ where
     ) -> Result<CodeIndexPublishedBuildV1, CodeIndexProductionErrorV1> {
         crate::observe::record_generation_state("building");
         crate::observe::record_rebuild_state("unknown");
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
         if request.repository_parse_identity.include_submodules != self.config.include_submodules {
             return Err(CodeIndexProductionErrorV1::Contract(
                 "snapshot submodule policy differs from owner".to_owned(),
@@ -2579,7 +2376,7 @@ where
         let scope = CodeIndexGenerationScopeV1::for_snapshot(&request.snapshot);
         let lookup = self.lookup_active_generation(&scope, operation)?;
         let mut parent = lookup.reusable;
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
 
         let intake = self.intake_at(request.sealed_at, registry_for_snapshot(&request.snapshot)?);
         let capability = intake
@@ -2588,7 +2385,7 @@ where
         let validated = capability.snapshot();
         let captured_files = captured_files(&validated.snapshot, request.captured_files)?;
 
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
 
         let planner = GenerationPlanner::new(
             self.config.project_id.clone(),
@@ -2639,7 +2436,7 @@ where
                 None,
             ),
         };
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
 
         let mut extractor = TreeSitterExtractor::new();
         extractor.clone_bodies = self.clone_bodies;
@@ -2687,7 +2484,7 @@ where
                 match sparse {
                     Ok(sparse) => {
                         crate::observe::record_rebuild_state("increment");
-                        lexical_page_source::checkpoint(control)?;
+                        sealed_metadata::checkpoint(control)?;
                         control.finish_preseal_observation();
                         return self.publish(preparation, sparse);
                     }
@@ -2697,7 +2494,7 @@ where
             _ => CodeIndexColdBuildReasonV1::NoParent,
         };
         crate::observe::record_rebuild_state("full");
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
         let publication = self.materialize_cold(
             &intake,
             &capability,
@@ -2715,15 +2512,9 @@ where
             &mut preparation,
             control,
         )?;
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
         control.finish_preseal_observation();
         self.publish(preparation, publication)
-    }
-
-    /// A completed construction whose final durable commit can be retried.
-    /// The preparation and its authenticated publication always move together.
-    pub fn take_unpublished(&mut self) -> Option<(P::Preparation, CodeIndexSealedPublicationV1)> {
-        self.unpublished.take()
     }
 
     fn publish(
@@ -2765,7 +2556,7 @@ where
         request: CodeIndexBuildRequestV1,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<Vec<CodeIndexFileOutlineV1>, CodeIndexProductionErrorV1> {
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
         let registry = registry_for_snapshot(&request.snapshot)?;
         let intake = self.intake_at(request.sealed_at, registry);
         let capability = intake
@@ -2935,19 +2726,17 @@ where
         let mut chunk_count = 0_usize;
         let scope = sealed_codec::FileScopeIdentityV1::of(&manifest, snapshot);
         let width = crate::parallelism::indexing_workers().max(1);
-        let mut clones_reused = 0_u64;
-        let mut clones_computed = 0_u64;
         let worker_operation = memory.operation.clone();
         let config = &self.config;
         let physical_artifacts = &self.physical_artifacts;
         let retained_parses = &self.retained_parses;
         for window in present.chunks(width) {
-            lexical_page_source::checkpoint(control)?;
+            sealed_metadata::checkpoint(control)?;
             let artifacts = collect_source_files_bounded_ordered(
                 window,
                 |(_, file)| (&file.logical_path, &file.content_digest),
                 |(key, file)| {
-                    let (reuse_key, artifact, clone_stats) = materialize_present_file(
+                    let (reuse_key, artifact, _) = materialize_present_file(
                         config,
                         physical_artifacts,
                         retained_parses,
@@ -2996,13 +2785,11 @@ where
                             (descriptor, Some(bytes))
                         }
                     };
-                    Ok::<_, CodeIndexProductionErrorV1>((reuse_key, artifact, encoded, clone_stats))
+                    Ok::<_, CodeIndexProductionErrorV1>((reuse_key, artifact, encoded))
                 },
             )?;
-            for (reuse_key, artifact, (descriptor, bytes), clone_stats) in artifacts {
-                clones_reused = clones_reused.saturating_add(clone_stats.reused);
-                clones_computed = clones_computed.saturating_add(clone_stats.computed);
-                lexical_page_source::checkpoint(control)?;
+            for (reuse_key, artifact, (descriptor, bytes)) in artifacts {
+                sealed_metadata::checkpoint(control)?;
                 if let Some(bytes) = bytes {
                     preparation.write_segment(SealedGenerationSegmentPublicationV1::File {
                         digest: &descriptor.segment_digest,
@@ -3012,7 +2799,6 @@ where
                 chunk_count = chunk_count.saturating_add(artifact.artifacts.chunks.chunks.len());
                 file_segments.push(descriptor);
                 // The file segment is staged, but no generation has sealed.
-                // Do not count this as a durable lexical or native graph page.
                 control.observed_preseal_work(CodeIndexPresealWorkV1 {
                     phase: CodeIndexPresealWorkPhaseV1::ParseEvidence,
                     completed_items: u64::try_from(file_segments.len()).unwrap_or(u64::MAX),
@@ -3081,7 +2867,7 @@ where
             resident_bytes::staged_resolution_descriptors_bytes(&resolved),
         );
         memory.resize(descriptor_bytes as u64)?;
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
         let projection_span = tracing::trace_span!("code_index.cold.projection").entered();
         // Changed-chunk tuples are projection inputs, not resolution facts.
         // Decode one sealed file after resolution drops instead of retaining
@@ -3095,7 +2881,7 @@ where
             preparation.segment_reader(),
         )?;
         for descriptor in &file_segments {
-            lexical_page_source::checkpoint(control)?;
+            sealed_metadata::checkpoint(control)?;
             let artifact = source.decode_file(descriptor.file_key)?;
             let key = descriptor.file_key;
             let projection_file_base = descriptor_bytes
@@ -3336,14 +3122,12 @@ where
         let roster_workspace = resident_bytes::content_pack_roster_workspace_bytes(
             &file_segments,
             &resolved.file_evidence,
-            &resolved.code_graph_pages,
             &resolved.resolution_index,
         );
         memory.resize(manifest_base.saturating_add(roster_workspace) as u64)?;
         let content_segments = partitioned_codec::content_segment_identities(
             &file_segments,
             &resolved.file_evidence,
-            &resolved.code_graph_pages,
             &resolved.resolution_index,
         )?;
         let content_packs = preparation.finalize_content_pack(&content_segments)?;
@@ -3367,7 +3151,6 @@ where
             coverage: resolved.coverage,
             capability: &capability,
             generation_evidence: &generation_evidence,
-            code_graph_pages: &resolved.code_graph_pages,
             resolution_index: &resolved.resolution_index,
             content_packs: &content_packs,
         };
@@ -3388,7 +3171,6 @@ where
             Arc::from(manifest_bytes),
             projection,
             Some(cold_reason),
-            (clones_reused, clones_computed, 0),
             &mut |needed| memory.resize(prepared_base.saturating_add(needed) as u64),
         )?;
         drop(content_packs);
@@ -3559,7 +3341,7 @@ fn extract_file(
     CodeIndexProductionErrorV1,
 > {
     crate::observe::measure_hot_loop!("code_index.materialize.file", {
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
         let captured = captured_files
             .get(&file.file_occurrence_id)
             .ok_or(CodeIndexInputErrorV1::MissingCapturedFile)?;
@@ -3593,7 +3375,7 @@ fn extract_file(
                 u64::try_from(reused.artifacts.clone_bodies.len()).unwrap_or(u64::MAX),
                 0,
             );
-            lexical_page_source::checkpoint(control)?;
+            sealed_metadata::checkpoint(control)?;
             let clone_stats = ClonePayloadBuildStatsV1 {
                 reused: u64::try_from(reused.artifacts.clone_bodies.len()).unwrap_or(u64::MAX),
                 computed: 0,
@@ -3648,7 +3430,7 @@ fn extract_file(
             control,
         ) {
             Ok((parse_artifacts, parsed_len)) => {
-                lexical_page_source::checkpoint(control)?;
+                sealed_metadata::checkpoint(control)?;
                 extractor
                     .extract_preparsed(
                         &bound,
@@ -3668,12 +3450,12 @@ fn extract_file(
             // source is unsupported. Only the enclosing operation can stop
             // admitted continuation, and it must not publish partial identity.
             Err(error @ CodeIndexProductionErrorV1::RetainedParse(ParseError::TimedOut { .. })) => {
-                lexical_page_source::checkpoint(control)?;
+                sealed_metadata::checkpoint(control)?;
                 return Err(error);
             }
             Err(error) => return Err(error),
         };
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
         let (artifacts, exact_authority, clone_stats) = chunker
             .index_file_with_authority_from_extraction_reusing(
                 &bound,
@@ -3687,7 +3469,7 @@ fn extract_file(
                 error => CodeIndexProductionErrorV1::Chunk(error),
             })?;
         physical_artifacts.record_clone_payloads(clone_stats.reused, clone_stats.computed);
-        lexical_page_source::checkpoint(control)?;
+        sealed_metadata::checkpoint(control)?;
         let (authority, extraction, _) = extraction.into_parts();
         let artifact = Arc::new(FileGenerationArtifactsV1 {
             authority,

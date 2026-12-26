@@ -1,20 +1,11 @@
 [workspace]
 members = [
-    "crates/tracedecay-contracts",
     "crates/tracedecay-code-extraction",
     "crates/tracedecay-code-index",
     "crates/tracedecay-domain",
     "crates/tracedecay-engine-node",
-    "crates/tracedecay-graph-db",
     "crates/tracedecay-memory-ranking",
-    "crates/tracedecay-policy",
-    "crates/tracedecay-private-fs",
     "crates/tracedecay-process-resources",
-    "crates/tracedecay-runtime-core",
-    "crates/tracedecay-temporal-query",
-    "crates/tracedecay-rusqlite-runtime",
-    "crates/tracedecay-store",
-    "crates/tracedecay-tool-catalog",
 ]
 exclude = [
     ".worktrees",
@@ -31,47 +22,15 @@ edition = "2024"
 version = "1.0.0-beta.144"
 
 [workspace.dependencies]
-# grafeo 0.5.43 from our fork (ScriptedAlchemy/grafeo, main). The
-# published crates carry a tiered-storage
-# arena whose `HotVersionRef` addresses a single 1 MiB chunk, which caps an
-# epoch near 32 Ki node records and then panics. The fork spans epochs across
-# chunks, types the exhaustion and oversize errors, fixes compact, overlay,
-# close, and WAL recovery correctness, and adds the direct compact build
-# (`IncrementalCompactStoreBuilder` + `GrafeoDB::write_compact_container`)
-# and in-place, page-verified sealed sections that sealed generation stores
-# are built and reopened with. Its `memory_usage()` also counts the catalog,
-# empty property-index shards and plan-cache tables, which the serving graph
-# heap charge reads, and reports native read allocation demand before
-# materializing rows. These APIs live in the fork so every build uses the
-# same implementation. The fork resolves sibling crates by path: keep all
-# five dependencies on main together and lock their exact commit in Cargo.lock
-# to avoid type-incompatible instances from mixed sources.
-grafeo-adapters = { git = "https://github.com/ScriptedAlchemy/grafeo.git", branch = "main", default-features = false, features = ["algos"] }
-grafeo-common = { git = "https://github.com/ScriptedAlchemy/grafeo.git", branch = "main", default-features = false }
-grafeo-core = { git = "https://github.com/ScriptedAlchemy/grafeo.git", branch = "main", default-features = false, features = ["lpg"] }
-grafeo-engine = { git = "https://github.com/ScriptedAlchemy/grafeo.git", branch = "main", default-features = false, features = ["lpg", "gql", "algos", "wal", "grafeo-file"] }
-grafeo-storage = { git = "https://github.com/ScriptedAlchemy/grafeo.git", branch = "main", default-features = false, features = ["wal"] }
-gix = { version = "=0.89.0", default-features = false, features = ["revision", "blob-diff", "parallel", "sha1", "sha256", "status"] }
 schemars = "1.2.1"
-async-channel = "2.5.0"
-base64 = "0.23"
-cap-fs-ext = "4.0.2"
-cap-std = "4.0.2"
 criterion = "0.8"
 flate2 = "1"
-miniz_oxide = "0.9.1"
-futures-util = "0.3.33"
-getrandom = "0.4"
-globset = "0.4"
 hex = "0.4"
-hmac = "0.13.0"
 libc = "0.2"
 rayon = "1"
-rusqlite = { version = "0.40.1", default-features = false }
 serde = "1"
 serde_json = "1"
 sha2 = "0.11"
-shell-words = "1.1"
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 tempfile = "3"
 thiserror = "2"
@@ -82,7 +41,6 @@ tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
 url = "2"
 windows-sys = "0.61"
-zeroize = "1.9.0"
 
 [profile.bench]
 opt-level = 3
@@ -126,13 +84,10 @@ opt-level = 1
 debug-assertions = true
 overflow-checks = true
 
-[profile.perf.package.tracedecay-contracts]
-opt-level = 0
-
 [profile.perf.package.regex]
 opt-level = 2
 
-# Code-index and graph-publication suites build production-scale generations.
+# Code-index suites build production-scale generations.
 [profile.perf.package.tracedecay-code-extraction]
 opt-level = 2
 
@@ -145,41 +100,13 @@ opt-level = 2
 [profile.perf.package.tracedecay-engine-node]
 opt-level = 2
 
-[profile.perf.package.tracedecay-graph-db]
-opt-level = 2
-
 [profile.perf.package.tracedecay-process-resources]
-opt-level = 2
-
-[profile.perf.package.tracedecay-runtime-core]
-opt-level = 2
-
-[profile.perf.package.tracedecay-rusqlite-runtime]
-opt-level = 2
-
-[profile.perf.package.tracedecay-store]
-opt-level = 2
-
-[profile.perf.package.grafeo-adapters]
-opt-level = 2
-
-[profile.perf.package.grafeo-common]
-opt-level = 2
-
-[profile.perf.package.grafeo-core]
-opt-level = 2
-
-[profile.perf.package.grafeo-engine]
-opt-level = 2
-
-[profile.perf.package.grafeo-storage]
 opt-level = 2
 
 [profile.perf.package.serde_json]
 opt-level = 2
 
-# Canonical replay integrity hashes multi-megabyte sources inside the exact
-# SQL transaction budget; unoptimized hashing exceeds that budget.
+# Sealing hashes multi-megabyte sources; unoptimized hashing dominates the suites.
 [profile.perf.package.sha2]
 opt-level = 3
 

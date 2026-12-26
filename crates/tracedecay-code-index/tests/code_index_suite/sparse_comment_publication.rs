@@ -1,8 +1,8 @@
 //! Sparse publication must preserve the cold graph and exact chunk delta,
 //! including callers whose source did not change when a target was re-keyed.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 use tracedecay_code_index::{
@@ -17,43 +17,11 @@ use tracedecay_domain::{
     CodeSnapshotFileV1, FileOccurrenceId, LanguageId, ManifestDigest, RelationEdgeKindV1,
     SnapshotFileDispositionV1, SymbolOccurrenceId,
 };
-use tracedecay_runtime_core::logging::set_tracing_capture;
 
 use crate::{
     production_orchestration::{ActiveControl, config, request_with_source},
     support::{PartitionedSealV1, cold_generation, id, reseal_manifest},
 };
-
-// Count actual graph row emission, not publication writes: a redundant seal
-// can regenerate the same digest and be deduplicated before reaching the store.
-struct CountGraphEmissions(Arc<AtomicU64>);
-
-impl tracing::Subscriber for CountGraphEmissions {
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.name() == "code_index.seal.collect.emit"
-    }
-
-    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(self.0.fetch_add(1, Ordering::Relaxed) + 1)
-    }
-
-    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
-
-    fn event(&self, _event: &tracing::Event<'_>) {}
-
-    fn enter(&self, _span: &tracing::span::Id) {}
-
-    fn exit(&self, _span: &tracing::span::Id) {}
-}
-
-fn with_graph_emission_count<T>(build: impl FnOnce() -> T) -> (T, u64) {
-    let emissions = Arc::new(AtomicU64::new(0));
-    let _capture = set_tracing_capture(CountGraphEmissions(Arc::clone(&emissions)));
-    let result = build();
-    (result, emissions.load(Ordering::Relaxed))
-}
 
 fn tree_request(util: &str, sealed_at: i64, phase: &str) -> CodeIndexBuildRequestV1 {
     let root = concat!(
@@ -165,16 +133,10 @@ fn comment_successor_skips_unrelated_evidence_and_publishes_the_cold_chunk_delta
     let store = MemorySealedPublicationStoreV1::default();
     let mut owner = CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("owner");
     let before_request = tree_request(&util, 1_100_000, "before");
-    let (parent, cold_emissions) = with_graph_emission_count(|| {
-        owner.build_and_publish(before_request.clone(), &ActiveControl)
-    });
-    let parent = parent.expect("parent publishes");
+    let parent = owner
+        .build_and_publish(before_request.clone(), &ActiveControl)
+        .expect("parent publishes");
     assert!(parent.cold_reason().is_some());
-    assert_eq!(
-        cold_emissions,
-        before_request.snapshot.files.len() as u64,
-        "the cold control must observe actual graph work for every fixture file"
-    );
     // Descriptor presence alone does not prove a resolved call. Establish
     // the four actual unrelated edges before taking the read baselines.
     let before = cold_generation(&parent);
@@ -232,9 +194,9 @@ fn comment_successor_skips_unrelated_evidence_and_publishes_the_cold_chunk_delta
         .retain(|file| file.file_occurrence_id == edited_occurrence);
     assert_eq!(sparse_request.captured_files.len(), 1);
     sparse_request.changed_files = ["src/util.rs".to_owned()].into_iter().collect();
-    let (sparse, sparse_emissions) =
-        with_graph_emission_count(|| owner.build_and_publish(sparse_request, &ActiveControl));
-    let sparse = sparse.expect("sparse successor publishes without recapturing callers");
+    let sparse = owner
+        .build_and_publish(sparse_request, &ActiveControl)
+        .expect("sparse successor publishes without recapturing callers");
     assert_eq!(sparse.cold_reason(), None);
 
     // Observe reads before restoring either result, not on a second build.
@@ -247,43 +209,40 @@ fn comment_successor_skips_unrelated_evidence_and_publishes_the_cold_chunk_delta
     assert!(store.segment_reads(&dependent) > dependent_reads);
 
     // Check the same measured publication before either result is restored.
-    // Equal descriptors alone would miss needless resealing of identical bytes.
     let successor_envelope: serde_json::Value =
         serde_json::from_slice(sparse.manifest_bytes()).expect("successor manifest");
-    let parent_pages = envelope["generation"]["code_graph_pages"]
-        .as_array()
-        .expect("parent graph pages");
-    let successor_pages = successor_envelope["generation"]["code_graph_pages"]
-        .as_array()
-        .expect("successor graph pages");
-    assert_eq!(parent_pages.len(), before_request.snapshot.files.len());
-    assert_eq!(successor_pages.len(), parent_pages.len());
-    let mut changed_graph_paths = Vec::new();
-    for parent_page in parent_pages {
-        let key = parent_page["file_key"].as_u64().expect("graph file key");
-        let file_index = usize::try_from(key).expect("file key fits usize");
-        let file = &before_request.snapshot.files[file_index];
-        let path = file.logical_path.as_str();
-        let successor_page = successor_pages
-            .iter()
-            .find(|page| page["file_key"].as_u64() == Some(key))
-            .expect("every parent file retains a graph page");
-        if successor_page["page_digest"] != parent_page["page_digest"] {
-            changed_graph_paths.push(path);
-        } else {
-            assert_eq!(successor_page, parent_page, "carried graph page {path}");
-        }
-    }
-    changed_graph_paths.sort_unstable();
-    assert_eq!(
-        changed_graph_paths,
-        vec!["src/consumer.rs", "src/sibling.rs", "src/util.rs"],
-        "only the edited file and its two real dependent owners change graph pages"
+    let segments = |envelope: &serde_json::Value| {
+        ["file_segments", "file_evidence"]
+            .into_iter()
+            .flat_map(|kind| {
+                envelope["generation"][kind]
+                    .as_array()
+                    .expect("segment descriptors")
+                    .iter()
+                    .map(move |row| {
+                        let key = row["file_key"].as_u64().expect("file key") as usize;
+                        ((kind, key), row["segment_digest"].clone())
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let (parent_segments, successor_segments) =
+        (segments(&envelope), segments(&successor_envelope));
+    assert!(
+        parent_segments
+            .keys()
+            .all(|key| successor_segments.contains_key(key))
     );
+    let changed = successor_segments
+        .iter()
+        .filter(|(key, digest)| parent_segments.get(key) != Some(*digest))
+        .map(|((_, key), _)| before_request.snapshot.files[*key].logical_path.as_str())
+        .collect::<BTreeSet<_>>();
     assert_eq!(
-        sparse_emissions,
-        changed_graph_paths.len() as u64,
-        "unchanged graph pages must not be emitted again before digest deduplication"
+        changed,
+        BTreeSet::from(["src/util.rs"]),
+        "callers name their target by path, so only the edited file reseals"
     );
 
     let mut cold_owner =

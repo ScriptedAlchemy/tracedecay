@@ -2,7 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     io::Read,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicUsize, Ordering},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -14,12 +14,7 @@ use sha2::{Digest, Sha256};
 use tracedecay_code_extraction::incremental::ParseLimits;
 use tracedecay_code_index::{
     capabilities::expected_seal_digest,
-    chunks::{CodeIndexImportEvidenceV1, ExtractionAdmittedCodeSearchChunkV1, content_digest},
-    clones::{CloneBodyEligibilityV1, CloneBodyOccurrenceV1},
-    graph_projection::{
-        CODE_GRAPH_PROJECTOR_REVISION, CodeGraphProjectionError, SealedCodeGraphRowsError,
-        code_graph_projection_identity,
-    },
+    chunks::content_digest,
     production::{
         CodeIndexAtomicPublicationPort, CodeIndexBuildRequestV1, CodeIndexCapturedFileV1,
         CodeIndexExecutionControlV1, CodeIndexGenerationScopeV1, CodeIndexInterruptionV1,
@@ -28,14 +23,10 @@ use tracedecay_code_index::{
         CodeIndexPublishedGenerationV1, CodeIndexRepositoryParseIdentityV1,
         CodeIndexSealedGenerationV1, CodeIndexSealedPublicationV1, MemoryCodeIndexPreparationV1,
         MemorySealedPublicationStoreV1, SEALED_GENERATION_FORMAT_REVISION_V1,
-        SealedGenerationContentRosterV1, SealedGenerationFileWindowsV1,
-        SealedGenerationPackLayoutV1, SealedGenerationPackReadFactoryV1,
-        SealedGenerationPackReadPassV1, SealedGenerationSegmentIdentityV1,
+        SealedGenerationContentRosterV1, SealedGenerationPackLayoutV1,
+        SealedGenerationPackReadFactoryV1, SealedGenerationSegmentIdentityV1,
         SealedGenerationSegmentPublicationV1, SealedGenerationSegmentReadV1, SealedSegmentReaderV1,
         SharedDecodedContentPoolV1, SharedPhysicalCodeArtifactPoolV1,
-        VerifiedSealedLexicalPageReadV1, VerifiedSealedLexicalPageSourceV1,
-        VerifiedSealedLexicalPageV1, advance_import_dictionary_digest,
-        initial_import_dictionary_digest,
     },
     provider::GenerationTestAttributionJoinReadPort,
     retained_parse::{RetainedParsePoolLimits, SharedRetainedParsePool},
@@ -48,7 +39,6 @@ use tracedecay_domain::{
     SnapshotFileDispositionV1, SymbolOccurrenceId, TestAttributionEvidenceClassV1, TreeId,
     UtcMicros, WorktreeId,
 };
-use tracedecay_graph_db::{GraphDbError, GraphNamespace, GraphProjectorRevision};
 
 use crate::support::{
     PartitionedSealV1, RUST_SOURCE, cold_generation, id, memory_operation, read_pack_bytes,
@@ -279,31 +269,6 @@ impl CodeIndexExecutionControlV1 for ExpiredControl {
 
     fn is_deadline_exceeded(&self) -> bool {
         true
-    }
-}
-
-#[derive(Default)]
-struct MutableCancellationControl {
-    cancelled: AtomicBool,
-}
-
-impl MutableCancellationControl {
-    fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
-    }
-
-    fn resume(&self) {
-        self.cancelled.store(false, Ordering::Release);
-    }
-}
-
-impl CodeIndexExecutionControlV1 for MutableCancellationControl {
-    fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
-    }
-
-    fn is_deadline_exceeded(&self) -> bool {
-        false
     }
 }
 
@@ -858,7 +823,6 @@ fn sealed_parent_reuse_preserves_byte_exact_generation_and_foreign_identity() {
     assert_eq!(reused.cold_reason(), None);
     assert_eq!(reused_owner.retained_parse_stats().full_extractions, 0);
     assert_eq!(reused_owner.retained_parse_stats().initial_parses, 0);
-    assert_eq!(reused.lane_digest(), source.lane_digest());
     let reused_manifest: serde_json::Value =
         serde_json::from_slice(reused.manifest_bytes()).expect("successor partitioned manifest");
     assert_eq!(
@@ -877,12 +841,7 @@ fn sealed_parent_reuse_preserves_byte_exact_generation_and_foreign_identity() {
         reused.is_validated(),
         "the explicit decode verifies the restored successor"
     );
-    assert!(
-        !reused
-            .admitted_chunks()
-            .expect("restored exact authority")
-            .is_empty()
-    );
+    assert!(!reused.chunks().chunks().is_empty());
 
     let mut cold_owner =
         CodeIndexProductionOwnerV1::new(config(), SharedPublicationStore::default())
@@ -1063,11 +1022,11 @@ fn resumed_parse_quanta_publish_the_same_complete_generation() {
     let generation = store.generation(&generation);
     assert_eq!(generation.coverage().files_eligible, 2);
     assert_eq!(generation.coverage().files_unsupported, 0);
-    let admitted = generation.admitted_chunks().expect("published chunks");
+    let admitted = generation.chunks().chunks();
     assert!(
         admitted
             .iter()
-            .any(|chunk| chunk.chunk().anchor.file_occurrence_id.as_str() == "file.slow")
+            .any(|chunk| chunk.anchor.file_occurrence_id.as_str() == "file.slow")
     );
     let mut cold_owner =
         CodeIndexProductionOwnerV1::new(config(), SharedPublicationStore::default())
@@ -1153,12 +1112,7 @@ fn resumed_parse_aborts_without_publication_when_operation_control_expires() {
             .expect("retry after cancellation resets parser");
         let recovered = store.generation(&recovered);
         assert_eq!(recovered.coverage().files_unsupported, 0);
-        assert!(
-            !recovered
-                .admitted_chunks()
-                .expect("admitted chunks")
-                .is_empty()
-        );
+        assert!(!recovered.chunks().chunks().is_empty());
     }
 }
 
@@ -1365,12 +1319,7 @@ fn production_owner_publishes_complete_generation_and_restores_it_after_restart(
 
     assert_eq!(first.coverage().files_eligible, 1);
     assert!(first.edges().len() + first.edge_abstentions().len() > 0);
-    assert!(
-        !first
-            .admitted_chunks()
-            .expect("parser-backed exact authority")
-            .is_empty()
-    );
+    assert!(!first.chunks().chunks().is_empty());
     assert_eq!(
         first.projection().source_generation(),
         &first.manifest().generation_id
@@ -1444,12 +1393,7 @@ fn production_owner_publishes_complete_generation_and_restores_it_after_restart(
         first_commitments.full_replay_digest, second_commitments.full_replay_digest,
         "parent-delta full-replay seals the successor transition, not a copied corpus hash"
     );
-    assert!(
-        !second
-            .admitted_chunks()
-            .expect("carry-forward retains parser-backed exact authority")
-            .is_empty()
-    );
+    assert!(!second.chunks().chunks().is_empty());
 }
 
 #[test]
@@ -1492,142 +1436,6 @@ fn sealed_store_drops_whitespace_only_window_chunks() {
 }
 
 #[test]
-fn published_graph_manifest_projects_files_chunks_symbols_and_replays_byte_identically() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let generation = owner
-        .build_and_publish(request("file.graph-projection", 1_250_000), &ActiveControl)
-        .expect("generation publishes");
-    let generation = store.generation(&generation);
-    let projector_revision =
-        GraphProjectorRevision::try_from(CODE_GRAPH_PROJECTOR_REVISION.to_owned())
-            .expect("projector revision");
-    let projection =
-        code_graph_projection_identity(GraphNamespace::new("code-graph-test").expect("namespace"))
-            .expect("projection identity");
-    let sealed = PartitionedSealV1::of(&generation);
-    let manifest = sealed.graph_manifest(projection.clone(), &projector_revision);
-
-    let label_count = |label: &str| {
-        manifest
-            .entities
-            .iter()
-            .filter(|entity| {
-                entity
-                    .labels
-                    .iter()
-                    .any(|candidate| candidate.as_str() == label)
-            })
-            .count()
-    };
-    assert_eq!(label_count("CodeFile"), generation.snapshot().files.len());
-    assert_eq!(
-        label_count("CodeSymbol"),
-        generation.symbols().symbols.len()
-    );
-    // Chunks bind symbols but are not graph rows: no reader addresses one
-    // through the graph, and a symbol's binding already names its chunk.
-    assert_eq!(label_count("CodeChunk"), 0);
-    assert!(
-        manifest
-            .relations
-            .iter()
-            .any(|relation| { relation.kind.as_str() == "CodeFileContainsSymbol" })
-    );
-    assert!(
-        manifest
-            .relations
-            .iter()
-            .all(|relation| { relation.kind.as_str() != "CodeChunkDescribesSymbol" })
-    );
-    assert!(
-        manifest.entities.len() < generation.chunks().chunks().len(),
-        "the graph must not scale with the chunk count"
-    );
-
-    // The restored generation reseals to the same segments, so its graph is
-    // the same rows and the same recovered digest.
-    let replayed =
-        PartitionedSealV1::of(&sealed.restored()).graph_manifest(projection, &projector_revision);
-    assert_eq!(manifest, replayed);
-    assert_eq!(
-        manifest
-            .expected_recovered_digest(&|| Ok(()))
-            .expect("original projection digest"),
-        replayed
-            .expected_recovered_digest(&|| Ok(()))
-            .expect("replayed projection digest")
-    );
-}
-
-/// A graph build interrupted mid-stream answers the typed interruption and
-/// publishes nothing, and the same seal then builds in full: the build reads
-/// its segments item by item, so an expired request stops it between reads.
-#[test]
-fn an_interrupted_graph_build_fails_typed_and_the_next_build_completes() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let generation = owner
-        .build_and_publish(request("file.graph-interrupt", 1_260_000), &ActiveControl)
-        .expect("generation publishes");
-    let generation = store.generation(&generation);
-    let projector_revision =
-        GraphProjectorRevision::try_from(CODE_GRAPH_PROJECTOR_REVISION.to_owned())
-            .expect("projector revision");
-    let projection = code_graph_projection_identity(
-        GraphNamespace::new("code-graph-interrupt").expect("namespace"),
-    )
-    .expect("projection identity");
-    let sealed = PartitionedSealV1::of(&generation);
-
-    let checks = Cell::new(0usize);
-    let interrupted = sealed
-        .graph_manifest_checked(projection.clone(), &projector_revision, &|| {
-            checks.set(checks.get() + 1);
-            if checks.get() > 3 {
-                Err(GraphDbError::DeadlineExceeded)
-            } else {
-                Ok(())
-            }
-        })
-        .expect_err("a deadline mid-build fails the build");
-    assert!(
-        matches!(
-            interrupted,
-            SealedCodeGraphRowsError::Projection(CodeGraphProjectionError::DeadlineExceeded)
-        ),
-        "unexpected interruption: {interrupted:?}"
-    );
-
-    let complete_checks = Cell::new(0usize);
-    let complete = sealed
-        .graph_manifest_checked(projection, &projector_revision, &|| {
-            complete_checks.set(complete_checks.get() + 1);
-            Ok(())
-        })
-        .expect("an uninterrupted build completes");
-    assert_eq!(
-        complete
-            .entities
-            .iter()
-            .filter(|entity| entity
-                .labels
-                .iter()
-                .any(|label| label.as_str() == "CodeFile"))
-            .count(),
-        generation.snapshot().files.len()
-    );
-    assert!(
-        complete_checks.get() > complete.entities.len(),
-        "a build checks for interruption per row ({} checks over {} entities)",
-        complete_checks.get(),
-        complete.entities.len()
-    );
-}
-
-#[test]
 fn sealed_generation_validation_is_memoized_but_decode_stays_fail_closed() {
     let store = SharedPublicationStore::default();
     let mut owner =
@@ -1654,745 +1462,6 @@ fn sealed_generation_validation_is_memoized_but_decode_stays_fail_closed() {
     assert!(
         error.to_string().contains("unknown field `project_id`"),
         "unexpected project mismatch error: {error}"
-    );
-}
-
-#[test]
-fn verified_sealed_lexical_pages_are_bounded_exact_and_resumable_after_cancellation() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let request = request_with_source(
-        "file.lexical-pages",
-        1_250_000,
-        "commit.lexical-pages",
-        "tree.lexical-pages",
-        "fn alpha() -> u32 { 1 }\nfn beta() -> u32 { alpha() + 1 }\nfn gamma() -> u32 { beta() + 1 }\n",
-    );
-    let operation = request.resident_memory.begin_operation();
-    let generation = owner
-        .build_and_publish(request, &ActiveControl)
-        .expect("generation publishes");
-    let generation = store.generation(&generation);
-    let sealed = PartitionedSealV1::of(&generation);
-    let expected_state_digest = sealed.state_digest();
-    let control = MutableCancellationControl::default();
-    let mut source = sealed
-        .lexical_source(1, 1024 * 1024, &operation)
-        .expect("verified page source opens");
-    let mut read_pack = source.begin_read_pass(&control).expect("begin source read");
-
-    let first = match source
-        .next_page(&control, read_pack.as_mut())
-        .expect("first page")
-    {
-        VerifiedSealedLexicalPageReadV1::Page(page) => page,
-        VerifiedSealedLexicalPageReadV1::Complete(_) => {
-            panic!("fixture must emit at least one lexical page")
-        }
-    };
-    assert_eq!(first.page_ordinal(), 0);
-    assert_eq!(first.chunk_count(), 1);
-    assert_eq!(first.chunks().len(), 1);
-    assert!(first.payload_bytes() > 0);
-    assert!(first.payload_bytes() <= 1024 * 1024);
-
-    control.cancel();
-    let cursor_before_cancel = source.cursor().clone();
-    let error = source
-        .next_page(&control, read_pack.as_mut())
-        .expect_err("cancellation must interrupt before another page is admitted");
-    assert!(matches!(
-        error,
-        CodeIndexProductionErrorV1::Interrupted(CodeIndexInterruptionV1::Cancelled)
-    ));
-    assert_eq!(source.cursor(), &cursor_before_cancel);
-    drop(read_pack);
-    control.resume();
-    let mut read_pack = source
-        .begin_read_pass(&control)
-        .expect("resume source read");
-
-    let mut observed = first
-        .chunks()
-        .iter()
-        .map(|chunk| chunk.chunk().clone())
-        .collect::<Vec<_>>();
-    let mut observed_clone_bodies = first.clone_bodies().len();
-    let mut final_page_digest = first.cumulative_digest().clone();
-    let receipt = loop {
-        match source
-            .next_page(&control, read_pack.as_mut())
-            .expect("resumed page read")
-        {
-            VerifiedSealedLexicalPageReadV1::Page(page) => {
-                assert!(
-                    page.chunks()
-                        .len()
-                        .saturating_add(page.imports().len())
-                        .saturating_add(page.clone_bodies().len())
-                        <= 1
-                );
-                assert!(page.payload_bytes() <= 1024 * 1024);
-                final_page_digest = page.cumulative_digest().clone();
-                observed.extend(page.chunks().iter().map(|chunk| chunk.chunk().clone()));
-                observed_clone_bodies =
-                    observed_clone_bodies.saturating_add(page.clone_bodies().len());
-            }
-            VerifiedSealedLexicalPageReadV1::Complete(receipt) => break receipt,
-        }
-    };
-
-    let mut expected = generation
-        .admitted_chunks()
-        .expect("published exact chunks")
-        .iter()
-        .map(|chunk| chunk.chunk().clone())
-        .collect::<Vec<_>>();
-    observed.sort_by(|left, right| left.id.cmp(&right.id));
-    expected.sort_by(|left, right| left.id.cmp(&right.id));
-    assert_eq!(observed, expected);
-    assert_eq!(receipt.total_chunks(), expected.len() as u64);
-    assert!(receipt.page_count() >= expected.len() as u64);
-    assert_eq!(receipt.total_clone_bodies(), observed_clone_bodies as u64);
-    assert_eq!(observed_clone_bodies, 3);
-    assert_eq!(receipt.cumulative_digest(), &final_page_digest);
-    assert_eq!(receipt.source_state_digest(), &expected_state_digest);
-    assert_eq!(
-        receipt.format_revision(),
-        SEALED_GENERATION_FORMAT_REVISION_V1
-    );
-}
-
-#[test]
-fn verified_content_addressed_lexical_source_resumes_from_a_persisted_cursor() {
-    let first_source = "import type { Beta } from \"./beta\";\nexport function alpha(value: Beta) { return value; }\n";
-    let second_source = "export type Beta = number;\nexport function beta() { return 2; }\n";
-    let mut request = request_with_source(
-        "file.lexical-resume.alpha",
-        1_255_000,
-        "commit.lexical-resume",
-        "tree.lexical-resume",
-        first_source,
-    );
-    request.snapshot.files[0].logical_path = "src/alpha.ts".to_owned();
-    request.snapshot.files[0].language = Some(id::<LanguageId>("typescript"));
-    let second_file = CodeSnapshotFileV1 {
-        file_occurrence_id: id::<FileOccurrenceId>("file.lexical-resume.beta"),
-        logical_path: "src/beta.ts".to_owned(),
-        language: Some(id::<LanguageId>("typescript")),
-        content_digest: content_digest(second_source.as_bytes()),
-        disposition: SnapshotFileDispositionV1::Present,
-    };
-    request.snapshot.files.push(second_file.clone());
-    request.snapshot.content_identity =
-        content_digest(format!("{first_source}{second_source}").as_bytes());
-    request.captured_files.push(CodeIndexCapturedFileV1 {
-        file_occurrence_id: second_file.file_occurrence_id.clone(),
-        source_bytes: Arc::from(second_source.as_bytes()),
-    });
-    request.changed_files.clear();
-    request.changed_files.insert("src/alpha.ts".to_owned());
-    request.changed_files.insert("src/beta.ts".to_owned());
-    request
-        .snapshot
-        .validate()
-        .expect("two-file TypeScript snapshot is canonical");
-
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let operation = request.resident_memory.begin_operation();
-    let generation = owner
-        .build_and_publish(request, &ActiveControl)
-        .expect("generation publishes");
-    let generation = store.generation(&generation);
-    let sealed = PartitionedSealV1::of(&generation);
-
-    let mut initial = sealed
-        .lexical_source(64, 1024 * 1024, &operation)
-        .expect("content-addressed source opens");
-    let mut initial_read_pack = initial
-        .begin_read_pass(&ActiveControl)
-        .expect("begin initial read");
-    let retained_layout_bytes = initial.retained_layout_bytes();
-    assert!(
-        retained_layout_bytes > std::mem::size_of::<u64>() * 4
-            && retained_layout_bytes < sealed.byte_len() / 7,
-        "source layout must count retained file positions while staying compact"
-    );
-    let first = match initial
-        .next_page(&ActiveControl, initial_read_pack.as_mut())
-        .expect("first page")
-    {
-        VerifiedSealedLexicalPageReadV1::Page(page) => page,
-        VerifiedSealedLexicalPageReadV1::Complete(_) => panic!("fixture must emit a first page"),
-    };
-    assert_eq!(first.page_ordinal(), 0);
-    assert_eq!(
-        first.chunks()[0].chunk().anchor.file_occurrence_id,
-        id::<FileOccurrenceId>("file.lexical-resume.alpha")
-    );
-    let persisted = first
-        .next_cursor()
-        .persisted_bytes()
-        .expect("accepted cursor persists");
-    let cursor =
-        tracedecay_code_index::production::VerifiedSealedLexicalCursorV1::restore_persisted(
-            &persisted,
-        )
-        .expect("persisted cursor restores");
-    drop(initial_read_pack);
-
-    let mut resumed = sealed
-        .lexical_source(64, 1024 * 1024, &operation)
-        .expect("source reopens");
-    let mut resumed_read_pack = resumed
-        .begin_read_pass(&ActiveControl)
-        .expect("begin resumed read");
-    resumed
-        .restore_cursor(&cursor, &ActiveControl, resumed_read_pack.as_mut())
-        .expect("persisted cursor reopens the source");
-    let resumed_page = match resumed
-        .next_page(&ActiveControl, resumed_read_pack.as_mut())
-        .expect("resumed page")
-    {
-        VerifiedSealedLexicalPageReadV1::Page(page) => page,
-        VerifiedSealedLexicalPageReadV1::Complete(_) => panic!("fixture must emit a resumed page"),
-    };
-    assert_eq!(resumed_page.page_ordinal(), 1);
-    resumed_page
-        .verify_transition(Some(&cursor))
-        .expect("resumed page must continue the persisted cursor");
-    assert_eq!(
-        resumed_page.chunks()[0].chunk().anchor.file_occurrence_id,
-        id::<FileOccurrenceId>("file.lexical-resume.beta"),
-        "resuming must begin at the next file instead of emitting the accepted prefix"
-    );
-    drop(resumed_read_pack);
-
-    let mut corrupted: serde_json::Value =
-        serde_json::from_slice(&persisted).expect("cursor serialization is JSON");
-    corrupted[1] = serde_json::Value::from(99_u64);
-    let corrupted = serde_json::to_vec(&corrupted).expect("corrupted cursor serializes");
-    assert!(
-        tracedecay_code_index::production::VerifiedSealedLexicalCursorV1::restore_persisted(
-            &corrupted
-        )
-        .is_err(),
-        "altering a persisted cursor must fail before it can direct a source"
-    );
-
-    let foreign_request = request_with_source(
-        "file.lexical-resume.foreign",
-        1_255_100,
-        "commit.lexical-resume.foreign",
-        "tree.lexical-resume.foreign",
-        "export function foreign() { return 3; }\n",
-    );
-    let foreign_operation = foreign_request.resident_memory.begin_operation();
-    let foreign = owner
-        .build_and_publish(foreign_request, &ActiveControl)
-        .expect("foreign generation publishes");
-    let foreign = store.generation(&foreign);
-    let foreign = PartitionedSealV1::of(&foreign);
-    let mut foreign_source = foreign
-        .lexical_source(64, 1024 * 1024, &foreign_operation)
-        .expect("one-file content-addressed source opens");
-    let mut foreign_read_pack = foreign_source
-        .begin_read_pass(&ActiveControl)
-        .expect("begin foreign read");
-    assert!(
-        foreign_source.retained_layout_bytes() > std::mem::size_of::<u64>() * 4
-            && foreign_source.retained_layout_bytes() <= retained_layout_bytes,
-        "the one-file source must account for its positions within the two-file allocation bound"
-    );
-    let error = foreign_source
-        .restore_cursor(&cursor, &ActiveControl, foreign_read_pack.as_mut())
-        .expect_err("a cursor minted for another source must fail closed");
-    assert!(
-        error.to_string().contains("cursor") && error.to_string().contains("source"),
-        "unexpected foreign cursor error: {error}"
-    );
-}
-
-#[test]
-fn verified_lexical_source_pages_a_large_file_and_resumes_after_cancellation() {
-    // Exceed the authenticated segment and page bounds without making
-    // parser throughput part of the cancellation and resume contract.
-    let mut source_text = String::with_capacity(128 * 1024);
-    for ordinal in 0..2_048_u32 {
-        source_text.push_str(&format!(
-            "pub fn bounded_item_{ordinal}() -> u32 {{ {ordinal} }}\n"
-        ));
-    }
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let request = request_with_source(
-        "file.lexical-large-page",
-        1_257_500,
-        "commit.lexical-large-page",
-        "tree.lexical-large-page",
-        &source_text,
-    );
-    let operation = request.resident_memory.begin_operation();
-    let generation = owner
-        .build_and_publish(request, &ActiveControl)
-        .expect("large generation publishes");
-    let generation = store.generation(&generation);
-    let expected_chunks = generation
-        .admitted_chunks()
-        .expect("published generation retains exact chunks")
-        .len() as u64;
-    assert!(expected_chunks > 64, "fixture must require multiple pages");
-    let sealed = PartitionedSealV1::of(&generation);
-    let control = MutableCancellationControl::default();
-    let mut source = sealed
-        .lexical_source(32, 64 * 1024, &operation)
-        .expect("a valid large file must not be rejected by its page bound");
-    let mut read_pack = source
-        .begin_read_pass(&control)
-        .expect("begin large source read");
-    let largest_file_segment = sealed.envelope()["generation"]["file_segments"]
-        .as_array()
-        .expect("file segment descriptors")
-        .iter()
-        .map(|segment| {
-            segment["decoded_size_bytes"]
-                .as_u64()
-                .expect("decoded size")
-        })
-        .max()
-        .expect("one file segment");
-    assert!(
-        largest_file_segment > 64 * 1024,
-        "the one-file segment must exceed the page byte bound"
-    );
-    assert!(
-        source.staging_window_bytes()
-            >= usize::try_from(largest_file_segment).expect("segment size fits usize"),
-        "the staging window must admit the whole authenticated file segment"
-    );
-
-    let mut emitted_chunks = 0_u64;
-    let mut emitted_pages = 0_u64;
-    let persisted = loop {
-        let page = match source
-            .next_page(&control, read_pack.as_mut())
-            .expect("bounded page")
-        {
-            VerifiedSealedLexicalPageReadV1::Page(page) => page,
-            VerifiedSealedLexicalPageReadV1::Complete(_) => {
-                panic!("large fixture must have more than three pages")
-            }
-        };
-        assert!(page.chunk_count() <= 32);
-        assert!(page.payload_bytes() <= 64 * 1024);
-        emitted_chunks += page.chunk_count();
-        emitted_pages += 1;
-        if emitted_pages == 3 {
-            break page
-                .next_cursor()
-                .persisted_bytes()
-                .expect("accepted progress persists");
-        }
-    };
-    control.cancel();
-    let error = source
-        .next_page(&control, read_pack.as_mut())
-        .expect_err("cancellation must not admit another page");
-    assert!(matches!(
-        error,
-        CodeIndexProductionErrorV1::Interrupted(CodeIndexInterruptionV1::Cancelled)
-    ));
-    drop(read_pack);
-    control.resume();
-    let cursor =
-        tracedecay_code_index::production::VerifiedSealedLexicalCursorV1::restore_persisted(
-            &persisted,
-        )
-        .expect("progress cursor restores");
-    let mut resumed = sealed
-        .lexical_source(32, 64 * 1024, &operation)
-        .expect("resumed large source opens");
-    let mut resumed_read_pack = resumed
-        .begin_read_pass(&control)
-        .expect("begin resumed large read");
-    resumed
-        .restore_cursor(&cursor, &control, resumed_read_pack.as_mut())
-        .expect("progress cursor restores onto the source");
-    let receipt = loop {
-        match resumed
-            .next_page(&control, resumed_read_pack.as_mut())
-            .expect("resumed bounded page")
-        {
-            VerifiedSealedLexicalPageReadV1::Page(page) => {
-                assert!(page.chunk_count() <= 32);
-                assert!(page.payload_bytes() <= 64 * 1024);
-                emitted_chunks += page.chunk_count();
-                emitted_pages += 1;
-            }
-            VerifiedSealedLexicalPageReadV1::Complete(receipt) => break receipt,
-        }
-    };
-    assert_eq!(emitted_chunks, expected_chunks);
-    assert_eq!(receipt.total_chunks(), expected_chunks);
-    assert_eq!(receipt.page_count(), emitted_pages);
-}
-
-#[test]
-fn verified_sealed_lexical_imports_are_exact_once_and_fold_their_pages() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let mut request = request_with_source(
-        "file.lexical-imports",
-        1_265_000,
-        "commit.lexical-imports",
-        "tree.lexical-imports",
-        "import type { Widget } from \"widget-kit\";\nexport function render(value: Widget) { return value; }\n",
-    );
-    request.snapshot.files[0].logical_path = "src/imports.ts".to_owned();
-    request.snapshot.files[0].language = Some(id::<LanguageId>("typescript"));
-    request.changed_files.clear();
-    request.changed_files.insert("src/imports.ts".to_owned());
-    request
-        .snapshot
-        .validate()
-        .expect("TypeScript import snapshot is canonical");
-    let operation = request.resident_memory.begin_operation();
-    let generation = owner
-        .build_and_publish(request, &ActiveControl)
-        .expect("generation publishes");
-    let generation = store.generation(&generation);
-    assert!(
-        !generation.imports().is_empty(),
-        "the fixture must contain parser-backed import evidence"
-    );
-    let sealed = PartitionedSealV1::of(&generation);
-
-    let read = |maximum_page_chunks| {
-        let mut source = sealed
-            .lexical_source(maximum_page_chunks, 1024 * 1024, &operation)
-            .expect("verified import page source opens");
-        let mut read_pack = source
-            .begin_read_pass(&ActiveControl)
-            .expect("begin import page read");
-        let mut imports = Vec::new();
-        let mut folded = initial_import_dictionary_digest().expect("initial import dictionary");
-        let receipt = loop {
-            match source
-                .next_page(&ActiveControl, read_pack.as_mut())
-                .expect("verified import page")
-            {
-                VerifiedSealedLexicalPageReadV1::Page(page) => {
-                    assert_eq!(page.import_count(), page.imports().len() as u64);
-                    assert!(
-                        page.payload_bytes() + page.import_payload_bytes() <= 1024 * 1024,
-                        "chunks and imports share one page byte bound"
-                    );
-                    if page.import_count() > 0 {
-                        assert!(page.import_payload_bytes() > 0);
-                    }
-                    imports.extend(page.imports().iter().cloned());
-                    folded = advance_import_dictionary_digest(&folded, page.import_digest())
-                        .expect("fold page import digest");
-                }
-                VerifiedSealedLexicalPageReadV1::Complete(receipt) => break receipt,
-            }
-        };
-        (imports, receipt, folded)
-    };
-
-    let (split_imports, split_receipt, split_folded) = read(1);
-    let (wide_imports, wide_receipt, wide_folded) = read(64);
-    assert_eq!(split_imports, generation.imports());
-    assert_eq!(wide_imports, generation.imports());
-    assert_eq!(
-        split_receipt.total_imports(),
-        generation.imports().len() as u64
-    );
-    assert!(split_receipt.import_payload_bytes() > 0);
-    // The dictionary is the page-order fold of the emitted pages' own
-    // import digests, which is what a lexical artifact re-derives from its
-    // stored pages.
-    assert_eq!(split_receipt.import_dictionary_digest(), &split_folded);
-    assert_eq!(wide_receipt.import_dictionary_digest(), &wide_folded);
-    assert_eq!(
-        split_receipt.import_payload_bytes(),
-        wide_receipt.import_payload_bytes()
-    );
-}
-
-#[test]
-fn verified_sealed_lexical_page_transition_is_canonical_across_importing_files() {
-    let first_source = "import type { Beta } from \"./beta\";\nexport type Alpha = Beta;\n";
-    let second_source = "import type { Alpha } from \"./alpha\";\nexport type Beta = Alpha;\n";
-    let mut request = request_with_source(
-        "file.lexical-order.alpha",
-        1_266_000,
-        "commit.lexical-order",
-        "tree.lexical-order",
-        first_source,
-    );
-    request.snapshot.files[0].logical_path = "src/alpha.ts".to_owned();
-    request.snapshot.files[0].language = Some(id::<LanguageId>("typescript"));
-    let second_file = CodeSnapshotFileV1 {
-        file_occurrence_id: id::<FileOccurrenceId>("file.lexical-order.beta"),
-        logical_path: "src/beta.ts".to_owned(),
-        language: Some(id::<LanguageId>("typescript")),
-        content_digest: content_digest(second_source.as_bytes()),
-        disposition: SnapshotFileDispositionV1::Present,
-    };
-    request.snapshot.files.push(second_file.clone());
-    request.snapshot.content_identity =
-        content_digest(format!("{first_source}{second_source}").as_bytes());
-    request.captured_files.push(CodeIndexCapturedFileV1 {
-        file_occurrence_id: second_file.file_occurrence_id.clone(),
-        source_bytes: Arc::from(second_source.as_bytes()),
-    });
-    request.changed_files.clear();
-    request.changed_files.insert("src/alpha.ts".to_owned());
-    request.changed_files.insert("src/beta.ts".to_owned());
-    request
-        .snapshot
-        .validate()
-        .expect("two-file TypeScript snapshot is canonical");
-
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let operation = request.resident_memory.begin_operation();
-    let generation = owner
-        .build_and_publish(request, &ActiveControl)
-        .expect("generation publishes");
-    let generation = store.generation(&generation);
-    let import_files = generation
-        .imports()
-        .iter()
-        .map(|evidence| evidence.file_occurrence_id.clone())
-        .collect::<BTreeSet<_>>();
-    assert_eq!(
-        import_files.len(),
-        2,
-        "both files must contribute parser-backed import evidence"
-    );
-
-    let sealed = PartitionedSealV1::of(&generation);
-    let mut source = sealed
-        .lexical_source(usize::MAX, 1024 * 1024, &operation)
-        .expect("verified page source opens");
-    let mut read_pack = source
-        .begin_read_pass(&ActiveControl)
-        .expect("begin transition read");
-    let mut previous_cursor = None;
-    let mut observed_chunks = Vec::new();
-    let mut observed_imports = Vec::new();
-    let receipt = loop {
-        match source
-            .next_page(&ActiveControl, read_pack.as_mut())
-            .expect("verified page")
-        {
-            VerifiedSealedLexicalPageReadV1::Page(page) => {
-                assert!(page.payload_bytes() + page.import_payload_bytes() <= 1024 * 1024);
-                page.verify_transition(previous_cursor.as_ref())
-                    .expect("a source-minted cross-file page must verify");
-                previous_cursor = Some(page.next_cursor().clone());
-                observed_chunks.extend(page.chunks().iter().map(|chunk| chunk.chunk().clone()));
-                observed_imports.extend(page.imports().iter().cloned());
-            }
-            VerifiedSealedLexicalPageReadV1::Complete(receipt) => break receipt,
-        }
-    };
-    receipt
-        .verify_completion(previous_cursor.as_ref())
-        .expect("all verified pages must complete the source receipt");
-
-    let chunk_files = observed_chunks
-        .iter()
-        .map(|chunk| chunk.anchor.file_occurrence_id.clone())
-        .collect::<BTreeSet<_>>();
-    let page_import_files = observed_imports
-        .iter()
-        .map(|evidence| evidence.file_occurrence_id.clone())
-        .collect::<BTreeSet<_>>();
-    assert_eq!(chunk_files.len(), 2, "pages must retain both files' chunks");
-    assert_eq!(page_import_files, import_files);
-    let mut expected_chunks = generation
-        .admitted_chunks()
-        .expect("generation admits exact chunks")
-        .iter()
-        .map(|chunk| chunk.chunk().clone())
-        .collect::<Vec<_>>();
-    observed_chunks.sort_by(|left, right| left.id.cmp(&right.id));
-    expected_chunks.sort_by(|left, right| left.id.cmp(&right.id));
-    assert_eq!(observed_chunks, expected_chunks);
-    assert_eq!(observed_imports, generation.imports());
-}
-
-#[test]
-fn rejected_sealed_lexical_page_admission_does_not_advance_the_source() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let request = request("file.lexical-admission", 1_266_500);
-    let operation = request.resident_memory.begin_operation();
-    let generation = owner
-        .build_and_publish(request, &ActiveControl)
-        .expect("generation publishes");
-    let generation = store.generation(&generation);
-    let sealed = PartitionedSealV1::of(&generation);
-    let mut source = sealed
-        .lexical_source(usize::MAX, 1024 * 1024, &operation)
-        .expect("verified page source opens");
-    let mut read_pack = source
-        .begin_read_pass(&ActiveControl)
-        .expect("begin admission read");
-    let cursor_before = source
-        .cursor()
-        .persisted_bytes()
-        .expect("initial cursor persists");
-    let mut rejected_page_bytes = None;
-    let rejected = source
-        .next_page_if(&ActiveControl, read_pack.as_mut(), |page| {
-            page.verify_transition(None)
-                .expect("source-minted page verifies before admission");
-            rejected_page_bytes = Some(sealed_lexical_page_bytes(page));
-            Err::<(), _>("builder memory budget exhausted")
-        })
-        .expect("source read succeeds");
-    assert_eq!(
-        rejected.expect_err("caller admission must reject the page"),
-        "builder memory budget exhausted"
-    );
-    assert_eq!(
-        source
-            .cursor()
-            .persisted_bytes()
-            .expect("rejected cursor persists"),
-        cursor_before,
-        "caller rejection must not advance any persisted source authority"
-    );
-    drop(read_pack);
-    let mut read_pack = source
-        .begin_read_pass(&ActiveControl)
-        .expect("begin retried read");
-
-    let mut accepted_page_bytes = None;
-    let accepted = source
-        .next_page_if(&ActiveControl, read_pack.as_mut(), |page| {
-            page.verify_transition(None)
-                .expect("retried source-minted page verifies");
-            accepted_page_bytes = Some(sealed_lexical_page_bytes(page));
-            Ok::<(), &str>(())
-        })
-        .expect("retried source read succeeds")
-        .expect("caller admits the retried page");
-    let VerifiedSealedLexicalPageReadV1::Page(page) = accepted else {
-        panic!("the first admitted read must be a page")
-    };
-    assert_eq!(rejected_page_bytes, accepted_page_bytes);
-    assert_eq!(page.next_cursor().next_page_ordinal(), 1);
-    assert_eq!(source.cursor(), page.next_cursor());
-    assert_eq!(source.cursor().emitted_chunks(), page.chunk_count());
-    assert_eq!(
-        source.cursor().emitted_payload_bytes(),
-        page.payload_bytes()
-    );
-}
-
-fn sealed_lexical_page_bytes(page: &VerifiedSealedLexicalPageV1) -> Vec<u8> {
-    let chunks = page
-        .chunks()
-        .iter()
-        .map(|chunk| chunk.chunk())
-        .collect::<Vec<_>>();
-    serde_json::to_vec(&(
-        page.page_ordinal(),
-        page.chunk_count(),
-        page.payload_bytes(),
-        page.import_count(),
-        page.import_payload_bytes(),
-        page.page_digest().as_str(),
-        page.cumulative_digest().as_str(),
-        page.next_cursor()
-            .persisted_bytes()
-            .expect("page cursor persists"),
-        chunks,
-        page.imports(),
-    ))
-    .expect("page observation serializes")
-}
-
-#[test]
-fn verified_sealed_lexical_page_retained_bytes_include_real_owned_capacities() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let mut request = request_with_source(
-        "file.lexical-import-capacity",
-        1_267_000,
-        "commit.lexical-import-capacity",
-        "tree.lexical-import-capacity",
-        "import type { Widget } from \"widget-kit\";\nexport function render(value: Widget) { return value; }\n",
-    );
-    request.snapshot.files[0].logical_path = "src/imports.ts".to_owned();
-    request.snapshot.files[0].language = Some(id::<LanguageId>("typescript"));
-    request.changed_files.clear();
-    request.changed_files.insert("src/imports.ts".to_owned());
-    request
-        .snapshot
-        .validate()
-        .expect("TypeScript import snapshot is canonical");
-    let operation = request.resident_memory.begin_operation();
-    let generation = owner
-        .build_and_publish(request, &ActiveControl)
-        .expect("generation publishes");
-    let generation = store.generation(&generation);
-    let sealed = PartitionedSealV1::of(&generation);
-    let mut source = sealed
-        .lexical_source(usize::MAX, 1024 * 1024, &operation)
-        .expect("verified page source opens");
-    let mut read_pack = source
-        .begin_read_pass(&ActiveControl)
-        .expect("begin retained-page read");
-    let page = match source
-        .next_page(&ActiveControl, read_pack.as_mut())
-        .expect("verified page")
-    {
-        VerifiedSealedLexicalPageReadV1::Page(page) => page,
-        VerifiedSealedLexicalPageReadV1::Complete(_) => panic!("fixture must emit a page"),
-    };
-    assert!(
-        page.chunks()
-            .iter()
-            .all(|chunk| chunk.chunk().anchor.file_occurrence_id.as_str()
-                == "file.lexical-import-capacity"),
-        "every chunk belongs to the fixture file"
-    );
-    assert!(
-        page.symbol_displays()
-            .iter()
-            .flatten()
-            .any(|display| display.qualified_name() == "src/imports.ts::render"),
-        "the page carries the fixture function under its logical path"
-    );
-    assert_eq!(page.imports().len(), 1);
-    assert_eq!(page.imports()[0].module_specifier, "widget-kit");
-    assert_eq!(page.imports()[0].logical_path, "src/imports.ts");
-
-    let vector_and_module_capacity_floor = page
-        .chunk_capacity()
-        .saturating_mul(std::mem::size_of::<ExtractionAdmittedCodeSearchChunkV1>())
-        .saturating_add(
-            page.import_capacity()
-                .saturating_mul(std::mem::size_of::<CodeIndexImportEvidenceV1>()),
-        )
-        .saturating_add(page.imports()[0].module_specifier.capacity());
-    assert!(
-        page.retained_owned_bytes() >= vector_and_module_capacity_floor,
-        "real source page accounting must include its actual vector and string capacities"
     );
 }
 
@@ -2435,23 +1504,6 @@ fn published_generation_validation_is_amortized_per_loaded_generation() {
         PartitionedSealV1::of(&restored).manifest,
         sealed.manifest,
         "a restored generation must reseal to identical bytes"
-    );
-
-    // Repeat exact admission is memoized and must stay byte-identical.
-    let first_admitted = restored
-        .admitted_chunks()
-        .expect("parser-backed exact authority");
-    let second_admitted = restored
-        .admitted_chunks()
-        .expect("repeat exact admission is amortized");
-    assert!(!first_admitted.is_empty());
-    assert_eq!(first_admitted.len(), second_admitted.len());
-    assert!(
-        first_admitted
-            .iter()
-            .zip(second_admitted.iter())
-            .all(|(first, second)| first.chunk() == second.chunk()),
-        "amortized admission must return the same chunks as the first admission"
     );
 }
 
@@ -3335,122 +2387,8 @@ fn partitioned_codec_fixture_with_parent() -> (
 
 // The sealed generation revision is part of the authenticated manifest payload.
 const PARTITIONED_FORMAT_STATE_DIGEST: &str =
-    "sha256:e651eaebb800095c552fa17a561b8ea2cfaf597584026d992f784970e31c9843";
+    "sha256:11340cdb74bc7b59e5c594a9a77267d0aacb2b857263645b2f55621d699c749d";
 
-#[test]
-fn admitted_partitioned_source_refuses_before_decode_and_releases_parse_workspace() {
-    let refused = SealedGenerationFileWindowsV1::open_admitted(b"not a JSON manifest", &mut |_| {
-        Err(CodeIndexProductionErrorV1::Publication(
-            CodeIndexPublicationStoreErrorV1::ResidentMemoryRefused(
-                "fixture manifest admission".to_owned(),
-            ),
-        ))
-    })
-    .expect_err("admission must refuse before the decoder examines the input");
-    assert!(matches!(
-        refused,
-        CodeIndexProductionErrorV1::Publication(
-            CodeIndexPublicationStoreErrorV1::ResidentMemoryRefused(_)
-        )
-    ));
-
-    let (expected, manifest, packs) = partitioned_codec_fixture();
-    let admission_calls = Cell::new(0_usize);
-    let payload_reads = Cell::new(0_usize);
-    let refused = CodeIndexPublishedGenerationV1::decode_partitioned_sealed(
-        &manifest,
-        &SharedDecodedContentPoolV1::default(),
-        |request, buffer| {
-            payload_reads.set(payload_reads.get() + 1);
-            read_pack_bytes(&packs, request, buffer)
-        },
-        &mut |_| {
-            admission_calls.set(admission_calls.get() + 1);
-            if admission_calls.get() == 1 {
-                // Admit the envelope, then refuse the canonical DTO's first growth.
-                Ok(())
-            } else {
-                Err(CodeIndexProductionErrorV1::Publication(
-                    CodeIndexPublicationStoreErrorV1::ResidentMemoryRefused(
-                        "fixture full manifest growth".to_owned(),
-                    ),
-                ))
-            }
-        },
-    )
-    .expect_err("full restoration must honor manifest admission before reading packs");
-    assert!(matches!(
-        refused,
-        CodeIndexProductionErrorV1::Publication(
-            CodeIndexPublicationStoreErrorV1::ResidentMemoryRefused(reason)
-        ) if reason == "fixture full manifest growth"
-    ));
-    assert_eq!(admission_calls.get(), 2);
-    assert_eq!(payload_reads.get(), 0);
-
-    let admitted_manifest = Cell::new(0_usize);
-    let restored = CodeIndexPublishedGenerationV1::decode_partitioned_sealed(
-        &manifest,
-        &SharedDecodedContentPoolV1::default(),
-        |request, buffer| {
-            assert!(
-                admitted_manifest.get() > 0,
-                "the manifest charge must remain held throughout payload restoration"
-            );
-            payload_reads.set(payload_reads.get() + 1);
-            read_pack_bytes(&packs, request, buffer)
-        },
-        &mut |bytes| {
-            admitted_manifest.set(bytes);
-            Ok(())
-        },
-    )
-    .expect("admitted full restoration succeeds");
-    assert_eq!(
-        restored.manifest().generation_id,
-        expected.manifest().generation_id
-    );
-    assert!(payload_reads.get() > 0);
-    assert!(
-        admitted_manifest.get() > 0,
-        "the caller releases its reservation only after the decoded result returns"
-    );
-
-    let mut required = Vec::new();
-    let source = SealedGenerationFileWindowsV1::open_admitted(&manifest, &mut |bytes| {
-        required.push(bytes);
-        Ok(())
-    })
-    .expect("the admitted canonical source opens");
-    assert_eq!(source.generation_id(), &expected.manifest().generation_id);
-    let retained = required
-        .pop()
-        .expect("the final callback retains the source");
-    assert_eq!(retained, source.retained_bytes());
-    assert!(
-        required
-            .into_iter()
-            .max()
-            .expect("decode is admitted first")
-            > retained
-    );
-
-    let mut largest_read = 0_u64;
-    source
-        .verify_segments(
-            |_, _| false,
-            |request, buffer| {
-                let length = match request {
-                    SealedGenerationSegmentReadV1::Whole { size_bytes, .. } => size_bytes,
-                    SealedGenerationSegmentReadV1::Range { length, .. } => length,
-                };
-                largest_read = largest_read.max(length);
-                read_pack_bytes(&packs, request, buffer)
-            },
-        )
-        .expect("the same parsed source authenticates its physical and logical payloads");
-    assert!(largest_read > 0 && largest_read <= source.verification_scratch_bytes() as u64);
-}
 const PARTITIONED_FORMAT_SEGMENTS: &[(&str, u64)] = &[
     (
         "sha256:f0bfe1219a96988b1df0bd2dd4417fda2216efcf702d4d2171785f36052c7adf",
@@ -3503,46 +2441,6 @@ const PARTITIONED_FORMAT_SEGMENTS: &[(&str, u64)] = &[
     (
         "sha256:0577aab9a395d9f301e2c8cb18e2e4a3136b72803ee07dc7af56dc63a1a8b540",
         1_858,
-    ),
-    (
-        "sha256:d9a3da7c730fc4958e219d5e7921b645f7e6731c6ce9d22dc9f3f622fe768ea1",
-        3_984,
-    ),
-    (
-        "sha256:0a5746563e2465439f54069e2dccc4972170d206bd5420a8955a3ebb863e9a51",
-        1_329,
-    ),
-    (
-        "sha256:273097cb57adc4f92277d3e1238825105adf9a23bd4494a43d5cda0bee510e51",
-        1_338,
-    ),
-    (
-        "sha256:40e0101a2244ae4d1a6232d909356b8577bb3606b95575dee2639fd65eb6213e",
-        1_338,
-    ),
-    (
-        "sha256:82df89e24eb0771ca1c6c31d05c262d1b971356e2ab26bf876eefc1c501edca8",
-        1_338,
-    ),
-    (
-        "sha256:84ad00e4dd24d6f67d4a2fa8379aefdeaf94c5fe3b525d7e4e0048e4e9ac700b",
-        1_338,
-    ),
-    (
-        "sha256:ffe8998ec315fd8954d2f0e5c05f56e6e5403afbb7c2a02882a60a9ffd3dcce2",
-        1_338,
-    ),
-    (
-        "sha256:f4ccf95c125276ed143d69c9d478f91ceb4107d8fb5c8bb1801cda81d8e4eaf1",
-        1_338,
-    ),
-    (
-        "sha256:a45cee5d0ac5b5e2da64db826421b5b414d7c96a75a18f68b71dc1a9fcbc2f04",
-        1_338,
-    ),
-    (
-        "sha256:e303343adb9c31758c787fe148e8e88cff01d183e26650d682a7013dbd042187",
-        1_370,
     ),
     (
         "sha256:4ae2068fdf1dc444f1c34af2f270d0ce1313e6acef3a4c4cc2e797469796be7a",
@@ -3625,7 +2523,6 @@ fn partitioned_file_segments_omit_the_identities_they_determine() {
 
 #[test]
 fn partitioned_codec_has_stable_bytes_and_round_trips() {
-    let operation = memory_operation();
     let (expected, parent, manifest, segments) = partitioned_codec_fixture_with_parent();
     let layout = SealedGenerationPackLayoutV1::open(&manifest).expect("canonical pack layout");
     let envelope: serde_json::Value =
@@ -3640,17 +2537,6 @@ fn partitioned_codec_has_stable_bytes_and_round_trips() {
     );
     let identities = CodeIndexPublishedGenerationV1::partitioned_segment_identities(&manifest)
         .expect("partitioned segment identities parse");
-    let graph_page_digests = envelope["generation"]["code_graph_pages"]
-        .as_array()
-        .expect("code graph page descriptors")
-        .iter()
-        .map(|page| {
-            page["page_digest"]
-                .as_str()
-                .expect("code graph page digest")
-                .to_owned()
-        })
-        .collect::<BTreeSet<_>>();
     let index = &envelope["generation"]["resolution_index"];
     let resolution_index_digests = index["definitions"]
         .as_array()
@@ -3853,10 +2739,6 @@ fn partitioned_codec_has_stable_bytes_and_round_trips() {
     )
     .expect("partitioned bytes decode");
     assert!(
-        segment_reads.borrow().is_disjoint(&graph_page_digests),
-        "text decode must leave independently served graph pages untouched"
-    );
-    assert!(
         segment_reads
             .borrow()
             .is_disjoint(&resolution_index_digests),
@@ -3865,14 +2747,12 @@ fn partitioned_codec_has_stable_bytes_and_round_trips() {
     let eagerly_decoded_digests = identities
         .iter()
         .map(|identity| identity.digest.as_str().to_owned())
-        .filter(|digest| {
-            !graph_page_digests.contains(digest) && !resolution_index_digests.contains(digest)
-        })
+        .filter(|digest| !resolution_index_digests.contains(digest))
         .collect::<BTreeSet<_>>();
     assert_eq!(
         *segment_reads.borrow(),
         eagerly_decoded_digests,
-        "decode must read every segment but graph pages and resolution index pages"
+        "decode must read every segment but resolution index pages"
     );
     let largest_file_segment = largest_file_segment.get();
     assert_eq!(
@@ -3904,11 +2784,6 @@ fn partitioned_codec_has_stable_bytes_and_round_trips() {
             && evidence_buffer_capacity.get() <= largest_evidence_page.get().next_power_of_two(),
         "the evidence allocation must be bounded by the largest evidence page"
     );
-    assert_eq!(
-        sealed_clone_bindings(&restored, &operation),
-        sealed_clone_bindings(&expected, &operation),
-        "decode must restore every file's clone bodies"
-    );
     let restored_seal = PartitionedSealV1::of(&restored);
     let expected_seal = PartitionedSealV1::of(&expected);
     assert_eq!(
@@ -3916,16 +2791,6 @@ fn partitioned_codec_has_stable_bytes_and_round_trips() {
         "decode must restore the same typed generation"
     );
 
-    // Segment authentication without decoding, which graph replay verifies a
-    // retained generation through: intact segments verify, and one flipped
-    // byte in any of them is refused. Text decode authenticates only the file
-    // and evidence segments it consumes; graph pages stay lazy and authenticate
-    // when the graph store reads them.
-    let read = |request: SealedGenerationSegmentReadV1<'_>, buffer: &mut Vec<u8>| {
-        read_pack_bytes(&segments, request, buffer)
-    };
-    CodeIndexPublishedGenerationV1::verify_partitioned_sealed(&manifest, |_, _| false, read)
-        .expect("the fixture's own segments must verify against its manifest");
     for (corrupted, size_bytes) in PARTITIONED_FORMAT_SEGMENTS {
         let logical_digest = id::<ManifestDigest>(corrupted);
         let physical = layout
@@ -3950,7 +2815,7 @@ fn partitioned_codec_has_stable_bytes_and_round_trips() {
                     ..
                 } => (digest, offset, length),
             };
-            read(request, buffer)?;
+            read_pack_bytes(&segments, request, buffer)?;
             if digest == corrupted_pack
                 && corrupted_offset >= offset
                 && corrupted_offset - offset < length
@@ -3961,24 +2826,14 @@ fn partitioned_codec_has_stable_bytes_and_round_trips() {
             }
             Ok(())
         };
-        assert!(
-            CodeIndexPublishedGenerationV1::verify_partitioned_sealed(
-                &manifest,
-                |_, _| false,
-                flip
-            )
-            .is_err(),
-            "one flipped byte in segment {corrupted} must fail authentication"
-        );
         let decoded = CodeIndexPublishedGenerationV1::decode_partitioned_sealed(
             &manifest,
             &SharedDecodedContentPoolV1::default(),
             flip,
             &mut |_| Ok(()),
         );
-        if graph_page_digests.contains(*corrupted) || resolution_index_digests.contains(*corrupted)
-        {
-            decoded.expect("text decode must not read a graph or resolution index page");
+        if resolution_index_digests.contains(*corrupted) {
+            decoded.expect("text decode must not read a resolution index page");
         } else {
             decoded.expect_err("a consumed corrupt segment must fail text decode");
         }
@@ -4078,12 +2933,6 @@ fn retired_partitioned_revision_is_refused_by_every_manifest_reader() {
         for refusal in [
             CodeIndexPublishedGenerationV1::partitioned_segment_identities(&manifest).err(),
             CodeIndexPublishedGenerationV1::partitioned_text_metadata(&manifest).err(),
-            CodeIndexPublishedGenerationV1::verify_partitioned_sealed(
-                &manifest,
-                |_, _| false,
-                read,
-            )
-            .err(),
             CodeIndexPublishedGenerationV1::decode_partitioned_sealed(
                 &manifest,
                 &SharedDecodedContentPoolV1::default(),
@@ -4111,16 +2960,6 @@ fn retired_partitioned_revision_is_refused_by_every_manifest_reader() {
             segment_reads.get(),
             0,
             "a retired manifest revision must be refused before any segment read"
-        );
-
-        // Retention's projection abstains instead, so the sweep that would
-        // reclaim this generation's now-unreferenced segments still runs.
-        assert_eq!(
-            CodeIndexPublishedGenerationV1::partitioned_pack_identities_from_reader(
-                manifest.as_slice(),
-            )
-            .expect("retention reader projects a retired manifest"),
-            None,
         );
     }
 }
@@ -4203,12 +3042,6 @@ fn a_retired_parent_manifest_yields_no_reuse_instead_of_refusing_the_child() {
         "a child that inherits from its parent addresses more than one pack"
     );
 
-    CodeIndexPublishedGenerationV1::verify_partitioned_sealed(
-        &sealed.manifest,
-        |_, _| false,
-        |request, buffer| sealed.read_pack(request, buffer),
-    )
-    .expect("a child encoded without reuse must be self-sufficient");
     assert_eq!(
         sealed
             .restore(&sealed.manifest)
@@ -4219,27 +3052,16 @@ fn a_retired_parent_manifest_yields_no_reuse_instead_of_refusing_the_child() {
     );
 }
 
-/// Both public descriptor readers share one layout validator, so every
-/// malformed descriptor mutation, including a descriptor without a page
-/// table, must be refused by both. Only the outer authentication differs:
-/// the full reader verifies the state digest itself, the retention
-/// projection leaves that to its caller.
+/// The descriptor reader authenticates the manifest and validates its layout.
 #[test]
-fn partitioned_descriptor_readers_share_validation_without_sharing_authentication() {
+fn the_partitioned_descriptor_reader_refuses_malformed_or_unauthenticated_manifests() {
     let (_, manifest, _) = partitioned_codec_fixture();
-    let authenticated = CodeIndexPublishedGenerationV1::partitioned_pack_identities(&manifest)
+    CodeIndexPublishedGenerationV1::partitioned_pack_identities(&manifest)
         .expect("authenticate current manifest");
-    assert_eq!(
-        CodeIndexPublishedGenerationV1::partitioned_pack_identities_from_reader(
-            manifest.as_slice(),
-        )
-        .expect("read caller-authenticated descriptors"),
-        Some(authenticated.clone()),
-    );
     let original: serde_json::Value = serde_json::from_slice(&manifest).expect("fixture envelope");
 
     // A missing page table is the retired pre-paging descriptor; a current
-    // manifest revision carrying it is malformed for both readers.
+    // manifest revision carrying it is malformed.
     let mut historical = original.clone();
     historical["generation"]["generation_evidence"]
         .as_object_mut()
@@ -4251,14 +3073,6 @@ fn partitioned_descriptor_readers_share_validation_without_sharing_authenticatio
         CodeIndexPublishedGenerationV1::partitioned_pack_identities(&historical_bytes).is_err(),
         "the full reader refuses an unpaged descriptor"
     );
-    assert!(
-        CodeIndexPublishedGenerationV1::partitioned_pack_identities_from_reader(
-            historical_bytes.as_slice(),
-        )
-        .is_err(),
-        "the retention reader refuses an unpaged descriptor"
-    );
-
     for mutation in [
         "empty_pages",
         "null_pages",
@@ -4318,13 +3132,6 @@ fn partitioned_descriptor_readers_share_validation_without_sharing_authenticatio
             CodeIndexPublishedGenerationV1::partitioned_pack_identities(&bytes).is_err(),
             "full reader accepted {mutation}"
         );
-        assert!(
-            CodeIndexPublishedGenerationV1::partitioned_pack_identities_from_reader(
-                bytes.as_slice()
-            )
-            .is_err(),
-            "retention reader accepted {mutation}"
-        );
     }
 
     let mut unauthenticated = original;
@@ -4337,11 +3144,6 @@ fn partitioned_descriptor_readers_share_validation_without_sharing_authenticatio
                 if message == "sealed generation manifest state digest does not match its payload"
         ),
         "an unauthenticated envelope must be refused as a digest mismatch"
-    );
-    assert_eq!(
-        CodeIndexPublishedGenerationV1::partitioned_pack_identities_from_reader(bytes.as_slice())
-            .expect("retention leaves outer authentication to its caller"),
-        Some(authenticated),
     );
 }
 
@@ -4488,8 +3290,7 @@ fn partitioned_encode_publishes_only_the_edited_file_segment() {
                 published_files.push((digest.as_str().to_owned(), bytes.len()));
             }
             SealedGenerationSegmentPublicationV1::FileEvidence { .. }
-            | SealedGenerationSegmentPublicationV1::ResolutionIndex { .. }
-            | SealedGenerationSegmentPublicationV1::CodeGraphPage { .. } => {}
+            | SealedGenerationSegmentPublicationV1::ResolutionIndex { .. } => {}
             SealedGenerationSegmentPublicationV1::GenerationEvidencePage {
                 page_ordinal, ..
             } => {
@@ -4554,254 +3355,6 @@ fn partitioned_encode_publishes_only_the_edited_file_segment() {
     assert_reused_segment_descriptors_stable(&parent_manifest, &child_manifest);
 }
 
-/// The carried-forward file of the increment wedge: several clone bodies whose
-/// sorted-by-id order differs from source order, with `walk_one` above
-/// `MIN_AUTOMATIC_CLONE_BODY_TOKENS_V1` (eligible) and the rest below it
-/// (excluded as too small), so both eligibility classes ride the reused segment.
-const INCREMENT_WEDGE_CARRIED_SOURCE: &str = concat!(
-    "pub fn walk_one(items: &[u32]) -> u32 {\n",
-    "    let mut total = 0;\n",
-    "    for item in items.iter().copied() {\n",
-    "        if item % 2 == 0 { total += item; } else { total += item * 3 + 1; }\n",
-    "    }\n",
-    "    total.wrapping_mul(7).wrapping_add(11)\n",
-    "}\n",
-    "pub fn walk_two(items: &[u32]) -> u32 { items.iter().copied().filter(|i| i % 3 == 0).sum() }\n",
-    "pub fn walk_three(items: &[u32]) -> u32 { items.iter().copied().filter(|i| i % 5 == 0).sum() }\n",
-    "pub fn walk_four(items: &[u32]) -> u32 { items.iter().copied().filter(|i| i % 7 == 0).sum() }\n",
-    "pub fn walk_five(items: &[u32]) -> u32 { items.iter().copied().filter(|i| i % 11 == 0).sum() }\n",
-);
-
-/// The one-edit increment the daemon publishes: one re-extracted file beside
-/// a carried-forward file whose segment the child reuses from the parent.
-fn increment_wedge_request(edited_value: u64, sealed_at: i64) -> CodeIndexBuildRequestV1 {
-    let edited = if edited_value == 1 {
-        "pub fn edited() -> u64 { 1 }\n"
-    } else {
-        "pub fn edited() -> u64 { 2 }\npub fn appended_marker() -> u64 { 1103 }\n"
-    };
-    let sources = [
-        (
-            "file.wedge.carried",
-            "src/carried.rs",
-            INCREMENT_WEDGE_CARRIED_SOURCE,
-        ),
-        ("file.wedge.edited", "src/edited.rs", edited),
-    ];
-    let changed_files = if edited_value == 1 {
-        BTreeSet::new()
-    } else {
-        BTreeSet::from(["src/edited.rs".to_owned()])
-    };
-    partitioned_request(&sources, changed_files, sealed_at)
-}
-
-/// Every clone body occurrence per file path, in the order the file carries
-/// them, read back through the generation's sealed lexical page source.
-fn sealed_clone_bindings(
-    generation: &CodeIndexPublishedGenerationV1,
-    operation: &ResidentMemoryOperationV1,
-) -> BTreeMap<String, Vec<CloneBodyOccurrenceV1>> {
-    let mut source = PartitionedSealV1::of(generation)
-        .lexical_source(64, 1 << 20, operation)
-        .expect("sealed generation opens as a lexical source");
-    let mut read_pack = source
-        .begin_read_pass(&ActiveControl)
-        .expect("begin clone-body read");
-    let mut bindings: BTreeMap<String, Vec<CloneBodyOccurrenceV1>> = BTreeMap::new();
-    loop {
-        match source
-            .next_page(&ActiveControl, read_pack.as_mut())
-            .expect("sealed generation pages")
-        {
-            VerifiedSealedLexicalPageReadV1::Page(page) => {
-                for body in page.clone_bodies() {
-                    bindings
-                        .entry(body.occurrence.path.clone())
-                        .or_default()
-                        .push(body.occurrence.clone());
-                }
-            }
-            VerifiedSealedLexicalPageReadV1::Complete(_) => return bindings,
-        }
-    }
-}
-
-/// The daemon publishes a one-file increment with parent-segment reuse and
-/// then projects its text through `open_partitioned_sealed`, admitting every
-/// restored file under `CodeFileIndexArtifactsV1::validate`. A carried-forward
-/// file's clone bodies must come back through that sealed path bound to the
-/// same file symbols, in the same strict order, with the same payload digests
-/// the in-memory generation published; otherwise the text projection refuses
-/// the generation and the index never serves the edit.
-#[test]
-fn carried_forward_clone_bodies_admit_through_the_reused_sealed_segment() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("increment owner");
-    let parent_request = increment_wedge_request(1, 1_100_000);
-    let parent_operation = parent_request.resident_memory.begin_operation();
-    let parent = owner
-        .build_and_publish(parent_request, &ActiveControl)
-        .expect("parent generation");
-    let parent = store.generation(&parent);
-    let mut encoding_store = MemorySealedPublicationStoreV1::default();
-    let mut parent_file_segments = 0;
-    let (parent_seal, parent_sealed) =
-        publish_fixture_parent(&mut encoding_store, &parent, |publication| {
-            if matches!(
-                publication,
-                SealedGenerationSegmentPublicationV1::File { .. }
-            ) {
-                parent_file_segments += 1;
-            }
-        });
-    let parent_manifest = parent_seal.manifest;
-    assert_eq!(
-        parent_file_segments,
-        parent.snapshot().files.len(),
-        "a parentless encoding publishes every file segment"
-    );
-    let child_request = increment_wedge_request(2, 1_200_000);
-    let child_operation = child_request.resident_memory.begin_operation();
-    let child = owner
-        .build_and_publish(child_request, &ActiveControl)
-        .expect("child generation");
-    let child = store.generation(&child);
-    let mut child_file_segments = 0;
-    let child_seal = encode_fixture_child(
-        &mut encoding_store,
-        &child,
-        Some(&parent_sealed),
-        |publication| {
-            if matches!(
-                publication,
-                SealedGenerationSegmentPublicationV1::File { .. }
-            ) {
-                child_file_segments += 1;
-            }
-        },
-    );
-    let child_manifest = child_seal.manifest;
-    let segments = child_seal.segments;
-    // Counted at the publisher, not inferred from store growth: a re-encoded
-    // carried file hashes to its parent's digest (the encoder writes the
-    // generation as a marker), so only the publication itself proves the
-    // carried file took the `Reused(descriptor)` path this test exercises.
-    let parent_file_digests = file_segment_digests_by_path(&parent_manifest);
-    let child_file_digests = file_segment_digests_by_path(&child_manifest);
-    let replaced_file_segments = child_file_digests
-        .iter()
-        .filter(|(path, digest)| parent_file_digests.get(*path) != Some(*digest))
-        .count();
-    assert_eq!(
-        child_file_segments, replaced_file_segments,
-        "only replaced file segments may be published"
-    );
-    assert_eq!(
-        child_file_digests.get("src/carried.rs"),
-        parent_file_digests.get("src/carried.rs"),
-        "the carried file must keep its parent's content address"
-    );
-    assert_ne!(
-        child_file_digests.get("src/edited.rs"),
-        parent_file_digests.get("src/edited.rs"),
-        "the edited file must replace its parent's content address"
-    );
-
-    let expected = sealed_clone_bindings(&child, &child_operation);
-    let carried = expected
-        .get("src/carried.rs")
-        .expect("carried file is in the child generation");
-    assert!(
-        carried.len() >= 2,
-        "the carried file needs several clone bodies to pin their order: {carried:#?}"
-    );
-    assert!(
-        carried
-            .iter()
-            .any(|body| body.eligibility == CloneBodyEligibilityV1::Eligible),
-        "the carried file needs an eligible clone body: {carried:#?}"
-    );
-    assert!(
-        carried.iter().any(|body| matches!(
-            body.eligibility,
-            CloneBodyEligibilityV1::ExcludedTooSmall { .. }
-        )),
-        "the carried file needs a too-small clone body: {carried:#?}"
-    );
-
-    let envelope: serde_json::Value =
-        serde_json::from_slice(&child_manifest).expect("child manifest JSON");
-    let state_digest = id::<ManifestDigest>(
-        envelope["state_digest"]
-            .as_str()
-            .expect("child state digest"),
-    );
-    let segments = Arc::new(segments);
-    let mut source = VerifiedSealedLexicalPageSourceV1::open_partitioned_sealed(
-        &child_manifest,
-        state_digest,
-        move |_control, _layout| {
-            let segments = Arc::clone(&segments);
-            let read_pack: Box<SealedGenerationPackReadPassV1> =
-                Box::new(move |request, buffer, _control| {
-                    read_pack_bytes(&segments, request, buffer)
-                });
-            Ok(read_pack)
-        },
-        64,
-        1 << 20,
-        &child_operation,
-    )
-    .expect("child manifest opens through the daemon's text projection path");
-    let mut read_pack = source
-        .begin_read_pass(&ActiveControl)
-        .expect("begin carried clone-body read");
-
-    let mut restored: BTreeMap<String, Vec<CloneBodyOccurrenceV1>> = BTreeMap::new();
-    let receipt = loop {
-        match source
-            .next_page(&ActiveControl, read_pack.as_mut())
-            .expect("every carried and re-extracted file admits under sealed validation")
-        {
-            VerifiedSealedLexicalPageReadV1::Page(page) => {
-                for body in page.clone_bodies() {
-                    restored
-                        .entry(body.occurrence.path.clone())
-                        .or_default()
-                        .push(body.occurrence.clone());
-                }
-            }
-            VerifiedSealedLexicalPageReadV1::Complete(receipt) => break receipt,
-        }
-    };
-    let expected_total = expected.values().map(Vec::len).sum::<usize>();
-    assert_eq!(receipt.total_clone_bodies(), expected_total as u64);
-    assert_eq!(
-        restored, expected,
-        "sealed decode must yield the clone binding the in-memory generation published"
-    );
-    // Segment reuse is sound only because a carried-forward file's clone
-    // binding is generation-independent: the parent's segment bytes restore
-    // under the child's manifest to exactly the child's in-memory binding,
-    // which differs from the parent's only in the generation it now serves.
-    let rebound_from_parent = sealed_clone_bindings(&parent, &parent_operation)
-        .remove("src/carried.rs")
-        .expect("carried file is in the parent generation")
-        .into_iter()
-        .map(|mut occurrence| {
-            occurrence.source_generation = child.manifest().generation_id.clone();
-            occurrence.snapshot_digest = child.manifest().snapshot_digest.clone();
-            occurrence
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        &rebound_from_parent, carried,
-        "a carried-forward file keeps its parent clone binding across generations"
-    );
-}
-
 /// A Python suite that is empty or only comments is a missing clone
 /// candidate. Emitting its zero-width span used to fail chunk identity
 /// (`clone_body_empty_span`) and refuse the whole generation (#3401). The
@@ -4822,7 +3375,6 @@ def publish(value):
     request.snapshot.content_identity = content_digest(PYTHON_SOURCE.as_bytes());
     request.captured_files[0].source_bytes = Arc::from(PYTHON_SOURCE.as_bytes());
 
-    let operation = request.resident_memory.begin_operation();
     let generation = applying_owner()
         .build_and_publish(request, &ActiveControl)
         .expect("one empty Python suite must not refuse the generation");
@@ -4840,14 +3392,6 @@ def publish(value):
     assert!(
         names.iter().any(|name| name.ends_with("::publish")),
         "the neighboring function remains a symbol: {names:?}"
-    );
-    let bindings = sealed_clone_bindings(&generation, &operation);
-    assert!(
-        bindings
-            .values()
-            .flatten()
-            .all(|body| !body.body_span.is_empty()),
-        "published clone bodies must stay non-empty: {bindings:?}"
     );
 }
 

@@ -1,24 +1,16 @@
-use std::cell::Cell;
 use std::fs;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
 
-use tracedecay_domain::process_heap::{
-    ProcessAllocatorReleaseV1, collect_calling_thread_allocator_v1, collect_idle_thread_heap_v1,
-    install_process_allocator_release_v1, request_idle_thread_collection_v1,
-};
 use tracedecay_domain::{CodeGenerationId, ProjectId, WorktreeId};
 
 use super::{
     CgroupMemoryCeilingV1, DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1, ProcessResidentMemoryV1,
-    ProcessResidentSampleV1, RESIDENT_MEMORY_CHECKPOINT_SAMPLE_INTERVAL_V1,
-    RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1, ResidentMemoryAdmissionFailureV1,
-    ResidentMemoryComponentIdV1, ResidentMemoryKeyV1, ResidentMemoryPressureStateV1,
+    ProcessResidentSampleV1, RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1,
+    ResidentMemoryAdmissionFailureV1, ResidentMemoryComponentIdV1, ResidentMemoryKeyV1,
     ResidentMemoryPressureV1, cgroup_service_ceiling_bytes, cgroup_v2_memory_ceiling_v1,
-    install_pressure_reclaimer_once, process_admission_reservations_v1,
-    register_process_allocator_pressure_reclaimer_v1, resident_memory_authority_v1,
+    process_admission_reservations_v1, resident_memory_authority_v1,
 };
 
 fn bytes(value: u64) -> NonZeroU64 {
@@ -1321,7 +1313,7 @@ fn cached_process_sample_preserves_raw_rss_without_resampling() {
     assert_eq!(
         reads.load(Ordering::SeqCst),
         sampled_reads,
-        "cached accounting must not resample or run pressure reclaimers"
+        "cached accounting must not resample"
     );
 
     *next_sample.lock().expect("sample lock") = None;
@@ -1828,309 +1820,6 @@ fn measured_pressure_holds_between_watermarks_then_clears_at_the_low_watermark()
     }
 }
 
-#[test]
-fn reaching_the_high_watermark_runs_pressure_reclaimers_with_the_measurement() {
-    let (_authority, pressure) = pressure_authority();
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let callback_seen = Arc::clone(&seen);
-    let _registration = pressure
-        .register_pressure_reclaimer(
-            10,
-            Arc::new(move |request| {
-                callback_seen.lock().expect("call log").push(request);
-                4096
-            }),
-        )
-        .expect("pressure reclaimer registration");
-
-    // Below the watermark nothing is released.
-    pressure.publish_observed_resident_bytes(pressure.low_watermark_bytes());
-    assert!(seen.lock().expect("call log").is_empty());
-
-    let observed = pressure.high_watermark_bytes() + 8192;
-    pressure.publish_observed_resident_bytes(observed);
-    let calls = seen.lock().expect("call log").clone();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].observed_bytes, observed);
-    assert_eq!(calls[0].limit_bytes, PRESSURE_TEST_LIMIT_BYTES);
-    assert_eq!(calls[0].excess_bytes, 8192);
-}
-
-#[test]
-fn post_reclaim_observation_replaces_pressure_state_without_reentering_reclaimers() {
-    let limit = bytes(PRESSURE_TEST_LIMIT_BYTES);
-    let after_reclaim = 1;
-    let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(
-        limit,
-        Arc::new(move || {
-            Some(ProcessResidentSampleV1 {
-                resident_bytes: after_reclaim,
-                unreclaimable_bytes: after_reclaim,
-                swapped_bytes: 0,
-                cgroup_headroom_bytes: None,
-            })
-        }),
-    ));
-    let authority = Arc::new(ProcessResidentMemoryV1::with_pressure(
-        limit,
-        Arc::clone(&pressure),
-    ));
-    let calls = Arc::new(Mutex::new(0_u64));
-    let callback_calls = Arc::clone(&calls);
-    let callback_pressure = Arc::downgrade(&pressure);
-    let _registration = pressure
-        .register_pressure_reclaimer(
-            10,
-            Arc::new(move |_| {
-                *callback_calls.lock().expect("call count") += 1;
-                callback_pressure
-                    .upgrade()
-                    .expect("pressure authority remains live")
-                    .sample_for_checkpoint();
-                4096
-            }),
-        )
-        .expect("pressure reclaimer registration");
-
-    let state = pressure.publish_observed_resident_bytes(pressure.high_watermark_bytes());
-
-    assert_eq!(*calls.lock().expect("call count"), 1);
-    assert_eq!(
-        state,
-        ResidentMemoryPressureStateV1::Nominal {
-            observed_bytes: after_reclaim,
-            limit_bytes: PRESSURE_TEST_LIMIT_BYTES,
-            high_watermark_bytes: pressure.high_watermark_bytes(),
-        },
-        "admission must consume the observation measured after reclaim"
-    );
-    authority
-        .reserve(
-            key("project-a", "worktree-a", "generation-a", "canonical"),
-            growth_request(),
-        )
-        .expect("post-reclaim nominal RSS must immediately re-admit growth");
-}
-
-#[test]
-fn dropped_pressure_reclaimer_registration_is_not_called() {
-    let (_authority, pressure) = pressure_authority();
-    let calls = Arc::new(Mutex::new(0_u64));
-    let callback_calls = Arc::clone(&calls);
-    let registration = pressure
-        .register_pressure_reclaimer(
-            10,
-            Arc::new(move |_| {
-                *callback_calls.lock().expect("call count") += 1;
-                0
-            }),
-        )
-        .expect("pressure reclaimer registration");
-    drop(registration);
-
-    pressure.publish_observed_resident_bytes(pressure.high_watermark_bytes());
-    assert_eq!(*calls.lock().expect("call count"), 0);
-}
-
-#[test]
-fn allocator_trim_reclaimer_runs_under_pressure_and_reports_only_measured_release() {
-    let order = Arc::new(Mutex::new(Vec::new()));
-    let sample_order = Arc::clone(&order);
-    let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(
-        bytes(PRESSURE_TEST_LIMIT_BYTES),
-        Arc::new(move || {
-            sample_order.lock().expect("order").push("resample");
-            None
-        }),
-    ));
-    let state_order = Arc::clone(&order);
-    let _state = pressure
-        .register_pressure_reclaimer(
-            10,
-            Arc::new(move |_| {
-                state_order.lock().expect("order").push("state");
-                0
-            }),
-        )
-        .expect("state reclaimer registration");
-    let _trim = register_process_allocator_pressure_reclaimer_v1(&pressure)
-        .expect("allocator trim registration");
-
-    // Below the high watermark the trim never runs: freed pages are only
-    // returned once measured RSS threatens admission.
-    pressure.publish_observed_resident_bytes(pressure.low_watermark_bytes());
-    assert!(order.lock().expect("order").is_empty());
-
-    pressure.publish_observed_resident_bytes(pressure.high_watermark_bytes());
-    assert_eq!(
-        order.lock().expect("order").as_slice(),
-        ["state", "resample"]
-    );
-
-    let trim = super::release_process_allocator_memory_v1();
-    // A trim can only claim bytes the kernel surface measured on both sides.
-    match (trim.before_bytes, trim.after_bytes) {
-        (Some(before), Some(after)) => {
-            assert_eq!(trim.released_bytes(), before.saturating_sub(after));
-        }
-        _ => assert_eq!(trim.released_bytes(), 0),
-    }
-}
-
-#[test]
-fn allocator_trim_readmits_growth_when_memory_recovers_inside_checkpoint_throttle() {
-    let limit = bytes(PRESSURE_TEST_LIMIT_BYTES);
-    let measured = Arc::new(AtomicU64::new(PRESSURE_TEST_LIMIT_BYTES));
-    let sampled = Arc::clone(&measured);
-    let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(
-        limit,
-        Arc::new(move || {
-            let observed = sampled.load(Ordering::Acquire);
-            Some(ProcessResidentSampleV1 {
-                resident_bytes: observed,
-                unreclaimable_bytes: observed,
-                swapped_bytes: 0,
-                cgroup_headroom_bytes: None,
-            })
-        }),
-    ));
-    let authority = Arc::new(ProcessResidentMemoryV1::with_pressure(
-        limit,
-        Arc::clone(&pressure),
-    ));
-    let _trim = register_process_allocator_pressure_reclaimer_v1(&pressure)
-        .expect("allocator trim registration");
-    let owner = key("project-a", "worktree-a", "generation-a", "canonical");
-
-    pressure.sample_for_checkpoint();
-    let refused = authority
-        .reserve(owner.clone(), growth_request())
-        .expect_err("a process at its limit refuses growth");
-    assert!(refused.is_observed_over_budget());
-
-    measured.store(64 * 1024 * 1024, Ordering::Release);
-    pressure.publish_observed_resident_bytes(PRESSURE_TEST_LIMIT_BYTES);
-
-    let _admitted = authority
-        .reserve(owner, growth_request())
-        .expect("growth is admitted once the trim measures recovered memory");
-    assert_eq!(authority.snapshot().used_bytes, 16 * 1024 * 1024);
-}
-
-#[test]
-fn process_pressure_reclaimer_installation_retains_one_registration() {
-    let (_authority, pressure) = pressure_authority();
-    let registration = OnceLock::new();
-    let calls = Arc::new(AtomicU64::new(0));
-    let register = || {
-        let calls = Arc::clone(&calls);
-        pressure.register_pressure_reclaimer(
-            10,
-            Arc::new(move |_| {
-                calls.fetch_add(1, Ordering::Relaxed);
-                0
-            }),
-        )
-    };
-
-    assert_eq!(
-        install_pressure_reclaimer_once(&registration, register),
-        Ok(true)
-    );
-    assert_eq!(
-        install_pressure_reclaimer_once(&registration, register),
-        Ok(false)
-    );
-    pressure.publish_observed_resident_bytes(pressure.high_watermark_bytes());
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
-}
-
-#[test]
-fn process_pressure_reclaimer_installation_preserves_registration_failure() {
-    let pressure = Arc::new(ResidentMemoryPressureV1::new(bytes(
-        PRESSURE_TEST_LIMIT_BYTES,
-    )));
-    pressure.lock_state().next_sequence = u64::MAX;
-    let registration = OnceLock::new();
-
-    let register = || register_process_allocator_pressure_reclaimer_v1(&pressure);
-    let failure = install_pressure_reclaimer_once(&registration, register)
-        .expect_err("sequence exhaustion must not report an installed reclaimer");
-
-    assert_eq!(failure, super::ResidentMemoryPressureRegistrationFailureV1);
-    pressure.lock_state().next_sequence = 0;
-    assert_eq!(
-        install_pressure_reclaimer_once(&registration, register)
-            .expect_err("a stored registration failure must remain truthful"),
-        failure
-    );
-}
-
-#[test]
-fn psi_some_avg10_reads_the_memory_stall_share() {
-    let pressure = "some avg10=12.50 avg60=3.10 avg300=0.80 total=123456\n\
-                    full avg10=4.00 avg60=1.00 avg300=0.20 total=45678\n";
-    assert_eq!(super::psi_some_avg10_v1(pressure), Some(12.5));
-    assert_eq!(
-        super::psi_some_avg10_v1("full avg10=4.00 avg60=1.00\n"),
-        None
-    );
-}
-
-thread_local! {
-    static INSTALLED_RELEASES: Cell<usize> = const { Cell::new(0) };
-    static INSTALLED_THREAD_COLLECTS: Cell<usize> = const { Cell::new(0) };
-}
-
-fn count_installed_release() {
-    INSTALLED_RELEASES.with(|count| count.set(count.get() + 1));
-}
-
-fn count_installed_thread_collect() {
-    INSTALLED_THREAD_COLLECTS.with(|count| count.set(count.get() + 1));
-}
-
-const COUNTING_RELEASE: ProcessAllocatorReleaseV1 = ProcessAllocatorReleaseV1 {
-    release: count_installed_release,
-    collect_calling_thread: count_installed_thread_collect,
-};
-
-/// The allocator the composition root installed is released: glibc's
-/// `malloc_trim` alone returns nothing from mimalloc's pages. The process
-/// release and the calling-thread collection each run their own installed
-/// call. Installation happens once; a second is refused.
-#[test]
-fn allocator_release_runs_the_installed_allocator_release() {
-    install_process_allocator_release_v1(COUNTING_RELEASE).expect("first installation");
-    let (releases, collects) = (
-        INSTALLED_RELEASES.with(Cell::get),
-        INSTALLED_THREAD_COLLECTS.with(Cell::get),
-    );
-    let trim = super::release_process_allocator_memory_v1();
-    assert_eq!(INSTALLED_RELEASES.with(Cell::get), releases + 1);
-    assert_eq!(INSTALLED_THREAD_COLLECTS.with(Cell::get), collects);
-    assert!(trim.trimmed);
-    collect_calling_thread_allocator_v1();
-    assert_eq!(INSTALLED_RELEASES.with(Cell::get), releases + 1);
-    assert_eq!(INSTALLED_THREAD_COLLECTS.with(Cell::get), collects + 1);
-    assert_eq!(
-        install_process_allocator_release_v1(COUNTING_RELEASE),
-        Err("the process allocator release is already installed".to_owned())
-    );
-
-    // An idle long-lived thread collects once per sampler request: never
-    // before one, once after it, and not again until the next request.
-    collect_idle_thread_heap_v1();
-    assert_eq!(INSTALLED_THREAD_COLLECTS.with(Cell::get), collects + 1);
-    request_idle_thread_collection_v1();
-    collect_idle_thread_heap_v1();
-    collect_idle_thread_heap_v1();
-    assert_eq!(INSTALLED_THREAD_COLLECTS.with(Cell::get), collects + 2);
-    request_idle_thread_collection_v1();
-    collect_idle_thread_heap_v1();
-    assert_eq!(INSTALLED_THREAD_COLLECTS.with(Cell::get), collects + 3);
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn process_status_splits_clean_file_pages_from_unreclaimable_bytes() {
@@ -2449,52 +2138,6 @@ fn admission_counts_swapped_anonymous_pages() {
     );
 }
 
-/// A checkpoint polled from a per-row loop reads the process at most once per
-/// interval: a sealed graph build that sampled `/proc` and the cgroup files on
-/// every row spent its whole budget in those reads (#2505). Once the interval
-/// has passed, the next checkpoint reads a fresh sample and sees the growth.
-#[test]
-fn checkpoints_read_the_process_once_per_interval_and_then_see_growth() {
-    let limit = bytes(1024 * 1024 * 1024);
-    let reads = Arc::new(AtomicU64::new(0));
-    let observed = Arc::new(AtomicU64::new(1));
-    let (counted, bytes_now) = (Arc::clone(&reads), Arc::clone(&observed));
-    let pressure = ResidentMemoryPressureV1::with_sampler(
-        limit,
-        Arc::new(move || {
-            counted.fetch_add(1, Ordering::AcqRel);
-            let resident = bytes_now.load(Ordering::Acquire);
-            Some(ProcessResidentSampleV1 {
-                resident_bytes: resident,
-                unreclaimable_bytes: resident,
-                swapped_bytes: 0,
-                cgroup_headroom_bytes: None,
-            })
-        }),
-    );
-
-    let started = Instant::now();
-    for _ in 0..200_000 {
-        assert!(!pressure.sample_for_checkpoint().is_over_budget());
-    }
-    let elapsed = started.elapsed();
-    let reads_taken = reads.load(Ordering::Acquire);
-    let ceiling =
-        1 + elapsed.as_micros() / RESIDENT_MEMORY_CHECKPOINT_SAMPLE_INTERVAL_V1.as_micros();
-    assert!(
-        u128::from(reads_taken) <= ceiling,
-        "200000 checkpoints in {elapsed:?} read the process {reads_taken} times; at most {ceiling} fit the interval"
-    );
-
-    observed.store(limit.get(), Ordering::Release);
-    std::thread::sleep(RESIDENT_MEMORY_CHECKPOINT_SAMPLE_INTERVAL_V1);
-    assert!(
-        pressure.sample_for_checkpoint().is_over_budget(),
-        "a checkpoint past the interval must read the grown process"
-    );
-    assert_eq!(reads.load(Ordering::Acquire), reads_taken + 1);
-}
-
 /// Every admission sizes from one view: the ceiling less the larger of the
 /// ledger and the measured process, and nothing while the pressure latch
 /// holds, so a width planned from it is one admission accepts.
@@ -2560,56 +2203,6 @@ fn headroom_is_the_ceiling_less_the_larger_of_ledger_and_measurement() {
         "the latch holds until the low watermark"
     );
     drop((charged, in_flight));
-}
-
-#[test]
-fn allocator_reclaim_preserves_cgroup_pressure_until_sample_recovers() {
-    let limit = bytes(1024 * 1024 * 1024 * 1024);
-    let sample = Arc::new(Mutex::new(ProcessResidentSampleV1 {
-        resident_bytes: 1,
-        unreclaimable_bytes: 1,
-        swapped_bytes: 0,
-        cgroup_headroom_bytes: Some(0),
-    }));
-    let sampled = Arc::clone(&sample);
-    let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(
-        limit,
-        Arc::new(move || Some(*sampled.lock().expect("sample"))),
-    ));
-    let _reclaimer = register_process_allocator_pressure_reclaimer_v1(&pressure)
-        .expect("register allocator reclaimer");
-    let authority = Arc::new(ProcessResidentMemoryV1::with_pressure(
-        limit,
-        Arc::clone(&pressure),
-    ));
-
-    assert_eq!(pressure.measure_admission_bytes(), limit.get());
-    assert!(matches!(
-        pressure.state(),
-        ResidentMemoryPressureStateV1::OverBudget { .. }
-    ));
-    assert!(matches!(
-        authority.reserve(
-            key("project", "worktree", "generation", "graph"),
-            growth_request()
-        ),
-        Err(ResidentMemoryAdmissionFailureV1::ObservedOverBudget { .. })
-    ));
-
-    sample.lock().expect("sample").cgroup_headroom_bytes = Some(limit.get() - 1);
-    assert_eq!(pressure.measure_admission_bytes(), 1);
-    assert!(matches!(
-        pressure.state(),
-        ResidentMemoryPressureStateV1::Nominal { .. }
-    ));
-    assert!(
-        authority
-            .reserve(
-                key("project", "worktree", "generation", "graph"),
-                growth_request()
-            )
-            .is_ok()
-    );
 }
 
 #[test]

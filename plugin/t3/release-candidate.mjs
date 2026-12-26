@@ -4,15 +4,12 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { boundedFile, companionManifest, companionName, maxFileBytes, maxMetadataBytes, mergeDistributions,
   pinnedVariants, publish, sha256, stagingPrefix, targetKey } from './distribution.mjs';
-import { advertisedTargets, checkedPin, npmRegistry, openPackages, packPackages } from './companion-release.mjs';
+import { advertisedTargets, checkedPin, matches, npmRegistry, openPackages, packPackages, pinShape } from './companion-release.mjs';
 import { requireQualified } from './qualification.mjs';
 
-const shaPattern = /^[a-f0-9]{64}$/;
-const revisionPattern = /^[a-f0-9]{40}$/;
+const { releaseId: releasePattern, traceDecayRevision: revisionPattern, companionSha256: shaPattern } = pinShape;
 const positiveIntegerPattern = /^[1-9][0-9]*$/;
 const versionPattern = /^\d+\.\d+\.\d+$/;
-const releasePattern = /^tracedecay-v[1-9][0-9]*$/;
-const matches = (value, pattern) => typeof value === 'string' && pattern.test(value);
 const metadata = async file => JSON.parse(await boundedFile(file, maxMetadataBytes));
 const pinAt = async directory => (await boundedFile(join(directory, 'manifest.sha256'), 65)).toString().trim();
 const same = (a, b) => canonicalArtifactJson(a) === canonicalArtifactJson(b);

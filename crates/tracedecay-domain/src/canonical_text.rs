@@ -43,24 +43,6 @@ pub fn is_lowercase_hex(value: &str, length: usize) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// An algorithm tag such as `"sha256:"` followed by lowercase hex of exactly
-/// `length` characters. The tag must include its separator.
-#[must_use]
-pub fn is_tagged_lowercase_hex(value: &str, tag: &str, length: usize) -> bool {
-    value
-        .strip_prefix(tag)
-        .is_some_and(|encoded| is_lowercase_hex(encoded, length))
-}
-
-/// A native Git object id: lowercase hex at SHA-1 (40) or SHA-256 (64) width.
-///
-/// Git object ids are the one identity in these contracts that is legitimately
-/// two widths, so the pair is stated once here rather than at each validator.
-#[must_use]
-pub fn is_git_object_id(value: &str) -> bool {
-    is_lowercase_hex(value, 40) || is_lowercase_hex(value, 64)
-}
-
 /// Lowercase hex encoding of `bytes`, the inverse of [`is_lowercase_hex`].
 #[must_use]
 pub fn encode_lowercase_hex(bytes: &[u8]) -> String {
@@ -88,38 +70,11 @@ pub const fn default_true() -> bool {
     true
 }
 
-/// Length-prefixed SHA-256 over a domain separator and an ordered list of
-/// parts, encoded as lowercase hex.
-///
-/// Every frame, the domain tag included, is preceded by its big-endian
-/// `u64` byte length, so no two different splits of the same concatenated
-/// bytes can collide. This is an identity primitive: derived ids already
-/// written to disk depend on the exact framing, so the byte layout must never
-/// change.
-#[must_use]
-pub fn canonical_framed_sha256(domain: &[u8], parts: &[&[u8]]) -> String {
-    encode_lowercase_hex(&canonical_framed_sha256_bytes(domain, parts))
-}
-
 /// Lowercase-hex SHA-256 of `bytes`, the one digest-to-text encoding every
 /// surface shares, so no call site re-rolls its own nibble table.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     encode_lowercase_hex(&Sha256::digest(bytes))
-}
-
-/// [`canonical_framed_sha256`] returning the raw 32 digest bytes for callers
-/// that derive fixed-length key material instead of a textual identity.
-#[must_use]
-pub fn canonical_framed_sha256_bytes(domain: &[u8], parts: &[&[u8]]) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update((domain.len() as u64).to_be_bytes());
-    hasher.update(domain);
-    for part in parts {
-        hasher.update((part.len() as u64).to_be_bytes());
-        hasher.update(part);
-    }
-    hasher.finalize().into()
 }
 
 /// Canonical bounded string that reports an empty value distinctly from a
@@ -150,29 +105,6 @@ pub fn sha256_hex_suffix(value: &str) -> Option<&str> {
     value.strip_prefix("sha256:")
 }
 
-/// First eight bytes of a SHA-256 digest as a non-negative integer.
-///
-/// Lexical artifact row ids and clone fingerprints both need a value that
-/// fits in a signed 64-bit integer, so the high bit is cleared. `digest`
-/// must be at least eight bytes; a full SHA-256 digest is 32.
-#[must_use]
-pub fn nonnegative_sha256_prefix(digest: &[u8]) -> u64 {
-    let mut prefix = [0_u8; 8];
-    prefix.copy_from_slice(&digest[..8]);
-    u64::from_be_bytes(prefix) & i64::MAX as u64
-}
-
-/// The first 16 bytes of the SHA-256 digest of `bytes`, byte-exact.
-///
-/// Hook envelope identities derive fixed-width keys from raw path bytes, so
-/// this returns the digest prefix itself rather than any framed encoding.
-#[must_use]
-pub fn sha256_prefix16(bytes: &[u8]) -> [u8; 16] {
-    let mut prefix = [0_u8; 16];
-    prefix.copy_from_slice(&Sha256::digest(bytes)[..16]);
-    prefix
-}
-
 /// The hex body of a `sha256:`-tagged digest, without the algorithm tag.
 ///
 /// Identities that embed a digest under their own namespace all need the
@@ -183,18 +115,6 @@ pub(crate) fn sha256_hex_body<'a>(
     field: &'static str,
 ) -> Result<&'a str, DomainError> {
     sha256_hex_suffix(value).ok_or(DomainError::NonCanonical { field })
-}
-
-/// A native Git object id, rejected as non-canonical at any other shape.
-///
-/// This is the shared body behind the identically-specified per-module Git
-/// object-id validators (repository state, retrieval anchors).
-pub(crate) fn validate_git_object_id(value: &str, field: &'static str) -> Result<(), DomainError> {
-    if is_git_object_id(value) {
-        Ok(())
-    } else {
-        Err(DomainError::NonCanonical { field })
-    }
 }
 
 /// Canonical bounded string that reports every rejection, empty included, as
@@ -395,56 +315,6 @@ mod tests {
         }
     }
 
-    /// Encoding and the acceptance predicate are inverses: every digest the
-    /// encoder produces is one the validators accept.
-    #[test]
-    fn encoded_digests_satisfy_the_predicate() {
-        let digest = [0xabu8; 32];
-        assert!(is_lowercase_hex(&encode_lowercase_hex(&digest), 64));
-        assert!(is_tagged_lowercase_hex(
-            &encode_tagged_lowercase_hex("sha256:", &digest),
-            "sha256:",
-            64
-        ));
-    }
-
-    /// The Git object-id predicate is the exact conjunction the per-module
-    /// copies spelled out, including both accepted widths.
-    #[test]
-    fn git_object_id_matches_the_inlined_conjunction() {
-        for value in [
-            "",
-            &"a".repeat(39),
-            &"a".repeat(40),
-            &"a".repeat(41),
-            &"a".repeat(63),
-            &"a".repeat(64),
-            &"a".repeat(65),
-            &"A".repeat(40),
-            &"g".repeat(40),
-            &"0".repeat(64),
-        ] {
-            let inlined = matches!(value.len(), 40 | 64)
-                && value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
-            assert_eq!(
-                is_git_object_id(value),
-                inlined,
-                "git object id predicate diverged for {value:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn tagged_hex_requires_the_exact_tag() {
-        let digest = format!("sha256:{}", "a".repeat(64));
-        assert!(is_tagged_lowercase_hex(&digest, "sha256:", 64));
-        assert!(!is_tagged_lowercase_hex(&digest, "blake3:", 64));
-        assert!(!is_tagged_lowercase_hex(&"a".repeat(64), "sha256:", 64));
-        assert!(!is_tagged_lowercase_hex(&digest, "sha256:", 128));
-    }
-
     #[test]
     fn empty_is_reported_distinctly_only_where_specified() {
         assert_eq!(
@@ -454,34 +324,6 @@ mod tests {
         assert_eq!(
             validate_canonical_identity("", "field"),
             Err(DomainError::NonCanonical { field: "field" })
-        );
-    }
-
-    #[test]
-    fn sha256_prefix16_is_the_raw_digest_prefix() {
-        for bytes in [&b""[..], b"a", b"src/lib.rs", &[0xff_u8; 64]] {
-            let digest = Sha256::digest(bytes);
-            assert_eq!(
-                sha256_prefix16(bytes),
-                digest[..16],
-                "prefix diverged for {bytes:?}"
-            );
-        }
-        assert_eq!(
-            sha256_prefix16(b""),
-            [
-                0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f,
-                0xb9, 0x24,
-            ]
-        );
-    }
-
-    #[test]
-    fn nonnegative_sha256_prefix_clears_the_high_bit() {
-        assert_eq!(nonnegative_sha256_prefix(&[0xff; 32]), i64::MAX as u64);
-        assert_eq!(
-            nonnegative_sha256_prefix(&[0x01, 0, 0, 0, 0, 0, 0, 2]),
-            0x0100_0000_0000_0002
         );
     }
 

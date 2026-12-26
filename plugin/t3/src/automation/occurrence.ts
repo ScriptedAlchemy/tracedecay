@@ -1,8 +1,6 @@
 import * as Effect from 'effect/Effect';
 import { AutomationError, type RunRecord } from './contracts.ts';
-import { sha256 } from './receipt.ts';
-
-const framed = (value: string) => Buffer.byteLength(value) + ':' + value;
+import { framed, sha256 } from './receipt.ts';
 
 /**
  * Deterministic run id for one scheduled occurrence. Every process that sees

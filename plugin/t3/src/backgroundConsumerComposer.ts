@@ -1,6 +1,7 @@
 import { COMPOSER_CONTEXT_LABEL_MAX_CHARS } from '@t3tools/contracts';
 import { defineComposerContextCodec, type ComposerContextValue } from '@t3tools/plugin-api/ui';
 import * as Schema from 'effect/Schema';
+import { sha256Hex as digest } from './core/hex.ts';
 import { adoptedRecallCommand, adoptedRecallLimit, readAdoptedDecisions } from './adoption/readDefinition.ts';
 
 export const backgroundComposerPayload = Schema.Struct({
@@ -22,7 +23,6 @@ export function prepareBackgroundComposerContext(payload: BackgroundComposerPayl
   });
 }
 
-const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 const revision = Schema.Int.check(Schema.isGreaterThan(0));
 const selectableId = Schema.String.check(Schema.isPattern(/^[^\s\p{Cc}\p{Cf}]{1,256}$/u));
 const isSelectableId = Schema.is(selectableId);

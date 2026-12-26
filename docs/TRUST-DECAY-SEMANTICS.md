@@ -1,5 +1,10 @@
 # Trust & temporal-decay semantics. Current behavior
 
+> **Retired.** This describes the Rust fact store. It last shipped in
+> [`v1.0.0-beta.141`](https://github.com/ScriptedAlchemy/tracedecay/tree/v1.0.0-beta.141).
+> The crate paths below exist at that tag.
+> [Decision search](../plugin/t3/OWNERSHIP.md) replaces it.
+
 This document describes how a project-memory fact's persisted trust score
 changes, and how temporal decay affects search ranking, against the current
 `crates/tracedecay-runtime-core` implementation.

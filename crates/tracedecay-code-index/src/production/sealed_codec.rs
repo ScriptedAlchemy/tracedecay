@@ -26,7 +26,7 @@ use super::go_satisfaction::go_satisfaction;
 use super::module_resolution::ModuleImportIndexV1;
 use super::*;
 
-/// The partitioned generation manifest revision, which the daemon publishes.
+/// The partitioned generation manifest revision.
 ///
 /// File segments are compact (DEFLATE-compressed, clone token streams
 /// interned, chunk text stored once per file, symbol identities inside the
@@ -61,17 +61,13 @@ use super::*;
 /// for unchanged extents. It writes new extents plus the still-required
 /// extents of any inherited pack folded to keep the pack count bounded.
 /// Revision 26 drops the sanitizer, privacy and sensitivity fields.
-pub const SEALED_GENERATION_FORMAT_REVISION_V1: u32 = 26;
+/// Revision 27 drops the per-file code graph pages.
+pub const SEALED_GENERATION_FORMAT_REVISION_V1: u32 = 27;
 
 /// The typed refusal for a sealed generation this build no longer reads.
 pub fn superseded_sealed_generation_revision(revision: u32) -> CodeIndexProductionErrorV1 {
     CodeIndexProductionErrorV1::SupersededSealedGenerationRevision(revision)
 }
-
-/// The largest sealed generation file readers admit. Two GiB admits real
-/// large-repository generations while keeping decode memory bounded, and the
-/// graph write batch bound is sized to cover it.
-pub const MAX_SEALED_CODE_GENERATION_BYTES_V1: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -139,13 +135,6 @@ impl FileScopeIdentityV1 {
             project_id: manifest.project_id.clone(),
             repository_id: snapshot.repository.clone(),
         }
-    }
-
-    pub(super) fn retained_bytes(&self) -> usize {
-        self.project_id
-            .as_str()
-            .len()
-            .saturating_add(self.repository_id.as_str().len())
     }
 
     pub(super) fn update_content_digest(&self, hasher: &mut Sha256) {
@@ -1232,7 +1221,6 @@ pub(super) fn assemble_published_generation(
         repository_parse_identity,
         ignored_source_roster,
         files,
-        content: Some(content),
         chunks,
         symbols,
         lineage,
@@ -1240,14 +1228,10 @@ pub(super) fn assemble_published_generation(
         edges,
         unresolved_calls,
         edge_abstentions,
-        clone_payloads_reused: 0,
-        clone_payloads_computed: 0,
-        clone_stale_invalidations: 0,
         coverage,
         capability,
         projection,
         validated: OnceLock::new(),
-        admitted: OnceLock::new(),
         attribution: Arc::new(OnceLock::new()),
         attribution_build: Arc::new(Mutex::new(
             tracedecay_domain::ProviderEvaluationStateV1::Indexing,
@@ -1267,20 +1251,6 @@ pub(super) fn assemble_published_generation(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Publishing a sealed generation re-encodes its content as one canonical
-    /// graph write batch, with record payloads JSON-escaped into string
-    /// properties (at most doubling the bytes). A batch bound below that
-    /// expansion turns sealed-admissible generations permanently
-    /// unpublishable: every activation retry exhausts the graph write budget.
-    #[test]
-    fn graph_batch_canonical_bound_covers_sealed_admissible_generations() {
-        assert!(
-            u64::try_from(tracedecay_graph_db::MAX_GRAPH_BATCH_CANONICAL_BYTES)
-                .expect("batch canonical bound fits u64")
-                >= MAX_SEALED_CODE_GENERATION_BYTES_V1.saturating_mul(2)
-        );
-    }
 
     fn span(start_byte: u64, end_byte: u64) -> SourceSpan {
         SourceSpan {

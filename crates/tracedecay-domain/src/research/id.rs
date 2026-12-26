@@ -1,9 +1,7 @@
-use std::collections::BTreeSet;
 use std::fmt;
-use std::ops::Deref;
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::error::DomainError;
 
@@ -133,157 +131,19 @@ validated_string_newtype!(
     schema,
     DomainError,
     validate_canonical_string;
-    EntityId,
-    EntityVersionId,
-    ProviderId,
-    HostInstanceId,
-    SourceStoreId,
-    SourceInstanceId,
-    SessionId,
-    ThreadId,
-    TurnId,
-    MessageId,
-    AgentInstanceId,
-    ToolInvocationId,
-    RunId,
     RepositoryId,
     ProjectId,
     WorktreeId,
-    WorktreeInventorySnapshotId,
-    BranchStackId,
-    BranchStackRevisionId,
-    StackNodeId,
-    NativeIntegrationPreviewId,
-    NativeIntegrationTransactionId,
-    NativeIntegrationApprovalId,
-    StackSignalId,
-    StackDeliveryWatermarkId,
     RefId,
     CommitId,
     TreeId,
-    BlobId,
-    RepositoryCaptureId,
-    ProjectionGenerationId,
-    ObservationId,
-    FactId,
-    FactAssertionId,
-    FactEvidenceId,
-    FactEventId,
-    RetrievalAnchorId,
-    PrivacyDomainId,
-    ShardId,
-    ActorId,
-    SanitizationReceiptId,
     ComponentVersion,
-    CatalogGenerationId,
-    UseCaseId,
-    CapabilityId,
-    ScopeResolutionId,
-    ProvenanceId,
-    StoreAuthorityId,
-    BrainNodeId,
-    BrainId,
 );
 
 digest_id!(
     @schema DomainError, std::convert::identity;
     ManifestDigest,
-    LocatorDigest,
-    AccessPolicyDigest,
-    RegistryManifestDigest,
-    DataVersionDigest,
-    WorkTopologyGenerationRefV1,
 );
-
-/// Monotonic epoch of the writer authority for a shard.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-)]
-#[serde(transparent)]
-pub struct AuthorityEpoch(pub u64);
-
-/// A serialized sequence that is guaranteed to be non-empty and identity-unique.
-///
-/// This helper is intentionally narrow: it exists for the three research contracts
-/// whose anchor lists otherwise repeated identical empty/duplicate validation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NonEmptyUniqueVec<T>(Vec<T>);
-
-impl<T: Ord> NonEmptyUniqueVec<T> {
-    pub fn new(values: Vec<T>, field: &'static str) -> Result<Self, DomainError> {
-        if values.is_empty() {
-            return Err(DomainError::Empty { field });
-        }
-        ensure_unique(values.iter(), field)?;
-        Ok(Self(values))
-    }
-}
-
-impl<T> NonEmptyUniqueVec<T> {
-    pub fn as_slice(&self) -> &[T] {
-        &self.0
-    }
-
-    pub fn iter(&self) -> std::slice::Iter<'_, T> {
-        self.0.iter()
-    }
-}
-
-impl<T> Deref for NonEmptyUniqueVec<T> {
-    type Target = [T];
-
-    fn deref(&self) -> &Self::Target {
-        self.as_slice()
-    }
-}
-
-impl<T: Serialize> Serialize for NonEmptyUniqueVec<T> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        self.0.serialize(serializer)
-    }
-}
-
-impl<'de, T> Deserialize<'de> for NonEmptyUniqueVec<T>
-where
-    T: Deserialize<'de> + Ord,
-{
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        Self::new(
-            Vec::<T>::deserialize(deserializer)?,
-            "non-empty unique collection",
-        )
-        .map_err(serde::de::Error::custom)
-    }
-}
-
-pub(crate) fn ensure_unique<'a, T, I>(values: I, field: &'static str) -> Result<(), DomainError>
-where
-    T: 'a + Ord,
-    I: IntoIterator<Item = &'a T>,
-{
-    let mut seen = BTreeSet::new();
-    if values.into_iter().any(|value| !seen.insert(value)) {
-        return Err(DomainError::DuplicateId { field });
-    }
-    Ok(())
-}
 
 #[cfg(test)]
 mod tests {
@@ -296,10 +156,6 @@ mod tests {
         let blake3 = format!("blake3:{}", "c".repeat(64));
 
         assert!(ManifestDigest::new(&sha256).is_ok());
-        assert!(LocatorDigest::new(&sha256).is_ok());
-        assert!(AccessPolicyDigest::new(&sha256).is_ok());
-        assert!(RegistryManifestDigest::new(&sha256).is_ok());
-        assert!(DataVersionDigest::new(&sha256).is_ok());
         assert_eq!(
             ManifestDigest::new(&sha256)
                 .expect("sha256 digest")

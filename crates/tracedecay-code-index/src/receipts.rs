@@ -92,24 +92,6 @@ pub fn expected_request_digest(
     ))
 }
 
-/// Whether the changed-chunk set requests no projection work: empty
-/// added/changed and deleted partitions (Plan 25: a no-op generation emits
-/// empty `added_or_changed` and `deleted` sets plus an authenticated reused
-/// complement).
-pub fn changeset_is_noop(changes: &ChangedCodeChunkSetV1) -> bool {
-    changes.added_or_changed.is_empty() && changes.deleted.is_empty()
-}
-
-/// Whether a batch receipt proves zero projection work.
-///
-/// Work-free reused chunks are authenticated by the request digest and
-/// represented by `reused_count`; only chunks that required projector work
-/// carry rows. Profile replay arrives pre-expanded (every current chunk in
-/// `added_or_changed`, `reused_count == 0`) and records Applied rows.
-pub fn batch_proves_zero_work(batch: &ProjectionBatchReceiptV1) -> bool {
-    batch.reused_count > 0 && batch.receipts.is_empty()
-}
-
 /// Whether a batch receipt can activate a projection generation (Plan 25:
 /// failed or partial receipt sets remain inspectable but cannot activate).
 pub fn batch_can_activate(batch: &ProjectionBatchReceiptV1) -> bool {
@@ -574,7 +556,6 @@ mod tests {
         );
         verify_batch_receipt(&request, &batch).expect("verification passes");
         assert!(batch_can_activate(&batch));
-        assert!(!batch_proves_zero_work(&batch));
 
         // Idempotent replay: identical request and decisions produce an
         // identical receipt and publication digest.
@@ -609,12 +590,10 @@ mod tests {
                 },
             ],
         );
-        assert!(changeset_is_noop(&changes));
         let request = batch_request(changes);
         let batch = build_batch_receipt(&request, &[]).expect("no-op batch builds");
 
         // Zero work: reused_count covers the set; no affected rows.
-        assert!(batch_proves_zero_work(&batch));
         assert_eq!(batch.reused_count, 2);
         assert!(batch.receipts.is_empty());
         assert!(batch_can_activate(&batch));
@@ -862,7 +841,6 @@ mod tests {
             receipt.operation == ProjectionOperationV1::Added
                 && receipt.outcome == ProjectionOutcomeV1::Applied
         }));
-        assert!(!batch_proves_zero_work(&batch));
         assert!(batch_can_activate(&batch));
         verify_batch_receipt(&request, &batch).expect("verification passes");
 

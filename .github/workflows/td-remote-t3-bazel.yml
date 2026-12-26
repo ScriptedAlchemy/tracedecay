@@ -105,8 +105,8 @@ jobs:
             //crates/tracedecay-process-resources:unit_test
           bazel test --config=ci --test_output=errors \
             --test_filter=production::memory_store::tests //crates/tracedecay-code-index:unit_test
-          # Releases ship this engine, so a dispatched run builds it optimized. Build it last:
-          # later steps read bazel-bin, which follows the latest Bazel command.
+          # Releases ship this engine, so a dispatched run builds it optimized. Build it last.
+          # Later steps read bazel-bin, which follows the latest Bazel command.
           flags=(--config=ci)
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then flags=(--config=dist --config=ci); fi
           bazel build "${flags[@]}" //crates/tracedecay-engine-node:addon
@@ -226,8 +226,7 @@ jobs:
         run: |
           bash .github/tools/remote-canary/node-test.sh \
             plugin/t3/test/*[Rr]eplay*.test.mjs plugin/t3/test/canonicalFeedCoverage.test.mjs \
-            plugin/t3/test/generationModel.test.mjs plugin/t3/test/backgroundConsumerSchedule.test.mjs \
-            plugin/t3/test/modelReviewHost.test.mjs plugin/t3/test/decisionSearch.test.mjs \
+            plugin/t3/test/generationModel.test.mjs plugin/t3/test/modelReviewHost.test.mjs plugin/t3/test/decisionSearch.test.mjs \
             plugin/t3/test/curationAssist.test.mjs plugin/t3/test/curation.test.mjs \
             plugin/t3/test/finalization.test.mjs plugin/t3/test/context.test.mjs \
             plugin/t3/test/contextPolicy.test.mjs plugin/t3/test/deliveryRecovery.test.mjs \

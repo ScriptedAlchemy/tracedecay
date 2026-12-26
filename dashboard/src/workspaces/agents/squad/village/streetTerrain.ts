@@ -12,7 +12,7 @@ import { streetPlanting } from './streetPlanting.ts';
 import { borderDepth, neighbourhoodBorder } from './neighbourhoodGate.ts';
 import { quarterStyle, type Quarter } from './quarter.ts';
 import { surface } from './surfaces.ts';
-import { bandSpan, crossLane, laneIndex, laneKey as siteKey, type LandShape, type Rise } from './worldPlan.ts';
+import { bandSpan, crossLane, laneIndex, siteKey, type LandShape, type Rise } from './worldPlan.ts';
 import { avenueBridge, bridgeHalfSpan, creek, creekCut, creekHalfWidth, creeksBetween, seaFloor, terraceSetback, water } from './streetCreeks.ts';
 
 const span = 2 * laneSpacing;
@@ -130,7 +130,7 @@ type Land = {
   street(column: number, lane: number): Street | undefined;
   /** How many avenues have ground at a lane. */
   columns(lane: number): number;
-  /** Whether a lane without a street is about to get one. */
+  /** Whether a lane has no street yet but will get one. */
   awaited(column: number, lane: number): boolean;
   rise: LandShape['rise'];
 };
@@ -390,8 +390,8 @@ function hillside(parent: T.Group, tile: Tile, seed: number) {
       const left = street && !street.through ? street.left : undefined;
       const crossing = !!land.street(home + 1, lane)?.through;
       const nearby = (lane: number) => !!land.street(home, lane);
-      // Leave the lane bare for a street that is still loading. An orchard there would vanish under it.
-      const awaited = !street && land.awaited(home, lane);
+      // Plant nothing where a street is still loading. The street would replace it.
+      const awaited = land.awaited(home, lane);
       const orchard = !awaited && lane >= mouth + 6 && (!!street || nearby(lane - laneSpacing) || nearby(lane + laneSpacing));
       const fields = !awaited && !orchard && lane >= mouth + laneSpacing;
       if (fields) flowerFields(orchards, planting, lane, start, height, false, crossing);
@@ -453,7 +453,7 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
       }
       return width;
     },
-    awaited: (column, lane) => !!planned.awaited?.has(siteKey(column, lane)),
+    awaited: (column, lane) => !land.street(column, lane) && !!planned.awaited?.has(siteKey(column, lane)),
     rise: (band, column) => column < 1 ? undefined : planned.rise(band, column),
   };
   let current: string | undefined, walker: { index: number; column: number } | undefined;

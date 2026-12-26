@@ -4,7 +4,7 @@ import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Schema from 'effect/Schema';
-import { AutomationError, RunRecord, SummaryUsage, type RunOutcome, type RunTrigger } from './contracts.ts';
+import { AutomationError, decodeUsage, RunRecord, type RunOutcome, type RunTrigger, type SummaryUsage } from './contracts.ts';
 import { openAutomationStore, sql, transactions } from './sqlite.ts';
 
 const maxRecords = 64;
@@ -88,7 +88,6 @@ export const checkAutomationWriter = Effect.gen(function* () {
   if (owner !== null) yield* RunLedger.use(ledger => ledger.checkLease(owner));
 });
 
-const decodeUsage = Schema.decodeUnknownEffect(SummaryUsage, { onExcessProperty: 'error' });
 const decodeRecord = Schema.decodeUnknownEffect(RunRecord);
 
 const fail = (reason: AutomationError['reason']) => Effect.fail(new AutomationError({ reason }));

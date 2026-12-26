@@ -140,29 +140,6 @@ pub enum EdgeAuthorityV1 {
     UnknownUnsupported,
 }
 
-impl EdgeAuthorityV1 {
-    /// The weaker of two authority classes, used when composing graph paths.
-    /// A path preserves its weakest edge authority.
-    pub const fn weakest(self, other: Self) -> Self {
-        if self.rank() <= other.rank() {
-            self
-        } else {
-            other
-        }
-    }
-
-    const fn rank(self) -> u8 {
-        match self {
-            Self::SyntaxExact => 6,
-            Self::NameResolved => 5,
-            Self::CompilerOrLspResolved => 4,
-            Self::DynamicObserved => 3,
-            Self::HeuristicCandidate => 2,
-            Self::UnknownUnsupported => 1,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

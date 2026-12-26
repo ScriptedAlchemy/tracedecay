@@ -14,9 +14,6 @@ use crate::generations::RebuildTriggerV1;
 
 const IGNORED_SOURCE_ROSTER_DIGEST_DOMAIN: &str = "tracedecay.code-index.ignored-source-roster.v1";
 
-pub const MAX_IGNORED_DEPENDENCY_ENTRYPOINT_BYTES_V1: usize =
-    crate::extract::MAX_EXTRACTION_SOURCE_BYTES;
-
 /// One source path that a dirty-worktree capture explicitly admitted
 /// despite ordinary ignore policy.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -179,10 +176,6 @@ impl CodeIndexPublishedGenerationV1 {
 
     pub fn ignored_source_admissions(&self) -> &[CodeIndexIgnoredSourceAdmissionV1] {
         self.ignored_source_roster.admissions()
-    }
-
-    pub fn ignored_source_admissions_digest(&self) -> &ManifestDigest {
-        self.ignored_source_roster.digest()
     }
 }
 

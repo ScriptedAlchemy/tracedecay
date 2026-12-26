@@ -203,38 +203,7 @@ where
     Option::deserialize(deserializer)
 }
 
-/// The complexity counters of a symbol whose bounded walk covered its whole
-/// body. Surfaces obtain this through
-/// [`LineageSymbolRecordV1::exact_complexity`], so a symbol with an incomplete
-/// walk can only ever be rendered as its analysis state, never as a number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ExactComplexityV1 {
-    pub branches: u32,
-    pub loops: u32,
-    pub max_nesting: u32,
-}
-
-impl ExactComplexityV1 {
-    /// `branches + 1`, or `None` when the count does not fit.
-    pub fn cyclomatic(&self) -> Option<u32> {
-        self.branches.checked_add(1)
-    }
-}
-
 impl LineageSymbolRecordV1 {
-    /// The counters as exact facts, or `None` when the bounded walk stopped
-    /// before covering the body and the stored counters are lower bounds.
-    pub fn exact_complexity(&self) -> Option<ExactComplexityV1> {
-        match self.complexity_analysis {
-            ComplexityAnalysisV1::Complete => Some(ExactComplexityV1 {
-                branches: self.branches,
-                loops: self.loops,
-                max_nesting: self.max_nesting,
-            }),
-            ComplexityAnalysisV1::TraversalBudgetExhausted => None,
-        }
-    }
-
     /// The qualified-structure group key: identity minus the same-name
     /// occurrence index.
     fn group_key(&self) -> (&str, &str, &str) {
