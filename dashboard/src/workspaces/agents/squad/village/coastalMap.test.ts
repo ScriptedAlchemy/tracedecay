@@ -66,6 +66,20 @@ it('keeps the same ground under the cursor through zoom in, zoom out and viewpoi
   expectPixel(edge, 240, 690);
 });
 
+it.each([['before', false], ['after', true]] as const)(
+  'opens at the walker when the map is asked for %s the first frame of the street', (_name, drawn) => {
+    const canvas = { clientWidth: width, clientHeight: height, dataset: {}, addEventListener() {} } as unknown as HTMLCanvasElement;
+    const map = coastalMap(canvas, () => {}, () => {}, () => {}, () => {}, () => {});
+    const camera = new T.PerspectiveCamera(50, width / height, .055, 145), door = new T.Vector3(40, 0, 300);
+    const draw = () => map.frame(camera, 'door', 0, true, new Map(), new Map());
+    map.plan(new Map([['square', { at: new T.Vector3(), facing: 0 }], ['door', { at: door, facing: 0 }]]), new Map());
+    map.position(camera, door, false);
+    if (drawn) draw();
+    map.position(camera, door, true);
+    draw();
+    expect(map.viewpoint()).toEqual({ x: 40, y: .9, z: 300, width: 40.5 });
+  });
+
 it('frames recorded gates independently of live positions and returns to the panned map', () => {
   const canvas = { clientWidth: 390, clientHeight: 800, dataset: {}, addEventListener() {} } as unknown as HTMLCanvasElement;
   const map = coastalMap(canvas, () => {}, () => {}, () => {}, () => {}, () => {});
