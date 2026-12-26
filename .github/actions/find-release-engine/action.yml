@@ -1,0 +1,49 @@
+name: Find a release's engine and component list
+description: >
+  Looks for the engine and the list of its Rust components that an earlier run
+  made from the same inputs. A release that finds both needs no Bazel, which
+  otherwise downloads every toolchain and crate again just to list them.
+  Reads build-engine from the release source, like the build does.
+
+outputs:
+  complete:
+    description: Whether both exist, so nothing needs Bazel.
+    value: ${{ steps.engine.outputs.cache-hit == 'true' && steps.scope.outputs.cache-hit == 'true' }}
+  scope:
+    description: The restored component list. Empty if none was found.
+    value: ${{ steps.scope.outputs.cache-hit == 'true' && format('{0}/release-scope/scope.json', runner.temp) || '' }}
+  scope-key:
+    description: Key to save a new list under.
+    value: ${{ steps.key.outputs.scope }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: "26.15.1"
+        package-manager-cache: false
+
+    - name: Name both by their inputs
+      id: key
+      shell: bash
+      run: |
+        set -euo pipefail
+        engine=$(node .github/actions/build-engine/key.mjs "$RUNNER_OS-$RUNNER_ARCH" dist)
+        generator=$(node -p 'require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1])).digest("hex").slice(0, 16)' "$GITHUB_ACTION_PATH/../../../scripts/generate-release-inventory.py")
+        printf 'engine=%s\nscope=%s\n' "$engine" "$engine-scope-$generator" >> "$GITHUB_OUTPUT"
+
+    - name: Look for the engine
+      id: engine
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/tracedecay-engine
+        key: ${{ steps.key.outputs.engine }}
+        lookup-only: true
+
+    - name: Restore the component list
+      id: scope
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/release-scope
+        key: ${{ steps.key.outputs.scope }}
