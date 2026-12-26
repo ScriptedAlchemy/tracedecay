@@ -200,8 +200,9 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     street = capture(camera);
     if (active === overview) return;
     pointers.clear();
-    if (active !== undefined && drawn) {
-      transition = { from: drawn, start: performance.now() };
+    if (active !== undefined) {
+      // The map can be opened before the street has drawn its first frame.
+      if (drawn) transition = { from: drawn, start: performance.now() };
       if (overview) pending = 'walker';
     }
     active = overview;
