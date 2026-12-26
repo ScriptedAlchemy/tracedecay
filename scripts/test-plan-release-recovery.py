@@ -143,14 +143,14 @@ def dashboard_recovery_cases(root: Path, profile: str, native_assets: tuple[str,
 
 def npm_package_cases(root: Path) -> None:
     """npm packages belong to the build of the target that lists them."""
-    targets = [{**TARGETS["include"][0], "npm": ["standalone-linux-x64", "standalone"]},
-               {**TARGETS["include"][1], "npm": ["standalone-win32-x64"]}]
+    targets = [{**TARGETS["include"][0], "npm": ["standalone-linux-x64-gnu", "standalone"]},
+               {**TARGETS["include"][1], "npm": ["standalone-win32-x64-msvc"]}]
     for name in ("targets.json", "execution-targets.json"):
         (root / name).write_text(json.dumps({"include": targets}), encoding="utf-8")
     linux = ("tracedecay-v1.2.3-linux.tar.gz", "tracedecay-v1.2.3-linux.mcpb", "tracedecay-v1.2.3-linux.spdx.json",
-             "tracedecay-standalone-linux-x64-1.2.3.tgz", "tracedecay-standalone-1.2.3.tgz")
+             "tracedecay-standalone-linux-x64-gnu-1.2.3.tgz", "tracedecay-standalone-1.2.3.tgz")
     windows = ("tracedecay-v1.2.3-windows.zip", "tracedecay-v1.2.3-windows.mcpb", "tracedecay-v1.2.3-windows.spdx.json",
-               "tracedecay-standalone-win32-x64-1.2.3.tgz")
+               "tracedecay-standalone-win32-x64-msvc-1.2.3.tgz")
     build_required, matrix, retained = run(root, (*linux, *windows))
     assert (build_required, matrix, retained) == ("false", {"include": []}, sorted((*linux, *windows)))
     for absent in linux[3:]:

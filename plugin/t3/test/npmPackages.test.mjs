@@ -16,7 +16,7 @@ const windows = process.platform === 'win32';
 const npmRoot = process.env.TD_NPM_CLI ? dirname(process.env.TD_NPM_CLI)
   : join(dirname(process.execPath), windows ? 'node_modules/npm/bin' : '../lib/node_modules/npm/bin');
 const main = '@tracedecay/standalone';
-const platform = `${main}-${process.platform}-${process.arch}`;
+const platform = `${main}-${process.platform}-${process.arch}${{ linux: '-gnu', win32: '-msvc' }[process.platform] ?? ''}`;
 const entry = 'plugin/t3/standalone.mjs';
 const later = '99.0.0-beta.1';
 
@@ -162,7 +162,7 @@ npmTest('a missing, foreign or mismatched engine names the problem and the fix',
       join(modules, main, entry), ...args], options));
   };
   await pretend("Object.defineProperty(process, 'platform', { value: 'freebsd' });",
-    /no build for freebsd-.*supports darwin-arm64, linux-arm64, linux-x64, win32-x64/);
+    /no build for freebsd-.*supports darwin-arm64, linux-arm64-gnu, linux-x64-gnu, win32-x64-msvc/);
   await pretend("Object.defineProperty(process, 'platform', { value: 'linux' });"
     + "Object.defineProperty(process, 'arch', { value: 'x64' });"
     + "process.report.getReport = () => ({ header: {} });", /no build for linux-x64 without glibc/);

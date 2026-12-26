@@ -20,14 +20,14 @@ function linuxWithoutGlibc() {
 }
 
 function findApplication() {
-  const target = `${process.platform}-${process.arch}`;
+  const target = `${process.platform}-${process.arch}${{ linux: '-gnu', win32: '-msvc' }[process.platform] ?? ''}`;
   const dependency = `${name}-${target}`;
   const minimum = Number(engines.node.replace('>=', ''));
   if (Number(process.versions.node.split('.')[0]) < minimum)
     throw new Error(`TraceDecay needs Node.js ${minimum} or newer. This is ${process.version}.`);
   if (!Object.hasOwn(optionalDependencies, dependency) || linuxWithoutGlibc()) {
     const targets = Object.keys(optionalDependencies).map(item => item.slice(name.length + 1));
-    throw new Error(`TraceDecay has no build for ${target}${linuxWithoutGlibc() ? ' without glibc' : ''}. `
+    throw new Error(`TraceDecay has no build for ${process.platform}-${process.arch}${linuxWithoutGlibc() ? ' without glibc' : ''}. `
       + `It supports ${targets.join(', ')}. Linux builds need glibc.`);
   }
   let manifest;
