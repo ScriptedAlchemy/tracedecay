@@ -151,7 +151,7 @@ export type ProjectCodeResult = {
         pendingReferences: number;
         relationSemantics: "static-candidates";
         resultLimitReached: boolean;
-        state: "partial" | "stale" | "unavailable";
+        state: "complete" | "partial" | "stale" | "unavailable";
     };
     edges: Array<{
         candidateTargets: Array<string>;
