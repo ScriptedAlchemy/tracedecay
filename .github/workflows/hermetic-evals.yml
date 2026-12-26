@@ -4,14 +4,12 @@ on:
   pull_request:
     types: [labeled]
     paths:
-      - "evals/hermetic/**"
       - "evals/agent_adoption/**"
       - "scripts/lib/portable_process.py"
       - ".github/workflows/hermetic-evals.yml"
   push:
     branches: [master]
     paths:
-      - "evals/hermetic/**"
       - "evals/agent_adoption/**"
       - "scripts/lib/portable_process.py"
       - ".github/workflows/hermetic-evals.yml"
@@ -51,11 +49,9 @@ jobs:
           python3 evals/agent_adoption/run.py --host claude --list
           python3 evals/agent_adoption/run.py --host codex --list
 
-      - name: Run scoring and grading regressions
+      - name: Test installed MCP grading
         run: >-
           bazel test
-          //evals/hermetic:score_test
-          //evals/hermetic:scorecard_test
           //evals/agent_adoption:selftest
           --test_output=errors
       - name: Execute stock-edit oracle regressions

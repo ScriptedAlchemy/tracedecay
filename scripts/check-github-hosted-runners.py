@@ -54,8 +54,6 @@ OWNER_MAC = (
 MAC_JOBS = {
     ("ci.yml", "macos-test"): OWNER_MAC + " || 'macos-26'",
     ("td-remote-t3-bazel.yml", "integration"): OWNER_MAC + " || 'macos-26'",
-    ("incremental-index-benchmark.yml", "compare-releases"):
-        "matrix.target == 'aarch64-macos' && (" + OWNER_MAC + " || 'macos-26') || 'ubuntu-latest'",
     ("t3-companion-rehearsal.yml", "rehearse"):
         "matrix.target == 'darwin-arm64' && " + OWNER_MAC + " || fromJSON(matrix.runner)",
     **{

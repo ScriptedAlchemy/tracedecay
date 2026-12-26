@@ -19,11 +19,6 @@
         },
         {
           "type": "json",
-          "path": "server.json",
-          "jsonpath": "$.version"
-        },
-        {
-          "type": "json",
           "path": "sdks/typescript/package.json",
           "jsonpath": "$.version"
         },

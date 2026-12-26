@@ -131,12 +131,14 @@ Verify the real workload with local fallback and cached results disabled:
 ```sh
 bazel test //scripts:rust_test_environment_probe --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
 bazel test //crates/tracedecay-code-extraction:unit_test --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
-bazel test //crates/tracedecay-query:index_bench_workload --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
+# Linux workers read peak memory from /proc.
+bazel test //crates/tracedecay-code-index:partitioned_codec --test_env=PARTITIONED_CODEC_BENCH_REPLICAS=1 --test_env=PARTITIONED_CODEC_BENCH_WARMUPS=1 --test_env=PARTITIONED_CODEC_BENCH_MEASURED=1 --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
 ```
 
 The first target exercises isolated homes, declared Node, a real Rust Analyzer
-LSP request, and offline compiler tests/doctests; the second compiles and runs the native grammars, and the third
-reads the committed corpus from test runfiles after changing directories.
+LSP request, and offline compiler tests and doctests. The second compiles and
+runs the native grammars. The third checks that the engine can encode and
+reopen the committed benchmark corpus on Linux.
 Use Bazel's execution log or the scheduler's worker metrics to confirm which
 machine executed actions; a remote cache hit alone does not prove execution.
 

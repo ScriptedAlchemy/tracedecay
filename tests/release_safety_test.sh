@@ -21,7 +21,6 @@ release_manifest_path = Path(".release-please-manifest.json")
 release_manifest = json.loads(
     release_manifest_path.read_text(encoding="utf-8")
 )
-server_manifest = json.loads(Path("server.json").read_text(encoding="utf-8"))
 # The repository root is a virtual workspace manifest with no package of its
 # own. The released version is the workspace one every member inherits, and the
 # privacy invariant is carried by the per-member loop below, which now includes
@@ -31,7 +30,6 @@ if "package" in root:
 if (
     root["workspace"]["package"]["version"] != version
     or release_manifest.get(".") != version
-    or server_manifest.get("version") != version
 ):
     raise SystemExit(
         f"release version authorities are not aligned with {release_manifest_path}"
