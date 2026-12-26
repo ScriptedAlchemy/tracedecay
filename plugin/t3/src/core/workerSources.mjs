@@ -5,6 +5,7 @@ import { basename, dirname, extname, join, posix } from 'node:path';
 import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { listNames } from './checkoutListing.mjs';
 import { git } from './git.mjs';
 import { manifestsFor, usesOf } from './nameUses.mjs';
 import { codePath, maxSourceBytes } from './path.ts';
@@ -282,20 +283,16 @@ const exceeds = Effect.fn(function* (root, paths, limit, editorDocuments, known)
   return sizes.reduce((total, size) => total + (size <= maxSourceBytes ? size : 0), 0) > limit.bytes;
 });
 
-/** Listing a large checkout on a busy machine can take over 5 seconds. T3 gives a whole code query 18. */
-const fullListing = { timeoutMs: 10_000 };
-
 export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   root, path, { other, compare = false, partial = false, terms, retained, visiblePaths, placeExtensions, editorDocuments,
     withParser, own, unfinished, api },
 ) {
   const asked = yield* Clock.currentTimeMillis;
   const include = placeExtensions ? name => name === path || placeExtensions.has(placeSuffix(name)) : source;
-  const listing = git(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], fullListing);
   // HEAD comes first, so a branch that changes during the listing shows up in the last check.
   const head = yield* readHead(root);
-  const names = yield* listing;
-  const listed = new Set(names.split('\0').filter(Boolean));
+  const { cached, others } = yield* listNames(root);
+  const listed = new Set([...cached, ...others]);
   for (const [name, document] of editorDocuments ?? []) {
     if (document) listed.add(name);
     else listed.delete(name);
@@ -507,8 +504,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
 const listCheckout = Effect.fn('TraceDecay.listCheckout')(function* (root) {
   // Read before the files are listed and indexed, so the last check of HEAD covers both.
   const head = yield* readHead(root);
-  const [cached, others] = yield* Effect.all([['--cached'], ['--others', '--exclude-standard']].map(which =>
-    Effect.map(git(root, ['ls-files', '-z', ...which], fullListing), text => text.split('\0').filter(Boolean))), { concurrency: 2 });
+  const { cached, others } = yield* listNames(root);
   const plain = names => names.filter(name => logicalPath(name));
   // Git lists another repository in this folder as one name.
   const nested = others.filter(name => name.endsWith('/'));
