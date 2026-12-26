@@ -192,7 +192,7 @@ test('earlier turns that cannot be summarized make room for older ones', options
 test('earlier turns that failed or could not be read come after the untried ones, and stay in reach', options, async t => {
   const app = await projectSummaryHost(t, 'project-retryable', { answer: request =>
     request.beforeDispatch.pipe(Effect.as({ statements: [{ text: 'It cites nothing.', sources: [] }] })) });
-  const streaming = (turn, streaming) => turn.terminal.filter(({ payload }) => payload.type === 'assistant_message' || payload.role === 'assistant')
+  const streaming = (turn, streaming) => turn.terminal.filter(({ payload }) => payload.text === longAnswer)
     .map(event => ({ ...event, id: `${event.id}-${streaming}`, payload: { ...event.payload, streaming } }));
   const offered = Effect.map(app.earlier('a'), ({ total, turns }) => [total, turns.map(({ ordinal }) => ordinal)]);
   const ask = (...ordinals) => Effect.gen(function* () {
@@ -202,17 +202,18 @@ test('earlier turns that failed or could not be read come after the untried ones
   });
   await app.run(Effect.gen(function* () {
     yield* app.start('a');
-    const turns = [];
-    for (const ordinal of [1, 2, 3]) turns.push(yield* app.say('a', ordinal));
+    yield* app.say('a', 1);
+    yield* app.say('a', 2);
+    const turn = yield* app.say('a', 3, { replies: [{ text: 'Preliminary result.' }, { text: longAnswer }] });
     // T3 has not finished writing the answer.
-    yield* app.write(streaming(turns[2], true));
+    yield* app.write(streaming(turn, true));
     yield* app.on();
     yield* app.settle;
     yield* ask(3);
     assert.deepEqual([app.requests, yield* offered], [[], [3, [2, 1, 3]]]);
     yield* ask(2);
     assert.deepEqual([record(app, 'a-2').status, yield* offered], ['skipped', [3, [1, 3, 2]]]);
-    yield* app.write(streaming(turns[2], false));
+    yield* app.write(streaming(turn, false));
     app.script.answer = scripted();
     yield* ask(1, 2, 3);
     assert.deepEqual([published(app), yield* offered], [['a-1', 'a-2', 'a-3'], [0, []]]);

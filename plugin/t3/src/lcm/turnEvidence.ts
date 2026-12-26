@@ -194,6 +194,7 @@ export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function
   const items = new Map<string, MessageItem>();
   let characters = 0;
   let writing = false;
+  let finalAnswer: MessageItem | undefined;
   for (const row of yield* readRows('turn-item', runId, revision)) {
     // A tool call, its output and the model's reasoning are never read past the fields that name their type.
     const json = yield* readRecord('turn-item', row.id, revision, row.characters);
@@ -203,10 +204,17 @@ export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function
     const item = yield* decodeItem(json).pipe(Effect.mapError(parseError));
     if (item.id !== row.id || item.runId !== runId || item.threadId !== scope.threadId ||
         (item.type !== 'user_message' && item.type !== 'assistant_message') || items.has(item.messageId)) return yield* parseError();
-    writing ||= (item.type === 'assistant_message' && item.streaming) || ['idle', 'pending', 'running', 'waiting'].includes(item.status);
-    // Progress between tool calls is not an answer, and a cut prompt never reached the agent in full.
-    if (item.status === 'completed' && item.parentItemId === null && item.deferredWork === undefined && (item.type === 'user_message' ? !item.restartCut
-      : !item.streaming && item.delivery === undefined && (item.phase === undefined || item.phase === 'final_answer'))) items.set(item.messageId, item);
+    if (item.parentItemId !== null || item.deferredWork !== undefined) continue;
+    if (item.type === 'assistant_message') {
+      if (item.delivery !== undefined || (item.phase !== undefined && item.phase !== 'final_answer')) continue;
+      if (!finalAnswer || item.ordinal > finalAnswer.ordinal) finalAnswer = item;
+      if (item.streaming) {
+        writing = true;
+        continue;
+      }
+    } else if (item.restartCut) continue;
+    writing ||= ['idle', 'pending', 'running', 'waiting'].includes(item.status);
+    if (item.status === 'completed') items.set(item.messageId, item);
   }
   const eligible = messageRows.flatMap(row => { const item = items.get(row.id); return item && row.characters <= maxRecordCharacters ? [{ row, item }] : []; });
   if (characters + eligible.reduce((sum, { row }) => sum + row.characters, 0) > maxRunEvidenceCharacters) return yield* evidenceLimit();
@@ -226,12 +234,10 @@ export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function
     sources.push({ citation: { key: citationKey(cited), ...cited }, text });
   }
   sources.sort((a, b) => a.citation.ordinal - b.citation.ordinal);
-  const answered = sources.findLastIndex(({ citation }) => citation.role === 'assistant');
+  const answered = sources.findIndex(({ citation }) => citation.itemId === finalAnswer?.id);
   const first = sources[0]?.citation;
   const last = sources[answered]?.citation;
   if (!first || !last || first === last || first.role === 'assistant') return writing ? yield* parseError() : null;
-  if ([...items.values()].some(item => item.type === 'assistant_message' && item.ordinal > last.ordinal && item.text.trim()))
-    return writing ? yield* parseError() : null;
   const given = new Set(sources.map(({ citation }) => citation.itemId));
   const leftOut = [...items.values()].filter(({ id, ordinal, text }) =>
     ordinal > first.ordinal && ordinal < last.ordinal && !given.has(id) && text.trim()).length;
