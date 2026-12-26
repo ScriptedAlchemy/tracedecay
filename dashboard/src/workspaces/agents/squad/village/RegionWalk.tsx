@@ -137,9 +137,12 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     }) : [];
     setWorld({ scopeKey, registry, readGraph, regionPlaces, canRead, waiting: false, streets: retained });
     // The walk samples geometry per course. Replan if its destination still stands. The square's own
-    // landmarks always do, and a project's gate does while the project is listed.
+    // landmarks always do, and a project's gate does while the project is listed. The focused page
+    // is already read when a walk to one of its doors starts, but its street is only admitted afterwards.
+    const page = home?.page;
     const stands = (to: string) => civic.has(to) || [...projects.keys()].some(id => gateAddress(id) === to) ||
-      retained.some(street => street.sites.some(site => site.key === to));
+      retained.some(street => street.sites.some(site => site.key === to)) ||
+      !!page?.entries.some(entry => fileAddress(page.checkoutId, entry.path) === to);
     walk(course && stands(course.to) ? { ...course } : undefined);
     tell('');
   }
