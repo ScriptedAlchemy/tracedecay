@@ -146,7 +146,7 @@ _target_rust_library(
     name = "serde_json_target",
     srcs = glob(["**/*.rs"], allow_empty = True),
     compile_data = glob(["**"], allow_empty = True, exclude = ["**/* *", ".tmp_git_root/**/*", "BUILD", "BUILD.bazel", "WORKSPACE", "WORKSPACE.bazel"]),
-    crate_features = ["alloc", "default", "float_roundtrip", "std"],
+    crate_features = ["alloc", "default", "float_roundtrip", "raw_value", "std"],
     crate_name = "serde_json",
     crate_root = "src/lib.rs",
     edition = "2021",

@@ -428,9 +428,11 @@ def target_feature_annotations(query, locked):
         if len(versions) != 1:
             sys.exit(f"{name}: expected one locked version, found {versions}")
         version = versions[0]
+        # Tests share the target library and need their dev features too.
+        # Exclude build edges to keep host-only features out of the target.
         tree = [
             _parse_tree_row(line) for line in query.run([
-                "tree", "--locked", "-p", f"{name}@{version}", "-e", "normal",
+                "tree", "--locked", "-p", f"{name}@{version}", "-e", "normal,dev",
                 "--depth", "1", "--target", TARGET_TRIPLE, "-f", "{p}|{f}",
                 "--prefix", "none", "--color", "never",
             ]).splitlines()
