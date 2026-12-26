@@ -29,6 +29,7 @@ type Engine = {
   indexRetained(changed: Row[], retained: Row[], head?: string): Promise<unknown>;
   facts(resolveImports?: boolean): Promise<Facts>;
   selectProjectCodeV1(operation: string, limit: number, depth: number, path?: string, name?: string): Promise<Transfer>;
+  account(...args: unknown[]): Promise<unknown>;
   close(): void;
 };
 const { CodeEngine }: {
@@ -278,6 +279,35 @@ test('a changed selector admits a distant file with unchanged HEAD and reuses th
   assert.equal(index.mock.calls.length, 1);
   assert.equal(update.mock.calls.length, 2);
   assert.equal(facts.mock.calls.length, 0);
+});
+
+test('other mentions are explained again only after a file that holds the name changed', async t => {
+  const files: Record<string, string> = { 'defs.ts': definition, 'use.ts': caller, 'page.html': '<a>greet</a>\n' };
+  for (let i = 0; i < 70; i++) files[`pad${i}.ts`] = `export function idle${i}() {}\n`;
+  const { root, write, run } = await fixture(t, files);
+  const account = rs.spyOn(CodeEngine.prototype, 'account');
+  const calls = { operation: 'callers', symbol };
+  const notes = (value: ProjectCodeAnswer) => value.coverage.limitations.join('\n');
+  // A file that was just written can change again without a new stamp.
+  await run(calls);
+  await run(calls);
+  assert.equal(account.mock.calls.length, 2);
+  await new Promise(resolve => setTimeout(resolve, 2100));
+  const first = await run(calls);
+  assert.match(notes(first), /page\.html:1/);
+  const before = account.mock.calls.length;
+  assert.deepEqual(await run(calls), first);
+  assert.equal(account.mock.calls.length, before);
+
+  // An edit of equal length that keeps the old time still has a new stamp.
+  const file = join(root, 'page.html'), { mtime } = await stat(file);
+  await write('page.html', '\n<a>greet</a>');
+  await utimes(file, mtime, mtime);
+  assert.match(notes(await run(calls)), /page\.html:2/);
+  await rm(file);
+  assert.doesNotMatch(notes(await run(calls)), /page\.html/);
+  await write('other.html', 'greet\n');
+  assert.match(notes(await run(calls)), /other\.html:1/);
 });
 
 test('native callers preserve ambiguity, depth, repeated edges and result caps', async t => {
