@@ -1,4 +1,4 @@
-// Check with `npx tla@0.0.22 plugin/t3/tla/callLink.tla.ts`. It takes a few seconds.
+// Check with `node plugin/t3/tla/checkModels.mjs`.
 //
 // Every way a call's name can be bound, with every set of edges the engine can offer for it. The two functions below
 // are copied word for word from dashboard/scripts/bramblewick-index/callLink.mjs, because an import is too slow to
@@ -73,3 +73,8 @@ export const severalAreNeverChosenBetween = () =>
   count(first !== 'none') + count(second !== 'none') + count(method !== 'none') + count(elsewhere !== 'none') === 1;
 export const aTrueLinkIsKept = () =>
   link === 'none' || !bare || real() !== 1 || link === (first === 'static' || second === 'static' ? 'resolved' : 'candidate');
+/** A call through a receiver or a path is the engine's to name, so its only target is kept. */
+export const aReceiverCallKeepsItsOnlyTarget = () =>
+  link === 'none' || bare ||
+  count(first !== 'none') + count(second !== 'none') + count(method !== 'none') + count(elsewhere !== 'none') !== 1 ||
+  link === (first === 'static' || second === 'static' || method === 'static' || elsewhere === 'static' ? 'resolved' : 'candidate');

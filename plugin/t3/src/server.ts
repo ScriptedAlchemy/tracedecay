@@ -53,6 +53,10 @@ import { listMembers } from './projectMembers.ts';
 import { MappedPage, MemberIdentity, type surveyInput } from './core/survey.ts';
 import { Checkpoint, ThreadSummary, rowFormat, generationModels, identity, openIssues, readSquad, projectRepositories, projectMembers, projectLand, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
 import { askRoster, demandFor, nowMs, projectKey, settleWants, untilAsked } from './rosterDemand.ts';
+import {
+  askedSince, currentOutsideWindow, isUnattended, lookAgain, partialPosition, resumedWindow, savedStart,
+  threadCurrent, type Scan,
+} from './core/scanRules.ts';
 import { activeWorkspace } from './workspaceScope.ts';
 
 const PREFIX = 'thread/';
@@ -232,20 +236,14 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   const storage = yield* FeatureProjectStorage;
   const writer = yield* FeatureProjectStorageWriter;
   const demand = demandFor(projectKey(context.project));
-  const unattended = Effect.map(nowMs, now => demand.until <= now);
+  const unattended = Effect.map(nowMs, now => isUnattended(demand.until, now));
   const initial = yield* storage.read(collection.localId, CHECKPOINT_KEY);
   const checkpoint = initial.record && (yield* decodeCheckpoint(initial.record.value));
   const cache = context.cache.revision;
   const saved = checkpoint?.cache === cache ? checkpoint : undefined;
   // The format that every saved row has reached. An older one needs a rebuild, but the replay boundary still holds.
   let savedFormat = saved ? saved.rowFormat : rowFormat;
-  let cursor = savedFormat === rowFormat ? saved?.cursor ?? null : null;
-  // test/model/scanResume.tla.ts checks that a resumed scan skips no thread.
-  let unfinished = saved?.cursor === null && saved.scan?.rowFormat === rowFormat ? saved.scan : undefined;
-  if (unfinished?.after === null) {
-    cursor = unfinished.cursor;
-    unfinished = undefined;
-  }
+  let { cursor, unfinished } = savedStart(saved, rowFormat);
   let watermark = saved?.watermark;
   let lastReplayGap = saved?.lastReplayGap;
   let revision = initial.revision;
@@ -292,7 +290,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     } while (after);
     return rows;
   });
-  const checkpointChange = (cursor: string | null, scan?: typeof unfinished) => ({
+  const checkpointChange = (cursor: string | null, scan?: Scan) => ({
     type: 'put', key: CHECKPOINT_KEY, value: {
       type: 'checkpoint', cache, cursor,
       // A partial rebuild leaves older rows behind, so only its last commit can raise the format.
@@ -339,14 +337,14 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   if (cursor !== null || unfinished) for (const { id, interrupted } of yield* savedThreads())
     if (interrupted) rescans.set(id, { dueAt: 0, delay: 100 });
 
-  // T3 can have deleted the events that the unfinished scan still owes. Then only a new scan finds every change.
   const resume = Effect.fn('TraceDecay.resume')(function* () {
     if (!unfinished) return;
-    const { cursor, watermark, after } = unfinished;
+    const scan = unfinished;
     unfinished = undefined;
-    const owed = yield* evidence.readChanges({ limit: 1, cursor }).pipe(Effect.catchIf(rejectedCursor, () => Effect.undefined));
-    if (owed && owed.completeness !== 'resync-required')
-      return { page: { cursor, watermark, completeness: 'resync-required' }, members: new Map(), after: after ?? '' } satisfies Window;
+    const owed = yield* evidence.readChanges({ limit: 1, cursor: scan.cursor })
+      .pipe(Effect.catchIf(rejectedCursor, () => Effect.undefined));
+    const resumed = resumedWindow(scan, owed);
+    if (resumed) return { ...resumed, members: new Map() } satisfies Window;
     unread.clear();
     rescans.clear();
   });
@@ -398,7 +396,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       .sort(([, a], [, b]) => a.dueAt - b.dueAt);
     for (const [id] of overdue.slice(0, maxRescans)) members.set(id, 'present');
     // Threads outside the window are as current as the window.
-    if (!rebuild) settleWants(demand, windowAt, id => id !== null && !members.has(id as ThreadId) && !unread.has(id as ThreadId));
+    if (!rebuild) settleWants(demand, windowAt, id => currentOutsideWindow(id, members, unread));
 
     let changes: Change[] = [];
     let reset = rebuild && !readable;
@@ -408,14 +406,14 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     let urgent = false;
     /** When each thread of this pass was read, and which of those reads are not saved yet. */
     const readAt = new Map<string, number>(), unsaved = new Map<string, number>();
-    let ordered = 0, after = resumed;
+    let ordered = 0;
     /** What a later attempt can rely on once the rows so far are saved. */
     const position = () => {
-      if (!rebuild) return cursor === null ? undefined : { cursor, watermark: watermark ?? page.watermark, rowFormat, after: null };
-      // A later attempt does not look for departed threads again.
-      if (!departed.every(id => readAt.has(id))) return;
-      while (ordered < present.length && readAt.has(present[ordered]!)) after = present[ordered++];
-      return { cursor: page.cursor, watermark: page.watermark, rowFormat, after: after ?? '' };
+      const claim = partialPosition({
+        rebuild, cursor, window: page, watermark, rowFormat, present, departed, done: readAt, ordered, after: resumed,
+      });
+      ordered = claim.ordered;
+      return claim.scan;
     };
     const save = Effect.fn('TraceDecay.save')(function* (checkpoint: Change) {
       yield* publish(checkpoint, changes, reset);
@@ -522,7 +520,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       bytes += size;
       readAt.set(id, at);
       // A thread that could not be read is saved as such, which answers nobody.
-      if (!unread.has(id)) unsaved.set(id, at);
+      if (threadCurrent(id, unread)) unsaved.set(id, at);
     }
     // Incomplete batches retain the last published boundary. A snapshot
     // recovers current membership but cannot replay the intervening events.
@@ -538,15 +536,13 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     return true;
   });
 
-  // An older request that is still open waits for a thread that could not be read. Its retry answers that one.
-  const askedSince = (windowAt: number) => [...demand.wants].some(want => want.at > windowAt);
   /** Why the worker has to look again. */
   const nextWork = Effect.fn('TraceDecay.nextWork')(function* (cursor: string, windowAt: number) {
     while (true) {
-      if (yield* unattended) return 'unattended' as const;
-      if (askedSince(windowAt)) return 'asked' as const;
-      const { signal, until } = demand;
       const now = yield* nowMs;
+      const again = lookAgain(demand, now, windowAt);
+      if (again) return again;
+      const { signal, until } = demand;
       const nextDue = Math.min(...Array.from([...unread.values(), ...rescans.values()], ({ dueAt }) => dueAt));
       const woke = yield* evidence.awaitChange(cursor).pipe(Effect.as('changed' as const),
         Effect.raceFirst(Effect.as(Deferred.await(signal), 'asked' as const)),
@@ -572,7 +568,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     // A resumed scan still owes the changes since it first began.
     if (resumed) continue;
     progress.state = 'ready';
-    settleWants(demand, windowAt, id => id === null ? unread.size === 0 : !unread.has(id as ThreadId));
+    settleWants(demand, windowAt, id => threadCurrent(id, unread));
     const woke = yield* nextWork(cursor, windowAt).pipe(Effect.result);
     if (Result.isFailure(woke)) {
       if (!rejectedCursor(woke.failure)) return yield* Effect.fail(woke.failure);
@@ -588,7 +584,8 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
         // Something changed that this worker has not read, so it is not current while it waits.
         progress.state = 'updating';
         const rest = windowAt + refreshMs - (yield* nowMs);
-        if (rest > 0 && !askedSince(windowAt)) yield* Effect.raceFirst(Effect.sleep(rest), Deferred.await(demand.signal));
+        if (rest > 0 && !askedSince(demand.wants, windowAt))
+          yield* Effect.raceFirst(Effect.sleep(rest), Deferred.await(demand.signal));
       }
     }
   }

@@ -1,4 +1,4 @@
-// Check with `npx tla@0.0.22 plugin/t3/tla/scannerStack.tla.ts`.
+// Check with `node plugin/t3/tla/checkModels.mjs`.
 //
 // Kotlin's scanner keeps every open string on a stack and aborts when it is full. `kept` is what fit_kotlin() in
 // grammar_limits.rs counts. A template that is closed gives its string back. A malformed one never does.
