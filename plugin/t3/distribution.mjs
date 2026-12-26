@@ -11,6 +11,7 @@ import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
 import { advertisedTargets } from './companion-release.mjs';
 import { identity } from './src/schema.ts';
+import { declaredReads } from './src/hostReads.ts';
 import { traceDecayRelease } from './src/release.ts';
 
 // Server-only companion for an execution host. It sits beside public/ and
@@ -343,7 +344,16 @@ export async function stageSelection(stage, directory, store, variant) {
   await stage.stageInstalledPluginStore(join(directory, 'plugin-artifacts'), environment, platform, architecture);
 }
 
-export async function pinnedVariants({ directory, pin }) {
+// An older host refuses a whole release that declares a read it does not know. The remotes treat both
+// reads as optional, so the same files install there without the declaration, under a manifest of their own.
+function supportedRelease(release) {
+  const { openPullRequests, projectWorktrees, ...evidence } = release.evidence;
+  return { ...release, evidence: { ...evidence,
+    ...(openPullRequests && declaredReads.openPullRequests && { openPullRequests }),
+    ...(projectWorktrees && declaredReads.projectWorktrees && { projectWorktrees }) } };
+}
+
+export async function pinnedVariants({ directory, pin }, { adapt = false } = {}) {
   const bytes = await boundedFile(join(directory, companionName), maxMetadataBytes);
   if (sha256(bytes) !== pin) throw new Error('The companion differs from the trusted SHA-256 pin.');
   const manifest = JSON.parse(bytes);
@@ -352,6 +362,7 @@ export async function pinnedVariants({ directory, pin }) {
   const canonical = companionManifest(manifest.variants);
   if (!bytes.equals(Buffer.from(canonicalArtifactJson(canonical))))
     throw new Error('Companion is not canonical or mixes release identities.');
+  if (adapt) for (const variant of canonical.variants) variant.release = supportedRelease(variant.release);
   // Inspection verifies the declared API and singleton versions. The execution
   // host checks supported formats at activation. Older SDKs combined these checks.
   const validateVersions = featureRelease.validateFeatureHostCompatibility ?? featureRelease.validateFeatureReleaseCompatibility;
@@ -414,7 +425,7 @@ export async function mergeDistributions(t3, output, inputs) {
 
 // `host` defaults to this process. Pass another target only to check refusal.
 export async function installDistribution(t3, output, input, host = hostTarget()) {
-  const variants = await pinnedVariants(input);
+  const variants = await pinnedVariants(input, { adapt: true });
   return stageVariants(t3, output, variants, selectVariant(variants, host));
 }
 

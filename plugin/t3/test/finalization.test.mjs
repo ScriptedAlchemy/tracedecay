@@ -18,6 +18,7 @@ import { traceDecayRelease } from '../src/release.ts';
 import { drainGeneration, generationWorker, providerLayer, refusal } from './generationFixture.mjs';
 import { currentFixtureHost, fixtureHost, serverImports } from './fixtureHost.mjs';
 import { answer, exchange, modelSelection, question, startAttempt } from './summaryExchange.mjs';
+import { withoutWorkers } from './withoutWorkers.mjs';
 
 const test = installedTest(import.meta.filename);
 
@@ -27,8 +28,8 @@ async function summaryFixtureHost(t, projectId, retainedRoot) {
   const { featurePlugin } = await import('../src/server.ts');
   // Summary finalization has no native worker dependency. Source tests can exercise the host
   // registration and persistence without a matching resource archive in the shared dist.
-  const { projectWorkers: _declaredWorkers, ...release } = traceDecayRelease(
-    'http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json');
+  const release = withoutWorkers(traceDecayRelease(
+    'http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json'));
   const { projectWorkers: _registeredWorkers, ...source } = featurePlugin;
   const selected = host.Runtime.layerFromSelection({ format: 1, plugins: [{ enabled: true, release }] },
     async () => ({ featurePlugin: source })).pipe(Layer.provideMerge(host.infrastructure));

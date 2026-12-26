@@ -1,4 +1,4 @@
-import { act, render, renderHook, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Actor, ProjectTravel, RegionSquad, RepositorySurvey, Squad } from '../model.ts';
 import { gateAddress } from './coastalDistrict.ts';
@@ -218,4 +218,40 @@ it('counts every pending request once for the gate and keeps an unread roster un
   expect(read({ actors: 'partial', requests: 'partial' })).toMatchObject({ requests: 2, partial: true, partialRequests: true });
   expect(read({ requests: 'unavailable' }, [])!.requests).toBeUndefined();
   expect(read({ actors: 'unavailable' })).toBeUndefined();
+});
+
+it('opens another project’s file and request over the world where the host can', async () => {
+  vi.useRealTimers();
+  const checkout = { id: 'quarry-tree', name: 'quarry', branch: 'main', digest: 'a'.repeat(64) };
+  const worker = actor('quarry', 'worker', { checkout });
+  const owner = { environmentId: 'env', projectId: 'quarry', threadId: 'worker', requestId: 'r1' };
+  const model = squad([worker], { requests: [{ owner, implicated: { actorId: worker.id, precision: 'exact' }, kind: 'approval',
+    reason: null, response: { type: 'live' } }] });
+  const { result } = mount(async () => ({ state: 'ready', revision: 1, squad: model }));
+  await act(() => result.current.region.enter(quarry));
+  await act(async () => {});
+  const openSource = vi.fn(async () => {}), openRequest = vi.fn<() => Promise<void>>(async () => { throw new Error('gone'); });
+  const site = result.current.region.sites.find(site => site.region?.entry.path === 'src/view.ts')!;
+  const agents = (door: string, entry = site.region!.entry) => <RegionAgents life={result.current.life} project={quarry} door={door}
+    entry={entry} walk={vi.fn()} open={vi.fn()} openSource={openSource} openRequest={openRequest} />;
+  // Nobody stands at this door. A thread in the same checkout can still show its file.
+  const view = render(agents(site.key));
+  fireEvent.click(screen.getByRole('button', { name: 'Open src/view.ts' }));
+  await act(async () => {});
+  expect(openSource).toHaveBeenCalledWith('quarry', worker, 'src/view.ts');
+  expect(screen.queryByRole('button', { name: /Open workspace/ })).toBeNull();
+  view.rerender(agents(gateAddress('quarry'), undefined));
+  fireEvent.click(screen.getByRole('button', { name: 'Open request' }));
+  await act(async () => {});
+  expect(openRequest).toHaveBeenCalledWith(owner);
+  expect(screen.getByRole('alert').textContent).toMatch(/could not open it/);
+  // A second choice replaces one that is still opening, and the first one's late failure says nothing.
+  let fail!: (error: Error) => void;
+  openRequest.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; })).mockImplementationOnce(async () => {});
+  fireEvent.click(screen.getByRole('button', { name: 'Open request' }));
+  screen.getByText('Opening in T3…');
+  fireEvent.click(screen.getByRole('button', { name: 'Open request' }));
+  await act(async () => fail(new Error('late')));
+  expect(openRequest).toHaveBeenCalledTimes(3);
+  expect(screen.queryByRole('alert')).toBeNull();
 });
