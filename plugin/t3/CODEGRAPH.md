@@ -4,6 +4,26 @@ The [TraceDecay reader](engine.mjs) supports the comparison queries from the
 T3 fork's CodeGraph worker. A resolved import establishes a dependency. Only a call
 establishes a caller or a step on a route to a test.
 
+## Who owns a read
+
+T3 and standalone use the same [Effect reader](src/core/codeEngines.mjs).
+Each reader admits one read at a time. The [host limits](src/core/readLimits.ts)
+decide whether a second read waits within its deadline (standalone sessions)
+or is refused immediately (the T3 worker). Cancelling a waiter leaves the
+active read alone. Cancelling active work holds the permit until Git exits
+or the native job settles. Otherwise a retry could race a previous index build.
+The [Git service](src/core/git.mjs) retries a failed spawn once on `EAGAIN`.
+
+The reader chooses the source sample and verifies it before publishing.
+The [native engine](../../crates/tracedecay-engine-node/README.md#shared-checkout-reads)
+keeps parsed files and joins calls in memory. In the
+[64-file selector test](test/code/nativeSelector.test.ts), five more caller
+queries interleaved with five outlines required no rebuild. Each caller query
+brought back two symbols and one relation from a graph of 498 nodes.
+[Memory ranking](../../crates/tracedecay-engine-node/README.md#project-memory)
+runs on the Node worker pool so a batch can score while the event loop
+continues serving requests.
+
 ## What the counts cover
 
 On a fresh reader, `status` builds the graph when the sources fit the context

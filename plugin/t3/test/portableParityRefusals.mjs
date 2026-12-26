@@ -33,18 +33,21 @@ export const refuseParity = Effect.fn('refuseParity')(function* ({ checkout, scr
     ['a removed worktree', symbols(path), 'invalid-input', removed],
   ];
   try {
-    const answers = [];
     for (const [label, input, reason, owner] of refusals) {
       const error = yield* hosted(input, { owner }).pipe(Effect.flip);
       const answer = local(input, { owner, status: 1 });
-      // T3 reports the plugin's own reason beside a generic code.
-      answers.push({ label, hosted: error.pluginError?.reason ?? error.code, standalone: answer.state, reason });
+      assert.equal(answer.state, reason, label);
+      if (reason === 'unavailable') {
+        // Ignored files and links outside the checkout must look just like absent files.
+        assert.deepEqual(error.pluginError, { state: reason, cause: 'missing', retryable: false }, label);
+        assert.deepEqual([answer.diagnostic.cause, answer.diagnostic.retryable], ['missing', false], label);
+      } else {
+        assert.equal(error.pluginError?.reason ?? error.code, reason, label);
+      }
       assert.doesNotMatch(JSON.stringify([error, answer]), new RegExp(secret), label);
       assert.equal(answer.index, undefined, label);
       assert.equal(JSON.stringify(error).includes(scratch), false, label);
     }
-    assert.deepEqual(answers.map(({ label, hosted, standalone }) => [label, hosted, standalone]),
-      answers.map(({ label, reason }) => [label, reason, reason]));
     // A search cannot list what a direct read refuses.
     const search = { operation: 'search', text: secret, limit: 10 };
     for (const found of [yield* hosted(search), local(search)]) {
