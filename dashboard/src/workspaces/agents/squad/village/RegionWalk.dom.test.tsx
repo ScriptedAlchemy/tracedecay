@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import type { ProjectTravel, ProjectWork, RepositoryGraph, RepositorySurvey } from '../model.ts';
-import { surveySize } from './coastalDistrict.ts';
+import { fileAddress, surveySize } from './coastalDistrict.ts';
 import { useRegionWalk } from './RegionWalk.tsx';
 
 const away = { id: 'away', label: 'Away', group: 'Projects' };
@@ -214,6 +214,21 @@ it.each([
   expect(result.current.course).not.toBe(before);
   expect(result.current.course).toEqual(kept ? before : undefined);
 });
+
+it.each([['main.ts', true], ['gone.ts', false]] as const)(
+  'a project that arrives before the focused page has its street settles a walk to %s', (path, kept) => {
+    const active = { id: 'home', label: 'Home', group: 'Projects', generation: 'home-1' };
+    const page = survey(['main.ts']);
+    const home = { reader: { read: async () => page, adopt() {} }, readGraph: undefined, page, pending: undefined };
+    const { result, rerender } = renderHook(({ places }) => useRegionWalk('scope', {
+      title: 'Projects', picker: null, currentId: active.id, places, readRegion: async () => page,
+    }, home), { initialProps: { places: [active] } });
+    const to = fileAddress(page.checkoutId, path);
+    act(() => result.current.go(to));
+    expect(result.current.homeStreets).toEqual([]);
+    rerender({ places: [active, { ...away, generation: 'away-1' }] });
+    expect(result.current.course?.to).toBe(kept ? to : undefined);
+  });
 
 it.each(['removal', 'generation', 'scope', 'room reader', 'graph reader', 'legacy registry'] as const)(
   'retires visited doors and pending reads on %s', async change => {

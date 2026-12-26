@@ -27,5 +27,5 @@ await verify('factsTransfer.tla.ts', ["states[i] = 'left out';\n    named[i] = t
   'everyFileIsKeptOrNamed');
 
 // A refresh that keeps only walks to a file's door, and strands the walker on the way to the square.
-await verify('guidedWalk.tla.ts', ['walking = walking && stands();', "walking = walking && to === 'door' && opened;"],
+await verify('guidedWalk.tla.ts', ['(onMap || read)', 'onMap'],
   'aWalkEndsAtItsDestinationOrWithoutOne');
