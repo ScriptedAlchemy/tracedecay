@@ -12,9 +12,9 @@ import { createReader } from '../engine.mjs';
 import { nativeAddon } from './engineResources.mjs';
 
 // Here the use has another name, stands behind a type or a macro, or the declaration cannot be selected.
-const unseen = ['cPaste', 'defaultWrapped', 'exportAsString', 'exportEquals', 'goExportTest', 'goVarAlias', 'interfaceMethod',
-  'jsxCompound', 'mergedInterface', 'namespacePassed', 'nodeScriptNoExt', 'packageJsonScript', 'pyAssignAlias', 'pyConditionalDef',
-  'pyNfkc', 'reactLazy', 'requireMember', 'rsMacroExport', 'sideEffectImport', 'testReachDeep', 'unicodeEscape'];
+const unseen = ['cPaste', 'defaultWrapped', 'exportAsString', 'exportEquals', 'goExportTest', 'goVarAlias',
+  'jsxCompound', 'mergedInterface', 'nodeScriptNoExt', 'packageJsonScript', 'pyAssignAlias', 'pyConditionalDef',
+  'pyNfkc', 'requireMember', 'rsMacroExport', 'sideEffectImport', 'testReachDeep', 'unicodeEscape'];
 
 test('every use is shown or its place is listed', { concurrency: 8 }, async t => {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-uses-')));
