@@ -11,9 +11,9 @@ crash releases the holder and leaves the durable phase for recovery.
 
 | Rule | Production boundary | Behavioral check |
 | --- | --- | --- |
-| Only the bound checkout may recover a claim | `verifyHistory` and `acquireAutomationLease` | [Ownership change after preflight](../summaryScopeAdversarial.test.mjs) |
-| Admission and publication must each use current evidence | `convergeOnce` checks again after reservation. The history writer checks the revision before commit. | [Withdrawal and erasure during a tick](../summaryErasureAdversarial.test.mjs) |
-| No second admission after an uncertain attempt without acknowledgement | `releaseAbandoned` parks a reservation. A saved answer resumes publication. | [Interrupted dispatch and publication](../automationStandalone.test.mjs) |
+| Only the bound checkout may recover a claim | `verifyHistory` and `acquireAutomationLease` | [Ownership change after preflight](../summaries/summaryScopeAdversarial.test.ts) |
+| Admission and publication must each use current evidence | `convergeOnce` checks again after reservation. The history writer checks the revision before commit. | [Withdrawal and erasure during a tick](../summaries/summaryErasureAdversarial.test.ts) |
+| No second admission after an uncertain attempt without acknowledgement | `releaseAbandoned` parks a reservation. A saved answer resumes publication. | [Interrupted dispatch and publication](../automation/automationStandalone.test.ts) |
 
 To challenge a rule, omit the second owner check in `Acquire`, the
 `Current` guard in `Admit` or `Publish`, or return an admitted claim to

@@ -62,7 +62,7 @@ setting at the tag starts, configures or requires it.
 
 The standalone application refuses a native profile store selected as its
 history file with `incompatible`. Do not point a hook or `--history` at an old
-profile. [`hostedStartup.test.mjs`](../plugin/t3/test/hostedStartup.test.mjs)
+profile. [`hostedStartup.test.ts`](../plugin/t3/test/host/hostedStartup.test.ts)
 starts, restarts and re-enables the hosted worker with no daemon. A guard
 refuses any listen, connect or non-Git process. The test also seeds
 `global.db`, `user-memory.db`, `user-sessions.db`, a node `remote.db` and a
@@ -219,13 +219,13 @@ record is reconciled.
 
 Current evidence on `master`:
 
-- [`hostedStartup.test.mjs`](../plugin/t3/test/hostedStartup.test.mjs) runs
+- [`hostedStartup.test.ts`](../plugin/t3/test/host/hostedStartup.test.ts) runs
   in the `td-remote-t3-bazel` workflow with skips treated as failures.
-- [`peerActivity.test.mjs`](../plugin/t3/test/peerActivity.test.mjs) runs
+- [`peerActivity.test.ts`](../plugin/t3/test/host/peerActivity.test.ts) runs
   against the installed T3 store in the same workflow. It covers explicit
   destination, admission, cancellation, denial, revocation, a refused second
   hop and the absence of a local fallback. Its peer client is a fixture.
-- [`peerActivityPaired.test.mjs`](../plugin/t3/test/peerActivityPaired.test.mjs)
+- [`peerActivityPaired.test.ts`](../plugin/t3/test/host/peerActivityPaired.test.ts)
   runs in the same workflow. It links two TraceDecay runtimes, each with its
   own store, through T3's real pairing, client authenticator, forwarding and
   socket transport. It covers revision and lower-bound coverage on each side,

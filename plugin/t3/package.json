@@ -8,6 +8,6 @@
   "scripts": {
     "build": "node build.mjs",
     "prepare:t3": "node build.mjs --prepare",
-    "test": "rstest run && node --test test/*.test.mjs"
+    "test": "rstest run"
   }
 }

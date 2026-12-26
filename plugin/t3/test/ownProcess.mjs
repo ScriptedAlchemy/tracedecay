@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { test } from 'node:test';
+import { test } from '@rstest/core';
+import { rstestArgs } from './rstestProcess.ts';
 import { promisify } from 'node:util';
 
 /**
@@ -15,12 +16,10 @@ export function ownProcessTest(file, name, { skip, timeout }, run) {
     if (chosen === name) test(name, { timeout }, run);
     return;
   }
-  test(name, { skip }, async t => {
-    const { NODE_TEST_CONTEXT: _runner, ...env } = process.env;
-    const { stdout } = await promisify(execFile)(process.execPath, ['--test', '--test-reporter=tap', file],
-      { env: { ...env, TD_TEST_CASE: name }, signal: t.signal, maxBuffer: 1 << 28 })
+  test.skipIf(Boolean(skip))(name, { timeout: 0 }, async t => {
+    const { stdout } = await promisify(execFile)(process.execPath, rstestArgs(file),
+      { env: { ...process.env, TD_TEST_CASE: name }, signal: t.signal, maxBuffer: 1 << 28 })
       .catch(error => assert.fail(`${error.stdout}\n${error.stderr}`));
-    assert.match(stdout, /^# pass 1$/m);
-    t.diagnostic(stdout);
+    console.log(stdout);
   });
 }

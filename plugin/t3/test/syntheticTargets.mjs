@@ -9,6 +9,10 @@ import { identity } from '../src/schema.ts';
 
 // A minimal 64-bit little-endian shared object: one load segment, an optional
 // interpreter and a dynamic section that names its libraries.
+/**
+ * @param {number} machine
+ * @param {{ needed?: string[], interpreter?: string }} options
+ */
 export function elf(machine, { needed = [], interpreter } = {}) {
   const strings = Buffer.from(['', ...needed, ''].join('\0'));
   const headers = 64;

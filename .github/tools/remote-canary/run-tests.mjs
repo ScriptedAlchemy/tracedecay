@@ -30,7 +30,7 @@ const results = [];
 const output = jobs === 1 ? 'inherit' : 'pipe';
 async function run({ name, file, env }, index) {
   const tap = join(reports, `${index}.tap`), started = performance.now();
-  const rstest = file.endsWith('.test.ts');
+  const rstest = file.endsWith('.test.ts') || file.endsWith('.bench.ts');
   const args = rstest
     ? ['node_modules/@rstest/core/bin/rstest.js', 'run', '--root', 'plugin/t3', '--include', relative('plugin/t3', file).replaceAll('\\', '/')]
     : ['--test', '--test-concurrency=1',

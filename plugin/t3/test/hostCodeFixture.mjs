@@ -25,7 +25,7 @@ export async function hostCode(t, existingRoot, alias = false, packaged, restart
   const projectId = 'host-code';
   const host = await fixtureHost(t, projectId, packaged, restart?.root);
   const scratch = await realpath(restart?.root ?? await mkdtemp(join(tmpdir(), 'tracedecay-host-code-')));
-  if (!restart) t.after(() => rm(scratch, { recursive: true, force: true }));
+  if (!restart) t.onTestFinished(() => rm(scratch, { recursive: true, force: true }));
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', env: gitEnv }).trim();
   // An existing checkout is only ever read. Disposable fixtures are written for every other test.
   const workspaceRoot = existingRoot ?? join(scratch, alias ? 'alias' : 'repo');

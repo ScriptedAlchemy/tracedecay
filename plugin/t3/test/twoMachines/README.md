@@ -1,6 +1,6 @@
 # Check a release between two machines
 
-`peerActivityPaired.test.mjs` pairs two hosts in one process. This check runs the same cases between a Linux x64 host and a macOS arm64 client, then repeats them with whole T3 servers and installed companions. Repeat it after a release.
+`peerActivityPaired.test.ts` pairs two hosts in one process. This check runs the same cases between a Linux x64 host and a macOS arm64 client, then repeats them with whole T3 servers and installed companions. Repeat it after a release.
 
 You need a third machine that reaches both over ssh with a key. The two test machines do not need to reach each other. `run.mjs` joins them with ssh tunnels that end with the run, because T3 refuses to send a link's credentials over plain HTTP to a LAN address. Everything on both machines stays in `~/td-work-td-pair`, listens on loopback and uses ports 47311 and 47312. A T3 already running there is not touched.
 
@@ -26,7 +26,7 @@ Name stages after the evidence directory to run only those.
 
 | Stage | What it does |
 | --- | --- |
-| `paired` | Runs the cases of `peerActivityPaired.test.mjs` with each half on its own machine: named destination, no second hop, deny, cancel, revoke, pair again and disconnect |
+| `paired` | Runs the cases of `peerActivityPaired.test.ts` with each half on its own machine: named destination, no second hop, deny, cancel, revoke, pair again and disconnect |
 | `paired-offline` | The same cases with the destination in a network namespace without internet |
 | `installed` | Installs the companions in two disposable T3 profiles, links them and makes linked reads from a running agent turn. A browser on the client then opens the world, a symbol, a decision and a request, and [travels to a second project](#the-second-project). The host restarts without internet and all of it repeats under the same pairing |
 
@@ -46,10 +46,10 @@ The host also has a harbor project. Two of its threads change `quay/berths.ts` a
 
 `harbor.mjs` then checks the host without T3: the two checkouts hold different text, and the agent received one answer, for the linked worktree.
 
-`twoMachinesAgent.test.mjs` runs the agent, the repositories and that host check on one machine, against T3's own ACP adapter. It needs `T3_ROOT` but no browser, companion or server. It does not cover the browser steps.
+`twoMachinesAgent.test.ts` runs the agent, the repositories and that host check on one machine, against T3's own ACP adapter. It needs `T3_ROOT` but no browser, companion or server. It does not cover the browser steps.
 
 ```sh
-T3_ROOT=/path/to/t3code node --test plugin/t3/test/twoMachinesAgent.test.mjs
+T3_ROOT=/path/to/t3code pnpm exec rstest run --root plugin/t3 test/host/twoMachinesAgent.test.ts
 ```
 
 The host restarts in a network namespace that has only loopback. A Unix socket is the one way in, so the machine itself stays online. `online.mjs` records that the process cannot reach the internet.

@@ -88,6 +88,13 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
   return { cli, env, home, root: await realpath(root) };
 }
 
+/**
+ * @param {{ cli: string, env: NodeJS.ProcessEnv, root: string, home?: string }} installation
+ * @param {string} scratch
+ * @param {string} label
+ * @param {readonly string[]} args
+ * @param {{ input?: string | Uint8Array, status?: number }} options
+ */
 export function runCli({ cli, env, root }, scratch, label, args, { input, status = 0 } = {}) {
   const callLog = join(scratch, `${label}.t3-imports.json`);
   const result = spawnSync(process.execPath, ['--import', boundaryHookUrl, cli, ...args], {
@@ -139,7 +146,7 @@ export async function openDashboard(t, { cli, env }, scratch, args, { shell } = 
   let stderr = '';
   child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
   const close = async () => { child.kill(); await closed; };
-  t.after(close);
+  t.onTestFinished(close);
   const [line] = await Promise.race([once(createInterface({ input: child.stdout }), 'line'),
     closed.then(() => assert.fail('The dashboard did not open: ' + stderr))]);
   const url = new URL(JSON.parse(line).url);

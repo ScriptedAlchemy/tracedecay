@@ -84,7 +84,7 @@ For an installed trial, see [the canary guide](CANARY.md). For a build without a
 ```sh
 node plugin/t3/build.mjs "$T3_ROOT"
 dashboard/node_modules/.bin/tsc -p plugin/t3
-T3_ROOT="$T3_ROOT" node --test plugin/t3/test/panel.test.mjs
+T3_ROOT="$T3_ROOT" pnpm exec rstest run --root plugin/t3 test/panels/panel.test.ts
 ```
 
 To verify PR Lens against the emitted native remote, build `@t3tools/plugin-pr-lens` in [t3-plugins](https://github.com/ScriptedAlchemy/t3-plugins) against the same T3 API and run this test after a TraceDecay build with `--engine`.
@@ -95,7 +95,7 @@ To verify PR Lens against the emitted native remote, build `@t3tools/plugin-pr-l
 builder="$PWD/.github/tools/remote-canary/build-pr-lens.py"
 (cd "$T3_PLUGINS_ROOT" && python3 "$builder" "$T3_ROOT/apps/server/dist/client/federation/t3_api")
 T3_ROOT="$T3_ROOT" T3_PR_LENS_DIST="$T3_PLUGINS_ROOT/plugins/pr-lens/dist/web" \
-  node --test plugin/t3/test/prLens.test.mjs
+  pnpm exec rstest run --root plugin/t3 test/panels/prLens.test.ts
 ```
 
 The test opens the reviewed line for matching bytes. After a saved edit at the same HEAD, it verifies that the review opens without a line claim. Set `T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE` to the installed candidate's `plugin-artifacts` directory and `TD_QUALIFY_SHA256` to its trusted manifest SHA-256 to run against that selection.
@@ -141,19 +141,20 @@ matching host.
 bazel build //crates/tracedecay-engine-node:addon
 node plugin/t3/build.mjs "$T3_ROOT" --engine
 dashboard/node_modules/.bin/tsc -p plugin/t3
-pnpm exec rstest run --root plugin/t3
-T3_ROOT="$T3_ROOT" node --test plugin/t3/test/*.test.mjs
+T3_ROOT="$T3_ROOT" pnpm exec rstest run --root plugin/t3 test/memory/decisionSearch.test.ts
 ```
+
+See the [test guide](test/README.md) for suite selection, browser and artifact prerequisites, and CI assignments.
 
 To check the installed village, run these commands after the native build with Chromium installed. The test installs a temporary distribution, walks across a bridge, opens the verified source line and follows a pending request to its owner. It supplies the provider events and browser session. The second run emulates touch in a 390-pixel viewport.
 
 ```sh
 export T3_ROOT TD_BUILD_DIST="$PWD/plugin/t3/dist"
-node --test plugin/t3/test/installedVillage.mjs
-TOUCH=1 node --test plugin/t3/test/installedVillage.mjs
+pnpm exec rstest run --root plugin/t3 test/journeys/installedVillage.test.ts
+TOUCH=1 pnpm exec rstest run --root plugin/t3 test/journeys/installedVillage.test.ts
 ```
 
-To measure the emitted panel separately, run `BRAMBLEWICK_SCALE=full node --test plugin/t3/test/bramblewickScale.mjs` with the same environment. It checks synthetic populations of 1, 10, 50 and 200 residents. The timings include automated input and stop at the request callback.
+To measure the emitted panel separately, run `BRAMBLEWICK_SCALE=full pnpm exec rstest run --root plugin/t3 --include test/benchmarks/bramblewickScale.bench.ts` with the same environment. It checks synthetic populations of 1, 10, 50 and 200 residents. The timings include automated input and stop at the request callback.
 
 For an offline distribution, run `node plugin/t3/package.mjs "$T3_ROOT" "$OUTPUT"` with a new output directory. The packager stages the selected remote under `public` and the locked release, resources and selection under `plugin-artifacts`. For installation on another execution host, distribute the server-only companion and publish its SHA-256 separately through a trusted channel. See [Distributing the T3 feature release](DISTRIBUTION.md) for target selection, verification and rollback. The command leaves existing installations alone. The helper exchanges at most 65,536 bytes per request or response, including the frame. The pinned T3 standalone executable can use its embedded Node runtime. Electron can run the helper in Node mode.
 

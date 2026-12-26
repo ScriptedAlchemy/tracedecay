@@ -1,3 +1,5 @@
+/** @import { BrowserContextOptions, Page } from '@playwright/test' */
+/** @import { TestContext } from '@rstest/core' */
 import assert from 'node:assert/strict';
 import { copyFile, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -14,7 +16,9 @@ export async function hostFixture(root, name) {
   return target;
 }
 
-/** Utility panels stay closed until the user chooses Tools. */
+/** Utility panels stay closed until the user chooses Tools.
+ * @param {Page} page
+ */
 export async function openTools(page) {
   await page.locator('.td-squad').waitFor({ state: 'visible' });
   const drawer = page.locator('details.td-world-tools');
@@ -25,6 +29,13 @@ export async function openTools(page) {
   return drawer;
 }
 
+/**
+ * @param {TestContext} t
+ * @param {{ remote?: string, pageOptions?: BrowserContextOptions, presence?: boolean, presenceOnly?: boolean,
+ *   configureHost?: (context: { web: string, require: NodeJS.Require, root: string }) => unknown,
+ *   share?: (serve: (page: Page) => Promise<unknown>) => void }} options
+ * @returns {Promise<Page>}
+ */
 export async function openPanel(t, {
   remote = process.env.TRACEDECAY_WEB_DIST ?? resolve(import.meta.dirname, '../dist/web'),
   pageOptions, configureHost, presence = false, presenceOnly = false, share,
@@ -34,7 +45,7 @@ export async function openPanel(t, {
   const { createRsbuild } = await import(pathToFileURL(require.resolve('@rsbuild/core')));
   const { chromium } = require('playwright');
   const root = await mkdtemp(join(tmpdir(), 'td-curation-web-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(root, { recursive: true, force: true }));
   await symlink(join(web, 'node_modules'), join(root, 'node_modules'), 'dir');
   const presenceImports = presence ? `
     import { useOperatorPresenceSnapshot } from ${JSON.stringify(join(web, 'src/components/plugins/useOperatorPresence.ts'))};
@@ -108,6 +119,8 @@ export async function openPanel(t, {
   const builder = await createRsbuild({
     cwd: root,
     rsbuildConfig: {
+      // Rstest sets NODE_ENV=test. The browser bundle needs React's production branches resolved at build time.
+      mode: 'production',
       ...config,
       ...(presence ? { resolve: { ...config?.resolve, alias: { ...config?.resolve?.alias, '~': join(web, 'src') } } } : {}),
       source: { ...config?.source, entry: { host: entry } },
@@ -121,7 +134,7 @@ export async function openPanel(t, {
     ? ['--enable-gpu', '--use-angle=vulkan', '--enable-features=Vulkan', '--disable-vulkan-surface']
     : [...expected === 'software' ? ['--use-angle=swiftshader'] : ['--enable-gpu'], '--enable-unsafe-swiftshader'];
   const browser = await chromium.launch({ headless: true, args });
-  t.after(() => browser.close());
+  t.onTestFinished(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 460, height: 840 }, ...pageOptions });
   if (expected) {
     const renderer = await page.evaluate(() => {
@@ -129,7 +142,7 @@ export async function openPanel(t, {
       const info = gl?.getExtension('WEBGL_debug_renderer_info');
       return info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'WebGL 2 renderer unavailable';
     });
-    t.diagnostic(renderer);
+    console.log(renderer);
     assert.match(renderer, { nvidia: /NVIDIA/i, metal: /Metal/i, software: /SwiftShader/i }[expected]);
   }
   // Several browser tests share the machine.
@@ -145,6 +158,11 @@ export async function openPanel(t, {
   });
   await serve(page);
   share?.(serve);
+  const startupErrors = [];
+  const recordError = error => startupErrors.push(error.message);
+  page.on('pageerror', recordError);
   await page.goto(origin + '/host.html');
+  page.off('pageerror', recordError);
+  assert.deepEqual(startupErrors, [], 'Panel host failed during startup');
   return page;
 }

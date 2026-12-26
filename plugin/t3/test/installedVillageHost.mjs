@@ -1,3 +1,4 @@
+import { rs } from '@rstest/core';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -121,7 +122,7 @@ export async function withVillageHost(t, visit, links = {}) {
   const { T3_ROOT, TD_BUILD_DIST } = process.env;
   assert.ok(T3_ROOT && TD_BUILD_DIST, 'Set T3_ROOT and TD_BUILD_DIST to the paired host and native build');
   const root = await mkdtemp(join(tmpdir(), 'td-journey-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(root, { recursive: true, force: true }));
   const directory = join(root, 'release');
   const destination = join(root, 'installed');
   const { companion } = await packageRelease(T3_ROOT, directory, { dist: TD_BUILD_DIST });
@@ -134,7 +135,7 @@ export async function withVillageHost(t, visit, links = {}) {
   })) {
     const previous = process.env[key];
     process.env[key] = value;
-    t.after(() => {
+    t.onTestFinished(() => {
       if (previous === undefined) delete process.env[key];
       else process.env[key] = previous;
     });
@@ -146,7 +147,7 @@ export async function withVillageHost(t, visit, links = {}) {
   const lock = JSON.parse(await readFile(join(store, 'lock.json'), 'utf8'));
   const { inventorySha256 } = lock.plugins.find(row => row.pluginId === pluginId);
   assert.equal(release.artifacts.web.entry, '/federation/installed/' + inventorySha256 + '/web/mf-manifest.json');
-  t.diagnostic('Installed web inventory ' + inventorySha256);
+  console.log('Installed web inventory ' + inventorySha256);
   const projectId = 'library';
   const threadId = 'lead';
   const host = await fixtureHost(t, projectId, release);
@@ -222,7 +223,7 @@ export async function withVillageHost(t, visit, links = {}) {
     );
     const readRequest = () => execute(projection.getRuntimeRequest(threadId, request.requestId));
     const requestStatus = async () => (await readRequest())?.status;
-    const waitForThreads = matches => t.waitFor(async () => {
+    const waitForThreads = matches => rs.waitFor(async () => {
       const { outcome } = await execute(host.readRoster());
       assert.equal(outcome.status, 'complete');
       assert.ok(matches(outcome.threads));

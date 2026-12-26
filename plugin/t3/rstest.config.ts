@@ -1,25 +1,34 @@
-import { resolve } from 'node:path';
+import { resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { defineConfig } from '@rstest/core';
 
+const fixtures = resolve(import.meta.dirname, 'test') + sep;
+
 export default defineConfig({
+  // The host and installed journeys set their own deadlines.
+  testTimeout: 0,
+  hookTimeout: 0,
+  restoreMocks: true,
+  // Load production and host modules once through Node so Effect services and SDK classes keep their identity.
   output: {
     externals: [({ context, request }, callback) => {
       if (request?.startsWith('@t3tools/') || request?.startsWith('effect/')) {
         return callback(null, 'module ' + import.meta.resolve(request));
       }
-      if (context && request?.startsWith('../')) {
-        return callback(null, 'module ' + pathToFileURL(resolve(context, request)).href);
+      if (!context || !request?.startsWith('.')) return callback();
+      const path = resolve(context, request);
+      if (!path.startsWith(fixtures) || /\/(fixtureHost|evidenceHost|openPanel|portableParityRuntime)\.mjs$/.test(request)) {
+        return callback(null, 'module ' + pathToFileURL(path).href);
       }
       callback();
     }],
   },
-  // Rstest stops a test after 5 seconds by default. Tests that start processes take longer on a busy CI machine.
-  testTimeout: 120_000,
-  hookTimeout: 120_000,
-  include: ['test/*.test.ts'],
+  include: ['test/*/*.test.ts'],
   reporters: ['default', {
     onTestRunEnd({ summary: { tests } }) {
+      if (process.env.TD_TEST_CASE && (tests.total !== 1 || tests.passed !== 1)) {
+        throw new Error('Expected one passing test in the isolated host process.');
+      }
       if (process.env.CI && (tests.total === 0 || tests.skipped || tests.todo)) {
         throw new Error('CI must run every plugin test.');
       }

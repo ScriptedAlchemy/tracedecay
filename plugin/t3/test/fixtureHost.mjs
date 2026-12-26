@@ -3,7 +3,6 @@ import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire, registerHooks } from 'node:module';
-import { after } from 'node:test';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -19,13 +18,9 @@ import { identity } from '../src/schema.ts';
 import { readPages } from '../src/readPages.ts';
 
 const dist = process.env.TD_BUILD_DIST ?? resolve(import.meta.dirname, '../dist');
-let server;
 let manifest;
-after(async () => {
-  if (server?.listening) await new Promise(resolve => server.close(resolve));
-});
 async function serve() {
-  server = createServer(async (request, response) => {
+  const server = createServer(async (request, response) => {
     const name = request.url.split('?')[0].slice(1);
     if (/^[\w.-]+\.(?:js|json)$/.test(name)) {
       const bytes = await readFile(join(dist, 'node', name)).catch(() => undefined);
@@ -39,6 +34,7 @@ async function serve() {
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
+  server.unref();
   return 'http://127.0.0.1:' + server.address().port + '/mf-manifest.json';
 }
 
@@ -117,7 +113,7 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
   const Storage = await load('plugins/FeatureProjectStorageStore');
   // A distribution test can own this directory across separate host processes.
   const root = retainedRoot ?? await mkdtemp(join(tmpdir(), 'tracedecay-host-'));
-  if (!retainedRoot) t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10 }));
+  if (!retainedRoot) t.onTestFinished(() => rm(root, { recursive: true, force: true, maxRetries: 10 }));
   await mkdir(join(root, 'repo', 'src'), { recursive: true });
   const workspaceRoot = await realpath(join(root, 'repo'));
   // A cached host gets both the release and its resource roots from Runtime.layerInstalled.

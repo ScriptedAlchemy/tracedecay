@@ -15,7 +15,7 @@ node plugin/t3/distribution.mjs install "$T3_ROOT" "$trial/verified" "$PIN" \
   "$trial/node_modules/@tracedecay/t3-darwin-arm64/store"
 T3_ROOT="$T3_ROOT" TD_QUALIFY_SHA256="$PIN" TD_INSTALLED_TEST_STATE="$trial/state" \
   T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$trial/verified/plugin-artifacts" \
-  node --test plugin/t3/test/installedHost.mjs
+  pnpm exec rstest run --root plugin/t3 test/release/installedHost.test.ts
 ```
 
 The test creates a disposable project, activates the installed plugin and requests symbols and impact. Keep the trial directory separate from existing profiles. A successful run qualifies this archive for that test only.
@@ -26,12 +26,12 @@ The same workflow publishes the [portable feature SDK](DISTRIBUTION.md#portable-
 
 ## Rehearse the canary locally
 
-`plugin/t3/test/canary.test.mjs` repeats the archive's offline npm and pinned install with no Node, npm or inherited configuration on `PATH`. It then checks what the workflow does not: two concurrent projects sharing one read-only stage and verified install, refusal of the package on another OS, a loopback web-only client that receives the inventoried web files and none of the server files, refused truncated, damaged, re-pinned, mixed and interrupted installs that leave the previous release working, reclaimed staging, and an upgrade and rollback. Set `TD_CANARY_ARCHIVE` to the downloaded `.tgz`, or set `TD_CANDIDATE_DISTRIBUTION` to pack a local single-target distribution the same way. The previous release is optional. A different OS is simulated on one machine, so this does not qualify another target.
+`plugin/t3/test/release/canary.test.ts` repeats the archive's offline npm and pinned install with no Node, npm or inherited configuration on `PATH`. It then checks what the workflow does not: two concurrent projects sharing one read-only stage and verified install, refusal of the package on another OS, a loopback web-only client that receives the inventoried web files and none of the server files, refused truncated, damaged, re-pinned, mixed and interrupted installs that leave the previous release working, reclaimed staging, and an upgrade and rollback. Set `TD_CANARY_ARCHIVE` to the downloaded `.tgz`, or set `TD_CANDIDATE_DISTRIBUTION` to pack a local single-target distribution the same way. The previous release is optional. A different OS is simulated on one machine, so this does not qualify another target.
 
 ```sh
 T3_ROOT="$T3_ROOT" TD_CANARY_ARCHIVE="$(ls "$DOWNLOAD"/*.tgz)" TD_CANDIDATE_SHA256="$PIN" \
   TD_PREVIOUS_DISTRIBUTION="$PREVIOUS" TD_PREVIOUS_SHA256="$PREVIOUS_PIN" \
-  bash .github/tools/remote-canary/node-test.sh plugin/t3/test/canary.test.mjs
+  bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release/canary.test.ts
 ```
 
 ## Optional preview URL
@@ -51,9 +51,9 @@ T3_ROOT="${T3_ROOT:?Set the pinned T3 checkout}" TD_QUALIFY_SHA256="${PIN:?Set t
   TD_PREVIOUS_SHA256="${PREVIOUS_PIN:?Set the prior reader manifest pin}" \
   T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="${trial:?Set the current trial directory}/verified/plugin-artifacts" \
   TRACEDECAY_TEST_PRIOR_SUMMARY_STORE="${TRACEDECAY_TEST_PRIOR_SUMMARY_STORE:?Set the prior reader store}" \
-  node --test --test-concurrency=1 \
-    --test-name-pattern='installed reader downgrade|pending review can be cancelled across installed downgrade' \
-    plugin/t3/test/finalization.test.mjs plugin/t3/test/modelReviewHost.test.mjs
+  pnpm exec rstest run --root plugin/t3 --pool.maxWorkers 1 \
+    --testNamePattern='installed reader downgrade|pending review can be cancelled across installed downgrade' \
+    test/summaries/finalization.test.ts test/memory/modelReviewHost.test.ts
 ```
 
 Check that both tests pass. The older reader opens the same temporary database in a separate process. It refuses the newer summary history and can cancel a pending decision review before dispatch. Back on the current release, the tests check citations, usage, interrupted delivery and cancellation. They use controlled provider responses and check for duplicate calls. They cannot verify a provider’s bill.

@@ -155,13 +155,13 @@ jobs:
         # This only relinks source imports. It leaves the SDK-built artifacts intact.
         run: |
           node plugin/t3/build.mjs "$T3_ROOT" --prepare
-          bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release-candidate.test.mjs
+          bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release/release-candidate.test.ts
 
       - name: Test native reads, packaging, and offline activation
         run: |
           bash .github/tools/remote-canary/node-test.sh \
-            plugin/t3/test/nativeSelector.test.mjs plugin/t3/test/nativeStaging.test.mjs plugin/t3/test/projectCode.test.mjs \
-            plugin/t3/test/distribution.test.mjs plugin/t3/test/portableParity.test.mjs
+            plugin/t3/test/code/nativeSelector.test.ts plugin/t3/test/release/nativeStaging.test.ts plugin/t3/test/code/projectCode.test.ts \
+            plugin/t3/test/release/distribution.test.ts plugin/t3/test/release/portableParity.test.ts
           node .github/tools/remote-canary/package-lifecycle.mjs
 
       - name: Install the Chromium builds pinned by the dashboard and T3
@@ -177,7 +177,7 @@ jobs:
           TD_MAP_SHOTS: ${{ runner.temp }}/village
         run: |
           bash .github/tools/remote-canary/node-test.sh \
-            TOUCH=@plugin/t3/test/installedVillage.mjs TOUCH=1@plugin/t3/test/installedVillage.mjs
+            TOUCH=@plugin/t3/test/journeys/installedVillage.test.ts TOUCH=1@plugin/t3/test/journeys/installedVillage.test.ts
 
       - name: Retain installed keyboard and touch views
         if: ${{ !cancelled() && steps.village.outcome != 'skipped' }}
@@ -458,7 +458,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
-          # lastingMap.test.mjs needs at least 50 first-parent commits.
+          # lastingMap.test.ts needs at least 50 first-parent commits.
           fetch-depth: 100
           persist-credentials: false
 

@@ -1,3 +1,4 @@
+import { rs } from '@rstest/core';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -55,7 +56,7 @@ export async function standalone(t, { root, repo, env, phase, time, automation: 
     });
     return child;
   };
-  t.after(async () => {
+  t.onTestFinished(async () => {
     for (const child of children) child.kill('SIGKILL');
     await Promise.all([...children].map(child => child.done));
   });
@@ -147,7 +148,7 @@ export async function standalone(t, { root, repo, env, phase, time, automation: 
   const receipts = new Map();
   const verifyScheduler = () => Promise.race([
     scheduler.done.then(exit => assert.fail('Scheduler exited before convergence ' + JSON.stringify(exit))),
-    t.waitFor(() => {
+    rs.waitFor(() => {
       const [lease] = rows(store, `SELECT owner, expiresAtMs,
         (SELECT count(*) FROM summary_owner) AS owners,
         (SELECT count(*) FROM summary_queue WHERE failureCode='consent-withdrawn') AS parked
@@ -282,7 +283,7 @@ export async function standalone(t, { root, repo, env, phase, time, automation: 
         assert.equal((await conversation(name, 'erase')).erased, records.length);
       }
       const [{ sequence }] = rows(history, 'SELECT MAX(sequence) AS sequence FROM tracedecay_invalidations');
-      await t.waitFor(() => assert.equal(rows(store, 'SELECT drained FROM summary_owner')[0].drained, sequence),
+      await rs.waitFor(() => assert.equal(rows(store, 'SELECT drained FROM summary_owner')[0].drained, sequence),
         { timeout: 5000 });
       assert.deepEqual(rows(history, 'SELECT record FROM tracedecay_exchanges WHERE record IS NOT NULL'), []);
       assert.equal((await readFile(history)).includes('IngestionMarker'), false);
