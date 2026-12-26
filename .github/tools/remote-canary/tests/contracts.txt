@@ -33,3 +33,4 @@ plugin/t3/test/checkout/standaloneIdentityRepos.test.ts
 plugin/t3/test/standalone/stdioFrames.test.ts
 plugin/t3/test/standalone/stdioFramesProcess.test.ts
 plugin/t3/test/workers/surfaceOverheadReport.test.ts
+plugin/t3/test/journeys/worldTour.test.ts
