@@ -102,7 +102,7 @@ const storedReceipts = (host: Host, projectId: string) => {
   const db = new DatabaseSync(join(dirname(host.workspaceRoot), 'host.sqlite'), { readOnly: true });
   try {
     return db.prepare(`SELECT value_json FROM plugin_project_records
-      WHERE collection_id = 'decision-review-receipts' AND project_id = ?`).all(projectId)
+      WHERE collection_id = 'decision-review-attempts' AND project_id = ?`).all(projectId)
       .map(row => {
         assert.ok(typeof row.value_json === 'string');
         const value: unknown = JSON.parse(row.value_json);
@@ -582,9 +582,27 @@ async function retractionHost(t: TestContext, projectId: string, { root, fresh =
 }
 const reviewOutput = { recommendation: 'revise', explanation: 'Name the storage owner.' };
 
+test('a queued review cannot dispatch against a fresh receipt collection',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const f = await retractionHost(t, 'review-dispatch-history');
+    await f.host.run(Effect.gen(function* () {
+      yield* f.ask(yield* f.seed);
+      const db = new DatabaseSync(join(dirname(f.host.workspaceRoot), 'host.sqlite'), { timeout: 5000 });
+      try {
+        const result = db.prepare(`UPDATE orchestration_v2_effect_outbox
+          SET payload_json = json_set(payload_json, '$.task.version', 2)
+          WHERE effect_type = 'plugin.task' AND json_extract(payload_json, '$.domainId') = 'decision-review'`).run();
+        assert.equal(result.changes, 1);
+      } finally { db.close(); }
+      yield* f.drain;
+      assert.deepEqual(f.sends, []);
+      assert.deepEqual(f.receipts(), []);
+    }), f.services);
+  });
+
 const retractionOrders = [
   'after its answer is saved and before the task settles', 'while its request is being sent',
-  'after a lost acknowledgment', 'after its task ended without clearing it', 'whose task an earlier release queued',
+  'after a lost acknowledgment', 'after its task ended without clearing it',
 ];
 for (const [index, order] of retractionOrders.entries()) {
   test(`retracting a decision clears its saved review answer ${order}`,
@@ -615,20 +633,12 @@ for (const [index, order] of retractionOrders.entries()) {
           assert.equal(f.kept(), true, 'the unacknowledged write saved the answer');
           if (index === 3) {
             // A failed read ends the retried task before it can settle the saved answer.
-            hooks.beforeRead = collection => collection === 'decision-review-receipts'
+            hooks.beforeRead = collection => collection === 'decision-review-attempts'
               ? Effect.fail(new FeatureProjectStorageError({ reason: 'unavailable' })) : undefined;
             assert.equal(yield* f.drainOne, 1);
             hooks.beforeRead = undefined;
             assert.equal(f.kept(), true);
             assert.deepEqual(yield* (yield* f.client).read('model-review', binding), { state: 'no-recommendation' });
-          }
-          if (index === 4) {
-            const db = new DatabaseSync(join(dirname(f.host.workspaceRoot), 'host.sqlite'), { timeout: 5000 });
-            try {
-              db.prepare(`UPDATE orchestration_v2_effect_outbox
-                SET payload_json = json_remove(payload_json, '$.task.payload.receipt')
-                WHERE effect_type = 'plugin.task' AND json_extract(payload_json, '$.domainId') = 'decision-review'`).run();
-            } finally { db.close(); }
           }
           yield* f.retract(1, 1);
         }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from '@rstest/core';
 import { FeatureTaskContext } from '@t3tools/plugin-api/feature-domain';
 import { FeatureResources } from '@t3tools/plugin-api/feature-resources';
@@ -64,6 +65,46 @@ function offeredSummary(offer: Effect.Success<ReturnType<App['handoff']>>[number
 }
 
 const stopReason = (app: App) => Effect.map(app.settings, result => ready(result).settings?.stopped?.reason);
+
+hostTest('an earlier turn can be summarized again without changing retired project records', options, async t => {
+  const projectId = 'saved-records';
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-summaries-')));
+  t.onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const first = await projectSummaryHost(t, projectId, { root });
+  await first.run(Effect.gen(function* () {
+    yield* first.start('a');
+    yield* first.say('a', 1);
+    yield* first.settle;
+  }));
+
+  const db = new DatabaseSync(join(root, 'host.sqlite'));
+  try {
+    for (const [id, value] of [
+      ['summaries', { runId: 'a-1', text: 'Retired thread summary' }],
+      ['decision-review-receipts', { attempt: 'old-attempt', outcome: 'dispatched' }],
+    ] as const) {
+      db.prepare('INSERT INTO plugin_project_collections VALUES (?,?,?,?,?,?,?)')
+        .run(identity.pluginId, id, projectId, 1, 1, 1, '[]');
+      db.prepare('INSERT INTO plugin_project_records VALUES (?,?,?,?,?,?)')
+        .run(identity.pluginId, id, projectId, 'a'.repeat(64), 1, JSON.stringify(value));
+    }
+    const retired = () => db.prepare(`SELECT * FROM plugin_project_collections JOIN plugin_project_records
+      USING (plugin_id, collection_id, project_id)
+      WHERE collection_id IN ('summaries', 'decision-review-receipts') ORDER BY collection_id`).all();
+    const before = retired();
+    assert.equal(before.length, 2);
+    const app = await projectSummaryHost(t, projectId, { root });
+    await app.run(Effect.gen(function* () {
+      assert.deepEqual(ready(yield* app.search('a')).summaries, []);
+      yield* app.on();
+      yield* app.summarizeEarlier('a', ready(yield* app.earlier('a')));
+      yield* app.settle;
+      assert.deepEqual(published(app), ['a-1']);
+      assert.equal(ready(yield* app.search('a')).summaries.length, 1);
+    }));
+    assert.deepEqual(retired(), before);
+  } finally { db.close(); }
+});
 
 hostTest('nothing runs until the user turns summaries on: 100 changes read no thread and call no model', options, async t => {
   const app = await projectSummaryHost(t, 'project-off');

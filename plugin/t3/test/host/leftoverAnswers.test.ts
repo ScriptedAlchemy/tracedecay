@@ -12,17 +12,12 @@ import { identity } from '../../src/schema.ts';
 import { fixtureHost } from '../fixtureHost.mjs';
 
 const projectId = 'leftovers';
-const collections: Record<'decisions' | 'decision-feedback' | 'decision-review-receipts', [schema: number, reader: number, migrations: object[]]> = {
-  decisions: [1, 1, []],
-  'decision-feedback': [1, 1, []],
-  'decision-review-receipts': [2, 2, [{ id: 'review-checkpoints', fromVersion: 1, toVersion: 2,
-    checksum: '359e2cfaa1b1f94ed928fa1d14024ab7ae078e8dcbce16b2b18ec61838d90459' }]],
-};
+const collections = ['decisions', 'decision-feedback', 'decision-review-attempts'] as const;
 const note = 'Use a persistent store.';
 type Receipt = { checkpoint?: unknown };
 type Server = Awaited<ReturnType<typeof open>>;
 type Stored = ReturnType<Server['stored']>;
-type Row = { revision: number; live?: boolean | { note: number }; vote?: boolean; voted?: object; value?: unknown; version?: number };
+type Row = { revision: number; live?: boolean | { note: number }; vote?: boolean; voted?: object; value?: unknown };
 const citation = { path: 'src/cited.ts', worktree: 'a'.repeat(64), digest: 'b'.repeat(64) };
 const explain = (revision: number) => `Leftover ${revision}: name the "owner"\n— naïve 🔒 plan.`;
 
@@ -37,7 +32,7 @@ async function open(t: TestContext, root?: string) {
     revisions: db.prepare(`SELECT collection_id AS id, revision FROM plugin_project_collections
       WHERE collection_id LIKE 'decision%' ORDER BY id`).all().map(row => ({ id: String(row.id), revision: Number(row.revision) })),
     receipts: Object.fromEntries(db.prepare(`SELECT record_key AS key, value_json AS value FROM plugin_project_records
-      WHERE collection_id = 'decision-review-receipts'`).all().map((row): [string, Receipt] => [String(row.key), JSON.parse(String(row.value))])),
+      WHERE collection_id = 'decision-review-attempts'`).all().map((row): [string, Receipt] => [String(row.key), JSON.parse(String(row.value))])),
   }));
   return { host, file, sql, stored };
 }
@@ -47,20 +42,20 @@ const receipt = (revision: number, explanation = explain(revision)) => ({ attemp
 const cleared = (revision: number, value = receipt(revision)) => withoutAnswer(value);
 const keyOf = (revision: number) => receiptKey({ ...citation, decisionRevision: revision });
 
-// The rows an earlier release leaves. A row without `live` had its decision retracted.
+// A row without `live` had its decision retracted.
 function seed({ sql }: Server, rows: Row[], revision: number) {
   sql(db => {
     db.exec('BEGIN');
-    for (const [id, [schema, reader, migrations]] of Object.entries(collections))
+    for (const id of collections)
       db.prepare('INSERT INTO plugin_project_collections VALUES (?,?,?,?,?,?,?)')
-        .run(identity.pluginId, id, projectId, revision, schema, reader, JSON.stringify(migrations));
-    const put = (id: keyof typeof collections, key: string, value: unknown, version: number = collections[id][0]) => db.prepare('INSERT INTO plugin_project_records VALUES (?,?,?,?,?,?)')
-      .run(identity.pluginId, id, projectId, key, version, JSON.stringify(value));
-    for (const { revision: decisionRevision, live, vote = true, voted, value = receipt(decisionRevision), version } of rows) {
+        .run(identity.pluginId, id, projectId, revision, 1, 1, '[]');
+    const put = (id: typeof collections[number], key: string, value: unknown) => db.prepare('INSERT INTO plugin_project_records VALUES (?,?,?,?,?,?)')
+      .run(identity.pluginId, id, projectId, key, 1, JSON.stringify(value));
+    for (const { revision: decisionRevision, live, vote = true, voted, value = receipt(decisionRevision) } of rows) {
       const key = decisionKey(citation.path, decisionRevision);
       if (live) put('decisions', key, { ...citation, note, threadId: 'author', authoredAt: '2026-12-20T00:00:00.000Z', revision: decisionRevision, ...(live === true ? {} : live) });
       if (vote) put('decision-feedback', key, { ...citation, decisionRevision, verdict: 'unhelpful', feedbackRevision: 1, ...voted });
-      if (value) put('decision-review-receipts', keyOf(decisionRevision), value, version);
+      if (value) put('decision-review-attempts', keyOf(decisionRevision), value);
     }
     db.exec('COMMIT');
   });
@@ -103,7 +98,7 @@ test('a cleared receipt keeps its stored length and nothing of the answer', () =
 
 const hosted = { timeout: 120000 };
 
-test.skipIf(!process.env.T3_ROOT)('an upgrade clears answers left for retracted decisions and nothing else', hosted, async t => {
+test.skipIf(!process.env.T3_ROOT)('startup clears answers left for retracted decisions and nothing else', hosted, async t => {
   const f = await open(t);
   const { host, stored } = f;
   await host.run(host.createProject, host.infrastructure);
@@ -122,9 +117,8 @@ test.skipIf(!process.env.T3_ROOT)('an upgrade clears answers left for retracted 
     { revision: 5, value: dispatched },
     // This decision was never saved, so its absence is not a retraction.
     { revision: 99 },
-    // Version 1 receipts never held an answer, but one that does must not stop the others.
-    { revision: 9, version: 1 },
-    { revision: 10, version: 1, value: 'Leftover 10: damaged' },
+    { revision: 9 },
+    { revision: 10, value: 'Leftover 10: damaged' },
   ], 10);
   const before = stored();
   const logged: unknown[][] = [];
@@ -137,7 +131,7 @@ test.skipIf(!process.env.T3_ROOT)('an upgrade clears answers left for retracted 
   assert.deepEqual(after.receipts, { ...before.receipts, [keyOf(1)]: cleared(1), [keyOf(8)]: cleared(8), [keyOf(9)]: cleared(9) });
   const revision = ({ revisions }: Stored, id: string) => revisions.find(row => row.id === id)!.revision;
   for (const id of ['decisions', 'decision-feedback']) assert.equal(revision(after, id), revision(before, id));
-  assert.equal(revision(after, 'decision-review-receipts'), 13, 'one write for each cleared answer');
+  assert.equal(revision(after, 'decision-review-attempts'), 13, 'one write for each cleared answer');
   const log = JSON.stringify(logged);
   assert.ok(!log.includes('Leftover'));
   assert.match(log, /skipped unreadable records/);
@@ -177,7 +171,7 @@ test.skipIf(!process.env.T3_ROOT)('a killed server resumes without repeating fin
   await f.host.run(until(() => answered(f.stored()) === 0));
   const { receipts, revisions } = f.stored();
   for (const revision of leftovers) assert.deepEqual(receipts[keyOf(revision)], cleared(revision));
-  assert.equal(revisions.find(row => row.id === 'decision-review-receipts')?.revision, 100 + leftovers.length);
+  assert.equal(revisions.find(row => row.id === 'decision-review-attempts')?.revision, 100 + leftovers.length);
 });
 
 test.skipIf(!process.env.T3_ROOT)('two servers and many votes clear each leftover once', hosted, async t => {
@@ -196,5 +190,5 @@ test.skipIf(!process.env.T3_ROOT)('two servers and many votes clear each leftove
   const { receipts, revisions } = f.stored();
   for (const revision of leftovers) assert.deepEqual(receipts[keyOf(revision)], cleared(revision));
   for (const revision of kept) assert.deepEqual(receipts[keyOf(revision)], receipt(revision));
-  assert.equal(revisions.find(row => row.id === 'decision-review-receipts')?.revision, 200 + leftovers.length);
+  assert.equal(revisions.find(row => row.id === 'decision-review-attempts')?.revision, 200 + leftovers.length);
 });

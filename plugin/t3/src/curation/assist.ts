@@ -141,7 +141,6 @@ const reviewTask = defineFeatureTask({
       // Stop and a replacing request cancel the attempt's task and queue a settlement job.
       // Retraction resets the request without cancelling the task. Neither run generates.
       // Each removes only this attempt's saved answer and keeps the current state.
-      if (attemptReceipt === undefined) return plan(state);
       const storage = yield* FeatureProjectStorage;
       const { revision, receipt } = yield* storedReceipt(
         (id, record) => storage.read(id, record).pipe(Effect.mapError(() => unavailable)), attemptReceipt,
@@ -322,9 +321,9 @@ const settlementJob = (current: State, key: string | undefined) =>
   }] : [];
 
 export const decisionReviewReceiptStorage = {
-  // T3 fails a whole page if this schema or migration rejects one record. `storedReceipt` checks each record instead.
+  // T3 fails a whole page if this schema rejects one record. `storedReceipt` checks each record instead.
   declaration: decisionReviewReceiptCollection, schema: Schema.Json,
-  migrations: [{ ...decisionReviewReceiptCollection.migrations[0], migrate: value => Result.succeed(value) }],
+  migrations: [],
 } satisfies FeatureProjectCollectionImplementation;
 
 export const decisionReview = {

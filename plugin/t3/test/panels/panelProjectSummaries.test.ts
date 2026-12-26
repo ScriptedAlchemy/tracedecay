@@ -191,6 +191,7 @@ test.skipIf(!process.env.T3_ROOT)('the panel searches summaries, opens the origi
   }, id);
   await openTools(page);
   await page.getByText('Project summaries', { exact: true }).click();
+  await page.getByText(/old thread format can’t be read/).waitFor();
   await page.getByLabel(/Search the summaries/).fill('ledger');
   await page.getByRole('button', { name: 'Search summaries' }).click();
   await page.getByText('Ledger design').waitFor();

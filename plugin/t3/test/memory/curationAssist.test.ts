@@ -12,18 +12,18 @@ import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import { decisionReview, decisionReviewReceiptStorage, modelReviewReader } from '../../src/curation/assist.ts';
+import { decisionReview, modelReviewReader } from '../../src/curation/assist.ts';
 import {
   cancelReview, decisionReviewDomain, decisionReviewReceiptCollection, readModelReview, requestReview, ReviewReceipt,
 } from '../../src/curation/assistDefinition.ts';
 import { receiptKey, withoutAnswer } from '../../src/curation/reviewReceipt.ts';
 import { setProjectSummaries } from '../../src/lcm/projectDefinition.ts';
 import { decisionKey } from '../../src/impactHost.ts';
-import { generationStorage, refusal } from '../generationFixture.mjs';
+import { refusal } from '../generationFixture.mjs';
 
 type Scope = typeof scope;
 type Stored = { attempt: string; outcome: string; checkpoint?: unknown; cleared?: string };
-type Job = { key: string; payload: { key: string; receipt?: string }; serializationKey?: string };
+type Job = { key: string; payload: { key: string; receipt: string }; serializationKey?: string };
 type Change = { type: string; key: string; value: Stored };
 type Write = {
   collectionId: string; mutationId: string; expectedRevision: number; changes: Change[];
@@ -105,7 +105,7 @@ function fixture() {
   };
   const calls: Generation[] = [];
   const read = (collectionId: string, key: string) => Effect.sync(() => {
-    if (collectionId === 'decision-review-receipts') {
+    if (collectionId === decisionReviewReceiptCollection.localId) {
       live.onReceiptRead?.();
       const value = receipts.get(key);
       return { revision: receiptRevision, record: value ? { key, schemaVersion: decisionReviewReceiptCollection.schemaVersion, value } : null };
@@ -192,7 +192,7 @@ function fixture() {
         })),
         Effect.provideService(FeatureProjectStorageWriter, partial<typeof FeatureProjectStorageWriter.Service>({
           commit: (collection: string, { expectedRevision, changes }: { expectedRevision: number; changes: Change[] }) => Effect.gen(function* () {
-            assert.equal(collection, 'decision-review-receipts');
+            assert.equal(collection, decisionReviewReceiptCollection.localId);
             receiptRevision += live.competingReceiptWrite?.(found(changes[0]).value.outcome) ? 1 : 0;
             if (original.revision !== revision || expectedRevision !== receiptRevision)
               return yield* Effect.fail(live.conflict ?? new FeatureProjectStorageError({ reason: 'conflict' }));
@@ -832,42 +832,3 @@ test('a host without a transport admission hook cannot receive a review note', (
     assert.equal(host.calls.length, 0);
     assert.equal(host.receipts.size, 0);
   })));
-
-test.skipIf(!process.env.T3_ROOT)('the host preserves v1 review receipts and fences old readers after a v2 checkpoint',
-  { timeout: 60_000 }, async t => {
-    const { bind, runHost, Storage } = await generationStorage(t, 'tracedecay', scope, '2026-12-01T00:00:00Z');
-    const { localId } = decisionReviewReceiptCollection;
-    const legacy = {
-      declaration: { localId, schemaVersion: 1, minimumReaderVersion: 1, migrations: [] },
-      schema: Schema.Struct({ attempt: Schema.String, outcome: Schema.Literals(['completed', 'dispatched', 'not-dispatched']) }),
-      migrations: [],
-    };
-    const outcomes = ['dispatched', 'not-dispatched', 'completed'];
-    const receipts = outcomes.map(outcome => ({ type: 'put', key: outcome, value: { attempt: 'old-' + outcome, outcome } }));
-    const checkpoint = { attempt: 'new', outcome: 'completed', checkpoint: { binding: digest, output: recommendation } };
-    await runHost(Effect.gen(function* () {
-      const old = bind(yield* Storage.FeatureProjectStorageStore, legacy);
-      yield* old.writer.commit(localId, { mutationId: 'old-review', expectedRevision: 0, changes: receipts });
-    }));
-    await runHost(Effect.gen(function* () {
-      const store = yield* Storage.FeatureProjectStorageStore;
-      const current = bind(store, decisionReviewReceiptStorage);
-      for (const { key, value } of receipts) {
-        assert.deepEqual((yield* current.reader.read(localId, key)).record, { key, schemaVersion: 2, value });
-      }
-      assert.equal((yield* bind(store, legacy).reader.read(localId, 'dispatched')).record.schemaVersion, 1);
-      yield* current.writer.commit(localId, { mutationId: 'saved-answer', expectedRevision: 1,
-        changes: [{ type: 'put', key: 'new', value: checkpoint }] });
-    }));
-    await runHost(Effect.gen(function* () {
-      const store = yield* Storage.FeatureProjectStorageStore;
-      const old = bind(store, legacy);
-      for (const operation of [
-        old.reader.read(localId, 'new'), old.reader.list(localId, {}),
-        old.writer.commit(localId, { mutationId: 'old-delete', expectedRevision: 2, changes: [{ type: 'delete', key: 'new' }] }),
-      ]) assert.equal((yield* operation.pipe(Effect.flip)).reason, 'incompatible');
-      const { reader } = bind(store, decisionReviewReceiptStorage);
-      assert.deepEqual((yield* reader.read(localId, 'new')).record.value, checkpoint);
-      assert.deepEqual((yield* reader.read(localId, 'dispatched')).record.value, found(receipts[0]).value);
-    }));
-  });
