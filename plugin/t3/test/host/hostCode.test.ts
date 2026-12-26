@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from '@rstest/core';
-import { AuthOrchestrationReadScope, type PluginOperationError } from '@t3tools/contracts';
+import { AuthOrchestrationReadScope } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
 import { hostCode, symbol } from '../hostCodeFixture.mjs';
 
 type Node = { id: string; name: string };
 type Source = { path: string; digest: string };
-type Failure = Pick<PluginOperationError, 'code' | 'pluginError'>;
+type Failure = { code: string; pluginError?: { reason?: string } };
 const failure = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.map(Effect.flip(effect), error => error as Failure);
 type Answer = { nodes: Node[]; symbolGroups: Record<'callers' | 'tests', string[]>[]; coverage: { state: string } };
 const names = (result: Pick<Answer, 'nodes'>) => result.nodes.map((node: Node) => node.name);
@@ -123,7 +123,7 @@ test.skipIf(!process.env.T3_ROOT)('a failed worker and a removed worktree keep t
       assert.deepEqual([failed.code, failed.pluginError], ['unavailable', undefined]);
       yield* Effect.promise(() => rm(linked, { recursive: true }));
       const removed = yield* failure(query(outline, { scope: other }));
-      assert.partialDeepStrictEqual(removed, { code: 'plugin-error', pluginError: { reason: 'invalid-input' } });
+      assert.deepEqual([removed.code, removed.pluginError?.reason], ['plugin-error', 'invalid-input']);
       assert.equal(JSON.stringify(removed).includes(scratch), false);
       // Without file access the caller learns nothing about the checkout.
       const denied = yield* failure(query(outline, { scope: other,
