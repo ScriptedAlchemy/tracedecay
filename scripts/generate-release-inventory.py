@@ -569,6 +569,22 @@ def scope_inventory(
     output.write_bytes(canonical_json(scope))
 
 
+def reuse_scope(source_root: Path, earlier: Path, output: Path, platform: str, source_sha: str) -> None:
+    """Write an earlier release's scope for this source. The caller matched every input of the engine."""
+    scope = json.loads(earlier.read_text(encoding="utf-8"))
+    found = (scope["format"], scope["platform"], scope["bazel_target"])
+    if found != (SCOPE_FORMAT, platform, TARGET) or not scope["rust_components"]:
+        raise ValueError(f"cannot reuse the component scope of {found}")
+    # The match ignores the product version, so no listed crate may take its version from there.
+    for component in scope["rust_components"]:
+        if local := component.get("local_path"):
+            package = tomllib.loads((source_root / local / "Cargo.toml").read_text(encoding="utf-8"))["package"]
+            if package["version"] != component["version"]:
+                raise ValueError(f"{component['name']} changed its version, so its component scope cannot be reused")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(canonical_json({**scope, "source_sha": source_sha}))
+
+
 def members_digest(members: list[release_package.Member]) -> str:
     digest = hashlib.sha256()
     for member in members:
@@ -1014,6 +1030,7 @@ def main() -> None:
     scope.add_argument("--kinds", type=Path)
     scope.add_argument("--output-base", type=Path)
     scope.add_argument("--output", type=Path, required=True)
+    scope.add_argument("--reuse", type=Path, help="scope of an earlier release built from the same engine inputs")
     document = commands.add_parser("document")
     document.add_argument("--source-root", type=Path, default=Path("."))
     document.add_argument("--scope", type=Path, required=True)
@@ -1036,7 +1053,9 @@ def main() -> None:
     verify.add_argument("--archive", type=Path, required=True)
     verify.add_argument("--mcpb", type=Path, required=True)
     args = parser.parse_args()
-    if args.command == "scope":
+    if args.command == "scope" and args.reuse:
+        reuse_scope(args.source_root, args.reuse, args.output, args.platform, args.source_sha)
+    elif args.command == "scope":
         scope_inventory(
             args.source_root,
             args.output,

@@ -15,9 +15,9 @@ const exemptions = `${tools}/tests/exempt.txt`;
 const commands = ['.github/workflows/*.yml', '.github/actions/**/*.yml', `${tools}/*.sh`, `${tools}/*.mjs`]
   .flatMap(find).filter(path => !path.endsWith('/check-test-coverage.mjs'))
   .flatMap(lines).join('\n');
-const tests = find('plugin/t3/test/*.test.mjs');
+const tests = find('plugin/t3/test/*.test.{mjs,ts}');
 const problems = [];
-if (!tests.length) problems.push('Found no plugin/t3/test/*.test.mjs files.');
+if (!tests.length) problems.push('Found no plugin/t3/test/*.test.{mjs,ts} files.');
 
 const listed = [];
 for (const list of find(`${tools}/tests/*.txt`)) {
@@ -28,7 +28,7 @@ for (const list of find(`${tools}/tests/*.txt`)) {
 for (const path of listed) {
   if (!existsSync(resolve(cwd, path))) problems.push(`A test list names ${path}, which does not exist.`);
 }
-const patterns = [...commands.match(/plugin\/t3\/test\/[^\s'"]+\.test\.mjs/g) ?? [], ...listed];
+const patterns = [...commands.match(/plugin\/t3\/test\/[^\s'"]+\.test\.(?:mjs|ts)/g) ?? [], ...listed];
 
 const exempt = new Map(lines(exemptions).map(line => {
   const [path, ...reason] = line.trim().split(/\s+/);

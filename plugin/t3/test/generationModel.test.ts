@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from '@rstest/core';
 import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
+import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { requestReview, ReviewState } from '../src/curation/assistDefinition.ts';
@@ -14,10 +15,12 @@ test('the model list keeps the revision T3 issued with each provider choice', as
   const listed = { ...target, revision: 'host-revision-1' };
   const handlers = await Effect.runPromise(featurePlugin.activate);
   const choices = handlers.find(({ definition }) => definition.localId === generationModels.localId);
-  const reply = await Effect.runPromise(choices.handle({}).pipe(Effect.provideService(FeatureInvocation, {
+  assert.ok(choices);
+  const services = Context.makeUnsafe<unknown>(new Map([[FeatureInvocation.key, {
     generationModels: Effect.succeed([listed, { instanceId: 'unbound', model: 'no-revision' },
       { instanceId: 'oversized', model: 'm'.repeat(257), revision: 'host-revision-2' }]),
-  })));
+  }]]));
+  const reply = await Effect.runPromiseWith(services)(choices.handle({}));
   assert.deepEqual(reply, [listed]);
 });
 

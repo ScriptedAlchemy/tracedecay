@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test } from '@rstest/core';
 import * as DateTime from 'effect/DateTime';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
@@ -12,15 +12,15 @@ import * as Fiber from 'effect/Fiber';
 import { selectDecisionContext } from '../src/recall/context.ts';
 
 const path = 'src/lib.rs';
-const digest = value => createHash('sha256').update(value).digest('hex');
+const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const run = Effect.runPromise;
 
 test('recall and Scout select cited decisions from the requested Git worktree', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-context-policy-')));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(root, { recursive: true, force: true }));
   const main = join(root, 'main');
   const linked = join(root, 'linked');
-  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', ...args], {
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', ...args], {
     cwd: root,
     env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
   });
@@ -45,7 +45,7 @@ test('recall and Scout select cited decisions from the requested Git worktree', 
   const edit = { id: 'edit', path, completedAt: DateTime.makeUnsafe(Date.now() - 1_000), checkout };
   const sources = {
     readScoutEdit: Effect.succeed(edit),
-    readDecisions: file => {
+    readDecisions: (file: string) => {
       assert.equal(file, path);
       return Effect.succeed({ revision: 3, items: [older, foreign, latest] });
     },
@@ -64,14 +64,14 @@ test('Scout distinguishes stale edits from missing and expired observations', as
   const checkout = { worktree: 'current-worktree', evidenceRevision: 'r2' };
   const requestedAt = DateTime.makeUnsafe(Date.now() - 1_000);
   const edit = { id: 'edit', path, completedAt: requestedAt, checkout };
-  const request = { checkout, intent: { kind: 'scout', requestedAt } };
+  const request = { checkout, intent: { kind: 'scout', requestedAt } } as const;
   for (const [observation, state] of [
     [{ ...edit, checkout: { ...checkout, evidenceRevision: 'r1' } }, 'stale'],
     [{ ...edit, checkout: { ...checkout, worktree: 'other-worktree' } }, 'stale'],
     [{ ...edit, completedAt: DateTime.makeUnsafe(Date.now() - 31 * 60 * 1000) }, 'none'],
     [{ ...edit, completedAt: DateTime.makeUnsafe(Date.now()) }, 'none'],
     [undefined, 'none'],
-  ]) {
+  ] as const) {
     assert.deepEqual(await run(selectDecisionContext(request, {
       readScoutEdit: Effect.succeed(observation),
       readDecisions: () => assert.fail('Scout read a decision for an unproven edit'),
@@ -81,14 +81,14 @@ test('Scout distinguishes stale edits from missing and expired observations', as
 
 test('explicit recall reports unavailable and stale decision snapshots', async () => {
   const checkout = { worktree: 'worktree', evidenceRevision: 'r2' };
-  const request = { checkout, intent: { kind: 'recall', path } };
+  const request = { checkout, intent: { kind: 'recall', path } } as const;
   const decision = { path, worktree: checkout.worktree, revision: 2 };
   for (const [page, state] of [
-    [Effect.fail({ state: 'unavailable' }), 'unavailable'],
-    [Effect.fail({ state: 'stale' }), 'stale'],
+    [Effect.fail({ state: 'unavailable' } as const), 'unavailable'],
+    [Effect.fail({ state: 'stale' } as const), 'stale'],
     [Effect.succeed({ revision: 1, items: [decision] }), 'unavailable'],
     [Effect.succeed({ revision: 2, items: [{ ...decision, worktree: 'other' }] }), 'none'],
-  ]) {
+  ] as const) {
     assert.deepEqual(await run(selectDecisionContext(request, {
       readScoutEdit: Effect.die('explicit recall read edit evidence'),
       readDecisions: () => page,

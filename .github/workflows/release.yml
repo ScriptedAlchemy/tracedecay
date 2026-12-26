@@ -196,6 +196,7 @@ jobs:
           path: .release-automation
           persist-credentials: false
           sparse-checkout: |
+            .github/actions/find-release-engine
             .github/actions/package-release
             .github/actions/setup-bazel
             scripts/build-mcpb.py
@@ -204,8 +205,13 @@ jobs:
             scripts/release_package.py
           sparse-checkout-cone-mode: false
 
+      - name: Look for an engine and component list from the same inputs
+        id: reuse
+        uses: ./.release-automation/.github/actions/find-release-engine
+
       - name: Set up Bazel for release builds
         id: bazel
+        if: steps.reuse.outputs.complete != 'true'
         uses: ./.release-automation/.github/actions/setup-bazel
         with:
           release-download-token: ${{ github.token }}
@@ -239,12 +245,24 @@ jobs:
       - name: Record shipping component scope
         shell: bash
         env:
+          REUSE: ${{ steps.reuse.outputs.scope }}
           PLATFORM: ${{ matrix.name }}
           SOURCE_SHA: ${{ needs.validate-release.outputs.source_sha }}
         run: |
+          reuse=()
+          if [[ -n "$REUSE" ]]; then reuse=(--reuse "$REUSE"); fi
           python3 .release-automation/scripts/generate-release-inventory.py scope \
             --source-root . --platform "$PLATFORM" --source-sha "$SOURCE_SHA" \
-            --output "inventory-scope-${PLATFORM}.json"
+            --output "inventory-scope-${PLATFORM}.json" "${reuse[@]}"
+          mkdir -p "$RUNNER_TEMP/release-scope"
+          cp "inventory-scope-${PLATFORM}.json" "$RUNNER_TEMP/release-scope/scope.json"
+
+      - name: Save the component list for later releases
+        if: steps.reuse.outputs.scope == ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/release-scope
+          key: ${{ steps.reuse.outputs.scope-key }}
 
       - name: Upload component scope
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
