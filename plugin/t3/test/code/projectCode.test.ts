@@ -409,6 +409,7 @@ test('declaration discovery excludes tracked files that now belong to a nested c
   const parsed = batches.mock.calls.flatMap(call => call[0].map(row => row.path));
   assert.ok(parsed.includes('0.ts'));
   assert.ok(!parsed.includes('member/private.ts'));
+  // The only file that declares the name is not this checkout's.
   assert.deepEqual(names(await run({ operation: 'symbols', name: 'memberOnly' })), []);
 });
 
@@ -1088,9 +1089,9 @@ test('callers and importers beyond the old 64-file sample stay in one fresh rost
     writeFile(join(root, 'callers', 'zz.test.ts'),
       'import { greet } from "../src/defs";\nexport function lateTest() { greet(); }\n'),
   ]);
-  // Unrelated context keeps the original sample size.
+  // The symbols of one file need no context.
   const unrelated = await run({ operation: 'symbols', filePath: 'lib.rs' });
-  assert.equal(unrelated.stats?.files, 64);
+  assert.equal(unrelated.stats?.files, 1);
 
   const importers = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by', limit: 200 });
   const paths = importers.files.map(file => file.path);

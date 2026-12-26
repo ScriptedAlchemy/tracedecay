@@ -63,6 +63,13 @@ brackets, comments and strings but no grammar, so it is wrong now and then. Its
 answers only choose files. Every symbol and relation in an answer comes from the
 parser.
 
+### Which files a list of symbols reads
+
+In a checkout with more than 64 source files, the symbols of one file are read from
+that file alone. A bare name is looked up in the files that hold it. When none of
+them seems to declare the name, other files fill the sample up to 64. `coverage` and
+a later `status` describe that sample, so they can report a single file.
+
 ### Which files a search reads
 
 A search takes the files that seem to declare a matching name, the best name

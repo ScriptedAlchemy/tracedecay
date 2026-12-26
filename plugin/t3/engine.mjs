@@ -1045,7 +1045,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       identifiers: [...words, ...joined, !code?.filePath && code?.name,
         ...[code?.symbol, code?.from, code?.to].map(selector => !selector?.filePath && selector?.name)]
         .filter(name => name && /^[A-Za-z_$][\w$]*$/.test(name)),
-      search: code?.operation === 'search', limit: code?.limit ?? 50,
+      search: code?.operation === 'search', limit: code?.limit ?? 50, only: code?.operation === 'symbols',
     };
     const withParser = use => {
       const scan = native => use(files => native(engine => engine.declarationNames(files)));
@@ -1053,10 +1053,12 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     };
     // A walk starts from its own file and follows names from there. A small
     // checkout fits in one sample, and a bare name has to be found first.
-    const walks = code && (inspect ? retained?.walk !== undefined : followed.has(code.operation) && path && (!code.to || other));
+    // The symbols of one file need that file alone, which is a walk that goes nowhere.
+    const alone = code?.operation === 'symbols' && path && source(path);
+    const walks = code && (inspect ? retained?.walk !== undefined : alone || (followed.has(code.operation) && path && (!code.to || other)));
     // Every question about one declaration goes on from the last one's walk.
     const walkKey = code && JSON.stringify([code.filePath, code.lineRanges, code.symbol, code.from, code.to]);
-    let walk = walks ? (inspect ? retained.walk : retained?.walk?.key === walkKey ? resumed(retained.walk) :
+    let walk = walks ? (inspect ? retained.walk : alone ? { starts: [path] } : retained?.walk?.key === walkKey ? resumed(retained.walk) :
       { key: walkKey, starts: [...new Set([path, other].filter(Boolean))], rounds: [] }) : undefined;
     const memo = new Map(), mentions = mentionsIn(root, editorDocuments);
     // Nobody has asked about this checkout yet. Counting its declarations would mean parsing all of it.
@@ -1906,7 +1908,8 @@ function projectReport(checkoutPath, operation, languages, snapshot, current, de
   const stale = indexed && snapshot.fingerprint !== current.fingerprint;
   const relevant = stale ? current.relevant : snapshot.relevant;
   const limitations = !indexed ? ['Nothing is indexed yet. The first question about this checkout reads the files that it needs.'] : [
-    (relevant?.rounds ? 'Only files that can use the selected declaration are analyzed. Freshness compares those files and HEAD.' :
+    (relevant?.alone ? 'Only the named file is analyzed. Freshness compares that file and HEAD.' :
+      relevant?.rounds ? 'Only files that can use the selected declaration are analyzed. Freshness compares those files and HEAD.' :
       'Only a bounded sample of Git-listed source files is analyzed. Freshness compares the sampled roster and HEAD.') +
       (operation === 'status' && current.declarations?.size ? ` Declaration hints for ${current.declarations.size} files are cached separately.` : ''),
     'Static relations may miss or misresolve shadowed names. Test reachability does not establish execution.',
