@@ -326,8 +326,6 @@ export interface SceneNode {
   readonly color?: string;
   /** Collision-resolved glyph visibility. The exact event remains selectable. */
   readonly glyphVisible?: boolean;
-  /** Curved-field hit radius, bounded by the nearest other event center. */
-  readonly hitRadius?: number;
 }
 
 export interface ScenePoint {
