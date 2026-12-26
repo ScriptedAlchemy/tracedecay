@@ -514,6 +514,8 @@ jobs:
       - name: Build the remotes around that engine
         id: remotes
         run: |
+          # Artifacts lose their file modes, and the worker refuses an engine that can be written.
+          chmod 555 "$TRACEDECAY_ENGINE_ADDON"
           node plugin/t3/build.mjs "$T3_ROOT" --engine --target linux-x64-glibc --addon "$TRACEDECAY_ENGINE_ADDON" \
             --addon-sha256 "$(sha256sum "$TRACEDECAY_ENGINE_ADDON" | cut -d' ' -f1)"
 
