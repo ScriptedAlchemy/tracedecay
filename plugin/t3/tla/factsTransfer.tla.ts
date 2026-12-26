@@ -1,4 +1,4 @@
-// Check with node plugin/t3/tla/checkFileIsolation.mjs.
+// Check with `node plugin/t3/tla/checkModels.mjs`.
 // One facts read over a sealed generation of three files. A file has 1, 2 or 4
 // units of facts, or could not be read when it was captured. Limit 4 stands for
 // the 8 MiB transfer. `take` is one step of fitting() in facts.rs, which admits

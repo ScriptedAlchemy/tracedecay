@@ -1,4 +1,4 @@
-// Check with node plugin/t3/tla/checkFileIsolation.mjs.
+// Check with `node plugin/t3/tla/checkModels.mjs`.
 // A walk leads to a landmark of the square, a project's gate or a file's door.
 // Projects refresh while it is under way, and either refresh can withdraw the
 // project it leads to. A walk may end early only when its destination is gone.

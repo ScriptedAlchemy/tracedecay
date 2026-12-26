@@ -1,4 +1,4 @@
-// Check with `npx tla@0.0.22 plugin/t3/tla/textBudget.tla.ts`.
+// Check with `node plugin/t3/tla/checkModels.mjs`.
 //
 // The text budget of one file, for three rooms drawn in order. `spend` is spend() in syntaxFlow.mjs, called by site()
 // before it keeps a step. `finish` is the end of drawRoom. `TooLarge` empties the room in graph.mjs draw().

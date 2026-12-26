@@ -1,4 +1,4 @@
-// Check with node plugin/t3/tla/checkFileIsolation.mjs.
+// Check with `node plugin/t3/tla/checkModels.mjs`.
 // Three independent files cover a failed middle file and both neighbors.
 // For each file, explore success with no work or exactly the available work,
 // one unit too much work, or a parser or facts failure within budget.
