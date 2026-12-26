@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.150](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.149...v1.0.0-beta.150) (2026-12-26)
+
+
+### Bug Fixes
+
+* **bramblewick:** keep harbor selection through missing links ([#5717](https://github.com/ScriptedAlchemy/tracedecay/issues/5717)) ([3c42eb2](https://github.com/ScriptedAlchemy/tracedecay/commit/3c42eb225f0835f9d0e265b77a4580dc8e6451ab))
+
+
+### Performance Improvements
+
+* **index:** share unchanged files across in-memory generations ([#5704](https://github.com/ScriptedAlchemy/tracedecay/issues/5704)) ([6756386](https://github.com/ScriptedAlchemy/tracedecay/commit/675638667fb62560e9ae5ece762c3d603e5f79ca))
+
 ## [1.0.0-beta.149](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.148...v1.0.0-beta.149) (2026-12-26)
 
 
