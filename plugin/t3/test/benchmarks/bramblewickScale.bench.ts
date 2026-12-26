@@ -146,6 +146,8 @@ function install({ scope, threads, request }: Fixture) {
       } else if (localId === 'checkout-map') {
         value = { checkoutId: 'fixture', branch: 'main', head: null, baseline: null, shallow: false,
           count: 0, total: 0, partial: false, observedAt: Date.now(), tips: [], entries: [], largest: [], changes: [] };
+      } else if (localId === 'open-pull-requests') {
+        value = { state: 'unsupported' };
       } else {
         log.failures.push(localId);
         return { ok: false, code: 'unavailable', retryable: false };
