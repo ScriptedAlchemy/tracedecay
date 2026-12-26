@@ -242,7 +242,8 @@ villageTest('adjacent installed panels follow their own thread as the project ro
     const panels = page.locator('.td-town');
     const lead = panels.first();
     const next = panels.nth(1);
-    for (const panel of [lead, next]) await panel.locator('canvas[data-level]').waitFor();
+    // The first frame compiles the graphics programs of two worlds. Without a GPU that takes about 14 s.
+    for (const panel of [lead, next]) await panel.locator('canvas[data-level]').waitFor({ timeout: 60_000 });
     const editor = owner => page.getByRole('textbox', { name: owner.threadId, exact: true });
     const marker = page.locator('.td-town-operator');
     const expectOwner = async (panel, label) => {
@@ -288,7 +289,7 @@ villageTest('adjacent installed panels follow their own thread as the project ro
       if (change === 'connected') {
         // The roster can return before the editor is allowed to publish presence again.
         await page.evaluate(() => window.setAccess({ connected: true, operate: false }));
-        for (const panel of [lead, next]) await panel.locator('canvas[data-level]').waitFor();
+        for (const panel of [lead, next]) await panel.locator('canvas[data-level]').waitFor({ timeout: 60_000 });
         await denied.first().waitFor({ state: 'detached' });
         assert.equal(await marker.count(), 0);
         const history = await page.evaluate(() => window.presenceHistory());
