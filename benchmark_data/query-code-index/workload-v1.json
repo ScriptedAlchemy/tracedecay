@@ -20,7 +20,7 @@
       "tests/fixtures/search_quality/corpus/crates/tracedecay-domain/src/session.rs"
     ],
     "content_digest": "sha256:3324bc97a9dab89365bc6f7d8a24172ebe358448bf8c3208dd6f97ea4d2f0a73",
-    "descriptor_digest": "sha256:b9a702fe5c09a6008c0bdb18eec8f93ec663f97b474d00e069e52e60d8fe0556",
+    "descriptor_digest": "sha256:75dd2c7255fb11a30d74a4cfc5c7ddbe4228f0e1bc1dd5ea02a35b73bc797102",
     "language_strata": [
       {
         "language": "rust",
