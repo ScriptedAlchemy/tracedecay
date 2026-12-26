@@ -27,6 +27,22 @@ export const shown = ({ text, opening, closing }) => text ?? opening + closing;
 export const scripted = (text = 'The ledger uses Postgres for its transactions.') => request =>
   request.beforeDispatch.pipe(Effect.as({ statements: [{ text, sources: messagesOf(request).map(({ number }) => number) }] }));
 
+/** The settings page's own read, through T3's project operation. The model list in it is the one T3 gives the plugin. */
+let settingsReads = 0;
+export const readSettings = (host, projectId) => Effect.gen(function* () {
+  const runtime = yield* host.Runtime.FeatureRuntime;
+  const [{ pluginId, releaseId, hostApiVersion, generation }] = runtime.catalog;
+  return (yield* runtime.invoke({ pluginId, releaseId, hostApiVersion, generation, requestId: `settings-${process.pid}-${++settingsReads}`,
+    scope: { type: 'project', environmentId: host.environmentId, projectId }, operationId: readProjectSummarySettings.localId,
+    operationVersion: readProjectSummarySettings.version, input: {}, deadlineMs: 10_000 }, host.principal)).value;
+});
+/** The first model that the settings page offers. */
+export const offeredModel = (host, projectId) => Effect.map(readSettings(host, projectId), ({ state, models }) => {
+  assert.equal(state, 'ready', 'T3 gives project operations no model list');
+  assert.ok(models?.length, 'the settings offer no model');
+  return models[0];
+});
+
 /** Turns summaries on or off for a project, as the settings page does. */
 let switches = 0;
 export const setSummaries = (host, projectId, input) => Effect.gen(function* () {
@@ -39,15 +55,15 @@ export const setSummaries = (host, projectId, input) => Effect.gen(function* () 
 
 /**
  * T3's own stores, outbox, task fences, provider route and handoff coordinator. Only the provider's answer is
- * scripted, and this fixture counts what the plugin's tasks read from threads.
+ * scripted, and this fixture counts what the plugin's tasks read from threads. `modelLists: false` stands for an
+ * older T3, which gives project operations no model list.
  */
-export async function projectSummaryHost(t, projectId, { root, answer = scripted(), models = true } = {}) {
+export async function projectSummaryHost(t, projectId, { root, answer = scripted(), modelLists = true } = {}) {
   const host = await fixtureHost(t, projectId, undefined, root);
   const { featurePlugin } = await import('../src/server.ts');
   const release = withoutWorkers(traceDecayRelease('http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json'));
   const { projectWorkers: _registered, ...source } = featurePlugin;
   const { load } = serverImports();
-  const { FeatureProviders } = await load('textGeneration/FeatureProviders');
   const { EffectOutboxV2 } = await load('orchestration-v2/EffectOutbox');
   const { ServerSettingsService } = await load('serverSettings');
   const requests = [];
@@ -59,7 +75,6 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
     ...Object.fromEntries(['query', 'readRecord', 'readRecords', 'readChanges'].map(name =>
       [name, input => { reads.push(name); return evidence[name](input); }])),
   });
-  let providers;
   const plugin = {
     ...source,
     domains: source.domains.map(domain => ({ ...domain, tasks: domain.tasks.map(task => ({ ...task,
@@ -68,11 +83,10 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
     contexts: source.contexts.map(context => ({ ...context, summarizeHandoff: request => Effect.flatMap(FeatureEvidence, evidence =>
       context.summarizeHandoff(request).pipe(Effect.provideService(FeatureEvidence,
         { ...evidence, readWorkspace: Effect.suspend(() => Effect.delay(evidence.readWorkspace, script.handoffReadMs)) }))) })),
-    // The model list that T3 gives to project operations, from T3's own provider service, or a T3 without one.
-    activate: source.activate.pipe(Effect.map(handlers => handlers.map(handler => handler.definition.localId !== readProjectSummarySettings.localId ? handler : {
-      ...handler, handle: input => Effect.flatMap(FeatureServiceInvocation, ({ generationModels: _own, ...invocation }) => handler.handle(input).pipe(
-        Effect.provideService(FeatureServiceInvocation, { ...invocation, ...(models && { generationModels: providers.models(projectId) }) }))),
-    }))),
+    ...(!modelLists && { activate: source.activate.pipe(Effect.map(handlers => handlers.map(handler => handler.definition.localId !== readProjectSummarySettings.localId ? handler : {
+      ...handler, handle: input => Effect.flatMap(FeatureServiceInvocation, ({ generationModels: _absent, ...invocation }) =>
+        handler.handle(input).pipe(Effect.provideService(FeatureServiceInvocation, invocation))),
+    }))) }),
   };
   const stores = await providerLayer(host.infrastructure, model, request => { requests.push(request); return script.answer(request); }, [], root && join(root, 'provider-home'));
   const services = host.Domain.layer.pipe(Layer.provideMerge(host.Runtime.layerFromSelection(
@@ -96,10 +110,7 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
   const file = join(host.workspaceRoot, '..', 'host.sqlite');
   return {
     host, requests, reads, script, drain, thread, project, write, command,
-    run: program => host.run(Effect.gen(function* () {
-      providers = yield* FeatureProviders;
-      return yield* program;
-    }), services),
+    run: program => host.run(program, services),
     start: (...threads) => Effect.gen(function* () {
       yield* host.createProject;
       yield* write(threads.map(id => host.threadCreated(thread(id))));
@@ -132,13 +143,13 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
         providerThreadId: 'new-provider-thread', phase: 'start', text: 'Continue.' };
       return yield* (yield* host.ContextCoordinator).summarizeHandoff({ turn, itemIds: new Set(itemIds), threadIds: new Set(threadIds), stalePluginIds: new Set() });
     }),
-    choice: Effect.suspend(() => Effect.map(providers.models(projectId), ([choice]) => choice)),
+    choice: offeredModel(host, projectId),
     on: (options = {}) => Effect.gen(function* () {
-      const [modelSelection] = yield* providers.models(projectId);
+      const modelSelection = yield* offeredModel(host, projectId);
       return yield* command(project, 'set-project-summaries', { enabled: true, modelSelection, hourlyLimit: 20, ...options });
     }),
     off: Effect.suspend(() => command(project, 'set-project-summaries', { enabled: false })),
-    settings: Effect.suspend(() => invoke(readProjectSummarySettings, project, {})),
+    settings: readSettings(host, projectId),
     search: (threadId, input = {}) => invoke(searchProjectSummaries, thread(threadId), input),
     read: (threadId, input) => invoke(readProjectSummary, thread(threadId), input),
     earlier: threadId => invoke(readEarlierTurns, thread(threadId), {}),

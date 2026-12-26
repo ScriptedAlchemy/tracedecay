@@ -96,7 +96,7 @@ test('turning summaries on needs a model and starts with new turns only', option
 });
 
 test('on a T3 that cannot list models the settings say so', options, async t => {
-  const app = await projectSummaryHost(t, 'project-old', { models: false });
+  const app = await projectSummaryHost(t, 'project-old', { modelLists: false });
   await app.run(Effect.gen(function* () {
     yield* app.start('a');
     assert.deepEqual(yield* app.settings, { state: 'unsupported' });
