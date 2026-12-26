@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from '@rstest/core';
+import * as Schema from 'effect/Schema';
 import type { PluginSearchQuery } from '@t3tools/plugin-api/ui';
 import {
   boundedDecisionTitle, decisionResultKey, readDecisionResultKey, searchDecisions, stableDecisionKey,
@@ -9,24 +10,33 @@ import { adoption, closed, decisionsPage, ok, retracted } from './adoptedConsume
 import { readDecisions } from '../src/decisionSearch.ts';
 import { identity } from '../src/schema.ts';
 
-function invokeStub(result: unknown, abort?: AbortController) {
+function invokeStub(result: Awaited<ReturnType<PluginSearchQuery>>, abort?: AbortController) {
   const calls: { operation: unknown; input: unknown }[] = [];
-  return {
-    calls,
-    invoke: (async (operation: unknown, input: unknown) => {
-      calls.push({ operation, input });
-      abort?.abort();
-      return result;
-    }) as PluginSearchQuery,
+  const invoke: PluginSearchQuery = async (operation, input) => {
+    calls.push({ operation, input });
+    abort?.abort();
+    if (!result.ok) return { ok: false, code: result.code, retryable: result.retryable };
+    assert.ok(Schema.is(operation.output)(result.value));
+    return { ok: true, value: result.value };
   };
+  return { calls, invoke };
 }
+
+const ready = {
+  state: 'ready', projectRevision: 7, coverage: 'complete', more: false,
+  scanned: 1, next: null, mode: 'list', decisions: [],
+};
+const decision = {
+  path: 'src/foo.ts', revision: 7, worktree: 'a'.repeat(64), digest: 'b'.repeat(64), note: 'Decision',
+  authoredAt: '2026-01-01T00:00:00Z', threadId: 'thread', source: 'unavailable',
+};
 
 test('search source maps ready decisions to validated palette destinations', async () => {
   const stub = invokeStub({
     ok: true,
     value: {
-      state: 'ready',
-      decisions: [{ path: 'src/foo.ts', revision: 7, id: 'ignored-by-contract' }],
+      ...ready,
+      decisions: [{ ...decision, id: 'ignored-by-contract' }],
     },
   });
   const page = await searchDecisions({
@@ -67,12 +77,12 @@ test('the palette preserves the canonical collection cursor and exact destinatio
     pluginId: identity.pluginId, collectionId: 'decisions', environmentId: 'env', projectId: 'project',
     revision: 140, prefix: '', afterKey: '360/' + '界'.repeat(360) + '/9007199254740990',
   };
-  const stub = invokeStub({ ok: true, value: { state: 'ready', decisions: [], next } });
+  const stub = invokeStub({ ok: true, value: { ...ready, more: true, next } });
   const request = { scope: {}, query: 'needle', limit: 10, signal: new AbortController().signal, ...stub };
   const first = await searchDecisions(request);
   assert.deepEqual(first, { results: [], nextCursor: JSON.stringify(next) });
   const second = invokeStub({ ok: true, value: {
-    state: 'ready', decisions: [{ path: 'src/needle.ts', revision: 1 }], next: null,
+    ...ready, decisions: [{ ...decision, path: 'src/needle.ts', revision: 1 }],
   } });
   assert.ok(first.nextCursor);
   const found = await searchDecisions({ ...request, ...second, cursor: first.nextCursor });
@@ -81,13 +91,13 @@ test('the palette preserves the canonical collection cursor and exact destinatio
   assert.ok(destination);
   assert.deepEqual(readDecisionResultKey(destination.resultKey), { path: 'src/needle.ts', revision: 1 });
   assert.equal(found.nextCursor, undefined);
-  const invalid = invokeStub({ ok: true });
+  const invalid = invokeStub({ ok: true, value: ready });
   assert.deepEqual(await searchDecisions({ ...request, ...invalid, cursor: '{"revision":1}' }), { results: [] });
   assert.equal(invalid.calls.length, 0);
 });
 
 test('empty queries and unavailable reads make no search invocation', async () => {
-  const empty = invokeStub({ ok: true, value: { state: 'ready', decisions: [] } });
+  const empty = invokeStub({ ok: true, value: ready });
   assert.deepEqual(await searchDecisions({
     scope: {}, query: '  ', limit: 10, signal: new AbortController().signal, ...empty,
   }), { results: [] });
@@ -100,7 +110,7 @@ test('empty queries and unavailable reads make no search invocation', async () =
 });
 
 test('cancelled searches skip dispatch and discard late replies', async () => {
-  const hit = { ok: true, value: { state: 'ready', decisions: [{ path: 'src/foo.ts', revision: 7 }] } };
+  const hit = { ok: true, value: { ...ready, decisions: [decision] } } as const;
   const stub = invokeStub(hit);
   const request = { scope: {}, query: 'foo', limit: 1, signal: AbortSignal.abort(), ...stub };
   assert.deepEqual(await searchDecisions(request), { results: [] });
@@ -131,7 +141,7 @@ test('explicit adopted searches require thread scope, bound requests and never f
   for (const reply of [closed('unavailable'), closed('stale'), retracted(), decisionsPage([]),
     { ok: false, code: 'forbidden', retryable: false }, ok({ ...value, adoption: adoption({
       source: { environmentId: 'host', projectId: 'another-project' },
-    }) })]) {
+    }) })] as const) {
     const refused = invokeStub(reply);
     assert.deepEqual(await searchDecisions({ ...request, ...refused }), { results: [] });
     assert.equal(refused.calls.length, 1);

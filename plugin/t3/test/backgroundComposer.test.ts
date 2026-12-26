@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from '@rstest/core';
+import * as Schema from 'effect/Schema';
 import type { PluginSearchQuery } from '@t3tools/plugin-api/ui';
 import { readAdoptedDecisions } from '../src/adoption/readDefinition.ts';
 import { backgroundComposerCodec, prepareBackgroundComposerContext } from '../src/backgroundComposer.ts';
@@ -31,16 +32,20 @@ test('a live composer never accepts pasted decision text, private notes or a dif
   const match = { index: 5, revision: 1, id: 'decision' };
   const signal = new AbortController().signal;
   let reads = 0;
-  const invoke = async (operation: unknown, { recall }: typeof readAdoptedDecisions.input.Type) => {
+  const invoke: PluginSearchQuery = async (operation, input) => {
     assert.equal(operation, readAdoptedDecisions);
+    const { recall } = Schema.decodeUnknownSync(readAdoptedDecisions.input)(input);
     assert.ok(recall);
     reads++;
-    if (recall.query) return { ok: true, value: { state: 'matches', adoption, matches: [match] } };
+    const decode = Schema.decodeUnknownSync(operation.output);
+    if (recall.query) return { ok: true, value: decode({ state: 'matches', adoption, matches: [match] }) };
     assert.deepEqual(recall, { digest: adoption.digest, index: match.index });
-    return { ok: true, value: { state: 'recalled', adoption, ...match, content: 'private',
-      evidenceRevision: 'current', sources: [{ threadId: 'other' }] } };
+    return { ok: true, value: decode({ state: 'recalled', adoption, ...match, content: 'private',
+      evidenceRevision: 'current', sources: [
+        { kind: 'message', threadId: 'other', messageId: 'm1', digest: 'c'.repeat(64) },
+      ] }) };
   };
-  const options = { signal, scope, invoke: invoke as PluginSearchQuery };
+  const options = { signal, scope, invoke };
   const { action, prepare } = backgroundComposerCodec;
   assert.ok(action);
   for (const kind of ['decision', 'summary']) {
@@ -52,7 +57,7 @@ test('a live composer never accepts pasted decision text, private notes or a dif
   const [choice] = await action.search({ ...options, query: 'decision' });
   assert.ok(choice);
   assert.equal(reads, 1);
-  await assert.rejects(async () => prepare(choice.reference, options));
+  await assert.rejects(async () => prepare(choice.reference, options), /selected decision is no longer available/);
   assert.equal(reads, 2);
   await assert.rejects(async () => prepare(choice.reference, { signal, scope }));
   await assert.rejects(async () => prepare(choice.reference, { ...options, signal: AbortSignal.abort() }));
