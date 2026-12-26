@@ -674,7 +674,7 @@ hostTest('a request that timed out before it was sent is tried again with all of
 });
 
 hostTest('unusable answers are skipped, and an answer may only cite messages it was given', options, async t => {
-  const answers = [{ statements: [] }, { statements: [{ text: 'Invented.', sources: [9] }] }, { nonsense: true }];
+  const answers = [{ statements: [] }, { statements: [{ text: 'Partly invented.', sources: [1, 9] }] }, { nonsense: true }];
   const app = await projectSummaryHost(t, 'project-answers', { answer: request => request.beforeDispatch.pipe(Effect.as(answers.shift())) });
   await app.run(Effect.gen(function* () {
     yield* app.start('a');

@@ -9,6 +9,40 @@ import {
   summarySourceByteLength,
 } from '../../src/lcm/plan.ts';
 import { planSummaries, summaryPlanner } from '../../src/summaryPlan.ts';
+import { prepareExchange, summaryRetry, validSummary } from '../../src/automation/summaryPolicy.ts';
+
+test('a complete exchange fits exactly at the UTF-8 prompt limit or is withheld in full', () => {
+  const message = { id: 'answer', role: 'assistant' as const, text: '🌱 "quoted"\n' };
+  const initial = prepareExchange([message]);
+  assert.ok(initial);
+  const exact = { ...message, text: message.text + 'a'.repeat(32_000 - Buffer.byteLength(initial.prompt)) };
+  const selected = prepareExchange([exact]);
+  assert.ok(selected);
+  assert.equal(Buffer.byteLength(selected.prompt), 32_000);
+  assert.deepEqual(selected.sourceIds, ['answer']);
+  assert.equal(prepareExchange([{ ...exact, text: exact.text + 'x' }]), null);
+  assert.equal(prepareExchange([]), null);
+});
+
+test('a statement can cite a subset, but a whole exchange needs every ID exactly once', () => {
+  const ids = ['question', 'answer'];
+  for (const coverage of ['all', 'subset'] as const) {
+    assert.ok(validSummary('Decision', [...ids].reverse(), ids, coverage));
+    for (const bad of [[], ['question', 'question'], ['answer', 'foreign']])
+      assert.equal(validSummary('Decision', bad, ids, coverage), false);
+    assert.equal(validSummary('  ', ids, ids, coverage), false);
+    assert.equal(validSummary('\ud800', ids, ids, coverage), false);
+    assert.equal(validSummary('Decision', ['answer'], ids, coverage), coverage === 'subset');
+  }
+});
+
+test('uncertain sends take precedence over deadline retries', () => {
+  const deadline = { code: 'deadline', retryable: true, canReduce: true };
+  assert.equal(summaryRetry({ ...deadline, sent: 'unknown' }), 'uncertain');
+  assert.equal(summaryRetry({ ...deadline, sent: 'no' }), 'retry');
+  assert.equal(summaryRetry({ ...deadline, sent: 'yes' }), 'reduce');
+  assert.equal(summaryRetry({ ...deadline, sent: 'yes', retried: true }), 'stop');
+});
 
 const run = Effect.runPromiseWith(Context.makeUnsafe<unknown>(new Map()));
 

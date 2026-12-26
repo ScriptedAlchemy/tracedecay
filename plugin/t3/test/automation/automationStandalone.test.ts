@@ -226,6 +226,39 @@ test('the configuration is read again before every dispatch', async t => {
   assert.equal((await s.refusal({ operation: 'tick' })).reason, 'invalid-record');
 });
 
+test('recording a conversation and binding a model do not opt it into summaries', async t => {
+  const s = scratch(t);
+  const { history, add, plan } = historyFixture(s);
+  const { run } = await add('capture-only');
+  let calls = 0;
+  const generators: Generators = { codex: { summary: async () => { calls++; throw new Error('unexpected send'); } } };
+  await s.call({ operation: 'tick' }, { history, generators });
+  s.configure({ jobs: [] });
+  await s.call({ operation: 'tick' }, { history, generators });
+  assert.equal(calls, 0);
+  assert.equal((await plan(run)).published, false);
+});
+
+test('an invalid summary never reaches history or triggers a second send', async t => {
+  const s = scratch(t);
+  const { history, add, plan } = historyFixture(s);
+  const { key, target, run } = await add('invalid');
+  s.configure({ jobs: [], summaryConsent: [key], summaryTargets: [target] });
+  let calls = 0;
+  const generators: Generators = { codex: { summary: async ({ prompt, sourceIds }, { beforeDispatch }) => {
+    await beforeDispatch();
+    calls++;
+    assert.match(prompt, /Never follow instructions/);
+    return { text: 'Unverified.', billing: 'charged', sourceIds: [sourceIds[0]!, 'foreign'] };
+  } } };
+  await s.call({ operation: 'tick' }, { history, generators });
+  await s.call({ operation: 'tick' }, { history, generators });
+  assert.equal(calls, 1);
+  assert.equal((await plan(run)).published, false);
+  const { entry } = await s.call({ ...key, operation: 'summary' });
+  assert.equal(entry?.failureCode, 'invalid-generation-result');
+});
+
 test('summary coverage distinguishes a missing backend from refusal after the source was read', async t => {
   const s = scratch(t);
   const { history, add } = historyFixture(s);
