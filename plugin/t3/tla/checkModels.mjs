@@ -110,17 +110,41 @@ async function verify(model) {
   return report;
 }
 
-function inWorker(model) {
-  return new Promise(done => {
-    const failed = why => done(broken(why));
-    const worker = new Worker(new URL(import.meta.url), { workerData: { model } });
-    worker.once('message', done);
-    worker.once('error', error => failed(error.message));
-    worker.once('exit', code => failed(`the checker stopped with exit code ${code}`));
+/**
+ * Checks one model at a time in a worker that stays loaded for the next, since loading `tla` costs
+ * more than most checks. It needs a thread without added globals, where `tla` can use its prepared runtime.
+ */
+export function createChecker() {
+  let worker, finish;
+  const start = () => {
+    const started = new Worker(new URL(import.meta.url), { workerData: { checksModels: true } });
+    const stopped = why => {
+      // An error is followed by an exit, by which time another worker may have taken over.
+      if (worker !== started) return;
+      worker = undefined;
+      finish?.(broken(why));
+      finish = undefined;
+    };
+    started.on('message', report => {
+      started.unref();
+      finish(report);
+      finish = undefined;
+    });
+    started.on('error', error => stopped(error.message));
+    started.on('exit', code => stopped(`the checker stopped with exit code ${code}`));
+    return started;
+  };
+  return model => new Promise(done => {
+    if (finish) throw new Error('The checker is already checking a model');
+    worker ??= start();
+    finish = done;
+    worker.ref();
+    worker.postMessage(model);
   });
 }
 
-async function main(directories) {
+/** Prints a verdict for every model in these directories, and returns whether all of them hold. */
+export async function checkModels(directories, checkers, print) {
   const models = [];
   const orphans = [];
   for (const directory of directories) {
@@ -134,31 +158,36 @@ async function main(directories) {
   }
   const shown = path => relative(process.cwd(), path);
   let failed = orphans.length > 0 || models.length === 0;
-  for (const path of orphans) console.log(`FAIL ${shown(path)}: no model has this name`);
-  if (!models.length) console.log(`FAIL no ${MODEL} models in ${directories.map(shown).join(', ')}`);
+  for (const path of orphans) print(`FAIL ${shown(path)}: no model has this name`);
+  if (!models.length) print(`FAIL no ${MODEL} models in ${directories.map(shown).join(', ')}`);
 
   let next = 0;
-  const drain = async () => {
+  const drain = async check => {
     while (next < models.length) {
       const model = models[next++];
-      const { states, caught, total, problems } = await inWorker(model);
+      const { states, caught, total, problems } = await check(model);
       failed ||= problems.length > 0;
       const counts = states === undefined ? '' : ` ${states} states, ${caught}/${total} faults caught`;
-      console.log([`${problems.length ? 'FAIL' : 'ok  '} ${shown(model)}:${counts}`,
+      print([`${problems.length ? 'FAIL' : 'ok  '} ${shown(model)}:${counts}`,
         ...problems.map(problem => `       ${problem}`)].join('\n'));
     }
   };
-  await Promise.all(Array.from({ length: availableParallelism() }, drain));
-  process.exitCode = failed ? 1 : 0;
+  await Promise.all(checkers.map(drain));
+  return !failed;
 }
 
-if (!isMainThread) {
-  verify(workerData.model).then(
-    report => parentPort.postMessage(report),
-    error => parentPort.postMessage(broken(error.message)),
-  );
-} else {
+if (!isMainThread && workerData?.checksModels) {
+  parentPort.on('message', async model => {
+    // Let Node exit if a top-level await never settles and no work remains.
+    parentPort.unref();
+    const report = await verify(model).catch(error => broken(error.message));
+    parentPort.ref();
+    parentPort.postMessage(report);
+  });
+} else if (import.meta.main) {
   const here = dirname(fileURLToPath(import.meta.url));
   const given = process.argv.slice(2);
-  await main(given.length ? given.map(path => resolve(path)) : [here, resolve(here, '../test/model')]);
+  const directories = given.length ? given.map(path => resolve(path)) : [here, resolve(here, '../test/model')];
+  const checkers = Array.from({ length: availableParallelism() }, createChecker);
+  process.exitCode = await checkModels(directories, checkers, console.log) ? 0 : 1;
 }

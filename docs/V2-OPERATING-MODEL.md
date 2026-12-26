@@ -6,11 +6,8 @@
 > [Workflow ownership](../plugin/t3/OWNERSHIP.md) describes the current application.
 
 This guide describes final-V2 storage, scope, host ingestion, and retrieval
-for operators and contributors. The
-[V2 roadmap](plans/tracedecay-v2/00-plan-set-index.md) is the sole authority for
-precedence, rejected mechanisms, delivery order, and acceptance; its numbered
-plans own detailed behavior. Check runtime status to determine which
-capabilities are available.
+for operators and contributors of the retired application. Current product
+boundaries live in [architecture decisions](architecture-decisions.md).
 
 ## Authorities
 
@@ -24,7 +21,7 @@ capabilities are available.
 - Grafeo is the sole persisted/query graph projection: code symbol, file, and
   chunk nodes; relation and traversal indexes; Git/evidence, session, memory,
   and repository relation topology. It holds no vector index: dense code
-  retrieval is retired (plan-set index, rejected decision 11), and shared-code
+  retrieval is retired, and shared-code
   facts live in the sealed code generation, not in Grafeo. The Work task graph
   and named Workflow topology were removed with the orchestration features;
   past host `wf_*` runs remain session history, not graph topology. Canonical

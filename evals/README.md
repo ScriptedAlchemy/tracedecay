@@ -1,12 +1,14 @@
 # Evaluations
 
-TraceDecay keeps its evaluations here. Each group has its own runner:
+The [installed MCP comparison](agent_adoption/README.md) runs Claude Code
+or Codex against a standalone package. Only scenarios marked
+`"surface": "standalone"` are eligible for live runs.
 
-- `memory/` contains deterministic memory scenarios and the cost-gated
-  real-model runner shared with the Rust memory suite.
-- `hermetic/` contains isolated Claude and Codex lifecycle runners, corpora,
-  fixtures, scorers, and smoke commands.
-- `agent_adoption/` contains the neutral-prompt adoption and ablation matrix,
-  including its dry-run and self-test tooling.
+| Offline check | What it exercises |
+| --- | --- |
+| [Grader tests](agent_adoption/selftest.py) | Transcript parsing, neutral prompts and task outcomes for both hosts |
+| [Discovery replay](agent_adoption/discovery_replay.py) | Which first requests the installed catalog supports, which it refuses and which tasks need no call |
+| [Stock edit tests](agent_adoption/stock_check_selftest.py) | Whether a captured edit preserves inventory behavior when compiled and run with Bazel |
 
-Each subdirectory documents its own prerequisites and runnable commands.
+The [search quality workload](../tests/fixtures/search_quality/query-lexical-graph-workload-v1.json)
+also uses the [fixture lockfile](agent_adoption/fixture/Cargo.lock) as a corpus document.

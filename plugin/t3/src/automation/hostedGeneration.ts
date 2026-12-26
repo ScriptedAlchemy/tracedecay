@@ -28,8 +28,10 @@ export type HostedGenerationReceipt<A> =
 export type HostedGenerationResult<A> =
   | { readonly state: 'ready'; readonly output: A }
   // `claimed`: T3 already counted this task's one call without sending it. A new task can send it.
-  | { readonly state: 'refused'; readonly reason: GenerationRefusal; readonly claimed?: true }
-  | { readonly state: 'unavailable' | 'uncertain' | 'invalid-output' }
+  | { readonly state: 'refused'; readonly reason: GenerationRefusal; readonly code: string; readonly claimed?: true }
+  // `code` is T3's reason for ending a request that may have been sent. With `notSent`, T3 is certain that it was not.
+  | { readonly state: 'uncertain'; readonly code?: string; readonly notSent?: true }
+  | { readonly state: 'unavailable' | 'invalid-output' }
   | { readonly state: 'stale'; readonly dispatched: boolean };
 
 // Older hosts never send the first two codes and their types omit them, so compare plain strings.
@@ -99,16 +101,16 @@ export const runHostedAutomationGeneration = Effect.fn('TraceDecay.runHostedAuto
     if (!dispatch.reservation.success) return { state: 'uncertain' };
   }
   if (Result.isFailure(returned)) {
-    const { code } = returned.failure;
+    const { code, notSent } = returned.failure;
     if (code === 'invalid-output') return { state: 'invalid-output' };
     if (!dispatch.passed && ['invalid-input', 'unsupported', 'unavailable'].includes(code))
       return { state: 'unavailable' };
     if (!dispatch.passed && code === 'stale') return { state: 'stale', dispatched: false };
     // The host runs the check before every send. Without a reservation there was no send. With one,
     // even a refusal can follow an earlier send of the same request, so it stays uncertain.
-    if (!dispatch.reservation) return { state: 'refused', reason: refusalFor(code),
+    if (!dispatch.reservation) return { state: 'refused', reason: refusalFor(code), code,
       ...((code as string) === 'dispatch-already-claimed' && { claimed: true as const }) };
-    return { state: 'uncertain' };
+    return { state: 'uncertain', code, ...(notSent && { notSent }) };
   }
   if (!dispatch.passed) return { state: 'uncertain' };
   if (!input.accepts(returned.success)) return { state: 'invalid-output' };

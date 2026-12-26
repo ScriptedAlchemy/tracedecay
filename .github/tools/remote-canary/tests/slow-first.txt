@@ -1,4 +1,3 @@
-plugin/t3/test/summaryPaused.test.mjs
 plugin/t3/test/projectMapHost.test.mjs
 plugin/t3/test/finalization.test.mjs
 plugin/t3/test/canonicalFeedCoverage.test.mjs

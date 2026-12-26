@@ -53,7 +53,7 @@ test('resident evidence reads nothing until asked, credits exact items, and hide
     const client = {
       availability: (_identity, operation, readScope) => ({
         available: readScope.threadId === 'parent' &&
-          ['code-lineage', 'thread-summary-history', 'expand-delegation'].includes(operation.localId),
+          ['code-lineage', 'project-summary', 'expand-delegation'].includes(operation.localId),
       }),
       commandAvailability: () => ({ available: false }),
       async command() { throw new Error('resident evidence must never issue a command'); },
@@ -112,7 +112,7 @@ test('resident evidence reads nothing until asked, credits exact items, and hide
 
     replies.push({ ok: true, value: history('parent') });
     await click('Expand run summary');
-    assert.deepEqual(calls.at(-1), { op: 'thread-summary-history', access: 'read', input: { runId: 'run-1', maxChars: 2000 },
+    assert.deepEqual(calls.at(-1), { op: 'project-summary', access: 'read', input: { threadId: 'parent', runId: 'run-1', source: 1, maxChars: 2000 },
       scope, deadlineMs: 20000 });
     assert.match(text(), /The user asked to keep load pure\./);
     assert.match(text(), /Please keep load pure\./);

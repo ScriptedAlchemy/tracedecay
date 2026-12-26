@@ -16,7 +16,7 @@ import * as Fiber from 'effect/Fiber';
 import * as Schema from 'effect/Schema';
 import { decisionContext } from '../src/context.ts';
 import { findScoutEdit } from '../src/scout.ts';
-import { adoptionHost, hostOptions, scope as hostScope, sibling } from './adoptionHost.mjs';
+import { evidenceHost, hostOptions, scope as hostScope, sibling } from './evidenceHost.mjs';
 
 const scope = { environmentId: 'environment', projectId: 'project', threadId: 'reader' };
 const request = {
@@ -407,7 +407,7 @@ test('revalidate withholds when the delivery journal is expired', async () => {
 });
 
 test('Scout excludes a coordinator with a settled child in the canonical T3 projection', hostOptions, async t => {
-  const host = await adoptionHost(t, []);
+  const host = await evidenceHost(t);
   const { input, run, file, root, tool, message } = fixture();
   const { threadId } = hostScope;
   const row = (schema, payload) => Schema.decodeUnknownSync(schema)({ ...payload, threadId });

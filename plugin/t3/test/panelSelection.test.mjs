@@ -523,11 +523,12 @@ test('a grandchild’s recorded edit leads to its verified symbol and cited run 
       window.roster[2].files = [observation];
       window.evidenceReads = [];
       const invoke = window.client.invoke;
-      window.client.availability = (_identity, operation) => ({ available: operation.localId === 'expand-delegation' });
+      const replies = { 'expand-delegation': trace, 'project-summary': summary };
+      window.client.availability = (_identity, operation) => ({ available: operation.localId in replies });
       window.client.invoke = async (identity, operation, input, options) => {
-        if (operation.localId !== 'expand-delegation') return invoke(identity, operation, input, options);
-        window.evidenceReads.push({ scope: options.scope, input });
-        return { ok: true, value: input.read === 'lineage' ? trace : summary };
+        if (!(operation.localId in replies)) return invoke(identity, operation, input, options);
+        window.evidenceReads.push({ operation: operation.localId, scope: options.scope, input });
+        return { ok: true, value: replies[operation.localId] };
       };
       return window.show();
     }, {
@@ -545,8 +546,8 @@ test('a grandchild’s recorded edit leads to its verified symbol and cited run 
     await page.getByRole('button', { name: 'Expand run summary' }).click();
     await page.getByText('Please keep load pure.', { exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.evidenceReads), [
-      { scope, input: { threadId: 'grandchild', read: 'lineage', input: { filePath: 'src/lib.rs' } } },
-      { scope, input: { threadId: 'grandchild', read: 'history', input: { runId: 'run-1', maxChars: 2000 } } },
+      { operation: 'expand-delegation', scope, input: { threadId: 'grandchild', read: 'lineage', input: { filePath: 'src/lib.rs' } } },
+      { operation: 'project-summary', scope, input: { threadId: 'grandchild', runId: 'run-1', source: 1, maxChars: 2000 } },
     ]);
     assert.deepEqual(errors, []);
   });

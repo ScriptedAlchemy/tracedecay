@@ -100,6 +100,23 @@ walk, whatever its operation. If time ran short, it reads more of the files that
 the kind or visibility of a followed declaration changed, it looks for the users of that one again. Vendored folders are searched only for a
 declaration inside one of them.
 
+### When Git lists the checkout again
+
+Git looks into every folder to find untracked files. On a checkout of 40,000
+files that takes a second or more, so a reader keeps the last listing of two
+checkouts for up to 15 minutes. It is used again only while the index, the Git
+settings, every ignore file and the change time of every folder that Git looked
+into are the same. A changed folder is read, and Git is asked about each name
+that the listing does not have. A save that replaces a file therefore keeps the
+listing. A new, deleted or newly ignored untracked file, a staged file, a commit
+or another branch does not.
+
+Git lists the checkout for every question when a stale listing could go
+unnoticed: on Windows, on network and other file systems that may not stamp
+folders, across mounts, with `core.excludesFile` or an include in the
+repository's settings, and beside another repository that is not ignored.
+`test/checkoutListing.test.mjs` compares the listing with Git after random changes.
+
 ### What an answer does not show
 
 No answer about uses is `complete`. `coverage.state` is always `partial`, because
@@ -251,6 +268,13 @@ TD_LOAD_REPOSITORY=/tmp/rust \
 TD_LOAD_TARGET='{"path":"compiler/rustc_span/src/source_map.rs","symbol":"span_to_snippet"}' \
 node plugin/t3/test/readerLoad.mjs
 ```
+
+`startup` and `unchanged` divide a first and a repeated question into stages:
+Git's search of the whole checkout, the word index, native indexing and the
+native answer. `TD_LOAD_REPEAT_MS` fails the run when the median repeated
+question takes longer, or when Git searches an unchanged checkout again. The
+target is 1,000 ms for a checkout of 40,000 files. `TD_LOAD_WORKER` runs
+another bundled worker, to compare two versions on one machine.
 
 Set `TRACEDECAY_ENGINE_ADDON` to the built addon. `TD_LOAD_ROUNDS` defaults to
 ten. `TD_LOAD_SAMPLE` names a directory that receives the files the reader

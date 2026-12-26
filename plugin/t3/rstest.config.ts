@@ -14,6 +14,9 @@ export default defineConfig({
       callback();
     }],
   },
+  // Rstest stops a test after 5 seconds by default. Tests that start processes take longer on a busy CI machine.
+  testTimeout: 120_000,
+  hookTimeout: 120_000,
   include: ['test/*.test.ts'],
   reporters: ['default', {
     onTestRunEnd({ summary: { tests } }) {

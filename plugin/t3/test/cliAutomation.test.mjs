@@ -199,7 +199,8 @@ test('a foreground scheduler reloads opt-in, aborts its socket and blocks replay
     }
   }, { timeout: 30_000 });
   assert.deepEqual(automation(tick, [], 1), { state: 'busy' });
-  assert.deepEqual(automation(readJob).records, []);
+  // The scheduler shares this database. A read that meets its lock for half a second reports `busy`.
+  await t.waitFor(() => assert.deepEqual(automation(readJob).records, []), { timeout: 30_000 });
   assert.equal(sockets.length, 0);
   await configureJob(true);
   const [data] = await received;

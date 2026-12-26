@@ -1,28 +1,12 @@
 import { useFeatureClient, type FeatureClient, type FeatureScope } from '@t3tools/plugin-api/feature-client';
 import type { PluginPageProps } from '@t3tools/plugin-api/ui';
 import { useEffect, useLayoutEffect, useState } from 'react';
-import { readAdoptedDecisions } from './adoption/readDefinition.ts';
-import { adoptedDecisionKey, readDecisionResultKey } from './decisionSearchSource.ts';
+import { readDecisionResultKey } from './decisionSearchSource.ts';
 import { readDecisions } from './decisionSearchDefinition.ts';
 import { openImpactSource } from './impactSource.ts';
 import { identity } from './schema.ts';
 
 type Hit = Extract<typeof readDecisions.output.Type, { state: 'ready' }>['decisions'][number];
-type Recalled = Extract<typeof readAdoptedDecisions.output.Type, { state: 'recalled' }>;
-
-function AdoptedResult({ hit }: { hit: Recalled }) {
-  const { source, revision } = hit.adoption;
-  return <section aria-label="Adopted decision">
-    <h3>Adopted · {hit.id} · revision {hit.revision}</h3>
-    <p>Read-only snapshot revision {revision} from {source.environmentId} / {source.projectId}.</p>
-    <p style={{ whiteSpace: 'pre-wrap' }}>{hit.content}</p>
-    <p>Cited messages checked against this thread at evidence revision {hit.evidenceRevision}.</p>
-    <ul>{hit.sources.map((ref, index) => <li key={index}>
-      Thread <code>{ref.threadId}</code> · message <code>{ref.messageId}</code>
-      {ref.runId && <> · run <code>{ref.runId}</code></>}
-    </li>)}</ul>
-  </section>;
-}
 
 async function readSaved(client: FeatureClient, scope: FeatureScope, resultKey: string, signal: AbortSignal) {
   const target = readDecisionResultKey(resultKey);
@@ -36,7 +20,7 @@ export function DecisionSearchResult({ scope, resultKey, actions }: {
   scope: FeatureScope; resultKey: string; actions?: PluginPageProps['actions'];
 }) {
   const client = useFeatureClient();
-  const [selected, setSelected] = useState<{ client: typeof client; owner: string; hit: Hit | Recalled | null; signal: AbortSignal }>();
+  const [selected, setSelected] = useState<{ client: typeof client; owner: string; hit: Hit | null; signal: AbortSignal }>();
   const [opening, setOpening] = useState(false);
   const [notice, setNotice] = useState('');
   const { environmentId, projectId, threadId } = scope;
@@ -53,24 +37,8 @@ export function DecisionSearchResult({ scope, resultKey, actions }: {
     setNotice('');
     const controller = new AbortController();
     const { signal } = controller;
-    const setHit = (hit: Hit | Recalled | null) => setSelected({ client, owner, hit, signal });
-    const options = { scope: { environmentId, projectId, threadId }, signal, deadlineMs: 20000 };
-    async function read() {
-      const adopted = /^decision:adopted:([a-f0-9]{64}):(0|[1-9]\d*)$/.exec(resultKey);
-      if (adopted) {
-        const index = Number(adopted[2]);
-        if (!Number.isSafeInteger(index)) return null;
-        const result = await client.invoke(identity, readAdoptedDecisions,
-          { recall: { digest: adopted[1]!, index } }, options);
-        if (!result.ok || result.value.state !== 'recalled') return null;
-        const hit = result.value;
-        return hit.adoption.source.projectId === projectId && hit.sources.length > 0 &&
-          hit.sources.every(ref => ref.threadId === threadId) &&
-          adoptedDecisionKey(hit.adoption.digest, hit.index) === resultKey ? hit : null;
-      }
-      return readSaved(client, options.scope, resultKey, signal);
-    }
-    void read().then(row => {
+    const setHit = (hit: Hit | null) => setSelected({ client, owner, hit, signal });
+    void readSaved(client, { environmentId, projectId, threadId }, resultKey, signal).then(row => {
       if (!signal.aborted) setHit(row);
     }, () => {
       if (!signal.aborted) setHit(null);
@@ -101,7 +69,6 @@ export function DecisionSearchResult({ scope, resultKey, actions }: {
   if (!hit) return <p role="status">{hit === null
     ? 'This decision is unavailable. Search again to see current results.'
     : 'Reading decision…'}</p>;
-  if ('adoption' in hit) return <AdoptedResult hit={hit} />;
   return <section aria-label="Saved decision">
     <h3>{hit.path} · revision {hit.revision}</h3>
     <p style={{ whiteSpace: 'pre-wrap' }}>{hit.note}</p>

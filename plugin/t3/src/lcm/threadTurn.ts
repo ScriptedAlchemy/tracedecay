@@ -1,4 +1,3 @@
-import type { RunId } from '@t3tools/contracts';
 import { FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import * as Cause from 'effect/Cause';
 import * as Deferred from 'effect/Deferred';
@@ -14,40 +13,25 @@ import * as Scope from 'effect/Scope';
  * summary state in between. T3 runs all of these tasks in one process and commits a result before it
  * closes the task's scope, so the turn ends there.
  */
-interface Summary { readonly runId: RunId; readonly ordinal: number; readonly completedAt: string }
-interface Turn { readonly runId: RunId; summary?: Summary; readonly ended: Deferred.Deferred<void>; tasks: number; waiting: number }
-interface Promised { readonly runId: RunId; readonly taken: Deferred.Deferred<void>; readonly until: number }
+interface Turn { readonly runId: string; readonly ended: Deferred.Deferred<void>; tasks: number; waiting: number }
+interface Promised { readonly runId: string; readonly taken: Deferred.Deferred<void>; readonly until: number }
 const turns = new Map<string, Turn>();
 const promised = new Map<string, Promised>();
 // The last task that ended in each thread, and the state revision that T3's last commit was made on. Revisions
 // only compare within one activation of the plugin.
-const last = new Map<string, { readonly ticket: string | undefined; readonly activation: string; readonly committed: number | undefined }>();
+const last = new Map<string, { readonly activation: string; readonly committed: number | undefined }>();
 // T3 retries at once unless its slots are full. A task that never returns must not hold up the thread.
 const promiseMs = 10_000;
 // T3 retries at once and still writes to a thread for a moment after a run ends. It accepts no result that
 // overlaps a write, so without a pause one burst of writes uses up every attempt.
 const retryPausesMs = [500, 3_000];
 
-/** True when the task that held this ticket ended. If the thread's state still names the ticket, that
- * task saved no result, and nothing else will continue its run. */
-export const taskEnded = (thread: string, ticket: string | undefined) => ticket !== undefined && last.get(thread)?.ticket === ticket;
-
-// Failed and interrupted finalizations also take the lock. Only a verified
-// summary can be parked by Stop, including a first task before its settlement.
-export const workingSummary = (thread: string) => turns.get(thread)?.summary;
-export function identifySummary(thread: string, summary: Summary) {
-  const turn = turns.get(thread);
-  if (turn?.runId === summary.runId) turn.summary = summary;
-}
-
-export const threadBusy = (thread: string) => turns.has(thread) || (promised.get(thread)?.until ?? 0) > Date.now();
-
 interface SummaryTask {
-  readonly thread: string; readonly runId: RunId; readonly ticket: string | undefined;
+  readonly thread: string; readonly runId: string;
   readonly activation: string; readonly revision: number; readonly attempt?: number; readonly retries: boolean;
 }
 
-const takeTurn = Effect.fn('TraceDecay.takeSummaryTurn')(function* ({ thread, runId, ticket, activation, revision }: SummaryTask) {
+const takeTurn = Effect.fn('TraceDecay.takeSummaryTurn')(function* ({ thread, runId, activation, revision }: SummaryTask) {
   let waited = false;
   for (;;) {
     const turn = turns.get(thread);
@@ -77,7 +61,7 @@ const takeTurn = Effect.fn('TraceDecay.takeSummaryTurn')(function* ({ thread, ru
       own.tasks--;
       // A task that saved nothing leaves the last commit in force for the tasks that missed it.
       const kept = last.get(thread);
-      last.set(thread, { ticket, activation,
+      last.set(thread, { activation,
         committed: committed ? revision : kept?.activation === activation ? kept.committed : undefined });
       if (own.tasks > 0) return Effect.void;
       if (turns.get(thread) === own) turns.delete(thread);

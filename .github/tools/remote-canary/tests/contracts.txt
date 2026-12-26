@@ -1,4 +1,3 @@
-plugin/t3/test/backgroundComposer.test.ts
 plugin/t3/test/captureEvidence.test.mjs
 plugin/t3/test/checkModels.test.ts
 plugin/t3/test/checkoutRoot.test.ts
@@ -33,3 +32,4 @@ plugin/t3/test/standaloneIdentityRepos.test.mjs
 plugin/t3/test/stdioFrames.test.mjs
 plugin/t3/test/stdioFramesProcess.test.mjs
 plugin/t3/test/surfaceOverheadReport.test.mjs
+plugin/t3/test/worldTour.test.mjs

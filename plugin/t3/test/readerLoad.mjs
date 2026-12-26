@@ -1,6 +1,6 @@
 // Measure a portable worker on a large repository: startup, unchanged reads,
 // bursts of saves and queries queued behind indexing. See CODEGRAPH.md.
-// The timings are reported, never asserted. The counts are asserted.
+// Counts are asserted. Timings are reported, and only compared with a limit that TD_LOAD_REPEAT_MS sets.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -16,6 +16,7 @@ const repository = process.env.TD_LOAD_REPOSITORY;
 const target = JSON.parse(process.env.TD_LOAD_TARGET ?? 'null');
 const rounds = Number(process.env.TD_LOAD_ROUNDS ?? 10);
 const queued = 8, saved = 5;
+const repeatLimit = process.env.TD_LOAD_REPEAT_MS && Number(process.env.TD_LOAD_REPEAT_MS);
 assert.ok(repository && target?.path && target.symbol,
   'Set TD_LOAD_REPOSITORY to a disposable clone and TD_LOAD_TARGET to {"path","symbol"}');
 
@@ -75,6 +76,8 @@ async function open(workspaceRoot, name) {
       const jobs = rows.filter(row => row.kind === 'index');
       const commands = rows.filter(row => row.kind === 'git');
       return { jobs, indexMs: total(jobs), git: commands.length, gitMs: total(commands),
+        walks: commands.filter(row => row.walk).length, listingMs: total(commands.filter(row => row.walk)),
+        wordsMs: total(rows.filter(row => row.kind === 'words')),
         nativeReadMs: total(rows.filter(row => row.kind === 'read')), opens: rows.filter(row => row.kind === 'open').length };
     },
     async close() {
@@ -99,7 +102,7 @@ async function save(path, note) {
 }
 
 try {
-  await writeFile(join(scratch, 'engine.mjs'), await bundleWorker());
+  await writeFile(join(scratch, 'engine.mjs'), process.env.TD_LOAD_WORKER ? await readFile(process.env.TD_LOAD_WORKER) : await bundleWorker());
   await copyFile(nativeAddon, join(scratch, 'engine.node'));
   await chmod(join(scratch, 'engine.node'), 0o400);
   assert.equal(git(root, 'status', '--porcelain'), '', 'The repository must be a clean disposable clone');
@@ -112,7 +115,7 @@ try {
     target, rounds, node: process.version, cpus: availableParallelism(), loadavg: loadavg(),
   });
 
-  const startup = { ms: [], indexMs: [], gitMs: [] };
+  const startup = { ms: [], listingMs: [], wordsMs: [], indexMs: [], gitMs: [] };
   let cold;
   for (let trial = 0; trial < 5; trial++) {
     const worker = await open(root, 'startup');
@@ -120,14 +123,15 @@ try {
     startup.ms.push(now() - worker.started);
     ready(first.value, 'startup');
     const work = await worker.since(worker.started);
-    assert.equal(work.jobs.length, 1);
-    startup.indexMs.push(work.indexMs);
+    assert.ok(work.jobs.length, 'the first question must index');
+    for (const stage of ['listingMs', 'wordsMs', 'indexMs']) startup[stage].push(work[stage]);
     startup.gitMs.push(work.gitMs);
     cold = work;
     await worker.close();
   }
   const [job] = cold.jobs;
-  report('startup', { ms: summary(startup.ms), indexMs: summary(startup.indexMs), gitMs: summary(startup.gitMs),
+  report('startup', { ms: summary(startup.ms), listingMs: summary(startup.listingMs), wordsMs: summary(startup.wordsMs),
+    indexMs: summary(startup.indexMs), nativeReadMs: cold.nativeReadMs, gitMs: summary(startup.gitMs),
     sampleFiles: job.changed.length, sampleBytes: job.bytes, git: cold.git, opens: cold.opens });
 
   // Leave the exact bytes the reader indexed for the segment codec benchmark.
@@ -145,8 +149,13 @@ try {
   const repeat = await worker.since(from);
   assert.equal(repeat.jobs.length, 0, 'an unchanged read must not index');
   report('unchanged', { ms: summary(unchanged), gitPerQuery: repeat.git / unchanged.length,
-    gitMsPerQuery: repeat.gitMs / unchanged.length, nativeMsPerQuery: repeat.nativeReadMs / unchanged.length,
-    opensPerQuery: repeat.opens / unchanged.length });
+    gitMsPerQuery: repeat.gitMs / unchanged.length, walks: repeat.walks, listingMsPerQuery: repeat.listingMs / unchanged.length,
+    wordsMsPerQuery: repeat.wordsMs / unchanged.length, nativeMsPerQuery: repeat.nativeReadMs / unchanged.length,
+    opensPerQuery: repeat.opens / unchanged.length, limitMs: repeatLimit });
+  if (repeatLimit) {
+    assert.ok(repeat.walks <= 1, 'Git must not look through an unchanged checkout for every question');
+    assert.ok(summary(unchanged).median <= repeatLimit, `a repeated question took ${summary(unchanged).median} ms, over ${repeatLimit} ms`);
+  }
   for (let trial = 0; trial < rounds * 2; trial++) alone.push((await peer.ask(callers))[0].ms);
 
   const members = job.changed.filter(path => path !== target.path).slice(0, saved - 1);

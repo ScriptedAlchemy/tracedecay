@@ -1,8 +1,8 @@
 # Rust parser migration
 
 > **Archived supporting design, not implementation authority.** This document
-> preserves historical parser-migration analysis. Current requirements come
-> only from the `docs/plans/tracedecay-v2/` hierarchy. Exact crate layouts,
+> preserves historical parser-migration analysis. Current product boundaries
+> live in [architecture decisions](architecture-decisions.md). Exact crate layouts,
 > source-shape checks, branch choreography, and staged gate lists below are not
 > rebuild instructions; validate parser compatibility through runtime parsing
 > behavior.

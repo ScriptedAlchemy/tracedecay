@@ -1,5 +1,4 @@
 import type { PluginSearch, PluginSearchRequest } from '@t3tools/plugin-api/ui';
-import { adoptedRecallLimit, readAdoptedDecisions } from './adoption/readDefinition.ts';
 import { FeatureProjectStorageCursor } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
 import { readDecisions } from './decisionSearchDefinition.ts';
@@ -39,38 +38,16 @@ export function stableDecisionKey(path: string, revision: number) {
   return `decision:${revision}:${(hash >>> 0).toString(16).padStart(8, '0')}`;
 }
 
-export function boundedDecisionTitle(path: string, revision: number, length = maxTitleLength) {
+export function boundedDecisionTitle(path: string, revision: number) {
   const suffix = ` · revision ${revision}`;
-  const maxPath = Math.max(1, length - suffix.length - 1);
+  const maxPath = Math.max(1, maxTitleLength - suffix.length - 1);
   const displayPath = path.length > maxPath ? `…${path.slice(-(maxPath - 1))}` : path;
   return `${displayPath}${suffix}`;
-}
-
-export const adoptedDecisionKey = (digest: string, index: number) => `decision:adopted:${digest}:${index}`;
-
-async function searchAdopted(request: PluginSearchRequest, query: string) {
-  const { scope, signal } = request;
-  if (!query || !scope?.environmentId || !scope.projectId || !scope.threadId) return { results: [] };
-  const limit = Math.min(request.limit, adoptedRecallLimit);
-  const response = await request.invoke(readAdoptedDecisions, { recall: { query, limit } });
-  if (signal.aborted || !response.ok || response.value.state !== 'matches' ||
-    response.value.adoption.source.projectId !== scope.projectId) return { results: [] };
-  const { adoption, matches } = response.value;
-  return { results: matches.slice(0, limit).map(({ index, id, revision }) => {
-    const resultKey = adoptedDecisionKey(adoption.digest, index);
-    return {
-      id: resultKey,
-      title: `Adopted · ${boundedDecisionTitle(id, revision, maxTitleLength - 'Adopted · '.length)}`,
-      destination: { pageId: 'tracedecay/workspace/squad', resultKey },
-    };
-  }) };
 }
 
 export const searchDecisions: PluginSearch = async (request: PluginSearchRequest) => {
   const query = request.query.trim();
   if (request.signal.aborted || !query || request.limit <= 0) return { results: [] };
-  // Only an explicit request can search the reviewed archive.
-  if (/^adopted:/i.test(query)) return searchAdopted(request, query.slice('adopted:'.length).trim());
   const limit = Math.min(request.limit, maxResults);
   let cursor;
   if (request.cursor !== undefined) {

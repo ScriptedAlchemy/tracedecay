@@ -53,3 +53,7 @@
   opacity: 1;
 }
 .td-impact .td-decision-status:empty { margin: 0; }
+/* T3 resets paragraph margins in Settings. */
+.td-summary-settings { border-bottom: none; }
+.td-summary-settings p { margin-block: 0.6rem; }
+.td-summary-settings strong { font-weight: 600; }
