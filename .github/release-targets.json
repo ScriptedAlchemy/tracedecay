@@ -12,21 +12,21 @@
       "runner": "ubuntu-22.04",
       "target": "x86_64-unknown-linux-gnu",
       "archive": "tar.gz",
-      "npm": ["standalone-linux-x64", "standalone"]
+      "npm": ["standalone-linux-x64-gnu", "standalone"]
     },
     {
       "name": "aarch64-linux",
       "runner": "ubuntu-22.04-arm",
       "target": "aarch64-unknown-linux-gnu",
       "archive": "tar.gz",
-      "npm": ["standalone-linux-arm64"]
+      "npm": ["standalone-linux-arm64-gnu"]
     },
     {
       "name": "x86_64-windows",
       "runner": "windows-latest",
       "target": "x86_64-pc-windows-msvc",
       "archive": "zip",
-      "npm": ["standalone-win32-x64"]
+      "npm": ["standalone-win32-x64-msvc"]
     }
   ]
 }

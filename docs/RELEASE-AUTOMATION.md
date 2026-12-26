@@ -68,7 +68,7 @@ where to find the beta. No release ever moves `latest` to a prerelease.
 
 | Packages | Workflow | Environment |
 | --- | --- | --- |
-| `standalone`, `standalone-darwin-arm64`, `standalone-linux-x64`, `standalone-linux-arm64`, `standalone-win32-x64` | `npm-release.yml` | `npm-tracedecay-standalone` |
+| `standalone`, `standalone-darwin-arm64`, `standalone-linux-x64-gnu`, `standalone-linux-arm64-gnu`, `standalone-win32-x64-msvc` | `npm-release.yml` | `npm-tracedecay-standalone` |
 | `t3-companion-darwin-arm64`, `t3-companion-linux-x64-glibc`, `t3-companion-win32-x64` | `t3-companion-release.yml` | `t3-companion-release` |
 | `sdk` (exists) | `release.yml` | `npm-tracedecay-sdk` |
 
@@ -81,7 +81,7 @@ where to find the beta. No release ever moves `latest` to a prerelease.
 
    ```sh
    cd "$(mktemp -d)"
-   for name in standalone-darwin-arm64 standalone-linux-x64 standalone-linux-arm64 standalone-win32-x64 standalone \
+   for name in standalone-darwin-arm64 standalone-linux-x64-gnu standalone-linux-arm64-gnu standalone-win32-x64-msvc standalone \
      t3-companion-darwin-arm64 t3-companion-linux-x64-glibc t3-companion-win32-x64; do
      mkdir "$name"
      cat > "$name/package.json" <<JSON
@@ -97,7 +97,7 @@ where to find the beta. No release ever moves `latest` to a prerelease.
    --env t3-companion-release` instead.
 
    ```sh
-   for name in standalone-darwin-arm64 standalone-linux-x64 standalone-linux-arm64 standalone-win32-x64 standalone; do
+   for name in standalone-darwin-arm64 standalone-linux-x64-gnu standalone-linux-arm64-gnu standalone-win32-x64-msvc standalone; do
      npm trust github "@tracedecay/$name" --repo ScriptedAlchemy/tracedecay \
        --file npm-release.yml --env npm-tracedecay-standalone --allow-publish --yes
      sleep 2
