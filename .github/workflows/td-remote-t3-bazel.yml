@@ -87,6 +87,9 @@ jobs:
           test -f plugin/t3/build.mjs
           test -f crates/tracedecay-engine-node/BUILD.bazel
           echo "TraceDecay $GITHUB_SHA and T3 $T3_PIN_SHA"
+          # A test in the browser keeps about three cores busy.
+          cores=$(sysctl -n hw.ncpu)
+          echo "TEST_JOBS=$((cores > 5 ? cores / 3 : 1))" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -100,11 +103,8 @@ jobs:
 
       - name: Build the native engine and verify its contract
         run: |
-          bazel test --config=ci --test_output=errors \
-            //crates/tracedecay-memory-ranking:unit_test \
-            //crates/tracedecay-process-resources:unit_test
-          bazel test --config=ci --test_output=errors \
-            --test_filter=production::memory_store::tests //crates/tracedecay-code-index:unit_test
+          # CI runs every Rust test on Linux. Only this crate has code of its own for macOS.
+          bazel test --config=ci --test_output=errors //crates/tracedecay-process-resources:unit_test
           # Releases ship this engine, so a dispatched run builds it optimized. Build it last.
           # Later steps read bazel-bin, which follows the latest Bazel command.
           flags=(--config=ci)
@@ -176,7 +176,7 @@ jobs:
         working-directory: dashboard
         run: |
           node_modules/.bin/tsc --noEmit
-          node_modules/.bin/vitest run src/workspaces/agents/squad --maxWorkers=2
+          node_modules/.bin/vitest run src/workspaces/agents/squad --maxWorkers=50%
 
       - name: Verify graph, checkout lifetime and source ownership
         run: |
@@ -245,8 +245,8 @@ jobs:
           TD_BUILD_DIST: ${{ github.workspace }}/plugin/t3/dist
           TD_MAP_SHOTS: ${{ runner.temp }}/village
         run: |
-          node --test plugin/t3/test/installedVillage.mjs
-          TOUCH=1 node --test plugin/t3/test/installedVillage.mjs
+          bash .github/tools/remote-canary/node-test.sh \
+            TOUCH=@plugin/t3/test/installedVillage.mjs TOUCH=1@plugin/t3/test/installedVillage.mjs
 
       - name: Retain installed keyboard and touch views
         if: ${{ !cancelled() && steps.village.outcome != 'skipped' }}
@@ -386,6 +386,7 @@ jobs:
           test -f plugin/t3/build.mjs
           test -f crates/tracedecay-engine-node/BUILD.bazel
           echo "TraceDecay $GITHUB_SHA and T3 $T3_PIN_SHA on $QUALIFY_TARGET"
+          if [[ "$RUNNER_OS" == Linux ]]; then echo "TEST_JOBS=3" >> "$GITHUB_ENV"; fi
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
