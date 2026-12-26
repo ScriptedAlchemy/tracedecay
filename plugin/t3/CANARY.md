@@ -26,13 +26,38 @@ The same workflow publishes the [portable feature SDK](DISTRIBUTION.md#portable-
 
 ## Rehearse the canary locally
 
-`plugin/t3/test/release/canary.test.ts` repeats the archive's offline npm and pinned install with no Node, npm or inherited configuration on `PATH`. It then checks what the workflow does not: two concurrent projects sharing one read-only stage and verified install, refusal of the package on another OS, a loopback web-only client that receives the inventoried web files and none of the server files, refused truncated, damaged, re-pinned, mixed and interrupted installs that leave the previous release working, reclaimed staging, and an upgrade and rollback. Set `TD_CANARY_ARCHIVE` to the downloaded `.tgz`, or set `TD_CANDIDATE_DISTRIBUTION` to pack a local single-target distribution the same way. The previous release is optional. A different OS is simulated on one machine, so this does not qualify another target.
+The [canary test](test/release/canary.test.ts) installs the archive offline
+with Node and npm absent from `PATH`. It invokes the test runtime by absolute
+path. Two projects share a verified, read-only stage. The log reports archive
+bytes, pinned install time and the time from worker launch to each project's
+first symbol reply. The full batch also checks search and impact.
+
+Supply the downloaded archive or use `TD_CANDIDATE_DISTRIBUTION` to pack
+a single-target distribution locally. Set both previous-release variables
+to test interruption, damaged or mixed files, upgrade and rollback. Omit
+both for a first installation.
 
 ```sh
 T3_ROOT="$T3_ROOT" TD_CANARY_ARCHIVE="$(ls "$DOWNLOAD"/*.tgz)" TD_CANDIDATE_SHA256="$PIN" \
   TD_PREVIOUS_DISTRIBUTION="$PREVIOUS" TD_PREVIOUS_SHA256="$PREVIOUS_PIN" \
   bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release/canary.test.ts
 ```
+
+### Check a client on another OS
+
+By default a separate local process fetches the web files. For a cross-OS
+run, set `TD_CANARY_WEB_CLIENT_SSH` to a trusted SSH host alias before
+running the same command. The client needs Node with built-in `fetch`,
+noninteractive SSH access and permission to forward a loopback port.
+The test sends the client script over stdin and fails if both processes
+report the same OS or if forwarding fails.
+
+The client fetches every file in the installed public tree through the
+tunnel. The test compares SHA-256 digests with the inventory and requires
+404 for the server bundle, worker, addon, lock and companion manifest.
+The HTTP fixture checks asset distribution only. The npm platform refusal
+still uses a simulated target. Qualify native execution separately on
+[each execution host](DISTRIBUTION.md#qualify-every-target).
 
 ## Optional preview URL
 
