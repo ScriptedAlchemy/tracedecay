@@ -66,7 +66,7 @@ async function searchAdopted(request: PluginSearchRequest, query: string) {
   }) };
 }
 
-export const searchBackgroundConsumers: PluginSearch = async (request: PluginSearchRequest) => {
+export const searchDecisions: PluginSearch = async (request: PluginSearchRequest) => {
   const query = request.query.trim();
   if (request.signal.aborted || !query || request.limit <= 0) return { results: [] };
   // Only an explicit request can search the reviewed archive.
@@ -89,8 +89,8 @@ export const searchBackgroundConsumers: PluginSearch = async (request: PluginSea
   return { results, ...(response.value.next && { nextCursor: JSON.stringify(response.value.next) }) };
 };
 
-export const backgroundConsumerSearchSource = {
-  localId: 'background-consumers',
+export const decisionSearchSource = {
+  localId: 'decision-search',
   kind: 'search.source' as const,
-  search: searchBackgroundConsumers,
+  search: searchDecisions,
 };

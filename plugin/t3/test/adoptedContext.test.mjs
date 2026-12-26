@@ -9,7 +9,7 @@ import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { adoptedDecisions } from '../src/adoption/read.ts';
-import { backgroundComposerCodec } from '../src/backgroundConsumerComposer.ts';
+import { backgroundComposerCodec } from '../src/backgroundComposer.ts';
 import { decisionContext } from '../src/context.ts';
 import { createAdoptionMaintenance } from '../src/adoption/operator.ts';
 import { adoptedRecallCommand } from '../src/adoption/readDefinition.ts';

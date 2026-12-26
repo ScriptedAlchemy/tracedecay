@@ -53,7 +53,7 @@ async function load() {
     const [{ act, createElement }, { createRoot }, { FeatureClientProvider }, { uiPlugin }, { decisionResultKey },
       { ProjectNavigation, useProjectTravel }, { useRegionWalk }] = await Promise.all([
       import('react'), import('react-dom/client'), import('@t3tools/plugin-api/feature-client'),
-      import('../src/client.tsx'), import('../src/backgroundConsumerSearch.ts'), import('../src/ProjectNavigation.tsx'),
+      import('../src/client.tsx'), import('../src/decisionSearchSource.ts'), import('../src/ProjectNavigation.tsx'),
       import('../../../dashboard/src/workspaces/agents/squad/village/RegionWalk.tsx'),
     ]);
     return { act, createElement, createRoot, FeatureClientProvider, uiPlugin, decisionResultKey, dom,

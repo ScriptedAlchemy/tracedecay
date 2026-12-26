@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { backgroundComposerCodec, prepareBackgroundComposerContext } from '../src/backgroundConsumerComposer.ts';
+import { backgroundComposerCodec, prepareBackgroundComposerContext } from '../src/backgroundComposer.ts';
 
 test('composer codec freezes only the cited bounded context and preserves identity revision', () => {
   const payload = {

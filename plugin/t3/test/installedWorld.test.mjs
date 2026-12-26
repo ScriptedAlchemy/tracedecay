@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import * as Effect from 'effect/Effect';
-import { decisionResultKey } from '../src/backgroundConsumerSearch.ts';
+import { decisionResultKey } from '../src/decisionSearchSource.ts';
 import { identity as expectedIdentity } from '../src/schema.ts';
 import { serverImports, workspaceFiles } from './fixtureHost.mjs';
 import { installedHostCode, symbol } from './hostCodeFixture.mjs';

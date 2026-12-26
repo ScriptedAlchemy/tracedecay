@@ -98,7 +98,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       { kind: 'workspace.panel', localId: 'agents', title: 'TraceDecay Agents', order: 30 },
       { kind: 'view.contribution', surface: 'file.preview.actions', localId: 'file-relationships', order: 30 },
       { kind: 'navigation.page', localId: 'squad', title: 'TraceDecay Squad', order: 30 },
-      { kind: 'search.source', localId: 'background-consumers', order: 40 },
+      { kind: 'search.source', localId: 'decision-search', order: 40 },
       { kind: 'composer.context.codec', localId: 'background-context', order: 40, schemaVersion: 1 },
     ],
     artifacts: {
