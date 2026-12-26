@@ -179,7 +179,9 @@ test('emitted workspace panel retries an uncertain decision with its original co
     assert.equal(await visit.isVisible(), false, 'exploration controls stay in their closed world menu');
     // A slow first render can span a background refresh. Exploration stays idle
     // until requested, and every subsequent roster read must reuse its revision.
-    const initial = await page.evaluate(() => window.reads.filter(r => r.operation !== 'checkout-map'));
+    const seen = await page.evaluate(() => window.reads);
+    assert.ok(seen.filter(r => r.operation === 'open-pull-requests').length <= 1, 'the harbor list is read once in five minutes');
+    const initial = seen.filter(r => !['checkout-map', 'open-pull-requests'].includes(r.operation));
     assert.equal(initial[0].operation, 'squad');
     for (const read of initial.slice(1)) {
       assert.equal(read.operation, 'squad');
@@ -219,7 +221,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
     assert.match(checkReport, /Check target unknown/);
     assert.match(checkReport, /Comments truncated/);
     assert.match(checkReport, /Review threads truncated/);
-    const providerReads = await page.evaluate(()=>window.reads.filter(r=>!['squad','checkout-map'].includes(r.operation)));
+    const providerReads = await page.evaluate(()=>window.reads.filter(r=>!['squad','checkout-map','open-pull-requests'].includes(r.operation)));
     assert.deepEqual(providerReads[0].scope, {type:'project',environmentId:'env',projectId:'project'});
     assert.equal(providerReads[1].scope.threadId,'thread');
     assert.deepEqual(providerReads[1].input,{host:'github.com',repository:'demo/mill',number:1});

@@ -4,7 +4,7 @@ import { residentStatus, residentThread } from './walkPeople.ts';
 import { operatorLabels } from './operatorVisit.ts';
 import { StreetGuide } from './StreetGuide.tsx';
 import { matchLabel, neighborhoods, working, type Resident } from './residents.ts';
-import { destinations, workName, workScope, workStatus, checkoutLabel, type Destination } from './work.ts';
+import { destinations, unlinkedWork, workName, workScope, workStatus, checkoutLabel, type Destination } from './work.ts';
 import type { mountWorld } from './world.ts';
 import { Doorstep } from './Doorstep.tsx';
 import { homeFor, observations } from './history.ts';
@@ -14,6 +14,7 @@ import {
   pauseReplay, playReplay, reconstruct, replayFrame, retained, timeline, type Replay,
 } from './playback.ts';
 import { useWatch } from './useWatch.ts';
+import { harborNotice, useOpenPullRequests } from './openPullRequests.ts';
 import { CheckDetails, Excursions, useOrchard, WorkRoutes } from './Orchard.tsx';
 import { region } from './region.ts';
 import { tipLabel, boatWear, wearNames, wearGuide } from './wear.ts';
@@ -278,9 +279,11 @@ export function Village({
   const pins = new Map(tags.map((t) => [t.key, { left: t.x, top: t.y }]));
   const [historyAt, rewind] = useScopedState<{ actor: string; id: string | null; path: string | null } | null>(scope ?? '', () => null);
   const orchard = useOrchard(stale, scope ?? '');
+  const openPullRequests = useOpenPullRequests(projectWork?.readPullRequests, scope ?? '');
+  const harborState = harborNotice(openPullRequests);
   const places = useMemo(
-    () => (replay ? new Map<string, Destination>() : destinations(streets, orchard.value?.issues)),
-    [replay, streets, orchard.value],
+    () => (replay ? new Map<string, Destination>() : destinations(streets, orchard.value?.issues, openPullRequests.pullRequests)),
+    [replay, streets, orchard.value, openPullRequests.pullRequests],
   );
   const pinScopes = useMemo(() => workPinScopes(places), [places]);
   const areaCount = pages.filter((p) => p.area.first === p.index).length;
@@ -833,6 +836,7 @@ export function Village({
                 setOverview(true);
                 visit(id);
               }} inspect={inspect}
+              openPullRequests={openPullRequests}
               requests={onShowRequests} discriminators={discriminators} />
           </Suspense>}
           {onFoot && ready && (action === 'sent' || action === 'approved') && targetActor &&
@@ -863,7 +867,7 @@ export function Village({
                     ? subtitle
                     : far
                       ? areaCount + ' neighborhoods · ' + people.length + (partialRoster ? '+' : '') + ' homes'
-                      : !people.length || spot?.residents.length === 0
+                      : spot?.item.kind !== 'pr' && (!people.length || spot?.residents.length === 0)
                         ? 'The orchard'
                         : spot?.item.kind === 'pr'
                           ? 'The harbor'
@@ -1034,7 +1038,8 @@ export function Village({
               discriminators={discriminators}
               stale={stale}
             />}
-            {(projectWork?.readIssues || places.size > 0) && <Excursions
+            {(projectWork?.readIssues || places.size > 0 || harborState) && <Excursions
+              harborState={harborState}
               explore={() => { closeExplore(); explore(); }}
               places={places}
               visit={id => { closeExplore(); visit(id); }}
@@ -1055,7 +1060,7 @@ export function Village({
             </h3>
             {spot.item.title && <span>{spot.item.title}</span>}
             <span>
-              {spot.item.kind === 'pr' && spot.item.snapshot ? 'Saved snapshot · ' : ''}
+              {spot.item.kind === 'pr' && spot.item.snapshot && spot.residents.length ? 'Saved snapshot · ' : ''}
               {stale ? 'Stale · ' : ''}
               {workStatus(spot.item)}
             </span>
@@ -1078,8 +1083,10 @@ export function Village({
                   <> · {spot.item.snapshot.linesChanged.toLocaleString()} lines changed</>
                 )}
                 {spot.item.snapshot.rebaseRequired && ' · Rebase required'}
+                {spot.item.snapshot.author && ' · By ' + spot.item.snapshot.author}
               </span>
             )}
+            {spot.item.kind === 'pr' && !spot.residents.length && <span>{unlinkedWork(partialRoster || stale)}</span>}
             {spot.item.kind === 'issue' && (
               <span>
                 {spot.residents.length ? 'Linked in this squad' : unlinkedCaption}

@@ -1,6 +1,7 @@
 import type { FeatureClient, FeatureReadScope } from '@t3tools/plugin-api/feature-client';
+import type { BranchTip, WorktreeSearch } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { readRepositories } from './codeQueryDefinition.ts';
-import { identity, projectRepositories } from './schema.ts';
+import { identity, projectRepositories, projectWorktrees } from './schema.ts';
 import { bindWorldReaders, type WorldReaders } from './worldReaders.ts';
 
 type Repository = typeof projectRepositories.output.Type.repositories[number];
@@ -9,23 +10,30 @@ interface RepositoryChoice {
   readonly offered: readonly Repository[];
   /** An ID from the latest listing. Absent means the owner's default checkout. */
   readonly selected?: string;
-  /** T3 stopped listing the selected repository and the world returned to the default checkout. */
-  readonly withdrawn: boolean;
+  /** Set while `selected` is a linked worktree. The project reads it, even for a thread. */
+  readonly worktree?: { readonly id: string; readonly label: string };
+  /** T3 stopped listing the selected checkout and the world returned to the default one. */
+  readonly withdrawn: false | 'repository' | 'worktree';
 }
 
 // Only an ID carries a choice. A repository that replaces one of the same name is a new
 // choice, and a single remaining repository is never selected on the user's behalf.
 function listed(state: RepositoryChoice, offered: readonly Repository[]): RepositoryChoice {
-  const { selected } = state;
+  const { selected, worktree } = state;
+  if (worktree) return { ...state, offered };
   if (selected !== undefined && offered.some(row => row.id === selected)) return { offered, selected, withdrawn: false };
-  return { offered, withdrawn: state.withdrawn || selected !== undefined };
+  return { offered, withdrawn: selected === undefined ? state.withdrawn : 'repository' };
 }
 
 function chosen(state: RepositoryChoice, id: string | undefined): RepositoryChoice {
   const { offered } = state;
   if (id === undefined) return { offered, withdrawn: false };
-  return offered.some(row => row.id === id) ? { offered, selected: id, withdrawn: false } : { offered, withdrawn: true };
+  return offered.some(row => row.id === id) ? { offered, selected: id, withdrawn: false } : { offered, withdrawn: 'repository' };
 }
+
+const abandoned = ({ offered }: RepositoryChoice): RepositoryChoice => ({ offered, withdrawn: 'worktree' });
+const denied = (result: { ok: boolean; code?: string }) =>
+  !result.ok && (result.code === 'forbidden' || result.code === 'invalid-scope');
 
 export const projectFolderLabel = 'Project folder';
 
@@ -53,6 +61,8 @@ export function createRepositorySelection(client: FeatureClient, scope: FeatureR
   let listing: AbortController | undefined;
   let listedAt = -Infinity;
   const thread = 'threadId' in scope;
+  const { environmentId, projectId } = scope;
+  const project = { type: 'project', environmentId, projectId } as const;
   let activeReaders: WorldReaders | undefined;
   const listeners = new Set<() => void>();
   function update(next: RepositoryChoice) {
@@ -63,7 +73,17 @@ export function createRepositorySelection(client: FeatureClient, scope: FeatureR
 
   async function list(controller: AbortController) {
     try {
-      const options = { scope, signal: controller.signal, deadlineMs: 20000 };
+      const { signal } = controller;
+      if (state.worktree) {
+        const result = await client.invoke(identity, projectWorktrees, {}, { scope: project, signal, deadlineMs: 20000 });
+        if (listing !== controller || signal.aborted || !state.worktree) return;
+        const { id } = state.worktree;
+        // An incomplete or failed list says nothing about what it leaves out.
+        if (denied(result) || (result.ok && (result.value.state !== 'listed' ||
+            (!result.value.incomplete && !result.value.worktrees.some(row => row.id === id))))) update(abandoned(state));
+        return;
+      }
+      const options = { scope, signal, deadlineMs: 20000 };
       const result = thread
         ? await client.invoke(identity, readRepositories, {}, options)
         : await client.invoke(identity, projectRepositories, {}, options);
@@ -97,11 +117,33 @@ export function createRepositorySelection(client: FeatureClient, scope: FeatureR
 
   function revoke() {
     close();
-    update(listed(state, []));
+    update(listed(state.worktree ? abandoned(state) : state, []));
+  }
+
+  /** Only a survey read through T3's ID proves which landing a listed worktree is. */
+  async function findWorktree(tip: BranchTip, signal: AbortSignal): Promise<WorktreeSearch> {
+    const result = await client.invoke(identity, projectWorktrees, {}, { scope: project, signal, deadlineMs: 20000 });
+    signal.throwIfAborted();
+    if (!result.ok) return { state: denied(result) ? 'missing' : 'unknown' };
+    if (result.value.state === 'unsupported') return { state: 'unsupported' };
+    let unknown = result.value.incomplete;
+    for (const { id, name, branch } of result.value.worktrees) {
+      if (name !== tip.worktree || branch !== tip.name) continue;
+      const survey = await bindWorldReaders(client, project, { worktree: id })
+        .readMap({ directory: '', offset: 0, branches: false }, signal).catch(() => undefined);
+      signal.throwIfAborted();
+      if (!survey) unknown = true;
+      else if (survey.checkoutId === tip.checkoutId) return { state: 'found', enter() {
+        close();
+        update({ offered: state.offered, selected: id, worktree: { id, label: [name, branch].filter(Boolean).join(' · ') },
+          withdrawn: false });
+      } };
+    }
+    return { state: unknown ? 'unknown' : 'missing' };
   }
 
   return {
-    close, revoke,
+    close, revoke, findWorktree,
     isCurrent: (readers: WorldReaders) => activeReaders === readers,
     getSnapshot: () => state,
     subscribe(listener: () => void) {
@@ -118,8 +160,10 @@ export function createRepositorySelection(client: FeatureClient, scope: FeatureR
     readers(repository: string | undefined): WorldReaders {
       if (repository === state.selected && activeReaders) return activeReaders;
       const current = () => activeReaders === readers;
-      const bound = bindWorldReaders(client, scope, repository, () => {
-        if (!thread && current() && (repository !== undefined || listing || state.offered.length)) revoke();
+      const worktree = state.worktree?.id === repository ? state.worktree : undefined;
+      const bound = bindWorldReaders(client, worktree ? project : scope,
+        worktree ? { worktree: worktree.id } : repository === undefined ? undefined : { repository }, () => {
+        if ((!thread || worktree) && current() && (repository !== undefined || listing || state.offered.length)) revoke();
       });
       const abandon = () => new DOMException('The repository choice changed.', 'AbortError');
       const refused = (signal: AbortSignal) => {
