@@ -1,8 +1,6 @@
 import type { FeatureProjectWorkerResource } from '@t3tools/plugin-api/feature-project-workers';
 import type { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
 import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
-import { readAdoptedDecisions, readAdoptedSummaries } from './adoption/readDefinition.ts';
-import { adoptionCollection } from './adoption/store.ts';
 import { decisionReviewDomain, decisionReviewReceiptCollection, readModelReview } from './curation/assistDefinition.ts';
 import { decisionCurationDomain, decisionFeedbackCollection, readDecisionCuration } from './curation/definition.ts';
 import {
@@ -50,7 +48,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     ...identity, ...featureHostCompatibility, format: 29,
     evidence: { version: '3', openIssues: true, ...declaredReads },
     projectWorkers: [projectWorker(resources), landWorker],
-    projectStorage: [collection, decisions, hostedSummaryCollection, adoptionCollection.declaration, decisionFeedbackCollection,
+    projectStorage: [collection, decisions, hostedSummaryCollection, decisionFeedbackCollection,
       decisionReviewReceiptCollection, landCollection, mapCollection, factsCollection],
     domains: [decisionDomain, hostedSummaryDomain, decisionCurationDomain, decisionReviewDomain, factsDomain], contexts: [recall],
     finalizations: [hostedSummaryFinalization],
@@ -93,14 +91,13 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       projectRepositories, projectWorktrees, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, openPullRequests, boatChecks, readSquad, readImpact, readCode, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
       readActivity, comparePeerActivity, readHostedSummary, hostedSummarySourceDefinition,
       hostedSummaryHistoryDefinition, readDecisionCuration, readModelReview, generationModels,
-      readAdoptedDecisions, readAdoptedSummaries, searchMemory,
+      searchMemory,
     ].map(({ localId, version, scope, access }) => ({ localId, version, scope, access })),
     contributions: [
       { kind: 'workspace.panel', localId: 'agents', title: 'TraceDecay Agents', order: 30 },
       { kind: 'view.contribution', surface: 'file.preview.actions', localId: 'file-relationships', order: 30 },
       { kind: 'navigation.page', localId: 'squad', title: 'TraceDecay Squad', order: 30 },
       { kind: 'search.source', localId: 'decision-search', order: 40 },
-      { kind: 'composer.context.codec', localId: 'background-context', order: 40, schemaVersion: 1 },
     ],
     artifacts: {
       node: { entry: nodeEntry, expose: './feature' },

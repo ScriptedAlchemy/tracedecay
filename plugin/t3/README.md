@@ -79,7 +79,7 @@ A boat represents one linked pull request. Crossed flags on the boat, affected h
 
 See [workflow ownership](OWNERSHIP.md) for the shared Effect services, retained native engine and remaining standalone callers.
 
-For an installed trial, see [the canary guide](CANARY.md). For a build without a T3 checkout, use a trusted [feature SDK export](DISTRIBUTION.md#portable-feature-sdk). For a source build, use the T3 revision named by `T3_PIN_SHA` in the [integration workflow](../../.github/workflows/td-remote-t3-bazel.yml). Use an isolated profile for development. Fork databases have a different migration history. See [adoption](ADOPTION.md). Install its workspace dependencies and the TraceDecay dashboard dependencies first. Run these commands from the TraceDecay root with the Node version pinned by that T3 checkout.
+For an installed trial, see [the canary guide](CANARY.md). For a build without a T3 checkout, use a trusted [feature SDK export](DISTRIBUTION.md#portable-feature-sdk). For a source build, use the T3 revision named by `T3_PIN_SHA` in the [integration workflow](../../.github/workflows/td-remote-t3-bazel.yml). Use an isolated profile for development. Fork databases have a different migration history and cannot be opened by this host. Install its workspace dependencies and the TraceDecay dashboard dependencies first. Run these commands from the TraceDecay root with the Node version pinned by that T3 checkout.
 
 ```sh
 node plugin/t3/build.mjs "$T3_ROOT"
@@ -299,7 +299,7 @@ A run that used tools can be handed off when its commands, edits, searches, othe
 
 Disabling the release stops its worker, removes its tools and withdraws its context contributor. Project storage retains decisions and derived checkpoints. Re-enabling a compatible release lets the worker catch up. Without the native reader, decision listing still works. Source inspection and native ranking report unavailability.
 
-The remote exports Effect services for memory policy, fact search scoring, summary planning and summary retrieval. T3 runs the completion task and owns generation and project storage. Historical imports and automated fact curation are separate from this loop. The [prior-host tests](ADOPTION.md) exercise compatibility on an isolated fork fixture. The federation host does not load that fork's intelligence services or provide a fallback engine.
+The remote exports Effect services for memory policy, fact search scoring, summary planning and summary retrieval. T3 runs the completion task and owns generation and project storage. Automated fact curation is separate from this loop. The federation host does not load that fork's intelligence services or provide a fallback engine.
 
 ## Storage ownership
 
@@ -310,11 +310,12 @@ The remote exports Effect services for memory policy, fact search scoring, summa
 | Project facts, feedback and the recall setting | The plugin's `facts` commands through T3 project storage | The `facts` collection keeps them after a thread disappears. A release without the collection leaves it untouched. If a later release raises its minimum reader version, this one reports `incompatible`. |
 | Decision feedback and recommendations | T3 runs the plugin's commands and tasks | The project retains verdicts in `decision-feedback`. The thread's `decision-review` state holds the latest request or outcome. |
 | Cited thread summaries | T3 runs the plugin’s generation task | Reservations and publications remain in the project `summaries` collection. Only a current, verified publication is displayed. |
-| Historical fork facts and summaries | The original fork store | These records stay in their source store pending a verified import. The clean host does not open that database. |
+| Historical fork facts and summaries | The original fork store | These records stay in their source store. The clean host does not open that database, and there is no importer. |
+| Fork records imported by an earlier release | None | They stay in T3 project storage under `project-adoption`. This release does not declare that collection, so it neither reads nor deletes them. |
 | Existing TraceDecay memory and summaries | The standalone stores | Facts, assertions, feedback, evidence, purge records, summary nodes and ordered sources stay with their original writer. |
 | Code candidates | The native reader for the current project and worktree | Rebuild from the checkout. No derived generation owns user-authored decisions. |
 
-The [adoption rehearsal](ADOPTION.md) uses isolated, reviewed snapshots. The live host performs no bulk migration or dual write. The decision collection is for new, explicit file annotations. Its project revision belongs to that collection alone. Two notes citing the same file remain distinct. A worktree change or an unavailable file cannot erase a note.
+The live host performs no bulk migration or dual write. The decision collection is for new, explicit file annotations. Its project revision belongs to that collection alone. Two notes citing the same file remain distinct. A worktree change or an unavailable file cannot erase a note.
 
 Before migrating existing facts, preserve each source store's project, record ID, revision and original command identity. Resolve aliases through explicit host identities. Keep competing assertions and tombstones visible to the migration logic even if their text matches. Summary expansion needs ordered message or child-summary references, source ranges, digests and model provenance. An unavailable source cannot be recovered by assuming a pruned event stream is complete. The current plugin leaves those records where they are.
 

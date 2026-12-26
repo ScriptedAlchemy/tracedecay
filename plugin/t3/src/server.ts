@@ -44,8 +44,6 @@ import { issueWork, openPullRequestWork } from './threadWork.ts';
 import { impact, inspectBoat, knowledge } from './impactHost.ts';
 import { fileOrder, linkedWorkGap, toolOrder, unreadGap, withoutAttribution } from './projection.ts';
 import { collection, landWorker, worker } from './release.ts';
-import { adoptedDecisions, adoptedSummaries } from './adoption/read.ts';
-import { adoptionCollection } from './adoption/store.ts';
 import { hostedSummary, hostedSummaryReader, hostedSummarySource, hostedSummaryStorage } from './lcm/hosted.ts';
 import { hostedSummaryHistory } from './lcm/history.ts';
 import { peerActivity, threadActivity } from './peerActivity.ts';
@@ -971,10 +969,10 @@ export const featurePlugin = {
   projectStorage: [
     { declaration: collection, schema: Schema.Union([Checkpoint, ThreadSummary]), migrations: [] },
     { declaration: decisions, schema: Decision, migrations: [] },
-    hostedSummaryStorage, adoptionCollection, decisionFeedbackStorage, decisionReviewReceiptStorage, landStorage, mapStorage, factsStorage,
+    hostedSummaryStorage, decisionFeedbackStorage, decisionReviewReceiptStorage, landStorage, mapStorage, factsStorage,
   ],
   projectWorkers: [{ declaration: worker, run: synchronize }, { declaration: landWorker, run: announceLand }],
   activate: Effect.succeed([read, impact, orchard, harborReader, listWorktrees, inspectBoat, listProjectRepositories, listProjectMembers, projectMap, landReader, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
     codeQuery, codeRepositories, codeLineage, delegationDiscovery, expandDelegation, decisionSearch, threadActivity, peerActivity, hostedSummaryReader, hostedSummarySource,
-    hostedSummaryHistory, decisionCurationReader, modelReviewReader, modelChoices, adoptedDecisions, adoptedSummaries, memorySearch]),
+    hostedSummaryHistory, decisionCurationReader, modelReviewReader, modelChoices, memorySearch]),
 } satisfies ServerFeaturePlugin;

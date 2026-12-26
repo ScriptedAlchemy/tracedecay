@@ -39,13 +39,4 @@ plugin/t3/test/decisionSearchSource.test.ts
 plugin/t3/test/codeLineage.test.mjs
 plugin/t3/test/codeQuery.test.mjs
 plugin/t3/test/repositorySelection.test.mjs
-plugin/t3/test/adoptionConversion.test.mjs
-plugin/t3/test/adoptionFromFork.test.mjs
-plugin/t3/test/adoptionHandoff.test.mjs
-plugin/t3/test/adoptionIdentity.test.mjs
-plugin/t3/test/adoptionLineage.test.mjs
-plugin/t3/test/adoptionOperator.test.mjs
-plugin/t3/test/adoptedConsumer.test.mjs
-plugin/t3/test/adoptedContext.test.mjs
-plugin/t3/test/cleanAdoption.test.mjs
 plugin/t3/test/hostedEvidenceReads.test.mjs

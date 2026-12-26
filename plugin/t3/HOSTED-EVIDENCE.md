@@ -268,6 +268,5 @@ deleting or disabling a standalone store.
 
 Keep project and profile facts, feedback, tombstones, session sources and
 summary references with their current writer until a reviewed export and
-reopen test covers them. The [fork adoption procedure](ADOPTION.md) only
-covers the records it explicitly lists. For independent local queries, see
+reopen test covers them. For independent local queries, see
 [standalone operation](STANDALONE.md).
