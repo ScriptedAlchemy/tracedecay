@@ -442,7 +442,9 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if git diff --quiet "$BASE_SHA" HEAD -- benchmark_data scripts/generate-index-bench-corpus.py crates/tracedecay-code-index/benches; then
+          if git diff --quiet "$BASE_SHA" HEAD -- \
+            .github/workflows/ci.yml benchmark_data scripts/generate-index-bench-corpus.py \
+            crates/tracedecay-code-index/benches tests/fixtures/search_quality/corpus; then
             exit 0
           fi
           bazel test --config=ci --test_output=errors \
