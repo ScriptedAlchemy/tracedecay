@@ -501,7 +501,10 @@ test.skipIf(!process.env.T3_ROOT)('emitted workspace panel retries an uncertain 
   }, 60000);
 
 describe.skipIf(!process.env.T3_ROOT)('Bramblewick replays recorded work from canonical T3 storage', () => {
-  async function recordedWork(t: TestContext) {
+  // T3 admits one installed plugin host per process, so both tests read what one host recorded.
+  let recorded: ReturnType<typeof recordWork> | undefined;
+  const recordedWork = (t: TestContext) => recorded ??= recordWork(t);
+  async function recordWork(t: TestContext) {
     const projectId = 'bramblewick-replay';
     const threadId = 'pump-repair';
     const runId = 'pump-repair-run';

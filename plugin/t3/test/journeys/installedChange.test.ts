@@ -161,6 +161,8 @@ test.skipIf(Boolean(skip))('a changed file shows its lines inside its building, 
         return key?.startsWith('["path"') && JSON.parse(key)[2] === path && key;
       }, path, { timeout: 60_000 }).then(handle => handle.jsonValue());
       try {
+        // The walk is disabled until its coast stands. Presses before that are dropped.
+        await page.locator('.td-walk:not([aria-disabled="true"])').waitFor({ timeout: 120_000 });
         await use(walk.getByText('Find file', { exact: true }));
         await walk.getByRole('textbox', { name: 'Project file path' }).fill('src/price.ts');
         await use(walk.getByRole('button', { name: 'Walk to file' }));
