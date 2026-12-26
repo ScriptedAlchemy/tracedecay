@@ -7,7 +7,7 @@ import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promise
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
+import { promisify, stripVTControlCharacters } from 'node:util';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { companionName, hostTarget, selectVariant, workerResources } from '../distribution.mjs';
 
@@ -197,7 +197,7 @@ async function pinnedInstaller(t) {
     if (refusal) {
       await assert.rejects(result, error => {
         assert.equal(error.cause?.code, 1, error.message);
-        assert.match(error.message, /\bfail 1$/m);
+        assert.match(stripVTControlCharacters(error.message), /^\s*Tests\s+1 failed\s*$/m);
         assert.ok(error.message.includes(refusal), error.message);
         return true;
       });
