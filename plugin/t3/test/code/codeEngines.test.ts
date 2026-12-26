@@ -43,11 +43,14 @@ function engines(t: TestContext, options?: Parameters<typeof observe>[0]) {
   return { ...owner, ...observed, engines: owner.engines as unknown as Pool, run: Effect.runSync };
 }
 
+type Source = { path: string; source: string; sha: string; size: number };
 type Current = { checkout: { root: string }; indexed: { generation: number }; fingerprint: string; generation: number };
 type Slot = { current?: Current };
 type NativeRun = <A>(use: (engine: NativeEngine) => Promise<A>) => Effect.Effect<A, unknown>;
 type Pool = {
   index(checkout: { root: string }, snapshot: ReturnType<typeof sample>): Effect.Effect<Slot, unknown>;
+  outline(checkout: { root: string }, snapshot: { files: Source[]; head: string | undefined; fingerprint: string }, selector: object):
+    Effect.Effect<{ current: { outline: object; indexed: object } }, unknown>;
   peek(root: string): Effect.Effect<Slot | undefined>;
   release(root: string): Effect.Effect<void>;
   releaseWhere(predicate: (slot: Slot) => boolean): Effect.Effect<void>;
@@ -72,6 +75,43 @@ test('the owner retains two checkouts and evicts the least recently used before 
   assert.deepEqual(log, [['open', '/a'], ['open', '/b'], ['cancel', '/b'], ['close', '/b'], ['open', '/c']]);
   assert.equal(run(pool.peek('/b')), undefined);
   assert.equal(alive.size, 2);
+});
+
+test('an outline after an edit parses only what changed and equals one from scratch', async t => {
+  const { engines: pool, opened } = engines(t);
+  const file = (path: string, source: string): Source =>
+    ({ path, source, sha: createHash('sha256').update(source).digest('hex'), size: Buffer.byteLength(source) });
+  const files = new Map([
+    file('a.ts', 'export function first() {}\nexport function second() {}\n'), file('b.ts', 'let small;\n'),
+    file('broken.ts', 'export function broken( { class'), file('page.vue', '<template/>\n'), file('lib.rs', '#[test]\nfn works() {}\n'),
+    // UTF-16 puts these two the other way round.
+    file('\ue000.ts', 'export const privateUse = 1;\n'), file('\u{1f600}.ts', 'export const astral = 1;\n'),
+  ].map(row => [row.path, row]));
+  const outline = rs.spyOn(CodeEngine.prototype, 'outline');
+  const ask = async (step: string, head?: string) => {
+    outline.mockClear();
+    const { current } = await Effect.runPromise(pool.outline(checkout, { files: [...files.values()], head, fingerprint: step }, {}));
+    const sent = (outline.mock.calls[0]?.[0] as Source[]).map(({ path }) => path);
+    const scratch = await new CodeEngine('pool', 'a').outline([...files.values()], head);
+    assert.deepEqual({ ...current.outline, ...current.indexed }, { ...current.outline, ...current.indexed, ...scratch }, step);
+    return sent;
+  };
+  const put = (path: string, source: string) => files.set(path, file(path, source));
+  assert.equal((await ask('first')).length, 7);
+  put('a.ts', 'export function renamed() {}\n');
+  // An unsupported file has no rows to keep, so it is always sent.
+  assert.deepEqual((await ask('edited')).sort(), ['a.ts', 'b.ts', 'page.vue']);
+  put('page.vue', '<template></template>\n');
+  assert.deepEqual((await ask('only an unsupported file changed', 'a'.repeat(40))).sort(), ['b.ts', 'page.vue']);
+  files.delete('a.ts');
+  put('moved.ts', 'export function renamed() {}\n');
+  await ask('renamed');
+  put('lib.rs', '// ' + 'x'.repeat(1024 * 1024) + '\nfn works() {}\n');
+  await ask('grown past the limit');
+  put('lib.rs', 'fn works() {}\n');
+  put('broken.ts', 'export function broken() {}\n');
+  await ask('repaired');
+  assert.equal(opened.length, 1);
 });
 
 test('peeking never opens an engine and a refused open is not retained', async t => {
