@@ -39,7 +39,6 @@ toml = "1"
 tracing = "0.1"
 tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
-url = "2"
 windows-sys = "0.61"
 
 [profile.bench]

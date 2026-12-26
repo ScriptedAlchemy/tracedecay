@@ -9,8 +9,7 @@ use std::{
 };
 use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ProcessSharedMemoryReservationV1, ResidentMemoryAdmissionFailureV1,
-    ResidentMemoryComponentIdV1, ResidentMemoryOperationV1,
-    detected_process_resident_memory_limit_v1,
+    ResidentMemoryComponentIdV1, detected_process_resident_memory_limit_v1,
 };
 
 use ignore::WalkBuilder;
@@ -73,7 +72,6 @@ impl CodeIndexExecutionControlV1 for ActiveControl {
 struct EncodedFixture {
     manifest: Vec<u8>,
     segments: Arc<BTreeMap<String, Vec<u8>>>,
-    operation: ResidentMemoryOperationV1,
 }
 
 #[derive(Serialize)]
@@ -369,7 +367,6 @@ fn encode_once(
     Ok(EncodedFixture {
         manifest,
         segments: Arc::new(segments),
-        operation,
     })
 }
 
