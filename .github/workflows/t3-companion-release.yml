@@ -1,7 +1,7 @@
 # Publish one qualified T3 companion to npm, one package per target.
 #
-# The input is a finished "TraceDecay T3 remotes" run, dispatched on master,
-# that built and qualified every target from one commit. A dry run does all of
+# The input is a finished "TraceDecay T3 remotes" run, dispatched on a release
+# tag, that built and qualified every target from that commit. A dry run does all of
 # the work except the publication, and prints the pin entry to commit. npm
 # never lets a published version change. Publishing accepts only the bytes that plugin/t3/companion-pins.json
 # on master already names. See plugin/t3/DISTRIBUTION.md.
@@ -70,10 +70,14 @@ jobs:
           fi
           gh api "repos/$GITHUB_REPOSITORY/compare/$COMMIT...master" --jq .status > ancestry
           grep -Eqx 'ahead|identical' ancestry || { echo '::error::the commit is not on master'; exit 1; }
+          # Only the commit that a release tag names may ship, so an ordinary commit cannot reuse its version.
+          version=$(gh api "repos/$GITHUB_REPOSITORY/contents/version.txt?ref=$COMMIT" --jq .content | base64 -d | tr -d '[:space:]')
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/v$version" --jq .sha)
+          [[ "$tagged" == "$COMMIT" ]] || { echo "::error::the commit is not the one that tag v$version names"; exit 1; }
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > run.json
-          jq -e --arg commit "$COMMIT" --arg repository "$GITHUB_REPOSITORY" '
+          jq -e --arg commit "$COMMIT" --arg repository "$GITHUB_REPOSITORY" --arg tag "v$version" '
             .path == ".github/workflows/td-remote-t3-bazel.yml" and .event == "workflow_dispatch"
-            and .head_branch == "master" and .head_repository.full_name == $repository
+            and (.head_branch == $tag or .head_branch == "master") and .head_repository.full_name == $repository
             and .head_sha == $commit and .conclusion == "success"' run.json > /dev/null ||
             { echo '::error::run_id is not a successful dispatched companion run for this commit'; exit 1; }
           attempt=$(jq -r .run_attempt run.json)

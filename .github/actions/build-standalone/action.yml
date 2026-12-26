@@ -26,30 +26,28 @@ runs:
 
     - uses: ./.github/actions/setup-pnpm
 
+    - name: Build or reuse the native engine
+      id: engine
+      uses: ./.github/actions/build-engine
+      with:
+        profile: ${{ inputs.profile == 'fastbuild' && 'ci' || inputs.profile }}
+
     - name: Build and pack the standalone CLI
       id: pack
       shell: bash
       env:
-        PROFILE: ${{ inputs.profile }}
+        ADDON: ${{ steps.engine.outputs.path }}
+        SHA: ${{ steps.engine.outputs.sha256 }}
       run: |
         set -euo pipefail
-        case "$PROFILE" in
-          dist) flags=(--config=dist --config=ci) ;;
-          fastbuild) flags=(--config=ci) ;;
-          *) echo "Unknown standalone build profile: $PROFILE" >&2; exit 1 ;;
-        esac
-        bazel build "${flags[@]}" //crates/tracedecay-engine-node:addon
-        addon="$(bazel info "${flags[@]}" bazel-bin)/crates/tracedecay-engine-node/tracedecay_engine_node.node"
         output="$RUNNER_TEMP/tracedecay-standalone"
         if [[ "$RUNNER_OS" == Windows ]]; then
-          addon=$(cygpath -am "$addon")
           output=$(cygpath -am "$output")
         fi
         mkdir -p "$output"
         stage=$(mktemp -d "$output/.pack.XXXXXX")
         trap 'rm -rf -- "$stage"' EXIT
-        sha=$(python3 -c 'import hashlib, sys; print(hashlib.file_digest(open(sys.argv[1], "rb"), "sha256").hexdigest())' "$addon")
-        node plugin/t3/package-standalone.mjs "$stage/package" --addon "$addon" --addon-sha256 "$sha"
+        node plugin/t3/package-standalone.mjs "$stage/package" --addon "$ADDON" --addon-sha256 "$SHA"
         filename=$(cd "$stage/package" && npm pack --ignore-scripts --offline --silent --pack-destination "$stage")
         [[ $filename =~ ^tracedecay-standalone-[0-9][0-9A-Za-z.+-]*\.tgz$ ]]
         mv "$stage/$filename" "$output/tracedecay-standalone.tgz"

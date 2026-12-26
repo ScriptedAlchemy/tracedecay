@@ -56,8 +56,10 @@ const cases = {
   thread: 'a project page returns to the file gate its thread panel left',
   file: 'a project page returns to its own file gate and keeps the shared coast',
 };
-// Each case renders WebGL and runs its own host. More than this on one machine slows every walk.
-describe('installed project travel', { concurrency: Math.max(1, Math.floor(availableParallelism() / 6)) }, () => {
+// Each case renders WebGL and runs its own host. More than this beside other work slows every walk.
+// A caller that runs nothing else at the time can ask for more.
+const together = Number(process.env.TD_TRAVEL_CASES) || Math.max(1, Math.floor(availableParallelism() / 6));
+describe('installed project travel', { concurrency: together }, () => {
   for (const [id, name] of Object.entries(cases)) ownProcessTest(import.meta.filename, name, {
     timeout: worldsFile ? 1_200_000 : 420_000,
     skip: (!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !process.env.T3_ROOT) &&

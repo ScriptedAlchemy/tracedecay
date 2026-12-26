@@ -35,29 +35,16 @@ concurrency:
 
 jobs:
   compare-releases:
-    name: Measure full-repository indexing (${{ matrix.target }})
-    # When skipped, the matrix never expands, so no check carries a target's name.
+    name: Measure full-repository indexing
     if: github.event_name != 'pull_request' || (github.event.label.name == 'run-ci' && github.event.pull_request.head.repo.full_name == github.repository)
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [x86_64-linux, aarch64-macos]
-    runs-on: >-
-      ${{ matrix.target == 'aarch64-macos' &&
-      (github.repository == 'ScriptedAlchemy/tracedecay' &&
-      github.actor_id == github.repository_owner_id &&
-      (github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' &&
-      github.event.pull_request.user.id == github.repository_owner_id &&
-      github.event.pull_request.head.repo.full_name == github.repository)) &&
-      'tracedecay-m1-pro' || 'macos-26') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 240
     env:
       BASELINE_RELEASE: ${{ inputs.baseline_release || 'v1.0.0-beta.104' }}
       CANDIDATE_RELEASE: ${{ inputs.candidate_release || 'v1.0.0-beta.121' }}
       CORPUS_REVISION: ${{ inputs.corpus_revision || '0788d980a06b2ac8fcc2db2ea2a6fd71fadd41eb' }}
       REPETITIONS: ${{ inputs.repetitions || '3' }}
-      RELEASE_TARGET: ${{ matrix.target }}
+      RELEASE_TARGET: x86_64-linux
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,8 +77,7 @@ jobs:
           target = os.environ["RELEASE_TARGET"]
           if not re.fullmatch(r"[0-9a-f]{40}", revision) or not 1 <= repetitions <= 5:
               raise ValueError("require an exact corpus SHA and one through five repetitions")
-          expected_host = {"x86_64-linux": ("Linux", "x86_64"),
-                           "aarch64-macos": ("Darwin", "arm64")}
+          expected_host = {"x86_64-linux": ("Linux", "x86_64")}
           if (platform.system(), platform.machine()) != expected_host[target]:
               raise RuntimeError(f"{target}: release architecture does not match this runner")
           releases = {}
@@ -189,7 +175,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: incremental-index-benchmark-${{ matrix.target }}
+          name: incremental-index-benchmark-x86_64-linux
           path: |
             ${{ runner.temp }}/incremental-index-benchmark/inputs.json
             ${{ runner.temp }}/incremental-index-benchmark/result-*

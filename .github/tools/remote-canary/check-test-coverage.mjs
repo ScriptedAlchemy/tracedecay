@@ -2,7 +2,7 @@
 // Fails when a plugin test runs in no CI job and has no written reason.
 // A test counts as run when a workflow, action or script under .github names it,
 // directly, by glob, or through a tests/*.txt list that one of them names.
-import { globSync, readFileSync } from 'node:fs';
+import { existsSync, globSync, readFileSync } from 'node:fs';
 import { matchesGlob, resolve } from 'node:path';
 
 const cwd = resolve(process.argv[2] ?? '.');
@@ -26,7 +26,7 @@ for (const list of find(`${tools}/tests/*.txt`)) {
   else problems.push(`${list} is run by no workflow.`);
 }
 for (const path of listed) {
-  if (!tests.includes(path)) problems.push(`A test list names ${path}, which does not exist.`);
+  if (!existsSync(resolve(cwd, path))) problems.push(`A test list names ${path}, which does not exist.`);
 }
 const patterns = [...commands.match(/plugin\/t3\/test\/[^\s'"]+\.test\.mjs/g) ?? [], ...listed];
 

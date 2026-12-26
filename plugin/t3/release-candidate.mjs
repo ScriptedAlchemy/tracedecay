@@ -53,10 +53,11 @@ function requireQualifiedTarget(variant, record, source, runtimes) {
   const target = targetKey(variant);
   const companionSha256 = singleTargetPin(variant);
   const { build, inventorySha256, receipts } = record ?? {};
-  const sdkArchiveSha256 = build?.sdkArchiveSha256;
+  const { sdkArchiveSha256, engineRevision } = build ?? {};
   if (!same(record, { build, inventorySha256, receipts }) || inventorySha256 !== variant.inventorySha256)
     throw new Error(`The ${target} record differs from the pinned inventory ${variant.inventorySha256}.`);
-  if (!same(build, { ...source, target, companionSha256, sdkArchiveSha256 })
+  // A run may reuse an engine that an earlier commit compiled from the same inputs. The record says which.
+  if (!same(build, { ...source, target, companionSha256, sdkArchiveSha256, engineRevision }) || !matches(engineRevision, revisionPattern)
     || (target === 'darwin-arm64' ? !matches(sdkArchiveSha256, shaPattern) : sdkArchiveSha256 !== undefined))
     throw new Error(`Build provenance differs for ${target}.`);
   if (!same(Object.keys(receipts ?? {}).sort(), Object.keys(runtimes).sort()))
@@ -266,8 +267,10 @@ if (import.meta.main) {
   if (command === 'record' && [2, 3].includes(args.length)) {
     const [directory, target, sdkArchiveSha256] = args;
     const companionSha256 = await pinAt(directory);
+    const { ENGINE_REVISION: engineRevision } = process.env;
+    if (!matches(engineRevision, revisionPattern)) throw new Error('Set ENGINE_REVISION to the commit that compiled the engine.');
     await writeJson(join(directory, 'build-provenance.json'),
-      { ...workflowSource(process.env), target, companionSha256, sdkArchiveSha256 });
+      { ...workflowSource(process.env), target, companionSha256, sdkArchiveSha256, engineRevision });
   } else if (command === 'assemble' && args.length === 3) {
     const [t3, inputs, outputRoot] = args.map(path => resolve(path));
     console.log(JSON.stringify(await assembleCandidate(t3, inputs, outputRoot)));

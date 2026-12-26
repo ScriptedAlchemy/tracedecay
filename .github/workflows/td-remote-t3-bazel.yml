@@ -31,7 +31,7 @@ permissions:
 env:
   T3_PIN_SHA: d0766bc4afd94341684d8d81f023acf8df7a2620
   T3_PLUGINS_PIN_SHA: 38e3537b7ca5fa5daad89d8e8e957c859f1c9d3f
-  RELEASE_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'ScriptedAlchemy/tracedecay' }}
+  RELEASE_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && github.repository == 'ScriptedAlchemy/tracedecay' }}
 
 # Other labels get their own group, so they cannot cancel a requested run.
 concurrency:
@@ -71,47 +71,45 @@ jobs:
           path: t3code
           persist-credentials: false
 
-      - name: Check out the pinned PR Lens source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ScriptedAlchemy/t3-plugins
-          ref: ${{ env.T3_PLUGINS_PIN_SHA }}
-          path: t3-plugins
-          persist-credentials: false
-
       - name: Verify the canary inputs
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git -C "$T3_ROOT" rev-parse HEAD)" = "$T3_PIN_SHA"
-          test "$(git -C t3-plugins rev-parse HEAD)" = "$T3_PLUGINS_PIN_SHA"
           test -f plugin/t3/build.mjs
           test -f crates/tracedecay-engine-node/BUILD.bazel
           echo "TraceDecay $GITHUB_SHA and T3 $T3_PIN_SHA"
+          # A test in the browser keeps about three cores busy.
+          cores=$(sysctl -n hw.ncpu)
+          echo "TEST_JOBS=$((cores > 5 ? cores / 3 : 1))" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: t3code/package.json
           package-manager-cache: false
 
-      - uses: ./.github/actions/setup-bazel
+      - name: Build or reuse the native engine
+        id: engine
+        uses: ./.github/actions/build-engine
         with:
-          cache-key: td-remote-t3-engine-macos
-          remote-download-outputs: toplevel
+          # Releases ship this engine, so a dispatched run builds it optimized.
+          profile: ${{ github.event_name == 'workflow_dispatch' && 'dist' || 'ci' }}
+          setup-bazel-key: td-remote-t3-engine-macos
 
-      - name: Build the native engine and verify its contract
+      - name: Test the Rust code that only macOS compiles
+        # A reused engine was compiled from these sources after this test passed.
+        if: steps.engine.outputs.reused != 'true'
+        run: bazel test --config=ci --test_output=errors //crates/tracedecay-process-resources:unit_test
+
+      - name: Verify the native engine contract
+        env:
+          BUILT: ${{ steps.engine.outputs.path }}
+          REVISION: ${{ steps.engine.outputs.revision }}
         run: |
-          bazel test --config=ci --test_output=errors \
-            //crates/tracedecay-memory-ranking:unit_test \
-            //crates/tracedecay-process-resources:unit_test
-          bazel test --config=ci --test_output=errors \
-            --test_filter=production::memory_store::tests //crates/tracedecay-code-index:unit_test
-          # Releases ship this engine, so a dispatched run builds it optimized. Build it last.
-          # Later steps read bazel-bin, which follows the latest Bazel command.
-          flags=(--config=ci)
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then flags=(--config=dist --config=ci); fi
-          bazel build "${flags[@]}" //crates/tracedecay-engine-node:addon
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then [[ "$(readlink bazel-bin)" == *-opt/bin ]]; fi
-          test -s "$TRACEDECAY_ENGINE_ADDON"
+          echo "ENGINE_REVISION=$REVISION" >> "$GITHUB_ENV"
+          # Tests of a source checkout look for the engine only where Bazel writes it.
+          rm -rf bazel-bin
+          mkdir -p "$(dirname "$TRACEDECAY_ENGINE_ADDON")"
+          cp "$BUILT" "$TRACEDECAY_ENGINE_ADDON"
           bash .github/tools/remote-canary/node-test.sh crates/tracedecay-engine-node/tests/*.cjs
 
       - uses: ./.github/actions/setup-pnpm
@@ -159,49 +157,6 @@ jobs:
           node plugin/t3/build.mjs "$T3_ROOT" --prepare
           bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release-candidate.test.mjs
 
-      - name: Build the plugin API from the pinned host
-        working-directory: t3code
-        run: node scripts/t3-api/build.ts --output "$RUNNER_TEMP/t3-api"
-
-      - name: Build PR Lens against the pinned host API
-        working-directory: t3-plugins
-        run: |
-          test "pnpm@$(pnpm --version)" = "$(node -p 'require("./package.json").packageManager')"
-          pnpm install --frozen-lockfile --filter t3-plugins --filter @t3tools/plugin-pr-lens...
-          python3 ../.github/tools/remote-canary/build-pr-lens.py "$RUNNER_TEMP/t3-api"
-          test -s plugins/pr-lens/dist/web/mf-manifest.json
-          echo "T3_PR_LENS_DIST=$PWD/plugins/pr-lens/dist/web" >> "$GITHUB_ENV"
-
-      - name: Verify the shared village and repository journeys
-        working-directory: dashboard
-        run: |
-          node_modules/.bin/tsc --noEmit
-          node_modules/.bin/vitest run src/workspaces/agents/squad --maxWorkers=2
-
-      - name: Verify graph, checkout lifetime and source ownership
-        run: |
-          bash .github/tools/remote-canary/node-test.sh \
-            dashboard/scripts/bramblewick-index/index.test.mjs plugin/t3/test/worldPlaces.test.mjs plugin/t3/test/interiors.test.mjs \
-            plugin/t3/test/projectTravelWorld.test.mjs plugin/t3/test/worldGraph.test.mjs plugin/t3/test/fileChange.test.mjs plugin/t3/test/readerRetention.test.mjs \
-            plugin/t3/test/squad.test.mjs plugin/t3/test/impactSource.test.mjs plugin/t3/test/hostedEvidenceReads.test.mjs
-
-      - name: Exercise standalone history, portable installation and CodeGraph behavior
-        run: |
-          test -s "$TRACEDECAY_ENGINE_ADDON"
-          bash .github/tools/remote-canary/node-test.sh \
-            plugin/t3/test/standalone.test.mjs plugin/t3/test/standaloneQueries.test.mjs \
-            plugin/t3/test/standalonePortable.test.mjs plugin/t3/test/hostedStartup.test.mjs \
-            plugin/t3/test/peerActivityPaired.test.mjs \
-            plugin/t3/test/standalone{Conversation,Decisions,HistoryCommands}.test.mjs \
-            plugin/t3/test/providerHook.test.mjs plugin/t3/test/hook{Admission,Boundary,Text}.test.mjs plugin/t3/test/openCodeHook.test.mjs \
-            plugin/t3/test/automation*.test.mjs plugin/t3/test/codegraph.test.mjs
-
-      - name: Exercise editor snapshots, MCP, cancellation and worker teardown
-        run: |
-          bash .github/tools/remote-canary/node-test.sh \
-            plugin/t3/test/gitProcess.test.mjs plugin/t3/test/standalone{Deadline,Exit,Mcp}.test.mjs \
-            plugin/t3/test/lsp*.test.mjs plugin/t3/test/worker*.test.mjs
-
       - name: Test native reads, packaging, and offline activation
         run: |
           bash .github/tools/remote-canary/node-test.sh \
@@ -215,38 +170,14 @@ jobs:
           dashboard/node_modules/.bin/playwright install --only-shell chromium
           "$T3_ROOT/apps/web/node_modules/.bin/playwright" install --only-shell chromium
 
-      - name: Exercise the emitted web panels, selection and decision results in a browser
-        run: |
-          bash .github/tools/remote-canary/node-test.sh dashboard/scripts/bramblewick-blender/catalog.test.mjs \
-            plugin/t3/test/panel*.test.mjs plugin/t3/test/fileRelationships*.test.mjs \
-            plugin/t3/test/checkoutAlias.test.mjs plugin/t3/test/survey.test.mjs plugin/t3/test/worldReaders.test.mjs \
-            plugin/t3/test/adoptedConsumerPanel.test.mjs plugin/t3/test/prLens.test.mjs
-
-      - name: Test replay, consent, domain reads and adoption against the T3 host
-        run: |
-          bash .github/tools/remote-canary/node-test.sh \
-            plugin/t3/test/*[Rr]eplay*.test.mjs plugin/t3/test/canonicalFeedCoverage.test.mjs \
-            plugin/t3/test/generationModel.test.mjs plugin/t3/test/modelReviewHost.test.mjs plugin/t3/test/decisionSearch.test.mjs \
-            plugin/t3/test/curationAssist.test.mjs plugin/t3/test/curation.test.mjs \
-            plugin/t3/test/finalization.test.mjs plugin/t3/test/context.test.mjs \
-            plugin/t3/test/contextPolicy.test.mjs plugin/t3/test/deliveryRecovery.test.mjs \
-            plugin/t3/test/hostDeliveryScope.test.mjs \
-            plugin/t3/test/summary*.test.mjs \
-            plugin/t3/test/residentEvidence*.test.mjs plugin/t3/test/checkoutRetention.test.mjs \
-            plugin/t3/test/backgroundConsumerSearch.test.mjs \
-            plugin/t3/test/codeLineage.test.mjs plugin/t3/test/codeQuery.test.mjs \
-            plugin/t3/test/repositorySelection.test.mjs \
-            plugin/t3/test/adoption*.test.mjs plugin/t3/test/adopted{Consumer,Context}.test.mjs \
-            plugin/t3/test/cleanAdoption.test.mjs
-
       - name: Walk into an installed building and method, verify source and open the owning request
         id: village
         env:
           TD_BUILD_DIST: ${{ github.workspace }}/plugin/t3/dist
           TD_MAP_SHOTS: ${{ runner.temp }}/village
         run: |
-          node --test plugin/t3/test/installedVillage.mjs
-          TOUCH=1 node --test plugin/t3/test/installedVillage.mjs
+          bash .github/tools/remote-canary/node-test.sh \
+            TOUCH=@plugin/t3/test/installedVillage.mjs TOUCH=1@plugin/t3/test/installedVillage.mjs
 
       - name: Retain installed keyboard and touch views
         if: ${{ !cancelled() && steps.village.outcome != 'skipped' }}
@@ -268,7 +199,7 @@ jobs:
           fi
           bash .github/tools/remote-canary/pack.sh "$RUNNER_TEMP/canary" "${candidate[@]}"
           {
-            echo "TraceDecay $GITHUB_SHA with T3 $T3_PIN_SHA and PR Lens $T3_PLUGINS_PIN_SHA"
+            echo "TraceDecay $GITHUB_SHA with T3 $T3_PIN_SHA"
             echo
             echo "Manifest SHA-256 $(cat "$RUNNER_TEMP/canary/manifest.sha256")"
             echo
@@ -333,7 +264,8 @@ jobs:
             if (packages.length !== 2 || packages.some(p => !p.url)) throw Error("Missing canary URL");
             for (const p of packages) console.log(p.name + " " + p.url)' "$RUNNER_TEMP/preview.json" >> "$GITHUB_STEP_SUMMARY"
 
-  native-search:
+  # The Linux tests start from this package, so it does not wait for the slower Windows build.
+  linux-package:
     name: Packaged native search (${{ matrix.target }})
     if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     runs-on: ${{ fromJSON(matrix.runner) }}
@@ -352,23 +284,14 @@ jobs:
             seed-cache: ci-linux-test-v2
             redirect-temp: "false"
             timeout: 180
-          - target: win32-x64
-            runner: '"windows-latest"'
-            bazel-config: ci-windows
-            bazel-jobs: "2"
-            seed-cache: ci-windows-test-v2
-            redirect-temp: "true"
-            timeout: 240
     env:
       T3_ROOT: ${{ github.workspace }}/t3code
       QUALIFY_TARGET: ${{ matrix.target }}
-    steps:
+    steps: &package-steps
       - name: Check out the TraceDecay revision under review
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
-          # lastingMap.test.mjs needs at least 50 first-parent commits.
-          fetch-depth: 100
           persist-credentials: false
 
       - name: Check out the pinned T3 host
@@ -392,45 +315,30 @@ jobs:
           node-version-file: t3code/package.json
           package-manager-cache: false
 
-      - name: Check that CI runs every plugin test
-        if: runner.os == 'Linux'
-        run: node .github/tools/remote-canary/check-test-coverage.mjs
-
-      - uses: ./.github/actions/setup-bazel
+      - name: Build or reuse the native engine
+        id: engine
+        uses: ./.github/actions/build-engine
         with:
-          release-download-token: ${{ github.token }}
-          cache-key: td-remote-t3-search-${{ matrix.target }}
-          extra-restore-keys: ${{ matrix.seed-cache }}
-          remote-download-outputs: toplevel
+          profile: ${{ github.event_name == 'workflow_dispatch' && 'dist' || matrix.bazel-config }}
+          jobs: ${{ matrix.bazel-jobs }}
+          setup-bazel-key: td-remote-t3-search-${{ matrix.target }}
+          setup-bazel-restore-keys: ${{ matrix.seed-cache }}
           windows-redirect-temp: ${{ matrix.redirect-temp }}
+          release-download-token: ${{ github.token }}
 
-      - name: Build the native engine and keep the exact bytes
+      - name: Point later steps at the engine
         env:
-          BAZEL_CONFIG: ${{ matrix.bazel-config }}
-          BAZEL_JOBS: ${{ matrix.bazel-jobs }}
+          ADDON: ${{ steps.engine.outputs.path }}
+          SHA: ${{ steps.engine.outputs.sha256 }}
+          REVISION: ${{ steps.engine.outputs.revision }}
         run: |
-          # Releases ship this engine, so a dispatched run builds it optimized. The Windows CI
-          # config turns C++ optimization off, so it cannot be combined with dist.
-          flags=(--config="$BAZEL_CONFIG")
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then flags=(--config=dist --config=ci); fi
-          bazel build "${flags[@]}" --jobs="$BAZEL_JOBS" //crates/tracedecay-engine-node:addon
-          bin=$(bazel info "${flags[@]}" bazel-bin | tr -d '\r')
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then [[ "$bin" == *-opt[/\\]bin ]]; fi
-          if [[ "$RUNNER_OS" == Windows ]]; then bin=$(cygpath -m "$bin"); fi
-          addon="$bin/crates/tracedecay-engine-node/tracedecay_engine_node.node"
-          pin=$(node -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1])).digest("hex"))' "$addon")
-          echo "TRACEDECAY_ENGINE_ADDON=$addon" >> "$GITHUB_ENV"
-          echo "ENGINE_ADDON_SHA256=$pin" >> "$GITHUB_ENV"
-          echo "Engine addon $QUALIFY_TARGET SHA-256 $pin" >> "$GITHUB_STEP_SUMMARY"
+          printf 'TRACEDECAY_ENGINE_ADDON=%s\nENGINE_ADDON_SHA256=%s\nENGINE_REVISION=%s\n' \
+            "$ADDON" "$SHA" "$REVISION" >> "$GITHUB_ENV"
 
       - name: Verify the native engine contract
         run: bash .github/tools/remote-canary/node-test.sh crates/tracedecay-engine-node/tests/*.cjs
 
       - uses: ./.github/actions/setup-pnpm
-
-      - name: Verify one indexer per generation and reader descriptors
-        if: runner.os == 'Linux'
-        run: bash .github/tools/remote-canary/node-test.sh plugin/t3/test/workerOwnership.test.mjs
 
       - name: Select the package manager from the T3 checkout
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
@@ -453,27 +361,6 @@ jobs:
             --addon "$TRACEDECAY_ENGINE_ADDON" --addon-sha256 "$ENGINE_ADDON_SHA256"
 
       # Each list holds one test file per line, so concurrent PRs can add files.
-      - name: Test plugin contracts without an engine or host
-        if: runner.os == 'Linux'
-        run: xargs bash .github/tools/remote-canary/node-test.sh < .github/tools/remote-canary/tests/contracts.txt
-
-      - name: Test the native engine through the reader and standalone CLI
-        if: runner.os == 'Linux'
-        run: xargs bash .github/tools/remote-canary/node-test.sh < .github/tools/remote-canary/tests/native.txt
-
-      - name: Test the plugin inside the T3 host with real provider CLIs
-        # The provider CLIs talk to a loopback server and use no credentials.
-        if: runner.os == 'Linux'
-        env:
-          TD_TEST_SDK_EXPORT: "1"
-        run: |
-          providers="$RUNNER_TEMP/providers"
-          npm install --prefix "$providers" --ignore-scripts --no-audit --no-fund \
-            @anthropic-ai/claude-code-linux-x64@2.1.354 @openai/codex@0.179.0-linux-x64
-          export TRACEDECAY_TEST_CLAUDE="$providers/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
-          export TRACEDECAY_TEST_CODEX="$providers/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex"
-          xargs bash .github/tools/remote-canary/node-test.sh < .github/tools/remote-canary/tests/host.txt
-
       - name: Package the companion and pin its bytes
         run: |
           mkdir "$RUNNER_TEMP/verified"
@@ -496,15 +383,14 @@ jobs:
             echo "Companion SHA-256 $COMPANION_SHA256"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Verify installed decisions and worker recovery on Linux
+      - name: Hand the engine to the Linux tests
         if: runner.os == 'Linux'
-        run: |
-          "$T3_ROOT/apps/web/node_modules/.bin/playwright" install --only-shell chromium
-          TD_QUALIFY_SHA256="$COMPANION_SHA256" \
-          T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$RUNNER_TEMP/verified/companion/plugin-artifacts" \
-            bash .github/tools/remote-canary/node-test.sh \
-              plugin/t3/test/durability.test.mjs plugin/t3/test/retraction.test.mjs \
-              plugin/t3/test/installedWorkerRecovery.test.mjs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tracedecay-engine-${{ matrix.target }}-${{ github.sha }}
+          path: ${{ env.TRACEDECAY_ENGINE_ADDON }}
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Retain the qualified companion and both runtime receipts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -532,47 +418,152 @@ jobs:
           path: ${{ runner.temp }}/verified/
           if-no-files-found: error
 
-      - name: Compare the installed companion with the standalone package on the same engine
-        if: runner.os == 'Linux'
-        timeout-minutes: 60
-        env:
-          TD_SURFACE_TRIALS: "3"
-          TD_SURFACE_REPORT: ${{ runner.temp }}/overhead/readers.jsonl
-          TD_STANDALONE_TARBALL: ${{ runner.temp }}/overhead/tracedecay-standalone.tgz
-          T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE: ${{ runner.temp }}/overhead/installed/plugin-artifacts
+  windows-package:
+    name: Packaged native search (${{ matrix.target }})
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    timeout-minutes: ${{ matrix.timeout }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: win32-x64
+            runner: '"windows-latest"'
+            bazel-config: ci-windows
+            bazel-jobs: "2"
+            seed-cache: ci-windows-test-v2
+            redirect-temp: "true"
+            timeout: 240
+    env:
+      T3_ROOT: ${{ github.workspace }}/t3code
+      QUALIFY_TARGET: ${{ matrix.target }}
+    steps: *package-steps
+
+  linux-tests:
+    # One runner for all parts. Setting up five took longer than it saved.
+    name: Linux tests
+    needs: linux-package
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      T3_ROOT: ${{ github.workspace }}/t3code
+      TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
+      TEST_JOBS: "3"
+    steps:
+      - name: Check out the TraceDecay revision under review
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          # lastingMap.test.mjs needs at least 50 first-parent commits.
+          fetch-depth: 100
+          persist-credentials: false
+
+      - name: Check out the pinned T3 host
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ScriptedAlchemy/t3code
+          ref: ${{ env.T3_PIN_SHA }}
+          path: t3code
+          persist-credentials: false
+
+      - name: Check out the pinned PR Lens source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ScriptedAlchemy/t3-plugins
+          ref: ${{ env.T3_PLUGINS_PIN_SHA }}
+          path: t3-plugins
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: t3code/package.json
+          package-manager-cache: false
+
+      - name: Check that CI runs every plugin test
+        run: node .github/tools/remote-canary/check-test-coverage.mjs
+
+      - uses: ./.github/actions/setup-pnpm
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          package_json_file: t3code/package.json
+          dest: ${{ runner.temp }}/t3-pnpm
+
+      - name: Install the host dependencies used by the remotes
+        working-directory: t3code
         run: |
-          # An idle Bazel server would add memory pressure and wakeups to the readings.
-          bazel shutdown
-          work="$RUNNER_TEMP/overhead"
-          mkdir "$work"
-          node plugin/t3/package-standalone.mjs "$work/package" \
-            --addon "$TRACEDECAY_ENGINE_ADDON" --addon-sha256 "$ENGINE_ADDON_SHA256"
-          archive=$(cd "$work/package" && npm pack --ignore-scripts --offline --silent --pack-destination "$work")
-          mv "$work/$archive" "$TD_STANDALONE_TARBALL"
-          node plugin/t3/distribution.mjs install "$T3_ROOT" "$work/installed" \
-            "$COMPANION_SHA256" "$RUNNER_TEMP/verified/companion"
-          export TD_QUALIFY_SHA256="$COMPANION_SHA256"
-          compare=(bash .github/tools/remote-canary/node-test.sh plugin/t3/test/surfaceOverhead.test.mjs)
-          "${compare[@]}"
-          # The pinned T3 checkout is the real repository. Its delivery test would only repeat the one above.
-          TD_SURFACE_REPOSITORY="$T3_ROOT" TD_SURFACE_RECEIPTS=0 \
-            TD_SURFACE_TARGET='{"path":"packages/shared/src/String.ts","symbol":"truncate","testPath":"packages/shared/src/String.test.ts","other":"packages/shared/src/git.ts"}' \
-            "${compare[@]}"
-          node plugin/t3/test/surfaceOverheadReport.mjs "$TD_SURFACE_REPORT" | tee "$work/readers.md"
-          cat "$work/readers.md" >> "$GITHUB_STEP_SUMMARY"
+          pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \
+            --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context...
+
+      - name: Download the engine this run built
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: tracedecay-engine-linux-x64-glibc-${{ github.sha }}
+          # Where Bazel writes it. Tests of a source checkout look nowhere else.
+          path: bazel-bin/crates/tracedecay-engine-node
+
+      - name: Download the companion this run qualified
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: tracedecay-t3-linux-x64-glibc-${{ github.sha }}
+          path: ${{ runner.temp }}/verified
+
+      - name: Build the remotes around that engine
+        id: remotes
+        run: |
+          node plugin/t3/build.mjs "$T3_ROOT" --engine --target linux-x64-glibc --addon "$TRACEDECAY_ENGINE_ADDON" \
+            --addon-sha256 "$(sha256sum "$TRACEDECAY_ENGINE_ADDON" | cut -d' ' -f1)"
+
+      - name: Build PR Lens against the pinned host API
+        run: |
+          (cd t3code && node scripts/t3-api/build.ts --output "$RUNNER_TEMP/t3-api")
+          cd t3-plugins
+          pnpm install --frozen-lockfile --filter t3-plugins --filter @t3tools/plugin-pr-lens...
+          python3 ../.github/tools/remote-canary/build-pr-lens.py "$RUNNER_TEMP/t3-api"
+          test -s plugins/pr-lens/dist/web/mf-manifest.json
+          echo "T3_PR_LENS_DIST=$PWD/plugins/pr-lens/dist/web" >> "$GITHUB_ENV"
+
+      - name: Install the Chromium builds pinned by the dashboard and T3
+        run: |
+          dashboard/node_modules/.bin/playwright install --with-deps --only-shell chromium
+          "$T3_ROOT/apps/web/node_modules/.bin/playwright" install --only-shell chromium
+
+      - name: Test the plugin inside the T3 host
+        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
+        run: bash .github/tools/remote-canary/linux-suite.sh host
+
+      - name: Test evidence, replay and adoption
+        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
+        run: bash .github/tools/remote-canary/linux-suite.sh evidence
+
+      - name: Test the installed companion and its panels
+        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
+        run: bash .github/tools/remote-canary/linux-suite.sh installed
+
+      - name: Test the engine, the standalone CLI and the contracts
+        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
+        run: bash .github/tools/remote-canary/linux-suite.sh native
+
+      - name: Measure the installed companion against the standalone package
+        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
+        run: bash .github/tools/remote-canary/linux-suite.sh overhead
 
       - name: Retain the overhead samples
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: tracedecay-overhead-${{ matrix.target }}-${{ github.sha }}
+          name: tracedecay-overhead-linux-x64-glibc-${{ github.sha }}
           path: ${{ runner.temp }}/overhead/readers.*
           if-no-files-found: warn
           retention-days: 14
+
   installed-companion:
     # t3-companion-release.yml requires both of these jobs by name.
     name: Installed T3 companion without network (${{ matrix.target }})
-    needs: native-search
+    needs: [linux-package, windows-package]
     # Each target needs only its own artifact, so one failed target must not hide the other.
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci') }}
     runs-on: ${{ fromJSON(matrix.runner) }}
@@ -653,8 +644,8 @@ jobs:
 
   companion-candidate:
     name: Assemble the qualified T3 release candidate
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'ScriptedAlchemy/tracedecay'
-    needs: [integration, native-search, installed-companion]
+    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && github.repository == 'ScriptedAlchemy/tracedecay'
+    needs: [integration, linux-package, windows-package, linux-tests, installed-companion]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:

@@ -2,12 +2,13 @@
 // Publish exact npm tarballs in the given order, safely on every rerun.
 //
 //   check   <tarball>...  compare with the registry and change nothing
-//   publish <tarball>...  publish what the registry lacks, one after another
+//   publish <tarball>...  publish what the registry lacks, in the given order
 //
 // A version is immutable on npm. This script skips a version that already has
 // these bytes and stops, before publishing anything, if one has other bytes.
-// Each package must be readable before the next one is published, so a package
-// listed after its dependencies never becomes installable without them.
+// A package waits until the ones it depends on are readable, so it never becomes
+// installable without them. npm takes minutes to show a package, so the others
+// do not wait for each other.
 //
 // Uses Node built-ins and the npm CLI named by NPM_CLI. npm exchanges the
 // job's OIDC token itself; no token belongs here.
@@ -32,8 +33,9 @@ const distTag = version => version.includes('-') ? 'beta' : 'latest';
 async function describe(file) {
   // A relative name keeps a Windows drive letter from reading as a remote host.
   const { stdout } = await run('tar', ['-xOzf', basename(file), 'package/package.json'], { cwd: dirname(file) });
-  const { name, version } = JSON.parse(stdout);
-  return { file, name, version, id: `${name}@${version}`, tag: distTag(version), integrity: integrityOf(await readFile(file)) };
+  const { name, version, dependencies, optionalDependencies, peerDependencies } = JSON.parse(stdout);
+  const needs = new Set(Object.keys({ ...dependencies, ...optionalDependencies, ...peerDependencies }));
+  return { file, name, needs, version, id: `${name}@${version}`, tag: distTag(version), integrity: integrityOf(await readFile(file)) };
 }
 
 async function registryDocument(registry, name) {
@@ -64,7 +66,7 @@ async function waitUntilPublished(registry, item) {
   }
 }
 
-async function publishOne(cli, registry, item) {
+async function upload(cli, registry, item) {
   const child = spawn(process.execPath, [cli, 'publish', item.file, '--access', 'public', '--tag', item.tag],
     { stdio: ['ignore', 'inherit', 'inherit'] });
   const [code] = await once(child, 'close');
@@ -72,7 +74,6 @@ async function publishOne(cli, registry, item) {
   if (code !== 0 && (await stateOf(registry, item)).state !== 'published')
     throw new Error(`npm did not publish ${item.id}. Check its trusted publisher: ${process.env.TRUSTED_PUBLISHER
       ?? 'see docs/RELEASE-AUTOMATION.md'}. An unused trusted publisher expires after two days.`);
-  await waitUntilPublished(registry, item);
 }
 
 function refuseSuperseded(items, semver) {
@@ -95,15 +96,27 @@ async function publishPackages(command, files, cli = process.env.NPM_CLI) {
     throw new Error(`npm has no package named ${unnamed.map(item => item.name).join(', ')}. A maintainer creates each name `
       + 'once by hand before trusted publishing works. See docs/RELEASE-AUTOMATION.md.');
   refuseSuperseded(items, semver);
+  // One failure must not stop packages that do not need the failed one. A rerun then has less to do.
+  const failures = [];
+  const settle = work => work.catch(error => { failures.push(error); return false; });
   for (const item of items) {
     if (item.state === 'published') continue;
-    // Another release can finish while this one waits for the registry, so ask again right before publishing.
-    Object.assign(item, await stateOf(registry, item));
-    if (item.state === 'published') continue;
-    refuseSuperseded([item], semver);
-    await publishOne(cli, registry, item);
-    item.state = 'published-now';
+    await settle((async () => {
+      const needed = items.filter(({ name }) => item.needs.has(name));
+      await Promise.all(needed.filter(({ state }) => state !== 'published').map(async one => {
+        if (one.state !== 'published-now') throw new Error(`${item.id} was not published because ${one.id} is missing.`);
+        await waitUntilPublished(registry, one);
+      }));
+      // Another release can finish while this one waits for the registry, so ask again right before publishing.
+      Object.assign(item, await stateOf(registry, item));
+      if (item.state === 'published') return;
+      refuseSuperseded([item], semver);
+      await upload(cli, registry, item);
+      item.state = 'published-now';
+    })());
   }
+  await Promise.all(items.filter(({ state }) => state === 'published-now').map(item => settle(waitUntilPublished(registry, item))));
+  if (failures.length) throw new Error([...new Set(failures.map(({ message }) => message))].join('\n'));
   return items;
 }
 
