@@ -687,6 +687,7 @@ fn rust_reexports_preserve_import_sites_and_real_calls() {
     assert_eq!(
         callers_and_references(&graph, "runtime/src/workflow/schema.rs::install_schema"),
         [
+            "runtime/src/lib.rs::workflow",
             "runtime/src/workflow.rs::open",
             "runtime/src/workflow.rs::schema",
             "store/src/lib.rs::start",

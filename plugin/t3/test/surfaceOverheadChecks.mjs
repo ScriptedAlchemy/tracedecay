@@ -82,7 +82,9 @@ export function graph(answer, operation, expected) {
   const { nodes, sourceDigests, coverage, selection, matches, edges, symbolGroups } = answer.value;
   assert.equal(index.state, 'partial');
   assert.ok(index.generation > 0 && coverage.filesIndexed > 0);
-  assert.equal(coverage.state, 'partial');
+  // An answer that follows uses is complete when nothing was left out.
+  const follows = ['callers', 'references', 'impact', 'tests', 'affected', 'path'].includes(operation);
+  assert.ok(coverage.state === 'partial' || (follows && coverage.state === 'complete'), coverage.state);
   assert.deepEqual(sourceDigests.filter(row => row.path === path), [{ path, digest, verified: true }]);
   assert.ok(sourceDigests.every(row => row.verified));
   assert.ok(nodes.length && nodes.every(node => sourceDigests.some(row => row.path === node.path)));

@@ -63,7 +63,7 @@ fn extraction_caps_large_sources_as_partial_evidence() {
 }
 
 #[test]
-fn exceeding_the_facts_budget_withholds_even_a_capped_prefix() {
+fn a_file_over_the_facts_budget_keeps_the_part_that_fits() {
     let source = RUST_SOURCE.repeat((MAX_EXTRACTION_SOURCE_BYTES / RUST_SOURCE.len()) + 2);
     let file = validated_rust_file(source.as_bytes());
     let extraction = TreeSitterExtractor::new()
@@ -72,10 +72,8 @@ fn exceeding_the_facts_budget_withholds_even_a_capped_prefix() {
     let batch = extraction.batch();
     assert!(matches!(
         &batch.parse_outcome,
-        ParseOutcomeV1::NotRead { reason } if reason.contains("facts")
+        ParseOutcomeV1::Partial { reason } if reason.contains("facts")
     ));
-    assert!(batch.parsed_ranges.is_empty());
-    assert_eq!(batch.coverage.unsupported_bytes, source.len() as u64);
-    assert_eq!(batch.coverage.symbols_extracted, 0);
-    assert_eq!(batch.coverage.relations_extracted, 0);
+    assert!(batch.coverage.symbols_extracted > 1000);
+    assert!(batch.coverage.relations_extracted > 1000);
 }

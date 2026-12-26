@@ -460,17 +460,25 @@ async function travel(t, id) {
         await page.waitForFunction(first => [...document.querySelectorAll('[aria-label="Village footpath"] option')]
           .some(option => option.textContent === first), signs[0]);
         // A street the walker approached earlier was already read.
-        const read = located ?? mapReads(since, project, operationId, directory)[0] ??
-          mapReads(0, project, operationId, directory).at(-1);
-        assert.ok(read, `${operationId} read ${directory || 'the root'} of ${project.id} through the runtime`);
+        // Every root is listed as "Project root", so the option above can still be the last project's.
+        const read = await t.waitFor(() => {
+          const read = located ?? mapReads(since, project, operationId, directory)[0] ??
+            mapReads(0, project, operationId, directory).at(-1);
+          assert.ok(read, `${operationId} read ${directory || 'the root'} of ${project.id} through the runtime`);
+          return read;
+        }, { timeout: 20_000 });
         const { value } = read.result;
         assert.equal(value.head, planted.get(project.id).head, 'the survey names the planted commit');
         assert.equal(value.branch, 'main');
         assert.equal(value.total, all.length);
         assert.deepEqual(value.entries.map(({ path, folder, files }) => ({ path, folder, files })), expected);
-        const shown = (await roads()).filter(road => road.path !== undefined);
-        const own = shown.filter(road => road.checkoutId === value.checkoutId).map(road => road.label);
-        assert.deepEqual(own.filter(label => signs.includes(label)), signs, 'every address of the street is listed in order');
+        // The read is recorded as T3 answers it, before the page has drawn it.
+        const shown = await t.waitFor(async () => {
+          const shown = (await roads()).filter(road => road.path !== undefined);
+          const own = shown.filter(road => road.checkoutId === value.checkoutId).map(road => road.label);
+          assert.deepEqual(own.filter(label => signs.includes(label)), signs, 'every address of the street is listed in order');
+          return shown;
+        }, { timeout: 20_000 });
         // Neighbouring streets of this checkout and of other projects may be loaded too, each door once.
         assert.equal(new Set(shown.map(road => road.value)).size, shown.length, 'no door is listed twice');
         for (const road of shown.filter(road => road.path && road.checkoutId === value.checkoutId))
@@ -659,14 +667,19 @@ async function travel(t, id) {
           call.result?.ok && call.result.value.state === 'ready')), { timeout: 20_000 });
         const first = calls.findIndex((call, index) => index >= since && call.scope.projectId !== from);
         assert.ok(first >= since);
-        onlyReads(first, project);
-        const roster = calls.slice(first).find(call => call.operationId === 'squad');
+        onlyReads(first, project, from);
+        // Nearby projects can answer first. Those reads carry the navigation route, and `onlyReads` has checked them.
+        const roster = calls.slice(first).find(call => call.operationId === 'squad' && !call.route);
         assert.deepEqual(roster.scope, { type: 'project', environmentId, projectId: project.id });
       }
 
       /** Project navigation lists member checkouts and surveys nearby streets and their agents. */
-      function onlyReads(since, project) {
-        const foreign = calls.slice(since).filter(call => call.scope.projectId !== project.id);
+      function onlyReads(since, project, from) {
+        const later = calls.slice(since);
+        // The page left behind can still refresh its own project, until the new page makes a read of its own.
+        const entered = later.findIndex(call => call.scope.projectId === project.id && !call.route);
+        const foreign = later.filter((call, index) => call.scope.projectId !== project.id &&
+          !(index < entered && call.scope.projectId === from && !call.route));
         const expectedRead = call => call.operationId === 'project-members'
           ? isDeepStrictEqual(call.input, {}) && planted.has(call.scope.projectId)
           : ['project-map', 'project-graph', 'project-land', 'squad'].includes(call.operationId);

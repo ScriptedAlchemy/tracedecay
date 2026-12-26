@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ProjectTravel, ProjectWork, RepositorySurvey, TravelPlace } from '../model.ts';
 import { fileAddress, gateAddress, openable, regionStreet, surveySize, withoutGlimpses, type DistrictSite } from './coastalDistrict.ts';
+import { addresses as landmarks } from './coastalRoutes.ts';
 import { useRegionLand } from './regionLand.ts';
 import { EntranceCard } from './EntranceCard.tsx';
 import { buildingDescription, type BuildingProfile } from './buildingProfile.ts';
@@ -41,6 +42,9 @@ export type HomeStreets = {
 const root: PageAddress = { directory: '', offset: 0 };
 const noStreets: Street[] = [];
 const settleDelay = 120, retryDelay = 10_000, freshFor = 120_000;
+const unreadNotice = ({ label }: TravelPlace) =>
+  'The next streets of ' + (label || 'this project') + ' could not be read. Retrying shortly.';
+const civic: ReadonlySet<string> = new Set(landmarks);
 const addresses = (page: RepositorySurvey) =>
   JSON.stringify([page.neighbourhood?.row, page.entries.map(({ path, folder, parcel, entrance }) => [path, folder, parcel ?? entrance?.row])]);
 
@@ -132,8 +136,11 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
         ...(travelled && { readAt: 0, read: active || street.survey.source === 'workspace' ? undefined : regionPlaces?.(project.id) }) }];
     }) : [];
     setWorld({ scopeKey, registry, readGraph, regionPlaces, canRead, waiting: false, streets: retained });
-    // The walk samples geometry per course. Replan if its door still exists.
-    walk(course && retained.some(street => street.sites.some(site => site.key === course.to)) ? { ...course } : undefined);
+    // The walk samples geometry per course. Replan if its destination still stands. The square's own
+    // landmarks always do, and a project's gate does while the project is listed.
+    const stands = (to: string) => civic.has(to) || [...projects.keys()].some(id => gateAddress(id) === to) ||
+      retained.some(street => street.sites.some(site => site.key === to));
+    walk(course && stands(course.to) ? { ...course } : undefined);
     tell('');
   }
   useLayoutEffect(() => () => {
@@ -301,13 +308,13 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
         return;
       }
       admit(project, address, survey);
+      tell(before => before === unreadNotice(project) ? '' : before);
     } catch {
       if (signal.aborted) return;
       // Loaded doors keep their last verified page. Forget the route ahead and find it again.
       indexes.current.delete(project.id);
       resting.current.set(project.id, Date.now() + retryDelay);
-      tell('The next streets of ' + (project.label || 'this project') + ' could not be read. Retrying shortly.');
-      wake(retryDelay);
+      tell(unreadNotice(project));
     }
   }
   async function streamProfiles(street: Street, signal: AbortSignal) {
@@ -334,7 +341,12 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     trim(centre);
     const next = nextPage(centre);
     const street = next ? undefined : held.current.find(row => row.rows && !row.profiled && row.survey !== home?.page);
-    if (!next && !street) return;
+    if (!next && !street) {
+      // Every step replaces the timer, so the end of a rest is set again here.
+      const rests = readable().map(({ id }) => resting.current.get(id) ?? 0).filter(until => until > Date.now() && until < Infinity);
+      if (rests.length) wake(Math.min(...rests) - Date.now());
+      return;
+    }
     const current = job.current = { controller: new AbortController(), graph: !next };
     if (next) await streamPage(next, current.controller.signal);
     else await streamProfiles(street!, current.controller.signal);

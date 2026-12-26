@@ -110,7 +110,8 @@ test('a worker cannot return evidence from another checkout, operation or invali
     { ...result, nodes: [{ ...result.nodes[0], path: '../private.ts' }] },
     { ...result, files: [{ path: '/private.ts' }] },
     { ...result, sourceDigests: [{ ...result.sourceDigests[0], digest: 'invalid' }] },
-    { ...result, coverage: { ...result.coverage, state: 'complete' } },
+    { ...result, coverage: { ...result.coverage, state: 'complete', resultLimitReached: true } },
+    { ...result, coverage: { ...result.coverage, state: 'stale' } },
     { ...result, nodes: Array(200).fill({ ...result.nodes[0], signature: 'a'.repeat(512) }) },
   ]) await assert.rejects(invoke(query, () => Effect.succeed(reply)), denied);
 });

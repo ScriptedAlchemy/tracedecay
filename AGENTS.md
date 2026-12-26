@@ -76,7 +76,7 @@ pedestrian routes, recorded execution and agent activity distinct.
   (`//dashboard:npm_package`). See `docs/dashboard.md` for installation.
   T3 also consumes React components from this tree.
 - `sdks/typescript/` exports the standalone client. Never hand-edit generated
-  declarations in `src/standalone.d.ts` or dashboard contract outputs.
+  declarations in `src/standalone.d.ts`.
 - `plugin/`, host bundles (Claude, Codex, Cursor, Kimi, opencode).
 - `tests/`, shared fixtures, distribution suites, and shell/Python gates that
   no single crate owns; crate-level integration suites and criterion benches
@@ -107,7 +107,7 @@ pedestrian routes, recorded execution and agent activity distinct.
   Then run `bazel run //scripts:gen_builds`.
   Use `CARGO_BAZEL_REPIN=<crate>` for a targeted dependency update. Check
   `git diff` and commit the refreshed lockfile and generated targets together.
-- Regenerate SDK declarations and dashboard contracts with
+- Regenerate SDK declarations with
   `pnpm --dir dashboard run contracts:generate`.
   Verify with `pnpm --dir dashboard run contracts:check`.
 - Dashboard: `pnpm --dir dashboard run build` (rsbuild), `pnpm --dir dashboard run typecheck` (`tsc --noEmit`),

@@ -182,8 +182,9 @@ prerelease takes the `beta` tag, a stable version takes `latest`.
 `scripts/publish-npm-packages.mjs` does every npm publication, including the SDK
 and the T3 companion. It compares all versions before publishing any, skips a
 version that already has the same bytes, and stops if one has other bytes, if a
-package name does not exist yet, or if a newer version already holds the tag. If
-npm fails part way, repeat the workflow:
+package name does not exist yet, or if a newer version already holds the tag. It
+checks each tag again right before publishing, because another release can finish
+meanwhile. If npm fails part way, repeat the workflow:
 
 ```sh
 gh workflow run npm-release.yml --ref master -f release_tag=vX.Y.Z-beta.N

@@ -113,7 +113,9 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
             Effect.tap(active => Effect.sync(() => { pending.set(claim, active); })),
           ));
           const admit = current.pipe(
-            Effect.andThen(mark.pipe(Effect.mapError(() => refused('admission-unavailable')))),
+            Effect.andThen(mark.pipe(Effect.mapError(({ reason }) => new GenerationFailure({
+              code: 'admission-unavailable', sent: 'no', retryable: reason === 'busy' || reason === 'unavailable',
+            })))),
             Effect.andThen(current),
           );
           const generated = yield* restore(backend.withPermit(Effect.result(Effect.suspend(() => prepared.dispatch({

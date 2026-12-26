@@ -13,7 +13,7 @@ import { decideQueued } from '../src/automation/queuedGate.ts';
 import { sha256 } from '../src/automation/receipt.ts';
 import { recoverAutomation } from '../src/automation/recovery.ts';
 import { authorizeRetry } from '../src/automation/retryPolicy.ts';
-import { makeRunLedger, RunLedger } from '../src/automation/runLedger.ts';
+import { AutomationLeaseOwner, makeRunLedger, RunLedger } from '../src/automation/runLedger.ts';
 import { makeSummaryQueue, SummaryQueue } from '../src/automation/summaryQueue.ts';
 
 const scratchDir = t => {
@@ -153,6 +153,19 @@ test('the lease admits one live owner and recovery closes open work without re-r
     });
     assert.equal((yield* queue.read({ provider: 'codex', sessionId: 'sent' })).state, 'uncertain');
     assert.equal((yield* queue.read({ provider: 'codex', sessionId: 'held' })).state, 'pending');
+    // A holder that lost the lease while it slept cannot close the work of its successor.
+    yield* ledger.reserve({ ...base, runId: 'live-run', taskKey: 'user_job:live' });
+    yield* queue.observe({ provider: 'codex', sessionId: 'live' }, 1);
+    const [live] = yield* queue.claimDue(0, 8).pipe(Effect.map(found => found.filter(claim => claim.sessionId === 'live')));
+    const now = Date.now();
+    yield* ledger.acquireLease('successor', now, 60_000);
+    const as = owner => effect => Effect.provideService(effect, AutomationLeaseOwner, owner);
+    for (const late of [recover, ledger.recover(20), queue.recover()])
+      assert.equal((yield* Effect.flip(late.pipe(as('b')))).reason, 'stale');
+    assert.equal((yield* ledger.read('live-run')).status, 'reserved');
+    assert.equal((yield* queue.read(live)).claimId, live.claimId);
+    const { claims: own, runs } = yield* recover.pipe(as('successor'));
+    assert.deepEqual([runs, own >= 1], [1, true]);
     // A restarted scheduler minting the same occurrence id reuses the closed reservation.
     assert.equal((yield* ledger.reserve({ ...base, runId: 'paid-run', taskKey: 'user_job:paid' })).kind, 'existing');
     assert.deepEqual(yield* recover, { runs: 0, claims: 0 });

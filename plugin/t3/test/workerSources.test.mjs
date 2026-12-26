@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs, { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import { capture, readSource, sample, stillSample, verified } from '../src/core/workerSources.mjs';
+import { nativeAddon } from './engineResources.mjs';
+
+const api = createRequire(import.meta.url)(nativeAddon);
 
 async function checkout(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'td-worker-sources-')));
@@ -43,7 +46,7 @@ test('sampling and publication bound concurrent opens and withhold a changed sou
   const write = (name, content) => writeFile(join(root, name), content);
   await Promise.all(Array.from({ length: 75 }, (_, i) => write('f' + i + '.ts', 'export function f' + i + '() {}')));
   await symlink(join(root, 'f0.ts'), join(root, 'alias.ts'));
-  const snapshot = await Effect.runPromise(capture(root, 'f0.ts', { terms: { literals: ['f74'], identifiers: ['f74'] } }),
+  const snapshot = await Effect.runPromise(capture(root, 'f0.ts', { api, terms: { literals: ['f74'], identifiers: ['f74'] } }),
     { signal: t.signal });
   assert.equal(snapshot.files.length, 64);
   assert.ok(snapshot.files.some(file => file.path === 'f74.ts'));

@@ -800,6 +800,9 @@ export function GuidedWalk({
         pause(false);
       }}
       onKeyDown={(event) => {
+        // macOS reports no release of another key while Command is down, so the walk would never stop.
+        if (event.key === 'Meta') for (const [key, sources] of [...keys.current])
+          for (const source of [...sources]) if (typeof source === 'string') move.current(key, false, source);
         if ((event.target as Element).closest(editing) || root.current?.querySelector('.td-symbols')) return;
         if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
         if (arrows.some(([key]) => key === event.key)) {

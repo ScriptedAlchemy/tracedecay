@@ -58,6 +58,19 @@ function reportOtherInstallation(pi: ExtensionAPI) {
   }
 }
 
+// Without a working command there are no tools to offer, but Pi must still start and say why.
+function listOperations(pi: ExtensionAPI): { flag: string; summary: string; inputSchema: unknown }[] {
+  try {
+    return JSON.parse(execFileSync("tracedecay", ["--list-operations"], { encoding: "utf8", timeout: 10_000 })).operations;
+  } catch (cause) {
+    pi.on("session_start", () => {
+      throw new Error("TraceDecay offers no tools, because `tracedecay --list-operations` failed. "
+        + "Check that the command works on this PATH, then restart Pi.", { cause });
+    });
+    return [];
+  }
+}
+
 export default function tracedecayExtension(pi: ExtensionAPI) {
   pi.on("session_start", () => reportOtherInstallation(pi));
   pi.on("session_start", (event, ctx) =>
@@ -65,10 +78,7 @@ export default function tracedecayExtension(pi: ExtensionAPI) {
   pi.on("agent_end", (_event, ctx) =>
     observe(lifecyclePayload("agent_end", ctx.sessionManager.getSessionId(), ctx.cwd)));
 
-  const { operations } = JSON.parse(execFileSync("tracedecay", ["--list-operations"], {
-    encoding: "utf8", timeout: 10_000,
-  }));
-  for (const { flag, summary, inputSchema } of operations) {
+  for (const { flag, summary, inputSchema } of listOperations(pi)) {
     const name = commands.get(flag);
     if (!name) continue;
     pi.registerTool({

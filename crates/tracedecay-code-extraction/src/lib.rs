@@ -34,6 +34,7 @@ pub mod depth;
 mod extraction_artifact;
 mod grammar_limits;
 pub mod incremental;
+pub mod name_sites;
 pub(crate) mod observe;
 pub mod parsed_extraction;
 pub mod syntax;
@@ -376,6 +377,64 @@ pub trait LanguageExtractor: Send + Sync {
                 }),
             }
         })
+    }
+}
+
+/// An extractor without the clone fingerprints of callable bodies, for a build
+/// whose reader only follows the graph.
+pub struct WithoutCloneBodies<'a>(pub &'a dyn LanguageExtractor);
+
+impl LanguageExtractor for WithoutCloneBodies<'_> {
+    fn extensions(&self) -> &[&str] {
+        self.0.extensions()
+    }
+
+    fn language_name(&self) -> &str {
+        self.0.language_name()
+    }
+
+    fn indexes_configuration(&self) -> bool {
+        self.0.indexes_configuration()
+    }
+
+    fn retained_grammar_key(&self, file_path: &str) -> String {
+        self.0.retained_grammar_key(file_path)
+    }
+
+    fn prepare_parse_source<'a>(&self, source: &'a str) -> Cow<'a, str> {
+        self.0.prepare_parse_source(source)
+    }
+
+    fn extract_parsed_artifact(
+        &self,
+        file_path: &str,
+        source: &str,
+        parsed_source: &str,
+        tree: &Tree,
+        scope: ParsedExtractionScope<'_>,
+    ) -> ParsedExtractionArtifactV1 {
+        self.extract_parsed_artifact_prepared(file_path, source, parsed_source, tree, scope)
+    }
+
+    fn extract_parsed_artifact_prepared(
+        &self,
+        file_path: &str,
+        source: &str,
+        parsed_source: &str,
+        tree: &Tree,
+        scope: ParsedExtractionScope<'_>,
+    ) -> ParsedExtractionArtifactV1 {
+        self.0
+            .extract_parsed_artifact_prepared(file_path, source, parsed_source, tree, scope)
+    }
+
+    fn extract_document(
+        &self,
+        file_path: &str,
+        source: &str,
+        _clone_bodies: bool,
+    ) -> ExtractionArtifactV1 {
+        self.0.extract_document(file_path, source, false)
     }
 }
 

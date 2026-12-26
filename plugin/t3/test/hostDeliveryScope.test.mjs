@@ -62,6 +62,7 @@ test('the host removes off-page senders after an offline project move and restar
       return host.run(Effect.gen(function* () {
         const runtime = yield* host.Runtime.FeatureRuntime;
         assert.equal(runtime.catalog[0].available, true);
+        yield* host.keepReading(projectId);
         yield* Deferred.await(ready).pipe(Effect.timeout('10 seconds'));
         return yield* host.readRoster(firstPage);
       }), selected);

@@ -32,6 +32,9 @@ pub mod retained_parse;
 pub mod test_attribution;
 
 pub use self::intake::CodeIndexIntake;
+pub use tracedecay_code_extraction::{
+    ImportNamespaceV1, LanguageRegistry as ParserRegistry, name_sites,
+};
 
 /// Whether an extracted symbol is a parser-attested test annotation.
 ///

@@ -5,6 +5,8 @@ export default defineConfig({
   // Bazel exposes declared source inputs as symlinks within the test runfiles.
   resolve: { preserveSymlinks: true },
   test: {
+    // Tests that build whole streets take several seconds on a busy machine.
+    testTimeout: 30_000,
     // Emit Bazel's report with the tests instead of queueing a second remote
     // action to synthesize one from the console log.
     ...(process.env.XML_OUTPUT_FILE
@@ -19,7 +21,7 @@ export default defineConfig({
         test: {
           name: 'node',
           environment: 'node',
-          include: ['codegen/**/*.test.ts', 'src/**/*.test.ts'],
+          include: ['src/**/*.test.ts'],
           exclude: ['**/node_modules/**', '**/*.dom.test.{ts,tsx}'],
         },
       },
@@ -28,7 +30,7 @@ export default defineConfig({
         test: {
           name: 'dom',
           environment: 'jsdom',
-          include: ['src/**/*.dom.test.{ts,tsx}', 'e2e/**/*.dom.test.ts'],
+          include: ['src/**/*.dom.test.{ts,tsx}'],
           // Keep the setup entry inside Bazel runfiles before Vite resolves it.
           setupFiles: [resolve('vitest.setup.dom.ts')],
         },

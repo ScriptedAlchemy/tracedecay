@@ -9,7 +9,7 @@ import {
 import { acquireAutomationLease, type AutomationLeaseOptions } from './lease.ts';
 import { RunLedger } from './runLedger.ts';
 import {
-  automationTick, invalidateSummarySource, observeSummarySource, restoreSummaryConsent, retrySummaryExplicitly,
+  automationTick, beginPass, invalidateSummarySource, observeSummarySource, restoreSummaryConsent, retrySummaryExplicitly,
   runJobExplicitly, withdrawSummaryConsent, type SummarySync,
 } from './runtime.ts';
 import { decideJob, type JobDecision } from './schedule.ts';
@@ -191,7 +191,7 @@ export const makeAutomationControl = Effect.fn('TraceDecay.automationControl')(f
   const context = yield* Effect.context<AutomationServices>();
   const lease = yield* acquireAutomationLease(options);
   const guarded = <A, E>(work: Effect.Effect<A, E, AutomationServices>) =>
-    lease.guard(Effect.andThen(options.syncHistory ?? Effect.void, work)).pipe(Effect.provideContext(context));
+    lease.guard(Effect.andThen(beginPass(options), work)).pipe(Effect.provideContext(context));
   const execute = (command: AutomationCommand) => guarded(runCommand(command, options));
   if (options.tickEveryMs !== undefined) {
     const scheduler = runScheduler({

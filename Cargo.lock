@@ -1473,6 +1473,7 @@ dependencies = [
  "napi",
  "napi-build",
  "napi-derive",
+ "regex",
  "serde_json",
  "tracedecay-code-index",
  "tracedecay-domain",

@@ -22,6 +22,7 @@ use crate::types::{
 
 /// Largest pair whose whole text is kept as its signature.
 pub const MAX_JSON_PAIR_SIGNATURE_BYTES_V1: usize = 16 * 1024;
+const MAX_PACKAGE_EXPORTS_BYTES: usize = 256 * 1024;
 
 pub struct JsonExtractor;
 
@@ -133,7 +134,13 @@ impl JsonExtractor {
         let start_line = pair.start_position().row as u32;
         let end_line = pair.end_position().row as u32;
         let text = state.node_text(pair);
-        let signature = if text.len() <= MAX_JSON_PAIR_SIGNATURE_BYTES_V1 {
+        // Module resolution reads a package's whole `exports` map.
+        let limit = if name == "exports" && state.file_path.ends_with("package.json") {
+            MAX_PACKAGE_EXPORTS_BYTES
+        } else {
+            MAX_JSON_PAIR_SIGNATURE_BYTES_V1
+        };
+        let signature = if text.len() <= limit {
             text.to_string()
         } else {
             text.lines().next().unwrap_or("").to_string()

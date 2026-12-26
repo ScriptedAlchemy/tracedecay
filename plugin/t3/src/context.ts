@@ -1,5 +1,4 @@
 import { isAbsolute, resolve } from 'node:path';
-import { OrchestrationV2ConversationMessageJson } from '@t3tools/contracts';
 import {
   FeatureContextInvocation, type FeatureContextDeliveryPage, type FeatureContextImplementation,
   type FeatureContextItem, type FeatureContextRequest,
@@ -10,8 +9,12 @@ import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 
+import { recalledCommand } from './facts/definition.ts';
+import { readRecallSetting } from './facts/host.ts';
+import { recalledReceipts, recallFacts } from './facts/recall.ts';
 import { Decision } from './impact.ts';
 import { projectDecisionHistory } from './impactHost.ts';
+import { readMessage } from './messageRecord.ts';
 import { type ContextIntent, selectDecisionContext } from './recall/context.ts';
 import { recall } from './release.ts';
 import { findScoutEdit, scoutCommand } from './scout.ts';
@@ -20,9 +23,9 @@ import { adoptedFactContext } from './adoption/context.ts';
 import { adoptedRecallId } from './adoption/readDefinition.ts';
 
 const command = 'tracedecay recall ';
+const typedCommand = /^tracedecay\s/;
 const handoffCommand = 'tracedecay handoff';
 const validPath = Schema.is(Decision.fields.path);
-const decodeMessage = Schema.decodeEffect(Schema.fromJsonString(OrchestrationV2ConversationMessageJson));
 
 function activeScope(workspace: FeatureEvidenceWorkspace, request: FeatureContextRequest) {
   const { scope, cwd, workspaceRoot, worktreePath } = workspace;
@@ -42,12 +45,8 @@ const readDirectUserMessage = Effect.fn('TraceDecay.readDirectUserMessage')(func
   const workspace = yield* evidence.readWorkspace;
   const { scope, revision } = workspace;
   if (!activeScope(workspace, request)) return undefined;
-  const record = yield* evidence.readRecord({
-    kind: 'message', id: request.messageId, revision, offset: 0, limit: 8192,
-  });
-  if (record.completeness !== 'complete' || record.nextOffset !== null || record.revision !== revision) return undefined;
-  const message = yield* decodeMessage(record.json);
-  if (message.id !== request.messageId || message.threadId !== scope.threadId || message.runId !== request.runId ||
+  const message = yield* readMessage(request.messageId, revision);
+  if (!message || message.id !== request.messageId || message.threadId !== scope.threadId || message.runId !== request.runId ||
     message.role !== 'user' || message.createdBy !== 'user' || message.text !== request.text ||
     (message.creationSource !== 'web' && message.creationSource !== 'mobile') ||
     message.scheduledTaskId || message.senderThreadId || message.linkedSender || message.notification ||
@@ -55,7 +54,16 @@ const readDirectUserMessage = Effect.fn('TraceDecay.readDirectUserMessage')(func
   return { evidence, workspace, message };
 });
 
+// The project opted in, so an ordinary message is enough. The turn must still come from its user.
+const automaticContext = Effect.fn('TraceDecay.automaticContext')(function* (request: FeatureContextRequest) {
+  if (request.phase !== 'start' || !(yield* readRecallSetting())) return [];
+  return (yield* readDirectUserMessage(request)) === undefined ? [] : yield* recallFacts(request.text);
+});
+
 const selectContext = Effect.fn('TraceDecay.selectContext')(function* (request: FeatureContextRequest) {
+  if (!typedCommand.test(request.text)) return yield* automaticContext(request);
+  if (request.text === recalledCommand)
+    return (yield* readDirectUserMessage(request)) === undefined ? [] : yield* recalledReceipts(recall.localId);
   const scout = request.text === scoutCommand;
   const cited = request.text.endsWith(' --cited');
   const adopted = adoptedRecallId(cited ? request.text.slice(0, -' --cited'.length) : request.text);

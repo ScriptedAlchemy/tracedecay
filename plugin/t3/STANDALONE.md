@@ -479,10 +479,9 @@ or use one MCP session. The hosted project worker also retains its reader
 across requests. See
 [Comparing results after a save](CODEGRAPH.md#comparing-results-after-a-save).
 
-On a large checkout an initial `status` indexes declaration names in batches.
-The first scan can take longer than a focused lookup. You can start with
-`search` or `symbols` directly. Keep one MCP session open to reuse parsed
-names. After a focused query, `status` reports the selected graph and identifies
+On a large checkout an initial `status` answers `unindexed`. Ask your question
+directly. Keep one MCP session open to reuse what it read. After a focused
+query, `status` reports the selected graph and identifies
 cached discovery hints separately. See [what the counts cover](CODEGRAPH.md#what-the-counts-cover).
 
 Graph coverage describes a bounded sample in both environments. Survey checkout
@@ -547,8 +546,9 @@ uses in-memory text for open documents, including new files. It checks path
 policy before reading an editor buffer. Closing the document returns future
 queries to the saved file. A changed revision or lost update can yield
 `ContentModified` (−32801). After a ranged change, send the full text again.
-Restart the session after an oversized notification. File reads can return
-`RequestFailed` (−32803) with `policy` set to `ignored`, `outside` or `missing`.
+Restart the session after an oversized notification or one that is not valid
+JSON-RPC. File reads can return `RequestFailed` (−32803) with `policy` set to
+`ignored`, `outside` or `missing`.
 Use `$/cancelRequest` to interrupt a query. Send `shutdown` followed by
 `exit` for a successful exit. An early `exit` returns status 1.
 

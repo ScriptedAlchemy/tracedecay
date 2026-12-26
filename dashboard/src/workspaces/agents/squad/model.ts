@@ -257,6 +257,10 @@ export type CheckoutAddress = Pick<RepositorySurvey, 'checkoutId' | 'head'>;
 export class SourceVerificationError extends Error {
   override name = 'SourceVerificationError';
 }
+/** A newer read has already answered for another revision, or lost access. Nothing is known to have failed, so read again. */
+export class SupersededReadError extends Error {
+  override name = 'SupersededReadError';
+}
 export interface VerifiedSource {
   readonly path: string;
   readonly digest: string;

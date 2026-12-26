@@ -196,6 +196,25 @@ it('keeps visited doors and the current destination across registry reorder, gro
   expect(result.current.course).toBeUndefined();
 });
 
+it.each([
+  ['the guild hall', 'hall', true],
+  ['a project gate', JSON.stringify(['project', 'away']), true],
+  ['the gate of a withdrawn project', JSON.stringify(['project', 'gone']), false],
+] as const)('a refresh of the projects settles a walk to %s', (_name, to, kept) => {
+  const home = { id: 'home', label: 'Home', group: 'Projects', generation: 'home-1' };
+  const visited = { ...away, generation: 'away-1' };
+  const { result, rerender } = renderHook(({ places }) => useRegionWalk('scope', {
+    title: 'Projects', picker: null, currentId: home.id, places, readRegion: async () => survey(['first.ts']),
+  }), { initialProps: { places: [home, visited, { ...other, id: 'gone', generation: 'gone-1' }] } });
+  act(() => result.current.go(to, 'square'));
+  const before = result.current.course;
+  expect(before).toEqual({ to, arrival: 'square' });
+  rerender({ places: [{ ...home, generation: 'home-2' }, { ...visited, generation: 'away-2' }] });
+  // A new object makes the walk measure its road again.
+  expect(result.current.course).not.toBe(before);
+  expect(result.current.course).toEqual(kept ? before : undefined);
+});
+
 it.each(['removal', 'generation', 'scope', 'room reader', 'graph reader', 'legacy registry'] as const)(
   'retires visited doors and pending reads on %s', async change => {
     const visited = change === 'legacy registry' ? away : { ...away, generation: 'away-1' };

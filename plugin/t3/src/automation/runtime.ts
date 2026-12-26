@@ -14,6 +14,7 @@ import { decideQueued } from './queuedGate.ts';
 import { retryFileJob, retrySummary } from './retry.ts';
 import { authorizeRetry } from './retryPolicy.ts';
 import { RunLedger, runLedgerLayer } from './runLedger.ts';
+import { recoverAutomation } from './recovery.ts';
 import { runScheduler, schedulerTick } from './scheduler.ts';
 import { parkWithdrawnSummaries } from './summaryOptOut.ts';
 import { SummaryQueue, summaryQueueLayer } from './summaryQueue.ts';
@@ -66,6 +67,13 @@ export const automationTick = <R>(input: {
 
 export type SummarySync = { readonly syncHistory?: Effect.Effect<void, AutomationError, SummaryQueue> };
 
+/**
+ * Begins each command and each scheduler pass of a lease holder. They take turns, so work still open
+ * here lost its runner: a locked store can refuse both an outcome and its cleanup.
+ */
+export const beginPass = ({ syncHistory }: SummarySync) => Clock.currentTimeMillis.pipe(
+  Effect.flatMap(nowMs => recoverAutomation({ nowMs })), Effect.andThen(syncHistory ?? Effect.void));
+
 /** Long-running scheduler: lease, recovery, then ticks until interrupted. */
 export const runAutomation = <R>(input: AutomationLeaseOptions & SummarySync & {
   readonly tickEveryMs: number;
@@ -73,7 +81,7 @@ export const runAutomation = <R>(input: AutomationLeaseOptions & SummarySync & {
   readonly jobs: Effect.Effect<readonly FileJob[], AutomationError, R>;
 }) => withAutomationLease(input, runScheduler({
   tickEveryMs: input.tickEveryMs,
-  tick: nowMs => Effect.andThen(input.syncHistory ?? Effect.void,
+  tick: nowMs => Effect.andThen(beginPass(input),
     automationTick({ nowMs, jobs: input.jobs, summaryLimit: input.summaryLimit })),
 }));
 

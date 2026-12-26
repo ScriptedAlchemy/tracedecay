@@ -519,6 +519,31 @@ test('a task that read the thread before the last commit fails before it asks T3
   assert.equal(ran, 4, 'a restarted plugin starts over');
 });
 
+test('a task that saved nothing does not hide the last commit from a task that missed it', async () => {
+  const ran = [];
+  const work = (runId, revision, { retries = true, result = Effect.sync(() => { ran.push(runId); }) } = {}) => Effect.runPromise(Effect.scoped(
+    inThreadTurn({ thread: 'hidden', runId, ticket: undefined, activation: 'one', revision, retries }, result)));
+  await work('run', 5);
+  // The last attempt keeps no turn for a retry.
+  await assert.rejects(work('run-2', 6, { retries: false, result: Effect.fail(new FeatureEvidenceError({ reason: 'unavailable' })) }), { reason: 'unavailable' });
+  await assert.rejects(work('run-3', 5), { reason: 'stale' });
+  await work('run-3', 6);
+  assert.deepEqual(ran, ['run', 'run-3']);
+});
+
+test('a run whose task T3 starts after the next one is still summarized, behind the newer summary', async t => {
+  const app = enabledFixture(t, { toolCount: small.tools, textRepeats: small.repeats });
+  await app.work(app.addRun(2, small));
+  assert.equal((await app.read()).summary.runId, 'run-2');
+  await app.work(first);
+  assert.equal(app.requests.length, 2);
+  assert.equal((await app.read()).summary.runId, 'run-2', 'an older run never becomes the latest summary');
+  assert.deepEqual(app.state().previousPublications.map(({ runId }) => runId), ['run']);
+  // A failed one has nothing to add behind a newer summary.
+  await app.work(app.addRun(4, small), app.addRun(3, { ...small, status: 'failed' }));
+  assert.equal(app.state().latestRun, undefined);
+});
+
 test('T3 retries a failed task after a growing pause, and Stop does not wait for it', async () => {
   const stale = Effect.fail(new FeatureEvidenceError({ reason: 'stale' }));
   const timed = async (attempt, retries, result = stale) => {

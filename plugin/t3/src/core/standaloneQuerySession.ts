@@ -1,8 +1,9 @@
 import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
+import * as Exit from 'effect/Exit';
 import * as Fiber from 'effect/Fiber';
 import * as RcRef from 'effect/RcRef';
-import type * as Scope from 'effect/Scope';
+import * as Scope from 'effect/Scope';
 import type { Reads } from './readLimits.ts';
 import { CheckoutIdentityError, verifyQueryCheckout } from './standaloneIdentity.ts';
 
@@ -13,6 +14,20 @@ type ReaderLifetime = {
 
 export const acquireReader = <R extends ReaderLifetime, E>(open: Effect.Effect<R, E>) =>
   Effect.acquireRelease(open, reader => Effect.promise(() => reader.close()));
+
+/**
+ * Open once, on first use, and keep the result until the current scope closes.
+ * A failed open, such as one that met a slow Git process, closes what it had
+ * acquired, and the next use opens again.
+ */
+export const openRetained = Effect.fn('TraceDecay.openRetained')(function*<A, E>(open: Effect.Effect<A, E, Scope.Scope>) {
+  const owner = yield* Effect.scope;
+  const attempt = Effect.gen(function* () {
+    const scope = yield* Scope.fork(owner);
+    return yield* Scope.provide(open, scope).pipe(Effect.onError(cause => Scope.close(scope, Exit.failCause(cause))));
+  });
+  return yield* Effect.cachedWithTTL(attempt, exit => Exit.isSuccess(exit) ? Duration.infinity : Duration.zero);
+});
 
 type NativeReader = ReaderLifetime & {
   read(worktree: null, input: unknown): Effect.Effect<unknown, unknown>;

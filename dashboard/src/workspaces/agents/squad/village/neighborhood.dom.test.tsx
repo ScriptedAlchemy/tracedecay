@@ -226,3 +226,32 @@ it('never reads the entrance of another repository as a folder of this one', () 
   index.record({ directory: 'src', offset: 0 }, { ...page, entries: [], total: 0 } as unknown as RepositorySurvey, new Set([1]));
   expect(index.complete).toBe(true);
 });
+
+it('retries a failed street after its rest although the walker has stepped, and then drops the notice', async () => {
+  const flaky = checkout('flaky', ['a/one.ts', 'a/two.ts', 'b/three.ts']);
+  const { view, sites } = await world(new Map([['harbor', harbor], ['flaky', flaky]]), 'harbor');
+  let now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const wait = async (ms: number) => {
+    for (let passed = 0; passed < ms; passed += 100) {
+      now += 100;
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    }
+  };
+  try {
+    flaky.read.mockRejectedValueOnce(new Error('refused'));
+    const gate = sites().find(site => site.project?.id === 'flaky')!;
+    act(() => view.result.current.approach(placeOf(gate), gate.key));
+    await wait(500);
+    expect(view.result.current.notice).toContain('Retrying shortly');
+    for (const door of ['departure', gate.key]) {
+      act(() => view.result.current.approach(placeOf(gate), door));
+      await wait(500);
+    }
+    await wait(10_000);
+    expect(view.result.current.sites.some(site => site.region?.project.id === 'flaky')).toBe(true);
+    expect(view.result.current.notice).toBe('');
+  } finally {
+    clock.mockRestore();
+  }
+});

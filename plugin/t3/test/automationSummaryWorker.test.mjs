@@ -307,6 +307,34 @@ test('a blocked source leaves the other provider free to commit in order before 
   assert.equal(receipt.usage.inputTokens, 3);
 }));
 
+test('a store that refuses the dispatch mark defers the summary, which is sent once when it is due', t => withQueue(t, function* (queue) {
+  yield* queue.observe(key, 4);
+  let refusal = 'busy';
+  let sends = 0;
+  const converge = nowMs => convergeOnce({ nowMs, limit: 1 }).pipe(
+    Effect.provideService(SummaryQueue, { ...queue, dispatch: (...input) => refusal
+      ? Effect.fail(new AutomationError({ reason: refusal })) : queue.dispatch(...input) }),
+    Effect.provideService(SummaryGenerator, { prepare: () => Effect.succeed({
+      binding: 'approved', assertCurrent: Effect.void, publish: () => Effect.void,
+      dispatch: ({ beforeDispatch }) => beforeDispatch.pipe(Effect.andThen(Effect.sync(() => {
+        sends++;
+        return { text: 'Checked', billing: 'charged' };
+      }))),
+    }) }),
+    Effect.provideService(AutomationConfig, { settings: Effect.succeed(settings), summaryConsent: () => Effect.succeed(true) }),
+  );
+  assert.equal((yield* converge(1_000)).retryable, 1);
+  const { state, failureCode, billing, nextAttemptAtMs } = yield* queue.read(key);
+  assert.deepEqual([state, failureCode, billing, nextAttemptAtMs, sends], ['retryable', 'admission-unavailable', 'none', 31_000, 0]);
+  refusal = undefined;
+  assert.equal((yield* converge(31_000)).current, 1);
+  assert.equal(sends, 1);
+  // A store that cannot be read as expected will not mend by waiting.
+  yield* queue.observe(nextKey, 4);
+  refusal = 'invalid-record';
+  assert.equal((yield* converge(31_000)).permanent, 1);
+}));
+
 test('interruption during publication preserves both answers for recovery without another dispatch', t => withQueue(t, function* (queue) {
   const other = { provider: 'claude', sessionId: 'other' };
   for (const session of [key, other]) yield* queue.observe(session, 1);

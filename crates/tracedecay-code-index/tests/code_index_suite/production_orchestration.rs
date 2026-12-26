@@ -2387,59 +2387,59 @@ fn partitioned_codec_fixture_with_parent() -> (
 
 // The sealed generation revision is part of the authenticated manifest payload.
 const PARTITIONED_FORMAT_STATE_DIGEST: &str =
-    "sha256:581556c51c00bbec3205d90bd95133ae2fdb80cb2c58f928c931ef98ac6e11e5";
+    "sha256:e651eaebb800095c552fa17a561b8ea2cfaf597584026d992f784970e31c9843";
 
 const PARTITIONED_FORMAT_SEGMENTS: &[(&str, u64)] = &[
     (
-        "sha256:89d2ba6ddbde056a200bc16f672bf00e12ddd1e960fb57cb730efe6f111ca718",
+        "sha256:f0bfe1219a96988b1df0bd2dd4417fda2216efcf702d4d2171785f36052c7adf",
         1_730,
     ),
     (
-        "sha256:e7eeb8a86a8ebb19234eba9c36f465a34282379063366f87f2099bb870be4cc5",
+        "sha256:4960caffd2c09760b5a2c2ca31021e1ac82496122080ab69b4bfebdf566592d0",
         1_270,
     ),
     (
-        "sha256:80591c930c10d28a703e6b65e8d76a358f1d81ff1b5023ac5d25a91cb3b77f85",
-        1_046,
-    ),
-    (
-        "sha256:b0ec39f6569809963d18107c4f786d2d3c59e44514fafe36991103bcf2483beb",
-        1_050,
-    ),
-    (
-        "sha256:d15644c616c67696b93964918da7afd91bbdae1a7656284ce6912694052767dc",
+        "sha256:c71140c3e69c1d301bab9068261d7a3945578d520db76a3c05fe8941bc80ea37",
         1_049,
     ),
     (
-        "sha256:9550c3693c8035b08eefb3c91219a0329c61ce4aaff799b83c10f5af660d1c07",
-        1_047,
+        "sha256:f69328ed44ed4654f0708b165eed5d7bda3abf69e40a945eb8d5313f567cb182",
+        1_051,
     ),
     (
-        "sha256:54dbacce22d1160cefa348c088d7459a969f37ff1cef4fc2b8de0e53fa58ad06",
+        "sha256:a6f3b42480a74178a185afc29801b666bf46ee72c785bce99b19056c52a81058",
+        1_049,
+    ),
+    (
+        "sha256:546fc55a84d411457c2df6c3a1482b58f32dce3171f1ea0db4a3c608dd9bf6ee",
         1_048,
     ),
     (
-        "sha256:807f0c74f358ccc1bb91dd154a1e2ee5f98fee655a6d4e35dba0c6bcfa5193c1",
+        "sha256:18d9e6c80fbab4f5c4087d1db73bc17a8fc31d8ae3b4457699273b77719848dd",
+        1_048,
+    ),
+    (
+        "sha256:03c993152c0d084fa9192cda4b513ef5c87073323c01d4734f711e9b15f6c46f",
         1_046,
     ),
     (
-        "sha256:ff865d94d75c51e8bd16c89a3b2e56261e1dc8c9a88e44a0c5d179ea75f00ebd",
-        1_045,
+        "sha256:84fda1f106aebb1e69ca321f3415138a54bd95850143766bebfd7bd322100ea7",
+        1_051,
     ),
     (
-        "sha256:15f1a56b13d2e3a33f5132e67e845c10d62dfd8df042d89fcc414f64d87d1c2d",
-        1_325,
+        "sha256:a410bb505ebe3de227bea24e95beae1b63cdf53e1e5c7de10e326026dd129e75",
+        1_324,
     ),
     (
         "sha256:165f48c378905b4ce90684ece5cab75ed183f64fb6dc297685e2971efc2c3cf8",
         121,
     ),
     (
-        "sha256:e85df9190ec742cb38ff1e98b270e4bec5cade2b0de7474fa49db8de7c95fc07",
-        466,
+        "sha256:e8630661a76da9b2ebcffa53eff0872bb41a848c6ad0dcff607ac178cb2a0a3b",
+        465,
     ),
     (
-        "sha256:2e83713a7c5ca5204ef894be837551a88dec90149214b9fb438028222d23d06c",
+        "sha256:0577aab9a395d9f301e2c8cb18e2e4a3136b72803ee07dc7af56dc63a1a8b540",
         1_858,
     ),
     (

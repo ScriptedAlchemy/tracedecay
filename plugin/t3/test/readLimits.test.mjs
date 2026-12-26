@@ -15,7 +15,7 @@ import { createReader, createWorker } from '../engine.mjs';
 import { deadlineState } from '../src/core/deadline.ts';
 import { makeReads, ReaderBusy, standaloneReads, workerReads } from '../src/core/readLimits.ts';
 import { checkoutIdentity } from '../src/core/standaloneIdentity.ts';
-import { acquireQueryReader, openStandaloneQuerySession, readerIdleTime } from '../src/core/standaloneQuerySession.ts';
+import { acquireQueryReader, acquireReader, openRetained, openStandaloneQuerySession, readerIdleTime } from '../src/core/standaloneQuerySession.ts';
 
 const require = createRequire(import.meta.url);
 const input = { path: 'lib.rs', symbol: 'target' };
@@ -184,6 +184,29 @@ test('a standalone deadline above the worker default is not cut short, and later
     assert.equal((yield* Fiber.join(first)).state, 'ready');
     assert.deepEqual([(yield* Fiber.join(second)).reused, api.log], [true, ['index']]);
   })));
+});
+
+test('a reader that fails to open is closed before the next try, and one that opens is kept', async () => {
+  const log = [];
+  let opened = 0;
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const reader = yield* openRetained(Effect.gen(function* () {
+      const id = ++opened;
+      yield* acquireReader(Effect.sync(() => { log.push('open ' + id); return { close: async () => { log.push('close ' + id); } }; }));
+      if (id === 1) return yield* Effect.fail('slow');
+      if (id === 2) return yield* Effect.never;
+      return id;
+    }));
+    assert.deepEqual(log, []);
+    assert.equal(yield* Effect.flip(reader), 'slow');
+    assert.deepEqual(log, ['open 1', 'close 1']);
+    const stopped = yield* Effect.forkChild(reader, { startImmediately: true });
+    yield* Fiber.interrupt(stopped);
+    assert.deepEqual(log.slice(2), ['open 2', 'close 2']);
+    assert.deepEqual([yield* reader, yield* reader], [3, 3]);
+    assert.deepEqual(log.slice(4), ['open 3']);
+  })));
+  assert.deepEqual(log.slice(4), ['open 3', 'close 3']);
 });
 
 test('an idle session frees its index, and the next query opens a new reader', async t => {

@@ -57,7 +57,8 @@ const reference = Schema.Struct({
   line: positive, column: count, candidates: rows(text, 20),
 });
 const coverage = Schema.Struct({
-  state: Schema.Literals(['partial', 'stale', 'unavailable']),
+  // No reader says `complete`: static search cannot show that there is no other use. The word stays readable.
+  state: Schema.Literals(['complete', 'partial', 'stale', 'unavailable']),
   catalogRevision: text, relationSemantics: Schema.Literal('static-candidates'),
   columnEncoding: Schema.Literal('utf16-code-units'),
   languages: rows(name, 64), indexedLanguages: Schema.optionalKey(rows(name, 64)),
@@ -95,8 +96,10 @@ export const ProjectCodeQueryResult = Schema.Struct({
 }).check(queryResultSize, Schema.makeFilter(result => {
   if ((result.operation === 'path') !== (result.pathSearch !== undefined))
     return 'Path search details must appear exactly for a path operation.';
-  if (result.operation !== 'freshness' && result.index.state !== 'partial')
-    return 'Only freshness can report a stale or unindexed generation.';
-  if (result.coverage.state !== (result.index.state === 'unindexed' ? 'unavailable' : result.index.state))
+  if (result.operation !== 'freshness' && result.index.state !== 'partial' &&
+      !(result.operation === 'status' && result.index.state === 'unindexed'))
+    return 'Only freshness can report a stale generation, and only it and status an unindexed one.';
+  if (result.coverage.state === 'complete' ? result.index.state !== 'partial' || result.coverage.resultLimitReached :
+      result.coverage.state !== (result.index.state === 'unindexed' ? 'unavailable' : result.index.state))
     return 'Coverage state must agree with the index state.';
 }));

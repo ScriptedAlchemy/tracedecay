@@ -261,6 +261,17 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     const { bookmark: { pose }, lane } = location;
     return before ? { departure: pose && { pose, ...(lane && { lane }) }, moved: true } : { departure: arrival, moved: false };
   });
+  // T3 empties the project list of a page it is about to replace. The gates go at once. The walker keeps
+  // standing on the road to one, and the next page starts from there.
+  const listed = !!projectTravel;
+  const [wasListed, setListed] = useState(listed);
+  if (listed !== wasListed) {
+    setListed(listed);
+    const { pose, look, free } = location.bookmark;
+    const site = underfoot.current.find(site => site.key === pose?.path);
+    if (!listed && pose && (site?.project || site?.region))
+      setLocation({ ...location, ...onward({ ...roadPosition(pose, site), look, free }) });
+  }
   // A host lists the next project's neighbors in a layout effect, after the first render that names it.
   // Settle in the update that follows, before anything is painted, so no building is torn down between them.
   const [landed, land] = useScopedState(scope, before => before === undefined);
@@ -301,8 +312,15 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   const admitted = reader && !survey?.error && !(surveyed && !matching) ? reader : undefined;
   const census = useMemo(() => value ? pageRows(value, offset) : undefined, [value, offset]);
   const streamed = !!value && value.source !== 'indexed' && !!census && !!value.entries.length;
-  const region = useRegionWalk(scope, projectTravel, admitted && { reader: admitted, readGraph, page: streamed ? value : undefined,
+  const folderRead = useRef<AbortController>(undefined);
+  const streets = useRegionWalk(scope, projectTravel, admitted && { reader: admitted, readGraph, page: streamed ? value : undefined,
     pending: value ? undefined : { directory, offset } }, homeRows, holding);
+  // Any newer destination, and stopping, gives up a folder's gate that is still being looked up.
+  const elsewhere = <A extends unknown[], R>(choose: (...args: A) => R) => (...args: A) => {
+    folderRead.current?.abort();
+    return choose(...args);
+  };
+  const region = { ...streets, go: elsewhere(streets.go), enter: elsewhere(streets.enter), cancel: elsewhere(streets.cancel) };
   const sample = useMemo(() => value && focusedPath
     ? focusedGraphSample(value, offset, focusedPath, region.table, projectTravel?.currentId) : entries,
     [value, focusedPath, offset, entries, region.table, projectTravel?.currentId]);
@@ -356,7 +374,6 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   const [missedGate, setMissedGate] = useScopedState(scope, () => false);
   const [missedFolder, setMissedFolder] = useScopedState(scope, () => false);
   const crossing = useScopedRef<{ bookmark: WalkBookmark; revision: string } | undefined>(scope, () => undefined);
-  const folderRead = useRef<AbortController>(undefined);
   const arriving = projectWork?.arriving;
   const authority = useRef({ reader, scope, arriving });
   useLayoutEffect(() => {
@@ -414,7 +431,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     }, () => { if (!signal.aborted) missed(); });
     return () => controller.abort();
   }, [reader, value, location, directory, offset, destination, following, overview, region.settled]);
-  const follow = useThreadTravel({
+  const guided = useThreadTravel({
     destination, following, thread: request?.thread, followDigest: request?.followDigest,
     // No footpath reaches a door until its project has a place on the map.
     suspended: overview || !region.settled, work: projectWork, neighbors, survey, value,
@@ -423,6 +440,9 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     travel: projectTravel, names: discriminators, homes: housing.doors, find: region.find,
     enter: relocate,
   });
+  const follow = guided && { ...guided, resume: elsewhere(guided.resume) };
+  const shownSurvey = useRef(value);
+  useLayoutEffect(() => { shownSurvey.current = value; });
   useLayoutEffect(() => {
     if (!outing) {
       setRequest(null);
@@ -526,7 +546,9 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     const read = async (directory: string) => {
       const page = await reader.read({ directory, offset: 0, branches: false }, signal);
       signal.throwIfAborted();
-      if (!page.entrance || streetRevision(page) !== streetRevision(value)) throw new Error('No verified gate');
+      // The survey can move on during the read. An older page must not replace it.
+      const { current } = shownSurvey;
+      if (!page.entrance || !current || streetRevision(page) !== streetRevision(current)) throw new Error('No verified gate');
       return { page, gate: page.entrance };
     };
     setMissedFolder(false);

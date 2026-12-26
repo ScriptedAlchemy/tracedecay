@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
-import { exportCollection } from './collection.cjs';
+import { exportCollection, writeJob } from './collection.cjs';
 
 const run = promisify(execFile);
 const cli = join(import.meta.dirname, 'catalog.cjs');
@@ -84,6 +84,25 @@ test('the artist library refuses a packed bundle without the street façades', a
   await assert.rejects(exportCollection(library, [{ id: 'rabbit', category: 'Residents', title: 'Rabbit' }], generate, packed),
     /Missing streets\.glb\.gz/);
   await assert.rejects(readdir(library), { code: 'ENOENT' });
+});
+
+test('a job appears under its name only when every file is written', async t => {
+  const { dir } = await inScratch(t);
+  const job = join(dir, 'jobs', 'rabbit');
+  const listed = async () => (await readdir(join(dir, 'jobs'))).filter(name => /^[A-Za-z0-9_-]{1,64}$/.test(name));
+  const during = [];
+  await writeJob(job, { 'source.json': '{}', 'model.glb': (async function* () {
+    yield 'first half';
+    during.push(...await listed());
+    yield ', second half';
+  })() });
+  assert.deepEqual(during, []);
+  assert.equal(await readFile(join(job, 'model.glb'), 'utf8'), 'first half, second half');
+
+  await assert.rejects(writeJob(job, { 'model.glb': 'another' }), { code: 'EEXIST' });
+  await assert.rejects(writeJob(join(dir, 'jobs', 'fox'), { 'model.glb': (async function* () { throw new Error('stopped'); })() }), /stopped/);
+  assert.equal(await readFile(join(job, 'model.glb'), 'utf8'), 'first half, second half');
+  assert.deepEqual(await readdir(join(dir, 'jobs')), ['rabbit']);
 });
 
 test('a failed preset leaves the collection destination available for a retry', async t => {

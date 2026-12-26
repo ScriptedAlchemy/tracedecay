@@ -7,7 +7,7 @@ use napi::bindgen_prelude::{Array, AsyncTask, JsObjectValue, Object};
 use napi::{Env, Error, JsString, Result, Status, Task};
 use napi_derive::napi;
 use tracedecay_code_index::parallelism::{
-    CodeIndexWorkerRuntimeV1, EnteredCodeIndexWorkerRuntimeV1,
+    CodeIndexWorkerRuntimeV1, EnteredCodeIndexWorkerRuntimeV1, install,
 };
 use tracedecay_code_index::production::{
     CodeIndexExecutionControlV1, CodeIndexInterruptionV1, CodeIndexProductionErrorV1,
@@ -20,19 +20,23 @@ use tracedecay_process_resources::resident_memory::{
     release_process_allocator_memory_v1,
 };
 
+mod accounts;
 mod capture;
 mod facts;
 mod generation;
 mod ranking;
 mod selector;
+mod tokens;
 mod traversal;
+mod words;
 
+use accounts::Account;
 use capture::{
     DiscoveryFile, MAX_PATH_BYTES, SourceFile, owned_string, source_files, validate_path,
 };
 use facts::{Facts, Syntax};
-use generation::{Generation, Impact, Indexed, build_generation};
-use selector::{Operation, Query, Selection, Selector};
+use generation::{Generation, Impact, Indexed, Outline, build_generation, outline};
+use selector::{Operation, Query, Reached, Selection, Selector};
 
 const RUNNING: u8 = 0;
 const CANCELLED: u8 = 1;
@@ -167,14 +171,11 @@ impl EngineState {
         control: &Control,
     ) -> Result<(Generation, Indexed)> {
         let _entered = self.enter_workers(CodeIndexWorkerSelectionV1::Exact { workers: 1 })?;
-        build_generation(
-            &self.scope,
-            files,
-            commit,
-            self.generation.as_ref(),
-            resident_memory(),
-            control,
-        )
+        // Stay on the worker. libuv would run each build on any of its threads,
+        // and every one of them would keep its own scratch memory.
+        let (scope, previous) = (&self.scope, self.generation.as_ref());
+        install(|| build_generation(scope, files, commit, previous, resident_memory(), control))
+            .map_err(native_error)?
     }
 }
 
@@ -187,9 +188,8 @@ fn resident_memory() -> &'static Arc<ProcessResidentMemoryV1> {
 }
 
 impl Drop for EngineState {
-    // The last owner runs this: `close()`, or the job it interrupted. glibc
-    // keeps freed index pages in per-thread arenas, so an idle host would hold
-    // its largest build until exit.
+    // The last owner runs this: `close()`, or the job it interrupted. An idle
+    // host would otherwise hold its largest build until exit.
     fn drop(&mut self) {
         let indexed = self.runtime.take().is_some();
         self.generation = None;
@@ -287,6 +287,22 @@ impl CodeEngine {
         self.start_index(files, Some(retained), head_commit)
     }
 
+    /// The declarations of these files. The retained generation stays as it is.
+    #[napi(ts_args_type = "files: Array<{ path: string; source: string }>, headCommit?: string")]
+    pub fn outline(
+        &self,
+        files: Array<'_>,
+        head_commit: Option<JsString<'_>>,
+    ) -> Result<AsyncTask<OutlineJob>> {
+        Ok(AsyncTask::new(OutlineJob {
+            job: self.start()?,
+            files: source_files(files, None)?,
+            commit: head_commit
+                .map(|id| CommitId::new(owned_string(id, MAX_PATH_BYTES)?).map_err(invalid_input))
+                .transpose()?,
+        }))
+    }
+
     #[napi(ts_args_type = "files: Array<{ path: string; source: string }>")]
     pub fn declaration_names(&self, files: Array<'_>) -> Result<AsyncTask<DiscoveryJob>> {
         Ok(AsyncTask::new(DiscoveryJob {
@@ -339,56 +355,62 @@ impl CodeEngine {
         name: Option<JsString<'_>>,
         filter: Option<Object<'_>>,
     ) -> Result<AsyncTask<SelectJob>> {
-        let operation = match owned_string(operation, 16)?.as_str() {
-            "status" => Operation::Status,
-            "symbols" => Operation::Symbols,
-            "callers" => Operation::Callers,
-            "callees" => Operation::Callees,
-            "references" => Operation::References,
-            "impact" => Operation::Impact,
-            "tests" => Operation::Tests,
-            "affected" => Operation::Affected,
-            "path" => Operation::Path,
-            _ => return Err(invalid_input("unsupported project-code selection")),
-        };
-        let mut query = Query {
-            operation,
-            selector: selector(path, name, None)?,
-            to: None,
-            ranges: None,
-            member: None,
-            limit: limit as usize,
-            depth,
-        };
-        if let Some(filter) = filter {
-            query.selector.line = filter.get_named_property("line")?;
-            query.ranges = filter.get_named_property("ranges")?;
-            query.to = filter
-                .get_named_property::<Option<Object<'_>>>("to")?
-                .map(|to| {
-                    selector(
-                        to.get_named_property("path")?,
-                        to.get_named_property("name")?,
-                        to.get_named_property("line")?,
-                    )
-                })
-                .transpose()?;
-            query.member = filter
-                .get_named_property::<Option<Object<'_>>>("member")?
-                .map(|pattern| -> Result<_> {
-                    Ok((
-                        owned_string(pattern.get_named_property("exact")?, 1536)?,
-                        owned_string(pattern.get_named_property("suffix")?, 1536)?,
-                    ))
-                })
-                .transpose()?;
-        }
-        if !valid_query(&query) {
-            return Err(invalid_input("invalid bounded project-code selector"));
-        }
+        let query = project_query(operation, limit, depth, path, name, filter)?;
         Ok(AsyncTask::new(SelectJob {
             job: self.start()?,
             query,
+        }))
+    }
+
+    /// The declarations that a `selectProjectCodeV1` walk arrives at. For a
+    /// `path`, the ones that lead to its end.
+    #[napi(
+        ts_args_type = "operation: string, limit: number, depth: number, path?: string, name?: string, filter?: { line?: number; member?: { exact: string; suffix: string }; ranges?: Array<{ start: number; end: number }>; to?: { path?: string; name: string; line?: number } }"
+    )]
+    pub fn reached(
+        &self,
+        operation: JsString<'_>,
+        limit: u32,
+        depth: u32,
+        path: Option<JsString<'_>>,
+        name: Option<JsString<'_>>,
+        filter: Option<Object<'_>>,
+    ) -> Result<AsyncTask<ReachedJob>> {
+        let query = project_query(operation, limit, depth, path, name, filter)?;
+        Ok(AsyncTask::new(ReachedJob {
+            job: self.start()?,
+            query,
+        }))
+    }
+
+    /// What the answer of a `selectProjectCodeV1` walk cannot prove. `sources`
+    /// holds the text of the indexed files, and `others` names the other files
+    /// below `root` that can hold a followed name.
+    #[napi(
+        ts_args_type = "operation: string, depth: number, sources: Array<{ path: string; source: string }>, root: string, others: Array<string>, path?: string, name?: string, filter?: { line?: number; ranges?: Array<{ start: number; end: number }>; to?: { path?: string; name: string; line?: number } }"
+    )]
+    #[allow(clippy::too_many_arguments)]
+    pub fn account(
+        &self,
+        operation: JsString<'_>,
+        depth: u32,
+        sources: Array<'_>,
+        root: String,
+        others: Vec<String>,
+        path: Option<JsString<'_>>,
+        name: Option<JsString<'_>>,
+        filter: Option<Object<'_>>,
+    ) -> Result<AsyncTask<AccountJob>> {
+        let query = project_query(operation, 1, depth, path, name, filter)?;
+        Ok(AsyncTask::new(AccountJob {
+            job: self.start()?,
+            query,
+            sources: source_files(sources, None)?
+                .into_iter()
+                .filter_map(SourceFile::into_text)
+                .collect(),
+            root,
+            others,
         }))
     }
 
@@ -510,17 +532,44 @@ impl Task for DiscoveryJob {
     }
 }
 
+pub struct OutlineJob {
+    job: Job,
+    files: Vec<SourceFile>,
+    commit: Option<CommitId>,
+}
+
+impl Task for OutlineJob {
+    type Output = Outline;
+    type JsValue = Outline;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let control = &self.job.control;
+        control.run(|| {
+            let mut engine = self.job.engine.lock().map_err(native_error)?;
+            let _entered = engine.enter_workers(CodeIndexWorkerSelectionV1::Automatic {})?;
+            outline(
+                &engine.scope,
+                std::mem::take(&mut self.files),
+                self.commit.take(),
+                resident_memory(),
+                control,
+            )
+        })
+    }
+
+    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
 pub struct IndexJob {
     job: Job,
     files: Vec<SourceFile>,
     commit: Option<CommitId>,
 }
 
-impl Task for IndexJob {
-    type Output = Indexed;
-    type JsValue = Indexed;
-
-    fn compute(&mut self) -> Result<Self::Output> {
+impl IndexJob {
+    fn build(&mut self) -> Result<Indexed> {
         let job = &self.job;
         let (mut engine, next, indexed) = job.control.run(|| {
             let mut engine = job.engine.lock().map_err(native_error)?;
@@ -533,6 +582,19 @@ impl Task for IndexJob {
         })?;
         engine.generation = Some(next);
         Ok(indexed)
+    }
+}
+
+impl Task for IndexJob {
+    type Output = Indexed;
+    type JsValue = Indexed;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let indexed = self.build();
+        // glibc keeps the pages this job freed for later allocations. A failed
+        // build frees as much as a published one.
+        let _ = release_process_allocator_memory_v1();
+        indexed
     }
 
     fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -608,6 +670,64 @@ fn selector(
     Ok(Selector { path, name, line })
 }
 
+fn project_query(
+    operation: JsString<'_>,
+    limit: u32,
+    depth: u32,
+    path: Option<JsString<'_>>,
+    name: Option<JsString<'_>>,
+    filter: Option<Object<'_>>,
+) -> Result<Query> {
+    let operation = match owned_string(operation, 16)?.as_str() {
+        "status" => Operation::Status,
+        "symbols" => Operation::Symbols,
+        "callers" => Operation::Callers,
+        "callees" => Operation::Callees,
+        "references" => Operation::References,
+        "impact" => Operation::Impact,
+        "tests" => Operation::Tests,
+        "affected" => Operation::Affected,
+        "path" => Operation::Path,
+        _ => return Err(invalid_input("unsupported project-code selection")),
+    };
+    let mut query = Query {
+        operation,
+        selector: selector(path, name, None)?,
+        to: None,
+        ranges: None,
+        member: None,
+        limit: limit as usize,
+        depth,
+    };
+    if let Some(filter) = filter {
+        query.selector.line = filter.get_named_property("line")?;
+        query.ranges = filter.get_named_property("ranges")?;
+        query.to = filter
+            .get_named_property::<Option<Object<'_>>>("to")?
+            .map(|to| {
+                selector(
+                    to.get_named_property("path")?,
+                    to.get_named_property("name")?,
+                    to.get_named_property("line")?,
+                )
+            })
+            .transpose()?;
+        query.member = filter
+            .get_named_property::<Option<Object<'_>>>("member")?
+            .map(|pattern| -> Result<_> {
+                Ok((
+                    owned_string(pattern.get_named_property("exact")?, 1536)?,
+                    owned_string(pattern.get_named_property("suffix")?, 1536)?,
+                ))
+            })
+            .transpose()?;
+    }
+    if !valid_query(&query) {
+        return Err(invalid_input("invalid bounded project-code selector"));
+    }
+    Ok(query)
+}
+
 fn valid_query(query: &Query) -> bool {
     let Query {
         operation,
@@ -662,6 +782,49 @@ impl Task for SelectJob {
     fn compute(&mut self) -> Result<Self::Output> {
         self.job
             .read(|generation, control| generation.select(&self.query, control))
+    }
+
+    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct ReachedJob {
+    job: Job,
+    query: Query,
+}
+
+impl Task for ReachedJob {
+    type Output = Vec<Reached>;
+    type JsValue = Vec<Reached>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        self.job
+            .read(|generation, control| generation.reached(&self.query, control))
+    }
+
+    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct AccountJob {
+    job: Job,
+    query: Query,
+    sources: Vec<(String, String)>,
+    root: String,
+    others: Vec<String>,
+}
+
+impl Task for AccountJob {
+    type Output = Account;
+    type JsValue = Account;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        self.job.read(|generation, control| {
+            let sources = std::mem::take(&mut self.sources);
+            generation.account(&self.query, sources, &self.root, &self.others, control)
+        })
     }
 
     fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {

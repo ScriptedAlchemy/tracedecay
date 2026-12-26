@@ -50,10 +50,11 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
     const { projectId, checkoutId, ...query } = yield* Schema.decodeUnknownEffect(schema,
       { onExcessProperty: 'error' })(input).pipe(Effect.mapError(invalidInput));
     const selection = { projectId, checkoutId };
-    const { root, git } = yield* projects.authorize(selection);
+    const place = yield* projects.authorize(selection);
+    const { root, git } = place;
     // A folder without Git has names and sizes. Nothing else could be tied to a revision.
     if (!git && !folders) return yield* unavailable();
-    const answer = yield* Effect.result(useReader(root, reader => reader.checkoutId === checkoutId
+    const answer = yield* Effect.result(useReader(place, reader => reader.checkoutId === checkoutId
       ? operation(reader, query, root) : Effect.fail(unavailable())));
     yield* projects.authorize(selection);
     return { ...(yield* Effect.fromResult(answer)), ...selection };
@@ -64,13 +65,13 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
   const placeIds = { get: id => projects.checkouts.find(row => row.checkoutId === id)?.placeId };
   let places = new Map(), loaded = !store;
   const settled = Semaphore.makeUnsafe(1);
-  const census = root => useReader(root, reader => reader.survey({ directory: '', offset: 0, branches: false }))
+  const census = place => useReader(place, reader => reader.survey({ directory: '', offset: 0, branches: false }))
     .pipe(Effect.map(page => page.count));
   const land = run(input => Effect.gen(function* () {
     const { more, ...selection } = yield* Schema.decodeUnknownEffect(landInput, { onExcessProperty: 'error' })(input)
       .pipe(Effect.mapError(invalidInput));
     const { checkoutId } = selection;
-    const { root } = yield* projects.authorize(selection);
+    const place = yield* projects.authorize(selection);
     // Settled land changes only when `more` is asked for, so it never waits for another project's count.
     if (more || !places.has(placeIds.get(checkoutId))) yield* settled.withPermits(1)(Effect.gen(function* () {
       if (!loaded) {
@@ -79,14 +80,14 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
       }
       const held = places.get(placeIds.get(checkoutId));
       if (held && !more) return;
-      const counts = new Map([[checkoutId, yield* census(root)]]);
+      const counts = new Map([[checkoutId, yield* census(place)]]);
       // One checkout that cannot be counted must not hold up the others. It is settled when it is asked for.
       // Members are settled as they are asked for, nearest first. A project can hold many, and
       // listing them starts several Git processes for each, so a member never asks for the list.
       const inner = projects.checkouts.some(row => row.checkoutId === checkoutId && row.inner);
       if (!held && !inner) for (const row of yield* projects.list()) {
         if (row.within || places.has(placeIds.get(row.checkoutId)) || counts.has(row.checkoutId)) continue;
-        const count = yield* Effect.option(Effect.flatMap(projects.authorize(row), identity => census(identity.root)));
+        const count = yield* Effect.option(Effect.flatMap(projects.authorize(row), census));
         if (count._tag === 'Some') counts.set(row.checkoutId, count.value);
       }
       const plan = saved => {

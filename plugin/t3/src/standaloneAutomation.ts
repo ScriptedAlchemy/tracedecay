@@ -150,9 +150,10 @@ const verifyHistory = (history: HistoryBinding) => Effect.scoped(Effect.gen(func
   const opened = yield* readDecisionHistoryFile(file).pipe(
     Effect.mapError(error => error._tag === 'HistoryProfileError' ? error : historyFailure(error)),
   );
-  const identity = opened?.identity ?? null;
-  const owner = identity === null ? null : hash([checkoutId, identity]);
-  yield* queue.verifyOwner(owner);
+  let identity = opened?.identity ?? null;
+  const ownerOf = (identity: string | null) => identity === null ? null : hash([checkoutId, identity]);
+  const historyOwner = ownerOf(identity);
+  yield* queue.verifyOwner(historyOwner);
 
   const stale = () => new AutomationError({ reason: 'stale' });
   const checkout = history.checkout.pipe(
@@ -165,7 +166,10 @@ const verifyHistory = (history: HistoryBinding) => Effect.scoped(Effect.gen(func
   const syncHistory = Effect.scoped(Effect.gen(function* () {
     const current = yield* readDecisionHistoryFile(file).pipe(Effect.mapError(error =>
       error._tag === 'HistoryProfileError' ? new AutomationError({ reason: 'denied' }) : historyFailure(error)));
+    // A scheduler can start before the first capture grant creates the history. It binds the first file it finds.
+    identity ??= current?.identity ?? null;
     if ((current?.identity ?? null) !== identity || (yield* history.checkout) !== checkoutId) return yield* stale();
+    const owner = ownerOf(identity);
     if (!current || !owner) return yield* Effect.asVoid(queue.verifyOwner(null));
     let cursor = yield* queue.bindOwner(owner, checkoutId);
     // A live writer can append faster than we drain. Dispatch still checks live consent and evidence.
@@ -177,7 +181,7 @@ const verifyHistory = (history: HistoryBinding) => Effect.scoped(Effect.gen(func
       if (cursor < through) yield* Effect.yieldNow;
     }
   }));
-  return { history: { file, checkout }, historyOwner: owner, syncHistory };
+  return { history: { file, checkout }, historyOwner, syncHistory };
 }));
 
 const usable = (path: unknown): path is string => typeof path === 'string' && path !== '' && path !== ':memory:' && !path.includes('\0');

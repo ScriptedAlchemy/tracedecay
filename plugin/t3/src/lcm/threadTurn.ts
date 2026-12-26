@@ -19,7 +19,7 @@ interface Turn { readonly runId: RunId; summary?: Summary; readonly ended: Defer
 interface Promised { readonly runId: RunId; readonly taken: Deferred.Deferred<void>; readonly until: number }
 const turns = new Map<string, Turn>();
 const promised = new Map<string, Promised>();
-// The last task that ended in each thread. T3 committed it on top of state revision `committed`. Revisions
+// The last task that ended in each thread, and the state revision that T3's last commit was made on. Revisions
 // only compare within one activation of the plugin.
 const last = new Map<string, { readonly ticket: string | undefined; readonly activation: string; readonly committed: number | undefined }>();
 // T3 retries at once unless its slots are full. A task that never returns must not hold up the thread.
@@ -75,7 +75,10 @@ const takeTurn = Effect.fn('TraceDecay.takeSummaryTurn')(function* ({ thread, ru
     const outdated = previous?.activation === activation && previous.committed !== undefined && revision <= previous.committed;
     const release = (committed: boolean) => Effect.suspend(() => {
       own.tasks--;
-      last.set(thread, { ticket, activation, committed: committed ? revision : undefined });
+      // A task that saved nothing leaves the last commit in force for the tasks that missed it.
+      const kept = last.get(thread);
+      last.set(thread, { ticket, activation,
+        committed: committed ? revision : kept?.activation === activation ? kept.committed : undefined });
       if (own.tasks > 0) return Effect.void;
       if (turns.get(thread) === own) turns.delete(thread);
       return Effect.asVoid(Deferred.succeed(own.ended, undefined));

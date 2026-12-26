@@ -139,7 +139,8 @@ test('removing a call preserves dependency citations and invalidates routes thro
     const allFiles = [defs, use, reach];
     const reaching = live ? route : [greet];
     await check('impact', [...reaching, useFile, testFile], allFiles,
-      [fileImport, greetImport, ...chain, ...(live ? [invokeImport] : [])], live);
+      // The test names `invoke`, so its import of the whole file adds nothing.
+      [greetImport, ...chain, live ? invokeImport : fileImport], live);
     await check('tests', reaching, live ? allFiles : [defs], chain, live);
     await check('affected', [...reaching, useFile], live ? allFiles : [defs, use], [...chain, greetImport]);
 

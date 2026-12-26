@@ -23,8 +23,8 @@ let servers = 0;
 async function server(t) {
   const { announceLand, keepLand, readLand } = await import('../src/land.ts?server=' + ++servers);
   const used = [];
-  /** `answers` is awaited before the announcing worker's first read. */
-  function start(projectId, store, { archived = false, answers } = {}) {
+  /** `answers` is awaited before the announcing worker's first read, and `settling` before a place is saved. */
+  function start(projectId, store, { archived = false, answers, settling } = {}) {
     const run = (name, work) => {
       const storage = { list: () => Effect.gen(function* () {
         used.push([projectId, name, 'list']);
@@ -32,8 +32,9 @@ async function server(t) {
           ? Effect.fail(new FeatureProjectStorageError({ reason: refused })) : Effect.void));
         return { revision: store.revision, complete: true, records: [...store.rows].map(([key, value]) => ({ key, value: copy(value) })) };
       }) };
-      const writer = { commit: (_, { changes }) => Effect.sync(() => {
+      const writer = { commit: (_, { changes }) => Effect.gen(function* () {
         used.push([projectId, name, 'commit']);
+        if (settling && changes.some(({ value }) => value.claim)) yield* Effect.promise(settling);
         for (const { key, value } of changes) store.rows.set(key, copy(value));
         return { revision: ++store.revision, replayed: false };
       }) };
@@ -97,6 +98,52 @@ test('nobody takes new land before every project that started has said where it 
   const after = { added: await added, grown: await grown };
   assert.deepEqual(after.grown.land.slice(0, before.grown.land.length), before.grown.land);
   apart({ ...after, old: before.old });
+});
+
+test('a project that starts while another one waits to settle is heard first', async t => {
+  // `gone` leaves a gap before `old` that holds one newcomer. The next one would reach into the land of `old`.
+  const { stores, before } = await settled(t, 'gone', 'old');
+  const { start, land } = await server(t);
+  let answer, save, saving;
+  const begun = new Promise(resolve => { saving = resolve; }), saved = new Promise(resolve => { save = resolve; });
+  // Either newcomer can be first. Its save holds up the other one.
+  const settling = () => { saving(); return saved; };
+  for (const name of ['one', 'two']) start(name, stores[name] = empty(), { settling });
+  const claims = { one: land('one'), two: land('two') }, order = [];
+  for (const [name, claim] of Object.entries(claims)) claim.then(() => order.push(name));
+  await begun;
+  await seconds(1);
+  start('old', stores.old, { archived: true, answers: new Promise(resolve => { answer = resolve; }) });
+  await seconds(1);
+  save();
+  await seconds(20);
+  assert.deepEqual(order, [], 'Neither newcomer shows a place before `old` is heard');
+  answer();
+  const after = { one: await claims.one, two: await claims.two };
+  apart({ ...after, old: before.old });
+  for (const [name, claim] of Object.entries(after)) assert.deepEqual(await land(name), claim, 'A settled place does not move');
+});
+
+test('a new place that is still being saved gives way to land that a starting project holds', async t => {
+  for (const archived of [true, false]) {
+    const { stores, before } = await settled(t, 'old');
+    const { start, land } = await server(t);
+    let save, saving;
+    const begun = new Promise(resolve => { saving = resolve; }), saved = new Promise(resolve => { save = resolve; });
+    start('added', stores.added = empty(), { settling: () => { saving(); return saved; } });
+    const added = land('added');
+    await begun;
+    start('old', stores.old, { archived });
+    await seconds(1);
+    save();
+    apart({ added: await added, old: before.old });
+    assert.deepEqual(await land('added'), await added, 'The first place anyone saw is the one that stays');
+    // The saved record names that place too.
+    const next = await server(t);
+    next.start('added', stores.added);
+    next.start('old', stores.old, { archived });
+    assert.deepEqual(await next.land('added'), await added);
+  }
 });
 
 test('a project whose saved land cannot be read just now is waited for', async t => {

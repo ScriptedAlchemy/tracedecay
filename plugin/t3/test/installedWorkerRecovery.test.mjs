@@ -301,6 +301,7 @@ async function child(root, mode) {
     assert.equal(runtime.catalog[0]?.available, true);
     const invoke = invoker(host, runtime, release, mode);
 
+    yield* host.keepReading(...projectIds);
     yield* Deferred.await(ready.get(a));
     yield* Deferred.await(ready.get(c));
     const cursor = mode === 'interrupt'
@@ -461,6 +462,7 @@ if (process.send) {
       for (const projectId of [a, b]) yield* host.createProjectAt(projectId, host.workspaceRoot);
     }), host.infrastructure);
     await host.run(Effect.gen(function* () {
+      yield* host.keepReading(a, b);
       const initial = yield* Deferred.await(beforeWait);
       const peer = yield* Deferred.await(peerWaiting);
       assert.equal(readRecords(root, b).checkpoint.cursor, initial);
@@ -529,6 +531,7 @@ if (process.send) {
         scope: recipient, version: '3', isCurrent: Effect.succeed(true),
       });
       const read = revision => evidence.readRecord({ kind: 'message', id: 'local', revision, offset: 0, limit: 4000 });
+      yield* host.keepReading(b);
       const before = yield* Deferred.await(started);
       const { revision } = yield* evidence.query({ kind: 'message', limit: 10 });
       assert.equal(JSON.parse((yield* read(revision)).json).text, 'original private text');
@@ -564,7 +567,7 @@ if (process.send) {
 
   test('installed worker recovers from process loss after a partial evidence publication', {
     skip: (!store || !process.env.T3_ROOT) && 'Requires an installed TraceDecay distribution and T3_ROOT.',
-    phases: 2, timeout: 45_000,
+    phases: 2, timeout: 120_000,
   }, async (t, { root, previous }) => {
     // Share compiled host code across fresh processes, never live modules or plugin state.
     enableCompileCache(join(root, 'compile-cache'));

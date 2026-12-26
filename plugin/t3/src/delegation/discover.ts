@@ -7,6 +7,7 @@ import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { codePath } from '../core/path.ts';
 import { threadKey } from '../projection.ts';
+import { awaitRoster, projectKey } from '../rosterDemand.ts';
 import { Checkpoint, ThreadSummary } from '../schema.ts';
 
 // The project worker's roster collection (release.ts `collection`). Importing
@@ -24,6 +25,8 @@ export const discoveryMaxCandidates = 25;
 const maxMatches = 8;
 const maxUnexplored = 16;
 const attempts = 3;
+// The host ends a tool call after ten seconds.
+const rosterWaitMs = 7000;
 
 // Preserve extra keys until validation because T3's MCP codecs normally strip them.
 // Every field is optional, so a property count alone cannot reject unknown keys.
@@ -151,8 +154,17 @@ function listedChildren(thread: Thread) {
 const requestKey = (root: string, paths: readonly string[]) =>
   createHash('sha256').update(JSON.stringify([root, [...new Set(paths)].sort()])).digest('hex');
 
+function descendants(family: Links, anchor: string) {
+  const subtree = new Set([anchor]);
+  return family.links.filter(row => {
+    if (row.threadId !== anchor && !subtree.has(row.parentThreadId)) return false;
+    subtree.add(row.threadId);
+    return true;
+  });
+}
+
 const traverse = Effect.fn('TraceDecay.discoverDelegation.traverse')(function* (
-  caller: string, under: string | undefined, filters: readonly string[], family?: Links, window = 0,
+  caller: string, under: string | undefined, filters: readonly string[], current: boolean, family?: Links, window = 0,
 ) {
   const storage = yield* FeatureProjectStorage;
   let revision: number | null = null;
@@ -173,10 +185,9 @@ const traverse = Effect.fn('TraceDecay.discoverDelegation.traverse')(function* (
 
   const checkpoint = yield* storage.read(rosterCollection, 'checkpoint');
   revision = checkpoint.revision;
-  // A null cursor means the worker is rebuilding the roster. It never certifies current host state.
-  const marker = checkpoint.record && (yield* decodeCheckpoint(checkpoint.record.value).pipe(
-    Effect.mapError(() => failure('invalid-record'))));
-  const roster = !marker ? 'unavailable' as const : marker.cursor ? 'ready' as const : 'rebuilding' as const;
+  if (checkpoint.record) yield* decodeCheckpoint(checkpoint.record.value).pipe(Effect.mapError(() => failure('invalid-record')));
+  // Saved rows can be of any age. Only the worker's answer to this request says that they are current.
+  const roster = !checkpoint.record ? 'unavailable' as const : current ? 'ready' as const : 'rebuilding' as const;
 
   const own = yield* read(caller);
   // Every hop from the requested subtree root must be confirmed by both records.
@@ -253,12 +264,7 @@ const traverse = Effect.fn('TraceDecay.discoverDelegation.traverse')(function* (
     queue = [];
     const anchor = under ?? caller;
     if (anchor !== caller && !family.links.some(row => row.threadId === anchor)) return yield* failure('invalid-input');
-    const subtree = new Set([anchor]);
-    const eligible = family.links.filter(row => {
-      if (row.threadId !== anchor && !subtree.has(row.parentThreadId)) return false;
-      subtree.add(row.threadId);
-      return true;
-    });
+    const eligible = descendants(family, anchor);
     if (window > eligible.length || window % discoveryMaxRecords !== 0) return yield* failure('invalid-input');
     const batch = eligible.slice(window, window + discoveryMaxRecords);
     if (window + batch.length < eligible.length) nextWindow = window + batch.length;
@@ -339,9 +345,13 @@ export const delegationDiscovery = implementFeatureOperation(readDelegationDisco
     if (cursor && cursor.k !== key) return yield* failure('invalid-input');
     const limit = input.limit ?? 10;
 
-    let result = yield* traverse(caller, input.underThreadId, filters, family, cursor?.window);
+    // Without the host's links, only the rows themselves say which threads this reads.
+    const window = cursor?.window ?? 0;
+    const current = yield* awaitRoster(projectKey(scope), family
+      ? [caller, ...descendants(family, root).slice(window, window + discoveryMaxRecords).map(row => row.threadId)] : null, rosterWaitMs);
+    let result = yield* traverse(caller, input.underThreadId, filters, current, family, cursor?.window);
     for (let attempt = 1; result.moved && attempt < attempts; attempt++)
-      result = yield* traverse(caller, input.underThreadId, filters, family, cursor?.window);
+      result = yield* traverse(caller, input.underThreadId, filters, current, family, cursor?.window);
     if (result.moved) return yield* failure('conflict');
     if (cursor && cursor.r !== result.revision) return yield* failure('stale');
 

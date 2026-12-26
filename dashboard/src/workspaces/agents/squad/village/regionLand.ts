@@ -65,6 +65,8 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
   const read = useRef(readLand);
   useLayoutEffect(() => { read.current = readLand; });
   const ask = useRef<(id: string) => void>(() => {});
+  // Annexes asked for and not answered yet, with the rows owned then. They outlive a lost request and a new list.
+  const wanting = useRef(new Map<string, { rows: number; tenant: string | undefined }>());
   const answered = useRef({ scope: '', ids: new Map<string, string | undefined>() });
   const placed = useRef(places);
   useLayoutEffect(() => { placed.current = places; });
@@ -79,12 +81,17 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
     answered.current = { scope, ids: settled };
     // A closed entrance leads to no streets, so it needs no land.
     const closed = new Set(placed.current?.flatMap(place => place.closed ? [place.id] : []));
-    const queue = [...listed.keys()].filter(id => !settled.has(id) && !closed.has(id)).map(id => ({ id, more: false }));
+    for (const [id, { tenant }] of wanting.current)
+      if (!listed.has(id) || listed.get(id) !== tenant) wanting.current.delete(id);
+    const queue = [...listed.keys()].filter(id => (!settled.has(id) || wanting.current.has(id)) && !closed.has(id))
+      .map(id => ({ id, more: false }));
     // Request land for the active project first. On a new coast it then gets the place nearest the quay.
     // Checkouts inside a project come after every project.
     const inner = new Set(placed.current?.flatMap(place => place.within === undefined ? [] : [place.id]));
     queue.sort((a, b) => Number(b.id === activeId) - Number(a.id === activeId) || Number(inner.has(a.id)) - Number(inner.has(b.id)));
     const missed = new Set<string>();
+    // One request per place at a time, so an older claim can never follow a newer one.
+    const reading = new Set<string>();
     let running = 0, limit = 1, timer: ReturnType<typeof setTimeout> | undefined;
     // Every published claim restarts the streets around the walker, so those of many small checkouts arrive together.
     const arrived = new Map<string, LandClaim>();
@@ -98,16 +105,20 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
       if (changed.length) retain(claims, scope, new Map([...before, ...changed]));
     }
     async function next() {
-      const request = queue.shift();
-      if (!request) return;
+      const [request] = queue.splice(queue.findIndex(({ id }) => !reading.has(id)), 1);
+      const { id, more } = request!;
       running++;
-      const { id, more } = request;
+      reading.add(id);
       try {
         const claim = await read.current!(id, more ? { more } : {}, signal);
         if (signal.aborted) return;
         missed.delete(id);
         if (claim.land.length) settled.set(id, listed.get(id));
         arrived.set(id, claim);
+        const wanted = wanting.current.get(id);
+        // A lost reply can follow a granted annex. Only a claim that did not grow asks for one.
+        if (more || (wanted && landRows(claim.land) > wanted.rows)) wanting.current.delete(id);
+        else if (wanted) queue.push({ id, more: true });
         if (inner.has(id) && !more) delivery ??= setTimeout(deliver, deliveryDelay);
         else deliver();
       } catch {
@@ -120,16 +131,18 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
         }, retryDelay);
       } finally {
         running--;
+        reading.delete(id);
         limit = readers;
       }
       setRefused(JSON.stringify([...missed].sort()));
       pump();
     }
     function pump() {
-      while (queue.length && running < limit) void next();
+      while (running < limit && queue.some(({ id }) => !reading.has(id))) void next();
     }
     ask.current = id => {
-      if (queue.some(request => request.id === id)) return;
+      // A read of the same place that is queued, under way or waiting to be retried asks for the annex when it is answered.
+      if (reading.has(id) || missed.has(id) || queue.some(request => request.id === id)) return;
       queue.push({ id, more: true });
       pump();
     };
@@ -165,6 +178,7 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
       // An unread census may become readable. A refused annex is not asked for twice.
       if (table.land.has(id) && owned < rows && (!owned || asked.current.get(id) !== owned)) {
         asked.current.set(id, owned);
+        wanting.current.set(id, { rows: owned, tenant: tenant(places.find(place => place.id === id)!) });
         ask.current(id);
       }
       return table;

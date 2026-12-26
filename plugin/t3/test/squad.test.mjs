@@ -5,16 +5,17 @@ import { OrchestrationV2TurnItemJson } from '@t3tools/contracts';
 import {
   FeatureEvidenceError, FeatureEvidenceWorkspace, FeatureProjectEvidence,
 } from '@t3tools/plugin-api/feature-evidence';
-import {
+import { FeatureProjectStorageError,
   FeatureProjectStorage, FeatureProjectStorageCommit, FeatureProjectStorageWriter,
 } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureProjectWorker, FeatureProjectWorkerError } from '@t3tools/plugin-api/feature-project-workers';
 import * as Clock from 'effect/Clock';
 import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
+import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 
-import { readThread } from '../src/evidence.ts';
+import { readThread as readThreadOnce } from '../src/evidence.ts';
 import { changeStages } from '../../../dashboard/src/workspaces/agents/squad/village/changeStages.ts';
 import { changeWitness } from '../../../dashboard/src/workspaces/agents/squad/village/changeWitness.ts';
 import { observedTravel } from '../../../dashboard/src/workspaces/agents/squad/village/travel.ts';
@@ -22,6 +23,7 @@ import { squadForProject, unreadGap } from '../src/projection.ts';
 import { stackGaps } from '../src/stackGaps.ts';
 import { worker } from '../src/release.ts';
 import { ThreadSummary } from '../src/schema.ts';
+import { askRoster, awaitRoster, demandFor, projectKey } from '../src/rosterDemand.ts';
 import { featurePlugin, synchronize } from '../src/server.ts';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 
@@ -124,8 +126,9 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
       projectArchived: false, projectDeleted: false, threadDeleted: false, threadArchived: archived,
     })),
     query({ kind, revision, activeOnly, turnItemFilter, messageMetadata, cursor, limit }) {
-      assert.equal(revision, 'core:2:1');
-      options.queries?.push({ kind, turnItemFilter, messageMetadata, cursor, limit });
+      // Only the question whether a thread is running takes any revision.
+      if (kind === 'run' && activeOnly && revision === undefined) revision = 'core:2:1';
+      else options.queries?.push({ kind, turnItemFilter, messageMetadata, cursor, limit });
       if (kind === 'thread') {
         const items = oversizedThread ? [{ id: threadId, characters: 150000 }]
           : thread ? [{ id: threadId, characters: [...JSON.stringify(thread)].length }] : [];
@@ -154,6 +157,7 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
         (turnItemFilter !== 'file-changes' || options.fileFilter === 'ignore' || ['file_change', 'checkpoint'].includes(item.type)));
       const offset = Number(cursor ?? 0);
       const more = offset + limit < items.length;
+      assert.equal(revision, 'core:2:1');
       const page = {
         revision: kind === 'message' ? options.messageRevision?.(cursor) ?? revision
           : turnItemFilter === 'finished-tools' ? options.finishedRevision ?? revision : revision,
@@ -198,6 +202,45 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
     readLinkedPullRequest() { assert.fail('Squad should use only saved thread links'); },
   };
 }
+
+/** A T3 host that also answers whole records, under the limits that T3 documents for `readRecords`. */
+function batchHost(source, answer = batch => batch) {
+  const readRecords = Effect.fn('readRecords')(function* ({ kind, ids, revision }) {
+    assert.ok(ids.length >= 1 && ids.length <= 100);
+    const records = [], omitted = [];
+    let room = 1_048_576;
+    for (const id of new Set(ids)) {
+      let json = '', offset = 0, body;
+      do {
+        body = yield* source.readRecord({ kind, id, revision, offset, limit: 8192 }).pipe(
+          Effect.catch(error => error.reason === 'not-found' ? Effect.succeed(null) : Effect.fail(error)));
+        if (body && body.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+        json += body?.json ?? '';
+        offset = body?.nextOffset ?? null;
+      } while (offset !== null);
+      if (!body) omitted.push({ id, reason: 'not-found' });
+      else if (body.characters > 1_048_576) omitted.push({ id, reason: 'too-large' });
+      else if (body.characters > room) { omitted.push({ id, reason: 'budget' }); room = 0; }
+      else {
+        room -= body.characters;
+        records.push({ id, json, characters: body.characters,
+          ...(body.recordRevision !== undefined && { recordRevision: body.recordRevision }) });
+      }
+    }
+    return answer({ revision, records, omitted }, { kind, ids });
+  });
+  return { ...source, readRecords };
+}
+
+/** Reads the thread with and without batches. Both must end the same. */
+const readThread = (source, threadId, project, history, siblingThread) => Effect.gen(function* () {
+  const batched = yield* readThreadOnce(batchHost(source), threadId, project, history && { ...history },
+    siblingThread && (id => siblingThread(id).pipe(Effect.map(parent => batchHost(parent))))).pipe(Effect.result);
+  const single = yield* readThreadOnce(source, threadId, project, history, siblingThread).pipe(Effect.result);
+  const ending = result => Result.isSuccess(result) ? result.success : [result.failure._tag, result.failure.reason];
+  assert.deepEqual(ending(batched), ending(single));
+  return yield* Effect.fromResult(single);
+});
 
 test('attests the same checkout before and after its first file change', async () => {
   const thread = appThread('lead', { worktreePath: workspaceRoot, branch: 'main' });
@@ -309,7 +352,7 @@ test('an archive before or during roster hydration withholds the project', async
     const source = sourceFor('lead', { thread: [appThread('lead')] });
     let reads = 0;
     const readWorkspace = source.readWorkspace.pipe(Effect.map(row => ({ ...row, projectArchived: ++reads >= archiveAt })));
-    await assert.rejects(Effect.runPromise(readThread({ ...source, readWorkspace }, 'lead')), { reason });
+    await assert.rejects(Effect.runPromise(readThreadOnce({ ...source, readWorkspace }, 'lead')), { reason });
   }
 });
 
@@ -498,7 +541,7 @@ test('a host ignoring or rejecting the file filter leaves pending request detail
   for (const fileFilter of ['ignore', 'reject']) {
     const reads = [];
     const queries = [];
-    const summary = await Effect.runPromise(readThread(sourceFor('lead', records, false, false, {
+    const summary = await Effect.runPromise(readThreadOnce(sourceFor('lead', records, false, false, {
       fileFilter, finishedFilter: 'undeclared', reads, queries,
     }), 'lead'));
     assert.equal(summary.requests[0].reason, 'Needs permission');
@@ -522,8 +565,8 @@ function listRecords(store, { prefix = '', cursor, limit = 32 }) {
 }
 
 // Time moves only when a test moves it, so a slow machine cannot make a retry due.
-function manualClock() {
-  let ms = 0;
+function manualClock({ restsMoveTime = true } = {}) {
+  let ms = 0, driven = 0;
   const sleepers = new Set();
   const millis = () => ms, nanos = () => BigInt(Math.round(ms * 1e6));
   return {
@@ -532,6 +575,8 @@ function manualClock() {
     advance(by) { ms += by; },
     /** Move time from one wait to the next until the caller itself is woken. */
     async run(signal) {
+      driven++;
+      signal.addEventListener('abort', () => driven--);
       while (!signal.aborted) {
         await new Promise(setImmediate);
         if (signal.aborted || !sleepers.size) continue;
@@ -547,6 +592,12 @@ function manualClock() {
       sleep: duration => Effect.callback(resume => {
         const sleeper = { at: ms + Duration.toMillis(duration), wake() { sleepers.delete(sleeper); resume(Effect.void); } };
         sleepers.add(sleeper);
+        // Nothing else happens while the worker itself rests.
+        setTimeout(() => {
+          if (driven || !sleepers.has(sleeper)) return;
+          if (restsMoveTime) ms = Math.max(ms, sleeper.at);
+          sleeper.wake();
+        }, 5);
         return Effect.sync(() => sleepers.delete(sleeper));
       }),
     },
@@ -564,9 +615,11 @@ function workerStore() {
     const live = options.live ?? (() => ({}));
     const failures = options.failures ?? {};
     const wakes = options.wakes ?? [];
-    const task = synchronize.pipe(
+    // A reader that stays, unless the test says otherwise.
+    const project = { environmentId: 'environment', projectId: options.projectId ?? 'project' };
+    const task = (options.unread ? Effect.void : askRoster(projectKey(project), Infinity)).pipe(Effect.andThen(synchronize),
       Effect.provideService(FeatureProjectWorker, {
-        project: { environmentId: 'environment', projectId: 'project' },
+        project,
         generation: 'generation', cache: { revision: 'workspace-' + worker.version },
         worktrees: ({ afterThreadId, limit }) => {
           if (ids.some(id => live(id).unavailable)) return Effect.fail(new FeatureProjectWorkerError({ reason: 'unavailable' }));
@@ -577,10 +630,12 @@ function workerStore() {
         },
       }),
       Effect.provideService(FeatureProjectStorage, {
-        read: (_, key) => Effect.sync(() => ({
+        // Land and maps have workers of their own, which stop here.
+        read: (local, key) => local !== 'execution' ? Effect.fail(new FeatureProjectStorageError({ reason: 'invalid-record' })) : Effect.sync(() => ({
           revision: commits.length, record: records.has(key) ? { value: records.get(key) } : null,
         })),
-        list: (_, query) => Effect.sync(() => listRecords({ records, commits }, query)),
+        list: (local, query) => local !== 'execution' ? Effect.fail(new FeatureProjectStorageError({ reason: 'invalid-record' }))
+          : Effect.sync(() => listRecords({ records, commits }, query)),
       }),
       Effect.provideService(FeatureProjectStorageWriter, {
         commit: (_, input) => Effect.suspend(() => {
@@ -615,7 +670,7 @@ function workerStore() {
         }),
         awaitChange: () => Effect.gen(function* () {
           if (options.onReady) yield* Effect.promise(options.onReady);
-          if (options.awaitWake?.()) return yield* Effect.promise(signal => options.clock.run(signal));
+          if (options.awaitWake?.()) return yield* Effect.promise(signal => options.clock ? options.clock.run(signal) : options.idle());
           const next = wakes.shift();
           if (next === undefined) return yield* Effect.fail(stop);
           if (next) return yield* new FeatureEvidenceError({ reason: next });
@@ -629,6 +684,11 @@ function workerStore() {
   return { records, commits, cursors, run };
 }
 
+/** Counts whole reads of a thread. Each asks for the thread itself once, unlike the question whether it is running. */
+const countingReads = (reads, projectId = 'project') => id => {
+  const source = sourceFor(id, {}, false, false, { scope: { projectId } });
+  return { ...source, query: query => { if (query.kind === 'thread') reads.push(id); return source.query(query); } };
+};
 const checkpointOf = (store) => store.records.get('checkpoint');
 const threadKeys = (store) => [...store.records.keys()].filter((key) => key.startsWith('thread/')).sort();
 
@@ -676,16 +736,190 @@ test('a repeated continuation discards the partial window and resynchronizes mem
   assert.equal(checkpointOf(store).cursor, 'new');
 });
 
-test('interrupted multi-page publication withholds the cursor until the whole project is rebuilt', async () => {
+test('an interrupted scan withholds the cursor and continues after the last saved thread', async () => {
   const store = workerStore();
-  const ids = Array.from({ length: 130 }, (_, i) => 'thread-' + i);
-  await store.run(ids, 1);
-  assert.equal(store.records.get('checkpoint').cursor, null);
+  const ids = Array.from({ length: 130 }, (_, i) => 'thread-' + i).sort();
+  const reads = [];
+  const threadSource = countingReads(reads);
+  await store.run(ids, 1, { threadSource });
+  assert.equal(checkpointOf(store).cursor, null);
+  const done = threadKeys(store).map(key => key.slice('thread/'.length));
+  assert.equal(checkpointOf(store).scan.after, done.at(-1));
+  assert.deepEqual(done, ids.slice(0, done.length));
+  assert.ok(done.length > 50);
+  reads.length = 0;
+  // One saved thread changed after the scan began, and one left the project.
+  const [changed, gone] = done;
+  const change = (threadId, membership) => ({ sequence: 2, subject: 'thread', eventType: 'thread.updated', threadId, membership });
+  const window = cursor => ({ cursor: cursor ? 'checkpoint-2' : 'checkpoint-1',
+    completeness: cursor ? 'complete' : 'resync-required',
+    items: cursor === 'checkpoint-1' ? [change(changed, 'present'), change(gone, 'removed')] : [] });
+  await store.run(ids.filter(id => id !== gone), undefined, { threadSource, window });
+  assert.deepEqual(reads, [...ids.slice(done.length), changed], 'no other saved thread is read again');
+  assert.equal(checkpointOf(store).cursor, 'checkpoint-2');
+  assert.equal(checkpointOf(store).scan, undefined);
+  assert.deepEqual(threadKeys(store), ids.filter(id => id !== gone).map(id => 'thread/' + id).sort());
+});
+
+test('nobody reads the roster, so 100 changes read no thread, and the next reader gets current rows', { timeout: 30_000 }, async () => {
+  const ids = ['one', 'two', 'three'].sort();
+  const store = workerStore(), reads = [];
   await store.run(ids);
-  assert.equal(store.records.get('checkpoint').cursor, 'checkpoint-1');
-  assert.equal(store.records.size, ids.length + 1);
-  assert.equal(store.commits.length, 4);
-  assert.deepEqual(store.cursors, [undefined, undefined]);
+  const saved = JSON.stringify([...store.records]);
+  store.cursors.length = 0;
+  const window = cursor => ({ cursor: 'checkpoint-2', completeness: 'complete', items: cursor === 'checkpoint-1' ? [changed('two')] : [] });
+  const scope = projectKey({ environmentId: 'environment', projectId: 'project' });
+  demandFor(scope).until = -Infinity;
+  const states = [];
+  const done = store.run(ids, undefined, { unread: true, threadSource: countingReads(reads), window, wakes: Array(100).fill(false),
+    onReady: async () => { states.push((await readSquadPage(store)).state); } });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.deepEqual(reads, []);
+  assert.deepEqual(store.cursors, [], 'nor does it ask for changes');
+  assert.equal(JSON.stringify([...store.records]), saved);
+  // The fake host answers at once, so the worker can be done before the first answer. It is never called current before that.
+  const first = await readSquadPage(store);
+  assert.equal(first.state, reads.length ? 'ready' : 'updating');
+  assert.deepEqual(first.threads.map(thread => thread.threadId), ids);
+  const asked = Effect.runPromise(awaitRoster(scope, ['two'], 10_000));
+  assert.equal(await asked, true);
+  assert.deepEqual(reads, ['two'], 'only what changed');
+  Effect.runSync(askRoster(scope, Infinity));
+  // Each further change pauses for the refresh interval, so end the run instead of waiting for all of them.
+  demandFor(scope).until = -Infinity;
+  assert.equal(states[0], 'ready');
+  void done.catch(() => {});
+});
+
+test('rows saved by version 42 stay, and only what changed since is read again', { timeout: 30_000 }, async () => {
+  const ids = Array.from({ length: 70 }, (_, i) => 'thread-' + String(i).padStart(3, '0'));
+  const store = workerStore();
+  await store.run(ids);
+  // Version 42 saved these fields and no scan position.
+  const { type, cache, rowFormat: format, cursor, watermark } = checkpointOf(store);
+  const v42 = { type, cache, rowFormat: format, cursor, watermark };
+  assert.deepEqual(checkpointOf(store), v42, 'a finished checkpoint has not changed its shape');
+  const reads = [], window = at => ({ cursor: 'checkpoint-2', completeness: 'complete', items: at === 'checkpoint-1' ? [changed(ids[3])] : [] });
+  await store.run(ids, undefined, { threadSource: countingReads(reads), window });
+  assert.deepEqual(reads, [ids[3]]);
+  // It stopped in its first scan. The rows stay readable, and the scan starts over because nothing says how far it got.
+  reads.length = 0;
+  store.records.set('checkpoint', { ...v42, cursor: null });
+  let first;
+  await store.run(ids, undefined, { threadSource: countingReads(reads), onWindow: async () => { first ??= await readSquadPage(store); } });
+  assert.notEqual(first.state, 'ready');
+  assert.ok(first.threads.length > 0);
+  assert.deepEqual(reads, ids);
+});
+
+test('a reader who leaves during a scan stops it, and the next one continues it', { timeout: 30_000 }, async () => {
+  const ids = Array.from({ length: 130 }, (_, i) => 'thread-' + String(i).padStart(3, '0'));
+  const scope = projectKey({ environmentId: 'environment', projectId: 'leaves' });
+  const store = workerStore(), reads = [];
+  let paused;
+  const threadSource = id => {
+    // The last reader leaves while the 40th thread is read, and the next one comes back a little later.
+    if (reads.length === 40 && demandFor(scope).until === Infinity) {
+      demandFor(scope).until = -Infinity;
+      setTimeout(() => {
+        paused = { reads: reads.length, cursor: checkpointOf(store).cursor, rows: threadKeys(store).length };
+        Effect.runSync(askRoster(scope, Infinity));
+      }, 200);
+    }
+    return countingReads(reads, 'leaves')(id);
+  };
+  await store.run(ids, undefined, { projectId: 'leaves', threadSource });
+  assert.deepEqual(paused, { reads: 41, cursor: null, rows: 41 }, 'nothing is read while nobody asks');
+  assert.deepEqual(reads, ids, 'every thread once');
+  assert.equal(checkpointOf(store).cursor, 'checkpoint-1');
+  const whole = workerStore();
+  await whole.run(ids, undefined, { projectId: 'leaves', threadSource: countingReads([], 'leaves') });
+  assert.deepEqual([...store.records].filter(([key]) => key !== 'checkpoint').sort(), [...whole.records].filter(([key]) => key !== 'checkpoint').sort());
+});
+
+test('two readers wait for their own threads, which come before the rest of a scan', { timeout: 30_000 }, async () => {
+  const ids = Array.from({ length: 130 }, (_, i) => 'thread-' + String(i).padStart(3, '0'));
+  const scope = projectKey({ environmentId: 'environment', projectId: 'two-readers' });
+  const store = workerStore(), reads = [], answers = [];
+  const ask = id => Effect.runPromise(awaitRoster(scope, [id], 10_000)).then(current => answers.push([id, current, store.records.has('thread/' + id), reads.length]));
+  const asked = [ask('thread-120'), ask('thread-100')];
+  await store.run(ids, undefined, { projectId: 'two-readers', threadSource: countingReads(reads, 'two-readers') });
+  await Promise.all(asked);
+  assert.deepEqual(reads.slice(0, 2).sort(), ['thread-100', 'thread-120']);
+  assert.deepEqual([...reads].sort(), ids, 'and each is still read once');
+  assert.deepEqual(answers.map(row => row.slice(0, 3)).sort(), [['thread-100', true, true], ['thread-120', true, true]]);
+  assert.ok(answers.every(row => row[3] < 10), 'saved before the scan goes on');
+});
+
+test('a reader who waits for an unreadable thread does not keep the worker busy', { timeout: 30_000 }, async () => {
+  const scope = projectKey({ environmentId: 'environment', projectId: 'unreadable' });
+  const store = workerStore(), reads = [];
+  const threadSource = id => ({ ...sourceFor(id, {}, false, false, { scope: { projectId: 'unreadable' } }),
+    readWorkspace: Effect.suspend(() => { reads.push(id); return Effect.fail(new FeatureEvidenceError({ reason: 'internal' })); }) });
+  let answer;
+  await store.run(['one'], undefined, { projectId: 'unreadable', threadSource, onReady: async () => {
+    if (answer !== undefined) return;
+    answer = null;
+    void Effect.runPromise(awaitRoster(scope, ['one'], 1000)).then(current => { answer = current; });
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }, awaitWake: () => answer === null, clock: undefined, idle: () => new Promise(resolve => setTimeout(resolve, 1200)) });
+  assert.equal(answer, false);
+  // Retries at 100, 200, 400 and 800 ms, and one pass for the request itself.
+  assert.ok(reads.length <= 7 && store.cursors.length <= 9, `${reads.length} reads, ${store.cursors.length} passes`);
+});
+
+test('running threads are read before the others', async () => {
+  const ids = ['a', 'b', 'c', 'd'], store = workerStore(), reads = [];
+  const threadSource = id => {
+    const source = countingReads(reads)(id);
+    return id !== 'c' ? source : { ...source, query: query => query.kind === 'run' && query.activeOnly && query.revision === undefined
+      ? Effect.succeed({ items: [{ id: 'run', runId: 'run', characters: 2 }], revision: 'core:2:1', watermark: 1, nextCursor: null, completeness: 'complete' }) : source.query(query) };
+  };
+  await store.run(ids, undefined, { threadSource });
+  assert.deepEqual(reads, ['c', 'a', 'b', 'd']);
+  assert.deepEqual(store.commits[0].changes.filter(row => row.type === 'put').map(row => row.key), ['checkpoint', 'thread/c'], 'and shown at once');
+
+  // After a long absence, the search for running threads begins with new ones and those that changed last.
+  const asked = [], back = workerStore();
+  await back.run(ids);
+  for (const [id, sequence] of [['a', 5], ['b', 9], ['c', 1]]) back.records.set('thread/' + id, { ...back.records.get('thread/' + id), revision: 'core:2:' + sequence });
+  back.records.delete('thread/d');
+  await back.run(ids, undefined, { window: () => ({ cursor: 'later', completeness: 'resync-required', items: [] }),
+    threadSource: id => { const source = sourceFor(id); return { ...source, query: query => { if (query.kind === 'run' && query.revision === undefined) asked.push(id); return source.query(query); } }; } });
+  assert.deepEqual(asked, ['d', 'b', 'a', 'c']);
+});
+
+test('a scan starts over when T3 deleted the changes it still owed', async () => {
+  for (const lost of ['resync-required', 'stale']) {
+    const store = workerStore();
+    const ids = Array.from({ length: 130 }, (_, i) => 'thread-' + i).sort();
+    await store.run(ids, 1);
+    const reads = [];
+    // The worker asks for the present first, and then whether the unfinished scan can go on.
+    const window = cursor => ({ cursor: 'checkpoint-9', completeness: cursor === 'checkpoint-9' ? 'complete' : 'resync-required', items: [] });
+    await store.run(ids, undefined, { window, threadSource: countingReads(reads),
+      ...(lost === 'stale' && { failures: { readChanges: [undefined, 'stale'] } }) });
+    assert.deepEqual(reads, ids);
+    assert.equal(checkpointOf(store).cursor, 'checkpoint-9');
+    assert.equal(store.records.size, ids.length + 1);
+  }
+});
+
+test('an interrupted catch-up of many threads keeps the cursor it began at', async () => {
+  const store = workerStore();
+  const ids = Array.from({ length: 130 }, (_, i) => 'thread-' + i).sort();
+  await store.run(ids);
+  const before = store.commits.length;
+  const window = cursor => ({ cursor: 'checkpoint-2',
+    completeness: cursor ? 'complete' : 'resync-required',
+    items: cursor === 'checkpoint-1' ? ids.map(threadId => ({ sequence: 2, subject: 'thread', eventType: 'thread.updated', threadId, membership: 'present' })) : [] });
+  await store.run(ids, before + 1, { window });
+  assert.equal(checkpointOf(store).cursor, null);
+  assert.deepEqual([checkpointOf(store).scan.cursor, checkpointOf(store).scan.after], ['checkpoint-1', null]);
+  store.cursors.length = 0;
+  await store.run(ids, undefined, { window });
+  assert.deepEqual(store.cursors, ['checkpoint-1'], 'no new scan');
+  assert.equal(checkpointOf(store).cursor, 'checkpoint-2');
 });
 
 test('a stale awaitChange cursor is caught up from the start instead of failing the worker', async () => {
@@ -1454,7 +1688,7 @@ test('message metadata reads and retained receipts stay bounded by count and UTF
       { createdAt: new Date(Date.parse(timestamp) + i * 1000).toISOString() },
     ));
     const history = {};
-    const read = () => Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')], message },
+    const read = () => Effect.runPromise(readThreadOnce(sourceFor('lead', { thread: [appThread('lead')], message },
       false, false, { queries }), 'lead', undefined, history));
     const summary = await read();
     const pages = queries.filter(query => query.kind === 'message');
@@ -1483,7 +1717,7 @@ test('a thread reads its messages again only after one arrives', async () => {
   const event = (entityId, eventType = 'message.updated') => { changes = [...changes, { subject: 'thread', eventType, entityId }]; };
   const read = async (message = rows, options = {}) => {
     const queries = [];
-    const summary = await Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')], message }, false, false,
+    const summary = await Effect.runPromise(readThreadOnce(sourceFor('lead', { thread: [appThread('lead')], message }, false, false,
       { queries, changes, ...options }), 'lead', undefined, history));
     return { summary, pages: queries.filter(query => query.kind === 'message').length };
   };
@@ -1536,7 +1770,7 @@ test('a scan is repeated whenever nothing proves that no message arrived', async
   const quiet = { subject: 'thread', eventType: 'turn-item.updated', entityId: 'item' };
   const pages = async (changes, options = {}, through) => {
     const history = {}, queries = [];
-    const read = extra => Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')], message: rows }, false, false, extra),
+    const read = extra => Effect.runPromise(readThreadOnce(sourceFor('lead', { thread: [appThread('lead')], message: rows }, false, false, extra),
       'lead', undefined, history));
     await read({ changes: [created] });
     if (through !== undefined) history.messages = { ...history.messages, through };
@@ -1635,7 +1869,7 @@ test('events do not repeat scans early, however many threads are waiting', { tim
   const { ids, scans, threadSource } = longThreads(150, () => true);
   const store = workerStore();
   let turn = 0;
-  await store.run(ids, undefined, { clock: manualClock(), threadSource, wakes: [null, null],
+  await store.run(ids, undefined, { clock: manualClock({ restsMoveTime: false }), threadSource, wakes: [null, null],
     window: cursor => ({ cursor: 'at-' + turn++, completeness: cursor ? 'complete' : 'resync-required', items: ids.map(present) }) });
   assert.equal(turn, 3);
   assert.equal(scans.length, 150);
@@ -1643,7 +1877,7 @@ test('events do not repeat scans early, however many threads are waiting', { tim
 
 test('an archived or failing thread that owes a scan does not keep the worker busy', async () => {
   for (const gone of [true, false]) {
-    const clock = manualClock();
+    const clock = manualClock({ restsMoveTime: false });
     let cutting = true, turn = 0;
     const { ids, threadSource: source } = longThreads(3, () => cutting);
     const reads = [];
@@ -1664,7 +1898,8 @@ test('an archived or failing thread that owes a scan does not keep the worker bu
         reads.push([]);
         return { cursor: 'at-' + turn++, completeness: cursor ? 'complete' : 'resync-required', items: [] };
       } });
-    assert.deepEqual(reads, [ids, ids, [], [], gone ? [] : ids], gone ? 'archived' : 'failing');
+    // A first scan also asks which threads are running.
+    assert.deepEqual(reads, [[...ids, ...ids], ids, [], [], gone ? [] : ids], gone ? 'archived' : 'failing');
     assert.equal(threadKeys(store).length, gone ? 0 : 3);
   }
 });
@@ -1691,7 +1926,7 @@ test('retried scans take turns with new activity', { timeout: 60_000 }, async ()
 test('events in a busy project do not repeat a cut-short scan before it is due', async () => {
   for (const active of ['lead', 'other']) {
     const store = workerStore();
-    const clock = manualClock();
+    const clock = manualClock({ restsMoveTime: false });
     const rows = shuffledReceipts(230).map(({ row }) => row);
     const scannedAt = [], readAt = [];
     const threadSource = (id, archived) => {
@@ -1706,8 +1941,9 @@ test('events in a busy project do not repeat a cut-short scan before it is due',
       window: cursor => ({ cursor: 'at-' + turn++, completeness: cursor ? 'complete' : 'resync-required', items: [present(active)] }) });
     assert.equal(turn, 41);
     assert.deepEqual(scannedAt, [0, 100, 300], 'the wait doubles from 100 ms');
-    if (active === 'other') assert.deepEqual(readAt, scannedAt, 'events of another thread do not repeat the read');
-    else assert.equal(readAt.length, 41, 'its own events still refresh the thread');
+    // A first scan also asks whether the thread is running.
+    if (active === 'other') assert.deepEqual(readAt, [0, ...scannedAt], 'events of another thread do not repeat the read');
+    else assert.equal(readAt.length, 42, 'its own events still refresh the thread');
   }
 });
 
@@ -2191,7 +2427,7 @@ test('turn-item replay deduplicates page overlap and reports a missing continuat
     'turn-item': [fileItem('first', 'root', { fileName: 'first.ts' }),
       fileItem('second', 'root', { fileName: 'second.ts' })] };
   let first;
-  const read = (lastPage) => Effect.runPromise(readThread(sourceFor('lead', records, false, false, {
+  const read = (lastPage) => Effect.runPromise(readThreadOnce(sourceFor('lead', records, false, false, {
     reads,
     queryPage: ({ turnItemFilter, cursor }, page) => {
       if (turnItemFilter !== 'file-changes') return page;
@@ -2314,7 +2550,7 @@ test('overlapping live and truncated history headers hydrate each delegate once'
   const reads = [];
   const subagent = Array.from({ length: 210 }, (_, i) =>
     subagentRecord(i, i < 2 || i >= 200 ? 'running' : 'completed', null));
-  const summary = await Effect.runPromise(readThread(sourceFor('lead', {
+  const summary = await Effect.runPromise(readThreadOnce(sourceFor('lead', {
     thread: [appThread('lead')], node: [executionNode('root', 'root_turn', null)], subagent,
   }, false, false, { reads }), 'lead'));
   const ids = reads.filter(read => read.kind === 'subagent').map(read => read.id);
@@ -2368,11 +2604,11 @@ test('delegate records are read again for a new revision', async () => {
       return Effect.map(fixture.readRecord({ ...request, revision: 'core:2:1' }), record => ({ ...record, revision }));
     },
   };
-  const first = await Effect.runPromise(readThread(source, 'lead'));
+  const first = await Effect.runPromise(readThreadOnce(source, 'lead'));
   assert.equal(first.actors.find(actor => actor.name === subagent[0].title)?.status, 'running');
   subagent[0] = { ...subagent[0], title: 'Updated delegate' };
   revision = 'core:2:3';
-  const second = await Effect.runPromise(readThread(source, 'lead'));
+  const second = await Effect.runPromise(readThreadOnce(source, 'lead'));
   assert.equal(second.actors.find(actor => actor.name === 'Updated delegate')?.status, 'running');
   assert.equal(reads.filter(read => read.kind === 'subagent' && read.id === 'child-0').length, 2);
 });
@@ -2416,7 +2652,7 @@ test('large file item bodies are omitted after a bounded source read', async () 
   const items = Array.from({ length: 7 }, (_, i) => fileItem('large-edit-' + i, 'root', {
     fileName: 'src/' + i + '.ts', diffStr: 'x'.repeat(120000),
   }));
-  const summary = await Effect.runPromise(readThread(sourceFor('lead', {
+  const summary = await Effect.runPromise(readThreadOnce(sourceFor('lead', {
     node: [executionNode('root', 'root_turn', null)], 'turn-item': items,
   }, false, false, { reads }), 'lead'));
   assert.equal(summary.actors[0].files.length, 4);
@@ -2946,7 +3182,7 @@ test('the terminal history read limit bounds a thread with large command results
   const items = Array.from({ length: 7 }, (_, i) => fileItem('large-tool-' + i, 'done', {
     type: 'command_execution', input: 'pwd', output: 'x'.repeat(120000),
   }));
-  const summary = await Effect.runPromise(readThread(sourceFor('lead', { node, 'turn-item': items }, false, false,
+  const summary = await Effect.runPromise(readThreadOnce(sourceFor('lead', { node, 'turn-item': items }, false, false,
     { reads }), 'lead'));
   assert.equal(summary.actors[0].tools.length, 4);
   assert.match(summary.gaps.join(' '), /tool history exceeded the source read limit/);
@@ -3113,4 +3349,124 @@ test('partial or contradictory compaction metadata yields a coverage gap without
     assert.deepEqual(summary.gaps, ['The latest compaction status could not be established.']);
     assert.ok(reads.every(row => row.kind !== 'turn-item'));
   }
+});
+
+/** Counts every call that a thread read makes to its host. */
+function counted(source, calls) {
+  const count = (method, read) => Effect.suspend(() => { calls.push(method); return read; });
+  return Object.fromEntries(Object.entries(source).map(([method, read]) => [method, method === 'readWorkspace'
+    ? count(method, read) : (...args) => count(method, read(...args))]));
+}
+
+/** An idle thread of 640 records: 20 runs, 200 calls, 60 edits, 30 delegates, 68 messages and their nodes. */
+function longThread() {
+  const at = Array.from({ length: 20 }, (_, i) => 'run-' + i);
+  const node = (id, kind, parent, run) => ({ ...executionNode(id, kind, parent), rootNodeId: run + '-root', runId: run, status: 'completed' });
+  const calls = Array.from({ length: 200 }, (_, i) => ({ id: 'call-' + i, run: at[i % 20] }));
+  const change = (eventType, entityId) => ({ subject: 'thread', eventType, entityId });
+  const records = {
+    thread: [appThread('lead')],
+    run: at.map((id, i) => ({ id, threadId: 'lead', ordinal: i + 1, providerInstanceId: i % 2 ? 'codex' : 'claude',
+      modelSelection: { instanceId: 'codex', model: 'fixture' }, providerThreadId: null, userMessageId: 'message-' + i,
+      rootNodeId: id + '-root', activeAttemptId: null, status: 'completed', requestedAt: timestamp, startedAt: timestamp,
+      completedAt: timestamp, checkpointId: null, contextHandoffId: null })),
+    node: [...at.map(id => node(id + '-root', 'root_turn', null, id)),
+    ...calls.map(({ id, run }) => node(id + '-node', 'tool_call', run + '-root', run)),
+    ...at.flatMap(id => [0, 1].map(i => node(id + '-step-' + i, 'todo_list', id + '-root', id)))],
+    'turn-item': [...calls.map(({ id, run }, i) => fileItem(id, id + '-node', { runId: run, type: 'command_execution', input: 'pnpm test', exitCode: 0,
+      output: '\u{1f333}'.repeat(i === 5 ? 140_000 : i % 10 ? 1500 : 20_000) })),
+    ...Array.from({ length: 60 }, (_, i) => fileItem('edit-' + i, at[i % 20] + '-root', { runId: at[i % 20], fileName: `src/${i}.ts` })),
+    fileItem('compaction', at[0] + '-root', { runId: at[0], type: 'compaction', driver: 'codex', summary: 'Compacted' })],
+    subagent: Array.from({ length: 30 }, (_, i) => ({ ...subagentRecord(i, 'completed'), runId: at[i % 20], parentNodeId: at[i % 20] + '-root' })),
+    message: Array.from({ length: 68 }, (_, i) => messageReceipt('message-' + i)),
+  };
+  // The provider changed after this work, so each run record has to name its own.
+  const checkoutChanges = [change('thread.created', 'lead'), ...at.map(id => change('run.created', id)),
+    ...records['turn-item'].map(({ id }) => change('turn-item.updated', id)), change('thread.provider-switched', 'lead')];
+  return { records, options: { checkoutChanges } };
+}
+
+test('a long thread takes at most 25 calls to a host with batches, and reads the same', async () => {
+  const { records, options } = longThread();
+  assert.equal(Object.values(records).flat().length, 640);
+  const source = sourceFor('lead', records, false, false, options);
+  const single = [], batched = [];
+  const summary = await Effect.runPromise(readThreadOnce(counted(batchHost(source), batched), 'lead'));
+  assert.deepEqual(summary, await Effect.runPromise(readThreadOnce(counted(source, single), 'lead')));
+  assert.equal(summary.actors[0].files.length, 60);
+  assert.deepEqual(new Set(summary.actors[0].tools.map(row => row.provider)), new Set(['claude', undefined]));
+  assert.ok(summary.gaps.includes('Some tool history exceeded the source read limit.'));
+  assert.ok(batched.length <= 25, `${batched.length} calls instead of ${single.length}`);
+  assert.ok(!batched.includes('readRecord') && !single.includes('readRecords'));
+});
+
+test('a record that a batch leaves out is asked for again, read in slices or reported missing', async () => {
+  const thread = appThread('lead');
+  const node = [executionNode('root', 'root_turn', null), ...['a', 'b', 'c'].map(id => executionNode(id, 'tool_call', 'root'))];
+  const edits = ['a', 'b', 'c'].map(id => fileItem('edit-' + id, id, { fileName: `src/${id}.ts` }));
+  const read = async (omit, records = { thread: [thread], node, 'turn-item': edits }, options = {}) => {
+    const batches = [], reads = [];
+    const source = sourceFor('lead', records, false, false, { ...options, reads });
+    const expected = await Effect.runPromise(readThreadOnce(source, 'lead').pipe(Effect.result));
+    reads.length = 0;
+    const host = batchHost(sourceFor('lead', records, false, false, options), (batch, query) => {
+      batches.push(query);
+      const left = row => omit?.(row.id, query.ids);
+      return { ...batch, records: batch.records.filter(row => !left(row)),
+        omitted: [...batch.omitted, ...batch.records.filter(left).map(row => ({ id: row.id, reason: left(row) }))] };
+    });
+    const actual = await Effect.runPromise(readThreadOnce({ ...host, readRecord: source.readRecord }, 'lead').pipe(Effect.result));
+    return { expected, actual, batches: batches.filter(({ kind }) => kind === 'turn-item').map(({ ids }) => ids), reads };
+  };
+  const same = ({ expected, actual }) => {
+    assert.ok(Result.isSuccess(expected));
+    assert.deepEqual(actual.success, expected.success);
+  };
+  // Only the first record of each call fits.
+  const budget = await read((id, ids) => id !== ids[0] && 'budget');
+  same(budget);
+  assert.deepEqual(budget.batches, [['edit-a', 'edit-b', 'edit-c'], ['edit-b', 'edit-c'], ['edit-c']]);
+  assert.deepEqual(budget.reads, []);
+
+  const large = await read(id => id === 'edit-b' && 'too-large');
+  same(large);
+  assert.deepEqual(new Set(large.reads.map(({ id }) => id)), new Set(['edit-b']));
+
+  const listed = { queryPage: ({ kind, turnItemFilter }, page) => turnItemFilter !== 'file-changes' ? page
+    : { ...page, items: [...page.items, { id: 'gone', runId: 'run', characters: 500 }] } };
+  const missing = await read(undefined, undefined, listed);
+  same(missing);
+  assert.ok(missing.actual.success.gaps.includes('Some file history records were unavailable.'));
+  assert.deepEqual(missing.reads, []);
+});
+
+test('ancestors stop at the same record with and without batches', async () => {
+  const chain = name => Array.from({ length: 45 }, (_, i) => ({ ...executionNode(name + i, 'todo_list', i === 44 ? 'root' : name + (i + 1)), status: 'completed' }));
+  const names = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const records = { thread: [appThread('lead')], node: [executionNode('root', 'root_turn', null), ...names.flatMap(chain)],
+    'turn-item': names.map(name => fileItem('edit-' + name, name + 0, { fileName: `src/${name}.ts` })) };
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', records), 'lead'));
+  assert.ok(summary.gaps.includes('Some ancestors exceed the display limit.'));
+  assert.ok(summary.actors[0].files.length > 0 && summary.actors[0].files.length < names.length);
+});
+
+test('a batch from another revision or with the wrong records fails the thread', async () => {
+  const records = { thread: [appThread('lead')], node: [executionNode('root', 'root_turn', null)],
+    'turn-item': ['a', 'b'].map(id => fileItem('edit-' + id, 'root', { fileName: `src/${id}.ts` })) };
+  const read = change => Effect.runPromise(readThreadOnce(batchHost(sourceFor('lead', records),
+    (batch, { kind }) => kind === 'turn-item' ? change(batch) : batch), 'lead'));
+  const [first, second] = [0, 1].map(i => batch => batch.records[i]);
+  for (const [reason, change] of [
+    ['stale', batch => ({ ...batch, revision: 'core:3:1' })],
+    ['internal', batch => ({ ...batch, records: [first(batch)] })],
+    ['internal', batch => ({ ...batch, records: [first(batch), first(batch), second(batch)] })],
+    ['internal', batch => ({ ...batch, records: [first(batch), { ...second(batch), id: 'edit-foreign' }] })],
+    ['internal', batch => ({ ...batch, omitted: [{ id: 'edit-a', reason: 'not-found' }] })],
+    ['internal', batch => ({ ...batch, records: [], omitted: batch.records.map(({ id }) => ({ id, reason: 'budget' })) })],
+    ['internal', batch => ({ ...batch, records: batch.records.map(row => ({ ...row, json: row.json.slice(0, -1) })) })],
+  ]) await assert.rejects(read(change), { reason });
+  // Two bodies under each other's IDs are not the records that were asked for.
+  const swapped = await read(batch => ({ ...batch, records: [{ ...first(batch), id: 'edit-b' }, { ...second(batch), id: 'edit-a' }] }));
+  assert.equal(swapped.actors[0].files, undefined);
+  assert.ok(swapped.gaps.includes('Some file history records did not match their source identity.'));
 });

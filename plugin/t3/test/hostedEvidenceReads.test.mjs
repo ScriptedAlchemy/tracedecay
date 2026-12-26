@@ -26,8 +26,7 @@ const mode = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE ? 'installed' : '
 const legacy = process.env.TD_HOSTED_EVIDENCE_LEGACY === '1';
 const peerActivity = process.env.TD_HOSTED_EVIDENCE_PEER_ACTIVITY === '1';
 const withoutRevision = ({ recordRevision: _revision, ...value }) => value;
-const recordIds = rows => rows.filter(row => row.method === 'record' && row.request.kind === 'turn-item')
-  .map(row => row.request.id);
+const recordIds = rows => rows.filter(row => row.request?.kind === 'turn-item').flatMap(row => row.bodies ?? []);
 const sizes = { short: [12, 8, 3], long: [80, 64, 16], paged: [220, 180, 48] };
 
 function observeWorker(samples, state) {
@@ -84,7 +83,12 @@ function observeWorker(samples, state) {
                 readWorkspace: observe('workspace', null, thread.readWorkspace, threadId),
                 readRecord: query => observe('record', query, thread.readRecord(query).pipe(
                   Effect.map(result => legacy ? withoutRevision(result) : result)), threadId,
-                  record => ({ decodedBytes: Buffer.byteLength(record.json) })),
+                  record => ({ bodies: [query.id], decodedBytes: Buffer.byteLength(record.json) })),
+                // T3 hosts before ScriptedAlchemy/t3code#682 have no batches.
+                ...(thread.readRecords && { readRecords: query => observe('records', query, thread.readRecords(query).pipe(
+                  Effect.map(batch => legacy ? { ...batch, records: batch.records.map(withoutRevision) } : batch)), threadId,
+                  ({ records }) => ({ bodies: records.map(({ id }) => id),
+                    decodedBytes: records.reduce((sum, { json }) => sum + Buffer.byteLength(json), 0) })) }),
                 query: query => observe('query', query, thread.query(query).pipe(Effect.map(page => legacy
                   ? { ...page, items: page.items.map(withoutRevision) } : page)), threadId,
                 page => ({ records: page.items.length })),
@@ -177,7 +181,7 @@ function message(threadId, id, senderThreadId) {
 const totals = samples => ({
   projectPages: samples.filter(row => row.method === 'projectChanges').length,
   threadReads: samples.filter(row => row.method === 'thread').map(row => row.threadId),
-  recordReads: samples.filter(row => row.method === 'record').length,
+  recordReads: samples.filter(row => row.method === 'record' || row.method === 'records').length,
   recordsListed: samples.reduce((count, row) => count + (row.records ?? 0), 0),
   decodedRecordBytes: samples.reduce((count, row) => count + (row.decodedBytes ?? 0), 0),
   evidenceResponseJsonBytes: samples.reduce((count, row) => count + (row.bytes ?? 0), 0),
@@ -217,7 +221,8 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
 
     await host.run(Effect.gen(function* () {
       const sink = yield* host.Sink.EventSinkV2;
-      const evidence = (yield* host.Evidence.FeatureEvidenceHost).bind({
+      // The worker reads batches when the host has them. This reads one record at a time, and both must agree.
+      const { readRecords: _batches, ...evidence } = (yield* host.Evidence.FeatureEvidenceHost).bind({
         scope: scope(project, busy), version: '3', isCurrent: Effect.succeed(true),
       });
       const write = events => sink.write({ events });
@@ -269,6 +274,7 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
         }
         return { cursor, rows };
       });
+      yield* host.keepReading(project, otherProject);
       const initial = yield* waitFor(0, project);
       yield* waitFor(0, otherProject);
       const initialActor = busyRow(yield* roster()).actors[0];
@@ -284,7 +290,7 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
       assert.deepEqual(totals(append.rows).threadReads, [busy]);
       assert.deepEqual(totals(append.rows).publications, [['thread/' + busy]]);
       assert.deepEqual(busyRow(yield* roster()).deliveries.map(row => row.messageId), ['a-append']);
-      assert.ok(!append.rows.some(row => row.method === 'record' && row.request.kind === 'message'));
+      assert.ok(!append.rows.some(row => row.bodies && row.request.kind === 'message'));
 
       assert.equal(recordIds(append.rows).length, legacy ? tools : 0);
 

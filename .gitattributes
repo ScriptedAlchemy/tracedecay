@@ -26,7 +26,5 @@ benchmark_data/claude-observation/** text eol=lf
 # Collapse them out of PR diffs and language stats.
 crates/tracedecay-code-extraction/vendor/** linguist-generated=true
 # Generated wire contracts and the embedded Cursor extension.
-dashboard/src/contracts/generated.ts linguist-generated=true
-dashboard/src/contracts/index.ts linguist-generated=true
 plugin/cursor-native-extension/embedded/extension.js linguist-generated=true
 sdks/typescript/src/standalone.d.ts linguist-generated=true

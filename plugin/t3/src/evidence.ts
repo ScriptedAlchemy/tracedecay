@@ -15,6 +15,7 @@ import * as Schema from 'effect/Schema';
 import * as Result from 'effect/Result';
 import type { Actor, DeliveryReceipt, FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { decodeFileItem, fileObservations, refusedEdit, turnItemType, workspacePath, type FileItem } from './fileEvidence.ts';
+import { recordReader, type RecordReader } from './recordReader.ts';
 import type { ThreadSummary } from './schema.ts';
 import { deliveryOrder, fileOrder, runOutcomes, sameDelivery, threadKey, threadMetadataGap, toolOrder } from './projection.ts';
 import { decodeToolItem, isToolItemType, isWorkspacePreparation, toolObservation, type ToolItem } from './toolEvidence.ts';
@@ -135,8 +136,9 @@ const decodeSubagent = Schema.decodeUnknownResult(Schema.fromJsonString(Orchestr
  * than this reads, or a record that cannot be read whole, proves no last run.
  */
 const readLastRun = Effect.fn('TraceDecay.readLastRun')(function* (
-  source: FeatureEvidence['Service'], threadId: ThreadId, revision: string,
+  source: FeatureEvidence['Service'], threadId: ThreadId, records: RecordReader,
 ) {
+  const { revision } = records;
   const ids: string[] = [];
   let cursor: string | null = null;
   for (let i = 0; i < maxRunPages; i++) {
@@ -148,8 +150,9 @@ const readLastRun = Effect.fn('TraceDecay.readLastRun')(function* (
   }
   if (cursor !== null) return;
   let last: OrchestrationV2Run | undefined, tied = false;
+  records.want(ids);
   for (const id of ids) {
-    const body = yield* source.readRecord({ kind: 'run', id, revision, offset: 0, limit: 8192 })
+    const body = yield* records.read(id, 0, 8192)
       .pipe(Effect.catch(error => error.reason === 'not-found' ? Effect.succeed(null) : Effect.fail(error)));
     if (body === null) return;
     if (body.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
@@ -316,23 +319,20 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     const type = turnItemType(item.json);
     return type === undefined || type === 'approval_request' || type === 'user_input_request';
   };
-  const currentThread = { source, revision };
   const jsonFor = Effect.fn('TraceDecay.jsonFor')(function* (
-    kind: FeatureEvidenceKind, id: string, select?: (prefix: FeatureEvidenceRecord) => boolean,
-    expectedCharacters?: number, expectedRecordRevision?: string, from: typeof currentThread = currentThread,
+    records: RecordReader, id: string, select?: (prefix: FeatureEvidenceRecord) => boolean,
+    expectedCharacters?: number, expectedRecordRevision?: string,
   ) {
     let offset: number | null = 0;
     let json = '';
     let characters: number | undefined;
     do {
       const limit: number = offset === 0 && select ? itemHeaderCharacters : 8192;
-      const chunk: FeatureEvidenceRecord = yield* from.source.readRecord({
-        kind, id, revision: from.revision, offset, limit,
-      });
-      if (chunk.revision !== from.revision || (expectedRecordRevision !== undefined &&
+      const chunk: FeatureEvidenceRecord = yield* records.read(id, offset, limit);
+      if (chunk.revision !== records.revision || (expectedRecordRevision !== undefined &&
         recordRevision(chunk) !== expectedRecordRevision)) return yield* new FeatureEvidenceError({ reason: 'stale' });
       if (offset === 0 && expectedCharacters !== undefined && chunk.characters !== expectedCharacters) {
-        gaps.add(`Some ${kind} records did not match their source identity.`);
+        gaps.add(`Some ${records.kind} records did not match their source identity.`);
         return null;
       }
       characters ??= chunk.characters;
@@ -359,6 +359,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     kind: FeatureEvidenceKind, schema: S, activeOnly: boolean,
   ) {
     const decode = Schema.decodeEffect(Schema.fromJsonString(schema));
+    const reader = recordReader(source, kind, revision);
     const records = new Map<string, S['Type']>();
     const cursors = new Set<string>();
     let cursor: string | null = null;
@@ -371,6 +372,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       });
       if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
       if (page.items.length > limit) return yield* new FeatureEvidenceError({ reason: 'internal' });
+      reader.want(page.items.filter(item => item.characters <= maxRecordCharacters &&
+        !(kind === 'subagent' && childHeaders.has(item.id))).map(item => item.id));
       for (const item of page.items) {
         if (kind === 'subagent') {
           const previous = childHeaders.get(item.id);
@@ -385,7 +388,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
           gaps.add('An oversized source record was omitted.');
           continue;
         }
-        const json = yield* jsonFor(kind, item.id, kind === 'turn-item' ? requestItemType : undefined,
+        const json = yield* jsonFor(reader, item.id, kind === 'turn-item' ? requestItemType : undefined,
           kind === 'subagent' ? item.characters : undefined);
         if (json === null) continue;
         const record = yield* decode(json);
@@ -419,6 +422,13 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     previousRecords: ReadonlyMap<string, HistoryRecord<Item>> | undefined,
     nextRecords: Map<string, HistoryRecord<Item>>,
   ) {
+    const reader = recordReader(source, 'turn-item', revision);
+    const unchanged = (row: FeatureEvidencePage['items'][number]) => {
+      const token = recordRevision(row);
+      const cached = token === undefined ? undefined : previousRecords?.get(row.id);
+      return cached && cached.revision === token && cached.item.runId === row.runId &&
+        cached.characters === row.characters ? cached : undefined;
+    };
     const records = new Map<string, Item>();
     const seen = new Map<string, FeatureEvidencePage['items'][number]>();
     const cursors = new Set<string>();
@@ -444,6 +454,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
         historyGap(`Some ${label} history pages were unavailable.`);
         return [...records.values()];
       }
+      reader.want(page.items.filter(row => row.characters <= maxRecordCharacters && !seen.has(row.id) && !unchanged(row))
+        .map(row => row.id));
       for (const row of page.items) {
         const previous = seen.get(row.id);
         if (previous) {
@@ -465,15 +477,14 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
           return [...records.values()];
         }
         const token = recordRevision(row);
-        const cached = token === undefined ? undefined : previousRecords?.get(row.id);
-        if (cached && cached.revision === token && cached.item.runId === row.runId &&
-            cached.characters === row.characters && row.characters <= characters) {
+        const cached = unchanged(row);
+        if (cached && row.characters <= characters) {
           characters -= row.characters;
           records.set(row.id, cached.item);
           nextRecords.set(row.id, cached);
           continue;
         }
-        const body = yield* jsonFor('turn-item', row.id, chunk => {
+        const body = yield* jsonFor(reader, row.id, chunk => {
           const header = Math.min(itemHeaderCharacters, chunk.characters);
           characters -= header;
           if (chunk.characters !== row.characters || !selects(turnItemType(chunk.json))) {
@@ -536,21 +547,30 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const aliases = new Map(children.map((child) => [
     child.id, child.childThreadId === null ? JSON.stringify(['node', threadId, child.id]) : threadKey(child.childThreadId),
   ]));
-  const decodeNode = Schema.decodeEffect(Schema.fromJsonString(OrchestrationV2ExecutionNodeJson));
+  const nodeJson = Schema.fromJsonString(OrchestrationV2ExecutionNodeJson);
+  const decodeNode = Schema.decodeEffect(nodeJson);
+  const decodeAncestor = Schema.decodeUnknownOption(nodeJson);
   const visited = new Set<string>();
+  type NodeId = NonNullable<typeof nodes[number]['parentNodeId']>;
+  const unread = (id: NodeId | null): id is NodeId => id !== null && !aliases.has(id) && !byNode.has(id) && !visited.has(id);
   const readAncestors = Effect.fn('TraceDecay.readAncestors')(function* (
     ids: readonly (typeof nodes[number]['parentNodeId'])[],
   ) {
     let budget = 200;
+    // Each batch holds the next ancestor of every chain, so the calls grow with depth and not with the number of chains.
+    const ancestors = recordReader(source, 'node', revision, json => Option.match(decodeAncestor(json), {
+      onNone: () => [], onSome: node => [node.parentNodeId, node.rootNodeId].filter(unread),
+    }));
+    ancestors.want(ids.filter(unread));
     for (const start of ids) {
       let id = start;
-      while (id !== null && !aliases.has(id) && !byNode.has(id) && !visited.has(id)) {
+      while (unread(id)) {
         if (budget-- === 0) {
           gaps.add('Some ancestors exceed the display limit.');
           return;
         }
         visited.add(id);
-        const result = yield* jsonFor('node', id).pipe(Effect.result);
+        const result = yield* jsonFor(ancestors, id).pipe(Effect.result);
         if (Result.isFailure(result)) {
           if (result.failure.reason === 'not-found') break;
           return yield* result.failure;
@@ -617,7 +637,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     quiet = page.items.length === 0 && page.completeness === 'complete' && page.nextCursor === null;
   }
   // T3 can leave a node such as a to-do list open after its run. The newest run's own record settles it.
-  const lastRun = thread && current.length === 0 && pending.length === 0 ? yield* readLastRun(source, threadId, revision) : undefined;
+  const runReader = recordReader(source, 'run', revision);
+  const lastRun = thread && current.length === 0 && pending.length === 0 ? yield* readLastRun(source, threadId, runReader) : undefined;
   const checkout = threadCheckout(workspace);
   const binding = yield* Effect.cached(checkout ? checkoutHistory(source, workspace).pipe(
     Effect.catch(error => ['undeclared', 'invalid-input', 'unavailable'].includes(error.reason)
@@ -646,7 +667,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const readRun = Effect.fn('TraceDecay.readRun')(function* (id: string) {
     const known = runRecords.get(id);
     if (known !== undefined) return known;
-    const json = yield* jsonFor('run', id).pipe(
+    const json = yield* jsonFor(runReader, id).pipe(
       Effect.catch(error => error.reason === 'not-found' ? Effect.succeed(null) : Effect.fail(error)));
     const decoded = json === null ? undefined : decodeRun(json);
     const run = decoded && Result.isSuccess(decoded) && decoded.success.id === id && decoded.success.threadId === threadId
@@ -663,8 +684,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     const owner = yield* parent.readWorkspace;
     if (owner.scope.threadId !== origin.parentId || owner.scope.environmentId !== scope.environmentId ||
       owner.scope.projectId !== scope.projectId) return null;
-    const json = yield* jsonFor('subagent', origin.taskId, undefined, undefined, undefined,
-      { source: parent, revision: owner.revision });
+    const json = yield* jsonFor(recordReader(parent, 'subagent', owner.revision), origin.taskId);
     const decoded = json === null ? undefined : decodeSubagent(json);
     if (!decoded || Result.isFailure(decoded)) return null;
     const task = decoded.success;
@@ -698,6 +718,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   });
   const activity = yield* toolActivity(source, threadId, revision, nodes, gaps);
   const tools = yield* readHistory('finished-tools', 'tool', isToolItemType, decodeToolItem, previousHistory?.tools, nextHistory.tools);
+  runReader.want([...files, ...tools].flatMap(({ runId }) => runId === null ? [] : [runId]));
   const omittedEdits: number[] = [];
   const filesByActor = new Map<string, FileObservation[]>();
   const refusalsByActor = new Map<string, FileObservation[]>();

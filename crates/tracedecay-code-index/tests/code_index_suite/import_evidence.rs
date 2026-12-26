@@ -210,6 +210,210 @@ fn rust_child_glob_imports_parent_use_bindings_for_calls() {
     );
 }
 
+/// Every bound call as `caller -> target`, sorted.
+fn bound_calls(generation: &CodeIndexPublishedGenerationV1) -> Vec<String> {
+    let symbols = &generation.symbols().symbols;
+    let name = |id: &SymbolOccurrenceId| {
+        let symbol = symbols
+            .iter()
+            .find(|symbol| symbol.occurrence == *id)
+            .expect("an edge joins indexed symbols");
+        symbol.qualified_name.clone()
+    };
+    let mut calls = generation
+        .edges()
+        .iter()
+        .filter(|edge| edge.kind == RelationEdgeKindV1::Calls)
+        .map(|edge| {
+            format!(
+                "{} -> {}",
+                name(&edge.from_occurrence),
+                name(&edge.to_occurrence)
+            )
+        })
+        .collect::<Vec<_>>();
+    calls.sort();
+    calls
+}
+
+#[test]
+fn rust_nested_module_calls_what_its_enclosing_modules_declare_and_import() {
+    let generation = published_rust_workspace(&[
+        ("file.nested.root", "src/lib.rs", "mod a;\nmod far;\n"),
+        (
+            "file.nested.far",
+            "src/far.rs",
+            "pub struct Far;\nimpl Far { pub fn new() -> Self { Far } }\n",
+        ),
+        (
+            "file.nested.a",
+            "src/a.rs",
+            "use crate::far::Far;\nuse std::fs;\nstruct Near;\n\
+             impl Near { fn new() -> Self { Near } }\nfn helper() {}\nmod tests;\n",
+        ),
+        (
+            "file.nested.tests",
+            "src/a/tests.rs",
+            "use super::*;\nmod deep;\nfn near() { helper(); Near::new(); }\n\
+             fn far() { Far::new(); fs::read(\"x\"); }\n",
+        ),
+        (
+            "file.nested.deep",
+            "src/a/tests/deep.rs",
+            "use super::*;\nstruct Near;\nimpl Near { fn new() -> Self { Near } }\n\
+             fn own() { Near::new(); helper(); }\n",
+        ),
+        // Without the glob import the names are not in scope.
+        (
+            "file.nested.other",
+            "src/a/other.rs",
+            "fn outside() { helper(); Near::new(); }\n",
+        ),
+        ("file.nested.fs", "src/a/fs.rs", "pub fn read(_: &str) {}\n"),
+    ]);
+    assert_eq!(
+        bound_calls(&generation),
+        [
+            "src/a/tests.rs::far -> src/far.rs::Far::new",
+            "src/a/tests.rs::near -> src/a.rs::Near::new",
+            "src/a/tests.rs::near -> src/a.rs::helper",
+            "src/a/tests/deep.rs::own -> src/a.rs::helper",
+            "src/a/tests/deep.rs::own -> src/a/tests/deep.rs::Near::new",
+        ]
+    );
+}
+
+#[test]
+fn rust_crate_path_import_follows_the_module_that_reexports_the_item() {
+    let generation = published_rust_workspace(&[
+        (
+            "file.reexport.root",
+            "src/lib.rs",
+            "mod build;\nmod user;\n",
+        ),
+        (
+            "file.reexport.build",
+            "src/build/mod.rs",
+            "mod bound;\npub(crate) use bound::limit;\nuse bound::hidden;\n",
+        ),
+        (
+            "file.reexport.bound",
+            "src/build/bound.rs",
+            "pub(crate) fn limit() {}\npub(crate) fn hidden() {}\n",
+        ),
+        (
+            "file.reexport.user",
+            "src/user.rs",
+            "use crate::build::{hidden, limit};\nfn caller() { limit(); hidden(); }\n",
+        ),
+    ]);
+    // `hidden` is a private import there, so the path does not compile.
+    assert_eq!(
+        bound_calls(&generation),
+        ["src/user.rs::caller -> src/build/bound.rs::limit"]
+    );
+}
+
+#[test]
+fn rust_glob_reexports_forward_names_the_module_does_not_declare() {
+    let generation = published_rust_workspace(&[
+        (
+            "file.globs.core",
+            "crates/core/src/lib.rs",
+            "mod text;\nmod own;\npub use text::*;\npub use own::*;\npub fn own_name() {}\n",
+        ),
+        (
+            "file.globs.text",
+            "crates/core/src/text.rs",
+            "mod deep;\npub use self::deep::*;\nuse self::deep::secret;\npub fn digest() {}\n",
+        ),
+        (
+            "file.globs.deep",
+            "crates/core/src/text/deep.rs",
+            "pub fn sink() {}\npub(crate) fn secret() {}\n",
+        ),
+        (
+            "file.globs.own",
+            "crates/core/src/own.rs",
+            "pub fn own_name() {}\n",
+        ),
+        (
+            "file.globs.user",
+            "crates/user/src/lib.rs",
+            "use core::{digest, own_name, secret, sink};\n\
+             pub fn caller() { digest(); sink(); own_name(); secret(); }\n",
+        ),
+    ]);
+    assert_eq!(
+        bound_calls(&generation),
+        [
+            "crates/user/src/lib.rs::caller -> crates/core/src/lib.rs::own_name",
+            "crates/user/src/lib.rs::caller -> crates/core/src/text.rs::digest",
+            "crates/user/src/lib.rs::caller -> crates/core/src/text/deep.rs::sink",
+        ]
+    );
+}
+
+#[test]
+fn typescript_calls_bind_to_module_constants_and_not_past_a_hiding_local() {
+    let generation = published_workspace(
+        "typescript",
+        &[
+            (
+                "file.constant.a",
+                "src/a.ts",
+                "const make = (f: any) => f;\nexport function plain() {}\n\
+                 export const built = make(plain);\nexport function same() { built(); }\n",
+            ),
+            (
+                "file.constant.b",
+                "src/b.test.ts",
+                "import { built, plain } from './a';\nexport function uses() { built(); }\n\
+                 test('hides', () => wrap(() => { const plain = () => 1; plain(); }));\n",
+            ),
+        ],
+    );
+    let calls = bound_calls(&generation);
+    let into = |target: &str| {
+        calls
+            .iter()
+            .filter_map(|call| call.strip_suffix(&format!(" -> {target}")))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        into("src/a.ts::built"),
+        ["src/a.ts::same", "src/b.test.ts::uses"]
+    );
+    assert!(into("src/a.ts::plain").is_empty(), "{calls:?}");
+}
+
+#[test]
+fn a_build_without_clone_bodies_keeps_every_symbol_and_relation() {
+    let request = || {
+        request_with_source(
+            "file.graph.only",
+            1_500_000,
+            "commit.graph.1",
+            "tree.graph.1",
+            "pub fn first() { second(); }\npub fn second() { for i in 0..9 { println!(\"{i}\"); } }\n",
+        )
+    };
+    let full = cold_generation(
+        &applying_owner()
+            .build_and_publish(request(), &ActiveControl)
+            .expect("full build"),
+    );
+    let graph_only = cold_generation(
+        &applying_owner()
+            .without_clone_bodies()
+            .build_and_publish(request(), &ActiveControl)
+            .expect("graph build"),
+    );
+    assert_eq!(full.symbols().symbols, graph_only.symbols().symbols);
+    assert_eq!(full.edges(), graph_only.edges());
+    assert!(!full.edges().is_empty());
+}
+
 #[test]
 fn rust_cross_crate_impl_binds_through_public_reexport_chain() {
     let generation = published_rust_workspace(&[

@@ -12,6 +12,7 @@ import { createReader } from '../engine.mjs';
 import { dashboardLand } from '../src/core/dashboardLand.ts';
 import { dashboardProjectMethods } from '../src/core/dashboardProjectData.mjs';
 import { openDashboardProjects } from '../src/core/dashboardProjects.ts';
+import { placeOn } from '../src/core/lastingMap.mjs';
 import { decisionHistory } from '../src/standaloneDecisions.ts';
 
 const invalid = () => Object.assign(new Error('invalid'), { reason: 'invalid-input' });
@@ -44,7 +45,7 @@ async function world(t, names) {
     const projects = await Effect.runPromise(openDashboardProjects(roots.get(primary), registry));
     const unsaved = [];
     const store = saved ? dashboardLand(saved, projects.checkouts, reason => { unsaved.push(reason); }) : undefined;
-    const methods = dashboardProjectMethods(projects, (root, use) => use({ survey: () => files.has(root)
+    const methods = dashboardProjectMethods(projects, ({ root }, use) => use({ survey: () => files.has(root)
       ? Effect.succeed({ count: files.get(root) }) : Effect.fail(new Error('unreadable')) }), run, invalid, store);
     const rows = new Map((await methods.projects({})).map(({ label, projectId, checkoutId }) => [label, { projectId, checkoutId }]));
     const place = async (name, more) => {
@@ -231,6 +232,53 @@ test('without a usable store the map still opens, says so and never touches a ch
   assert.equal(change(), later);
 });
 
+// Root ignores file modes.
+const modes = process.platform !== 'win32' && process.getuid() !== 0;
+test('a map file that refused a save still wins over the copy once another dashboard has saved to it', { skip: !modes }, async t => {
+  const { roots, history, launch } = await world(t, ['one', 'two']);
+  const map = join(history, '..', 'map.sqlite'), mapId = 'a'.repeat(64);
+  const refusing = async work => {
+    await chmod(map, 0o400);
+    try { return await work(); } finally { await chmod(map, 0o600); }
+  };
+  const lots = files => dashboardLand(files, [{ root: roots.get('one'), placeId: 'b'.repeat(64), mapId }], () => {}).lots;
+  /** Every saved door after these files were placed, as a reader does it. */
+  const grow = async (store, paths) => {
+    while (true) {
+      const saved = await store.previous(mapId), { map } = placeOn(saved, paths, { salt: 'salt', history: [] });
+      if (map === saved || await store.save(mapId, map, saved?.stamp, new AbortController().signal)) return doorsOf(map);
+    }
+  };
+  const doorsOf = ({ files }) => Object.fromEntries([...files].map(([name, entry]) => [name, typeof entry === 'number' ? entry : entry[0]]));
+  const assertKept = (before, now) => { for (const [name, lot] of Object.entries(before)) assert.equal(now[name], lot); };
+
+  const left = lots({ map, history }), right = lots({ map }), base = ['src/a.ts', 'src/b.ts'];
+  await grow(left, base);
+  const ahead = await refusing(() => grow(left, [...base, 'src/left.ts']));
+  // Nobody else saved, so the copy holds the newest doors and the map file takes them now.
+  // Planned together, these files would push src/left.ts to another door.
+  assertKept(ahead, await grow(left, [...base, 'src/left.ts', ...[0, 1, 2, 3, 4].map(i => `src/c${i}.ts`)]));
+  assertKept(ahead, doorsOf(await right.previous(mapId)));
+
+  await refusing(() => grow(left, [...base, 'src/later.ts']));
+  const saved = await grow(right, [...base, 'src/right1.ts', 'src/right2.ts']);
+  assertKept(saved, await grow(left, [...base, 'src/later.ts', 'src/last.ts']));
+  assertKept(saved, doorsOf(await right.previous(mapId)));
+
+  // The same holds for the land of whole checkouts.
+  const one = await launch('one', [], { files: { map, history } });
+  await one.map();
+  const grown = await refusing(() => one.place('one', true));
+  assert.deepEqual((await one.place('one', true)).land.slice(0, grown.land.length), grown.land);
+  await refusing(() => one.place('one', true));
+  const two = await launch('two', [], { files: { map } });
+  const { two: standing } = await two.map();
+  const moved = await one.place('one', true);
+  assert.deepEqual(await two.place('two'), standing);
+  assert.deepEqual(await (await launch('one', ['two'], { files: { map } })).map(), { one: moved, two: standing });
+  assertApart({ one: moved, two: standing });
+});
+
 test('one checkout that cannot be counted does not hold up the others', async t => {
   const { files, roots, launch } = await world(t, ['one', 'two']);
   files.delete(roots.get('two'));
@@ -261,7 +309,7 @@ test('a standalone listener gives every tab one map, whichever checkout it opens
   const projects = await Effect.runPromise(openDashboardProjects(roots[0], registry));
   // Only the census is supplied here. Checkout identity and grants are the real ones.
   const files = new Map(roots.map((root, i) => [root, [4, 900, 60][i]]));
-  const listener = () => dashboardProjectMethods(projects, (root, use) => use({ survey: () => Effect.succeed({ count: files.get(root) }) }),
+  const listener = () => dashboardProjectMethods(projects, ({ root }, use) => use({ survey: () => Effect.succeed({ count: files.get(root) }) }),
     run, invalid);
   const rows = (await listener().projects({})).map(({ projectId, checkoutId }) => ({ projectId, checkoutId }));
   assert.equal(rows.length, 3);

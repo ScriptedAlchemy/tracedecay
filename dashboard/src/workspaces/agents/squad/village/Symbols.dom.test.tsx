@@ -749,3 +749,29 @@ it('goes back one level per Escape press and keeps a held repeat inside the dire
   document.removeEventListener('keydown', escaped);
   expect(escaped).not.toHaveBeenCalled();
 });
+
+it('reopens the called room with its way back when a read lost on arrival is retried', async () => {
+  const source = program.files[0]!;
+  const index = { ...program, files: [{ ...source, path: 'lib/fold.ts', definitions: [source.definitions[1]!] }] };
+  const caller = { ...file, ...address, ...metadata, definition: 'main', block: 'entry', operation: 'dispatch', distance: 1.5 };
+  const called = { ...file, ...address, ...metadata, path: 'lib/fold.ts', definition: 'child', block: 'nested-entry' };
+  const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>(async () => placePage(index))
+    .mockResolvedValueOnce({ state: 'unavailable', cause: 'timeout' });
+  const travel = vi.fn();
+  render(<Symbols path={called.path} checkoutId={address.checkoutId} revision={address.head} readPlaces={readPlaces}
+    show={vi.fn()} travel={travel} arrival={{ ...called, back: [caller] }} arrived={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry lib/fold.ts' }));
+  await screen.findByText('nested');
+  fireEvent.click(button('Back'));
+  expect(travel).toHaveBeenCalledWith({ ...caller, back: [] });
+});
+
+it('retries a changed file without the room it no longer has', async () => {
+  const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>(async () => placePage(program))
+    .mockResolvedValueOnce({ state: 'stale' });
+  render(<Symbols path={file.path} checkoutId={address.checkoutId} revision={address.head} readPlaces={readPlaces} show={vi.fn()}
+    arrival={{ ...file, ...address, ...metadata, definition: 'main', back: [] }} arrived={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry src/shared.ts' }));
+  await screen.findByRole('button', { name: /^main src/ });
+  expect(readPlaces.mock.lastCall![0]).toEqual({ ...address, path: file.path });
+});

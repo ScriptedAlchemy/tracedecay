@@ -328,8 +328,8 @@ export const serveLspStdio = Effect.fn('TraceDecay.serveLspStdio')(function* (
         case 'response':
           return Effect.void;
         case 'invalid':
-          // An oversized message may have been a document change that was lost.
-          if (frame.reason === 'too-large') desynchronized = true;
+          // A message without an id may have been a document change that was lost.
+          if (frame.id === null && frame.reason !== 'bad-id') desynchronized = true;
           return send(replyFor(frame));
         case 'notification': {
           if (frame.method === 'exit') return Deferred.succeed(finished, shutdownRequested ? 0 : 1);

@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "description": "TraceDecay dashboard for code intelligence, project memory, session context, and usage insights.",
+  "description": "TraceDecay dashboard: walk authorized checkouts, follow verified code routes and record decisions.",
   "scripts": {
     "dev": "rsbuild dev",
     "build": "rsbuild build",
@@ -14,9 +14,6 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@fontsource-variable/archivo": "^5.3.0",
-    "@fontsource-variable/ibm-plex-sans": "^5.3.0",
-    "@fontsource/ibm-plex-mono": "^5.3.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "three": "0.188.0",
@@ -34,6 +31,7 @@
     "@types/react-dom": "^19.0.0",
     "@types/three": "0.188.0",
     "jsdom": "^31.0.0",
+    "pixelmatch": "^8.0.0",
     "pngjs": "^7.0.0",
     "tsx": "^4.19.2",
     "typescript": "^7.0.0",

@@ -767,12 +767,12 @@ test('a cancelled read leaves a folder without Git open for the next one', async
   const scope = await Effect.runPromise(Scope.make());
   t.after(() => Effect.runPromise(Scope.close(scope, Exit.void)));
   const useReader = await Effect.runPromise(Scope.provide(checkoutSessions({ checkouts }, undefined, 20_000), scope));
-  const count = () => Effect.runPromise(useReader(root, reader => Effect.map(reader.survey({ directory: '', offset: 0, branches: false }), page => page.count)));
+  const count = () => Effect.runPromise(useReader(checkouts[0], reader => Effect.map(reader.survey({ directory: '', offset: 0, branches: false }), page => page.count)));
   // Before the folder was ever opened, and while a read is under way.
-  await assert.rejects(Effect.runPromise(useReader(root, () => Effect.never), { signal: AbortSignal.timeout(1) }));
+  await assert.rejects(Effect.runPromise(useReader(checkouts[0], () => Effect.never), { signal: AbortSignal.timeout(1) }));
   assert.equal(await count(), 1);
   const stop = new AbortController();
-  await assert.rejects(Effect.runPromise(useReader(root, reader => Effect.suspend(() => {
+  await assert.rejects(Effect.runPromise(useReader(checkouts[0], reader => Effect.suspend(() => {
     setImmediate(() => stop.abort());
     return Effect.andThen(reader.survey({ directory: '', offset: 0, branches: false }), Effect.never);
   })), { signal: stop.signal }));
@@ -790,10 +790,10 @@ test('eight checkouts stay open, and the one read longest ago makes room unless 
   const scope = await Effect.runPromise(Scope.make());
   t.after(() => Effect.runPromise(Scope.close(scope, Exit.void)));
   const useReader = await Effect.runPromise(Scope.provide(checkoutSessions({ checkouts }, undefined, 20_000), scope));
-  const open = i => Effect.runPromise(useReader(checkouts[i].root, Effect.succeed));
+  const open = i => Effect.runPromise(useReader(checkouts[i], Effect.succeed));
   const page = reader => Effect.runPromise(reader.survey({ directory: '', offset: 0, branches: false }));
   const first = [];
-  await Effect.runPromise(useReader(checkouts[0].root, busy => Effect.promise(async () => {
+  await Effect.runPromise(useReader(checkouts[0], busy => Effect.promise(async () => {
     first[0] = busy;
     for (let i = 1; i < 9; i++) first[i] = await open(i);
     // The ninth had to close one. The first was opened longest ago, but it is still being read.
@@ -805,6 +805,41 @@ test('eight checkouts stay open, and the one read longest ago makes room unless 
   await open(9);
   assert.equal(await open(0), first[0]);
   assert.notEqual(await open(2), first[2]);
+});
+
+test('a repository that returns to its place is read as itself, on its own map', async t => {
+  const temp = await scratch(t), root = join(temp, 'project'), place = join(root, 'app');
+  await write(root, { 'notes.md': '' });
+  await repository(place, 'first');
+  await repository(join(temp, 'second'), 'second', { 'more.txt': '' });
+  const projects = await Effect.runPromise(openDashboardProjects(root));
+  const maps = [];
+  const saved = { lots: { previous: async id => { maps.push(id); }, save: async () => true } };
+  const scope = await Effect.runPromise(Scope.make());
+  t.after(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const useReader = await Effect.runPromise(Scope.provide(checkoutSessions(projects, saved, 20_000), scope));
+  const listed = async () => (await Effect.runPromise(projects.list())).find(row => row.path === 'app');
+  const read = async row => {
+    const at = await Effect.runPromise(projects.authorize(row));
+    const { count } = await Effect.runPromise(useReader(at, reader => reader.survey({ directory: '', offset: 0, branches: false })));
+    return [count, maps.at(-1)];
+  };
+  const mapOf = row => projects.checkouts.find(({ checkoutId }) => checkoutId === row.checkoutId).mapId;
+  const swap = async (out, back) => { await rename(place, join(temp, out)); await rename(join(temp, back), place); };
+
+  const first = await listed();
+  await swap('first', 'second');
+  const second = await listed();
+  // The second one was listed here last, but never opened.
+  await swap('second', 'first');
+  assert.deepEqual(await read(first), [2, mapOf(first)]);
+  await swap('first', 'second');
+  assert.deepEqual(await read(second), [3, mapOf(second)]);
+  // A read that was authorized before the swap finds another repository, and leaves nothing bound to it.
+  const early = { ...projects.checkouts.find(({ checkoutId }) => checkoutId === first.checkoutId) };
+  await assert.rejects(Effect.runPromise(useReader(early, Effect.succeed)), { reason: 'unavailable' });
+  await swap('second', 'first');
+  assert.deepEqual(await read(first), [2, mapOf(first)]);
 });
 
 test('the standalone dashboard closes a submodule once it is dropped or ignored', async t => {

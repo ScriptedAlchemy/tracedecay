@@ -1,0 +1,248 @@
+// The word index knows every file of the checkout that holds a name. A file that
+// holds it can only use the declaration when an import, a crate or a module leads
+// to it. These checks choose files. The engine still resolves every use before it
+// becomes an edge.
+import { posix } from 'node:path';
+import * as Effect from 'effect/Effect';
+
+const script = /\.(?:d\.)?[cm]?[jt]sx?$/i;
+const scriptFamily = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i;
+const families = [
+  { name: 'script', test: path => scriptFamily.test(path) },
+  { name: 'rust', test: path => path.endsWith('.rs') },
+];
+export const familyOf = path => families.find(family => family.test(path)) ??
+  { name: posix.extname(path), test: other => posix.extname(other) === posix.extname(path) };
+
+/** Every folder from the file's own up to the root, nearest first. */
+export function* foldersAbove(path) {
+  for (let dir = posix.dirname(path); ; dir = posix.dirname(dir)) {
+    yield dir === '.' ? '' : dir + '/';
+    if (dir === '.' || dir === '/') return;
+  }
+}
+const nearest = (path, name, listed) => foldersAbove(path).map(dir => dir + name).find(file => listed.has(file));
+
+/** The files a resolver reads to place `path`: its package, compiler settings, crate or module. */
+export function manifestsFor(path, listed) {
+  if (path.endsWith('.go')) return [nearest(path, 'go.mod', listed)].filter(Boolean);
+  if (path.endsWith('.rs')) {
+    const manifest = nearest(path, 'Cargo.toml', listed);
+    if (!manifest) return [];
+    const crate = manifest.slice(0, -'Cargo.toml'.length);
+    return [manifest, crate + 'src/lib.rs', crate + 'src/main.rs'].filter(file => listed.has(file));
+  }
+  if (!scriptFamily.test(path)) return [];
+  return [...foldersAbove(path)].flatMap(dir => ['package.json', 'tsconfig.json', 'tsconfig.base.json', 'jsconfig.json']
+    .map(name => dir + name)).filter(file => listed.has(file));
+}
+
+// `import x from`, `export * from`, `import('…')`, `require('…')` and bare imports.
+const specifier = /(\bexport\b[^;'"]*?\bfrom|\bfrom|\bimport|\bimport\s*\(|\brequire\s*\()\s*(['"])([^'"\n]+)\2/g;
+const target = (path, text) => ({ text, file: /^\.\.?(?:\/|$)/.test(text) ?
+  posix.join(posix.dirname(path), text.replace(/[?#].*$/, '')).replace(script, '').replace(/\/$/, '') : undefined });
+const specifiers = (path, source) => Array.from(source.matchAll(specifier), ([, keyword, , text]) =>
+  ({ forwards: keyword.startsWith('export'), ...target(path, text) }));
+const namespace = /\bimport\s*\*\s*as\s+([\w$]+)\s+from\s*(['"])([^'"\n]+)\2/g;
+const listExports = source => Array.from(source.matchAll(/\bexport\s*\{([^}]*)\}(?!\s*from)/g), ([, list]) => list);
+
+/** Whether an import can lead to one of a growing set of files. */
+function destinations(packageOf) {
+  const files = new Set(), names = new Set(), packages = new Set(), folders = new Set();
+  return {
+    add(path) {
+      const file = path.replace(scriptFamily, '').replace(/\.d$/, '');
+      for (const target of posix.basename(file) === 'index' ? [file, posix.dirname(file)] : [file]) {
+        files.add(target);
+        names.add(posix.basename(target));
+      }
+      const name = packageOf(path);
+      if (name) packages.add(name);
+      if (posix.basename(file) === 'index') folders.add(posix.dirname(file));
+    },
+    /** Whether `.` or `..` can lead here, which names nothing. */
+    beside: path => folders.size > 0 && foldersAbove(path).take(4).some(dir => folders.has(dir.slice(0, -1) || '.')),
+    /** The last part of every path that leads here. */
+    tails: () => new Set([...names, ...Array.from(packages, name => posix.basename(name))]),
+    // An alias such as `~/thread` keeps the file's own name at its end.
+    // 2 when the import names the file, 1 when it only names its package.
+    leads: ({ file, text }) => file !== undefined ? 2 * files.has(file) : names.has(posix.basename(text).replace(script, '')) ? 2 :
+      Number(packages.has(text.split('/', text.startsWith('@') ? 2 : 1).join('/'))),
+  };
+}
+
+const longestWord = text => text.split(/[^\w$]+/).reduce((a, b) => b.length > a.length ? b : a);
+
+/** Whether another file can name this declaration at all. */
+function leavesFile({ name, visibility, kind }, source) {
+  if (visibility === 'public' || kind === 'method' || kind === 'field') return true;
+  const word = RegExp.escape(name);
+  return new RegExp(`\\bexport\\s*(?:default\\s+${word}\\b|\\{[^}]*\\b${word}\\b)|\\bexports\\b[^\\n]*\\b${word}\\b`).test(source);
+}
+
+const outerGlob = /\buse\s+((?:super::)+)\*/g;
+/** The modules whose names a file takes over with `use super::*;`. */
+function* enclosingModules(path, source, listed) {
+  for (const [, steps] of source.matchAll(outerGlob)) {
+    let folder = moduleFolder(path).slice(0, -1);
+    for (let left = steps.length / 'super::'.length; left > 0; left--) folder = posix.dirname(folder);
+    yield* [folder + '.rs', ...['mod', 'lib', 'main'].map(name => `${folder}/${name}.rs`)].filter(file => file !== path && listed.has(file));
+  }
+}
+
+const scriptUses = Effect.fn('TraceDecay.scriptUses')(function* (wanted, { search, stars, read, packageOf, keep }) {
+  const outside = [];
+  for (const row of wanted) if (leavesFile(row, (yield* read(row.path)) ?? '')) outside.push(row);
+  if (!outside.length) return { files: [], support: [] };
+  const named = new Set(outside.map(row => row.name)), homes = new Set(outside.map(row => row.path));
+  const mentions = search([...named]), whole = new Set(), near = new Set();
+  const listsOne = new RegExp(`(?<![\\w$])(?:${[...named].map(RegExp.escape).join('|')})(?![\\w$])`);
+  const to = destinations(packageOf), imports = new Map(), barrels = new Set(), asked = new Set();
+  // An export under another name is used by that name. A default export can be
+  // used by any, so look for the name of its file.
+  const renames = (path, source) => {
+    const file = posix.basename(path).replace(scriptFamily, ''), others = [];
+    for (const [, list] of source.matchAll(/\bexport\s*(?:type\s*)?\{([^}]*)\}/g))
+      for (const [, name, other] of list.matchAll(/([\w$]+)\s+as\s+([\w$]+)/g)) if (named.has(name)) others.push(other === 'default' ? file : other);
+    const [, main] = /\bexport\s+default\s+(?:async\s+)?(?:function\*?\s+|class\s+)?([\w$]+)/.exec(source) ?? [];
+    if (homes.has(path) && named.has(main)) others.push(file);
+    if (others.length) for (const path of search(others)) mentions.add(path);
+  };
+  for (const path of homes) {
+    to.add(path);
+    renames(path, (yield* read(path)) ?? '');
+  }
+  for (let size = -1; size !== mentions.size + asked.size + barrels.size;) {
+    size = mentions.size + asked.size + barrels.size;
+    // Many files can hold a common name. Read those that also hold the name of a module that leads here.
+    const tails = [...to.tails()].filter(name => !asked.has(name));
+    for (const name of tails) asked.add(name);
+    for (const path of search(tails.map(longestWord).filter(Boolean))) near.add(path);
+    // `import * as rows from` with `export { rows }`, or `export const all = { rows }`, forwards a module without
+    // naming what is in it. The index marks such a file by the names of its modules.
+    for (const path of search(tails.map(name => 'whole module ' + name))) whole.add(path);
+    for (const path of new Set([...mentions, ...stars, ...whole])) {
+      if (imports.has(path) || homes.has(path) || !keep(path) || !(near.has(path) || to.beside(path))) continue;
+      const source = (yield* read(path)) ?? '', rows = specifiers(path, source);
+      // `import { name } from` and a later `export { name }` forward it too.
+      if (listExports(source).some(list => listsOne.test(list))) for (const row of rows) row.forwards = true;
+      if (whole.has(path)) for (const [, name, , text] of source.matchAll(namespace))
+        if (new RegExp(`\\bexport\\b[^;]{0,200}?(?<![\\w$.])${RegExp.escape(name)}(?![\\w$]|\\s*\\.)`).test(source)) rows.push({ forwards: true, ...target(path, text) });
+      imports.set(path, rows);
+      renames(path, source);
+    }
+    for (const [path, rows] of imports) {
+      if (barrels.has(path) || !rows.some(row => row.forwards && to.leads(row))) continue;
+      barrels.add(path);
+      to.add(path);
+    }
+  }
+  const files = [], direct = [];
+  for (const [path, rows] of imports) {
+    if (!mentions.has(path)) continue;
+    const lead = Math.max(0, ...rows.map(to.leads));
+    if (lead) files.push(path);
+    if (lead > 1) direct.push(path);
+  }
+  return { files, direct, support: [...barrels] };
+});
+
+const crateOf = (path, listed) => nearest(path, 'Cargo.toml', listed)?.slice(0, -'Cargo.toml'.length);
+/** The folder whose files can see a private item of this module. */
+const moduleFolder = path => /(?:^|\/)(?:mod|lib|main)\.rs$/.test(path) ? posix.dirname(path) + '/' : path.slice(0, -3) + '/';
+
+const rustUses = Effect.fn('TraceDecay.rustUses')(function* (wanted, { listed, holding, search, read, crateName, keep }) {
+  const mentions = search(wanted.map(row => row.name));
+  const targets = wanted.map(row => {
+    const crate = crateOf(row.path, listed);
+    // The engine binds `Owner::method`. A call through a value has no type to follow.
+    const owner = row.kind === 'method' ? /([A-Za-z_]\w*)(?:<[^:]*>)?>?::[^:]+$/.exec(row.qualifiedName)?.[1] : undefined;
+    return { ...row, crate, crateIdent: crateName(crate), owner, folder: row.visibility === 'private' ? moduleFolder(row.path) : undefined };
+  });
+  const held = holding(targets.flatMap(row => [row.name, row.owner, row.crateIdent]).filter(Boolean));
+  const files = [], support = new Set(), known = new Set(wanted.map(row => row.path));
+  for (const path of mentions) {
+    if (known.has(path) || !keep(path)) continue;
+    const crate = crateOf(path, listed);
+    const has = word => held.get(word).has(path);
+    if (targets.some(row => has(row.name) && (!row.owner || has(row.owner)) &&
+        (row.folder ? path.startsWith(row.folder) : row.crate === crate || (row.crateIdent && has(row.crateIdent))))) files.push(path);
+  }
+  // A nested module can use the names of the modules around it.
+  const nested = [...files];
+  for (const path of nested) {
+    for (const outer of enclosingModules(path, (yield* read(path)) ?? '', listed)) {
+      if (known.has(outer) || support.has(outer)) continue;
+      support.add(outer);
+      nested.push(outer);
+    }
+  }
+  // A path is resolved one module at a time, from the crate root to the item.
+  for (const { path, crate } of targets) {
+    for (const dir of foldersAbove(path)) {
+      if (!dir.startsWith((crate ?? '') + 'src/')) break;
+      for (const file of [dir + 'mod.rs', dir.slice(0, -1) + '.rs']) if (listed.has(file) && !known.has(file)) support.add(file);
+    }
+  }
+  return { files, support: [...support] };
+});
+
+const packageNames = Effect.fn('TraceDecay.packageNames')(function* (wanted, { listed, read }) {
+  const names = new Map();
+  for (const path of wanted.flatMap(row => manifestsFor(row.path, listed))) {
+    if (names.has(path) || !/(?:package\.json|Cargo\.toml)$/.test(path)) continue;
+    const text = (yield* read(path)) ?? '', name = /^\s*"?name"?\s*[:=]\s*"([^"]+)"/m;
+    // Code names a crate by its library, which can have a name of its own.
+    names.set(path, (name.exec(/^\[lib\]\s*$([^[]*)/m.exec(text)?.[1] ?? '') ?? name.exec(text))?.[1]);
+  }
+  return names;
+});
+const crateNames = names => crate =>
+  crate === undefined ? undefined : (names.get(crate + 'Cargo.toml') ?? posix.basename(crate)).replaceAll('-', '_');
+
+/** Each name with the files of one language that hold it. */
+function lookup(words, test) {
+  const holding = names => {
+    const unique = [...new Set(names)];
+    return new Map(words.holders(unique).map((found, i) => [unique[i], new Set(found.keys().filter(test))]));
+  };
+  return { holding, search: names => new Set(holding(names).values().flatMap(found => found)) };
+}
+
+// `pub use a::name as other;` and `from a import name as other`. A walk that finds more files than this is cut anyway.
+const renames = { rust: name => new RegExp(`\\buse\\b[^;]*\\b${name}\\s+as\\s+(\\w+)`, 'g'), '.py': name => new RegExp(`\\bimport\\s*(?:\\([^)]*|[^\\n(]*)\\b${name}\\s+as\\s+(\\w+)`, 'g') };
+/** The same declarations under the names that Rust and Python files give them. */
+const renamed = Effect.fn('TraceDecay.renamedUses')(function* (wanted, { words, read, keep }) {
+  const found = [];
+  for (const row of wanted) {
+    const family = familyOf(row.path), pattern = renames[family.name]?.(RegExp.escape(row.name));
+    const holders = pattern ? [...lookup(words, family.test).search([row.name])].filter(keep) : [];
+    if (holders.length > 400) continue;
+    for (const path of holders) for (const [, name] of ((yield* read(path)) ?? '').matchAll(pattern))
+      if (name !== '_' && !found.some(other => other.name === name && other.path === row.path)) found.push({ ...row, name });
+  }
+  return found;
+});
+
+/**
+ * The files that can use one of `wanted`, and the ones that lead to it.
+ * `read` returns a file's text, `keep` refuses files the caller will not read.
+ */
+export const usesOf = Effect.fn('TraceDecay.usesOf')(function* (wanted, { listed, words, read, keep }) {
+  const names = yield* packageNames(wanted, { listed, read });
+  wanted = [...wanted, ...yield* renamed(wanted, { words, read, keep })];
+  const files = new Set(), direct = new Set(), support = new Set();
+  for (const [name, rows] of Map.groupBy(wanted, row => familyOf(row.path).name)) {
+    const family = familyOf(rows[0].path);
+    const { holding, search } = lookup(words, family.test);
+    const context = { listed, holding, search, stars: [...words.starExports()].filter(family.test), read, keep,
+      packageOf: path => names.get(nearest(path, 'package.json', listed)),
+      crateName: crateNames(names) };
+    const found = name === 'script' ? yield* scriptUses(rows, context) : name === 'rust' ? yield* rustUses(rows, context) :
+      { files: [...search(rows.map(row => row.name))].filter(keep), support: [] };
+    for (const path of found.support) support.add(path);
+    for (const path of found.direct ?? found.files) direct.add(path);
+    for (const path of found.files) files.add(path);
+  }
+  return { files: [...files].filter(path => !support.has(path)), direct, support: [...support] };
+});
