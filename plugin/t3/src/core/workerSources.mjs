@@ -139,6 +139,17 @@ export function readSource(root, path, { budget = maxSourceBytes, cached, raw = 
   }, catch: error => error }), handle => Effect.promise(() => handle.close()));
 }
 
+// A file changed this recently may change again within one clock tick.
+const settlingMs = 2000;
+
+/** What the metadata of these files says, or null when one of them could change without a new stamp. */
+export const sourceStamps = Effect.fn('TraceDecay.sourceStamps')(function* (root, paths) {
+  const settled = BigInt((yield* Clock.currentTimeMillis) - settlingMs) * 1_000_000n;
+  const stamps = yield* Effect.forEach(paths, path => Effect.promise(() => lstat(join(root, path), { bigint: true }).then(
+    stat => stat.ctimeNs < settled ? sourceStamp(stat) : null, () => null)), { concurrency: sample.concurrency });
+  return stamps.includes(null) ? null : stamps;
+});
+
 async function retainedSourceHint(root, path, budget, cached) {
   const stat = await lstat(join(root, path), { bigint: true }).catch(() => null);
   if (!stat?.isFile() || sourceStamp(stat) !== cached.stamp) return undefined;

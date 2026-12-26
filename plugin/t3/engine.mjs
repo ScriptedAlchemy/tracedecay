@@ -29,7 +29,7 @@ import { git } from './src/core/git.mjs';
 import { readFileChange, readProposal } from './src/core/fileChange.mjs';
 import { openMentions } from './src/core/mentions.mjs';
 import { capture, captureWalk, digest, extensions, impactPath, largerThanSample, logicalPath, nameScorer, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
-  source, stillSample, testPath, verified } from './src/core/workerSources.mjs';
+  source, sourceStamps, stillSample, testPath, verified } from './src/core/workerSources.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
@@ -1190,7 +1190,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         if (!checked) return checkoutChanged;
         // Whoever asked for a route has it.
         if (followedAll && !(code.operation === 'path' && selection.pathSearch?.found))
-          gaps.unshift(...yield* mentions({ code, asked, selection, rows, depth, walk: walked?.walk, files: checked.files, native, memo }));
+          gaps.unshift(...yield* mentions({ code, asked, selection, rows, depth, walk: walked?.walk, files: checked.files, native, memo, current }));
         report.coverage.limitations.unshift(...gaps ?? []);
         while (limit > 0) {
           const rendered = fitAnswer(renderSelection(selection, report, checked, limit,
@@ -1244,7 +1244,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
   });
 
   /** Where else in the checkout the names of a finished walk stand. */
-  const mentionsIn = root => Effect.fn('TraceDecay.findMentions')(function* ({ code, asked, selection, rows, depth, walk, files, native, memo }) {
+  const mentionsIn = root => Effect.fn('TraceDecay.findMentions')(function* ({ code, asked, selection, rows, depth, walk, files, native, memo, current }) {
     const budget = asked + mentionMs - (yield* Clock.currentTimeMillis);
     if (budget <= 0) return ['There was no time left to look for other mentions. Ask again to continue.'];
     const followed = rows.filter(row => row.hop < depth);
@@ -1259,8 +1259,19 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     // A declaration's own file always holds it, which is no use.
     const known = new Set(own.flatMap(row => [row.id, 'file:' + row.path]));
     const used = selection.nodes.some(id => !known.has(id));
-    return yield* openMentions({ root, operation: code.operation, selected: own, used, followed, sample, uses, budget, explain: others => native(engine => engine.account(code.operation, depth,
-      sample.map(({ path, source }) => ({ path, source })), root, others, selector.filePath, selector.name, filter)) });
+    // An explanation parses every file that holds the name. The last one belongs to this graph,
+    // and still holds while the files outside the graph that the engine read are the same.
+    const explain = Effect.fn('TraceDecay.explainMentions')(function* (others) {
+      const stamps = yield* sourceStamps(root, others);
+      const key = stamps && JSON.stringify([code.operation, depth, selector.filePath, selector.name, filter,
+        files.map(({ path, sha }) => [path, sha]), others, stamps]);
+      if (key && current.explained?.key === key) return current.explained.account;
+      const account = yield* native(engine => engine.account(code.operation, depth,
+        sample.map(({ path, source }) => ({ path, source })), root, others, selector.filePath, selector.name, filter));
+      if (key && !account.unreadable.length) current.explained = { key, account };
+      return account;
+    });
+    return yield* openMentions({ root, operation: code.operation, selected: own, used, followed, sample, uses, budget, explain });
   });
 
   // Ask the engine which declarations the walk has reached, add the files that
