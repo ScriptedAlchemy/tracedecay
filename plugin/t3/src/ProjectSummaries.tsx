@@ -55,9 +55,10 @@ function Summary({ scope, summary }: { scope: Scope; summary: Listed }) {
     {opened ? <ol>{opened.statements.map(({ text, sources }, index) => <li key={index}>{text} [{sources.join(', ')}]</li>)}</ol>
       : !hidden && <p style={{ whiteSpace: 'pre-wrap' }}>{summary.excerpt}{summary.truncated && '…'}</p>}
     {opened?.originals.map(({ source, offset, text }) => <blockquote key={`${source}/${offset}`} style={{ whiteSpace: 'pre-wrap' }}>
+      {offset > 0 && offset === opened.sources[source - 1]?.omitted?.end && <em>The model did not see the {(offset - opened.sources[source - 1]!.omitted!.start).toLocaleString()} characters before this. </em>}
       {offset === 0 && <strong>{source}. {opened.sources[source - 1]?.role === 'assistant' ? 'Assistant' : 'User'} </strong>}{text}
     </blockquote>)}
-    {opened && <p>Written by {opened.model}.{opened.sources.some(({ whole }) => !whole) && ' The model saw only the first part of a longer message.'}</p>}
+    {opened && <p>Written by {opened.model}.{opened.sources.some(({ whole }) => !whole) && ' The model saw only parts of a longer message.'}</p>}
     {!opened && <button type="button" onClick={() => void open({ source: 1, offset: 0 })}>Show the original messages</button>}
     {next && <button type="button" onClick={() => void open(next)}>Show more</button>}
     <p role="status">{notice}</p>

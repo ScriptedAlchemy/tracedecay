@@ -276,14 +276,14 @@ Open **Settings → Plugins → TraceDecay → Conversation summaries** and sele
 
 A choice is tied to the provider’s account and settings. If they change, T3 no longer accepts the saved choice, and the settings ask you to choose again. For a Claude instance with a custom endpoint, set `T3CODE_CLAUDE_PIN_ROUTE=1` in its environment next to the endpoint and token. Without it, T3 cannot recognize the instance after a restart, and you have to choose the model again each time.
 
-After each finished turn, one task chooses the messages and a second one sends the request, so the model gets nearly all of the 30 seconds that T3 allows a task. A request carries at most 8,000 bytes: the message that started the turn, the final answer, and the newest messages between them that fit. Messages from agents, the command line and schedules count like yours, and the model is told that no person typed them. The model is asked for up to four short statements. At 30 tokens a second they take about 12 seconds, which leaves time for a slow start. Only text is sent. Tool calls, their output, reasoning and attachments stay in T3.
+After each finished turn, one task chooses the messages and a second one sends the request, so the model gets nearly all of the 30 seconds that T3 allows a task. A request carries at most 8,000 bytes: the message that started the turn, the final answer, and the newest messages between them that fit. A message that is too long keeps its beginning and its end, and the model is told how much is missing in between and how many messages were left out. Messages from agents, the command line and schedules count like yours, and the model is told that no person typed them. The model is asked for up to four short statements. At 30 tokens a second they take about 12 seconds, which leaves time for a slow start. Only text is sent. Tool calls, their output, reasoning and attachments stay in T3.
 
 | What happens | What TraceDecay does |
 | --- | --- |
 | You turn summaries on | Only turns that start afterwards count. For earlier ones, open **Tools → Project summaries** in a thread and select **Check this thread’s earlier turns**. It shows the number before you start any. |
 | Several turns finish together | It sends one request at a time across all projects. |
 | The hourly limit is reached, or the thread is busy | The turn waits. It continues after the thread’s next finished turn, or when you start it under **Check this thread’s earlier turns**. Nothing polls. |
-| A request takes too long | It is sent once more with half the text. If the time ran out before anything was sent, the text stays whole. After a second timeout of the same kind, the turn is skipped and counted. |
+| A request takes too long | It is sent once more with half the text, again from the beginning and the end of each long message. Text under 1,000 bytes is not cut further. If the time ran out before anything was sent, the text stays whole. After a second timeout of the same kind, the turn is skipped and counted. |
 | Three turns in a row fail | Summaries stop, and the settings show why. |
 | The model is missing, reports an error, or T3 refuses the call | Summaries stop at once. Select **Try again** when the cause is gone. |
 | T3 stops during a request | The request is never repeated, because it may have been charged. |
@@ -291,7 +291,7 @@ After each finished turn, one task chooses the messages and a second one sends t
 
 The settings show how many requests went out in the last hour and the median time of the last 50.
 
-Every read checks a summary against the messages it cites. If a message changed, or its thread is archived or deleted, the summary is hidden. Records hold references to messages, not their text. The settings offer to delete the summaries of deleted threads.
+Every read checks a summary against the messages it cites. If a message changed, or its thread is archived or deleted, the summary is hidden. Records hold references to messages, not their text. Reading a summary shows which part of a long message the model did not see. The settings offer to delete the summaries of deleted threads.
 
 When a thread moves to another provider and its history does not fit, T3 asks for summaries that can stand in for messages. TraceDecay offers saved ones for messages that the model saw in full, and only while summaries are on. A message with an attachment is never replaced. It answers within a second and starts no model. If T3 asks again about the same messages, as a context restart does, it gets the same summaries as long as the messages are unchanged. T3’s own handoff covers everything else.
 

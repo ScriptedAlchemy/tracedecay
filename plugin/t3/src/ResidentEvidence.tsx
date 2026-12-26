@@ -63,8 +63,8 @@ function RunSummary({ client, scope, edit, stale }: {
     {typeof expansion === 'object' && expansion.state === 'ready' &&
       <section aria-label={`Summary of run ${run.id}`}>
         <ol>{expansion.summary.statements.map(({ text }, index) => <li key={index}>{text}</li>)}</ol>
-        {expansion.summary.originals.map(({ source, text }) => <blockquote key={source}>{text}</blockquote>)}
-        {expansion.summary.next && <p className="td-resident-note">Some cited text was shortened or omitted.</p>}
+        {expansion.summary.originals.map(({ source, offset, text }) => <blockquote key={`${source}/${offset}`}>{text}</blockquote>)}
+        {(expansion.summary.next || expansion.summary.sources.some(({ whole }) => !whole)) && <p className="td-resident-note">Some cited text was shortened or omitted.</p>}
         <p className="td-resident-note">A run summary describes the whole run, not this edit alone.</p>
       </section>}
   </>;

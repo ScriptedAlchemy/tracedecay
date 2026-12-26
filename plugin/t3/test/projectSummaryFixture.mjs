@@ -21,6 +21,8 @@ export const longAnswer = 'The ledger uses Postgres because it needs transaction
 
 /** What a request asked, read back from the prompt. */
 export const messagesOf = ({ prompt }) => JSON.parse(prompt.slice(prompt.indexOf('\n[') + 1).split('\n')[0]);
+/** The text of one message that the model was given. */
+export const shown = ({ text, opening, closing }) => text ?? opening + closing;
 export const scripted = (text = 'The ledger uses Postgres for its transactions.') => request =>
   request.beforeDispatch.pipe(Effect.as({ statements: [{ text, sources: messagesOf(request).map(({ number }) => number) }] }));
 

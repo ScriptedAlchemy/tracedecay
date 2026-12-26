@@ -14,10 +14,11 @@ import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import { isQueued, projectSummaries } from '../src/lcm/projectSummaries.ts';
 import { inThreadTurn } from '../src/lcm/threadTurn.ts';
-import { scopeKey } from '../src/lcm/turnEvidence.ts';
+import { citationKey, digest, scopeKey } from '../src/lcm/turnEvidence.ts';
+import * as selection from '../src/lcm/turnSelection.ts';
 import { serverImports } from './fixtureHost.mjs';
 import { exchange } from './summaryExchange.mjs';
-import { longAnswer, longQuestion, messagesOf, model, projectSummaryHost, scripted } from './projectSummaryFixture.mjs';
+import { longAnswer, longQuestion, messagesOf, model, projectSummaryHost, scripted, shown } from './projectSummaryFixture.mjs';
 
 const options = { skip: !process.env.T3_ROOT, timeout: 60_000 };
 const failing = code => request => request.beforeDispatch.pipe(Effect.andThen(Effect.fail(new TextGenerationError({
@@ -25,6 +26,7 @@ const failing = code => request => request.beforeDispatch.pipe(Effect.andThen(Ef
 }))));
 const published = app => app.stored().filter(({ value }) => value.status === 'published').map(({ value }) => value.runId).sort();
 const record = (app, runId) => app.stored().find(({ value }) => value.runId === runId)?.value;
+const bytesOf = value => Buffer.byteLength(JSON.stringify(value));
 const stopReason = app => Effect.map(app.settings, ({ settings }) => settings.stopped?.reason);
 
 test('nothing runs until the user turns summaries on: 100 changes read no thread and call no model', options, async t => {
@@ -367,9 +369,9 @@ test('a slow request is tried once more with half the text, then skipped, and th
     yield* app.on();
     yield* app.say('a', 1);
     yield* app.settle;
-    const [whole, half] = app.requests.map(request => messagesOf(request).map(({ text }) => text.length));
+    const [whole, half] = app.requests.map(request => bytesOf(messagesOf(request)));
     assert.equal(app.requests.length, 2);
-    assert.deepEqual(half, whole.map(length => Math.ceil(length / 2)));
+    assert.ok(whole > 1_400 && half <= 1_000 && half > 900, `${half} of ${whole} bytes`);
     assert.deepEqual([record(app, 'a-1').status, record(app, 'a-1').reason], ['skipped', 'too-slow']);
     assert.deepEqual([(yield* app.settings).skipped, yield* stopReason(app)], [1, undefined]);
 
@@ -391,13 +393,90 @@ test('a slow request is tried once more with half the text, then skipped, and th
   }));
 });
 
+test('a long answer keeps the open question at its end, in the first request and in the shorter one', options, async t => {
+  const question = 'Review the invented Marmalade migration. ' + 'The harness replayed a batch of the schema 🌱. '.repeat(60);
+  const start = 'Decision: Marmalade keeps integer cents. ';
+  const end = ' Open question: whether refunds need a separate table.';
+  const answer = start + 'The harness replayed a batch of the dry run 🌱. '.repeat(200) + end;
+  const answers = [failing('deadline'), scripted('Refunds may need a separate table.')];
+  const app = await projectSummaryHost(t, 'project-long-answer', { answer: request => answers.shift()(request) });
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a');
+    yield* app.on();
+    yield* app.say('a', 1, { question, answer });
+    yield* app.settle;
+    assert.equal(app.requests.length, 2);
+    let limit = 8_000;
+    for (const request of app.requests) {
+      assert.ok(request.prompt.includes(end), 'the open question is sent');
+      const messages = messagesOf(request);
+      const { opening, omittedCharacters, closing } = messages[1];
+      assert.ok(opening.startsWith(start) && closing.endsWith(end));
+      assert.equal(opening + answer.slice(opening.length, opening.length + omittedCharacters) + closing, answer);
+      assert.ok(omittedCharacters > 0 && bytesOf(messages) <= limit, `${bytesOf(messages)} bytes`);
+      limit = bytesOf(messages) / 2 + 2;
+    }
+    // The saved ranges are those of the request that was answered, and a changed message still hides the text.
+    const id = (yield* app.search('a')).summaries[0].id;
+    const sent = messagesOf(app.requests[1]);
+    const read = yield* app.read('a', { id, source: 1, maxChars: 16_000 });
+    assert.deepEqual(read.sources[1].omitted, { start: sent[1].opening.length, end: answer.length - sent[1].closing.length });
+    assert.deepEqual(read.originals.filter(({ source }) => source === 2).map(({ offset, text }) => [offset, text]),
+      [[0, sent[1].opening], [read.sources[1].omitted.end, sent[1].closing]]);
+    // A message the model saw in part cannot be replaced by the summary.
+    assert.ok(!(yield* app.handoff('a', ['a-1-assistant-item'])).some(({ coveredItemIds }) => coveredItemIds.includes('a-1-assistant-item')));
+    const turn = yield* app.say('a', 2);
+    yield* app.write([{ ...turn.edited, id: 'edit-long', runId: 'a-1', payload: { ...turn.edited.payload, id: 'a-1-assistant', runId: 'a-1', role: 'assistant', text: answer.replace('batch', 'BATCH') } }]);
+    assert.deepEqual(yield* app.read('a', { id }), { state: 'source-changed' });
+  }));
+});
+
+test('a cut stays inside the byte limit and never splits a character', () => {
+  const { halveSummarySources, promptMessage, selectSummarySources, visibleParts } = selection;
+  const source = (role, ordinal, text) => {
+    const fields = { messageId: 'm' + ordinal, itemId: 'i' + ordinal, runId: 'r', nodeId: null, ordinal, role, digest: digest(text), end: text.length };
+    return { citation: { key: citationKey(fields), ...fields }, text };
+  };
+  const long = '🌱"é漢\n'.repeat(900);
+  const all = [source('user', 1, long), source('user', 2, 'Use cents.'), source('agent', 3, long), source('assistant', 4, 'a' + long)];
+  for (let budget = 2_000; budget < 2_040; budget++) {
+    const selected = selectSummarySources(all, budget);
+    for (const sources of [selected, halveSummarySources(selected)]) {
+      const limit = sources === selected ? budget : budget / 2;
+      assert.ok(bytesOf(sources.map((item, index) => promptMessage(item, index + 1))) <= limit + 1);
+      for (const { citation: { key, ...fields }, text } of sources) {
+        const parts = visibleParts({ citation: fields, text });
+        assert.equal(key, citationKey(fields));
+        assert.ok(parts.every(part => part.text.isWellFormed() && text.startsWith(part.text, part.offset)));
+        assert.equal(parts.at(-1).offset + parts.at(-1).text.length, text.length);
+      }
+    }
+  }
+  // There is nothing to gain from cutting short messages.
+  const short = [source('user', 1, 'Cents?'), source('assistant', 2, 'Yes. Open: refunds.')];
+  assert.deepEqual(halveSummarySources(short), short);
+});
+
+test('the model is told how many messages were left out', options, async t => {
+  const app = await projectSummaryHost(t, 'project-left-out', { answer: failing('deadline') });
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a');
+    yield* app.on();
+    yield* app.say('a', 1, { replies: [{ text: 'The replay of one batch went well. '.repeat(300).trim() }, { text: 'Use cents. '.repeat(100).trim() }, { text: longAnswer }] });
+    yield* app.settle;
+    assert.deepEqual(app.requests.map(request => messagesOf(request).length), [3, 2]);
+    assert.match(app.requests[0].prompt, /1 more message was left out between/);
+    assert.match(app.requests[1].prompt, /2 more messages were left out between/);
+    assert.equal(record(app, 'a-1').leftOut, undefined);
+  }));
+});
+
 test('a request that timed out before it was sent is tried again with all of the text', options, async t => {
   const early = () => Effect.fail(new TextGenerationError({ operation: 'generateFeature', detail: 'slow start', cause: new FeatureGenerationError({ code: 'deadline', retryable: false }) }));
   const answers = [];
   const app = await projectSummaryHost(t, 'project-slow-start', { answer: request => answers.shift()(request) });
-  const lengths = () => app.requests.splice(0).map(request => messagesOf(request)[0].text.length);
+  const lengths = () => app.requests.splice(0).map(request => shown(messagesOf(request)[0]).length);
   const whole = longQuestion.length;
-  const half = Math.ceil(whole / 2);
   await app.run(Effect.gen(function* () {
     yield* app.start('a');
     yield* app.on();
@@ -410,7 +489,9 @@ test('a request that timed out before it was sent is tried again with all of the
     });
     assert.deepEqual(yield* turn(1, early, scripted()), [[whole, whole], 'published', 1]);
     // At most two requests are paid for, however often the start is slow.
-    assert.deepEqual(yield* turn(2, early, failing('deadline'), early, failing('deadline')), [[whole, whole, half, half], 'skipped', 3]);
+    const [[first, second, half, again], ...outcome] = yield* turn(2, early, failing('deadline'), early, failing('deadline'));
+    assert.deepEqual([first, second, again, ...outcome], [whole, whole, half, 'skipped', 3]);
+    assert.ok(half < whole);
     // A start that is always too slow ends as well, without a paid request.
     assert.deepEqual(yield* turn(3, early, early), [[whole, whole], 'skipped', 3]);
     assert.equal(record(app, 'a-3').reason, 'too-slow');
@@ -466,13 +547,19 @@ test('agents in any thread search, list, read and expand to the original text', 
       assert.ok(pages < 40);
       const page = yield* app.read('b', { id, ...next, maxChars: 701 });
       for (const { source, offset, text } of page.originals) {
-        assert.equal(offset, texts[source - 1].length);
+        const { omitted } = described.sources[source - 1];
+        const read = texts[source - 1].length;
+        assert.equal(offset, omitted && read >= omitted.start ? read + omitted.end - omitted.start : read);
         texts[source - 1] += text;
       }
       next = page.next;
     }
     assert.equal(texts[0], longQuestion);
-    assert.equal(texts[1], long.slice(0, described.sources[1].characters));
+    const { omitted, characters } = described.sources[1];
+    assert.equal(texts[1], long.slice(0, omitted.start) + long.slice(omitted.end));
+    assert.equal(characters, texts[1].length);
+    // An offset inside the gap goes on where the model did.
+    assert.equal((yield* app.read('b', { id, source: 2, offset: omitted.start + 5, maxChars: 50 })).originals[0].offset, omitted.end);
     assert.ok(texts[1].length > 5_000 && texts[1].isWellFormed());
     assert.equal(app.requests.length, sent, 'reading never starts a model');
 

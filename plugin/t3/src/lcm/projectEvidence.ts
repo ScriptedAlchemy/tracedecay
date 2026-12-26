@@ -12,7 +12,7 @@ const decodeRun = Schema.decodeUnknownEffect(Schema.fromJsonString(Orchestration
 const decodeMessage = Schema.decodeUnknownEffect(Schema.fromJsonString(OrchestrationV2ConversationMessageJson));
 type Cited = Pick<typeof ProjectSummaryRecord.Type, 'runId' | 'threadId' | 'completedAt' | 'sources'>;
 /**
- * The text that each summary was written from, as T3 holds it now, with the length of the whole message.
+ * The whole messages that each summary cites, as T3 holds them now. The citations tell which parts the model saw.
  * Null for a summary if a cited message or its turn changed or is gone. All of them must come from the
  * thread that `evidence` reads. The records come in batches and nothing else of the thread is read.
  */
@@ -33,7 +33,7 @@ export const readCited = Effect.fn('TraceDecay.readCitedMessages')(function* (
       const { text } = message;
       if (message.id !== source.messageId || message.runId !== runId || message.threadId !== threadId || message.streaming ||
           digest(text) !== source.digest || !isRetainableMessage(text)) return null;
-      texts.push({ text: text.slice(0, source.end), characters: text.length,
+      texts.push({ text,
         // Attachments and added context never reach the model.
         textOnly: !message.attachments.length && message.context === undefined });
     }

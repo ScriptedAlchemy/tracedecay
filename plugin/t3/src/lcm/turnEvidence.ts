@@ -31,13 +31,14 @@ const stale = () => new FeatureEvidenceError({ reason: 'stale' });
 
 type Item = typeof OrchestrationV2TurnItemJson.Type;
 type MessageItem = Extract<Item, { type: 'user_message' | 'assistant_message' }>;
+/** A citation with the whole text of its message, also when the model was given only parts of it. */
 export type Source = { readonly citation: typeof SummaryCitation.Type; readonly text: string };
 type Row = FeatureEvidencePage['items'][number];
 
 export const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 type CitationFields = Omit<Source['citation'], 'key'>;
-export const citationKey = ({ messageId, itemId, runId, nodeId, ordinal, role, digest: textDigest, end }: CitationFields) =>
-  digest([messageId, itemId, runId, nodeId, ordinal, role, textDigest, end]);
+export const citationKey = ({ messageId, itemId, runId, nodeId, ordinal, role, digest: textDigest, end, tailStart }: CitationFields) =>
+  digest([messageId, itemId, runId, nodeId, ordinal, role, textDigest, end, ...(tailStart === undefined ? [] : [tailStart])]);
 export const scopeKey = ({ environmentId, projectId, threadId }: PluginOperationScope) =>
   digest([environmentId, projectId, threadId]);
 export const workspaceFor = Effect.fn('TraceDecay.summaryWorkspaceFor')(function* (scope: PluginOperationScope) {
