@@ -7,7 +7,7 @@ use tracedecay_code_index::provider::GenerationTestAttributionJoinReadPort;
 use tracedecay_code_index::test_attribution::{GenerationTestJoinV1, TestAttributionOccurrenceV1};
 use tracedecay_domain::RelationEdgeKindV1;
 
-use super::{ActiveControl, SharedPublicationStore, config, request_with_source};
+use super::{ActiveControl, config, request_with_source};
 
 #[test]
 fn indexed_test_traversal_preserves_complete_authority_and_digest() {
@@ -28,10 +28,10 @@ fn indexed_test_traversal_preserves_complete_authority_and_digest() {
         writeln!(source, "#[test] fn shared_{test}() {{ node_0(); }}").unwrap();
     }
     source.push_str("#[test] fn self_cycle() { self_cycle(); }\n#[test] fn isolated() {}\n");
-    let store = SharedPublicationStore::default();
-    let mut owner = CodeIndexProductionOwnerV1::new(config(), store.clone()).unwrap();
+
+    let owner = CodeIndexProductionOwnerV1::new(config()).unwrap();
     let published = owner
-        .build_and_publish(
+        .build(
             request_with_source(
                 "file.attribution.equivalence",
                 1_100_000,
@@ -39,10 +39,11 @@ fn indexed_test_traversal_preserves_complete_authority_and_digest() {
                 "tree.attribution.equivalence",
                 &source,
             ),
+            None,
             &ActiveControl,
         )
         .unwrap();
-    let generation = store.generation(&published);
+    let generation = published;
     let authority = generation
         .prepare_test_attribution(
             &tracedecay_code_index::production::UninterruptibleCodeIndexControlV1,

@@ -894,6 +894,18 @@ test('rankBatch lowercases uppercase Greek sigma without folding final sigma', a
   assert.ok(finalSigma.scoreMillionths < exact.scoreMillionths);
 });
 
+test('partial paths have the same order across repository identities', async t => {
+  const files = ['z.rs', 'b.rs', 'a.rs', 'd.rs'].map(path => ({
+    path, source: 'fn broken(v: V) { v.(ok()); } fn ok() {}',
+  }));
+  for (const project of ['standalone', 'companion']) {
+    const engine = new CodeEngine(project, 'workspace');
+    t.after(() => engine.close());
+    const indexed = await engine.index(files);
+    assert.deepEqual(indexed.partialPaths, ['a.rs', 'b.rs', 'd.rs', 'z.rs']);
+  }
+});
+
 test('partial extraction paths survive reuse and clear after a repair', async t => {
   const engine = new CodeEngine('partial-paths', 'workspace');
   t.after(() => engine.close());

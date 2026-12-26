@@ -12,7 +12,7 @@ use tracedecay_domain::{EdgeAuthorityV1, RelationEdgeKindV1, SymbolOccurrenceId}
 
 use crate::{
     cross_file_import_calls::publish_fixture_tree,
-    support::{PartitionedSealV1, file_dependents, unbound_calls_naming},
+    support::{file_dependents, unbound_calls_naming},
 };
 
 const FIXTURE_ROOT: &str = "../tracedecay-code-extraction/fixtures/typescript-monorepo";
@@ -327,18 +327,8 @@ fn file_dependents_list_every_importing_file_and_disclose_unbound_imports() {
 }
 
 #[test]
-fn sealed_replay_recomputes_identical_typescript_edges() {
+fn typescript_unresolved_calls_are_reported() {
     let generation = published_fixture();
-    let restored = PartitionedSealV1::of(&generation).restored();
-    assert_eq!(restored.edges(), generation.edges());
-    assert_eq!(
-        restored
-            .unresolved_import_calls()
-            .expect("canonical import calls resolve"),
-        generation
-            .unresolved_import_calls()
-            .expect("canonical import calls resolve")
-    );
     let mut unresolved = generation
         .unresolved_import_calls()
         .expect("canonical import calls resolve")

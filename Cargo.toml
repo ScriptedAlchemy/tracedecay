@@ -24,7 +24,6 @@ version = "1.0.0-beta.149"
 [workspace.dependencies]
 schemars = "1.2.1"
 criterion = "0.8"
-flate2 = "1"
 hex = "0.4"
 libc = "0.2"
 rayon = "1"

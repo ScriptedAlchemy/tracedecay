@@ -15,7 +15,7 @@ use rayon::prelude::*;
 use thiserror::Error;
 use tracedecay_domain::{
     ChangedCodeChunkSetV1, ChangedCodeChunkV1, CodeGenerationId, CodeSearchChunkId,
-    CodeSearchChunkV1, FileOccurrenceId,
+    CodeSearchChunkV1, FileOccurrenceId, ManifestDigest,
 };
 
 use super::chunks::{ChunkingFailureV1, CodeFileChunksV1};
@@ -138,6 +138,30 @@ pub fn plan_chunk_increment(
     prior: Option<&GenerationChunkManifestV1>,
     current: &GenerationChunkManifestV1,
 ) -> Result<ChangedCodeChunkSetV1, ChunkIncrementErrorV1> {
+    plan_increment(prior, current, None)
+}
+
+/// A published parent already authenticates the reused partition. Keep its
+/// complement compact even when an edit leaves nearly every chunk unchanged.
+pub(crate) fn plan_shared_increment(
+    prior: Option<(&GenerationChunkManifestV1, &ManifestDigest)>,
+    shared_files: u64,
+    current: &GenerationChunkManifestV1,
+) -> Result<ChangedCodeChunkSetV1, ChunkIncrementErrorV1> {
+    plan_increment(
+        prior.map(|(chunks, _)| chunks),
+        current,
+        prior
+            .filter(|_| shared_files > 0)
+            .map(|(_, digest)| (digest, shared_files)),
+    )
+}
+
+fn plan_increment(
+    prior: Option<&GenerationChunkManifestV1>,
+    current: &GenerationChunkManifestV1,
+    sharing: Option<(&ManifestDigest, u64)>,
+) -> Result<ChangedCodeChunkSetV1, ChunkIncrementErrorV1> {
     if prior.is_some_and(|prior| prior.generation_id == current.generation_id) {
         return Err(ChunkIncrementErrorV1::SameGeneration);
     }
@@ -150,6 +174,8 @@ pub fn plan_chunk_increment(
         .peekable();
     let mut added_or_changed = Vec::new();
     let mut reused_pairs = Vec::new();
+
+    let mut reused = 0_u64;
     let mut deleted = Vec::new();
     for chunk in &current.chunks {
         while let Some(removed) = previous.next_if(|prior| prior.id < chunk.id) {
@@ -161,13 +187,17 @@ pub fn plan_chunk_increment(
         }
         let prior_digest = previous
             .next_if(|prior| prior.id == chunk.id)
-            .map(|prior| prior.content_digest.clone());
-        if prior_digest.as_ref() == Some(&chunk.content_digest) {
+            .map(|prior| &prior.content_digest);
+        if prior_digest == Some(&chunk.content_digest) {
+            reused += 1;
+            if sharing.is_some() {
+                continue;
+            }
             reused_pairs.push((chunk.id.clone(), chunk.content_digest.clone()));
         } else {
             added_or_changed.push(ChangedCodeChunkV1 {
                 chunk_id: chunk.id.clone(),
-                prior_digest,
+                prior_digest: prior_digest.cloned(),
                 current_digest: Some(chunk.content_digest.clone()),
             });
         }
@@ -178,12 +208,21 @@ pub fn plan_chunk_increment(
         current_digest: None,
     }));
 
-    let (reused_count, reused_digest) = ChangedCodeChunkSetV1::seal_reused_partition(&reused_pairs)
-        .map_err(|error| {
-            ChunkIncrementErrorV1::NonCanonical(crate::noncanonical::noncanonical_from_domain(
-                error,
-            ))
-        })?;
+    let (reused_count, reused_digest) = match (prior, sharing) {
+        (Some(parent), Some((digest, shared_files))) => {
+            ChangedCodeChunkSetV1::seal_arc_shared_reused_partition(
+                digest,
+                &parent.generation_id,
+                &current.generation_id,
+                reused,
+                shared_files,
+            )
+        }
+        _ => ChangedCodeChunkSetV1::seal_reused_partition(&reused_pairs),
+    }
+    .map_err(|error| {
+        ChunkIncrementErrorV1::NonCanonical(crate::noncanonical::noncanonical_from_domain(error))
+    })?;
     let mut changes = ChangedCodeChunkSetV1 {
         from_generation: prior.map(|manifest| manifest.generation_id.clone()),
         to_generation: current.generation_id.clone(),

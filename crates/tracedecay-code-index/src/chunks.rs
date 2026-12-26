@@ -257,26 +257,6 @@ impl ExactExtractionAuthorityV1 {
             .collect()
     }
 
-    /// Reconstruct parser-backed exact admission from a sealed file artifact.
-    ///
-    /// The durable generation decoder validates the complete extraction,
-    /// chunk, manifest, receipt, and capability graph before exposing this
-    /// authority. Recomputing digests here avoids persisting forgeable
-    /// authority internals; the sealed rows themselves are then admitted by
-    /// allocation identity (see [`MintedChunkAuthorityV1`]), so the mint is
-    /// the one digest pass a restored file pays.
-    ///
-    /// ```compile_fail
-    /// use tracedecay_code_index::chunks::ExactExtractionAuthorityV1;
-    ///
-    /// let sealed_chunks = todo!();
-    /// let _forged = ExactExtractionAuthorityV1::restore(sealed_chunks);
-    /// ```
-    pub(crate) fn restore(chunks: &CodeFileChunksV1) -> Result<Self, ChunkingFailureV1> {
-        chunks.validate()?;
-        Ok(Self::mint(&chunks.chunks))
-    }
-
     fn validate_chunk(&self, chunk: &Arc<CodeSearchChunkV1>) -> Result<(), ChunkingFailureV1> {
         chunk.validate().map_err(|error| {
             ChunkingFailureV1::NonCanonicalIdentity(crate::noncanonical::noncanonical_from_domain(
@@ -3367,7 +3347,7 @@ mod tests {
     #[test]
     fn admission_falls_back_to_the_digest_for_rows_it_did_not_mint() {
         let chunks = wide_chunks(48);
-        let authority = ExactExtractionAuthorityV1::restore(&chunks).expect("sealed authority");
+        let authority = ExactExtractionAuthorityV1::mint(&chunks.chunks);
 
         let copy = Arc::new((*chunks.chunks[5]).clone());
         assert!(!Arc::ptr_eq(&copy, &chunks.chunks[5]));
@@ -3402,13 +3382,13 @@ mod tests {
             .expect("digests outlive the minted allocations");
     }
 
-    /// A restored authority admits its own rows on allocation identity alone,
+    /// A minted authority admits its own rows on allocation identity alone,
     /// so a generation's worth of rows must come back without deriving one
     /// canonical digest.
     #[test]
     fn minting_derives_no_digest_until_an_admission_needs_one() {
         let chunks = wide_chunks(48);
-        let authority = ExactExtractionAuthorityV1::restore(&chunks).expect("sealed authority");
+        let authority = ExactExtractionAuthorityV1::mint(&chunks.chunks);
         authority
             .validate_all(&chunks.chunks)
             .expect("the minted rows are admitted");
@@ -3442,7 +3422,7 @@ mod tests {
         let chunks = wide_chunks(48);
         let reference = sequential_digest_reference(&chunks.chunks);
 
-        let authority = ExactExtractionAuthorityV1::restore(&chunks).expect("sealed authority");
+        let authority = ExactExtractionAuthorityV1::mint(&chunks.chunks);
         assert_eq!(
             authority.digests().expect("derived digests"),
             reference,

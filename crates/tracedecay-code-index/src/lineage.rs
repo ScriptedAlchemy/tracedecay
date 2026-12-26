@@ -44,39 +44,6 @@ pub struct SymbolLineageCandidateV1 {
     pub abstention: Option<LineageAbstentionV1>,
 }
 
-impl SymbolLineageCandidateV1 {
-    /// The candidate the resolver emits when `symbol` continues with the
-    /// same content from `prior_occurrence`, the prior occurrence of its
-    /// exact identity tuple. Sealed evidence leaves such rows implicit and
-    /// rebuilds them here.
-    pub(crate) fn exact_unchanged(
-        prior_generation: &CodeGenerationId,
-        current_generation: &CodeGenerationId,
-        prior_occurrence: &SymbolOccurrenceId,
-        symbol: &LineageSymbolRecordV1,
-    ) -> Result<Self, LineageResolutionErrorV1> {
-        let kind = LineageKindV1::Unchanged;
-        let method = LineageMethodV1::ExactIdentityTuple;
-        Ok(Self {
-            prior_occurrence: prior_occurrence.clone(),
-            current_occurrence: symbol.occurrence.clone(),
-            kind,
-            method,
-            evidence: evidence_from(
-                prior_generation,
-                current_generation,
-                symbol,
-                Some((prior_occurrence, &symbol.content_digest)),
-                kind,
-                method,
-            )?,
-            confidence: LineageConfidenceKindV1::Exact,
-            alternatives: Vec::new(),
-            abstention: None,
-        })
-    }
-}
-
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum LineageKindV1 {

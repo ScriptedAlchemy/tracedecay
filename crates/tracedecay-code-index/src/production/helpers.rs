@@ -143,47 +143,6 @@ pub(super) fn add_coverage(left: CoverageSummaryV1, right: CoverageSummaryV1) ->
             .saturating_add(right.ranges_unsupported),
     }
 }
-
-/// `parent`'s coverage for a successor over `snapshot` that replaces each
-/// file of `before` with its counterpart in `after`: coverage is a sum of
-/// the snapshot's rows and every file's extraction, so it moves by the
-/// replaced terms. A parent that does not contain the replaced terms is
-/// refused rather than clamped.
-pub(crate) fn successor_coverage<'a>(
-    parent: CoverageSummaryV1,
-    parent_snapshot: &CodeSnapshotV1,
-    snapshot: &CodeSnapshotV1,
-    before: impl Iterator<Item = &'a FileGenerationArtifactsV1>,
-    after: impl Iterator<Item = &'a FileGenerationArtifactsV1>,
-) -> Result<CoverageSummaryV1, CodeIndexProductionErrorV1> {
-    let subtract = |left: CoverageSummaryV1, right: CoverageSummaryV1| {
-        let field = |left: u64, right: u64| {
-            left.checked_sub(right).ok_or_else(|| {
-                CodeIndexProductionErrorV1::Contract(
-                    "sealed parent coverage does not contain the files its successor replaces"
-                        .to_owned(),
-                )
-            })
-        };
-        Ok::<_, CodeIndexProductionErrorV1>(CoverageSummaryV1 {
-            files_eligible: field(left.files_eligible, right.files_eligible)?,
-            files_excluded: field(left.files_excluded, right.files_excluded)?,
-            files_partial: field(left.files_partial, right.files_partial)?,
-            files_unsupported: field(left.files_unsupported, right.files_unsupported)?,
-            ranges_excluded: field(left.ranges_excluded, right.ranges_excluded)?,
-            ranges_unsupported: field(left.ranges_unsupported, right.ranges_unsupported)?,
-        })
-    };
-    let mut files = subtract(parent, snapshot_coverage(parent_snapshot))?;
-    for file in before {
-        files = subtract(files, file_coverage(file))?;
-    }
-    for file in after {
-        files = add_coverage(files, file_coverage(file));
-    }
-    Ok(add_coverage(snapshot_coverage(snapshot), files))
-}
-
 /// What a snapshot's rows contribute to coverage, before any file extracts.
 fn snapshot_coverage(snapshot: &CodeSnapshotV1) -> CoverageSummaryV1 {
     let mut coverage = CoverageSummaryV1::default();
@@ -308,13 +267,13 @@ pub(super) fn resolution_hash_capacity(entries: usize) -> usize {
     }
 }
 
-/// The cold staged route keeps one file's binder memo at a time and admits
+/// Resolution keeps one file's binder memo at a time and admits
 /// every retained output before growing or cloning it. The callback receives
-/// cumulative live bytes in addition to the caller's retained compact facts.
+/// cumulative live bytes in addition to the caller's retained files.
 pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
     files: &[T],
     retain_output: &mut dyn FnMut(u64) -> Result<(), CodeIndexProductionErrorV1>,
-    mut observe_file: Option<&mut dyn FnMut()>,
+    observe_file: &mut dyn FnMut() -> Result<(), CodeIndexProductionErrorV1>,
 ) -> Result<CrossFileResolutionV1, CodeIndexProductionErrorV1> {
     #[cfg(test)]
     SEAL_REFERENCE_RESOLUTIONS.with(|resolutions| resolutions.set(resolutions.get() + 1));
@@ -389,9 +348,7 @@ pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
         gaps.extend(file_gaps);
         // A real file's cross-reference decisions and their admitted output
         // are complete.
-        if let Some(observe) = observe_file.as_deref_mut() {
-            observe();
-        }
+        observe_file()?;
     }
     let mut has_go = false;
     for file in files {
@@ -482,43 +439,6 @@ pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
 /// The retained references a resolution pass decides: per file index, the
 /// indices of its references to decide, ascending.
 pub(crate) type ReferenceSelectionV1 = [(usize, Vec<usize>)];
-
-/// Resolve one bounded selected-file window against a reusable module
-/// context. The immutable binder and its rule helpers are the same as the
-/// ordinary whole-set pass; only scheduling and ownership differ.
-pub(super) fn resolve_selected_with_modules<T: ResolutionFileV1>(
-    files: &[T],
-    by_name: &dyn SymbolsByNameV1,
-    modules: &ResolutionModulesV1<'_, T>,
-    selection: &ReferenceSelectionV1,
-    charge: &mut dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), CodeIndexProductionErrorV1>,
-) -> Result<CrossFileResolutionV1, CodeIndexProductionErrorV1> {
-    let mut edges = Vec::new();
-    let mut gaps = Vec::new();
-    let mut ambiguous_name_drops = 0_u64;
-    for (index, picks) in selection {
-        let (file_edges, file_gaps, drops) = resolve_one_file_cross_file_references(
-            files,
-            by_name,
-            modules,
-            *index,
-            Some(picks),
-            charge,
-        )?;
-        reserve_resolution_vec(&mut edges, file_edges.len(), charge)?;
-        reserve_resolution_vec(&mut gaps, file_gaps.len(), charge)?;
-        edges.extend(file_edges);
-        gaps.extend(file_gaps);
-        ambiguous_name_drops = ambiguous_name_drops.saturating_add(drops);
-    }
-    edges.sort_by(edge_order);
-    edges.dedup();
-    Ok(CrossFileResolutionV1 {
-        edges,
-        gaps,
-        ambiguous_name_drops,
-    })
-}
 
 /// A resolution: the cross-file edges, and the references the seal cannot
 /// decide, each a disclosed gap: calls with more than one candidate, and, for

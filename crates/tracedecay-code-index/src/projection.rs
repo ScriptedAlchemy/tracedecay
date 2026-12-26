@@ -11,9 +11,8 @@ use std::sync::Arc;
 use serde::ser::{Serialize, SerializeSeq, Serializer};
 use thiserror::Error;
 use tracedecay_domain::{
-    CodeChunkProjectionReceiptV1, CodeGenerationId, ContentDigest, ManifestDigest,
-    ProjectionBatchReceiptV1, ProjectionBatchRequestV1, ProjectionKeyV1, ProjectionReplayReasonV1,
-    projection_publication_digest_for_receipts,
+    CodeChunkProjectionReceiptV1, CodeGenerationId, ManifestDigest, ProjectionBatchRequestV1,
+    ProjectionKeyV1, ProjectionReplayReasonV1, projection_publication_digest_for_receipts,
 };
 
 pub use super::receipts::{
@@ -27,13 +26,9 @@ use super::receipts::{applied_receipt, ordered_changes, validate_request, verify
 pub enum ProjectionPublicationErrorV1 {
     #[error(transparent)]
     Receipt(#[from] ProjectionReceiptErrorV1),
-    #[error("the complete receipt contains failed or skipped projection work")]
-    NotActivatable,
 }
 
-/// Verified publication capability. Canonical rows replay from the immutable
-/// request; only restored outputs that differ from the source need storage.
-/// Store-owned transactions, active pointers and activation remain external.
+/// Canonical receipt rows replay from the immutable request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectionPublicationHandoffV1 {
     state: Arc<ProjectionPublicationStateV1>,
@@ -43,7 +38,6 @@ pub struct ProjectionPublicationHandoffV1 {
 struct ProjectionPublicationStateV1 {
     request: ProjectionBatchRequestV1,
     publication_digest: ManifestDigest,
-    output_overrides: Vec<(usize, ContentDigest)>,
 }
 
 impl ProjectionPublicationHandoffV1 {
@@ -94,73 +88,23 @@ impl ProjectionPublicationHandoffV1 {
     fn rows(&self) -> ProjectionReceiptRowsV1<'_> {
         ProjectionReceiptRowsV1 {
             request: &self.state.request,
-            output_overrides: &self.state.output_overrides,
         }
-    }
-
-    pub(crate) fn output_overrides(&self) -> &[(usize, ContentDigest)] {
-        &self.state.output_overrides
     }
 
     pub(crate) fn shared_value_size(&self) -> usize {
         std::mem::size_of::<ProjectionPublicationStateV1>()
-    }
-
-    pub(crate) fn output_override_capacity(&self) -> usize {
-        self.state.output_overrides.capacity()
-    }
-
-    /// Durable evidence must pass the full canonical verifier before it can
-    /// be reduced. Applied outputs need not equal source content digests.
-    pub(crate) fn restore(
-        request: ProjectionBatchRequestV1,
-        receipt: ProjectionBatchReceiptV1,
-    ) -> Result<Self, ProjectionPublicationErrorV1> {
-        verify_batch_receipt(&request, &receipt)?;
-        if !batch_can_activate(&receipt) {
-            return Err(ProjectionPublicationErrorV1::NotActivatable);
-        }
-        // The verifier requires Applied for every activatable affected row:
-        // the Reused complement has no rows. An Applied upsert has an output;
-        // a deletion has none. Thus only nondefault upsert outputs need storage.
-        // A fresh vector also prevents in-place iterator collection from
-        // retaining the expanded receipt vector's much larger allocation.
-        let mut output_overrides = Vec::new();
-        for (index, row) in receipt.receipts.into_iter().enumerate() {
-            if let Some(output) = row.output_digest
-                && Some(&output) != row.current_chunk_digest.as_ref()
-            {
-                output_overrides.push((index, output));
-            }
-        }
-        Ok(Self {
-            state: Arc::new(ProjectionPublicationStateV1 {
-                request,
-                publication_digest: receipt.publication_digest,
-                output_overrides,
-            }),
-        })
     }
 }
 
 #[derive(Clone, Copy)]
 struct ProjectionReceiptRowsV1<'a> {
     request: &'a ProjectionBatchRequestV1,
-    output_overrides: &'a [(usize, ContentDigest)],
 }
 
 impl<'a> ProjectionReceiptRowsV1<'a> {
     fn iter(self) -> impl Iterator<Item = CodeChunkProjectionReceiptV1> + Clone + 'a {
-        let mut overrides = self.output_overrides.iter().peekable();
         ordered_changes(&self.request.changes)
-            .enumerate()
-            .map(move |(index, change)| {
-                let mut receipt = applied_receipt(self.request, change);
-                if let Some((_, digest)) = overrides.next_if(|(position, _)| *position == index) {
-                    receipt.output_digest = Some(digest.clone());
-                }
-                receipt
-            })
+            .map(move |change| applied_receipt(self.request, change))
     }
 }
 
@@ -188,10 +132,7 @@ pub fn project_for_publication(
 ) -> Result<ProjectionPublicationHandoffV1, ProjectionPublicationErrorV1> {
     validate_request(&request)?;
     validate_projection_key_replay(&request)?;
-    let rows = ProjectionReceiptRowsV1 {
-        request: &request,
-        output_overrides: &[],
-    };
+    let rows = ProjectionReceiptRowsV1 { request: &request };
     verify_receipt_rows(&request, rows.iter())?;
     let publication_digest = projection_publication_digest_for_receipts(
         &request.target_projection_key,
@@ -206,7 +147,6 @@ pub fn project_for_publication(
         state: Arc::new(ProjectionPublicationStateV1 {
             request,
             publication_digest,
-            output_overrides: Vec::new(),
         }),
     })
 }

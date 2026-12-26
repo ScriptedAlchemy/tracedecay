@@ -1,241 +1,37 @@
 use std::{
-    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
-    io::Read,
+    sync::Arc,
     sync::atomic::{AtomicUsize, Ordering},
-    sync::{Arc, Mutex},
     time::Duration,
 };
 use tracedecay_process_resources::resident_memory::{
-    ProcessResidentMemoryV1, ResidentMemoryOperationV1, detected_process_resident_memory_limit_v1,
+    ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
 };
 
 use sha2::{Digest, Sha256};
 use tracedecay_code_extraction::incremental::ParseLimits;
 use tracedecay_code_index::{
-    capabilities::expected_seal_digest,
     chunks::content_digest,
     production::{
-        CodeIndexAtomicPublicationPort, CodeIndexBuildRequestV1, CodeIndexCapturedFileV1,
-        CodeIndexExecutionControlV1, CodeIndexGenerationScopeV1, CodeIndexInterruptionV1,
-        CodeIndexPreparationPort, CodeIndexProductionConfigV1, CodeIndexProductionErrorV1,
-        CodeIndexProductionOwnerV1, CodeIndexPublicationStoreErrorV1, CodeIndexPublishedBuildV1,
-        CodeIndexPublishedGenerationV1, CodeIndexRepositoryParseIdentityV1,
-        CodeIndexSealedGenerationV1, CodeIndexSealedPublicationV1, MemoryCodeIndexPreparationV1,
-        MemorySealedPublicationStoreV1, SEALED_GENERATION_FORMAT_REVISION_V1,
-        SealedGenerationContentRosterV1, SealedGenerationPackLayoutV1,
-        SealedGenerationPackReadFactoryV1, SealedGenerationSegmentIdentityV1,
-        SealedGenerationSegmentPublicationV1, SealedGenerationSegmentReadV1, SealedSegmentReaderV1,
-        SharedDecodedContentPoolV1, SharedPhysicalCodeArtifactPoolV1,
+        CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexExecutionControlV1,
+        CodeIndexInterruptionV1, CodeIndexProductionConfigV1, CodeIndexProductionErrorV1,
+        CodeIndexProductionOwnerV1, CodeIndexPublishedGenerationV1,
+        CodeIndexRepositoryParseIdentityV1,
     },
     provider::GenerationTestAttributionJoinReadPort,
     retained_parse::{RetainedParsePoolLimits, SharedRetainedParsePool},
 };
 use tracedecay_domain::{
-    ChunkerRevision, CodeGenerationId, CodeGenerationManifestV1, CodeSearchChunkGrainV1,
-    CodeSnapshotFileV1, CodeSnapshotV1, CommitId, EdgeAuthorityV1, ExtractorRevision,
-    FileOccurrenceId, LanguageId, ManifestDigest, ProjectId, ProjectionKeyV1, ProjectionKindV1,
-    ProviderEvaluationStateV1, RefId, RelationEdgeKindV1, RepositoryDirtyStateV1, RepositoryId,
-    SnapshotFileDispositionV1, SymbolOccurrenceId, TestAttributionEvidenceClassV1, TreeId,
-    UtcMicros, WorktreeId,
+    ChunkerRevision, CodeSearchChunkGrainV1, CodeSnapshotFileV1, CodeSnapshotV1, CommitId,
+    EdgeAuthorityV1, FileOccurrenceId, LanguageId, ManifestDigest, ProjectId, ProjectionKeyV1,
+    ProjectionKindV1, ProviderEvaluationStateV1, RefId, RelationEdgeKindV1, RepositoryDirtyStateV1,
+    RepositoryId, SnapshotFileDispositionV1, SymbolOccurrenceId, TestAttributionEvidenceClassV1,
+    TreeId, UtcMicros, WorktreeId,
 };
 
-use crate::support::{
-    PartitionedSealV1, RUST_SOURCE, cold_generation, id, memory_operation, read_pack_bytes,
-    reseal_manifest,
-};
-
+use crate::support::{RUST_SOURCE, id};
 mod attribution_equivalence;
 mod parallel_equivalence;
-
-#[derive(Clone, Default)]
-pub(super) struct SharedPublicationStore {
-    sealed: MemorySealedPublicationStoreV1,
-}
-
-impl SharedPublicationStore {
-    fn scope_count(&self) -> usize {
-        self.sealed.active_scopes()
-    }
-
-    fn shares_repository_store(&self, other: &Self) -> bool {
-        self.sealed.shares_state_with(&other.sealed)
-    }
-
-    /// The generation `published` sealed, decoded whole from this store.
-    pub(super) fn generation(
-        &self,
-        published: &CodeIndexPublishedBuildV1,
-    ) -> Arc<CodeIndexPublishedGenerationV1> {
-        cold_generation(published)
-    }
-}
-
-impl CodeIndexAtomicPublicationPort for SharedPublicationStore {
-    type Preparation = MemoryCodeIndexPreparationV1;
-
-    fn load_active(
-        &self,
-        scope: &CodeIndexGenerationScopeV1,
-    ) -> Result<Option<CodeIndexSealedGenerationV1>, CodeIndexPublicationStoreErrorV1> {
-        self.sealed.load_active(scope)
-    }
-
-    fn commit(
-        &mut self,
-        preparation: &mut Self::Preparation,
-        publication: &CodeIndexSealedPublicationV1,
-    ) -> Result<Arc<[u8]>, CodeIndexPublicationStoreErrorV1> {
-        self.sealed.commit(preparation, publication)
-    }
-
-    fn prepare(
-        &mut self,
-        scope: &CodeIndexGenerationScopeV1,
-        expected_active_generation: Option<&CodeGenerationId>,
-        operation: &ResidentMemoryOperationV1,
-    ) -> Result<Self::Preparation, CodeIndexPublicationStoreErrorV1> {
-        self.sealed
-            .prepare(scope, expected_active_generation, operation)
-    }
-}
-
-/// Models the mispartitioned publication stores the production owner must
-/// refuse: one physical active pointer that ignores the requested scope, so
-/// the generation sealed for one branch/worktree is answered for every scope.
-#[derive(Clone, Default)]
-struct PartialKeyPublicationStore {
-    sealed: MemorySealedPublicationStoreV1,
-    pointer: Arc<Mutex<Option<CodeIndexGenerationScopeV1>>>,
-}
-
-impl PartialKeyPublicationStore {
-    fn incumbent(
-        &self,
-        pointer: Option<&CodeIndexGenerationScopeV1>,
-    ) -> Result<Option<CodeGenerationId>, CodeIndexPublicationStoreErrorV1> {
-        let Some(scope) = pointer else {
-            return Ok(None);
-        };
-        let active = self.sealed.load_active(scope)?.ok_or_else(|| {
-            CodeIndexPublicationStoreErrorV1::Unavailable(
-                "fixture slot names an absent canonical generation".to_owned(),
-            )
-        })?;
-        let metadata = active
-            .metadata()
-            .map_err(|error| CodeIndexPublicationStoreErrorV1::Unavailable(error.to_string()))?;
-        Ok(Some(metadata.manifest().generation_id.clone()))
-    }
-}
-
-struct PartialKeyPreparation {
-    inner: MemoryCodeIndexPreparationV1,
-    scope: CodeIndexGenerationScopeV1,
-    expected: Option<CodeGenerationId>,
-}
-
-impl CodeIndexPreparationPort for PartialKeyPreparation {
-    fn bind_parent(
-        &mut self,
-        parent: &CodeIndexSealedGenerationV1,
-    ) -> Result<(), CodeIndexPublicationStoreErrorV1> {
-        self.inner.bind_parent(parent)
-    }
-
-    fn write_segment(
-        &mut self,
-        publication: SealedGenerationSegmentPublicationV1<'_>,
-    ) -> Result<(), CodeIndexPublicationStoreErrorV1> {
-        self.inner.write_segment(publication)
-    }
-
-    fn segment_reader(&self) -> Arc<SealedSegmentReaderV1> {
-        self.inner.segment_reader()
-    }
-
-    fn finalize_content_pack(
-        &mut self,
-        segments: &[SealedGenerationSegmentIdentityV1],
-    ) -> Result<SealedGenerationContentRosterV1, CodeIndexPublicationStoreErrorV1> {
-        self.inner.finalize_content_pack(segments)
-    }
-
-    fn pack_reader(&self) -> Arc<SealedSegmentReaderV1> {
-        self.inner.pack_reader()
-    }
-
-    fn read_pass_factory(&self) -> Arc<SealedGenerationPackReadFactoryV1> {
-        self.inner.read_pass_factory()
-    }
-
-    fn abort(self) -> Result<(), CodeIndexPublicationStoreErrorV1> {
-        self.inner.abort()
-    }
-}
-
-impl CodeIndexAtomicPublicationPort for PartialKeyPublicationStore {
-    type Preparation = PartialKeyPreparation;
-
-    fn load_active(
-        &self,
-        _scope: &CodeIndexGenerationScopeV1,
-    ) -> Result<Option<CodeIndexSealedGenerationV1>, CodeIndexPublicationStoreErrorV1> {
-        let pointer = self.pointer.lock().expect("publication lock").clone();
-        match pointer {
-            Some(scope) => self.sealed.load_active(&scope),
-            None => Ok(None),
-        }
-    }
-
-    fn commit(
-        &mut self,
-        preparation: &mut Self::Preparation,
-        publication: &CodeIndexSealedPublicationV1,
-    ) -> Result<Arc<[u8]>, CodeIndexPublicationStoreErrorV1> {
-        let mut pointer = self.pointer.lock().expect("publication lock");
-        if self.incumbent(pointer.as_ref())?.as_ref() != preparation.expected.as_ref() {
-            return Err(CodeIndexPublicationStoreErrorV1::CompareAndSwap);
-        }
-        let manifest = self.sealed.commit(&mut preparation.inner, publication)?;
-        *pointer = Some(preparation.scope.clone());
-        Ok(manifest)
-    }
-
-    fn prepare(
-        &mut self,
-        scope: &CodeIndexGenerationScopeV1,
-        expected_active_generation: Option<&CodeGenerationId>,
-        operation: &ResidentMemoryOperationV1,
-    ) -> Result<Self::Preparation, CodeIndexPublicationStoreErrorV1> {
-        let pointer = self.pointer.lock().expect("publication lock");
-        if self.incumbent(pointer.as_ref())?.as_ref() != expected_active_generation {
-            return Err(CodeIndexPublicationStoreErrorV1::CompareAndSwap);
-        }
-        // The faulty selector has one slot, but its storage still binds every
-        // preparation to the exact requested full scope. A label move fences
-        // the old slot above and the destination's canonical incumbent here.
-        let destination = self
-            .sealed
-            .load_active(scope)?
-            .map(|active| {
-                active
-                    .metadata()
-                    .map(|metadata| metadata.manifest().generation_id.clone())
-            })
-            .transpose()
-            .map_err(|error| CodeIndexPublicationStoreErrorV1::Unavailable(error.to_string()))?;
-        let inner = self
-            .sealed
-            .prepare(scope, destination.as_ref(), operation)?;
-        Ok(PartialKeyPreparation {
-            inner,
-            scope: scope.clone(),
-            expected: expected_active_generation.cloned(),
-        })
-    }
-}
-
 pub(super) struct ActiveControl;
 
 impl CodeIndexExecutionControlV1 for ActiveControl {
@@ -282,11 +78,8 @@ pub(super) fn config() -> CodeIndexProductionConfigV1 {
     }
 }
 
-/// A production owner over a fresh in-memory publication store that applies
-/// every projection batch.
-pub(super) fn applying_owner() -> CodeIndexProductionOwnerV1<SharedPublicationStore> {
-    CodeIndexProductionOwnerV1::new(config(), SharedPublicationStore::default())
-        .expect("production owner")
+pub(super) fn applying_owner() -> CodeIndexProductionOwnerV1 {
+    CodeIndexProductionOwnerV1::new(config()).expect("production owner")
 }
 
 fn projection_key() -> ProjectionKeyV1 {
@@ -493,9 +286,9 @@ fn cross_file_edges_require_path_binding_evidence() {
     request.snapshot.content_identity = content_digest(&identity.finalize());
 
     let generation = applying_owner()
-        .build_and_publish(request, &ActiveControl)
+        .build(request, None, &ActiveControl)
         .expect("generation publishes");
-    let generation = cold_generation(&generation);
+
     let occurrence = |qualified_name: &str| {
         generation
             .symbols()
@@ -640,10 +433,9 @@ fn cross_file_edges_require_path_binding_evidence() {
 /// sealed parent rather than a cold rebuild.
 #[test]
 fn production_increment_reuses_retained_tree_and_reports_bounded_parse_work() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let build = |owner: &mut CodeIndexProductionOwnerV1<SharedPublicationStore>,
+    let owner = CodeIndexProductionOwnerV1::new(config()).expect("production owner");
+    let build = |prior: Option<&CodeIndexPublishedGenerationV1>,
+                 owner: &CodeIndexProductionOwnerV1,
                  ordinal: i64,
                  edited: u32| {
         let occurrence = format!("file.retained.{ordinal}");
@@ -652,31 +444,32 @@ fn production_increment_reuses_retained_tree_and_reports_bounded_parse_work() {
         sources.push((&occurrence, "src/lib.rs", &source));
         sources.sort_by_key(|&(_, path, _)| path);
         owner
-            .build_and_publish(
-                partitioned_request(
+            .build(
+                rust_request(
                     &sources,
                     BTreeSet::from(["src/lib.rs".to_owned()]),
                     1_000_000 + ordinal * 100_000,
                 ),
+                prior,
                 &ActiveControl,
             )
-            .expect("generation");
+            .expect("generation")
     };
     let fillers = SPARSE_FILLERS.len() as u64;
-    build(&mut owner, 1, 2);
+    let first = build(None, &owner, 1, 2);
     let cold = owner.retained_parse_stats();
     assert_eq!(cold.initial_parses, fillers + 1);
     assert_eq!(cold.full_extractions, fillers + 1);
     assert_eq!(cold.retained_documents, 0);
 
-    build(&mut owner, 2, 20);
+    let second = build(Some(&first), &owner, 2, 20);
     let first_increment = owner.retained_parse_stats();
     assert_eq!(first_increment.initial_parses, fillers + 2);
     assert_eq!(first_increment.incremental_parses, 0);
     assert_eq!(first_increment.full_extractions, fillers + 2);
     assert_eq!(first_increment.retained_documents, 1);
 
-    build(&mut owner, 3, 200);
+    build(Some(&second), &owner, 3, 200);
     let stats = owner.retained_parse_stats();
     assert_eq!(stats.initial_parses, fillers + 2);
     assert_eq!(stats.incremental_parses, 1);
@@ -689,242 +482,36 @@ fn production_increment_reuses_retained_tree_and_reports_bounded_parse_work() {
     assert!(stats.extracted_bytes - first_increment.extracted_bytes < 120);
 }
 
-/// An unchanged file is carried by its sealed descriptor, including after
-/// restore. An incremental build must neither parse nor extract it.
 #[test]
-fn unchanged_increment_does_not_reextract_carried_files() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-
-    owner
-        .build_and_publish(request("file.carry.1", 1_100_000), &ActiveControl)
-        .expect("first generation");
-    let after_first = owner.retained_parse_stats();
-    assert_eq!(after_first.full_extractions, 1);
-    assert_eq!(after_first.initial_parses, 1);
-    assert_eq!(after_first.incremental_parses, 0);
-    assert_eq!(after_first.incremental_extractions, 0);
-    assert_eq!(after_first.noop_parses, 0);
-
-    owner
-        .build_and_publish(request("file.carry.1", 1_200_000), &ActiveControl)
-        .expect("unchanged increment");
-    let after_second = owner.retained_parse_stats();
-
+fn unchanged_increment_shares_chunks_and_survives_interruption() {
+    let owner = applying_owner();
+    let first = owner
+        .build(request("file.carry.1", 1_100_000), None, &ActiveControl)
+        .unwrap();
+    let mut next = request("file.carry.1", 1_200_000);
+    next.captured_files.clear();
+    for (control, reason) in [
+        (
+            &CancelledControl as &dyn CodeIndexExecutionControlV1,
+            CodeIndexInterruptionV1::Cancelled,
+        ),
+        (&ExpiredControl, CodeIndexInterruptionV1::DeadlineExceeded),
+    ] {
+        assert!(
+            matches!(owner.build(next.clone(),Some(&first),control),Err(CodeIndexProductionErrorV1::Interrupted(r)) if r==reason)
+        );
+    }
+    let second = owner.build(next, Some(&first), &ActiveControl).unwrap();
+    assert!(!first.chunks().chunks().is_empty());
     assert_eq!(
-        after_second.full_extractions, after_first.full_extractions,
-        "carry-forward rematerialize must not fall back to full re-extract"
+        first.chunks().chunks().len(),
+        second.chunks().chunks().len()
     );
-    assert_eq!(
-        after_second.incremental_extractions, after_first.incremental_extractions,
-        "carry-forward rematerialize must not re-extract incrementally"
-    );
-    assert_eq!(after_second.initial_parses, after_first.initial_parses);
-    assert_eq!(
-        after_second.incremental_parses,
-        after_first.incremental_parses
-    );
-    assert_eq!(after_second.noop_parses, after_first.noop_parses);
-
-    let mut restarted =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("restart owner");
-    let after_restart = restarted.retained_parse_stats();
-    assert_eq!(after_restart.full_extractions, 0);
-    assert_eq!(after_restart.initial_parses, 0);
-
-    restarted
-        .build_and_publish(request("file.carry.1", 1_300_000), &ActiveControl)
-        .expect("unchanged increment after restore");
-    let after_restored = restarted.retained_parse_stats();
-    assert_eq!(
-        after_restored.full_extractions, 0,
-        "restored carry-forward rematerialize must not fall back to full re-extract"
-    );
-    assert_eq!(after_restored.incremental_extractions, 0);
-    assert_eq!(after_restored.initial_parses, 0);
-    assert_eq!(after_restored.incremental_parses, 0);
-    assert_eq!(after_restored.noop_parses, 0);
+    for (a, b) in first.chunks().chunks().iter().zip(second.chunks().chunks()) {
+        assert!(Arc::ptr_eq(a, b));
+    }
+    assert_eq!(owner.retained_parse_stats().full_extractions, 1);
 }
-
-/// A completed build retains sealed segments, while the weak extraction index
-/// releases its full artifacts after staging. Explicitly decoding the seal
-/// does not transfer those new allocations into that extraction index.
-#[test]
-fn published_build_and_decode_do_not_pin_physical_extraction_artifacts() {
-    let pool = SharedPhysicalCodeArtifactPoolV1::default();
-    let store = SharedPublicationStore::default();
-    let mut owner = CodeIndexProductionOwnerV1::new(config(), store.clone())
-        .expect("production owner")
-        .with_physical_artifact_pool(pool.clone());
-    let published = owner
-        .build_and_publish(request("file.physical.1", 1_100_000), &ActiveControl)
-        .expect("generation publishes");
-    assert_eq!(pool.stats().inserted, 1);
-    assert_eq!(
-        pool.stats().resident,
-        0,
-        "staging releases the extracted corpus"
-    );
-    let generation = store.generation(&published);
-    assert!(!generation.chunks().chunks().is_empty());
-    assert_eq!(
-        pool.stats().resident,
-        0,
-        "a decode owns separate serving content"
-    );
-    drop(generation);
-    drop(published);
-    drop(owner);
-    pool.release_dead_entries();
-    assert_eq!(pool.stats().resident, 0);
-}
-
-/// A restarted owner reuses the canonical sealed parent's file segments
-/// without retaining or extracting the decoded corpus. An independently
-/// cold-seeded history produces the same complete successor bytes.
-#[test]
-fn sealed_parent_reuse_preserves_byte_exact_generation_and_foreign_identity() {
-    let store = SharedPublicationStore::default();
-    let mut source_owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("source owner");
-    let source = source_owner
-        .build_and_publish(request("file.physical.target", 1_100_000), &ActiveControl)
-        .expect("source generation publishes");
-    let source_manifest: serde_json::Value =
-        serde_json::from_slice(source.manifest_bytes()).expect("source partitioned manifest");
-    drop(source_owner);
-
-    let mut reused_owner =
-        CodeIndexProductionOwnerV1::new(config(), store).expect("restarted reuse owner");
-    let reused = reused_owner
-        .build_and_publish(request("file.physical.target", 1_200_000), &ActiveControl)
-        .expect("sealed parent successor publishes");
-    assert_eq!(reused.cold_reason(), None);
-    assert_eq!(reused_owner.retained_parse_stats().full_extractions, 0);
-    assert_eq!(reused_owner.retained_parse_stats().initial_parses, 0);
-    let reused_manifest: serde_json::Value =
-        serde_json::from_slice(reused.manifest_bytes()).expect("successor partitioned manifest");
-    assert_eq!(
-        reused_manifest["generation"]["file_segments"],
-        source_manifest["generation"]["file_segments"],
-        "the restarted owner must carry the exact parent file segment descriptors"
-    );
-    assert_eq!(
-        reused.projection().request().changes.reused_count,
-        source.projection().request().changes.added_or_changed.len() as u64,
-        "every source chunk is reused through the sealed parent"
-    );
-    let reused_bytes = Arc::clone(reused.manifest_bytes());
-    let reused = cold_generation(&reused);
-    assert!(
-        reused.is_validated(),
-        "the explicit decode verifies the restored successor"
-    );
-    assert!(!reused.chunks().chunks().is_empty());
-
-    let mut cold_owner =
-        CodeIndexProductionOwnerV1::new(config(), SharedPublicationStore::default())
-            .expect("independent comparison owner");
-    cold_owner
-        .build_and_publish(request("file.physical.target", 1_100_000), &ActiveControl)
-        .expect("independent cold seed publishes");
-    let cold = cold_owner
-        .build_and_publish(request("file.physical.target", 1_200_000), &ActiveControl)
-        .expect("independent comparison successor publishes");
-    assert_eq!(
-        reused_bytes.as_ref(),
-        cold.manifest_bytes().as_ref(),
-        "published manifest bytes mismatch"
-    );
-    let cold = cold_generation(&cold);
-
-    let foreign_occurrence = id::<FileOccurrenceId>("file.physical.foreign");
-    let mut foreign_owner =
-        CodeIndexProductionOwnerV1::new(config(), SharedPublicationStore::default())
-            .expect("foreign occurrence owner");
-    let foreign = foreign_owner
-        .build_and_publish(request("file.physical.foreign", 1_200_000), &ActiveControl)
-        .expect("foreign occurrence publishes with its own identity");
-    let foreign = cold_generation(&foreign);
-    assert!(
-        !foreign.chunks().chunks().is_empty(),
-        "a foreign occurrence must produce chunks"
-    );
-    assert!(
-        foreign
-            .chunks()
-            .chunks()
-            .iter()
-            .all(|chunk| chunk.anchor.file_occurrence_id == foreign_occurrence),
-        "published chunks must bind the requesting foreign occurrence"
-    );
-    assert_ne!(
-        PartitionedSealV1::of(&foreign).manifest,
-        PartitionedSealV1::of(&reused).manifest,
-        "rebound occurrence identity must change the sealed corpus"
-    );
-
-    let changed_source = b"fn changed() -> u32 { 9 }\n";
-    let mut changed = request("file.physical.changed", 1_300_000);
-    changed.snapshot.files[0].content_digest = content_digest(changed_source);
-    changed.snapshot.content_identity = content_digest(changed_source);
-    changed.captured_files[0].source_bytes = Arc::from(changed_source.as_slice());
-    let mut changed_owner =
-        CodeIndexProductionOwnerV1::new(config(), SharedPublicationStore::default())
-            .expect("changed-content owner");
-    let changed = changed_owner
-        .build_and_publish(changed, &ActiveControl)
-        .expect("different content publishes without borrowing prior identities");
-    let changed = cold_generation(&changed);
-    let prior_ids = reused
-        .chunks()
-        .chunks()
-        .iter()
-        .map(|chunk| &chunk.id)
-        .collect::<BTreeSet<_>>();
-    assert!(!changed.chunks().chunks().is_empty());
-    assert!(
-        changed
-            .chunks()
-            .chunks()
-            .iter()
-            .all(|chunk| !prior_ids.contains(&chunk.id))
-    );
-
-    assert_eq!(reused.manifest(), cold.manifest(), "manifest mismatch");
-    assert_eq!(reused.snapshot(), cold.snapshot(), "snapshot mismatch");
-    assert_eq!(reused.chunks(), cold.chunks(), "chunk mismatch");
-    assert_eq!(reused.symbols(), cold.symbols(), "symbol mismatch");
-    assert_eq!(reused.lineage(), cold.lineage(), "lineage mismatch");
-    assert_eq!(reused.imports(), cold.imports(), "import mismatch");
-    assert_eq!(reused.edges(), cold.edges(), "edge mismatch");
-    assert_eq!(
-        reused.edge_abstentions(),
-        cold.edge_abstentions(),
-        "edge abstention mismatch"
-    );
-    assert_eq!(reused.coverage(), cold.coverage(), "coverage mismatch");
-    assert_eq!(
-        reused.capability(),
-        cold.capability(),
-        "capability mismatch"
-    );
-    assert_eq!(
-        reused.projection(),
-        cold.projection(),
-        "projection mismatch"
-    );
-    assert_eq!(
-        PartitionedSealV1::of(&reused),
-        PartitionedSealV1::of(&cold),
-        "sealed parent reuse must preserve every durable byte and digest"
-    );
-    drop(source);
-}
-
-/// Expired parse quanta resume while the operation remains admitted; scheduling
-/// does not turn a valid source file into a durable unsupported document.
 #[test]
 fn resumed_parse_quanta_publish_the_same_complete_generation() {
     // One nanosecond forces every Tree-sitter progress checkpoint to suspend.
@@ -936,8 +523,8 @@ fn resumed_parse_quanta_publish_the_same_complete_generation() {
         ..RetainedParsePoolLimits::default()
     })
     .expect("retained parse pool");
-    let store = SharedPublicationStore::default();
-    let mut owner = CodeIndexProductionOwnerV1::new(config(), store.clone())
+
+    let owner = CodeIndexProductionOwnerV1::new(config())
         .expect("production owner")
         .with_retained_parse_pool(pool);
 
@@ -997,9 +584,9 @@ fn resumed_parse_quanta_publish_the_same_complete_generation() {
 
     let cold_request = request.clone();
     let generation = owner
-        .build_and_publish(request, &ActiveControl)
+        .build(request, None, &ActiveControl)
         .expect("admitted parsing resumes to completion");
-    let generation = store.generation(&generation);
+
     assert_eq!(generation.coverage().files_eligible, 2);
     assert_eq!(generation.coverage().files_unsupported, 0);
     let admitted = generation.chunks().chunks();
@@ -1008,17 +595,14 @@ fn resumed_parse_quanta_publish_the_same_complete_generation() {
             .iter()
             .any(|chunk| chunk.anchor.file_occurrence_id.as_str() == "file.slow")
     );
-    let mut cold_owner =
-        CodeIndexProductionOwnerV1::new(config(), SharedPublicationStore::default())
-            .expect("cold production owner");
+    let cold_owner = CodeIndexProductionOwnerV1::new(config()).expect("cold production owner");
     let cold = cold_owner
-        .build_and_publish(cold_request, &ActiveControl)
+        .build(cold_request, None, &ActiveControl)
         .expect("cold generation");
-    let cold = store.generation(&cold);
-    assert_eq!(
-        PartitionedSealV1::of(&generation),
-        PartitionedSealV1::of(&cold)
-    );
+
+    assert_eq!(generation.manifest(), cold.manifest());
+    assert_eq!(generation.chunks().chunks(), cold.chunks().chunks());
+    assert_eq!(generation.edges(), cold.edges());
 }
 
 #[test]
@@ -1047,8 +631,8 @@ fn resumed_parse_aborts_without_publication_when_operation_control_expires() {
             ..RetainedParsePoolLimits::default()
         })
         .expect("parse pool");
-        let store = SharedPublicationStore::default();
-        let mut owner = CodeIndexProductionOwnerV1::new(config(), store.clone())
+
+        let owner = CodeIndexProductionOwnerV1::new(config())
             .expect("owner")
             .with_retained_parse_pool(pool.clone());
         let request = request_with_source(
@@ -1058,10 +642,10 @@ fn resumed_parse_aborts_without_publication_when_operation_control_expires() {
             "tree.parse",
             &source,
         );
-        let scope = CodeIndexGenerationScopeV1::for_snapshot(&request.snapshot);
         let error = owner
-            .build_and_publish(
+            .build(
                 request.clone(),
+                None,
                 &DuringParseControl {
                     checks: AtomicUsize::new(0),
                     deadline,
@@ -1081,16 +665,11 @@ fn resumed_parse_aborts_without_publication_when_operation_control_expires() {
             1,
             "control expires inside the retained parser"
         );
-        assert!(
-            store
-                .load_active(&scope)
-                .expect("publication state")
-                .is_none()
-        );
+
         let recovered = owner
-            .build_and_publish(request, &ActiveControl)
+            .build(request, None, &ActiveControl)
             .expect("retry after cancellation resets parser");
-        let recovered = store.generation(&recovered);
+
         assert_eq!(recovered.coverage().files_unsupported, 0);
         assert!(!recovered.chunks().chunks().is_empty());
     }
@@ -1098,11 +677,9 @@ fn resumed_parse_aborts_without_publication_when_operation_control_expires() {
 
 #[test]
 fn retained_parse_syntax_errors_publish_partial_generation_coverage() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
+    let owner = CodeIndexProductionOwnerV1::new(config()).expect("production owner");
     let generation = owner
-        .build_and_publish(
+        .build(
             request_with_source(
                 "file.retained.partial",
                 1_100_000,
@@ -1110,26 +687,25 @@ fn retained_parse_syntax_errors_publish_partial_generation_coverage() {
                 "tree.retained.partial",
                 "fn broken(\n",
             ),
+            None,
             &ActiveControl,
         )
         .expect("partial generation publishes");
-    let generation = store.generation(&generation);
 
     assert_eq!(generation.coverage().files_partial, 1);
 }
 
 #[test]
 fn published_generation_serves_current_conservative_test_attribution() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
+    let owner = CodeIndexProductionOwnerV1::new(config()).expect("production owner");
     let generation = owner
-        .build_and_publish(
+        .build(
             request_at_path("file.production.test", "tests/production.rs", 1_100_000),
+            None,
             &ActiveControl,
         )
         .expect("test generation publishes");
-    let generation = store.generation(&generation);
+
     let authority = generation
         .prepare_test_attribution(
             &tracedecay_code_index::production::UninterruptibleCodeIndexControlV1,
@@ -1184,11 +760,9 @@ fn published_generation_serves_current_conservative_test_attribution() {
 
 #[test]
 fn published_generation_attributes_inline_rust_tests_to_called_symbols() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
+    let owner = CodeIndexProductionOwnerV1::new(config()).expect("production owner");
     let generation = owner
-        .build_and_publish(
+        .build(
             request_with_source(
                 "file.production.inline-test",
                 1_100_000,
@@ -1216,10 +790,11 @@ fn root_feedback_entry_test() {
 }
 "#,
             ),
+            None,
             &ActiveControl,
         )
         .expect("test generation publishes");
-    let generation = store.generation(&generation);
+
     let authority = generation
         .prepare_test_attribution(
             &tracedecay_code_index::production::UninterruptibleCodeIndexControlV1,
@@ -1284,107 +859,14 @@ fn root_feedback_entry_test() {
 }
 
 #[test]
-fn production_owner_publishes_complete_generation_and_restores_it_after_restart() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-
-    let first_request = request("file.production.1", 1_100_000);
-    let memory = Arc::clone(&first_request.resident_memory);
-    let scope = CodeIndexGenerationScopeV1::for_snapshot(&first_request.snapshot);
-    let first = owner
-        .build_and_publish(first_request, &ActiveControl)
-        .expect("first generation publishes");
-    let first = store.generation(&first);
-
-    assert_eq!(first.coverage().files_eligible, 1);
-    assert!(first.edges().len() + first.edge_abstentions().len() > 0);
-    assert!(!first.chunks().chunks().is_empty());
-    assert_eq!(
-        first.projection().source_generation(),
-        &first.manifest().generation_id
-    );
-    let first_commitments = first
-        .manifest()
-        .source_commitments
-        .as_ref()
-        .expect("published generation seals source commitments");
-    assert_eq!(
-        first_commitments.incremental_manifest_digest,
-        first.projection().request().changes.manifest_digest
-    );
-    assert_ne!(
-        first_commitments.incremental_manifest_digest,
-        first_commitments.full_replay_digest
-    );
-
-    let mut restarted =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("restart owner");
-    let restored = restarted
-        .active_generation(&scope, &memory.begin_operation())
-        .expect("active generation loads")
-        .expect("published generation survives restart");
-    assert_eq!(
-        restored
-            .metadata()
-            .expect("sealed manifest parses")
-            .manifest(),
-        first.manifest()
-    );
-
-    let second = restarted
-        .build_and_publish(request("file.production.1", 1_200_000), &ActiveControl)
-        .expect("unchanged source carries forward");
-    let second = store.generation(&second);
-    assert_eq!(
-        second.manifest().parent_generation,
-        Some(first.manifest().generation_id.clone())
-    );
-    assert!(
-        second
-            .projection()
-            .request()
-            .changes
-            .added_or_changed
-            .is_empty()
-    );
-    assert!(second.projection().request().changes.deleted.is_empty());
-    assert!(second.projection().request().changes.reused_count > 0);
-    let second_commitments = second
-        .manifest()
-        .source_commitments
-        .as_ref()
-        .expect("successor seals source commitments");
-    assert_eq!(
-        second_commitments.incremental_manifest_digest,
-        second.projection().request().changes.manifest_digest
-    );
-    assert_ne!(
-        first_commitments.incremental_manifest_digest,
-        second_commitments.incremental_manifest_digest,
-        "incremental commitments retain the physical generation transition"
-    );
-    assert_eq!(
-        second_commitments.parent_full_replay_digest.as_ref(),
-        Some(&first_commitments.full_replay_digest),
-        "successor full-replay binds the parent's authenticated digest"
-    );
-    assert_ne!(
-        first_commitments.full_replay_digest, second_commitments.full_replay_digest,
-        "parent-delta full-replay seals the successor transition, not a copied corpus hash"
-    );
-    assert!(!second.chunks().chunks().is_empty());
-}
-
-#[test]
-fn sealed_store_drops_whitespace_only_window_chunks() {
+fn index_drops_whitespace_only_window_chunks() {
     const FUNCTIONS: usize = 32;
     let source: String = (0..FUNCTIONS)
         .map(|index| format!("pub fn symbol_{index}() {{}}\n\n"))
         .collect();
-    let mut owner = applying_owner();
+    let owner = applying_owner();
     let generation = owner
-        .build_and_publish(
+        .build(
             request_with_source(
                 "file.whitespace-window-attribution",
                 1_260_000,
@@ -1392,10 +874,11 @@ fn sealed_store_drops_whitespace_only_window_chunks() {
                 "tree.whitespace-window-attribution",
                 &source,
             ),
+            None,
             &ActiveControl,
         )
         .expect("whitespace-heavy fixture publishes");
-    let generation = cold_generation(&generation);
+
     let chunks = generation.chunks().chunks();
     assert!(
         chunks.iter().all(|chunk| {
@@ -1411,662 +894,14 @@ fn sealed_store_drops_whitespace_only_window_chunks() {
         chunks.len() < FUNCTIONS * 3,
         "sealed chunk count must drop below the three-per-function baseline"
     );
-    let sealed = PartitionedSealV1::of(&generation);
-    assert!(!sealed.manifest.is_empty(), "sealed store must carry bytes");
 }
 
-#[test]
-fn sealed_generation_validation_is_memoized_but_decode_stays_fail_closed() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let generation = owner
-        .build_and_publish(request("file.project-binding", 1_200_000), &ActiveControl)
-        .expect("valid generation publishes");
-    let generation = store.generation(&generation);
-    let sealed = PartitionedSealV1::of(&generation);
-    assert_eq!(PartitionedSealV1::of(&generation).manifest, sealed.manifest);
-
-    let restored = sealed.restored();
-    assert_eq!(restored.manifest().project_id, config().project_id);
-    assert_eq!(PartitionedSealV1::of(&restored).manifest, sealed.manifest);
-
-    // A segment's project comes from the manifest that names it, so a segment
-    // that tries to carry its own is refused rather than rebound.
-    let forged = sealed.with_tampered_file_segment(0, |file| {
-        file["authority"]["project_id"] = serde_json::Value::String("project.foreign".to_owned());
-    });
-    let error = forged
-        .restore(&forged.manifest)
-        .expect_err("foreign file authority must fail sealed restoration");
-    assert!(
-        error.to_string().contains("unknown field `project_id`"),
-        "unexpected project mismatch error: {error}"
-    );
-}
-
-/// The published-generation integrity gate is an amortized load-time check.
-/// Verifying once per loaded generation must reach exactly the verdict a fresh
-/// verification reaches, and must stay fail-closed for a generation that has
-/// never validated.
-#[test]
-fn published_generation_validation_is_amortized_per_loaded_generation() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let generation = owner
-        .build_and_publish(request("file.validation.memo", 1_300_000), &ActiveControl)
-        .expect("valid generation publishes");
-    let generation = store.generation(&generation);
-
-    // Publication already ran the full gate, so the generation carries a
-    // verified mark and later seals reuse it instead of re-verifying.
-    assert!(
-        generation.is_validated(),
-        "publishing a generation must run its integrity gate"
-    );
-    let sealed = PartitionedSealV1::of(&generation);
-    let resealed = PartitionedSealV1::of(&generation);
-    assert_eq!(
-        sealed.manifest, resealed.manifest,
-        "the memoized gate must reach the same verdict and payload as the first check"
-    );
-
-    // Restoring re-reads bytes from the sealed store, so it must verify fresh
-    // rather than trust any carried mark.
-    let restored = sealed.restored();
-    assert!(
-        restored.is_validated(),
-        "a restored generation must be fully verified before it can serve"
-    );
-    assert_eq!(restored.manifest(), generation.manifest());
-    assert_eq!(
-        PartitionedSealV1::of(&restored).manifest,
-        sealed.manifest,
-        "a restored generation must reseal to identical bytes"
-    );
-}
-
-#[test]
-fn sealed_manifest_authenticates_source_commitments() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let generation = owner
-        .build_and_publish(
-            request("file.source-commitments", 1_350_000),
-            &ActiveControl,
-        )
-        .expect("valid generation publishes");
-    let generation = store.generation(&generation);
-    let sealed = PartitionedSealV1::of(&generation);
-    let envelope = sealed.envelope();
-
-    let mut tampered = envelope;
-    tampered["generation"]["manifest"]["source_commitments"]["full_replay_digest"] =
-        serde_json::json!(format!("sha256:{}", "f".repeat(64)));
-    assert!(
-        sealed
-            .restore(&reseal_manifest(tampered))
-            .expect_err("the authenticated source commitment must reject tampering")
-            .to_string()
-            .contains("seal")
-    );
-}
-
-/// Corruption of chunk evidence must still be caught by the very first
-/// validation of a generation. Memoizing a verdict must never let a generation
-/// that has not validated serve.
-#[test]
-fn corrupted_chunk_evidence_fails_the_first_validation_of_a_restored_generation() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let generation = owner
-        .build_and_publish(
-            request("file.validation.corrupt", 1_400_000),
-            &ActiveControl,
-        )
-        .expect("valid generation publishes");
-    let generation = store.generation(&generation);
-    // Break the chunk's canonical identity so it no longer matches the document
-    // membership its file artifact claims, then re-address the segment and
-    // reseal the manifest so neither digest can be what rejects it.
-    let forged = PartitionedSealV1::of(&generation).with_tampered_file_segment(0, |file| {
-        let chunk = &mut file["artifacts"]["chunks"]["chunks"][0];
-        assert!(
-            !chunk.is_null(),
-            "the fixture generation must contain at least one chunk"
-        );
-        chunk["id"] = serde_json::Value::String("chunk.tampered".to_owned());
-    });
-
-    let error = forged
-        .restore(&forged.manifest)
-        .expect_err("corrupted chunk evidence must fail the first validation");
-    let message = error.to_string();
-    assert!(
-        message.contains("chunk") || message.contains("digest") || message.contains("canonical"),
-        "unexpected corrupted-chunk error: {message}"
-    );
-}
-
-#[test]
-fn linked_worktrees_share_one_repository_store_but_isolate_active_generations() {
-    let store = SharedPublicationStore::default();
-    let primary_store = store.clone();
-    let linked_store = store.clone();
-    assert!(primary_store.shares_repository_store(&linked_store));
-
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let primary_request = request_in_scope(
-        "file.primary.1",
-        1_100_000,
-        "refs/heads/main",
-        None,
-        "commit.main.1",
-    );
-    let primary_scope = CodeIndexGenerationScopeV1::for_snapshot(&primary_request.snapshot);
-    let primary = owner
-        .build_and_publish(primary_request, &ActiveControl)
-        .expect("primary generation publishes");
-    let primary = store.generation(&primary);
-
-    let linked_request = request_in_scope(
-        "file.linked.1",
-        1_200_000,
-        "refs/heads/feature",
-        Some("worktree.feature"),
-        "commit.feature.1",
-    );
-    let linked_scope = CodeIndexGenerationScopeV1::for_snapshot(&linked_request.snapshot);
-    let linked = owner
-        .build_and_publish(linked_request, &ActiveControl)
-        .expect("linked-worktree generation publishes");
-    let linked = store.generation(&linked);
-
-    assert_ne!(primary_scope, linked_scope);
-    assert_ne!(
-        primary.manifest().generation_id,
-        linked.manifest().generation_id
-    );
-    assert!(linked.manifest().parent_generation.is_none());
-    assert_eq!(store.scope_count(), 2);
-    assert_eq!(
-        store
-            .load_active(&primary_scope)
-            .expect("primary scope read")
-            .expect("primary remains active")
-            .metadata()
-            .expect("sealed manifest parses")
-            .manifest(),
-        primary.manifest()
-    );
-    assert_eq!(
-        store
-            .load_active(&linked_scope)
-            .expect("linked scope read")
-            .expect("linked remains active")
-            .metadata()
-            .expect("sealed manifest parses")
-            .manifest(),
-        linked.manifest()
-    );
-}
-
-#[test]
-fn linked_worktree_no_op_reuses_only_its_compatible_generation() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let first = owner
-        .build_and_publish(
-            request_in_scope(
-                "file.linked.1",
-                1_100_000,
-                "refs/heads/feature",
-                Some("worktree.feature"),
-                "commit.feature.1",
-            ),
-            &ActiveControl,
-        )
-        .expect("first linked-worktree generation");
-    let first = store.generation(&first);
-    let second = owner
-        .build_and_publish(
-            request_in_scope(
-                "file.linked.1",
-                1_200_000,
-                "refs/heads/feature",
-                Some("worktree.feature"),
-                "commit.feature.1",
-            ),
-            &ActiveControl,
-        )
-        .expect("no-op linked-worktree generation");
-    let second = store.generation(&second);
-
-    assert_eq!(
-        second.manifest().parent_generation,
-        Some(first.manifest().generation_id.clone())
-    );
-    assert!(
-        second
-            .projection()
-            .request()
-            .changes
-            .added_or_changed
-            .is_empty()
-    );
-    assert!(second.projection().request().changes.deleted.is_empty());
-    assert!(second.projection().request().changes.reused_count > 0);
-    assert_eq!(store.scope_count(), 1);
-}
-
-/// A checkout misclassified as "not a git repository" resolves a scope
-/// without a reference or worktree while the store still answers with the
-/// sealed git-identified generation. That answer must be one terminal typed
-/// reset state, never the generic contract error callers can only retry on
-/// a one-second cadence, and the sealed generation's git identity must
-/// survive the refusal untouched.
-#[test]
-fn misclassified_non_git_scope_reaches_a_terminal_reset_state_instead_of_retrying() {
-    let store = PartialKeyPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let hawk_request = request_in_scope(
-        "file.identity.hawk",
-        1_100_000,
-        "refs/heads/hawk",
-        Some("worktree.primary"),
-        "commit.hawk.1",
-    );
-    let hawk_scope = CodeIndexGenerationScopeV1::for_snapshot(&hawk_request.snapshot);
-    let sealed = owner
-        .build_and_publish(hawk_request, &ActiveControl)
-        .expect("git-identified generation publishes");
-    let sealed = cold_generation(&sealed);
-
-    let non_git = request("file.identity.non-git", 1_200_000);
-    let non_git_scope = CodeIndexGenerationScopeV1::for_snapshot(&non_git.snapshot);
-    assert_eq!(non_git_scope.reference, None);
-    assert_eq!(non_git_scope.worktree, None);
-
-    let read = owner
-        .active_generation(&non_git_scope, &non_git.resident_memory.begin_operation())
-        .expect_err("a git-identified generation never dispatches onto a non-git scope");
-    assert!(
-        matches!(
-            &read,
-            CodeIndexProductionErrorV1::Publication(
-                CodeIndexPublicationStoreErrorV1::CorruptionResetRequired(_)
-            )
-        ),
-        "the refusal must be the terminal reset state, not a retryable error: {read}"
-    );
-
-    let rebuild = owner
-        .build_and_publish(non_git, &ActiveControl)
-        .expect_err("a reconcile under the misclassified identity refuses terminally");
-    assert!(
-        matches!(
-            &rebuild,
-            CodeIndexProductionErrorV1::Publication(
-                CodeIndexPublicationStoreErrorV1::CorruptionResetRequired(_)
-            )
-        ),
-        "repeat reconciles reach the same terminal state instead of spinning: {rebuild}"
-    );
-
-    // The sealed generation and its real git identity survive the refusal.
-    let retained = store
-        .load_active(&hawk_scope)
-        .expect("read publication state")
-        .expect("the sealed generation is never dropped by the refusal");
-    let retained = retained.metadata().expect("sealed manifest parses");
-    assert_eq!(retained.manifest(), sealed.manifest());
-    assert_eq!(retained.sealed_scope(), hawk_scope);
-}
-
-/// The complement of the terminal refusal: a genuinely non-git snapshot is a
-/// first-class terminal outcome. It indexes as its own genesis slot beside
-/// git-identified generations instead of erroring or adopting one of them.
-#[test]
-fn non_git_scope_stays_independently_active_beside_git_identified_generations() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let hawk_request = request_in_scope(
-        "file.terminal.hawk",
-        1_100_000,
-        "refs/heads/hawk",
-        Some("worktree.primary"),
-        "commit.hawk.1",
-    );
-    let hawk_scope = CodeIndexGenerationScopeV1::for_snapshot(&hawk_request.snapshot);
-    let hawk_memory = Arc::clone(&hawk_request.resident_memory);
-    let hawk = owner
-        .build_and_publish(hawk_request, &ActiveControl)
-        .expect("git-identified generation publishes");
-    let hawk = store.generation(&hawk);
-
-    let non_git_request = request("file.terminal.non-git", 1_200_000);
-    let non_git_scope = CodeIndexGenerationScopeV1::for_snapshot(&non_git_request.snapshot);
-    let non_git_memory = Arc::clone(&non_git_request.resident_memory);
-    let non_git = owner
-        .build_and_publish(non_git_request, &ActiveControl)
-        .expect("a non-git snapshot indexes as its own terminal outcome");
-    let non_git = store.generation(&non_git);
-
-    assert!(non_git.manifest().parent_generation.is_none());
-    assert_eq!(store.scope_count(), 2);
-    assert_eq!(
-        owner
-            .active_generation(&hawk_scope, &hawk_memory.begin_operation())
-            .expect("hawk scope read")
-            .expect("hawk stays active")
-            .metadata()
-            .expect("sealed manifest parses")
-            .manifest(),
-        hawk.manifest()
-    );
-    assert_eq!(
-        owner
-            .active_generation(&non_git_scope, &non_git_memory.begin_operation())
-            .expect("non-git scope read")
-            .expect("non-git stays active")
-            .metadata()
-            .expect("sealed manifest parses")
-            .manifest(),
-        non_git.manifest()
-    );
-}
-
-/// Config dispatch is full-scope exact for reuse. A store matching on a
-/// partial key (repository-only pointer) must never adopt a generation
-/// sealed for another checkout. A same-checkout label move is a rebuild
-/// that still names the incumbent as the compare-and-swap expected token
-/// (`active_generation` stays `Option<Published>`, reuse denied is
-/// `Ok(None)`; CAS is proven by a successful publish against the slot).
-#[test]
-fn config_dispatch_refuses_a_generation_sealed_for_another_full_scope() {
-    let store = PartialKeyPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let hawk_request = request_in_scope(
-        "file.dispatch.hawk",
-        1_100_000,
-        "refs/heads/hawk",
-        Some("worktree.hawk"),
-        "commit.hawk.1",
-    );
-    let hawk_scope = CodeIndexGenerationScopeV1::for_snapshot(&hawk_request.snapshot);
-    let hawk_memory = Arc::clone(&hawk_request.resident_memory);
-    let hawk = owner
-        .build_and_publish(hawk_request, &ActiveControl)
-        .expect("hawk generation publishes");
-    let hawk = cold_generation(&hawk);
-
-    let pr_worktree_scope = CodeIndexGenerationScopeV1 {
-        repository: hawk_scope.repository.clone(),
-        reference: Some(id::<RefId>("refs/heads/pr-1234")),
-        worktree: Some(id::<WorktreeId>("worktree.pr")),
-    };
-    let moved_label_scope = CodeIndexGenerationScopeV1 {
-        repository: hawk_scope.repository.clone(),
-        reference: Some(id::<RefId>("refs/heads/pr-1234")),
-        worktree: hawk_scope.worktree.clone(),
-    };
-    let refused = owner
-        .active_generation(&pr_worktree_scope, &hawk_memory.begin_operation())
-        .expect_err("a generation sealed for hawk never dispatches onto a foreign checkout");
-    assert!(
-        matches!(
-            &refused,
-            CodeIndexProductionErrorV1::Publication(
-                CodeIndexPublicationStoreErrorV1::CorruptionResetRequired(_)
-            )
-        ),
-        "foreign-checkout dispatch mismatch must be the terminal reset state: {refused}"
-    );
-
-    assert!(
-        owner
-            .active_generation(&moved_label_scope, &hawk_memory.begin_operation())
-            .expect("same-checkout label move rebuilds instead of resetting")
-            .is_none(),
-        "a label move must not reuse the previous label's generation"
-    );
-
-    // The exact sealed full scope still dispatches while the incumbent sits
-    // in the slot, before the label-move publish replaces it.
-    assert_eq!(
-        owner
-            .active_generation(&hawk_scope, &hawk_memory.begin_operation())
-            .expect("exact scope read")
-            .expect("hawk stays active for its own scope")
-            .metadata()
-            .expect("sealed manifest parses")
-            .manifest(),
-        hawk.manifest()
-    );
-
-    let mut competing = store.clone();
-    assert!(
-        matches!(
-            competing.prepare(&moved_label_scope, None, &hawk_memory.begin_operation()),
-            Err(CodeIndexPublicationStoreErrorV1::CompareAndSwap)
-        ),
-        "a label move must name the occupied physical slot's incumbent"
-    );
-    let mut stale_preparation = competing
-        .prepare(
-            &moved_label_scope,
-            Some(&hawk.manifest().generation_id),
-            &hawk_memory.begin_operation(),
-        )
-        .expect("competing label move prepares against the same incumbent");
-
-    let moved_request = request_in_scope(
-        "file.dispatch.moved",
-        1_200_000,
-        "refs/heads/pr-1234",
-        Some("worktree.hawk"),
-        "commit.pr.1",
-    );
-    let moved_memory = Arc::clone(&moved_request.resident_memory);
-    let moved = owner
-        .build_and_publish(moved_request, &ActiveControl)
-        .expect("label-move publish must CAS against the prior-label incumbent");
-    assert!(
-        matches!(
-            competing.commit(&mut stale_preparation, moved.publication()),
-            Err(CodeIndexPublicationStoreErrorV1::CompareAndSwap)
-        ),
-        "the losing label move must not commit against its superseded incumbent"
-    );
-    stale_preparation.abort().expect("abort losing label move");
-    let moved = cold_generation(&moved);
-    assert_ne!(
-        moved.manifest().generation_id,
-        hawk.manifest().generation_id,
-        "the rebuilt generation is a new publication, not the reused hawk seal"
-    );
-    let selected = store
-        .load_active(&moved_label_scope)
-        .expect("physical slot reads")
-        .expect("moved generation remains selected")
-        .metadata()
-        .expect("selected manifest verifies");
-    assert_eq!(selected.manifest(), moved.manifest());
-    assert!(
-        matches!(
-            owner.active_generation(&pr_worktree_scope, &moved_memory.begin_operation()),
-            Err(CodeIndexProductionErrorV1::Publication(
-                CodeIndexPublicationStoreErrorV1::CorruptionResetRequired(_)
-            ))
-        ),
-        "the label move must preserve foreign-checkout corruption detection"
-    );
-}
-
-/// The code shard/slot key is the sealed branch label inside the full scope,
-/// never a filesystem path (the scope carries none) and never the generation
-/// id: successive generations share their branch's slot while a second branch
-/// on the same worktree splits into its own independently active slot.
-#[test]
-fn code_shard_slot_key_is_the_sealed_branch_label_not_a_generation_id() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-    let first = owner
-        .build_and_publish(
-            request_in_scope(
-                "file.shard.hawk.1",
-                1_100_000,
-                "refs/heads/hawk",
-                Some("worktree.shared"),
-                "commit.hawk.1",
-            ),
-            &ActiveControl,
-        )
-        .expect("first hawk generation publishes");
-    let first = store.generation(&first);
-    let second_request = request_in_scope(
-        "file.shard.hawk.2",
-        1_200_000,
-        "refs/heads/hawk",
-        Some("worktree.shared"),
-        "commit.hawk.1",
-    );
-    let second_memory = Arc::clone(&second_request.resident_memory);
-    let second = owner
-        .build_and_publish(second_request, &ActiveControl)
-        .expect("second hawk generation publishes");
-    let second = store.generation(&second);
-
-    // A new generation id under the same sealed branch label reuses the slot.
-    assert_ne!(
-        first.manifest().generation_id,
-        second.manifest().generation_id
-    );
-    assert_eq!(second.sealed_scope(), first.sealed_scope());
-    assert_eq!(store.scope_count(), 1);
-
-    // The same worktree under another sealed branch label is its own slot.
-    let pr = owner
-        .build_and_publish(
-            request_in_scope(
-                "file.shard.pr.1",
-                1_300_000,
-                "refs/heads/pr-1234",
-                Some("worktree.shared"),
-                "commit.pr.1",
-            ),
-            &ActiveControl,
-        )
-        .expect("pr generation publishes");
-    let pr = store.generation(&pr);
-    assert_eq!(pr.sealed_scope().worktree, first.sealed_scope().worktree);
-    assert_ne!(pr.sealed_scope(), first.sealed_scope());
-    assert_eq!(
-        pr.sealed_scope().reference,
-        Some(id::<RefId>("refs/heads/pr-1234"))
-    );
-    assert!(pr.manifest().parent_generation.is_none());
-    assert_eq!(store.scope_count(), 2);
-    assert_eq!(
-        owner
-            .active_generation(&second.sealed_scope(), &second_memory.begin_operation())
-            .expect("hawk slot read")
-            .expect("hawk slot stays active")
-            .metadata()
-            .expect("sealed manifest parses")
-            .manifest(),
-        second.manifest()
-    );
-
-    // The sealed branch label is durable through the sealed codec, so a
-    // restored generation still names the exact slot it was sealed for.
-    let restored = PartitionedSealV1::of(&pr).restored();
-    assert_eq!(restored.sealed_scope(), pr.sealed_scope());
-}
-
-#[test]
-fn production_owner_abstains_without_publication_on_cancellation_or_deadline() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
-
-    let cancelled = owner
-        .build_and_publish(
-            request("file.production.cancelled", 1_100_000),
-            &CancelledControl,
-        )
-        .expect_err("cancelled run must not publish");
-    assert!(matches!(
-        cancelled,
-        CodeIndexProductionErrorV1::Interrupted(CodeIndexInterruptionV1::Cancelled)
-    ));
-    assert!(
-        store
-            .load_active(&CodeIndexGenerationScopeV1::for_snapshot(
-                &request("file.production.cancelled.scope", 1_100_000).snapshot,
-            ))
-            .expect("read publication state")
-            .is_none()
-    );
-
-    let expired = owner
-        .build_and_publish(
-            request("file.production.expired", 1_100_000),
-            &ExpiredControl,
-        )
-        .expect_err("expired run must not publish");
-    assert!(matches!(
-        expired,
-        CodeIndexProductionErrorV1::Interrupted(CodeIndexInterruptionV1::DeadlineExceeded)
-    ));
-    assert!(
-        store
-            .load_active(&CodeIndexGenerationScopeV1::for_snapshot(
-                &request("file.production.expired.scope", 1_100_000).snapshot,
-            ))
-            .expect("read publication state")
-            .is_none()
-    );
-}
-
-/// Width is sizing policy, never semantics. A generation built with the
-/// per-file sweep running inline must be byte-identical to one built at full
-/// machine width, same manifest, same chunks, same digests, same order.
-#[test]
-fn parallel_and_sequential_generations_are_byte_identical() {
-    parallel_equivalence::assert_parallel_and_sequential_generations_are_byte_identical();
-}
-
-/// Restoring a sealed generation fans each file's exact-extraction authority
-/// out across the indexing pool, so width must not change what comes back:
-/// a decode with that sweep inline and a decode at full machine width must
-/// restore the same rows in the same order, re-encoding to the same bytes.
-#[test]
-fn parallel_and_sequential_decodes_are_byte_identical() {
-    parallel_equivalence::assert_parallel_and_sequential_decodes_are_byte_identical();
-}
-
-/// Sealing resolves each file's retained cross-file references against the
-/// whole staged file set, one ordered fan-out over the indexing pool. Width
-/// must not change which references bind or where the resulting edges sort.
 #[test]
 fn cross_file_resolution_is_width_invariant() {
     parallel_equivalence::assert_cross_file_resolution_is_width_invariant();
 }
 
-/// A build request over `(file_occurrence, logical_path, source)` Rust files
-/// for the partitioned-codec fixtures; `changed_files` names the paths the
-/// increment re-extracts.
-fn partitioned_request(
+fn rust_request(
     sources: &[(&str, &str, &str)],
     changed_files: BTreeSet<String>,
     sealed_at: i64,
@@ -2159,1182 +994,6 @@ pub(super) const SPARSE_FILLERS: [(&str, &str, &str); 7] = [
     ),
 ];
 
-fn partitioned_codec_request(beta_value: u64, sealed_at: i64) -> CodeIndexBuildRequestV1 {
-    let mut sources = vec![
-        (
-            "file.partitioned.alpha",
-            "src/alpha.rs",
-            "pub struct Alpha;\nimpl Alpha { pub fn call(&self) -> u64 { crate::beta::beta() } }\n",
-        ),
-        (
-            "file.partitioned.beta",
-            "src/beta.rs",
-            if beta_value == 1 {
-                "pub fn beta() -> u64 { 1 }\n"
-            } else {
-                "pub fn beta() -> u64 { 2 }\n"
-            },
-        ),
-        (
-            "file.partitioned.unresolved",
-            "src/unresolved.rs",
-            "pub fn unresolved() { missing_external(); }\n",
-        ),
-    ];
-    sources.extend(SPARSE_FILLERS);
-    sources.sort_by_key(|&(_, path, _)| path);
-    let changed_files = if beta_value == 1 {
-        BTreeSet::new()
-    } else {
-        BTreeSet::from(["src/beta.rs".to_owned()])
-    };
-    partitioned_request(&sources, changed_files, sealed_at)
-}
-
-/// Observe logical writes while the canonical store owns packing and parent binding.
-struct ObservedPreparation<F> {
-    inner: MemoryCodeIndexPreparationV1,
-    observe: F,
-    operation: ResidentMemoryOperationV1,
-}
-
-impl<F: FnMut(SealedGenerationSegmentPublicationV1<'_>)> CodeIndexPreparationPort
-    for ObservedPreparation<F>
-{
-    fn bind_parent(
-        &mut self,
-        parent: &CodeIndexSealedGenerationV1,
-    ) -> Result<(), CodeIndexPublicationStoreErrorV1> {
-        self.inner.bind_parent(parent)
-    }
-
-    fn write_segment(
-        &mut self,
-        publication: SealedGenerationSegmentPublicationV1<'_>,
-    ) -> Result<(), CodeIndexPublicationStoreErrorV1> {
-        self.inner.write_segment(publication)?;
-        (self.observe)(publication);
-        Ok(())
-    }
-
-    fn segment_reader(&self) -> Arc<SealedSegmentReaderV1> {
-        self.inner.segment_reader()
-    }
-
-    fn finalize_content_pack(
-        &mut self,
-        segments: &[SealedGenerationSegmentIdentityV1],
-    ) -> Result<SealedGenerationContentRosterV1, CodeIndexPublicationStoreErrorV1> {
-        self.inner.finalize_content_pack(segments)
-    }
-
-    fn pack_reader(&self) -> Arc<SealedSegmentReaderV1> {
-        self.inner.pack_reader()
-    }
-
-    fn read_pass_factory(&self) -> Arc<SealedGenerationPackReadFactoryV1> {
-        self.inner.read_pass_factory()
-    }
-
-    fn abort(self) -> Result<(), CodeIndexPublicationStoreErrorV1> {
-        self.inner.abort()
-    }
-}
-
-fn observed_preparation<F: FnMut(SealedGenerationSegmentPublicationV1<'_>)>(
-    store: &mut MemorySealedPublicationStoreV1,
-    generation: &CodeIndexPublishedGenerationV1,
-    observe: F,
-) -> ObservedPreparation<F> {
-    let scope = generation.sealed_scope();
-    let incumbent = store
-        .load_active(&scope)
-        .expect("load fixture incumbent")
-        .map(|sealed| {
-            sealed
-                .metadata()
-                .expect("incumbent metadata")
-                .manifest()
-                .generation_id
-                .clone()
-        });
-    let operation = memory_operation();
-    ObservedPreparation {
-        inner: store
-            .prepare(&scope, incumbent.as_ref(), &operation)
-            .expect("prepare observed seal"),
-        observe,
-        operation,
-    }
-}
-
-fn publish_fixture_parent(
-    store: &mut MemorySealedPublicationStoreV1,
-    generation: &CodeIndexPublishedGenerationV1,
-    observe: impl FnMut(SealedGenerationSegmentPublicationV1<'_>),
-) -> (PartitionedSealV1, CodeIndexSealedGenerationV1) {
-    let mut preparation = observed_preparation(store, generation, observe);
-    let operation = preparation.operation.clone();
-    let publication = generation
-        .stage_publication(&mut preparation, &operation)
-        .expect("stage fixture parent");
-    let sealed =
-        PartitionedSealV1::from_preparation(publication.manifest_bytes().to_vec(), &preparation);
-    store
-        .commit(&mut preparation.inner, &publication)
-        .expect("commit fixture parent");
-    let parent = store
-        .load_active(&generation.sealed_scope())
-        .expect("load fixture parent")
-        .expect("parent is active");
-    (sealed, parent)
-}
-
-fn encode_fixture_child(
-    store: &mut MemorySealedPublicationStoreV1,
-    generation: &CodeIndexPublishedGenerationV1,
-    parent: Option<&CodeIndexSealedGenerationV1>,
-    observe: impl FnMut(SealedGenerationSegmentPublicationV1<'_>),
-) -> PartitionedSealV1 {
-    let mut preparation = observed_preparation(store, generation, observe);
-    let manifest = generation
-        .encode_partitioned_sealed_with_parent(parent, &mut preparation)
-        .expect("encode fixture child");
-    let sealed = PartitionedSealV1::from_preparation(manifest, &preparation);
-    preparation.abort().expect("release observed staging");
-    sealed
-}
-
-fn partitioned_codec_fixture() -> (
-    CodeIndexPublishedGenerationV1,
-    Vec<u8>,
-    BTreeMap<String, Vec<u8>>,
-) {
-    let (child, _, manifest, segments) = partitioned_codec_fixture_with_parent();
-    (child, manifest, segments)
-}
-
-/// The child fixture together with the parent generation its seal inherits
-/// unchanged extents from. Re-encoding the child byte-exactly requires the
-/// same parent, because pack inheritance is part of the sealed layout.
-fn partitioned_codec_fixture_with_parent() -> (
-    CodeIndexPublishedGenerationV1,
-    CodeIndexPublishedGenerationV1,
-    Vec<u8>,
-    BTreeMap<String, Vec<u8>>,
-) {
-    let store = SharedPublicationStore::default();
-    let mut owner = CodeIndexProductionOwnerV1::new(config(), store.clone())
-        .expect("partitioned fixture owner");
-    let first = owner
-        .build_and_publish(partitioned_codec_request(1, 1_100_000), &ActiveControl)
-        .expect("partitioned parent generation");
-    let first = store.generation(&first);
-    let mut encoding_store = MemorySealedPublicationStoreV1::default();
-    let (_, parent) = publish_fixture_parent(&mut encoding_store, &first, |_| {});
-    let second = owner
-        .build_and_publish(partitioned_codec_request(2, 1_200_000), &ActiveControl)
-        .expect("partitioned child generation");
-    let second = store.generation(&second);
-    let mut child_file_segments = 0;
-    let sealed = encode_fixture_child(&mut encoding_store, &second, Some(&parent), |publication| {
-        if matches!(
-            publication,
-            SealedGenerationSegmentPublicationV1::File { .. }
-        ) {
-            child_file_segments += 1;
-        }
-    });
-    assert!(
-        child_file_segments < second.snapshot().files.len(),
-        "the child fixture must reuse at least one parent file segment"
-    );
-    assert!(
-        !second.lineage().is_empty(),
-        "the child fixture needs lineage"
-    );
-    assert!(
-        !second.edges().is_empty(),
-        "the child fixture needs edge evidence"
-    );
-    (
-        second.as_ref().clone(),
-        first.as_ref().clone(),
-        sealed.manifest,
-        sealed.segments,
-    )
-}
-
-// The sealed generation revision is part of the authenticated manifest payload.
-const PARTITIONED_FORMAT_STATE_DIGEST: &str =
-    "sha256:5b9ac4c8d941c55f6d1b369704e70c95207d2ced5ab3d0bf92238a49ee807122";
-
-const PARTITIONED_FORMAT_SEGMENTS: &[(&str, u64)] = &[
-    (
-        "sha256:5c51533fa44fbeff37fe75c72d1f55edeb3d9217b6e9e2b35b961ceff3a17586",
-        1_480,
-    ),
-    (
-        "sha256:31234895b95fac86903bee1eda45f5195c5488cbed54ba802be10c88098f37d1",
-        1_091,
-    ),
-    (
-        "sha256:80f1b3380427d0c92ef068aa9e2c6d4a66c8cdef84cc9a83203174e1a4648531",
-        1_032,
-    ),
-    (
-        "sha256:eb9c26579745cc2fc34e8cf8849271e30d9f73385450d9cdf9768529f998ea9b",
-        1_034,
-    ),
-    (
-        "sha256:b3521cc43a9a2451328a702decda0ab25782e37983c40b3292b020345473767d",
-        1_032,
-    ),
-    (
-        "sha256:83808f8d64cd0f9c9c615803a5ef337196bbcefccf38bd3f3c5de71694770be8",
-        1_032,
-    ),
-    (
-        "sha256:d28b010dd05ba1791f6c5a334c9b8bfd34df61d50671f348ac44d0abaa8cf7db",
-        1_030,
-    ),
-    (
-        "sha256:749c151825cdd241932cf9d062597cfc754162f218de9036182498ed61f4a2bb",
-        1_029,
-    ),
-    (
-        "sha256:a4c9216b915177bd221be2902bf1d1abad97d9f570e059993aaad16def87dd19",
-        1_034,
-    ),
-    (
-        "sha256:3a24a37baa783954978cf577e67925a455f6c9f7a510bd330920c746e133fc77",
-        1_101,
-    ),
-    (
-        "sha256:165f48c378905b4ce90684ece5cab75ed183f64fb6dc297685e2971efc2c3cf8",
-        121,
-    ),
-    (
-        "sha256:e8630661a76da9b2ebcffa53eff0872bb41a848c6ad0dcff607ac178cb2a0a3b",
-        465,
-    ),
-    (
-        "sha256:0577aab9a395d9f301e2c8cb18e2e4a3136b72803ee07dc7af56dc63a1a8b540",
-        1_858,
-    ),
-    (
-        "sha256:4ae2068fdf1dc444f1c34af2f270d0ce1313e6acef3a4c4cc2e797469796be7a",
-        2_565,
-    ),
-    (
-        "sha256:a222088a3f8a3b846e44eb924fe09389f047fe4fcb6957d31a1b5d308426661f",
-        84,
-    ),
-    (
-        "sha256:4e28da181f8c91d90cd5eccd0899f0bdf35c00e2591f2d342afb7428da3ceeac",
-        4,
-    ),
-];
-
-/// A sealed file segment stores each identity once: chunk ids, symbol
-/// identities, file identities, symbol content digests, and WholeSymbol term
-/// occurrences that the segment already determines are omitted (restore
-/// rebuilds them; the round trip above proves it exactly).
-#[test]
-fn partitioned_file_segments_omit_the_identities_they_determine() {
-    let (_, manifest, segments) = partitioned_codec_fixture();
-    let sealed = PartitionedSealV1 { manifest, segments };
-    let identities =
-        CodeIndexPublishedGenerationV1::partitioned_segment_identities(&sealed.manifest)
-            .expect("partitioned segment identities parse");
-    let envelope: serde_json::Value =
-        serde_json::from_slice(&sealed.manifest).expect("partitioned manifest JSON");
-    let file_segment_count = envelope["generation"]["file_segments"]
-        .as_array()
-        .expect("file segment descriptors")
-        .len();
-    let files = &identities[..file_segment_count];
-    let mut chunks = 0;
-    let mut explicit_ids = 0;
-    let mut whole_symbol_terms = 0;
-    for identity in files {
-        let encoded = sealed.logical_segment_bytes(&identity.digest, identity.size_bytes);
-        let mut decoded = Vec::new();
-        flate2::read::DeflateDecoder::new(encoded.as_slice())
-            .read_to_end(&mut decoded)
-            .expect("file segment inflates");
-        let segment: serde_json::Value =
-            serde_json::from_slice(&decoded).expect("file segment JSON");
-        let artifacts = &segment["file"]["artifacts"];
-        for symbol in artifacts["symbols"].as_array().expect("symbol rows") {
-            for field in ["identity", "file_identity", "content_digest"] {
-                assert!(
-                    symbol.get(field).is_none(),
-                    "a symbol row repeats its derivable {field}: {symbol}"
-                );
-            }
-        }
-        for chunk in artifacts["chunks"]["chunks"]
-            .as_array()
-            .expect("chunk rows")
-        {
-            chunks += 1;
-            explicit_ids += usize::from(chunk.get("id").is_some());
-            for term in chunk["exact_terms"].as_array().expect("exact term rows") {
-                if term["kind"] == "whole_symbol" {
-                    whole_symbol_terms += 1;
-                    assert!(
-                        term.get("symbol_occurrence_id").is_none(),
-                        "a WholeSymbol term repeats its chunk's occurrence: {chunk}"
-                    );
-                }
-            }
-        }
-    }
-    assert!(
-        chunks > 0 && whole_symbol_terms > 0,
-        "the fixture must exercise both rules"
-    );
-    assert!(
-        explicit_ids < chunks,
-        "symbol chunks must omit their derivable ids ({explicit_ids} of {chunks} explicit)"
-    );
-}
-
-#[test]
-fn partitioned_codec_has_stable_bytes_and_round_trips() {
-    let (expected, parent, manifest, segments) = partitioned_codec_fixture_with_parent();
-    let layout = SealedGenerationPackLayoutV1::open(&manifest).expect("canonical pack layout");
-    let envelope: serde_json::Value =
-        serde_json::from_slice(&manifest).expect("partitioned manifest JSON");
-    assert_eq!(
-        envelope["generation"]["format_revision"], SEALED_GENERATION_FORMAT_REVISION_V1,
-        "the canonical fixture pins the sealed generation revision"
-    );
-    assert_eq!(
-        envelope["state_digest"], PARTITIONED_FORMAT_STATE_DIGEST,
-        "the canonical manifest payload bytes changed"
-    );
-    let identities = CodeIndexPublishedGenerationV1::partitioned_segment_identities(&manifest)
-        .expect("partitioned segment identities parse");
-    let index = &envelope["generation"]["resolution_index"];
-    let resolution_index_digests = index["definitions"]
-        .as_array()
-        .expect("definition page descriptors")
-        .iter()
-        .chain(
-            index["references"]
-                .as_array()
-                .expect("reference page descriptors"),
-        )
-        .chain([&index["import_aliases"]])
-        .map(|page| {
-            page["segment_digest"]
-                .as_str()
-                .expect("resolution index page digest")
-                .to_owned()
-        })
-        .collect::<BTreeSet<_>>();
-    assert!(!resolution_index_digests.is_empty());
-    assert_eq!(
-        identities
-            .iter()
-            .map(|identity| (identity.digest.as_str(), identity.size_bytes))
-            .collect::<Vec<_>>(),
-        PARTITIONED_FORMAT_SEGMENTS,
-        "a file or evidence segment changed bytes"
-    );
-    assert_eq!(
-        CodeIndexPublishedGenerationV1::partitioned_text_metadata(&manifest)
-            .expect("partitioned text metadata parses")
-            .generation_statistics(),
-        &expected.generation_statistics().expect("fixture census"),
-        "a sealed manifest carries the generation's own census"
-    );
-
-    // The census is a required field of this revision, not an optional one:
-    // these same bytes minus that field are a decode failure naming it, so no
-    // reader can serve a manifest whose census was never written.
-    let mut censusless: serde_json::Value =
-        serde_json::from_slice(&manifest).expect("partitioned manifest JSON");
-    censusless["generation"]
-        .as_object_mut()
-        .expect("generation payload")
-        .remove("statistics")
-        .expect("a sealed manifest carries a census to remove");
-    censusless["state_digest"] = serde_json::json!(format!(
-        "sha256:{}",
-        hex::encode(Sha256::digest(
-            serde_json::to_vec(&censusless["generation"]).expect("census-less payload bytes")
-        ))
-    ));
-    let censusless = serde_json::to_vec(&censusless).expect("census-less manifest bytes");
-    let error = CodeIndexPublishedGenerationV1::partitioned_text_metadata(&censusless)
-        .expect_err("a manifest without a census must not decode at this revision");
-    assert!(
-        error.to_string().contains("missing field `statistics`"),
-        "a census-less manifest reached the wrong rejection: {error}"
-    );
-
-    // Decode at width two with three file segments: the third file read must
-    // reuse a slot from the first window, so the bound below covers cross-window
-    // buffer reuse and not just a single window. Width is sizing policy only.
-    struct ForcedDecodeWidth;
-    impl Drop for ForcedDecodeWidth {
-        fn drop(&mut self) {
-            tracedecay_code_index::parallelism::clear_forced_indexing_workers_for_test();
-        }
-    }
-    tracedecay_code_index::parallelism::force_indexing_workers_for_test(2);
-    let _forced_width = ForcedDecodeWidth;
-    let window = CodeIndexPublishedGenerationV1::partitioned_decode_window_files();
-    let file_segment_count = envelope["generation"]["file_segments"]
-        .as_array()
-        .expect("file segment descriptors")
-        .len();
-    assert!(
-        window == 2 && file_segment_count > window,
-        "the fixture must span more file segments than one decode window"
-    );
-
-    let file_evidence_digests = envelope["generation"]["file_evidence"]
-        .as_array()
-        .expect("file evidence descriptors")
-        .iter()
-        .map(|evidence| {
-            evidence["segment_digest"]
-                .as_str()
-                .expect("file evidence digest")
-                .to_owned()
-        })
-        .collect::<BTreeSet<_>>();
-    assert!(
-        !file_evidence_digests.is_empty(),
-        "the fixture must seal file evidence"
-    );
-    // This revision requires each evidence descriptor's authenticated target
-    // filter. A missing filter is not a permissive legacy manifest.
-    let evidence_descriptors = envelope["generation"]["file_evidence"]
-        .as_array()
-        .expect("file evidence descriptors");
-    for descriptor in evidence_descriptors {
-        assert_eq!(
-            descriptor["target_filter"].as_array().map(Vec::len),
-            Some(4),
-            "each sealed evidence descriptor has four target-filter words"
-        );
-    }
-    let mut filterless = envelope.clone();
-    filterless["generation"]["file_evidence"]
-        .as_array_mut()
-        .expect("file evidence descriptors")
-        .first_mut()
-        .expect("fixture has evidence")
-        .as_object_mut()
-        .expect("typed evidence descriptor")
-        .remove("target_filter")
-        .expect("filter must be present");
-    let error =
-        CodeIndexPublishedGenerationV1::partitioned_text_metadata(&reseal_manifest(filterless))
-            .expect_err("a current-revision manifest without a target filter must be refused");
-    assert!(
-        error.to_string().contains("missing field `target_filter`"),
-        "filterless manifest reached the wrong refusal: {error}"
-    );
-    // Buffer address -> its capacity after the last read it served.
-    let mut file_buffers = BTreeMap::new();
-    let mut file_evidence_buffers = BTreeMap::new();
-    let largest_file_evidence = Cell::new(0_usize);
-    let evidence_buffer_address = Cell::new(None);
-    let segment_reads = RefCell::new(BTreeSet::new());
-    let largest_file_segment = Cell::new(0_usize);
-    let largest_evidence_page = Cell::new(0_usize);
-    let evidence_buffer_capacity = Cell::new(0_usize);
-    let restored = CodeIndexPublishedGenerationV1::decode_partitioned_sealed(
-        &manifest,
-        &SharedDecodedContentPoolV1::default(),
-        |request, buffer| {
-            let address = buffer as *const Vec<u8> as usize;
-            let (pack_digest, pack_size, offset, length) = match request {
-                SealedGenerationSegmentReadV1::Whole { digest, size_bytes } => {
-                    (digest, size_bytes, 0, size_bytes)
-                }
-                SealedGenerationSegmentReadV1::Range {
-                    digest,
-                    size_bytes,
-                    offset,
-                    length,
-                } => (digest, size_bytes, offset, length),
-            };
-            let content_pack = layout
-                .content_packs()
-                .packs
-                .iter()
-                .find(|pack| pack.digest == *pack_digest);
-            let reading_content = content_pack.is_some();
-            let digest = if let Some(pack) = content_pack {
-                assert_eq!(pack_size, pack.size_bytes);
-                &pack
-                    .extents
-                    .iter()
-                    .find(|extent| extent.offset == offset && extent.size_bytes == length)
-                    .expect("text decode reads one complete logical content extent")
-                    .digest
-            } else {
-                assert_eq!(pack_digest, &layout.evidence_pack().digest);
-                assert_eq!(pack_size, layout.evidence_pack().size_bytes);
-                &layout.evidence_pack().digest
-            };
-            let length = usize::try_from(length).expect("segment range length");
-            buffer.clear();
-            // Exact growth, so a buffer's capacity records the largest read
-            // it served rather than the allocator's amortized doubling.
-            buffer.reserve_exact(length);
-            read_pack_bytes(&segments, request, buffer)?;
-            if reading_content && file_evidence_digests.contains(digest.as_str()) {
-                largest_file_evidence.set(largest_file_evidence.get().max(length));
-                file_evidence_buffers.insert(address, buffer.capacity());
-            } else if reading_content {
-                largest_file_segment.set(largest_file_segment.get().max(length));
-                file_buffers.insert(address, buffer.capacity());
-            } else {
-                if let Some(first_address) = evidence_buffer_address.get() {
-                    assert_eq!(
-                        address, first_address,
-                        "the evidence phase must reuse one Vec"
-                    );
-                } else {
-                    evidence_buffer_address.set(Some(address));
-                }
-                largest_evidence_page.set(largest_evidence_page.get().max(length));
-                evidence_buffer_capacity.set(buffer.capacity());
-            }
-            segment_reads
-                .borrow_mut()
-                .insert(digest.as_str().to_owned());
-            Ok(())
-        },
-        // Buffer-reuse accounting excludes the independent admission policy.
-        &mut |_| Ok(()),
-    )
-    .expect("partitioned bytes decode");
-    assert!(
-        segment_reads
-            .borrow()
-            .is_disjoint(&resolution_index_digests),
-        "text decode must leave the resolution index to successor builds"
-    );
-    let eagerly_decoded_digests = identities
-        .iter()
-        .map(|identity| identity.digest.as_str().to_owned())
-        .filter(|digest| !resolution_index_digests.contains(digest))
-        .collect::<BTreeSet<_>>();
-    assert_eq!(
-        *segment_reads.borrow(),
-        eagerly_decoded_digests,
-        "decode must read every segment but resolution index pages"
-    );
-    let largest_file_segment = largest_file_segment.get();
-    assert_eq!(
-        file_buffers.len(),
-        window,
-        "file reads must cycle through exactly one buffer per decode window slot"
-    );
-    assert!(
-        file_buffers.values().max() >= Some(&largest_file_segment)
-            && file_buffers
-                .values()
-                .all(|&capacity| capacity <= largest_file_segment.next_power_of_two()),
-        "each file buffer must be bounded by the largest file segment"
-    );
-    assert!(
-        file_buffers.values().sum::<usize>() <= window * largest_file_segment.next_power_of_two(),
-        "the file allocation must be bounded by {window} decode slots x the largest file segment"
-    );
-    let largest_file_evidence = largest_file_evidence.get();
-    assert!(
-        file_evidence_buffers.len() <= window
-            && file_evidence_buffers
-                .values()
-                .all(|&capacity| capacity <= largest_file_evidence.next_power_of_two()),
-        "file evidence reads must reuse one buffer per decode window slot, bounded by the largest file evidence segment"
-    );
-    assert!(
-        evidence_buffer_capacity.get() >= largest_evidence_page.get()
-            && evidence_buffer_capacity.get() <= largest_evidence_page.get().next_power_of_two(),
-        "the evidence allocation must be bounded by the largest evidence page"
-    );
-    let restored_seal = PartitionedSealV1::of(&restored);
-    let expected_seal = PartitionedSealV1::of(&expected);
-    assert_eq!(
-        restored_seal, expected_seal,
-        "decode must restore the same typed generation"
-    );
-
-    for (corrupted, size_bytes) in PARTITIONED_FORMAT_SEGMENTS {
-        let logical_digest = id::<ManifestDigest>(corrupted);
-        let physical = layout
-            .resolve(SealedGenerationSegmentReadV1::Whole {
-                digest: &logical_digest,
-                size_bytes: *size_bytes,
-            })
-            .expect("golden logical segment maps to its physical extent");
-        let (corrupted_pack, corrupted_offset) = match physical {
-            SealedGenerationSegmentReadV1::Whole { digest, .. } => (digest, 0),
-            SealedGenerationSegmentReadV1::Range { digest, offset, .. } => (digest, offset),
-        };
-        let flip = |request: SealedGenerationSegmentReadV1<'_>, buffer: &mut Vec<u8>| {
-            let (digest, offset, length) = match request {
-                SealedGenerationSegmentReadV1::Whole { digest, size_bytes } => {
-                    (digest, 0, size_bytes)
-                }
-                SealedGenerationSegmentReadV1::Range {
-                    digest,
-                    offset,
-                    length,
-                    ..
-                } => (digest, offset, length),
-            };
-            read_pack_bytes(&segments, request, buffer)?;
-            if digest == corrupted_pack
-                && corrupted_offset >= offset
-                && corrupted_offset - offset < length
-            {
-                let index = usize::try_from(corrupted_offset - offset)
-                    .expect("corrupt byte lies inside the returned extent");
-                buffer[index] ^= 1;
-            }
-            Ok(())
-        };
-        let decoded = CodeIndexPublishedGenerationV1::decode_partitioned_sealed(
-            &manifest,
-            &SharedDecodedContentPoolV1::default(),
-            flip,
-            &mut |_| Ok(()),
-        );
-        if resolution_index_digests.contains(*corrupted) {
-            decoded.expect("text decode must not read a resolution index page");
-        } else {
-            decoded.expect_err("a consumed corrupt segment must fail text decode");
-        }
-    }
-
-    // Pack inheritance is part of the sealed layout, so a byte-exact re-seal
-    // must bind the same parent the fixture bound rather than seal cold.
-    let mut encoding_store = MemorySealedPublicationStoreV1::default();
-    let (_, parent) = publish_fixture_parent(&mut encoding_store, &parent, |_| {});
-    let reencoded = encode_fixture_child(&mut encoding_store, &restored, Some(&parent), |_| {});
-    assert_eq!(reencoded.manifest, manifest);
-    assert_eq!(
-        reencoded.segments, segments,
-        "round-trip physical packs changed bytes"
-    );
-    let original = PartitionedSealV1 { manifest, segments };
-    for (digest, size_bytes) in PARTITIONED_FORMAT_SEGMENTS {
-        let digest = id::<ManifestDigest>(digest);
-        assert_eq!(
-            reencoded.logical_segment_bytes(&digest, *size_bytes),
-            original.logical_segment_bytes(&digest, *size_bytes),
-            "round-trip segment {digest} changed bytes"
-        );
-    }
-}
-
-#[test]
-fn partitioned_text_metadata_exposes_commitments_without_payload_reads() {
-    let (expected, manifest, _) = partitioned_codec_fixture();
-    let metadata = CodeIndexPublishedGenerationV1::partitioned_text_metadata(&manifest)
-        .expect("authenticated text metadata");
-    assert_eq!(
-        metadata
-            .source_commitments()
-            .expect("verified source commitments"),
-        expected
-            .manifest()
-            .source_commitments
-            .as_ref()
-            .expect("published generation commitments")
-    );
-
-    let error = CodeIndexPublishedGenerationV1::decode_partitioned_sealed(
-        &manifest,
-        &SharedDecodedContentPoolV1::default(),
-        |_, _| {
-            Err(CodeIndexProductionErrorV1::Contract(
-                "payload segment requested".to_owned(),
-            ))
-        },
-        &mut |_| Ok(()),
-    )
-    .expect_err("full decode must request payload segments");
-    assert_eq!(
-        error.to_string(),
-        "code-index contract failed: payload segment requested"
-    );
-}
-
-/// Live encoder bytes relabelled to a retired manifest revision, resealed
-/// so they pass outer authentication and reach the revision gate.
-fn relabel_to_revision(manifest: &[u8], revision: u32) -> Vec<u8> {
-    let mut retired: serde_json::Value =
-        serde_json::from_slice(manifest).expect("partitioned manifest JSON");
-    retired["generation"]
-        .as_object_mut()
-        .expect("generation payload")
-        .insert("format_revision".to_owned(), serde_json::json!(revision));
-    retired["state_digest"] = serde_json::json!(format!(
-        "sha256:{}",
-        hex::encode(Sha256::digest(
-            serde_json::to_vec(&retired["generation"]).expect("retired payload bytes")
-        ))
-    ));
-    serde_json::to_vec(&retired).expect("retired manifest bytes")
-}
-
-/// Every reader that authenticates or decodes a manifest refuses a retired
-/// revision with the typed rebuild error, before reading a single segment
-/// byte. Only retention's descriptor projection abstains, because a store that
-/// still holds a retired generation must stay plannable while the daemon
-/// rebuilds past it.
-#[test]
-fn retired_partitioned_revision_is_refused_by_every_manifest_reader() {
-    let (_, current, _) = partitioned_codec_fixture();
-    for retired in [22, 23] {
-        let manifest = relabel_to_revision(&current, retired);
-
-        let segment_reads = Cell::new(0_usize);
-        let read = |_: SealedGenerationSegmentReadV1<'_>, _: &mut Vec<u8>| {
-            segment_reads.set(segment_reads.get() + 1);
-            Err(CodeIndexProductionErrorV1::Contract(
-                "a retired manifest must not request segments".to_owned(),
-            ))
-        };
-
-        for refusal in [
-            CodeIndexPublishedGenerationV1::partitioned_segment_identities(&manifest).err(),
-            CodeIndexPublishedGenerationV1::partitioned_text_metadata(&manifest).err(),
-            CodeIndexPublishedGenerationV1::decode_partitioned_sealed(
-                &manifest,
-                &SharedDecodedContentPoolV1::default(),
-                read,
-                &mut |_| Ok(()),
-            )
-            .err(),
-        ] {
-            let error =
-                refusal.expect("a retired manifest revision must be refused, never migrated");
-            assert!(
-                matches!(
-                    error,
-                    CodeIndexProductionErrorV1::SupersededSealedGenerationRevision(revision)
-                        if revision == retired
-                ),
-                "retired carrier reached the wrong rejection: {error}"
-            );
-            assert!(
-                error.to_string().contains("will be rebuilt from source"),
-                "a retired revision must tell the operator it rebuilds: {error}"
-            );
-        }
-        assert_eq!(
-            segment_reads.get(),
-            0,
-            "a retired manifest revision must be refused before any segment read"
-        );
-    }
-}
-
-/// Segment reuse is an optimization over a readable parent, never a
-/// precondition for publishing: a parent sealed at a revision this build has
-/// retired offers nothing to reuse, so the child re-encodes every one of its
-/// own segments and still verifies and decodes completely. Refusing the
-/// encoding instead would leave a store that holds a retired generation
-/// unable to publish the rebuild meant to replace it.
-#[test]
-fn a_retired_parent_manifest_yields_no_reuse_instead_of_refusing_the_child() {
-    let store = SharedPublicationStore::default();
-    let mut owner = CodeIndexProductionOwnerV1::new(config(), store.clone())
-        .expect("retired-parent fixture owner");
-    let parent = owner
-        .build_and_publish(partitioned_codec_request(1, 1_100_000), &ActiveControl)
-        .expect("parent generation");
-    let parent = store.generation(&parent);
-    let mut encoding_store = MemorySealedPublicationStoreV1::default();
-    let (parent_seal, parent) = publish_fixture_parent(&mut encoding_store, &parent, |_| {});
-    let child = owner
-        .build_and_publish(partitioned_codec_request(2, 1_200_000), &ActiveControl)
-        .expect("child generation");
-    let child = store.generation(&child);
-
-    let mut encode = |parent: Option<&CodeIndexSealedGenerationV1>| {
-        let mut file_segments = 0_usize;
-        let sealed = encode_fixture_child(&mut encoding_store, &child, parent, |publication| {
-            if matches!(
-                publication,
-                SealedGenerationSegmentPublicationV1::File { .. }
-            ) {
-                file_segments += 1;
-            }
-        });
-        (sealed, file_segments)
-    };
-    let (reusing, reused_file_segments) = encode(Some(&parent));
-    assert!(
-        reused_file_segments < child.snapshot().files.len(),
-        "the fixture child must reuse a segment from its readable parent"
-    );
-
-    let retired_parent = CodeIndexSealedGenerationV1::new(
-        Arc::from(relabel_to_revision(
-            &parent_seal.manifest,
-            SEALED_GENERATION_FORMAT_REVISION_V1 - 1,
-        )),
-        Arc::new(move || parent.begin_read_pass()),
-    );
-    let (sealed, published_file_segments) = encode(Some(&retired_parent));
-    assert_eq!(
-        published_file_segments,
-        child.snapshot().files.len(),
-        "a retired parent offers no reuse, so every file segment is re-encoded"
-    );
-    // Pack inheritance is part of the sealed layout, so a child that reuses
-    // its parent's packs addresses a different roster than one that encodes
-    // cold. Both must still verify and decode to the same typed generation.
-    assert_ne!(
-        sealed.manifest, reusing.manifest,
-        "a child that inherits its parent's packs addresses a different roster"
-    );
-    let cold_roster = SealedGenerationPackLayoutV1::open(&sealed.manifest)
-        .expect("cold child layout")
-        .content_packs()
-        .clone();
-    let reusing_roster = SealedGenerationPackLayoutV1::open(&reusing.manifest)
-        .expect("reusing child layout")
-        .content_packs()
-        .clone();
-    assert_eq!(
-        cold_roster.packs.len(),
-        1,
-        "a child with no parent to inherit from writes one pack"
-    );
-    assert!(
-        reusing_roster.packs.len() > 1,
-        "a child that inherits from its parent addresses more than one pack"
-    );
-
-    assert_eq!(
-        sealed
-            .restore(&sealed.manifest)
-            .map(|restored| PartitionedSealV1::of(&restored))
-            .expect("the child decodes from its own segments"),
-        PartitionedSealV1::of(&child),
-        "no reuse must restore the same typed generation"
-    );
-}
-
-/// The descriptor reader authenticates the manifest and validates its layout.
-#[test]
-fn the_partitioned_descriptor_reader_refuses_malformed_or_unauthenticated_manifests() {
-    let (_, manifest, _) = partitioned_codec_fixture();
-    CodeIndexPublishedGenerationV1::partitioned_pack_identities(&manifest)
-        .expect("authenticate current manifest");
-    let original: serde_json::Value = serde_json::from_slice(&manifest).expect("fixture envelope");
-
-    // A missing page table is the retired pre-paging descriptor; a current
-    // manifest revision carrying it is malformed.
-    let mut historical = original.clone();
-    historical["generation"]["generation_evidence"]
-        .as_object_mut()
-        .unwrap()
-        .remove("pages")
-        .expect("current descriptor carries evidence pages");
-    let historical_bytes = reseal_manifest(historical);
-    assert!(
-        CodeIndexPublishedGenerationV1::partitioned_pack_identities(&historical_bytes).is_err(),
-        "the full reader refuses an unpaged descriptor"
-    );
-    for mutation in [
-        "empty_pages",
-        "null_pages",
-        "duplicate_ordinal",
-        "out_of_order",
-        "zero_page",
-        "oversized_page",
-        "aggregate_mismatch",
-        "aggregate_maximum",
-        "missing_file",
-        "wrong_file_key",
-        "wrong_file_binding",
-    ] {
-        let mut envelope = original.clone();
-        let generation = &mut envelope["generation"];
-        match mutation {
-            "empty_pages" => generation["generation_evidence"]["pages"] = serde_json::json!([]),
-            "null_pages" => generation["generation_evidence"]["pages"] = serde_json::Value::Null,
-            "duplicate_ordinal" => {
-                let pages = generation["generation_evidence"]["pages"]
-                    .as_array_mut()
-                    .unwrap();
-                pages.push(pages[0].clone());
-            }
-            "out_of_order" => {
-                generation["generation_evidence"]["pages"][0]["page_ordinal"] = serde_json::json!(1)
-            }
-            "zero_page" => {
-                generation["generation_evidence"]["pages"][0]["page_size_bytes"] =
-                    serde_json::json!(0)
-            }
-            "oversized_page" => {
-                generation["generation_evidence"]["pages"][0]["page_size_bytes"] =
-                    serde_json::json!(256 * 1024 + 1)
-            }
-            "aggregate_mismatch" => {
-                generation["generation_evidence"]["segment_size_bytes"] = serde_json::json!(1)
-            }
-            "aggregate_maximum" => {
-                generation["generation_evidence"]["segment_size_bytes"] =
-                    serde_json::json!(u64::MAX)
-            }
-            "missing_file" => {
-                generation["file_segments"].as_array_mut().unwrap().pop();
-            }
-            "wrong_file_key" => generation["file_segments"][0]["file_key"] = serde_json::json!(1),
-            "wrong_file_binding" => {
-                generation["file_segments"][0]["file_occurrence_id"] =
-                    serde_json::json!("file.foreign")
-            }
-            _ => unreachable!(),
-        }
-        // Authenticate the mutation so refusal exercises descriptors rather
-        // than being masked by the full reader's outer digest check.
-        let bytes = reseal_manifest(envelope);
-        assert!(
-            CodeIndexPublishedGenerationV1::partitioned_pack_identities(&bytes).is_err(),
-            "full reader accepted {mutation}"
-        );
-    }
-
-    let mut unauthenticated = original;
-    unauthenticated["state_digest"] = serde_json::json!(format!("sha256:{}", "0".repeat(64)));
-    let bytes = serde_json::to_vec(&unauthenticated).expect("unauthenticated envelope");
-    assert!(
-        matches!(
-            CodeIndexPublishedGenerationV1::partitioned_pack_identities(&bytes),
-            Err(CodeIndexProductionErrorV1::Contract(message))
-                if message == "sealed generation manifest state digest does not match its payload"
-        ),
-        "an unauthenticated envelope must be refused as a digest mismatch"
-    );
-}
-
-/// A different extractor revision invalidates every parent file segment,
-/// including source files whose bytes are unchanged.
-#[test]
-fn partitioned_encode_rewrites_file_segments_across_extractor_revisions() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("revision fixture owner");
-    let parent = owner
-        .build_and_publish(partitioned_codec_request(1, 1_100_000), &ActiveControl)
-        .expect("revision parent generation");
-    let parent = store.generation(&parent);
-    let parent_seal = PartitionedSealV1::of(&parent);
-    let mut parent_envelope: serde_json::Value =
-        serde_json::from_slice(&parent_seal.manifest).expect("parent manifest JSON");
-    let mut historical_manifest: CodeGenerationManifestV1 =
-        serde_json::from_value(parent_envelope["generation"]["manifest"].clone())
-            .expect("parent generation manifest");
-    let (_, revision) = historical_manifest
-        .extractor_revisions
-        .iter_mut()
-        .find(|(language, _)| language.as_str() == "rust")
-        .expect("Rust extractor revision");
-    *revision = ExtractorRevision::new("extractor.rust.v3").expect("historical extractor revision");
-    historical_manifest.seal.expected_digest =
-        expected_seal_digest(&historical_manifest).expect("historical manifest seal");
-    parent_envelope["generation"]["manifest"] =
-        serde_json::to_value(&historical_manifest).expect("historical manifest JSON");
-    let historical_parent = reseal_manifest(parent_envelope);
-    let historical = parent_seal
-        .restore(&historical_parent)
-        .expect("historical extractor manifest restores its authenticated parent packs");
-    assert_eq!(historical.manifest(), &historical_manifest);
-    let mut encoding_store = MemorySealedPublicationStoreV1::default();
-    let (_, historical_parent) = publish_fixture_parent(&mut encoding_store, &historical, |_| {});
-
-    let child = owner
-        .build_and_publish(partitioned_codec_request(2, 1_200_000), &ActiveControl)
-        .expect("revision child generation");
-    let child = store.generation(&child);
-    let mut published_files = 0;
-    encode_fixture_child(
-        &mut encoding_store,
-        &child,
-        Some(&historical_parent),
-        |publication| {
-            if matches!(
-                publication,
-                SealedGenerationSegmentPublicationV1::File { .. }
-            ) {
-                published_files += 1;
-            }
-        },
-    );
-
-    assert_eq!(
-        published_files,
-        child.snapshot().files.len(),
-        "no file segment may cross an extractor revision"
-    );
-}
-
-fn assert_reused_segment_descriptors_stable(parent_manifest: &[u8], child_manifest: &[u8]) {
-    let parent: serde_json::Value =
-        serde_json::from_slice(parent_manifest).expect("parent manifest JSON");
-    let child: serde_json::Value =
-        serde_json::from_slice(child_manifest).expect("child manifest JSON");
-    let parent_segments = parent["generation"]["file_segments"]
-        .as_array()
-        .expect("parent file segments");
-    let child_segments = child["generation"]["file_segments"]
-        .as_array()
-        .expect("child file segments");
-    for child_segment in child_segments {
-        let Some(parent_segment) = parent_segments.iter().find(|parent_segment| {
-            parent_segment["segment_digest"] == child_segment["segment_digest"]
-        }) else {
-            continue;
-        };
-        assert_eq!(
-            child_segment, parent_segment,
-            "a reused content-addressed segment must keep a generation-independent descriptor"
-        );
-    }
-}
-
-fn file_segment_digests_by_path(manifest: &[u8]) -> BTreeMap<String, String> {
-    let manifest: serde_json::Value =
-        serde_json::from_slice(manifest).expect("partitioned manifest JSON");
-    let files = manifest["generation"]["snapshot"]["files"]
-        .as_array()
-        .expect("snapshot files");
-    manifest["generation"]["file_segments"]
-        .as_array()
-        .expect("file segment descriptors")
-        .iter()
-        .map(|segment| {
-            let file_key = usize::try_from(segment["file_key"].as_u64().expect("file segment key"))
-                .expect("file segment key fits usize");
-            let path = files[file_key]["logical_path"]
-                .as_str()
-                .expect("snapshot logical path")
-                .to_owned();
-            let digest = segment["segment_digest"]
-                .as_str()
-                .expect("file segment digest")
-                .to_owned();
-            (path, digest)
-        })
-        .collect()
-}
-
-/// Only the edited file emits a newly encoded logical segment. Unchanged
-/// segments keep their exact bytes while the writer assembles a self-contained
-/// content pack; generation evidence is published and committed separately.
-#[test]
-fn partitioned_encode_publishes_only_the_edited_file_segment() {
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("delta fixture owner");
-    let parent = owner
-        .build_and_publish(partitioned_codec_request(1, 1_100_000), &ActiveControl)
-        .expect("delta parent generation");
-    let parent = store.generation(&parent);
-    let mut encoding_store = MemorySealedPublicationStoreV1::default();
-    let (parent_seal, parent_sealed) = publish_fixture_parent(&mut encoding_store, &parent, |_| {});
-    let parent_manifest = parent_seal.manifest;
-    let child = owner
-        .build_and_publish(partitioned_codec_request(2, 1_200_000), &ActiveControl)
-        .expect("delta child generation");
-    let child = store.generation(&child);
-
-    let mut published_files = Vec::new();
-    let mut published_evidence_pages = BTreeSet::new();
-    let mut committed_evidence_pages = None;
-    let child_seal = encode_fixture_child(
-        &mut encoding_store,
-        &child,
-        Some(&parent_sealed),
-        |publication| match publication {
-            SealedGenerationSegmentPublicationV1::File { digest, bytes } => {
-                published_files.push((digest.as_str().to_owned(), bytes.len()));
-            }
-            SealedGenerationSegmentPublicationV1::FileEvidence { .. }
-            | SealedGenerationSegmentPublicationV1::ResolutionIndex { .. } => {}
-            SealedGenerationSegmentPublicationV1::GenerationEvidencePage {
-                page_ordinal, ..
-            } => {
-                published_evidence_pages.insert(page_ordinal);
-            }
-            SealedGenerationSegmentPublicationV1::GenerationEvidenceCommit {
-                page_count, ..
-            } => {
-                assert!(
-                    committed_evidence_pages.replace(page_count).is_none(),
-                    "generation evidence must commit exactly once"
-                );
-            }
-        },
-    );
-    let child_manifest = child_seal.manifest;
-
-    assert!(
-        child.snapshot().files.len() > published_files.len(),
-        "the fixture must carry unchanged files beside the edited one"
-    );
-    let parent_file_digests = file_segment_digests_by_path(&parent_manifest);
-    let child_file_digests = file_segment_digests_by_path(&child_manifest);
-    assert_eq!(
-        child_file_digests.get("src/alpha.rs"),
-        parent_file_digests.get("src/alpha.rs"),
-        "the unchanged caller must reuse its file segment"
-    );
-    assert_eq!(
-        child_file_digests.get("src/unresolved.rs"),
-        parent_file_digests.get("src/unresolved.rs"),
-        "the unchanged unresolved fixture must reuse its file segment"
-    );
-    assert_ne!(
-        child_file_digests.get("src/beta.rs"),
-        parent_file_digests.get("src/beta.rs"),
-        "the edited file must replace its file segment"
-    );
-    let replaced_file_digests = child_file_digests
-        .iter()
-        .filter_map(|(path, digest)| {
-            (parent_file_digests.get(path) != Some(digest)).then_some(digest.clone())
-        })
-        .collect::<BTreeSet<_>>();
-    assert_eq!(
-        published_files
-            .iter()
-            .map(|(digest, _)| digest.clone())
-            .collect::<BTreeSet<_>>(),
-        replaced_file_digests,
-        "the encoder must publish exactly the replaced file segments"
-    );
-    assert_eq!(
-        committed_evidence_pages,
-        Some(
-            u32::try_from(published_evidence_pages.len())
-                .expect("published evidence page count fits u32")
-        ),
-        "the commit must cover every published evidence page"
-    );
-
-    assert_reused_segment_descriptors_stable(&parent_manifest, &child_manifest);
-}
-
 #[test]
 fn empty_python_suites_do_not_refuse_the_generation() {
     const PYTHON_SOURCE: &str = "\
@@ -3352,9 +1011,9 @@ def publish(value):
     request.captured_files[0].source_bytes = Arc::from(PYTHON_SOURCE.as_bytes());
 
     let generation = applying_owner()
-        .build_and_publish(request, &ActiveControl)
+        .build(request, None, &ActiveControl)
         .expect("one empty Python suite must not refuse the generation");
-    let generation = cold_generation(&generation);
+
     let names = generation
         .symbols()
         .symbols
@@ -3403,9 +1062,8 @@ fn a_500_file_generation_stays_within_the_resident_budget() {
     request.snapshot.content_identity = content_digest(&identity.finalize());
 
     let generation = applying_owner()
-        .build_and_publish(request, &ActiveControl)
+        .build(request, None, &ActiveControl)
         .expect("generation publishes");
-    let generation = cold_generation(&generation);
 
     assert_eq!(generation.symbols().symbols.len(), 1_000);
     let retained = generation.retained_bytes();

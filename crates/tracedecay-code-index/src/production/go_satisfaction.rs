@@ -167,13 +167,6 @@ struct EffectiveV1<'a> {
     reason: Option<String>,
 }
 
-pub(super) fn go_satisfaction<T: ResolutionFileV1>(
-    files: &[T],
-    modules: &ModuleImportIndexV1<'_, T>,
-) -> Result<GoSatisfactionV1, CodeIndexProductionErrorV1> {
-    go_satisfaction_charged(files, modules, &mut |_| Ok(()))
-}
-
 pub(super) fn go_satisfaction_charged<T: ResolutionFileV1>(
     files: &[T],
     modules: &ModuleImportIndexV1<'_, T>,

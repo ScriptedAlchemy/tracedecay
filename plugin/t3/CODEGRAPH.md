@@ -278,8 +278,8 @@ another bundled worker, to compare two versions on one machine.
 
 Set `TRACEDECAY_ENGINE_ADDON` to the built addon. `TD_LOAD_ROUNDS` defaults to
 ten. `TD_LOAD_SAMPLE` names a directory that receives the files the reader
-indexed. Pass that directory to the `partitioned_codec` benchmark as
-`PARTITIONED_CODEC_BENCH_CORPUS` to time segment decoding on the same bytes.
+indexed. Pass that directory to the `index_build` benchmark as
+`INDEX_BUILD_BENCH_CORPUS` to time a build and one-file update on the same bytes.
 
 The run fails if an unchanged read indexes, if one save starts more than one
 indexing job, or if queued replies cite different generations. Timings are

@@ -1,12 +1,6 @@
-//! What one decoded generation holds in memory.
-//!
-//! [`CodeIndexPublishedGenerationV1::retained_bytes`] is the charge admission
-//! takes before re-materializing a generation and what the resident-memory
-//! inventory reports for a held decode, so it walks every owned allocation:
-//! struct bodies, the heap behind each string and identity, and each
-//! `Arc`-shared chunk and symbol record exactly once (from the
-//! generation-wide index). Freshly built and decoded strings carry exact
-//! capacities, so lengths are the allocation sizes.
+//! Count file allocations and their shared chunk and symbol records once per
+//! generation. Both generations are charged during replacement, even where
+//! they share records, so dropping either one leaves the other fully covered.
 
 use std::mem::size_of;
 use std::sync::Arc;
@@ -20,9 +14,7 @@ use tracedecay_domain::{
     ExactTechnicalTermV1, ProjectionKeyV1, SymbolOccurrenceId,
 };
 
-use super::{
-    CodeIndexPublishedGenerationV1, DecodedGenerationContentV1, FileGenerationArtifactsV1,
-};
+use super::{CodeIndexPublishedGenerationV1, FileGenerationArtifactsV1};
 use crate::chunks::{
     CodeIndexEdgeAbstentionV1, CodeIndexGoMethodSetRowV1, CodeIndexImportEvidenceV1,
     CodeIndexTypeScriptTypeRowV1, CodeIndexUnresolvedReferenceV1, CodeSearchEligibilityV1,
@@ -362,39 +354,6 @@ pub(super) fn changed_chunk_heap_bytes(change: &ChangedCodeChunkV1) -> usize {
             .as_ref()
             .map(|digest| digest.as_str())))
 }
-
-/// Heap cloned by one replayed public receipt; rows are consumed one at a time.
-pub(super) fn projection_receipt_heap_bound(
-    request: &tracedecay_domain::ProjectionBatchRequestV1,
-) -> usize {
-    let header = projection_key_bytes(&request.target_projection_key)
-        .saturating_add(request.request_digest.as_str().len())
-        .saturating_add(opt(request
-            .changes
-            .from_generation
-            .as_ref()
-            .map(|id| id.as_str())))
-        .saturating_add(request.changes.to_generation.as_str().len())
-        .saturating_add(request.changes.manifest_digest.as_str().len());
-    request
-        .changes
-        .added_or_changed
-        .iter()
-        .chain(&request.changes.deleted)
-        .map(|change| {
-            header
-                .saturating_add(changed_chunk_heap_bytes(change))
-                .saturating_add(opt(change
-                    .current_digest
-                    .as_ref()
-                    .map(|digest| digest.as_str())))
-                // The order verifier holds the preceding chunk id beside this row.
-                .saturating_add(change.chunk_id.as_str().len())
-        })
-        .max()
-        .unwrap_or(0)
-}
-
 /// Workspace for cloning the already pinned intake registry, validating its
 /// three lookup rosters, and emitting a capability. All variable terms come
 /// from those descriptors; no complete compiled registry is reconstructed.
@@ -530,8 +489,6 @@ pub(super) fn capability_heap_bytes(
         ))
 }
 
-/// Allocations retained by the projection capability, including compact
-/// restored outputs. Struct bodies are charged by the containing generation.
 pub(super) fn projection_heap_bytes(projection: &ProjectionPublicationHandoffV1) -> usize {
     let request = projection.request();
     let changes = &request.changes;
@@ -544,11 +501,6 @@ pub(super) fn projection_heap_bytes(projection: &ProjectionPublicationHandoffV1)
         &changes.deleted,
         changes.deleted.capacity(),
         changed_chunk_heap_bytes,
-    ))
-    .saturating_add(vec_bytes(
-        projection.output_overrides(),
-        projection.output_override_capacity(),
-        |(_, digest)| digest.as_str().len(),
     ))
     .saturating_add(request.request_digest.as_str().len())
     .saturating_add(projection_key_bytes(&request.target_projection_key))
@@ -577,56 +529,6 @@ pub(crate) fn snapshot_file_heap_bytes(file: &CodeSnapshotFileV1) -> usize {
             .as_ref()
             .map(|language| language.as_str())))
         .saturating_add(file.content_digest.as_str().len())
-}
-
-/// Descriptor allocations that remain live after cold resolution drops its facts.
-pub(super) fn file_segment_descriptors_bytes(
-    files: &[super::partitioned_codec::PartitionedFileSegmentDescriptorV1],
-    capacity: usize,
-) -> usize {
-    vec_bytes(files, capacity, |file| {
-        file.file_occurrence_id
-            .as_str()
-            .len()
-            .saturating_add(file.segment_digest.as_str().len())
-            .saturating_add(file.symbol_identities_digest.as_str().len())
-    })
-}
-
-pub(super) fn staged_resolution_descriptors_bytes(
-    parts: &super::sparse_successor::StagedResolutionPartsV1,
-) -> usize {
-    vec_bytes(
-        &parts.file_evidence,
-        parts.file_evidence.capacity(),
-        |file| {
-            file.file_occurrence_id
-                .as_str()
-                .len()
-                .saturating_add(file.segment_digest.as_str().len())
-        },
-    )
-    .saturating_add(resolution_index_descriptor_bytes(&parts.resolution_index))
-}
-
-fn resolution_index_descriptor_bytes(
-    index: &super::resolution_index::PartitionedResolutionIndexDescriptorV1,
-) -> usize {
-    index.retained_heap_bytes()
-}
-
-pub(super) fn generation_evidence_descriptor_bytes(
-    evidence: &super::partitioned_codec::PartitionedGenerationEvidenceDescriptorV1,
-) -> usize {
-    evidence
-        .segment_digest
-        .as_str()
-        .len()
-        .saturating_add(vec_bytes(
-            &evidence.pages,
-            evidence.pages.capacity(),
-            |page| page.page_digest.as_str().len(),
-        ))
 }
 
 pub(super) fn snapshot_heap_bytes(snapshot: &tracedecay_domain::CodeSnapshotV1) -> usize {
@@ -710,128 +612,6 @@ fn manifest_heap_bytes(manifest: &tracedecay_domain::CodeGenerationManifestV1) -
 /// The returned footprint includes the canonical parsed DTO's inline body and
 /// every owned allocation. Borrowed input bytes and any Arc header belong to
 /// its caller, so sharing a parsed owner does not charge the map twice.
-pub(super) fn partitioned_manifest_retained_bytes(
-    generation: &super::partitioned_codec::PartitionedPublishedGenerationV1,
-) -> usize {
-    size_of::<super::partitioned_codec::PartitionedPublishedGenerationV1>()
-        .saturating_add(manifest_heap_bytes(&generation.manifest))
-        .saturating_add(snapshot_heap_bytes(&generation.snapshot))
-        .saturating_add(capability_heap_bytes(&generation.capability))
-        .saturating_add(opt(generation
-            .repository_parse_identity
-            .tree
-            .as_ref()
-            .map(|id| id.as_str())))
-        .saturating_add(generation.ignored_source_admissions_digest.as_str().len())
-        .saturating_add(vec_bytes(
-            &generation.ignored_source_admissions,
-            generation.ignored_source_admissions.capacity(),
-            |source| source.logical_path.capacity(),
-        ))
-        .saturating_add(file_segment_descriptors_bytes(
-            &generation.file_segments,
-            generation.file_segments.capacity(),
-        ))
-        .saturating_add(vec_bytes(
-            &generation.file_evidence,
-            generation.file_evidence.capacity(),
-            |evidence| {
-                evidence
-                    .file_occurrence_id
-                    .as_str()
-                    .len()
-                    .saturating_add(evidence.segment_digest.as_str().len())
-            },
-        ))
-        .saturating_add(generation_evidence_descriptor_bytes(
-            &generation.generation_evidence,
-        ))
-        .saturating_add(resolution_index_descriptor_bytes(
-            &generation.resolution_index,
-        ))
-        .saturating_add(
-            generation
-                .content_packs
-                .retained_bytes()
-                .saturating_sub(size_of::<super::SealedGenerationContentRosterV1>()),
-        )
-}
-
-/// The canonical logical roster is collected before sorting and deduplication.
-/// Admit the collection's growth and every cloned digest before allocation.
-pub(super) fn content_pack_roster_workspace_bytes(
-    files: &[super::partitioned_codec::PartitionedFileSegmentDescriptorV1],
-    evidence: &[super::partitioned_codec::PartitionedFileEvidenceDescriptorV1],
-    resolution: &super::resolution_index::PartitionedResolutionIndexDescriptorV1,
-) -> usize {
-    let (count, digest_bytes) = files
-        .iter()
-        .map(|file| &file.segment_digest)
-        .chain(evidence.iter().map(|file| &file.segment_digest))
-        .chain(resolution.segments().map(|segment| &segment.segment_digest))
-        .fold((0_usize, 0_usize), |(count, bytes), digest| {
-            (
-                count.saturating_add(1),
-                bytes.saturating_add(digest.as_str().len()),
-            )
-        });
-    if count == 0 {
-        return 0;
-    }
-    count
-        .max(4)
-        .saturating_mul(3)
-        .saturating_mul(size_of::<super::SealedGenerationSegmentIdentityV1>())
-        .saturating_add(digest_bytes)
-}
-
-/// All compact metadata is owned beside the sealed bytes and shared projection.
-pub(super) fn compact_metadata_bytes(
-    metadata: &super::VerifiedSealedTextGenerationMetadataV1,
-) -> usize {
-    ARC_HEADER_BYTES
-        .saturating_add(size_of::<super::VerifiedSealedTextGenerationMetadataV1>())
-        .saturating_add(manifest_heap_bytes(metadata.manifest()))
-        .saturating_add(snapshot_heap_bytes(metadata.snapshot()))
-        .saturating_add(opt(metadata
-            .repository_parse_identity()
-            .tree
-            .as_ref()
-            .map(|id| id.as_str())))
-        .saturating_add(metadata.ignored_source_admissions_digest().as_str().len())
-        .saturating_add(vec_bytes(
-            metadata.ignored_source_admissions(),
-            metadata.ignored_source_admissions_capacity(),
-            |source| source.logical_path.capacity(),
-        ))
-}
-
-/// The manifest and metadata outlive construction through one shared charge.
-/// Include the charge's own Arc allocation before separating its lifetime.
-pub(super) fn sealed_metadata_bytes(publication: &super::CodeIndexSealedPublicationV1) -> usize {
-    publication
-        .manifest_bytes
-        .len()
-        .saturating_add(ARC_HEADER_BYTES)
-        .saturating_add(publication.metadata.retained_bytes())
-        .saturating_add(ARC_HEADER_BYTES)
-        .saturating_add(size_of::<super::ProcessSharedMemoryReservationV1>())
-        .saturating_add(ARC_HEADER_BYTES)
-}
-
-/// Retained allocations of a compact publication, including both shared
-/// charge guards. Caller-owned inline bodies are excluded.
-pub(super) fn sealed_publication_bytes(publication: &super::CodeIndexSealedPublicationV1) -> usize {
-    projection_heap_bytes(&publication.projection)
-        .saturating_add(sealed_metadata_bytes(publication))
-        .saturating_add(publication.pack_layout.retained_bytes())
-        .saturating_add(ARC_HEADER_BYTES)
-        .saturating_add(ARC_HEADER_BYTES)
-        .saturating_add(size_of::<super::ConstructionMemoryV1>())
-}
-
-/// A page's authority, extraction record, and document header: what every
-/// page keeps, reduced or not.
 pub(super) fn page_identity_bytes(file: &FileGenerationArtifactsV1) -> usize {
     let authority = &file.authority;
     let extraction = &file.extraction;
@@ -949,35 +729,15 @@ pub(super) fn file_bytes(file: &FileGenerationArtifactsV1) -> usize {
         .saturating_add(exact_authority_bytes)
 }
 
-impl DecodedGenerationContentV1 {
-    /// Every page with the chunk and symbol records it holds; a generation
-    /// over these pages counts the same records through its own index.
-    pub(super) fn measure_resident_bytes(&self) -> usize {
-        self.files.iter().fold(
-            size_of::<Self>()
-                .saturating_add(self.files.capacity().saturating_mul(size_of::<Arc<()>>())),
-            |bytes, file| {
-                let records = file
-                    .artifacts
-                    .chunks
-                    .chunks
-                    .iter()
-                    .map(|chunk| chunk_bytes(chunk))
-                    .chain(
-                        file.artifacts
-                            .symbols
-                            .iter()
-                            .map(|symbol| symbol_bytes(symbol)),
-                    )
-                    .fold(0_usize, usize::saturating_add);
-                bytes
-                    .saturating_add(file_bytes(file))
-                    .saturating_add(records)
-            },
-        )
-    }
+pub(super) fn artifact_bytes(file: &FileGenerationArtifactsV1) -> usize {
+    file.artifacts
+        .chunks
+        .chunks
+        .iter()
+        .map(|c| chunk_bytes(c))
+        .chain(file.artifacts.symbols.iter().map(|s| symbol_bytes(s)))
+        .fold(file_bytes(file), usize::saturating_add)
 }
-
 impl CodeIndexPublishedGenerationV1 {
     pub(super) fn measure_resident_bytes(&self) -> usize {
         let snapshot = &self.snapshot;
@@ -1033,5 +793,7 @@ impl CodeIndexPublishedGenerationV1 {
             ))
             .saturating_add(projection)
             .saturating_add(snapshot_bytes)
+            .saturating_add(manifest_heap_bytes(&self.manifest))
+            .saturating_add(capability_heap_bytes(&self.capability))
     }
 }

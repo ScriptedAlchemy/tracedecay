@@ -63,11 +63,9 @@ lang-toml = ["tracedecay-code-extraction/lang-toml"]
 lang-lean = ["tracedecay-code-extraction/lang-lean"]
 
 [dependencies]
-flate2.workspace = true
 rayon.workspace = true
 serde = { workspace = true, features = ["derive", "rc"] }
-serde_json = { workspace = true, features = ["raw_value"] }
-sha2.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 tracedecay-code-extraction = { path = "../tracedecay-code-extraction", default-features = false }
@@ -76,6 +74,7 @@ tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 tracing.workspace = true
 
 [dev-dependencies]
+sha2.workspace = true
 # Self dev-dependency: the integration suite forces indexing width through
 # the `test-helpers` hooks; production builds never select them.
 tracedecay-code-index = { path = ".", default-features = false, features = ["test-helpers"] }
@@ -97,16 +96,6 @@ harness = false
 test = false
 
 [[bench]]
-name = "partitioned_codec"
-harness = false
-test = false
-
-[[bench]]
-name = "sealed_storage"
-harness = false
-test = false
-
-[[bench]]
-name = "restore_generation"
+name = "index_build"
 harness = false
 test = false

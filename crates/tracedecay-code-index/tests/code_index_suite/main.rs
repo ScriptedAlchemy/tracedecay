@@ -17,7 +17,7 @@ mod production_orchestration;
 mod relation_coverage;
 mod retained_parse;
 mod retained_parse_canonical_identity;
-mod sealed_generation_restore;
+
 mod search_chunks;
 mod snapshot_intake;
 mod sparse_comment_publication;
