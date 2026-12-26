@@ -313,8 +313,8 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
       const steps = await page.waitForFunction(path => window.workers().edits?.file === path &&
         window.workers().edits.props.includes('work-editing') && window.steps.length > 2 && window.steps, pathOf('leads'), { timeout: 90_000 })
         .then(handle => handle.jsonValue());
-      const whole = apart(steps[0], steps.at(-1));
-      assert.ok(whole > 1 && steps.slice(1).every((at, i) => apart(at, steps[i]) < whole), 'it passes through the street between its two files');
+      const doors = [steps[0], steps.at(-1)];
+      assert.ok(steps.some(at => doors.every(door => apart(at, door) > 1)), 'it passes through the street between its two files');
       assert.deepEqual(errors, []);
     });
   }), host.selected ?? undefined);
