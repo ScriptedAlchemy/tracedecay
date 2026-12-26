@@ -7,6 +7,8 @@ import { join, resolve } from 'node:path';
 import { test } from '@rstest/core';
 import { AuthOrchestrationReadScope } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
+import { checkCallRemoval, writeCallGraph } from '../callRemoval.ts';
+import { mcpSession } from '../surfaceOverheadProbe.mjs';
 import { currentFixtureHost } from '../fixtureHost.mjs';
 import { cancelParity } from '../portableParityCancellation.mjs';
 import { refuseParity } from '../portableParityRefusals.mjs';
@@ -81,9 +83,16 @@ test.skipIf(!process.env.T3_ROOT)('isolated standalone and selected host agree o
     assert.equal(git('-C', root, 'rev-parse', 'HEAD').trim(), head);
     return { root, scope: { ...scope, threadId: branch }, branch };
   });
+  const graphOwner = { root: join(scratch, 'calls'), scope: { ...scope, projectId: 'calls', threadId: 'calls-thread' } };
+  const sources = await writeCallGraph(graphOwner.root);
+  git('-C', graphOwner.root, 'init', '-qb', 'main', '--template=');
+  git('-C', graphOwner.root, 'add', '.');
+  git('-C', graphOwner.root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'calls');
+  const graphHead = git('-C', graphOwner.root, 'rev-parse', 'HEAD').trim();
   await host.run(Effect.gen(function* () {
     yield* host.createProjectAt(projectId, checkout);
-    yield* (yield* host.Sink.EventSinkV2).write({ events: [host.threadCreated(scope),
+    yield* host.createProjectAt(graphOwner.scope.projectId, graphOwner.root);
+    yield* (yield* host.Sink.EventSinkV2).write({ events: [host.threadCreated(scope), host.threadCreated(graphOwner.scope),
       ...linked.map(({ scope, root, branch }) => host.threadCreated(scope, { worktreePath: root, branch })),
     ] });
   }), host.infrastructure);
@@ -296,6 +305,30 @@ test.skipIf(!process.env.T3_ROOT)('isolated standalone and selected host agree o
           target.name === 'run' ? ['test_runner'] : []);
       }
     }
+
+    // Keep both readers alive across the same edit. A fresh CLI process would lose the stale generation.
+    const execute = Effect.runPromiseWith(yield* Effect.context());
+    yield* Effect.promise(async () => {
+      const mcp = await mcpSession(standalone, scratch, graphOwner.root);
+      try {
+        await checkCallRemoval(graphOwner.root, sources, async input => {
+          const result = await execute(invoke('code-query', input, graphOwner));
+          assert.equal(result.index.headCommit, graphHead);
+          return result;
+        }, async input => {
+          const result = await mcp.call('tracedecay_project_code', input);
+          assert.equal(result.isError, result.value.selection?.state === 'ambiguous');
+          if (result.isError) assert.equal(result.value.reason, 'ambiguous');
+          assert.equal(result.value.index.headCommit, graphHead);
+          return result.value;
+        });
+      } finally {
+        const exit = await mcp.close();
+        assert.equal(exit.code, 0);
+      }
+    });
+    assert.equal(git('-C', graphOwner.root, 'rev-parse', 'HEAD').trim(), graphHead);
+    assert.equal(git('-C', graphOwner.root, 'status', '--porcelain').trimEnd(), ' M src/use.ts');
     if (measure) console.log('parity timings ' + JSON.stringify({
       head, activationMs, cancellation, releaseId, companion: process.env.TD_QUALIFY_SHA256,
       hostedEffect: installation?.selection.plugins[0].release.effectVersion,
