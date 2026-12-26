@@ -307,31 +307,6 @@ fn extract_both_and_compare(
             ParsedExtractionScope::FullDocument,
         )
     });
-    // Informational timing: best of a few repeat walks smooths scheduler noise.
-    let best_walk_time = (0..10)
-        .map(|_| {
-            let started = Instant::now();
-            let repeat = extract_parsed(
-                extractor,
-                file_path,
-                source,
-                &tree,
-                ParsedExtractionScope::FullDocument,
-            );
-            let elapsed = started.elapsed();
-            assert!(repeat.result.errors.is_empty());
-            elapsed
-        })
-        .min()
-        .expect("at least one timed walk");
-    measure_clone_delta(
-        extractor,
-        file_path,
-        source,
-        &tree,
-        walk_bytes,
-        best_walk_time,
-    );
     assert!(
         parsed.result.errors.is_empty(),
         "extract_parsed errors: {:?}",
@@ -343,51 +318,6 @@ fn extract_both_and_compare(
         "extract and extract_parsed must emit identical signature strings"
     );
     (parsed, walk_bytes)
-}
-
-fn measure_clone_delta(
-    extractor: &dyn LanguageExtractor,
-    file_path: &str,
-    source: &str,
-    tree: &Tree,
-    graph_bytes: usize,
-    graph_time: std::time::Duration,
-) {
-    let (with_clones, clone_bytes) = measure_allocation(|| {
-        extractor.extract_parsed_artifact(
-            file_path,
-            source,
-            source,
-            tree,
-            ParsedExtractionScope::FullDocument,
-        )
-    });
-    assert!(
-        !with_clones.artifact.clone_bodies.is_empty(),
-        "{file_path} must emit clone bodies"
-    );
-    let best_clone_walk_time = (0..10)
-        .map(|_| {
-            let started = Instant::now();
-            let repeat = extractor.extract_parsed_artifact(
-                file_path,
-                source,
-                source,
-                tree,
-                ParsedExtractionScope::FullDocument,
-            );
-            let elapsed = started.elapsed();
-            assert!(repeat.artifact.result.errors.is_empty());
-            elapsed
-        })
-        .min()
-        .expect("at least one timed clone walk");
-    println!(
-        "{file_path}: source={} bytes, graph walk allocated {graph_bytes} bytes in {graph_time:?}; graph+clone walk allocated {clone_bytes} bytes in {best_clone_walk_time:?}; clone delta={} bytes/{:?}",
-        source.len(),
-        clone_bytes.saturating_sub(graph_bytes),
-        best_clone_walk_time.saturating_sub(graph_time),
-    );
 }
 
 #[test]
@@ -509,12 +439,6 @@ fn python_hot_walk_owns_only_signature_prefixes() {
 /// receiver bindings, so a tiny item must still allocate by that item.
 #[test]
 fn incremental_walk_of_tiny_item_pays_only_for_that_item() {
-    // Initial indexing initializes the process-wide clone grammar-kind table.
-    // Keep that fixed cost outside the retained incremental walk's budget.
-    let warmup = PythonExtractor.extract_artifact("warmup.py", "def warmup():\n    return 1\n");
-    assert!(warmup.result.errors.is_empty());
-    assert_eq!(warmup.clone_bodies.len(), 1);
-
     struct Case {
         extractor: &'static dyn LanguageExtractor,
         file_path: &'static str,
@@ -524,7 +448,6 @@ fn incremental_walk_of_tiny_item_pays_only_for_that_item() {
         expected_kind: NodeKind,
         expected_name: &'static str,
         expected_signature: &'static str,
-        expected_clone_bodies: usize,
     }
     let cases = [
         Case {
@@ -536,7 +459,6 @@ fn incremental_walk_of_tiny_item_pays_only_for_that_item() {
             expected_kind: NodeKind::Struct,
             expected_name: "Marker",
             expected_signature: "pub struct Marker;",
-            expected_clone_bodies: 0,
         },
         Case {
             extractor: &PythonExtractor,
@@ -547,7 +469,6 @@ fn incremental_walk_of_tiny_item_pays_only_for_that_item() {
             expected_kind: NodeKind::Class,
             expected_name: "Marker",
             expected_signature: "class Marker",
-            expected_clone_bodies: 1,
         },
     ];
 
@@ -556,7 +477,7 @@ fn incremental_walk_of_tiny_item_pays_only_for_that_item() {
         let region = trailing_region(&case.source, case.needle);
         let regions = [region];
         let (artifact, walk_bytes) = measure_allocation(|| {
-            case.extractor.extract_parsed_artifact(
+            case.extractor.extract_parsed_artifact_prepared(
                 case.file_path,
                 &case.source,
                 &case.source,
@@ -564,12 +485,6 @@ fn incremental_walk_of_tiny_item_pays_only_for_that_item() {
                 ParsedExtractionScope::ChangedRegions(&regions),
             )
         });
-        assert_eq!(
-            artifact.artifact.clone_bodies.len(),
-            case.expected_clone_bodies,
-            "{}: clone emission must stay inside the selected region",
-            case.file_path,
-        );
         let parsed = ParsedExtraction {
             result: artifact.artifact.result,
             disposition: artifact.disposition,
@@ -610,7 +525,7 @@ fn typescript_changed_region_reset_costs_one_canonical_file_walk() {
     let source = typescript_fixture();
     let tree = parse_with_grammar("typescript", &source);
     let (full, full_bytes) = measure_allocation(|| {
-        TypeScriptExtractor.extract_parsed_artifact(
+        TypeScriptExtractor.extract_parsed_artifact_prepared(
             "hot.ts",
             &source,
             &source,
@@ -620,7 +535,7 @@ fn typescript_changed_region_reset_costs_one_canonical_file_walk() {
     });
     let regions = [trailing_region(&source, "export type MarkerAlias")];
     let (reset, reset_bytes) = measure_allocation(|| {
-        TypeScriptExtractor.extract_parsed_artifact(
+        TypeScriptExtractor.extract_parsed_artifact_prepared(
             "hot.ts",
             &source,
             &source,
@@ -638,7 +553,6 @@ fn typescript_changed_region_reset_costs_one_canonical_file_walk() {
         canonical_digest(&reset.artifact.result),
         canonical_digest(&full.artifact.result)
     );
-    assert_eq!(reset.artifact.clone_bodies, full.artifact.clone_bodies);
     assert_eq!(
         reset.artifact.typescript_types,
         full.artifact.typescript_types
@@ -648,7 +562,6 @@ fn typescript_changed_region_reset_costs_one_canonical_file_walk() {
         full.metrics.visited_top_level_nodes
     );
     assert_eq!(reset.metrics.visited_bytes, full.metrics.visited_bytes);
-    assert!(!reset.artifact.clone_bodies.is_empty());
     assert!(
         reset_bytes <= full_bytes,
         "retained-tree reset allocated {reset_bytes} bytes; one full walk allocated {full_bytes}"

@@ -251,8 +251,6 @@ pub const MAX_EXTRACTION_SOURCE_BYTES: usize = 1024 * 1024;
 /// identical descriptor revisions produces identical digests.
 pub struct TreeSitterExtractor {
     parsers: tracedecay_code_extraction::LanguageRegistry,
-    /// Whether a build records the clone fingerprints of callable bodies.
-    pub(crate) clone_bodies: bool,
 }
 
 /// Hints for choosing which files to seal. They carry no occurrence IDs,
@@ -275,7 +273,6 @@ impl TreeSitterExtractor {
     pub fn new() -> Self {
         Self {
             parsers: tracedecay_code_extraction::LanguageRegistry::new(),
-            clone_bodies: true,
         }
     }
 
@@ -694,9 +691,6 @@ fn fit_file_budget(artifact: &mut ExtractionArtifactV1) -> bool {
         .retain(|row| kept.contains(&row.from_node_id) && fits(call(row)));
     result.canonicalize_order();
     artifact
-        .clone_bodies
-        .retain(|row| kept.contains(&row.symbol_occurrence_id));
-    artifact
         .callable_arities
         .retain(|row| kept.contains(&row.node_id));
     artifact
@@ -851,12 +845,6 @@ mod tests {
                 .iter()
                 .all(|row| ids.contains(&row.from_node_id))
         );
-        assert!(
-            artifact
-                .clone_bodies
-                .iter()
-                .all(|row| ids.contains(&row.symbol_occurrence_id))
-        );
         // Every declaration fits here, so only calls near the end are cut.
         assert_eq!(result.nodes.len(), whole.result.nodes.len());
         let last = result.unresolved_refs.iter().map(|row| row.line).max();
@@ -960,8 +948,7 @@ mod tests {
 
         // extractor.rust.v8 records restricted `pub` re-export scope as a
         // typed value and no longer fabricates receiver types for method
-        // initializers; v9 adds the clone-body token bound and v10 the byte
-        // bound; v11 drops the bare method name of a dotted call and types
+        // initializers. v11 drops the bare method name of a dotted call and types
         // `self` from the enclosing impl or trait; v12 binds a receiver typed
         // by a type parameter with one trait bound to `Trait::method`; v13
         // retains parser-positioned receiver-call evidence; v14 extracts

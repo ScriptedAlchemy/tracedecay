@@ -839,7 +839,6 @@ impl ProtoExtractor {
                 duration_ms: start.elapsed().as_millis() as u64,
             },
             imports: Vec::new(),
-            clone_bodies: Vec::new(),
             callable_arities: Vec::new(),
             go_method_sets: Vec::new(),
             typescript_types: Vec::new(),

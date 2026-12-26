@@ -16,6 +16,7 @@ import { identity } from '../../src/schema.ts';
 import { currentFixtureHost } from '../fixtureHost.mjs';
 import { generationWorker } from '../generationFixture.mjs';
 import { barrier } from '../summaryHostedConcurrencyFixture.mjs';
+import { withoutWorkers } from '../withoutWorkers.mjs';
 
 // T3's own project store, task fences and settlement decide every outcome here. The test
 // only chooses when a task's storage call may proceed and what the generator answers.
@@ -45,8 +46,8 @@ function questionOf(prompt: string) {
 async function contendedHost(t: TestContext, projectId: string, { beforeCommit = () => Effect.void, afterRead = () => Effect.void }: Hooks = {}) {
   const host = await currentFixtureHost(t, projectId);
   const { featurePlugin } = await import('../../src/server.ts');
-  const { projectWorkers: _declaredWorkers, ...release } = traceDecayRelease(
-    'http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json');
+  const release = withoutWorkers(traceDecayRelease(
+    'http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json'));
   const { projectWorkers: _registeredWorkers, ...source } = featurePlugin;
   const commits: Committed[] = [];
   const observe = (task: FeatureTaskHandler): FeatureTaskHandler => ({

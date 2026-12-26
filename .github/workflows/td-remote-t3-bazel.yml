@@ -451,7 +451,8 @@ jobs:
     env:
       T3_ROOT: ${{ github.workspace }}/t3code
       TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
-      TEST_JOBS: "3"
+      # Most tests wait for processes. On four cores, five at once took 22 minutes and passed.
+      TEST_JOBS: "5"
     steps:
       - name: Check out the TraceDecay revision under review
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -533,21 +534,8 @@ jobs:
           dashboard/node_modules/.bin/playwright install --with-deps --only-shell chromium
           "$T3_ROOT/apps/web/node_modules/.bin/playwright" install --only-shell chromium
 
-      - name: Test the plugin inside the T3 host
-        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
-        run: bash .github/tools/remote-canary/linux-suite.sh host
-
-      - name: Test evidence, replay and adoption
-        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
-        run: bash .github/tools/remote-canary/linux-suite.sh evidence
-
-      - name: Test the installed companion and its panels
-        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
-        run: bash .github/tools/remote-canary/linux-suite.sh installed
-
-      - name: Test the engine, the standalone CLI and the contracts
-        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
-        run: bash .github/tools/remote-canary/linux-suite.sh native
+      - name: Run every test that needs no GPU
+        run: bash .github/tools/remote-canary/linux-suite.sh host evidence installed native
 
       - name: Measure the installed companion against the standalone package
         if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}

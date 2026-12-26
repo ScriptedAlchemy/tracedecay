@@ -170,6 +170,28 @@ test('companion inspection checks SDK versions without activating the release', 
   await assert.rejects(inspect({ effectVersion: '9.5.4' }), /different version of T3 Code \(Effect\)/);
 });
 
+test('an installer drops only the project reads that its host does not know', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'td-companion-reads-'));
+  t.onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const base = traceDecayRelease('http://127.0.0.1:1/unavailable/mf-manifest.json', '/unavailable/mf-manifest.json', realResources);
+  const reads = { openPullRequests: true, projectWorktrees: true };
+  const release = { ...base, evidence: { ...base.evidence, ...reads } };
+  const { napi: _, ...host } = hostTarget();
+  const bytes = canonicalArtifactJson(companionManifest([{ ...host, minNapi: 8, release, inventorySha256: 'a'.repeat(64) }]));
+  await writeFile(join(directory, companionName), bytes);
+  const input = { directory, pin: sha256(bytes) };
+  assert.ok(base.evidence);
+  const supported = 'openPullRequests' in base.evidence;
+  // Review and merge never rewrite a pinned release.
+  if (supported) assert.deepEqual((await pinnedVariants(input))[0]?.release, release);
+  else await assert.rejects(pinnedVariants(input), /openPullRequests|projectWorktrees/);
+  const [adapted] = await pinnedVariants(input, { adapt: true });
+  assert.ok(adapted);
+  assert.deepEqual(adapted.release, supported ? release : base);
+  assert.equal(adapted.inventorySha256, 'a'.repeat(64));
+  await assert.rejects(pinnedVariants({ ...input, pin: '0'.repeat(64) }, { adapt: true }), /trusted SHA-256/);
+});
+
 test('a companion holds one release with distinct, explicit targets', () => {
   const resource = (platform: 'linux' | 'darwin' | 'win32', architecture: 'x64' | 'arm64'): [MutableResource, MutableResource] => [{ localId: 'engine', kind: 'node-worker', path: 'engine.mjs',
     protocol: 'query-v1', size: 1, sha256: '1'.repeat(64), platforms: [platform], architectures: [architecture],

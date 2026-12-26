@@ -23,7 +23,8 @@ if (!tests.length) problems.push('Found no plugin test files.');
 
 const listed = [];
 for (const list of find(`${tools}/tests/*.txt`)) {
-  if (list === exemptions) continue;
+  // slow-first.txt only orders files that another list runs.
+  if (list === exemptions || list.endsWith('/slow-first.txt')) continue;
   if (commands.includes(list)) listed.push(...lines(list));
   else problems.push(`${list} is run by no workflow.`);
 }

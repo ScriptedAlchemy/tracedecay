@@ -12,6 +12,7 @@ import { pathToFileURL } from 'node:url';
 export async function hostFixture(root, name) {
   const target = join(root, name);
   await copyFile(join(import.meta.dirname, name), target);
+  await copyFile(join(import.meta.dirname, 'hostSurface.mjs'), join(root, 'hostSurface.mjs'));
   return target;
 }
 
@@ -75,16 +76,18 @@ export async function openPanel(t, {
         createElement(HiddenThreadContext.Provider, { value: hidden },
           // T3 keys a panel by its scope and connection, so a new connection remounts it.
           ...panels.map(({ connection = 0, ...props }) => createElement(InstrumentedPanel, {
-            key: JSON.stringify([props.scope, connection]), Panel: Component, props, generation,
+            key: JSON.stringify([props.scope, connection]), Panel: onSurface(Component), props, generation,
           })))));
     };
   ` : '';
   const entry = join(root, 'host.mjs');
+  await hostFixture(root, 'hostSurface.mjs');
   await writeFile(entry, `
     import { createTestFederationHost } from ${JSON.stringify(join(web, 'test/federationHost.ts'))};
     import { loadHostRemote } from ${JSON.stringify(join(web, 'src/federation/host.ts'))};
     import { FeatureClientProvider } from '@t3tools/plugin-api/feature-client';
     import { createElement, useLayoutEffect } from 'react';
+    import { onSurface } from './hostSurface.mjs';
     import { createRoot } from 'react-dom/client';
     ${presenceImports}
     const bounds = document.createElement('style');
@@ -105,7 +108,7 @@ export async function openPanel(t, {
       await new Promise(resolve => {
         opening.push(resolve);
         root.render(createElement(Opened, null,
-          createElement(FeatureClientProvider, { client }, createElement(Component, props))));
+          createElement(FeatureClientProvider, { client }, createElement(onSurface(Component), props))));
       });
     };
     window.unmount = () => root.render(createElement(Opened));

@@ -1,3 +1,4 @@
+import { PLUGIN_OPERATION_MAX_DEADLINE_MS } from '@t3tools/contracts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire, registerHooks } from 'node:module';
@@ -12,7 +13,7 @@ import type { ProjectWork, SquadViewProps } from '../../../../dashboard/src/work
 type Project = { environmentId: string; projectId: string };
 type Scope = Project & { threadId?: string; type?: 'project' };
 type World = ProjectWork & { onOpenRequest?: SquadViewProps['onOpenRequest'] };
-type Input = { repository?: string };
+type Input = { worktree?: string; repository?: string };
 type Reply = { ok: true; value: unknown } | { ok: false; code: string; retryable: boolean };
 type Handler = (input: Input, signal?: AbortSignal) => Reply | Promise<Reply> | undefined;
 type Request = Parameters<NonNullable<SquadViewProps['onOpenRequest']>>[0];
@@ -20,7 +21,7 @@ type Host = {
   actions?: { openRuntimeRequest: (request: Request) => { status: 'completed' } };
   navigation?: { subscribe: () => () => void; getSnapshot: () => { projectId: string; label: string }[] };
 } & Partial<Record<'squad' | 'code-repositories' | 'checkout-map' | 'project-repositories' |
-  'project-map' | 'project-graph' | 'project-places' | 'open-issues', Handler>>;
+  'project-map' | 'project-graph' | 'project-places' | 'open-issues' | 'open-pull-requests' | 'project-worktrees', Handler>>;
 
 declare const globalThis: typeof global & {
   IS_REACT_ACT_ENVIRONMENT: boolean;
@@ -73,21 +74,23 @@ async function loadFixture() {
     globalThis.__TRACEDECAY_HAS_ENGINE__ = true;
     const reactDomClient = 'react-dom/client';
     const rootModule: Promise<{ createRoot(container: HTMLElement): { render(node: ReactNode): void; unmount(): void } }> = import(reactDomClient);
-    const [{ act, createElement, StrictMode }, { createRoot }, { FeatureClientProvider }, { uiPlugin }] = await Promise.all([
-      import('react'), rootModule, import('@t3tools/plugin-api/feature-client'), import('../../src/client.tsx'),
+    const [{ act, createElement, StrictMode }, { createRoot }, { FeatureClientProvider }, { uiPlugin }, { onSurface }] = await Promise.all([
+      import('react'), rootModule, import('@t3tools/plugin-api/feature-client'), import('../../src/client.tsx'), import('../hostSurface.mjs'),
     ]);
-    return { act, createElement, createRoot, FeatureClientProvider, StrictMode, uiPlugin, dom };
+    return { act, createElement, createRoot, FeatureClientProvider, StrictMode, uiPlugin, onSurface, dom };
 
 }
 
 async function mount(t: TestContext, kind: 'workspace.panel' | 'navigation.page', scope: Scope, host: Host) {
-  const { act, createElement, createRoot, FeatureClientProvider, StrictMode, uiPlugin, dom } = await (loaded ??= loadFixture());
+  const { act, createElement, createRoot, FeatureClientProvider, StrictMode, uiPlugin, onSurface, dom } = await (loaded ??= loadFixture());
   const calls: { operation: string; input: Input; scope: Scope }[] = [];
   const client = {
     availability: () => ({ available: false }),
     commandAvailability: () => ({ available: false }),
     command() { throw new Error('Choosing a repository must not issue a feature command'); },
-    async invoke(_identity: unknown, operation: { localId: string }, input: Input, { scope, signal }: { scope: Scope; signal?: AbortSignal }) {
+    async invoke(_identity: unknown, operation: { localId: string }, input: Input, { scope, signal, deadlineMs }: { scope: Scope; signal?: AbortSignal; deadlineMs?: number }) {
+      // T3 refuses a longer read before it leaves the browser.
+      assert.ok(deadlineMs === undefined || deadlineMs <= PLUGIN_OPERATION_MAX_DEADLINE_MS, operation.localId + ' asks for ' + deadlineMs + ' ms');
       calls.push({ operation: operation.localId, input, scope });
       if (operation.localId === 'squad' && !host.squad) return { ok: true, value: { revision: 1, state: 'ready', threads: [], next: null } };
       const handler = host[operation.localId as keyof Host];
@@ -111,7 +114,7 @@ async function mount(t: TestContext, kind: 'workspace.panel' | 'navigation.page'
   async function render(next: Scope) {
     await act(() => view.render(createElement(StrictMode, null,
       createElement(FeatureClientProvider, { client: client as unknown as FeatureClient },
-        createElement(Component, { scope: next, ...(kind === 'workspace.panel' ? { activity, actions } : {
+        createElement(onSurface(Component), { scope: next, ...(kind === 'workspace.panel' ? { activity, actions } : {
           projectNavigation: host.navigation, actions: host.actions,
         }) })))));
     await settle();
@@ -392,3 +395,30 @@ test.skipIf(Boolean(skip))('an opened project with no threads owns its repositor
     assert.match(panel.container.textContent, /evidence is unavailable/);
     await assert.rejects(last.readMap!(page, signal), { name: 'AbortError' });
   }, 30000);
+
+
+test.skipIf(Boolean(skip))('a project page reads its open pull requests, and enters and leaves a linked worktree', async t => {
+  const project = { environmentId: thread.environmentId, projectId: thread.projectId };
+  const id = ['a', 'b', 'c'].map(letter => letter.repeat(64)).join('.');
+  const open = { state: 'listed', incomplete: true, pullRequests: [] };
+  const panel = await mount(t, 'navigation.page', project, {
+    'open-pull-requests': () => ({ ok: true, value: open }),
+    'project-worktrees': () => ({ ok: true, value: { state: 'listed', incomplete: false, worktrees: [{ id, name: 'topic', branch: 'topic' }] } }),
+    'project-map': input => ({ ok: true, value: survey(input.worktree ? 'linked' : 'home') }),
+  });
+  assert.deepEqual((await panel.read(world => world.readPullRequests!(panel.signal))).value, open);
+  const { act } = await (loaded ??= loadFixture());
+  const tip = { name: 'topic', worktree: 'topic', checkoutId: 'linked', current: false, primary: false, prunable: false, at: null, ahead: null, behind: null };
+  const found = (await panel.read(world => world.findWorktree!(tip, panel.signal))).value;
+  assert.ok(found?.state === 'found');
+  await act(async () => found.enter());
+  const linked = globalThis.tdWorld?.worktree;
+  assert.ok(linked);
+  assert.deepEqual([globalThis.tdWorld?.selectedRepository, linked.id], [id, id]);
+  assert.equal((await panel.read(world => world.readMap!(page, panel.signal))).value?.checkoutId, 'linked');
+  assert.equal(panel.control()?.selectedOptions[0]?.textContent, 'Worktree · topic · topic');
+  await act(async () => linked.leave());
+  assert.ok(globalThis.tdWorld);
+  assert.equal(globalThis.tdWorld.worktree, undefined);
+  assert.equal((await panel.read(world => world.readMap!(page, panel.signal))).value?.checkoutId, 'home');
+}, 30000);

@@ -11,6 +11,8 @@ import { boatScales, boatState, destinations, workName, workScope } from './work
 export type Vessel = {
   id: string; state: ReturnType<typeof boatState>; label: string; scale: number;
   wear?: Wear; layer?: number | undefined; berth: number;
+  /** No loaded thread links this pull request. */
+  unowned?: true;
 };
 
 export const capacity = 3;
@@ -30,27 +32,31 @@ export function pierOf(item: PullRequest) {
   return (Number.isSafeInteger(number) ? squadHash(item.scope.toLowerCase()) + number : squadHash(item.id)) % capacity;
 }
 
-export function harborManifest(people: readonly Resident[], checkout: Pick<Checkout, 'id' | 'branch'> | undefined): Vessel[] {
-  const work = destinations([people]);
+/** Boats of this checkout's threads, and every open pull request the project lists. */
+export function harborManifest(people: readonly Resident[], checkout: Pick<Checkout, 'id' | 'branch'> | undefined,
+  open: readonly PullRequest[] = []): Vessel[] {
+  const work = destinations([people], [], open);
   const scale = boatScales(work.values());
+  const listed = new Set(open.map(item => item.id));
+  const unowned = new Set([...work.values()].filter(({ residents }) => !residents.some(actor => actor.threadId)).map(d => d.item.id));
   // The first PR listed for a pier holds it. Newer PRs have higher numbers and stay off the pier until it is free.
-  const items = [...work.values()].filter(({ residents }) => residents.some(actor =>
+  const items = [...work.values()].filter(({ item, residents }) => listed.has(item.id) || residents.some(actor =>
     actor.threadId && (!checkout || actor.checkout?.id === checkout.id && actor.checkout.branch === checkout.branch))).map(d => d.item)
     .filter((item): item is PullRequest => item.kind === 'pr')
-    .sort((a, b) => Number(finished(a)) - Number(finished(b)) ||
+    .sort((a, b) => Number(finished(a)) - Number(finished(b)) || Number(unowned.has(a.id)) - Number(unowned.has(b.id)) ||
       (pullNumber(a) - pullNumber(b) || 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const names = new Map<string, number>();
   for (const item of items) names.set(item.key, (names.get(item.key) ?? 0) + 1);
   return items.map(item => ({ id: item.id, state: boatState(item), wear: boatWear(item).level, berth: pierOf(item),
     layer: item.stack?.layers.find(l => l.id === item.id)?.position,
     label: names.get(item.key)! > 1 ? workName(item) + ' · ' + workScope(item) : workName(item),
-    scale: scale(item.id) }));
+    scale: scale(item.id), ...(unowned.has(item.id) && { unowned: true as const }) }));
 }
 
 /** One boat per pier. PRs that share a pier stay in the manifest, and visiting one brings it in. */
 export function harborFleet(people: readonly Resident[], checkout: Pick<Checkout, 'id' | 'branch'> | undefined,
-  visiting?: string) {
-  const manifest = harborManifest(people, checkout);
+  visiting?: string, open: readonly PullRequest[] = []) {
+  const manifest = harborManifest(people, checkout, open);
   const requested = manifest.find(boat => boat.id === visiting);
   const boats = Array.from({ length: capacity }, (_, pier) =>
     requested?.berth === pier ? requested : manifest.find(boat => boat.berth === pier)).filter(boat => boat !== undefined);
@@ -75,7 +81,7 @@ export function harbor(parent: Group, berths: readonly Berth[]) {
       if (!vessel) continue;
       const berth = berths[index]!;
       const stamp = squadHash(vessel.id);
-      const boat = riverboat(flotilla, vessel.state, stamp, vessel.label, boatDesign(stamp));
+      const boat = riverboat(flotilla, vessel.state, stamp, vessel.label, boatDesign(stamp), vessel.unowned);
       boat.userData.workId = vessel.id;
       weather(boat, vessel.wear ?? 0, 'boat');
       // Mark verified stack layers beneath the pennant, within the measured

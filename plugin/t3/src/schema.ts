@@ -17,8 +17,7 @@ const checkout = Schema.Struct({
   digest: Schema.optionalKey(sha256Hex),
 });
 const workIdentity = { id: Schema.String, scope: Schema.String, key: Schema.String, title: nullable };
-const linkedWork = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal('pr'), ...workIdentity,
+const pullRequest = Schema.Struct({ kind: Schema.Literal('pr'), ...workIdentity,
     linkKey: Schema.optionalKey(Schema.Struct({ host: Schema.String, repository: Schema.String, number: Schema.Int })),
     stack: Schema.optionalKey(Schema.Struct({
       base: GitRefName, partial: Schema.Boolean,
@@ -34,9 +33,9 @@ const linkedWork = Schema.Union([
       headBranch: Schema.optionalKey(GitRefName), baseBranch: Schema.optionalKey(GitRefName),
       updatedAt: Schema.optionalKey(Schema.String), rebaseRequired: Schema.optionalKey(Schema.Boolean),
       linesChanged: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-    })) }),
-  Schema.Struct({ kind: Schema.Literal('issue'), ...workIdentity }),
-]);
+      author: Schema.optionalKey(Schema.String),
+    })) });
+const linkedWork = Schema.Union([pullRequest, Schema.Struct({ kind: Schema.Literal('issue'), ...workIdentity })]);
 // The server can trim the work list to fit the thread after projection.
 const visibleWork = Schema.Array(linkedWork).pipe(Schema.decode({
   decode: SchemaGetter.passthrough(),
@@ -151,7 +150,7 @@ export const Checkpoint = Schema.Struct({
 export const identity = {
   pluginId: 'tracedecay/workspace',
   // Release Please writes the product version here. Nobody edits it by hand.
-  releaseId: 'tracedecay-v1.0.0-beta.147', // x-release-please-version
+  releaseId: 'tracedecay-v1.0.0-beta.148', // x-release-please-version
   hostApiVersion: '1',
 } as const;
 
@@ -169,6 +168,17 @@ export const openIssues = defineFeatureOperation({
     observedAt: Schema.String, partial: Schema.Boolean,
     issues: Schema.Array(Schema.Struct({ kind: Schema.Literal('issue'), ...workIdentity, stateName: Schema.String })),
   }),
+  error: FeatureProjectStorageError,
+});
+
+/** `incomplete` means some open pull requests are missing here, so absence never means closed. */
+export const openPullRequests = defineFeatureOperation({
+  localId: 'open-pull-requests', version: '1', scope: 'project', access: 'read',
+  input: Schema.Struct({}),
+  output: Schema.Union([
+    Schema.Struct({ state: Schema.Literal('unsupported') }),
+    Schema.Struct({ state: Schema.Literal('listed'), incomplete: Schema.Boolean, pullRequests: Schema.Array(pullRequest) }),
+  ]),
   error: FeatureProjectStorageError,
 });
 
@@ -198,7 +208,10 @@ const projectRepositoryId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}\
 export const memberSelection = {
   repository: Schema.optionalKey(projectRepositoryId), submodule: Schema.optionalKey(submoduleSteps),
 };
-const projectSelection = Schema.fieldsAssign(memberSelection);
+const projectWorktreeId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}\.[a-f0-9]{64}\.[a-f0-9]{64}$/));
+/** A project read names a member, a linked worktree, or neither for the project's own folder. */
+const projectSelector = { ...memberSelection, worktree: Schema.optionalKey(projectWorktreeId) };
+const projectSelection = Schema.fieldsAssign(projectSelector);
 export const projectRepositories = defineFeatureOperation({
   localId: 'project-repositories', version: '1', scope: 'project', access: 'read',
   input: Schema.Record(Schema.String, Schema.Never),
@@ -234,16 +247,27 @@ export const projectMembers = defineFeatureOperation({
   }),
   error: FeatureProjectStorageError,
 });
+/** `incomplete` means a worktree can be missing here without being gone. */
+export const projectWorktrees = defineFeatureOperation({
+  localId: 'project-worktrees', version: '1', scope: 'project', access: 'read',
+  input: Schema.Record(Schema.String, Schema.Never),
+  output: Schema.Union([
+    Schema.Struct({ state: Schema.Literal('unsupported') }),
+    Schema.Struct({ state: Schema.Literal('listed'), incomplete: Schema.Boolean,
+      worktrees: Schema.Array(Schema.Struct({ id: projectWorktreeId, name: Schema.String, branch: nullable })) }),
+  ]),
+  error: FeatureProjectStorageError,
+});
 
 const checkoutRepositoryId = Schema.String.check(Schema.isBetweenLength(1, 512));
 const selectable = Schema.fieldsAssign({ repository: Schema.optionalKey(checkoutRepositoryId) });
 // Only add a selector. The locate check still applies to the original survey fields.
-export const projectSurvey = defineFeatureOperation({
-  ...survey, input: surveyInput.mapFields(fields => ({ ...fields, ...memberSelection }), { unsafePreserveChecks: true }),
-  localId: 'project-map', scope: 'project',
-});
+const selectedSurvey = <Selector extends Schema.Struct.Fields>(selector: Selector) => surveyInput.mapFields(
+  fields => ({ ...fields, ...selector }), { unsafePreserveChecks: true },
+);
+export const projectSurvey = defineFeatureOperation({ ...survey, input: selectedSurvey(projectSelector), localId: 'project-map', scope: 'project' });
 export const threadSurvey = defineFeatureOperation({
-  ...survey, input: surveyInput.mapFields(fields => ({ ...fields, repository: Schema.optionalKey(checkoutRepositoryId) }), { unsafePreserveChecks: true }), localId: 'checkout-map', scope: 'thread',
+  ...survey, input: selectedSurvey({ repository: Schema.optionalKey(checkoutRepositoryId) }), localId: 'checkout-map', scope: 'thread',
 });
 
 const landCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -273,7 +297,7 @@ const places = {
   version: '2', access: 'read', output: Places, error: FeatureProjectStorageError,
 } as const;
 export const projectPlaces = defineFeatureOperation({
-  ...places, input: placesInputFor(memberSelection),
+  ...places, input: placesInputFor(projectSelector),
   localId: 'project-places', scope: 'project',
 });
 export const threadPlaces = defineFeatureOperation({

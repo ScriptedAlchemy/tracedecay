@@ -1551,17 +1551,14 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
 
 function serve() {
   const write = writeFrames(process.stdout);
+  // T3 ends the input and then signals. The handlers stay, so that signal cannot stop the cleanup.
   const stopped = Effect.callback(resume => {
     function shutdown() {
       process.stdin.destroy();
       resume(Effect.void);
     }
-    process.once('SIGTERM', shutdown);
-    process.once('SIGINT', shutdown);
-    return Effect.sync(() => {
-      process.off('SIGTERM', shutdown);
-      process.off('SIGINT', shutdown);
-    });
+    process.on('SIGTERM', shutdown);
+    process.on('SIGINT', shutdown);
   });
   let worker;
   const dispatch = Effect.fn('TraceDecay.workerFrame')(function* (line) {

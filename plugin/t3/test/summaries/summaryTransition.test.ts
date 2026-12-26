@@ -25,6 +25,7 @@ import { recall, traceDecayRelease } from '../../src/release.ts';
 import { featurePlugin } from '../../src/server.ts';
 import { currentFixtureHost } from '../fixtureHost.mjs';
 import { exchange, startAttempt } from '../summaryExchange.mjs';
+import { withoutWorkers } from '../withoutWorkers.mjs';
 
 const decodeScope = Schema.decodeUnknownSync(PluginOperationScope);
 const scope = decodeScope({ environmentId: 'env', projectId: 'project', threadId: 'thread' });
@@ -464,8 +465,8 @@ test.skipIf(!process.env.T3_ROOT)('the host coordinator validates the contributo
   const host = await currentFixtureHost(t, 'transition');
   const { run, infrastructure, Runtime, Domain, Sink, ContextCoordinator, threadCreated, environmentId, workspaceRoot } = host;
   const threadScope = { environmentId, projectId: 'transition', threadId: 'reader' };
-  const { projectWorkers: _declaredWorkers, ...release } = traceDecayRelease(
-    'http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json');
+  const release = withoutWorkers(traceDecayRelease(
+    'http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json'));
   const { projectWorkers: _registeredWorkers, ...plugin } = featurePlugin;
   const outcomes: Exit.Exit<FeatureContextTransition, unknown>[] = [];
   const { transition } = decisionContext;
