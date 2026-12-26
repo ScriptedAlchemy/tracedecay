@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
+import * as Fiber from 'effect/Fiber';
 import * as Schema from 'effect/Schema';
 import { dashboardProjectMethods } from '../src/core/dashboardProjectData.mjs';
 import { openDashboardProjects } from '../src/core/dashboardProjects.ts';
@@ -61,6 +62,44 @@ test('a slow Git listing is reported as a timeout by every place and graph read,
       const binary = createHash('sha256').update(Buffer.from([0, 1])).digest('hex');
       assert.deepEqual(yield* places({ ...span, path: 'data.ts', digest: binary }), { state: 'unavailable' });
     })));
+  });
+
+// A large checkout on a busy machine: Git needs longer than the 5 seconds that a short command gets.
+test('a code query answers when Git takes six seconds to list the checkout, and a shorter read does not wait for it',
+  { skip: process.platform === 'win32', timeout: 90_000 }, async t => {
+    const { root, held } = await checkout(t);
+    const exclude = join(root, '.git/info/exclude');
+    // Git waits on the FIFO until someone writes to it. Each listing opens it once.
+    const listedAfter = (ms, read) => held(Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(Effect.promise(read));
+      yield* Effect.sleep(ms);
+      const writer = yield* Effect.sync(() => spawn('sh', ['-c', 'while :; do : > "$1"; done', 'sh', exclude], { stdio: 'ignore' }));
+      return yield* Fiber.join(fiber).pipe(Effect.ensuring(Effect.sync(() => writer.kill('SIGKILL'))));
+    }));
+    const opened = async options => {
+      const reader = createReader({ projectId: 'large', workspaceRoot: root }, nativeAddon, undefined, options);
+      t.after(() => reader.close());
+      await reader.ready;
+      return reader;
+    };
+    const reader = await opened();
+    for (const query of [{ operation: 'search', text: 'alpha', limit: 5 }, { operation: 'symbols', filePath: 'alpha.ts' }]) {
+      const began = performance.now();
+      const answer = await Effect.runPromise(listedAfter(6_000, () => reader.query(null, { projectCode: query })));
+      const took = performance.now() - began;
+      assert.notEqual(answer.state, 'unavailable', JSON.stringify(answer).slice(0, 300));
+      assert.match(JSON.stringify(answer), /alpha/);
+      // T3 allows the whole query 18 seconds.
+      assert.ok(took < 12_000, `${query.operation} took ${Math.round(took)} ms`);
+    }
+
+    // A read with a limit of its own ends there, and the slow Git ends with it.
+    const short = await opened({ deadlineMs: 1_000 });
+    const began = performance.now();
+    const refused = await Effect.runPromise(held(Effect.promise(() =>
+      short.query(null, { projectCode: { operation: 'search', text: 'alpha', limit: 5 } }).catch(error => error))));
+    assert.ok(performance.now() - began < 3_000);
+    assert.doesNotMatch(JSON.stringify(refused), /"name":"alpha"/);
   });
 
 test('a slow checkout lookup is a timeout, and the same file opens again afterwards',
