@@ -158,6 +158,33 @@ describe('standalone host launches and capture receipts survive fresh processes'
     ]);
   });
 
+  test('the registered Codex prompt and stop hooks preserve both messages of one turn', async () => {
+    const { history, root, conversation, host } = shared;
+    const manifest = await json(join(plugin, '.codex-plugin/plugin.json'));
+    const { hooks } = await json(join(plugin, manifest.hooks));
+    const session = { provider: 'codex', sessionId: 'codex-turn' };
+    const turn = { cwd: root, session_id: session.sessionId, turn_id: 'same-turn' };
+    const grant = conversation(session, 'capture-grant');
+    const messages = [
+      ['UserPromptSubmit', 'prompt', 'cobalt question', 'user'],
+      ['Stop', 'last_assistant_message', 'amber answer', 'assistant'],
+    ] as const;
+    for (const [name, field, text] of messages) {
+      const [command, ...args] = hooks[name][0].hooks[0].command.split(' ');
+      assert.equal(command, 'tracedecay');
+      const event = { ...turn, hook_event_name: name, [field]: text };
+      const result = host(args, JSON.stringify(event), { TRACEDECAY_HOOK_HISTORY: history });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, '');
+    }
+    assert.equal(conversation(session, 'capture-status').cursor, grant.cursor + 2);
+    for (const [, , query, role] of messages) {
+      const { hits } = conversation(session, 'recall', { target: 'messages', query });
+      assert.equal(hits.length, 1);
+      assert.equal(hits[0].sources[0].role, role);
+    }
+  });
+
   test('Codex Stop consumes one grant cursor and cites only the delivered assistant field', async () => {
     const { scratch, installed, history, root, other, conversation, observe } = shared;
     const event = {

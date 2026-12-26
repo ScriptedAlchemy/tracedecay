@@ -145,7 +145,7 @@ native event adapter for those hosts. The Cline family label does not identify a
 Cursor cloud agents may register hooks differently from Cursor desktop.
 No host receives the retired daemon guidance, transcript imports, or native diagnostics.
 
-The [isolated CLI test](t3/test/providerHook.test.mjs) replays
+The [isolated CLI test](t3/test/providers/providerHook.test.ts) replays
 [packaged host captures](../tests/fixtures/packaged_host_events) and negotiates stdio with the standalone executable.
 That test does not establish live registration in any host.
 The [stock Pi test](../scripts/test-stock-pi.test.mjs) installs the extension in Pi itself
