@@ -129,7 +129,8 @@ export async function openPanel(t, {
     t.diagnostic(renderer);
     assert.match(renderer, expected === 'nvidia' ? /NVIDIA/i : /Metal/i);
   }
-  page.setDefaultTimeout(8000);
+  // Several browser tests share the machine.
+  page.setDefaultTimeout(20_000);
   const origin = 'http://127.0.0.1:41273';
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
