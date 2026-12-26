@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from '@rstest/core';
-import { AuthOrchestrationReadScope } from '@t3tools/contracts';
+import { AuthOrchestrationReadScope, type PluginOperationError } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
 import { hostCode, symbol } from '../hostCodeFixture.mjs';
 
 type Node = { id: string; name: string };
 type Source = { path: string; digest: string };
-type Failure = { code: string; pluginError?: { reason: string } };
+type Failure = Pick<PluginOperationError, 'code' | 'pluginError'>;
 const failure = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.map(Effect.flip(effect), error => error as Failure);
 type Answer = { nodes: Node[]; symbolGroups: Record<'callers' | 'tests', string[]>[]; coverage: { state: string } };
 const names = (result: Pick<Answer, 'nodes'>) => result.nodes.map((node: Node) => node.name);
@@ -123,7 +123,7 @@ test.skipIf(!process.env.T3_ROOT)('a failed worker and a removed worktree keep t
       assert.deepEqual([failed.code, failed.pluginError], ['unavailable', undefined]);
       yield* Effect.promise(() => rm(linked, { recursive: true }));
       const removed = yield* failure(query(outline, { scope: other }));
-      assert.deepEqual([removed.code, removed.pluginError?.reason], ['plugin-error', 'invalid-input']);
+      assert.partialDeepStrictEqual(removed, { code: 'plugin-error', pluginError: { reason: 'invalid-input' } });
       assert.equal(JSON.stringify(removed).includes(scratch), false);
       // Without file access the caller learns nothing about the checkout.
       const denied = yield* failure(query(outline, { scope: other,
@@ -193,17 +193,20 @@ test.skipIf(!process.env.T3_ROOT)('scope and filesystem denials reveal no checko
     await host.run(Effect.gen(function* () {
       const input = { operation: 'symbols', filePath: symbol.filePath };
       assert.deepEqual(names(yield* query(input)), ['greet', 'separate']);
-      for (const [request, options, expected] of [
+      // A foreign worktree must give the same answer for existing and absent files.
+      const missing = { state: 'unavailable', cause: 'missing', retryable: false };
+      for (const [request, options, expected, details] of [
         [input, { principal }, 'unavailable'],
         [input, { scope: { ...scope, threadId: 'missing' } }, 'invalid-scope'],
         [input, { scope: { ...scope, environmentId: 'different' } }, 'invalid-scope'],
         [{ ...input, worktreePath: foreign }, {}, 'invalid-input'],
-        [{ operation: 'symbols', filePath: 'private.ts' }, { scope: unrelated }, 'unavailable'],
-      ]) {
+        [{ ...input, filePath: 'private.ts' }, { scope: unrelated }, 'plugin-error', missing],
+        [{ ...input, filePath: 'absent.ts' }, { scope: unrelated }, 'plugin-error', missing],
+      ] as const) {
         const error = yield* failure(query(request, options));
         assert.equal(error.code, expected);
-        assert.equal(error.pluginError, undefined);
-        for (const privateValue of [workspaceRoot, foreign, 'greet', 'hidden'])
+        assert.deepEqual(error.pluginError, details);
+        for (const privateValue of [workspaceRoot, foreign, symbol.filePath, 'private.ts', 'absent.ts', 'greet', 'hidden'])
           assert.equal(JSON.stringify(error).includes(privateValue), false);
       }
     }));
