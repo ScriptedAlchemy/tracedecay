@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test, rs, type TestContext } from '@rstest/core';
 import { setTimeout as wait } from 'node:timers/promises';
 import * as Effect from 'effect/Effect';
-import { nameScorer, source } from '../../src/core/workerSources.mjs';
+import { captureWalk, nameScorer, sample, source } from '../../src/core/workerSources.mjs';
 import { openWords, wordIndex } from '../../src/core/wordIndex.mjs';
 import type { NativeEngine } from '../nativeFixture.ts';
 import { nativeAddon } from '../engineResources.mjs';
@@ -45,6 +45,31 @@ const holding = (view: WordView, paths: string[], name: string) => {
   assert.ok(holder);
   return Array.from(holder.files, at => paths[at]).sort();
 };
+
+test('a walk leaves over-budget sources out of the query memo and can admit them later', async t => {
+  const files: Record<string, string> = { 'go.mod': 'module demo\n', 'defs.go': 'package demo\nfunc Target() {}\n' };
+  for (let i = 0; i < sample.walk.files; i++) files[`use${i}.go`] = 'package demo\nfunc use() { Target() }\n';
+  files['a.go'] = files['use0.go'] + '// ' + 'x'.repeat(1024);
+  const root = await folder(t, files);
+  execFileSync('git', ['init', '-q', '--template=', root], {
+    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  });
+  const memo = new Map();
+  const walk = (bytes: number) => Effect.runPromise(captureWalk(root, {
+    starts: ['defs.go'], rounds: [[{ path: 'defs.go', name: 'Target' }]], bytes,
+  }, { api, memo }) as Effect.Effect<Effect.Success<ReturnType<typeof captureWalk>>, unknown>);
+  const small = await walk(100);
+  assert.ok(small);
+  assert.deepEqual(small.files.map((file: { path: string }) => file.path), ['defs.go', 'go.mod', 'use0.go']);
+  assert.equal(memo.has('a.go'), false);
+  assert.equal(small.failed, 0);
+  const full = await walk(Infinity);
+  assert.ok(full);
+  assert.equal(full.files.length, sample.walk.files);
+  assert.ok(memo.has('a.go'));
+  assert.equal(Object.keys(files).filter(path => memo.has(path)).length, sample.walk.files);
+  assert.deepEqual(full.relevant.rounds, [{ matched: sample.walk.files + 1, omitted: 3 }]);
+});
 
 test('a refresh reads new, changed and just written files and nothing else', async t => {
   const files = many(100, i => `export const word${i} = 1;\n`), paths = Object.keys(files);
