@@ -87,22 +87,27 @@ jobs:
           node-version-file: t3code/package.json
           package-manager-cache: false
 
-      - uses: ./.github/actions/setup-bazel
+      - name: Build or reuse the native engine
+        id: engine
+        uses: ./.github/actions/build-engine
         with:
-          cache-key: td-remote-t3-engine-macos
-          remote-download-outputs: toplevel
+          # Releases ship this engine, so a dispatched run builds it optimized.
+          profile: ${{ github.event_name == 'workflow_dispatch' && 'dist' || 'ci' }}
+          setup-bazel-key: td-remote-t3-engine-macos
 
-      - name: Build the native engine and verify its contract
+      - name: Test the Rust code that only macOS compiles
+        # A reused engine was compiled from these sources after this test passed.
+        if: steps.engine.outputs.reused != 'true'
+        run: bazel test --config=ci --test_output=errors //crates/tracedecay-process-resources:unit_test
+
+      - name: Verify the native engine contract
+        env:
+          BUILT: ${{ steps.engine.outputs.path }}
         run: |
-          # CI runs every Rust test on Linux. Only this crate has code of its own for macOS.
-          bazel test --config=ci --test_output=errors //crates/tracedecay-process-resources:unit_test
-          # Releases ship this engine, so a dispatched run builds it optimized. Build it last.
-          # Later steps read bazel-bin, which follows the latest Bazel command.
-          flags=(--config=ci)
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then flags=(--config=dist --config=ci); fi
-          bazel build "${flags[@]}" //crates/tracedecay-engine-node:addon
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then [[ "$(readlink bazel-bin)" == *-opt/bin ]]; fi
-          test -s "$TRACEDECAY_ENGINE_ADDON"
+          # Tests of a source checkout look for the engine only where Bazel writes it.
+          rm -rf bazel-bin
+          mkdir -p "$(dirname "$TRACEDECAY_ENGINE_ADDON")"
+          cp "$BUILT" "$TRACEDECAY_ENGINE_ADDON"
           bash .github/tools/remote-canary/node-test.sh crates/tracedecay-engine-node/tests/*.cjs
 
       - uses: ./.github/actions/setup-pnpm
@@ -308,32 +313,22 @@ jobs:
           node-version-file: t3code/package.json
           package-manager-cache: false
 
-      - uses: ./.github/actions/setup-bazel
+      - name: Build or reuse the native engine
+        id: engine
+        uses: ./.github/actions/build-engine
         with:
-          release-download-token: ${{ github.token }}
-          cache-key: td-remote-t3-search-${{ matrix.target }}
-          extra-restore-keys: ${{ matrix.seed-cache }}
-          remote-download-outputs: toplevel
+          profile: ${{ github.event_name == 'workflow_dispatch' && 'dist' || matrix.bazel-config }}
+          jobs: ${{ matrix.bazel-jobs }}
+          setup-bazel-key: td-remote-t3-search-${{ matrix.target }}
+          setup-bazel-restore-keys: ${{ matrix.seed-cache }}
           windows-redirect-temp: ${{ matrix.redirect-temp }}
+          release-download-token: ${{ github.token }}
 
-      - name: Build the native engine and keep the exact bytes
+      - name: Point later steps at the engine
         env:
-          BAZEL_CONFIG: ${{ matrix.bazel-config }}
-          BAZEL_JOBS: ${{ matrix.bazel-jobs }}
-        run: |
-          # Releases ship this engine, so a dispatched run builds it optimized. The Windows CI
-          # config turns C++ optimization off, so it cannot be combined with dist.
-          flags=(--config="$BAZEL_CONFIG")
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then flags=(--config=dist --config=ci); fi
-          bazel build "${flags[@]}" --jobs="$BAZEL_JOBS" //crates/tracedecay-engine-node:addon
-          bin=$(bazel info "${flags[@]}" bazel-bin | tr -d '\r')
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then [[ "$bin" == *-opt[/\\]bin ]]; fi
-          if [[ "$RUNNER_OS" == Windows ]]; then bin=$(cygpath -m "$bin"); fi
-          addon="$bin/crates/tracedecay-engine-node/tracedecay_engine_node.node"
-          pin=$(node -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1])).digest("hex"))' "$addon")
-          echo "TRACEDECAY_ENGINE_ADDON=$addon" >> "$GITHUB_ENV"
-          echo "ENGINE_ADDON_SHA256=$pin" >> "$GITHUB_ENV"
-          echo "Engine addon $QUALIFY_TARGET SHA-256 $pin" >> "$GITHUB_STEP_SUMMARY"
+          ADDON: ${{ steps.engine.outputs.path }}
+          SHA: ${{ steps.engine.outputs.sha256 }}
+        run: printf 'TRACEDECAY_ENGINE_ADDON=%s\nENGINE_ADDON_SHA256=%s\n' "$ADDON" "$SHA" >> "$GITHUB_ENV"
 
       - name: Verify the native engine contract
         run: bash .github/tools/remote-canary/node-test.sh crates/tracedecay-engine-node/tests/*.cjs
@@ -443,18 +438,15 @@ jobs:
     steps: *package-steps
 
   linux-tests:
-    name: Linux tests (${{ matrix.suite }})
+    # One runner for all parts. Setting up five took longer than it saved.
+    name: Linux tests
     needs: linux-package
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [native, host, evidence, installed, overhead]
+    timeout-minutes: 90
     env:
       T3_ROOT: ${{ github.workspace }}/t3code
       TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
-      TEST_JOBS: "2"
+      TEST_JOBS: "3"
     steps:
       - name: Check out the TraceDecay revision under review
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -473,7 +465,6 @@ jobs:
           persist-credentials: false
 
       - name: Check out the pinned PR Lens source
-        if: matrix.suite == 'installed'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ScriptedAlchemy/t3-plugins
@@ -487,7 +478,6 @@ jobs:
           package-manager-cache: false
 
       - name: Check that CI runs every plugin test
-        if: matrix.suite == 'native'
         run: node .github/tools/remote-canary/check-test-coverage.mjs
 
       - uses: ./.github/actions/setup-pnpm
@@ -517,12 +507,12 @@ jobs:
           path: ${{ runner.temp }}/verified
 
       - name: Build the remotes around that engine
+        id: remotes
         run: |
           node plugin/t3/build.mjs "$T3_ROOT" --engine --target linux-x64-glibc --addon "$TRACEDECAY_ENGINE_ADDON" \
             --addon-sha256 "$(sha256sum "$TRACEDECAY_ENGINE_ADDON" | cut -d' ' -f1)"
 
       - name: Build PR Lens against the pinned host API
-        if: matrix.suite == 'installed'
         run: |
           (cd t3code && node scripts/t3-api/build.ts --output "$RUNNER_TEMP/t3-api")
           cd t3-plugins
@@ -532,16 +522,32 @@ jobs:
           echo "T3_PR_LENS_DIST=$PWD/plugins/pr-lens/dist/web" >> "$GITHUB_ENV"
 
       - name: Install the Chromium builds pinned by the dashboard and T3
-        if: matrix.suite != 'overhead'
         run: |
           dashboard/node_modules/.bin/playwright install --with-deps --only-shell chromium
           "$T3_ROOT/apps/web/node_modules/.bin/playwright" install --only-shell chromium
 
-      - name: Run the ${{ matrix.suite }} tests
-        run: bash .github/tools/remote-canary/linux-suite.sh ${{ matrix.suite }}
+      - name: Test the plugin inside the T3 host
+        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
+        run: bash .github/tools/remote-canary/linux-suite.sh host
+
+      - name: Test evidence, replay and adoption
+        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
+        run: bash .github/tools/remote-canary/linux-suite.sh evidence
+
+      - name: Test the installed companion and its panels
+        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
+        run: bash .github/tools/remote-canary/linux-suite.sh installed
+
+      - name: Test the engine, the standalone CLI and the contracts
+        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
+        run: bash .github/tools/remote-canary/linux-suite.sh native
+
+      - name: Measure the installed companion against the standalone package
+        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
+        run: bash .github/tools/remote-canary/linux-suite.sh overhead
 
       - name: Retain the overhead samples
-        if: ${{ !cancelled() && matrix.suite == 'overhead' }}
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: tracedecay-overhead-linux-x64-glibc-${{ github.sha }}

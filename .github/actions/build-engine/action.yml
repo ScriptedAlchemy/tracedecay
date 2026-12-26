@@ -1,0 +1,104 @@
+name: Build or reuse the native engine
+description: >
+  Compiles the engine addon, or restores the exact file an earlier run compiled
+  from the same inputs. key.mjs covers every file that can change its bytes. A
+  run can restore only what its own branch or master saved.
+
+inputs:
+  profile:
+    description: Bazel config. Releases ship dist.
+    default: dist
+  jobs:
+    description: Bazel job limit.
+    default: auto
+  setup-bazel-key:
+    description: Disk-cache name for setup-bazel. Leave empty if the caller has already set up Bazel.
+    default: ""
+  setup-bazel-restore-keys:
+    default: ""
+  windows-redirect-temp:
+    default: "false"
+  release-download-token:
+    default: ""
+
+outputs:
+  path:
+    description: The engine addon, with forward slashes on every system.
+    value: ${{ steps.engine.outputs.path }}
+  sha256:
+    value: ${{ steps.engine.outputs.sha256 }}
+  reused:
+    description: Whether an earlier run compiled it.
+    value: ${{ steps.cache.outputs.cache-hit == 'true' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Name the engine by its inputs
+      id: key
+      shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
+      run: echo "key=$(node .github/actions/build-engine/key.mjs "$RUNNER_OS-$RUNNER_ARCH" "$PROFILE")" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the same engine
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/tracedecay-engine
+        key: ${{ steps.key.outputs.key }}
+
+    - uses: ./.github/actions/setup-bazel
+      if: steps.cache.outputs.cache-hit != 'true' && inputs.setup-bazel-key != ''
+      with:
+        release-download-token: ${{ inputs.release-download-token }}
+        cache-key: ${{ inputs.setup-bazel-key }}
+        extra-restore-keys: ${{ inputs.setup-bazel-restore-keys }}
+        remote-download-outputs: toplevel
+        windows-redirect-temp: ${{ inputs.windows-redirect-temp }}
+
+    - name: Compile the engine
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
+        BAZEL_JOBS: ${{ inputs.jobs }}
+      run: |
+        set -euo pipefail
+        # The Windows CI config turns C++ optimization off, so it cannot be combined with dist.
+        case "$PROFILE" in
+          dist) flags=(--config=dist --config=ci) ;;
+          ci | ci-windows) flags=(--config="$PROFILE") ;;
+          *) echo "Unknown engine profile: $PROFILE" >&2; exit 1 ;;
+        esac
+        bazel build "${flags[@]}" --jobs="$BAZEL_JOBS" //crates/tracedecay-engine-node:addon
+        bin=$(bazel info "${flags[@]}" bazel-bin | tr -d '\r')
+        if [[ "$PROFILE" == dist ]]; then [[ "$bin" == *-opt[/\\]bin ]]; fi
+        if [[ "$RUNNER_OS" == Windows ]]; then bin=$(cygpath -m "$bin"); fi
+        mkdir -p "$RUNNER_TEMP/tracedecay-engine"
+        cp -L "$bin/crates/tracedecay-engine-node/tracedecay_engine_node.node" "$RUNNER_TEMP/tracedecay-engine/"
+        git rev-parse HEAD > "$RUNNER_TEMP/tracedecay-engine/compiled-from"
+
+    - name: Report the engine
+      id: engine
+      shell: bash
+      env:
+        REUSED: ${{ steps.cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        addon="$RUNNER_TEMP/tracedecay-engine/tracedecay_engine_node.node"
+        if [[ "$RUNNER_OS" == Windows ]]; then addon=$(cygpath -m "$addon"); fi
+        test -s "$addon"
+        sha=$(node -p 'require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1])).digest("hex")' "$addon")
+        printf 'path=%s\nsha256=%s\n' "$addon" "$sha" >> "$GITHUB_OUTPUT"
+        commit=$(tr -d '\r\n' < "$RUNNER_TEMP/tracedecay-engine/compiled-from")
+        origin='compiled now'
+        if [[ "$REUSED" == true ]]; then origin='reused, same inputs'; fi
+        echo "Engine $RUNNER_OS-$RUNNER_ARCH from $commit ($origin), SHA-256 $sha" | tee -a "$GITHUB_STEP_SUMMARY"
+
+    - name: Save the engine for later runs
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/tracedecay-engine
+        key: ${{ steps.key.outputs.key }}
