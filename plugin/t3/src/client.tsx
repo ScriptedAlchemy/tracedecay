@@ -260,7 +260,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
       const changed = 'Project evidence changed while loading. Reading the latest revision…';
       try {
         const outcome = await readPages({
-          signal: abort.signal,
+          signal: abort.signal, scope: squadScope,
           ...(revision !== undefined && { knownRevision: revision }),
           onRetry: ({ kind }) => {
             if (!abort.signal.aborted) setProgress(kind === 'conflict' ? changed : offline);

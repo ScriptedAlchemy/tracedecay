@@ -245,9 +245,10 @@ test.skipIf(!process.env.T3_ROOT)('emitted T3 workspace serves project evidence 
         id: 'archive', type: 'thread.archived', threadId, occurredAt: now, payload: { ...source, archivedAt: now },
       }] });
       yield* expectRoster({ sibling: 'Fixture' });
-      const resumed = (yield* readRoster(beforeArchive)).outcome;
+      const { outcome: resumed, first: change } = yield* readRoster(beforeArchive);
       assert.ok(resumed.status === 'complete');
-      assert.equal(resumed.attempts, 2);
+      assert.equal(resumed.attempts, 1, 'the archive did not make the read start over');
+      assert.deepEqual(change?.value.removed, [threadId]);
       assert.equal(resumed.threads.length, 32);
       assert.equal(resumed.threads.some(row => row.threadId === threadId), false);
       yield* sink.write({ events: [{

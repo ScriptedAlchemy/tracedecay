@@ -23,7 +23,7 @@ const forbidden = { ok: false, code: 'forbidden', retryable: false };
 type PageKind = 'navigation.page' | 'workspace.panel';
 type Root = { render: (node: ReactNode) => void; unmount: () => void };
 type ReadScope = { type?: string; environmentId: string; projectId: string; threadId?: string };
-type ReadInput = { knownRevision?: number; cursor?: { afterKey?: string }; repository?: string };
+type ReadInput = { knownRevision?: number; cursor?: { afterKey?: string }; pages?: number; repository?: string };
 type Read = (operation: { localId: string }, input: ReadInput,
   options: { scope: ReadScope; signal: AbortSignal }) => Promise<object>;
 type Call = { operation: string; input: ReadInput; scope: ReadScope; signal: AbortSignal };
@@ -506,7 +506,8 @@ test.skipIf(Boolean(skip))('another project’s agents are read in its own scope
         status: 'running', startedAt: null, endedAt: null }] });
     const reads: [string, ReadScope, ReadInput][] = [];
     let reply = (input: ReadInput): object => ({ ok: true, value: { revision: 3, state: 'ready', threads: [thread('t' + (input.cursor?.afterKey ?? 0))],
-      next: { revision: 3, afterKey: String(Number(input.cursor?.afterKey ?? 0) + 1) } } });
+      log: 'log', ...(Number(input.cursor?.afterKey ?? 0) + 1 === input.pages ? { next: null, last: 't' + input.cursor?.afterKey }
+        : { next: { revision: 3, afterKey: String(Number(input.cursor?.afterKey ?? 0) + 1) } }) } });
     const host = destinations();
     const readProject: Read = async (operation, input, options) => {
       if (operation.localId === 'project-members') return forbidden;
@@ -537,7 +538,7 @@ test.skipIf(Boolean(skip))('another project’s agents are read in its own scope
       scope.environmentId === origin.environmentId && !('threadId' in scope)));
     reply = input => ({ ok: true, value: { revision: input.knownRevision, state: 'unchanged', threads: [], next: null } });
     assert.deepEqual(await reader('beta', 3, signal), { state: 'unchanged' });
-    assert.deepEqual(reads.at(-1)?.[2], { knownRevision: 3 });
+    assert.deepEqual(reads.at(-1)?.[2], { knownRevision: 3, log: 'log', since: { revision: 3, last: 't3' }, pages: 4 });
     for (const [code, state] of [['forbidden', 'denied'], ['invalid-scope', 'denied'], ['incompatible', 'unavailable'], ['cancelled', 'waiting']]) {
       reply = () => ({ ok: false, code, retryable: false });
       assert.deepEqual(await reader('beta', 3, signal), { state }, code);

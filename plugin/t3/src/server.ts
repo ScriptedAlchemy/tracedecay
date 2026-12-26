@@ -50,7 +50,8 @@ import { projectSummaries, projectSummaryStorage } from './lcm/projectSummaries.
 import { peerActivity, threadActivity } from './peerActivity.ts';
 import { listMembers } from './projectMembers.ts';
 import { MappedPage, MemberIdentity, type surveyInput } from './core/survey.ts';
-import { Checkpoint, ThreadSummary, rowFormat, generationModels, identity, openIssues, openPullRequests, readSquad, projectRepositories, projectWorktrees, projectMembers, projectLand, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
+import { Checkpoint, ThreadSummary, rowFormat, generationModels, identity, maxRosterPages, openIssues, openPullRequests, readSquad, projectRepositories, projectWorktrees, projectMembers, projectLand, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
+import { maxMembershipReads, pagePacker, referencesOf, rosterLedger } from './rosterLedger.ts';
 import { askRoster, demandFor, nowMs, projectKey, settleWants, untilAsked } from './rosterDemand.ts';
 import {
   askedSince, currentOutsideWindow, isUnattended, lookAgain, partialPosition, resumedWindow, savedStart,
@@ -66,7 +67,6 @@ const decodeThread = Schema.decodeUnknownEffect(ThreadSummary);
 const encodeThread = Schema.encodeSync(ThreadSummary);
 const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
 const threadDisplayBudget = 48000;
-const maxMembershipReads = 64;
 const maxRetainedHistories = 8;
 // A scan keeps only message IDs and receipts. Hundreds of threads can wait for another scan, so only their size counts.
 const maxRetainedMessages = 100_000;
@@ -108,6 +108,10 @@ type Progress = {
   state: 'updating' | 'retrying' | 'ready'; delay: number;
   readonly cache: string;
   readonly worktrees: FeatureProjectWorker['Service']['worktrees'];
+  readonly ledger: ReturnType<typeof rosterLedger>;
+  readonly loading: Semaphore.Semaphore;
+  readonly calling: Semaphore.Semaphore;
+  roll?: RollCall;
 };
 const workers = new Map<string, Progress>();
 
@@ -251,6 +255,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   let watermark = saved?.watermark;
   let lastReplayGap = saved?.lastReplayGap;
   let revision = initial.revision;
+  progress.ledger.expect(revision);
   // Rows from this worker's cache stay readable during a rebuild. Any others are cleared first.
   let readable = saved !== undefined;
   // Threads whose read failed. Their saved rows say so.
@@ -272,10 +277,11 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   const publish = Effect.fn('TraceDecay.publish')(function* (
     checkpoint: Change, updates: Change[], reset: boolean,
   ) {
+    const changes: FeatureProjectStorageCommit['changes'] = reset ? [{ type: 'clear' }, checkpoint, ...updates] : [checkpoint, ...updates];
     const committed = yield* writer.commit(collection.localId, {
-      mutationId: `${context.generation}.${revision}`, expectedRevision: revision,
-      changes: reset ? [{ type: 'clear' }, checkpoint, ...updates] : [checkpoint, ...updates],
+      mutationId: `${context.generation}.${revision}`, expectedRevision: revision, changes,
     });
+    progress.ledger.record(revision, committed.revision, changes);
     revision = committed.revision;
     readable = true;
   });
@@ -599,7 +605,8 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
 export const synchronize = Effect.gen(function* () {
   const { project, cache, worktrees } = yield* FeatureProjectWorker;
   const key = projectKey(project);
-  const progress: Progress = { state: 'updating', delay: 100, cache: cache.revision, worktrees };
+  const progress: Progress = { state: 'updating', delay: 100, cache: cache.revision, worktrees,
+    ledger: rosterLedger(PREFIX, byteLength), loading: Semaphore.makeUnsafe(1), calling: Semaphore.makeUnsafe(1) };
   const run = Effect.gen(function* () {
     while (true) {
       yield* untilAsked(demandFor(key));
@@ -665,22 +672,58 @@ const countProjectActors = Effect.fn('TraceDecay.countProjectActors')(function* 
   return undefined;
 });
 
-// A saved row can outlive its thread's place in the project until the worker commits. Ask T3 now.
-const confirmThreads = Effect.fn('TraceDecay.confirmThreads')(function* (
-  worktrees: Progress['worktrees'], ids: readonly string[], after?: string,
-) {
-  const sought = new Set(ids);
-  const present = new Set<string>();
-  const last = ids.reduce((a, b) => a > b ? a : b, '');
-  let afterThreadId = after as ThreadId | undefined;
-  while (sought.size > 0) {
-    const page = yield* worktrees(rosterPage(afterThreadId)).pipe(
-      Effect.mapError(() => new FeatureProjectStorageError({ reason: 'unavailable' })));
-    for (const { threadId, archived } of page.items) if (sought.delete(threadId) && !archived) present.add(threadId);
-    if (page.complete || page.nextThreadId === undefined || page.nextThreadId >= last) break;
-    afterThreadId = page.nextThreadId;
+// A saved row can outlive its thread's place in the project until the worker commits, so a reader asks T3. T3 can start a
+// Git process for every worktree on a page, so one pass shares its answers and each request adds only a little.
+const maxConfirmMs = 100;
+/** The threads that T3 listed, in its order, since the pass that asked began. */
+type RollCall = { readonly revision: number; readonly present: Set<string>; after: ThreadId | undefined; complete: boolean };
+
+/** Whether T3 lists each thread up to `last`, or nothing yet when finding out takes longer than one request should. */
+const confirmThreads = Effect.fn('TraceDecay.confirmThreads')(function* (progress: Progress, last: string, until: number) {
+  const { ledger, calling, worktrees } = progress;
+  while (true) {
+    const roll = progress.roll;
+    if (!roll) return;
+    if (roll.complete || (roll.after !== undefined && roll.after >= last)) {
+      const { present, revision } = roll;
+      // The worker read a row that it saved later, so its thread was listed then.
+      return (id: string) => present.has(id) || ledger.changedAt(id) > revision;
+    }
+    if ((yield* nowMs) >= until) return;
+    yield* calling.withPermits(1)(Effect.gen(function* () {
+      // Another reader took this step, or began again.
+      const { after } = roll;
+      if (progress.roll !== roll || roll.complete || (after !== undefined && after >= last)) return;
+      const page = yield* worktrees(rosterPage(after)).pipe(
+        Effect.mapError(() => new FeatureProjectStorageError({ reason: 'unavailable' })));
+      for (const { threadId, archived } of page.items) if (!archived) roll.present.add(threadId);
+      roll.after = page.nextThreadId;
+      roll.complete = page.complete || page.nextThreadId === undefined;
+    }));
   }
-  return present;
+});
+
+/** Bring the ledger to this revision. The worker records each commit, so only its first reader scans the rows. */
+const loadLedger = Effect.fn('TraceDecay.loadLedger')(function* ({ ledger, loading }: Progress, revision: number) {
+  if (ledger.isAt(revision)) return;
+  const storage = yield* FeatureProjectStorage;
+  const conflict = new FeatureProjectStorageError({ reason: 'conflict' });
+  yield* loading.withPermits(1)(Effect.gen(function* () {
+    if (ledger.isAt(revision)) return;
+    // The worker has committed and is about to record it, or this read is behind.
+    if (ledger.loaded()) return yield* conflict;
+    const records: FeatureProjectStoragePage['records'][number][] = [];
+    let cursor: FeatureProjectStoragePage['nextCursor'];
+    do {
+      const page: FeatureProjectStoragePage = yield* storage.list(collection.localId, {
+        prefix: PREFIX, limit: 64, ...(cursor && { cursor }),
+      });
+      if (page.revision !== revision) return yield* conflict;
+      records.push(...page.records);
+      cursor = page.complete ? undefined : page.nextCursor;
+    } while (cursor);
+    if (!ledger.load(revision, records)) return yield* conflict;
+  }));
 });
 
 const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(function* (input) {
@@ -704,49 +747,98 @@ const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(
   if (!current && checkpoint?.cache !== progress.cache) return nothing(state);
   if (current && input.knownRevision === revision && !input.cursor)
     return { revision, state: 'unchanged' as const, threads: [], next: null };
-  const page = yield* storage.list(collection.localId, {
-    prefix: PREFIX, limit: 32, ...(input.cursor ? { cursor: input.cursor } : {}),
-  });
-  const moved = () => workers.get(key) !== progress || (current && progress.state !== 'ready');
-  if (moved() || revision !== page.revision)
-    return yield* new FeatureProjectStorageError({ reason: 'conflict' });
-  const confirmed = current ? undefined : yield* confirmThreads(progress.worktrees,
-    page.records.map(({ key }) => key.slice(PREFIX.length)), input.cursor?.afterKey.slice(PREFIX.length));
+  const { ledger } = progress;
+  yield* loadLedger(progress, revision);
+  const log = ledger.log();
+  const moved = () => workers.get(key) !== progress || !ledger.isAt(revision) || (current && progress.state !== 'ready');
+  const conflict = () => new FeatureProjectStorageError({ reason: 'conflict' });
+  const idOf = (key: string) => key.slice(PREFIX.length);
+  const cursorAt = (afterKey: string) => ({ pluginId: identity.pluginId, collectionId: collection.localId,
+    environmentId: scope.environmentId, projectId: scope.projectId, revision, afterKey, prefix: PREFIX });
+  const pages = input.pages ?? maxRosterPages;
+  // Each pass asks T3 again. Its later requests go on with what the first ones learned.
+  if (!current && (!progress.roll || !input.continues))
+    progress.roll = { revision, present: new Set(), after: undefined, complete: false };
+  const until = (yield* nowMs) + maxConfirmMs;
+  type Confirmed = Effect.Success<ReturnType<typeof confirmThreads>>;
+  const confirm = (ids: readonly string[]) => confirmThreads(progress, ids.reduce((a, b) => a > b ? a : b, ''), until);
+  // A thread can return without another commit. Its reader has to hear of it then.
+  const withhold = (ids: readonly string[], confirmed: Confirmed) => {
+    if (confirmed) ledger.withhold(ids.filter(id => !confirmed(id)), revision);
+  };
+  const unconfirmed = { revision, state, log, unconfirmed: true as const, threads: [], next: null };
+  let everyone: Confirmed;
+  let restarted = input.log !== undefined && input.log !== log;
+  let owed: ReturnType<typeof ledger.changes>;
+  let last: string | undefined;
+  if (input.since && !restarted) {
+    if (!current) {
+      everyone = yield* confirm(ledger.threads());
+      if (!everyone) return unconfirmed;
+      withhold(ledger.threads(), everyone);
+    }
+    last = ledger.lastShown(pages, everyone);
+    owed = ledger.changes({ since: input.since.revision, held: input.since.last, last, confirmed: everyone,
+      after: input.cursor && idOf(input.cursor.afterKey) });
+    restarted = !owed;
+  }
+  const cursor = restarted ? undefined : input.cursor;
+  // Later pages of the same pass follow the removals.
+  const removed = cursor ? [] : owed?.removed ?? [];
+  let records: FeatureProjectStoragePage['records'];
+  let next: typeof readSquad.output.Type['next'] = null;
+  if (owed) {
+    const ids = owed.changed.slice(0, 32);
+    const rows = yield* Effect.forEach(ids, id => storage.read(collection.localId, PREFIX + id));
+    if (rows.some(row => row.revision !== revision)) return yield* conflict();
+    records = rows.flatMap(({ record }) => record ?? []);
+    if (records.length !== ids.length) return yield* invalid();
+    if (owed.changed.length > ids.length) next = cursorAt(PREFIX + ids.at(-1)!);
+  } else {
+    // The ledger tells a reader of this log what the commits since its first page changed.
+    const page = yield* storage.list(collection.localId, {
+      prefix: PREFIX, limit: 32, ...(cursor && { cursor: input.log === undefined ? cursor : { ...cursor, revision } }),
+    });
+    if (revision !== page.revision) return yield* conflict();
+    records = page.records;
+    next = page.nextCursor ?? null;
+  }
+  if (moved()) return yield* conflict();
+  const listed = records.map(({ key }) => idOf(key));
+  const confirmed = current ? undefined : everyone ?? (yield* confirm(listed));
+  if (!current && !confirmed) return unconfirmed;
   const threads: ThreadSummary[] = [];
-  let references = new Set<string>();
-  let next = page.nextCursor ?? null;
-  let bytes = 0;
-  for (const entry of page.records) {
-    if (confirmed && !confirmed.has(entry.key.slice(PREFIX.length))) continue;
-    bytes += byteLength(entry.value);
+  const packer = pagePacker(removed.length ? owed?.bytes : 0);
+  for (const entry of records) {
+    if (confirmed && !confirmed(idOf(entry.key))) continue;
     const thread = yield* decodeThread(entry.value).pipe(Effect.mapError(invalid));
     if (entry.key !== PREFIX + thread.threadId) return yield* invalid();
-    const candidates = new Set(references);
-    // Check live operations before historical actors if one row exceeds the read budget.
-    for (const row of [...thread.operations, ...thread.actors]) {
-      if (row.childThreadId !== undefined) candidates.add(row.childThreadId);
-    }
-    for (const { senderThreadId, recipientThreadId } of thread.deliveries ?? []) {
-      if (recipientThreadId === thread.threadId && senderThreadId !== thread.threadId)
-        candidates.add(senderThreadId);
-    }
-    if (bytes > 56000 || (threads.length > 0 && candidates.size > maxMembershipReads)) {
-      const last = threads.at(-1);
-      if (!last) return yield* invalid();
-      const afterKey = PREFIX + last.threadId;
-      next = { pluginId: identity.pluginId, collectionId: collection.localId, environmentId: scope.environmentId,
-        projectId: scope.projectId, revision, afterKey, prefix: PREFIX };
+    if (!packer.add({ bytes: byteLength(entry.value), references: referencesOf(thread) })) {
+      if (!threads.length && !removed.length) return yield* invalid();
+      next = cursorAt(PREFIX + (threads.at(-1)?.threadId ?? ''));
       break;
     }
-    references = candidates;
     threads.push(thread);
   }
-  const actorCount = current && input.countActors && next ? yield* countProjectActors(revision) : undefined;
+  if (!owed) {
+    const reaches = (id: string | undefined) => id !== undefined && (!next || idOf(next.afterKey) >= id);
+    // Threads that T3 no longer lists take no space, so the roster can only reach further than this.
+    last = ledger.lastShown(pages);
+    if (reaches(last) && !current) {
+      everyone = yield* confirm(ledger.threads());
+      if (!everyone) return unconfirmed;
+      withhold(ledger.threads(), everyone);
+      last = ledger.lastShown(pages, everyone);
+    }
+    if (reaches(last)) next = null;
+  }
+  const truncated = !next && last !== undefined;
+  const actorCount = current && truncated ? yield* countProjectActors(revision) : undefined;
   const members = new Set(threads.map(thread => thread.threadId));
   const absent = new Set<string>();
   const related: string[] = [];
   let remaining = maxMembershipReads;
-  for (const id of references) {
+  for (const id of packer.references()) {
     if (members.has(id) || !id || !isStorageKey(PREFIX + id)) continue;
     if (remaining-- === 0) break;
     const member = yield* storage.read(collection.localId, PREFIX + id);
@@ -760,9 +852,12 @@ const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(
     if (owner.threadId !== id) return yield* invalid();
     related.push(id);
   }
-  for (const id of current ? related : yield* confirmThreads(progress.worktrees, related)) members.add(id);
-  if (moved())
-    return yield* new FeatureProjectStorageError({ reason: 'conflict' });
+  const verified = current ? undefined : everyone ?? (yield* confirm(related));
+  if (!current && !verified) return unconfirmed;
+  for (const id of related) if (!verified || verified(id)) members.add(id);
+  if (moved()) return yield* conflict();
+  withhold(listed, confirmed);
+  withhold(related, verified);
   const visible = threads.map(thread => {
     // A child may have left the project or exceeded the display budget.
     // Keep the request's owning thread even when its actor is no longer visible.
@@ -784,7 +879,9 @@ const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(
     return { ...thread, actors, operations, requests, gaps, ...(deliveries && { deliveries }) };
   });
   return {
-    revision, state, threads: visible, next,
+    revision, state, log, next,
+    threads: truncated ? visible.filter(({ threadId }) => threadId <= last!) : visible,
+    ...(restarted && { restarted }), ...(removed.length > 0 && { removed }), ...(truncated && { last: last! }),
     ...(checkpoint?.lastReplayGap && { lastReplayGap: checkpoint.lastReplayGap }),
     ...(actorCount !== undefined && { actorCount }),
   };

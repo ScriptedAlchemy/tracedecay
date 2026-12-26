@@ -245,41 +245,69 @@ test('treats denial and terminal plugin errors as terminal', async () => {
   assert.equal(terminalRun.result.retryable, false);
 });
 
-test('honors the page cap and marks the result truncated', async () => {
-  const script = Array.from({ length: 8 }, (_, index) => page({
-    revision: 7,
-    threads: [thread(`page-${index}`)],
-    next: cursor(7, `key-${index}`),
-    ...(index === 2 && { actorCount: 9 }),
-  }));
-  const { result, calls } = await run(script, { maxPages: 3 });
-  assert.deepEqual(calls.map(input => input.countActors), [undefined, undefined, true]);
+test('the server ends a limited roster, and its last thread bounds what is held', async () => {
+  const { result, calls } = await run([
+    page({ revision: 7, log: 'a', threads: [thread('1'), thread('2'), thread('3')], next: cursor(7, '3') }),
+    page({ revision: 7, log: 'a', threads: [thread('4')], last: '4', actorCount: 9 }),
+  ], { pages: 2 });
+  assert.deepEqual(calls.map(input => input.pages), [2, 2]);
   assert.ok(result.status === 'complete');
   assert.equal(result.actorCount, 9);
   assert.equal(result.truncated, true);
-  assert.equal(result.pages, 3);
-  assert.equal(result.threads.length, 3);
-  assert.equal(calls.length, 3);
+  assert.equal(result.threads.length, 4);
 });
 
-test('uses the default 32-page cap', async () => {
+test('a server that never ends the roster fails instead of being read forever', async () => {
   let calls = 0;
   const result = await readPages({
-    signal: new AbortController().signal,
-    readPage: async () => {
-      calls += 1;
-      return page({
-        revision: 7,
-        threads: [thread(`page-${calls}`)],
-        next: cursor(7, `key-${calls}`),
-      });
-    },
+    signal: new AbortController().signal, wait: async () => true,
+    readPage: async () => page({ revision: 7, log: 'a', threads: [thread(`page-${++calls}`)], next: cursor(7, `key-${calls}`) }),
   });
+  assert.ok(result.status === 'failed');
+  assert.equal(result.kind, 'conflict');
+  assert.ok(calls < 300);
+});
 
+test('a commit between two pages of one log is caught up with, without starting over', async () => {
+  const { result, calls } = await run([
+    page({ revision: 1, log: 'a', threads: [thread('1'), thread('2')], next: cursor(1, '2') }),
+    pluginConflict(),
+    page({ revision: 2, log: 'a', threads: [thread('3')] }),
+    page({ revision: 3, log: 'a', threads: [{ ...thread('1'), revision: 'newer' }], removed: ['2'] }),
+  ]);
+  assert.deepEqual(calls.map(({ cursor, since }) => [cursor?.afterKey, since?.revision]), [[undefined, undefined], ['2', undefined], ['2', undefined], [undefined, 1]]);
   assert.ok(result.status === 'complete');
-  assert.equal(result.truncated, true);
-  assert.equal(result.pages, 32);
-  assert.equal(calls, 32);
+  assert.equal(result.revision, 3);
+  assert.deepEqual(result.threads, [{ ...thread('1'), revision: 'newer' }, thread('3')]);
+});
+
+test('a later read of the same project continues, and one after a denial starts over', async () => {
+  const scope = 'continues';
+  const down: Result = { ok: false, code: 'unavailable', retryable: true };
+  const cut = await run([page({ log: 'a', threads: [thread('1')], next: cursor(1, '1') }), down], { scope });
+  assert.ok(cut.result.status === 'failed' && cut.result.retryable);
+  const resumed = await run([page({ log: 'a', threads: [thread('2')] })], { scope });
+  assert.equal(at(resumed.calls, 0).cursor?.afterKey, '1');
+  assert.ok(resumed.result.status === 'complete');
+  assert.deepEqual(resumed.result.threads, [thread('1'), thread('2')]);
+
+  const other = await run([page({ log: 'b', restarted: true, threads: [thread('3')] })], { scope });
+  assert.deepEqual(at(other.calls, 0).since, { revision: 1 });
+  assert.ok(other.result.status === 'complete');
+  assert.deepEqual(other.result.threads, [thread('3')], 'another log vouches for nothing that was held');
+
+  await run([denied()], { scope });
+  const after = await run([page({ log: 'b' })], { scope });
+  assert.deepEqual([at(after.calls, 0).log, at(after.calls, 0).since], [undefined, undefined]);
+});
+
+test('a worker with nothing to serve yet leaves what is held alone', async () => {
+  const scope = 'waits';
+  await run([page({ log: 'a', threads: [thread('1')] })], { scope });
+  assert.deepEqual((await run([page({ state: 'updating' })], { scope })).result, { status: 'busy', state: 'updating' });
+  const { result } = await run([page({ log: 'a' })], { scope });
+  assert.ok(result.status === 'complete');
+  assert.deepEqual(result.threads, [thread('1')]);
 });
 
 test('passes knownRevision only to the first initial request', async () => {
@@ -393,4 +421,23 @@ test('an interruption retries the same cursor without leaking thrown details', a
   assert.deepEqual(result.threads, [thread('a'), thread('b')]);
   assert.deepEqual(at(calls, 1), at(calls, 2));
   assert.doesNotMatch(JSON.stringify({ result, retries }), /private/);
+});
+
+test('an unconfirmed answer is asked again, and a later read asks T3 anew', async () => {
+  const scope = 'confirms';
+  const { result, calls } = await run([
+    page({ state: 'updating', log: 'a', unconfirmed: true }),
+    page({ state: 'updating', log: 'a', threads: [thread('1')], next: cursor(1, '1') }),
+    page({ state: 'updating', log: 'a', unconfirmed: true }),
+    page({ state: 'updating', log: 'a', threads: [thread('2')] }),
+    page({ state: 'updating', log: 'a', removed: ['1'] }),
+  ], { scope });
+  assert.deepEqual(calls.map(({ continues, cursor, since }) => [continues, cursor?.afterKey, since?.revision]), [
+    [undefined, undefined, undefined], [true, undefined, undefined], [true, '1', undefined], [true, '1', undefined],
+    // Earlier pages were confirmed a while ago, so the last request starts over with T3.
+    [undefined, undefined, 1],
+  ]);
+  assert.ok(result.status === 'saved');
+  assert.deepEqual(result.threads, [thread('2')]);
+  assert.equal(at((await run([page({ log: 'a' })], { scope })).calls, 0).continues, undefined);
 });
