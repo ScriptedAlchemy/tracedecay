@@ -344,11 +344,13 @@ test('ambiguous and missing selectors abstain, invalid paths and unrelated repos
   const foreign = join(temp, 'foreign');
   git('init', '-q', foreign);
   await symlink(join(root, 'lib.rs'), join(root, 'alias.rs'));
-  for (const projectCode of [{ operation: 'unknown' }, { operation: 'symbols', filePath: 'alias.rs' },
+  for (const projectCode of [{ operation: 'unknown' },
     { operation: 'callers', symbol: { name: 'target', filePath: '../lib.rs' } }]) {
-    assert.deepEqual(await reader.query(null, { projectCode }), { state: 'unavailable' });
+    assert.deepEqual(await reader.query(null, { projectCode }), { state: 'unavailable', cause: 'invalid-input', retryable: false });
   }
-  assert.deepEqual(await reader.query(foreign, { projectCode: { operation: 'status' } }), { state: 'unavailable' });
+  assert.deepEqual(await reader.query(null, { projectCode: { operation: 'symbols', filePath: 'alias.rs' } }),
+    { state: 'unavailable', cause: 'missing', retryable: false });
+  assert.deepEqual(await reader.query(foreign, { projectCode: { operation: 'status' } }), { state: 'unavailable', cause: 'missing', retryable: false });
   const pending = reader.query(null, { projectCode: { operation: 'status' } });
   reader.close();
   await assert.rejects(pending, { name: 'AbortError' });
@@ -471,7 +473,7 @@ test('a search refuses a file that Git started to ignore while it ran', async t 
     await writeFile(join(root, '.gitignore'), 'z-tail.ts\n');
     return result;
   });
-  assert.deepEqual(await reader.query(null, { projectCode: search }), { state: 'unavailable' });
+  assert.deepEqual(await reader.query(null, { projectCode: search }), { state: 'unavailable', cause: 'stale', retryable: true });
   assert.deepEqual(names(await run(search)), []);
 });
 
@@ -612,7 +614,7 @@ test('a search parses only files that can match and resumes a scan that was stop
 
   const single = { operation: 'search', text: 'bundle' };
   stopAt = batches.length + 1;
-  assert.deepEqual(await reader.query(null, { projectCode: single }), { state: 'unavailable' });
+  assert.deepEqual(await reader.query(null, { projectCode: single }), { state: 'unavailable', cause: 'internal', retryable: false });
   const parsed = batches.at(-1)!.length;
   assert.equal(parsed, 512);
   stopAt = Infinity;
@@ -837,7 +839,7 @@ test('a search that runs out of time is reported as incomplete or as a timeout',
   assert.equal(whole.matches[0]?.symbol.name, 'Bundle');
   assert.equal(whole.matches.length, 20);
   assert.equal((await ask(query, 'ls-files')).cause, 'timeout');
-  assert.deepEqual(await timed(worker.read({ input: { projectCode: query } }), 'ls-files'), { state: 'unavailable', cause: 'timeout' });
+  assert.deepEqual(await timed(worker.read({ input: { projectCode: query } }), 'ls-files'), { state: 'unavailable', cause: 'timeout', retryable: true });
   assert.ok(incomplete(await timed(standalone(queries => queries.partialProjectCode(query)), 'check-attr')));
 });
 
@@ -915,10 +917,10 @@ test('changing the destination of a registered symlink cannot redirect a retaine
   await writeFile(join(foreign, 'lib.rs'), 'pub fn elsewhere() {}');
   await rm(alias);
   await symlink(foreign, alias, 'dir');
-  assert.deepEqual(await reader.query(null, input), { state: 'unavailable' });
+  assert.deepEqual(await reader.query(null, input), { state: 'unavailable', cause: 'missing', retryable: false });
   assert.deepEqual(await reader.query(null, { survey: {
     directory: '', branches: false, environmentId: 'fixture', offset: 0,
-  }}), { state: 'unavailable' });
+  }}), { state: 'unavailable', cause: 'missing', retryable: false });
 });
 
 test('a retained reader refuses code, survey, and impact from a replacement at the registered path', async t => {
@@ -940,12 +942,12 @@ test('a retained reader refuses code, survey, and impact from a replacement at t
   await rename(root, join(temp, 'moved'));
   await rename(replacement, root);
   for (const input of [code, { projectCode: { operation: 'freshness' } }, survey, impact]) {
-    assert.deepEqual(await reader.query(null, input), { state: 'unavailable' });
+    assert.deepEqual(await reader.query(null, input), { state: 'unavailable', cause: 'missing', retryable: false });
   }
   await rename(join(root, '.git'), join(temp, 'replacement-git'));
   await rename(join(temp, 'moved', '.git'), join(root, '.git'));
-  assert.deepEqual(await reader.query(null, code), { state: 'unavailable' });
-  assert.deepEqual(await reader.query(linked, code), { state: 'unavailable' });
+  assert.deepEqual(await reader.query(null, code), { state: 'unavailable', cause: 'missing', retryable: false });
+  assert.deepEqual(await reader.query(linked, code), { state: 'unavailable', cause: 'missing', retryable: false });
 });
 
 test('a retained query rechecks Git identity before returning native code evidence', async t => {
@@ -961,13 +963,13 @@ test('a retained query rechecks Git identity before returning native code eviden
     await rename(join(replacement, '.git'), join(root, '.git'));
     return value;
   });
-  assert.deepEqual(await reader.query(null, { projectCode: code }), { state: 'unavailable' });
+  assert.deepEqual(await reader.query(null, { projectCode: code }), { state: 'unavailable', cause: 'stale', retryable: true });
   assert.equal(replaceGit.mock.calls.length, 1);
-  assert.deepEqual(await reader.query(null, { projectCode: { operation: 'freshness' } }), { state: 'unavailable' });
+  assert.deepEqual(await reader.query(null, { projectCode: { operation: 'freshness' } }), { state: 'unavailable', cause: 'missing', retryable: false });
   assert.deepEqual(await reader.query(null, { survey: {
     directory: '', branches: false, environmentId: 'fixture', offset: 0,
-  }}), { state: 'unavailable' });
-  assert.deepEqual(await reader.query(null, { path: 'lib.rs', symbol: 'target' }), { state: 'unavailable' });
+  }}), { state: 'unavailable', cause: 'missing', retryable: false });
+  assert.deepEqual(await reader.query(null, { path: 'lib.rs', symbol: 'target' }), { state: 'unavailable', cause: 'missing', retryable: false });
 });
 
 test('a retained reader follows Git branch switches within the same repository', async t => {
@@ -1427,7 +1429,7 @@ test('a branch that changes during a question never gives an answer without its 
     return view;
   };
   const question = { operation: 'callers', symbol: { name: 'after', filePath: 'lib/s.ts' } };
-  assert.deepEqual(await reader.query(null, { projectCode: question }), { state: 'unavailable' });
+  assert.deepEqual(await reader.query(null, { projectCode: question }), { state: 'unavailable', cause: 'stale', retryable: true });
   const next = await run(question);
   assert.deepEqual(names(next), ['after', 'user']);
 });

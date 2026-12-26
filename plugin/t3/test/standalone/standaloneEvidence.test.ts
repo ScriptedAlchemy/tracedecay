@@ -112,7 +112,7 @@ test('a node-depth impact answer whose cited file is deleted before delivery is 
   assert.deepEqual(next.sourceDigests.map((row: ProjectCodeAnswer['sourceDigests'][number]) => row.path), ['defs.ts']);
 });
 
-test('failed Git reads suggest retrying freshness and status in the same checkout', async t => {
+test('failed Git reads explain why freshness and status are unavailable', async t => {
   const { repository } = await scratch(t);
   const root = await repository('a', { 'defs.ts': definition, 'caller.ts': caller });
   const index = join(root, '.git', 'index');
@@ -126,7 +126,8 @@ test('failed Git reads suggest retrying freshness and status in the same checkou
       assert.equal(error.reason, 'unavailable');
       assert.deepEqual(error.diagnostic, {
         checkoutPath: root, query: { operation },
-        recovery: `Retry the ${operation} query in ${JSON.stringify(root)}. If it fails again, verify that Git can read the checkout.`,
+        cause: 'unreadable', retryable: false,
+        recovery: 'Check that Git can read the checkout and verify file permissions and encoding.',
       });
     }
     yield* Effect.promise(() => unlink(index));
@@ -152,7 +153,7 @@ test.skipIf(process.platform === 'win32')('a Git timeout gets retry advice inste
   assert.deepEqual(current.value.nodes.map((node: ProjectCodeAnswer['nodes'][number]) => node.name).sort(), ['greet', 'start']);
   const absent = query(missing);
   assert.equal(absent.status, 1, absent.stderr);
-  assert.deepEqual(absent.value.diagnostic, { checkoutPath: root, query: missing, recovery: pathAdvice });
+  assert.deepEqual(absent.value.diagnostic, { cause: 'missing', retryable: false, checkoutPath: root, query: missing, recovery: pathAdvice });
 
   // A FIFO exclude file with no writer blocks every untracked-file listing
   // until the Git deadline kills it. Git still resolves the checkout.
@@ -164,7 +165,7 @@ test.skipIf(process.platform === 'win32')('a Git timeout gets retry advice inste
     const timedOut = query(request);
     assert.equal(timedOut.status, 1, JSON.stringify(timedOut.value) + timedOut.stderr);
     assert.deepEqual(timedOut.value, { state: 'unavailable', diagnostic: {
-      checkoutPath: root, query: request, recovery: timeoutAdvice,
+      cause: 'timeout', retryable: true, checkoutPath: root, query: request, recovery: timeoutAdvice,
     } });
     assert.ok(performance.now() - started >= 5000, 'the answer waited for the Git deadline');
   }
@@ -189,7 +190,7 @@ test.skipIf(process.platform === 'win32')('a survey that runs out of time gets r
   for (const request of [first, second]) {
     const { status, value } = survey(request);
     assert.equal(status, 1);
-    assert.deepEqual(value, { state: 'unavailable', diagnostic: { checkoutPath: root, query: request,
+    assert.deepEqual(value, { state: 'unavailable', diagnostic: { cause: 'timeout', retryable: true, checkoutPath: root, query: request,
       recovery: `Git did not finish reading "${root}" in time, so the request was not checked. ` +
         'Retry the query once other Git work in the checkout has finished.' } });
   }
@@ -300,7 +301,7 @@ test('the CLI binds one repository: another repository\'s file is not found and 
   const missing = run(a, '--project-code', JSON.stringify(request));
   assert.equal(missing.status, 1, missing.stderr);
   assert.deepEqual(missing.value, { state: 'unavailable', diagnostic: {
-    checkoutPath: a, query: request,
+    cause: 'missing', retryable: false, checkoutPath: a, query: request,
     recovery: `Check that the requested path or symbol exists in "${a}", or run standalone.mjs with the checkout that contains it.`,
   } });
   // Without a path, B's symbol is simply not found in A.

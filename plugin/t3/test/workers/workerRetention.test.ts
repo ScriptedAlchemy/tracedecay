@@ -109,7 +109,7 @@ test('registered and selected repositories share two retained engines across the
   assert.equal(api.peak, 2);
   assert.ok(api.owners.every(owner => owner.closed === 1 && owner.cancelled === 1));
   await assert.rejects(ask({}), { name: 'AbortError' });
-  assert.deepEqual(await ask({ repositoryRoot: alpha }), { state: 'unavailable' });
+  assert.deepEqual(await ask({ repositoryRoot: alpha }), { state: 'unavailable', cause: 'internal', retryable: false });
   assert.equal(api.owners.length, 6);
 });
 

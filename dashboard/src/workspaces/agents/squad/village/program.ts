@@ -158,6 +158,10 @@ export function directoryFor(program: Program, generation?: string) {
 
 const programBytes = 8 * 1024 * 1024;
 const refusals = {
+  stale: 'The checkout changed. Refresh the directory and try again.',
+  'invalid-input': 'Check the requested file and line range.',
+  limit: 'This file exceeds the size limit.',
+  internal: 'TraceDecay failed while checking this file. Report the failure.',
   timeout: 'Checking this file took too long. Try again.',
   missing: 'This file is no longer in the checkout.',
   unreadable: 'This file could not be read. Check its permissions.',

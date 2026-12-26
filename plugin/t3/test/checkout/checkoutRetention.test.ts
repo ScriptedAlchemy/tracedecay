@@ -127,7 +127,7 @@ test('external tracked and untracked edits change graph, search and tests only i
     ]);
     return answer;
   });
-  assert.deepEqual(await run(null, tests), { state: 'unavailable' });
+  assert.deepEqual(await run(null, tests), { state: 'unavailable', cause: 'stale', retryable: true });
   const stale = await run(null, freshness);
   assert.equal(stale.index.state, 'stale');
   assert.equal(stale.index.headCommit, before.index.headCommit);

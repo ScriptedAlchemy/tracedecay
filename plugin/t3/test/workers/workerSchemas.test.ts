@@ -25,7 +25,7 @@ import { nativeAddon } from "../engineResources.mjs";
 const environmentId = "worker-schema-fixture";
 const path = "fixture.ts";
 const survey = { directory: "", offset: 0, branches: false };
-const unavailable = { state: "unavailable" };
+const invalidInput = { state: "unavailable", cause: "invalid-input", retryable: false };
 const decode = <Result>(schema: Schema.ConstraintDecoder<Result>) => Schema.decodeUnknownSync(schema, { onExcessProperty: "error" });
 const fitsFrame = (value: unknown) =>
   assert.ok(
@@ -95,7 +95,7 @@ test("public inputs and the native worker agree on survey, graph, places and cod
     verify(decode(result)(reply));
     for (const rejected of [...invalid, { ...valid, unexpected: true }]) {
       assert.throws(() => input(rejected), JSON.stringify(rejected));
-      assert.deepEqual(await query(operation, rejected), unavailable, JSON.stringify(rejected));
+      assert.deepEqual(await query(operation, rejected), invalidInput, JSON.stringify(rejected));
     }
   };
   const cases = [
@@ -286,7 +286,7 @@ test("the worker withholds a native result that violates its public schema", asy
   assert.throws(() =>
     decode(ProjectCodeQueryResult)({ ...valid, stats: { ...valid.stats, nodes: -1 } }),
   );
-  assert.deepEqual(await query("projectCode", input), unavailable);
+  assert.deepEqual(await query("projectCode", input), {state: "unavailable", cause: "internal", retryable: false});
   assert.equal(damaged.mock.calls.length, 1);
 });
 
@@ -298,12 +298,29 @@ test("the self-contained portable bundle applies the same schemas with the nativ
   const { query, address } = await fixture(t, (await import(bundled)).createReader);
   const code = await query("projectCode", { operation: "status" });
   assert.equal(decode(ProjectCodeQueryResult)(code).operation, "status");
-  assert.deepEqual(await query("projectCode", { operation: "status", limit: 100 }), unavailable);
+  assert.deepEqual(await query("projectCode", { operation: "status", limit: 100 }), invalidInput);
   const place = await query("worldPlaces", { ...address, path });
   assert.equal(decode(Places)(place).state, "page");
   fitsFrame(place);
   assert.deepEqual(
     await query("worldPlaces", { ...address, path, offset: placeSliceBytes }),
-    unavailable,
+    invalidInput,
   );
+});
+
+test("a native exception reports only the operation and a safe cause", async t => {
+  const { query } = await fixture(t);
+  const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
+  const log = rs.spyOn(console, "error").mockImplementation(() => {});
+  const select = rs.spyOn(CodeEngine.prototype, "selectProjectCodeV1").mockImplementationOnce(() => {
+    throw Object.assign(new TypeError("private source at /private/repo/file.ts"), { code: "/secret" });
+  });
+  try {
+    assert.deepEqual(await query("projectCode", { operation: "symbols", filePath: path }),
+      { state: "unavailable", cause: "internal", retryable: false });
+    assert.deepEqual(log.mock.calls, [["TraceDecay worker failed", "code", "TypeError"]]);
+  } finally {
+    select.mockRestore();
+    log.mockRestore();
+  }
 });

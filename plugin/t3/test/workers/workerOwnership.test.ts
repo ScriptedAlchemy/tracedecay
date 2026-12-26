@@ -119,7 +119,7 @@ test('a fresh query cannot start a second indexer until the cancelled one settle
   const interrupted = Effect.runPromise(Fiber.interrupt(reading));
   try {
     for (const route of [{}, { repositoryRoot: root }]) {
-      assert.deepEqual(await worker.query({ ...route, input }), { state: 'unavailable' });
+      assert.deepEqual(await worker.query({ ...route, input }), { state: 'unavailable', cause: 'timeout', retryable: true });
     }
     assert.deepEqual(jobs.events, ['start'], 'the cancelled job still owns the checkout');
   } finally {

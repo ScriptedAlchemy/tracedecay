@@ -41,7 +41,7 @@ async function fixture(t: TestContext, files: Record<string, string | Uint8Array
     return sha256(bytes.subarray(start, end));
   };
   const unavailable = (filePath: string) => ({
-    checkoutPath: root, filePath, state: 'unavailable', digest: null,
+    checkoutPath: root, filePath, state: 'unavailable', cause: 'unreadable', retryable: false, digest: null,
     symbolsComplete: false, symbols: [], postimages: [],
   });
   return { root, reader, prove, write: (path: string, contents: string | Uint8Array) => writeFile(join(root, path), contents), lineDigest, unavailable };
@@ -117,7 +117,7 @@ test('missing files return the exact missing envelope and absent postimages', as
   const { root, prove } = await fixture(t);
   const result = await prove('absent.ts', [{ startLine: 1, lineCount: 1, digest: sha256('x\n') }]);
   assert.deepEqual(result, {
-    checkoutPath: root, filePath: 'absent.ts', state: 'missing', digest: null,
+    checkoutPath: root, filePath: 'absent.ts', state: 'missing', cause: 'missing', retryable: false, digest: null,
     symbolsComplete: false, symbols: [], postimages: [],
   });
 });
@@ -219,7 +219,7 @@ test('file lineage prioritizes verified changes beyond the symbol page without c
   const repeated = await prove('large.rs', requests, 'repeated');
   assert.deepEqual(repeated.symbols.map(row => row.startLine), [161, 162]);
   const outside = await prove('large.rs', [hunk(65, 2, [150])]);
-  assert.deepEqual(outside, { state: 'unavailable' });
+  assert.deepEqual(outside, { state: 'unavailable', cause: 'invalid-input', retryable: false });
 });
 
 test('large matched hunks share bounded native selection and keep changed symbols ahead of byte trimming', async t => {
@@ -297,23 +297,23 @@ test('a file edit during native selection invalidates symbols and proofs', async
   });
   const result = await prove('race.ts', [{ startLine: 1, lineCount: 1, digest: sha256(oldSource) }], 'race');
   assert.deepEqual(result, {
-    checkoutPath: root, filePath: 'race.ts', state: 'unavailable', digest: null,
+    checkoutPath: root, filePath: 'race.ts', state: 'unavailable', cause: 'stale', retryable: true, digest: null,
     symbolsComplete: false, symbols: [], postimages: [],
   });
 });
 
-test('mixed lineage and another operation is refused with the bare envelope', async t => {
+test('mixed lineage and another operation is refused as invalid input', async t => {
   const { reader } = await fixture(t, { 'mixed.ts': 'export function mixed() {}\n' });
   const mixedCode = await reader.query(null, {
     codeLineage: { filePath: 'mixed.ts', postimages: [] },
     projectCode: { operation: 'status' },
   });
-  assert.deepEqual(mixedCode, { state: 'unavailable' });
+  assert.deepEqual(mixedCode, { state: 'unavailable', cause: 'invalid-input', retryable: false });
   const mixedSurvey = await reader.query(null, {
     codeLineage: { filePath: 'mixed.ts', postimages: [] },
     survey: { kind: 'project' },
   });
-  assert.deepEqual(mixedSurvey, { state: 'unavailable' });
+  assert.deepEqual(mixedSurvey, { state: 'unavailable', cause: 'invalid-input', retryable: false });
 });
 
 for (const [filePath, preamble, line] of [

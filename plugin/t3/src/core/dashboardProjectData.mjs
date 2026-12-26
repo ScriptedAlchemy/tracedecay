@@ -8,6 +8,7 @@ import { keepShown } from './dashboardLand.ts';
 import { DashboardProjectError } from './dashboardProjects.ts';
 import { git } from './git.mjs';
 import { gitHead, sha256Hex } from './hex.ts';
+import { queryFailure } from './queryFailure.ts';
 import { makeReadPolicy } from './readPolicy.ts';
 import { readSourceRange, SourceRangeQuery } from './sourceRange.ts';
 import { graphInput, placesInputFor, standaloneSurveyInput } from './survey.ts';
@@ -140,8 +141,8 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
         const entry = yield* policyOf(root).pipe(Effect.flatMap(policy => policy.inspect(query.path)),
           Effect.catchIf(error => error.policy === 'timeout' || error.reason === 'invalid-input',
             error => Effect.succeed({ class: error.policy === 'timeout' ? 'timeout' : 'missing' })));
-        if (entry.class === 'timeout') return { state: 'unavailable', cause: 'timeout' };
-        if (!entry.link && !['tracked', 'untracked', 'missing'].includes(entry.class)) return { state: 'unavailable' };
+        if (entry.class === 'timeout') return queryFailure('timeout');
+        if (!entry.link && !['tracked', 'untracked', 'missing'].includes(entry.class)) return queryFailure('missing');
       }
       return yield* reader.worldPlaces(query);
     })),

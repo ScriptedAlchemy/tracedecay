@@ -1,3 +1,4 @@
+import { QueryFailure } from './core/queryFailure.ts';
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Result from 'effect/Result';
@@ -16,7 +17,7 @@ export const readCode = defineFeatureOperation({
   input: Schema.declare((value): value is Query => Result.isSuccess(decodeQuery(value)), {
     toCodecJson: () => Schema.link<Query>()(hosted, SchemaTransformation.passthrough()),
   }),
-  output: ProjectCodeQueryResult, error: FeatureProjectStorageError,
+  output: ProjectCodeQueryResult, error: Schema.Union([FeatureProjectStorageError, QueryFailure]),
 });
 
 export const readRepositories = defineFeatureOperation({

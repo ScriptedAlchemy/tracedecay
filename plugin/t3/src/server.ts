@@ -1,3 +1,4 @@
+import { isQueryFailure, queryFailure } from './core/queryFailure.ts';
 import { summaryReader } from './summaryRead.ts';
 import { memoryPlanner } from './memoryPlan.ts';
 import { memorySearcher } from './memorySearch.ts';
@@ -869,13 +870,17 @@ const placedProject = (invocation: ProjectInvocation, selected: MemberSelection,
     (projectSelection(invocation)?.readProjectRepositories ?? Effect.succeed([])).pipe(Effect.map(rows =>
       rows.filter(({ id }) => id !== selected.repository || selected.submodule).map(({ id }) => input =>
         queryProjectEngine(invocation, { repository: id }, input as { readonly [key: string]: typeof PluginOperationJson.Type })))));
-/** Only a map from a newer release has an answer that asking again cannot change. */
-const mapFailure = (error: unknown) => isStorageError(error) && error.reason === 'incompatible' ? error : unavailableMap();
+const readSurvey = Effect.fn(function* (value: unknown) {
+  if (isQueryFailure(value)) return yield* Effect.fail(value);
+  return yield* decodeSurvey(value);
+});
+const mapFailure = (error: unknown) =>
+  isQueryFailure(error) || (isStorageError(error) && error.reason === 'incompatible') ? error : unavailableMap();
 const projectMap = implementFeatureOperation(projectSurvey, Effect.fn('TraceDecay.projectMap')(function* ({ repository, submodule, worktree, ...input }) {
   const invocation = yield* FeatureServiceInvocation;
   if (invocation.scope.type !== 'project') return yield* unavailableMap();
   return yield* placedProject(invocation, memberOf({ repository, submodule, worktree }), input)
-    .pipe(Effect.flatMap(decodeSurvey), Effect.filterOrFail(survey => (!repository && !submodule && !worktree) || !survey.source), Effect.mapError(mapFailure));
+    .pipe(Effect.flatMap(readSurvey), Effect.filterOrFail(survey => (!repository && !submodule && !worktree) || !survey.source), Effect.mapError(mapFailure));
 }));
 const decodeIdentity = Schema.decodeUnknownEffect(MemberIdentity), decodeMapped = Schema.decodeUnknownEffect(MappedPage);
 const landReader = implementFeatureOperation(projectLand, Effect.fn('TraceDecay.projectLand')(function* ({ more, ...selection }) {
@@ -910,7 +915,7 @@ const checkoutMap = implementFeatureOperation(threadSurvey, Effect.fn('TraceDeca
       return workspace.repositories.filter(({ id }) => id !== repository)
         .map(({ id }) => (input: typeof PluginOperationJson.Type) => queryProjectWorker('project', 'engine', input, id));
     }))
-    .pipe(Effect.flatMap(decodeSurvey),
+    .pipe(Effect.flatMap(readSurvey),
       // A registered repository has Git history. A folder page means the checkout is gone.
       Effect.filterOrFail(survey => repository === undefined || !survey.source),
       Effect.mapError(mapFailure));
@@ -919,7 +924,7 @@ const checkoutMap = implementFeatureOperation(threadSurvey, Effect.fn('TraceDeca
 const decodeGraph = Schema.decodeUnknownEffect(RepositoryGraph);
 function unavailableGraph(input: { readonly checkoutId: string; readonly head: string | null }): typeof RepositoryGraph.Type {
   return { checkoutId: input.checkoutId, head: input.head, generation: null, observedAt: Date.now(),
-    state: 'unavailable', nodes: [], edges: [], coverage: {
+    state: 'unavailable', cause: 'internal', retryable: false, nodes: [], edges: [], coverage: {
       filesListed: 0, filesIndexed: 0, unresolved: 0, truncated: false,
       limitations: ['TraceDecay graph evidence is unavailable for this checkout.'],
     } };
@@ -939,7 +944,7 @@ const checkoutWorldGraph = implementFeatureOperation(threadGraph, Effect.fn('Tra
 }));
 
 const decodePlaces = Schema.decodeUnknownEffect(Places);
-const unavailablePlaces = () => ({ state: 'unavailable' } as const);
+const unavailablePlaces = () => queryFailure('internal');
 function scopedPlaces(input: { checkoutId: string; head: string | null }) {
   return (result: typeof Places.Type) => 'checkoutId' in result &&
     (result.checkoutId !== input.checkoutId || result.head !== input.head) ? unavailablePlaces() : result;

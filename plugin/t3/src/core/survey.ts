@@ -1,3 +1,4 @@
+import { failureDetails } from './queryFailure.ts';
 import * as Schema from 'effect/Schema';
 import { gitHead as head, sha256Hex as checkoutId } from './hex.ts';
 import { codePath } from './path.ts';
@@ -87,6 +88,7 @@ export const graphInput = Schema.Struct({
 });
 const identifier = Schema.NonEmptyString.check(Schema.isMaxLength(2048));
 export const RepositoryGraph = Schema.Struct({
+  ...failureDetails,
   checkoutId, head, generation: Schema.NullOr(checkoutId), observedAt: nonnegative,
   state: Schema.Literals(['partial', 'unavailable', 'stale']),
   buildings: Schema.optionalKey(Schema.Array(Schema.Struct({
@@ -290,8 +292,8 @@ export const Places = Schema.Union([
   Schema.Struct({ ...address, state: Schema.Literal('proposal'), path: codePath, proposal: objectId,
     touches: Schema.NullOr(Schema.Boolean) }),
   Schema.Struct({ ...address, state: Schema.Literal('unchanged'), path: codePath, revision: checkoutId }),
-  Schema.Struct({ state: Schema.Literal('stale') }),
-  Schema.Struct({ state: Schema.Literal('unavailable'), cause: Schema.optionalKey(Schema.Literals(['timeout', 'missing', 'unreadable'])) }),
+  Schema.Struct({ state: Schema.Literal('stale'), ...failureDetails }),
+  Schema.Struct({ state: Schema.Literal('unavailable'), ...failureDetails }),
   Schema.Struct({ ...sourceSpan, state: Schema.Literal('source'), text: Schema.String, truncated: Schema.Boolean,
     nextLine: Schema.NullOr(sourceLine), eofLine: Schema.optionalKey(sourceLine) }),
   Schema.Struct({ ...address, state: Schema.Literal('page'), generation: checkoutId, gzip: Schema.Boolean,
