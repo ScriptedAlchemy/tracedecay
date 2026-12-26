@@ -1068,7 +1068,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     // A search shows declarations only, so it needs no graph. When one sample holds
     // the whole checkout, the next question can use that graph.
     const outlined = Boolean(inspect ? retained?.outline : code?.operation === 'search' && snapshot.omitted > 0);
-    let reused = retained?.fingerprint === snapshot.fingerprint && Boolean(retained.outline) === outlined;
+    const reused = retained?.fingerprint === snapshot.fingerprint && Boolean(retained.outline) === outlined;
     let sampleSelector = graph ? undefined : { agent: true, path, other, terms, declarations: snapshot.declarations,
       limited: snapshot.limited, listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant, leftOut: snapshot.leftOut, walk };
     let slot = reused ? previous : yield* (outlined ? engines.outline : engines.index)(checkout, snapshot, sampleSelector);
@@ -1081,8 +1081,11 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       ? yield* followWalk({ code, asked, key: walkKey, walk, sampled: snapshot, native, sampleWalk, index: next =>
         engines.index(checkout, next.snapshot, { ...sampleSelector, relevant: next.snapshot.relevant, walk: next.walk },
           slot.current.generation !== answered) }) : undefined;
-    if (walked?.slot) ({ slot, snapshot } = walked), reused = false;
-    if (walked) sampleSelector = { ...sampleSelector, relevant: snapshot.relevant, walk: walked.walk };
+    if (walked) {
+      slot = walked.slot ?? slot;
+      snapshot = walked.snapshot;
+      sampleSelector = { ...sampleSelector, relevant: snapshot.relevant, walk: walked.walk };
+    }
     const { current } = slot;
     // Identical samples can have distinct selectors. Refresh follows the most recent one.
     if ((reused || walked) && sampleSelector) Object.assign(current, sampleSelector);
@@ -1238,12 +1241,12 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
   const followWalk = Effect.fn('TraceDecay.followWalk')(function* ({ code, asked, key: walkKey, walk, sampled, native, sampleWalk, index }) {
     const depth = walkDepth(code);
     const key = row => JSON.stringify([row.path, row.qualifiedName]);
-    let slot, snapshot, rows, stopped = 'names', rate = walk?.rate ?? 0, size = 0;
+    let slot, snapshot = sampled, rows, stopped = 'names', rate = walk?.rate ?? 0, size = 0;
     let rounds = walk?.rounds ?? [], seen;
     // The rate of an earlier question is what new files cost. The engine still holds the ones it read then.
     let held = rate ? sampled.files.reduce((total, file) => total + file.size, 0) : 0;
     // Files that found no room leave none for another round. Its rebuild would add next to nothing.
-    const full = () => (walk?.bytes ?? Infinity) >= sample.walk.bytes && (snapshot ?? sampled).relevant?.rounds?.slice(0, rounds.length).some(round => round.omitted);
+    const full = () => (walk?.bytes ?? Infinity) >= sample.walk.bytes && snapshot.relevant?.rounds?.slice(0, rounds.length).some(round => round.omitted);
     // Each round reaches at least one hop further.
     for (let round = 0; round <= depth; round++) {
       rows = yield* native(reachedBy(code));
@@ -1286,7 +1289,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       }
       walk = next;
       ({ rounds } = walk);
-      const before = snapshot?.fingerprint;
+      const before = snapshot.fingerprint;
       snapshot = grown;
       size = grown.files.reduce((total, file) => total + file.size, 0);
       if (grown.fingerprint === before) continue;
