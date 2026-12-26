@@ -453,6 +453,7 @@ jobs:
         suite: [native, host, evidence, installed, overhead]
     env:
       T3_ROOT: ${{ github.workspace }}/t3code
+      TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
       TEST_JOBS: "2"
     steps:
       - name: Check out the TraceDecay revision under review
@@ -506,7 +507,8 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: tracedecay-engine-linux-x64-glibc-${{ github.sha }}
-          path: ${{ runner.temp }}/engine
+          # Where Bazel writes it. Tests of a source checkout look nowhere else.
+          path: bazel-bin/crates/tracedecay-engine-node
 
       - name: Download the companion this run qualified
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -516,10 +518,8 @@ jobs:
 
       - name: Build the remotes around that engine
         run: |
-          addon="$RUNNER_TEMP/engine/tracedecay_engine_node.node"
-          echo "TRACEDECAY_ENGINE_ADDON=$addon" >> "$GITHUB_ENV"
-          node plugin/t3/build.mjs "$T3_ROOT" --engine --target linux-x64-glibc \
-            --addon "$addon" --addon-sha256 "$(sha256sum "$addon" | cut -d' ' -f1)"
+          node plugin/t3/build.mjs "$T3_ROOT" --engine --target linux-x64-glibc --addon "$TRACEDECAY_ENGINE_ADDON" \
+            --addon-sha256 "$(sha256sum "$TRACEDECAY_ENGINE_ADDON" | cut -d' ' -f1)"
 
       - name: Build PR Lens against the pinned host API
         if: matrix.suite == 'installed'
