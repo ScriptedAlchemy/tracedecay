@@ -58,13 +58,14 @@ export async function parityStandalone(scratch, installation, developmentResourc
     await stageFixtureAddon(directory, addon);
   }
   // The hosted worker bundles the host's Effect. Package the standalone worker
-  // with its own stock dependency, keeping the native bytes identical.
+  // with the stock one, keeping the native bytes identical.
   await run(process.execPath, [resolve(import.meta.dirname, '../package-standalone.mjs'),
     root, '--addon', addon, '--addon-sha256', pin], {
     env: { ...env, NODE_PATH: process.env.NODE_PATH, RAYON_NUM_THREADS: process.env.RAYON_NUM_THREADS },
   });
   if (installation) await rm(addon);
-  const { version } = JSON.parse(await readFile(join(root, 'node_modules/effect/package.json')));
+  const { tracedecayStandalone: { bundledPackages } } = JSON.parse(await readFile(join(root, 'package.json')));
+  const { version } = bundledPackages.find(item => item.name === 'effect');
   const { devDependencies } = JSON.parse(await readFile(resolve(import.meta.dirname, '../../../package.json')));
   assert.equal(version, devDependencies.effect);
   return { root, env, cli: join(root, 'plugin/t3/standalone.mjs'), version, pin };

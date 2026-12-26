@@ -55,7 +55,6 @@ try {
     bin: { tracedecay: bin }, engines, files: [bin],
     optionalDependencies: Object.fromEntries(platforms.sort().map(item => [item, version])) });
 
-  // Named from another directory, npm leaves out the bundled dependencies.
   for (const cwd of [platform, main])
     await run(process.execPath, [npmCli, 'pack', '--ignore-scripts', '--offline', '--silent',
       '--pack-destination', resolve(output)], { cwd });

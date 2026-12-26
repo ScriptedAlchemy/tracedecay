@@ -41,8 +41,7 @@ asks for the Git checkout to serve and runs
 Use Node 26 or newer. Run `pnpm install --frozen-lockfile` from the workspace
 root to get the pinned standalone Effect package and dashboard build tools.
 Build the native addon for the machine that will run the CLI. From the checkout,
-pack the CLI into a fresh directory outside the repository. Run `npm pack`
-inside the staged package so npm includes the bundled Effect runtime.
+pack the CLI into a fresh directory outside the repository.
 
 ```sh
 out=$(mktemp -d)
@@ -60,10 +59,12 @@ npm install --offline --ignore-scripts --prefix "$out/consumer" "$out"/tracedeca
 "$out/consumer/node_modules/.bin/tracedecay" "$CHECKOUT" src/lib.rs
 ```
 
-The package includes the CLI, worker, platform-specific addon and stock
-Effect 4.2.2. The CLI and the worker share the bundled dependency. A hook without a history file
-loads no Effect code. Configured hooks load a separate capture bundle that
-includes only the parts of Effect they use. The installed CLI runs without
+The package includes the CLI, code engine, platform-specific addon and the parts
+of stock Effect 4.2.2 they use. One bundle holds the CLI, the code engine and
+Effect, so a running server keeps its own version of them when the package is
+updated. The TypeScript compiler loads with the first map place drawn from
+JavaScript or TypeScript. A hook without a history file loads no Effect code.
+Configured hooks load a separate capture bundle. The installed CLI runs without
 a T3 checkout or daemon. In the examples below, replace
 `node plugin/t3/standalone.mjs` with the installed executable.
 

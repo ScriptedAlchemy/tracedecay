@@ -5,8 +5,6 @@ import { chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promise
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
-import { bundleWorker } from './bundleWorker.mjs';
-import { stageEffectRuntime } from './stageEffectRuntime.mjs';
 import { captureModules, unconfiguredHookModules } from './test/hookModules.mjs';
 
 const plugin = import.meta.dirname;
@@ -15,14 +13,14 @@ const dashboard = createRequire(join(checkout, 'dashboard/package.json'));
 const { rspack } = dashboard('@rsbuild/core');
 const bin = 'plugin/t3/standalone.mjs';
 // standalone.mjs starts hook.mjs alone for a hook and application.mjs for any other command.
-const entries = ['standalone', 'hook', 'hookCapture', 'application'];
-const worker = 'plugin/t3/engine.mjs';
+// application.mjs holds the engine and Effect, and loads compiler.mjs when a map needs it.
+const entries = ['standalone', 'hook', 'hookCapture', 'application', 'compiler'];
 const addonPath = 'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node';
 const run = promisify(execFile);
 
 // Bundles the named entries and returns the path of every module they hold.
-async function bundle(directory, version, names, { externals = [], ...options }) {
-  const separate = new Set(['engine', ...entries].map(name => `./${name}.mjs`));
+async function bundle(directory, version, names, options) {
+  const separate = new Set(entries.map(name => `./${name}.mjs`));
   const stats = await new Promise((done, fail) => {
     rspack.rspack({
       context: plugin,
@@ -33,11 +31,12 @@ async function bundle(directory, version, names, { externals = [], ...options })
       experiments: { outputModule: true },
       externalsType: 'module',
       ...options,
-      // An entry is built once. Another module that imports it, or the engine worker, loads that file at run time.
-      externals: [...externals, ({ request, contextInfo }, callback) =>
-        callback(undefined, contextInfo.issuer && separate.has(request) ? request : undefined)],
+      // An entry is built once. Another module that imports it loads that file at run time.
+      externals: [({ request, contextInfo }, callback) =>
+        callback(undefined, !contextInfo.issuer ? undefined : separate.has(request) ? request
+          : names.includes('application') && /\/bramblewick-index\/(analyze|structure)\.mjs$/.test(request) ? 'import ./compiler.mjs' : undefined)],
       module: {
-        parser: { javascript: { importMeta: false, url: false } },
+        parser: { javascript: { importMeta: false, url: false, dynamicImportMode: 'eager' } },
         rules: [{
           test: /\.ts$/,
           loader: 'builtin:swc-loader',
@@ -62,35 +61,39 @@ async function bundle(directory, version, names, { externals = [], ...options })
   return [...new Set(stats.modules.map(module => module.nameForCondition).filter(Boolean))];
 }
 
-// Reading Effect's modules one by one took most of a hook's time. A hook shares
-// no Effect value with another bundle, so its bundle holds the parts it uses.
+// Reading Effect's modules one by one took most of a command's start, so a
+// bundle holds the parts it uses. The application and the engine exchange Effect
+// values, so one bundle holds both and its only copy. That also keeps a server on
+// its own engine when an update replaces the package under it. A hook shares none.
 // Function and class names stay, so a reported stack still names its source.
-const hookOptimization = {
+// Node prints the whole source line before the stack of a crash, so only the
+// small hook bundles give up their line breaks.
+const optimization = minify => ({
   providedExports: true, usedExports: true, sideEffects: true, innerGraph: true, concatenateModules: true,
-  minimize: true,
+  splitChunks: false, minimize: true,
   minimizer: [new rspack.SwcJsMinimizerRspackPlugin({ extractComments: false, minimizerOptions: {
-    compress: true, mangle: { keep_classnames: true, keep_fnames: true }, format: { comments: false },
+    minify, compress: true, mangle: { keep_classnames: true, keep_fnames: true }, format: { comments: false },
   } })],
-};
+});
 
-async function buildEntries(directory, version, effectRoot, resources) {
-  const external = { externals: ['effect', /^effect\//], resolve: { modules: [] } };
-  const shared = await bundle(directory, version, ['standalone', 'application'], external);
-  resources.push(...shared);
+async function buildEntries(directory, version, effectRoot) {
+  // The host SDK can put a different Effect beside the plugin. Use the CLI's verified copy.
+  const effect = dirname(effectRoot);
+  const resources = await bundle(directory, version, ['standalone', 'application'],
+    { optimization: optimization(false), resolve: { modules: [effect] } });
+  resources.push(...await bundle(directory, version, ['compiler'], { optimization: optimization(false) }));
   // Refusing an unconfigured hook must not load Effect. Only capture bundles its used exports.
   for (const [name, allowed] of [['hook', unconfiguredHookModules], ['hookCapture', captureModules]]) {
     const capture = name === 'hookCapture';
     const modules = await bundle(directory, version, [name],
-      // The host SDK can put a different Effect beside the plugin. Use the CLI's verified copy.
-      capture ? { optimization: hookOptimization, resolve: { modules: [dirname(effectRoot)] } }
-        : { resolve: { modules: [] } });
+      capture ? { optimization: optimization(true), resolve: { modules: [effect] } } : { resolve: { modules: [] } });
     const local = modules.filter(resource => !capture || !resource.startsWith(effectRoot));
     const inlined = local.map(resource => relative(plugin, resource).split(sep).join('/')).sort();
     if (inlined.join() !== [...allowed].sort().join())
       throw new Error(`${name}.mjs holds ${inlined.join(', ')}. test/hookModules.mjs lists the modules a hook may load.`);
-    // The package lists Effect once, as the bundled dependency that carries its license.
-    resources.push(...local);
+    resources.push(...modules);
   }
+  return resources;
 }
 
 // Names every npm package whose modules a bundle inlined, read from the
@@ -149,28 +152,24 @@ function linuxLibc() {
 await mkdir(output);
 try {
   const addon = join(output, addonPath);
-  const workerFile = join(output, worker);
   await mkdir(dirname(addon), { recursive: true });
   await writeFile(addon, binary, { mode: 0o644 });
-  await mkdir(dirname(workerFile), { recursive: true });
-  const resources = [];
-  await writeFile(workerFile, await bundleWorker({ externalEffect: true, resources }));
   const verify = [
     "import { createRequire } from 'node:module';",
     'import { verifyEngineAddon } from ' + JSON.stringify(new URL('./src/core/verifyEngineAddon.mjs', import.meta.url).href) + ';',
     'verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]));',
   ].join('\n');
   await run(process.execPath, ['--input-type=module', '-e', verify, addon], { timeout: 30_000 });
-  await buildEntries(dirname(join(output, bin)), version, dirname(effectManifest) + sep, resources);
+  const resources = await buildEntries(dirname(join(output, bin)), version, dirname(effectManifest) + sep);
   await chmod(join(output, bin), 0o755);
   await copyFile(join(checkout, 'LICENSE'), join(output, 'LICENSE'));
   await copyFile(join(checkout, 'NOTICE'), join(output, 'NOTICE'));
-  // The worker includes the TypeScript compiler used by the repository survey.
+  // The bundles include Effect and the TypeScript compiler used by the repository survey.
   await copyFile(join(plugin, 'LICENSE-APACHE-2.0'), join(output, 'LICENSE-APACHE-2.0'));
   const compiler = dashboard.resolve('typescript-compiler/package.json');
   await copyFile(join(dirname(compiler), 'ThirdPartyNoticeText.txt'), join(output, 'TypeScript-ThirdPartyNotices.txt'));
-  await mkdir(join(output, 'node_modules'));
-  await stageEffectRuntime(effectManifest, join(output, 'node_modules/effect'));
+  await copyFile(join(dirname(effectManifest), 'LICENSE'), join(output, 'Effect-LICENSE'));
+  await copyFile(join(dirname(effectManifest), 'THIRD_PARTY_NOTICES.md'), join(output, 'Effect-ThirdPartyNotices.md'));
   await writeFile(join(output, 'package.json'), JSON.stringify({
     name: '@tracedecay/standalone',
     version,
@@ -181,10 +180,9 @@ try {
     os: [process.platform],
     cpu: [process.arch],
     ...(process.platform === 'linux' ? { libc: linuxLibc() } : {}),
-    dependencies: { effect: effectVersion },
-    bundleDependencies: ['effect'],
     tracedecayStandalone: { addonSha256, bundledPackages: await bundledPackages(resources) },
-    files: [bin, ...entries.slice(1).map(name => `plugin/t3/${name}.mjs`), worker, addonPath, 'NOTICE', 'LICENSE-APACHE-2.0', 'TypeScript-ThirdPartyNotices.txt'],
+    files: [...entries.map(name => `plugin/t3/${name}.mjs`), addonPath, 'NOTICE', 'LICENSE-APACHE-2.0',
+      'TypeScript-ThirdPartyNotices.txt', 'Effect-LICENSE', 'Effect-ThirdPartyNotices.md'],
   }, null, 2) + '\n');
 } catch (error) {
   await rm(output, { recursive: true, force: true });

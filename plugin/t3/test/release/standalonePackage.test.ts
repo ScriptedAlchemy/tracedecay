@@ -7,6 +7,8 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { test } from '@rstest/core';
+import * as Effect from 'effect/Effect';
+import type * as Scope from 'effect/Scope';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { runNpm } from '../../../../scripts/npm-registry-fixture.mjs';
@@ -18,6 +20,7 @@ const packer = resolve(import.meta.dirname, '../../package-standalone.mjs');
 const tarball = process.env.TD_STANDALONE_TARBALL;
 const npmCli = process.env.TD_NPM_CLI ?? join(dirname(process.execPath), process.platform === 'win32'
   ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
+const dashboardRequire = createRequire(new URL('../../../../dashboard/package.json', import.meta.url));
 const run = promisify(execFile);
 const target = { name: 'target', filePath: 'lib.rs' };
 const declaration = 'pub fn target() {}\n';
@@ -30,6 +33,11 @@ type Impact = { analysis: { digest: string; state: string; tests: { name: string
   projectRevision: number; decisions: [{ note: string }, ...{ note: string }[]] };
 type Survey = { head: string; entries: { path: string; changed: number }[] };
 type Tool = { name: string; annotations: { readOnlyHint: boolean }; inputSchema: unknown };
+type MapReader = {
+  survey(input: object): Effect.Effect<{ head: string }, unknown>;
+  worldPlaces(input: object): Effect.Effect<{ state: string; data: string }, unknown>;
+  worldGraph(input: object): Effect.Effect<{ buildings: { path: string; functions: number }[] }, unknown>;
+};
 type ToolResult = { isError: boolean; content: [{ text: string }, ...unknown[]]; structuredContent: unknown };
 
 function execError(error: unknown): error is Error & { code: number; stdout: string; stderr: string } {
@@ -176,30 +184,24 @@ test.skipIf(!tarball)('the packed standalone CLI queries real code and reopens h
   const modules = join(consumer, 'node_modules');
   const installed = join(modules, '@tracedecay/standalone');
   const manifestPath = join(installed, 'package.json');
-  const manifest: { version: string; dependencies: unknown; bundleDependencies: unknown; os: unknown; cpu: unknown;
+  const manifest: { version: string; dependencies?: unknown; os: unknown; cpu: unknown;
     libc?: string; bin: { tracedecay: string }; tracedecayStandalone: { addonSha256: string;
-      bundledPackages: { name: string; license: string }[] } } = JSON.parse(await readFile(manifestPath, 'utf8'));
+      bundledPackages: { name: string; version: string; license: string }[] } } = JSON.parse(await readFile(manifestPath, 'utf8'));
   const release = JSON.parse(await readFile(new URL('../../../../.release-please-manifest.json', import.meta.url), 'utf8'));
   const workspaceManifest = JSON.parse(await readFile(new URL('../../../../package.json', import.meta.url), 'utf8'));
-  const consumerRequire = createRequire(manifestPath);
-  const effectManifest = consumerRequire('effect/package.json');
-  const effectRoot = dirname(consumerRequire.resolve('effect/package.json'));
-  for (const file of ['LICENSE', 'NOTICE', 'LICENSE-APACHE-2.0', 'TypeScript-ThirdPartyNotices.txt'])
+  for (const file of ['LICENSE', 'NOTICE', 'LICENSE-APACHE-2.0', 'TypeScript-ThirdPartyNotices.txt',
+    'Effect-LICENSE', 'Effect-ThirdPartyNotices.md'])
     assert.ok((await readFile(join(installed, file))).length > 0, file);
-  for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'dist/Runtime.js'])
-    assert.ok((await readFile(join(effectRoot, file))).length > 0, file);
-  for (const file of ['src/Runtime.ts', 'dist/Runtime.js.map', 'dist/Runtime.d.ts'])
-    await assert.rejects(readFile(join(effectRoot, file)), { code: 'ENOENT' });
   assert.equal(manifest.version, release['.']);
-  assert.equal(effectManifest.version, workspaceManifest.devDependencies.effect);
-  assert.deepEqual(manifest.dependencies, { effect: workspaceManifest.devDependencies.effect });
-  assert.deepEqual(manifest.bundleDependencies, ['effect']);
+  assert.equal(manifest.dependencies, undefined);
   // Release archives, MCPBs and inventories trust these records.
   const addon = await readFile(join(installed, 'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node'));
   assert.equal(manifest.tracedecayStandalone.addonSha256, createHash('sha256').update(addon).digest('hex'));
-  const inlined = new Map(manifest.tracedecayStandalone.bundledPackages.map(item => [item.name, item]));
-  assert.equal(inlined.get('typescript')?.license, 'Apache-2.0');
-  assert.ok(!inlined.has('effect'), 'effect is bundled as a dependency, not inlined');
+  // The application and the engine exchange Effect values, so one version must serve both.
+  assert.deepEqual(manifest.tracedecayStandalone.bundledPackages.map(({ name, version, license }) => [name, version, license]), [
+    ['effect', workspaceManifest.devDependencies.effect, 'MIT'],
+    ['typescript', dashboardRequire('typescript-compiler/package.json').version, 'Apache-2.0'],
+  ]);
   assert.deepEqual(manifest.os, [process.platform]);
   assert.deepEqual(manifest.cpu, [process.arch]);
   const platform = process.env.TD_STANDALONE_PLATFORM;
@@ -279,9 +281,32 @@ test.skipIf(!tarball)('the packed standalone CLI queries real code and reopens h
   assert.deepEqual(symbols.sourceDigests, [{
     path: 'lib.rs', digest: createHash('sha256').update(source).digest('hex'), verified: true,
   }]);
+  // A code question loads one JavaScript bundle. A file it loaded later could come from an update made while a server runs.
+  const codeLog = join(scratch, 'code-modules.json');
+  await run(process.execPath, ['--import', moduleRecorder, cli, repository, flag('project-code'), '{"operation":"status"}'],
+    { ...workspace, env: { ...env, TD_MODULE_LOG: codeLog } });
+  assert.deepEqual(loadedModules(codeLog, installed), ['bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node',
+    'plugin/t3/application.mjs', 'plugin/t3/hook.mjs', 'plugin/t3/standalone.mjs']);
   const survey = read<Survey>('survey', flag('survey'), JSON.stringify({ directory: '', offset: 0, branches: false }));
   assert.equal(survey.head, git('rev-parse', 'HEAD').trim());
   assert.deepEqual(survey.entries.map(row => row.path), ['lib.rs']);
+
+  // Rooms and buildings drawn from TypeScript load the compiler from its own file.
+  const typed = join(scratch, 'typed');
+  await mkdir(typed);
+  await writeFile(join(typed, 'greet.ts'), 'export function greet(name: string) { return name; }\n');
+  execFileSync('git', ['init', '-q', '-b', 'main', '--template='], { cwd: typed, env });
+  const { openStandaloneQueries } = await import(/* webpackIgnore: true */ pathToFileURL(cli).href) as {
+    openStandaloneQueries(options: { root: string }): Effect.Effect<MapReader, unknown, Scope.Scope> };
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const reader = yield* openStandaloneQueries({ root: typed });
+    const { head } = yield* reader.survey({ directory: '', offset: 0, branches: false });
+    const room = yield* reader.worldPlaces({ head, path: 'greet.ts' });
+    assert.equal(room.state, 'page');
+    assert.match(Buffer.from(room.data, 'base64').toString(), /"name":"greet"/);
+    const { buildings } = yield* reader.worldGraph({ head, paths: ['greet.ts'] });
+    assert.deepEqual(buildings.map(({ path, functions }) => [path, functions]), [['greet.ts', 1]]);
+  })));
 
   const history = join(scratch, 'decisions.sqlite');
   const note = 'Keep the installed caller stable';

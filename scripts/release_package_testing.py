@@ -28,11 +28,12 @@ def package_files(version: str, addon: bytes = b"engine addon") -> dict[str, tup
         "version": version,
         "license": "MIT",
         "bin": {"tracedecay": release_package.ENTRY},
-        "dependencies": {"effect": "4.2.1"},
-        "bundleDependencies": ["effect"],
         "tracedecayStandalone": {
             "addonSha256": hashlib.sha256(addon).hexdigest(),
-            "bundledPackages": [{"name": "typescript", "version": "5.9.3", "license": "Apache-2.0"}],
+            "bundledPackages": [
+                {"name": "effect", "version": "4.2.1", "license": "MIT"},
+                {"name": "typescript", "version": "5.9.3", "license": "Apache-2.0"},
+            ],
         },
     }
     return {
@@ -41,10 +42,6 @@ def package_files(version: str, addon: bytes = b"engine addon") -> dict[str, tup
         "plugin/t3/engine.mjs": (b"export {};\n", 0o644),
         release_package.ADDON: (addon, 0o644),
         "LICENSE": (b"MIT License\n", 0o644),
-        "node_modules/effect/package.json": (
-            json.dumps({"name": "effect", "version": "4.2.1", "license": "MIT"}).encode(), 0o644,
-        ),
-        "node_modules/effect/dist/index.js": (b"export {};\n", 0o644),
     }
 
 

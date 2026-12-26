@@ -585,16 +585,6 @@ def reuse_scope(source_root: Path, earlier: Path, output: Path, platform: str, s
     output.write_bytes(canonical_json({**scope, "source_sha": source_sha}))
 
 
-def members_digest(members: list[release_package.Member]) -> str:
-    digest = hashlib.sha256()
-    for member in members:
-        path = member.path.encode()
-        digest.update(len(path).to_bytes(8, "big"))
-        digest.update(path)
-        digest.update(hashlib.sha256(member.data).digest())
-    return digest.hexdigest()
-
-
 def verification_code(members: list[release_package.Member]) -> str:
     """SPDX 2.3 package verification code over the package's files."""
     hashes = sorted(hashlib.sha1(member.data).hexdigest() for member in members)
@@ -602,33 +592,10 @@ def verification_code(members: list[release_package.Member]) -> str:
 
 
 def standalone_components(members: list[release_package.Member], manifest: dict[str, object]) -> list[dict[str, object]]:
-    """npm packages the standalone package ships: bundled modules and inlined code."""
+    """npm packages whose code the standalone packer inlined."""
+    if undeclared := sorted(member.path for member in members if member.path.startswith("node_modules/")):
+        raise ValueError("standalone package ships undeclared node_modules: " + ", ".join(undeclared[:10]))
     components = []
-    bundled: dict[str, list[release_package.Member]] = {}
-    for member in members:
-        parts = member.path.split("/")
-        if parts[0] == "node_modules" and len(parts) > 2:
-            name = "/".join(parts[1:3]) if parts[1].startswith("@") else parts[1]
-            bundled.setdefault(name, []).append(member)
-    for name in manifest.get("bundleDependencies", []):
-        files = bundled.pop(name, None)
-        if not files:
-            raise ValueError(f"standalone package does not contain its bundled dependency {name}")
-        root = f"node_modules/{name}/"
-        metadata = json.loads(next(item.data for item in files if item.path == root + "package.json"))
-        version = str(metadata.get("version") or "NOASSERTION")
-        components.append({
-            "name": name,
-            "version": version,
-            "source": "NOASSERTION",
-            "downloadLocation": "NOASSERTION",
-            "sourceInfo": f"Bundled npm dependency at {root}; member digest over its {len(files)} packaged files",
-            "license": metadata.get("license") or "NOASSERTION",
-            "checksum": {"algorithm": "SHA256", "checksumValue": members_digest(files)},
-            "purl": f"pkg:npm/{quote(name, safe='/')}@{quote(version, safe='')}",
-        })
-    if bundled:
-        raise ValueError("standalone package ships undeclared node_modules: " + ", ".join(sorted(bundled)))
     for item in manifest["tracedecayStandalone"]["bundledPackages"]:
         name, version = str(item["name"]), str(item["version"])
         components.append({

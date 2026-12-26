@@ -65,7 +65,7 @@ const decodeRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(Decision))
 const identity = root => createHash('sha256').update(root).digest('hex');
 const addon = resolve(import.meta.dirname, '../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
 const openReader = (project, cache) => Effect.tryPromise({
-  try: () => import(/* webpackIgnore: true */ './engine.mjs'), catch: unloadable,
+  try: () => import('./engine.mjs'), catch: unloadable,
 }).pipe(Effect.flatMap(({ createReader }) => acquireQueryReader(() => createReader(project, addon, undefined, cache),
   unavailable, unloadable)));
 const strict = { onExcessProperty: 'error' };

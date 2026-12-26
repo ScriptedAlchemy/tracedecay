@@ -10,7 +10,6 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { checkoutAddon, engineResourceDirectory, nativeAddon, stageFixtureAddon } from './engineResources.mjs';
-import { stageEffectRuntime } from '../stageEffectRuntime.mjs';
 import { defaultMapFile } from '../src/core/dashboardLand.ts';
 
 const source = resolve(import.meta.dirname, '..');
@@ -77,7 +76,9 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
       copyFile(join(source, 'src/lcm', name), join(plugin, 'src/lcm', name))),
     copyFile(join(resources || source, 'engine.mjs'), join(plugin, 'engine.mjs')),
     cp(join(source, 'src/core'), join(plugin, 'src/core'), { recursive: true, dereference: true }),
-    stageEffectRuntime(require.resolve('effect/package.json'), join(modules, 'effect')),
+    ...['package.json', 'dist'].map(name => cp(join(dirname(require.resolve('effect/package.json')), name), join(modules, 'effect', name), {
+      recursive: true, dereference: true, filter: path => !path.endsWith('.map') && !path.endsWith('.d.ts'),
+    })),
     withAddon && (resources
       ? stageFixtureAddon(resources, addon)
       : copyFile(nativeAddon, addon, constants.COPYFILE_FICLONE)),

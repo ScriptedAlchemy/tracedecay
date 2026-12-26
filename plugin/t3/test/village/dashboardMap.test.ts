@@ -83,8 +83,8 @@ beforeAll(async () => {
   scratch = await realpath(scratch);
   install = await installStandalone(scratch);
   await installDashboard(install);
-  // The shipped worker. Its source also loads modules that the staged files leave out.
-  await writeFile(join(install.root, 'plugin/t3/engine.mjs'), await bundleWorker({ externalEffect: true }));
+  // The bundled worker. Its source also loads modules that the staged files leave out.
+  await writeFile(join(install.root, 'plugin/t3/engine.mjs'), await bundleWorker());
 });
 afterAll(async () => {
   if (scratch) await rm(scratch, { recursive: true, force: true });

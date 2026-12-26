@@ -307,7 +307,7 @@ rust_library rule @@c__build-tool-1.0.0//:build_tool
         member_comments = [item for item in document["annotations"] if release_package.ENTRY in item["comment"]]
         assert member_comments == []
         assert any(release_package.PACKAGE_NAME in item["comment"] for item in document["annotations"])
-        # The bundled runtime and every package the packer inlined are named.
+        # Every package the packer inlined is named.
         assert packages["effect"]["externalRefs"][0]["referenceLocator"] == "pkg:npm/effect@4.2.1"
         assert packages["effect"]["licenseDeclared"] == "MIT"
         assert packages["typescript"]["licenseDeclared"] == "Apache-2.0"
@@ -360,11 +360,11 @@ rust_library rule @@c__build-tool-1.0.0//:build_tool
                 Path(tampered_dir) / "unpinned.tgz", Path(tampered_dir) / "unpinned.mcpb", "1.2.3", "x86_64-linux",
             ))
 
-            # node_modules the manifest does not declare cannot ship unnamed.
+            # node_modules cannot ship unnamed.
             undeclared = fixtures.package_files("1.2.3")
             undeclared["node_modules/left-pad/package.json"] = (b'{"name":"left-pad","version":"1.0.0"}', 0o644)
             undeclared_archive, undeclared_mcpb = release_artifacts(Path(tampered_dir), "1.2.3", undeclared)
-            rejects("undeclared node_modules: left-pad", lambda: INVENTORY.release_inventory(
+            rejects("undeclared node_modules: node_modules/left-pad", lambda: INVENTORY.release_inventory(
                 source, scope, undeclared_archive, undeclared_mcpb, "v1.2.3", "a" * 40, 1_700_000_000,
                 "ScriptedAlchemy/tracedecay", Path(tampered_dir) / "undeclared.spdx.json",
             ))

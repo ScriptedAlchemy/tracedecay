@@ -130,7 +130,7 @@ The ship path (`release-beta.yml`, `release.yml`) publishes the standalone
 application. Each target job runs `.github/actions/build-standalone` on the
 release source. It builds the native engine addon with Bazel and packs
 `@tracedecay/standalone` with `plugin/t3/package-standalone.mjs`. The package
-carries Node entry points, a bundled Effect runtime and the engine addon,
+carries Node entry points with Effect built in and the engine addon,
 whose SHA-256 is pinned at pack time and recorded in `package.json`. The job
 refuses a package built from a modified checkout. It then installs that exact
 tarball offline with npm in an empty home and exercises the CLI, history, MCP
@@ -148,10 +148,9 @@ initializes MCP and lists the four read-only tools.
 Each target's SPDX inventory names the archive, the MCPB and the package
 inside them. It lists every package member with SHA-1 and SHA-256, the SPDX
 verification code, the Rust closure of `//crates/tracedecay-engine-node`, the
-bundled `node_modules` and the npm packages inlined into the two entry
-points. Generation and verification refuse an archive and MCPB with different
-members, and `node_modules` the manifest does not declare. A source-tree
-inventory or a release-PR path policy is not acceptance.
+npm packages inlined into the module bundles. Generation and verification
+refuse an archive and MCPB with different members, and any `node_modules`. A
+source-tree inventory or a release-PR path policy is not acceptance.
 
 Rust workspace crates remain unpublished. There is no packaged-crate
 reconstruction or downstream Cargo consumer acceptance path. Bazel builds
