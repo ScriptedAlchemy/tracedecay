@@ -13,7 +13,7 @@ use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
 use tracedecay_domain::{
     CodeGenerationId, CodeGenerationManifestV1, CodeSnapshotFileV1, CodeSnapshotV1,
-    FileOccurrenceId, ManifestDigest,
+    FileOccurrenceId,
 };
 
 use super::file_evidence_rows::PersistedFileEvidenceV1;
@@ -178,7 +178,6 @@ impl<'a> StagedFileSourceV1<'a> {
         let page = decode_file_segment(
             descriptor,
             &self.manifest.generation_id,
-            &self.manifest.snapshot_digest,
             &self.scope,
             &bytes,
             &mut restored,
@@ -395,14 +394,12 @@ impl SealedParentGenerationV1 {
             .map(|position| &self.generation.file_evidence[*position])
     }
 
-    /// Decode one of the parent's files as the generation `generation_id`
-    /// over the snapshot `snapshot_digest` restores it.
+    /// Decode one of the parent's files for generation `generation_id`.
     pub(super) fn decode_file(
         &self,
         descriptor: &PartitionedFileSegmentDescriptorV1,
         file_occurrence_id: &FileOccurrenceId,
         generation_id: &CodeGenerationId,
-        snapshot_digest: &ManifestDigest,
     ) -> Result<Arc<FileGenerationArtifactsV1>, CodeIndexProductionErrorV1> {
         let mut bytes = Vec::new();
         self.read()(
@@ -415,14 +412,8 @@ impl SealedParentGenerationV1 {
         let mut rebound = descriptor.clone();
         rebound.file_occurrence_id = file_occurrence_id.clone();
         let mut restored = Vec::new();
-        let page = decode_file_segment(
-            &rebound,
-            generation_id,
-            snapshot_digest,
-            &self.scope,
-            &bytes,
-            &mut restored,
-        )?;
+        let page =
+            decode_file_segment(&rebound, generation_id, &self.scope, &bytes, &mut restored)?;
         restore_file_pages(vec![page])?
             .pop()
             .ok_or_else(|| contract("sealed file segment restored no file"))
@@ -440,7 +431,6 @@ impl SealedParentGenerationV1 {
             descriptor,
             &descriptor.file_occurrence_id,
             &self.generation.manifest.generation_id,
-            &self.generation.manifest.snapshot_digest,
         )
     }
 
@@ -454,7 +444,6 @@ impl SealedParentGenerationV1 {
         &self,
         file: &CodeSnapshotFileV1,
         generation_id: &CodeGenerationId,
-        snapshot_digest: &ManifestDigest,
     ) -> Result<Option<Arc<FileGenerationArtifactsV1>>, CodeIndexProductionErrorV1> {
         let Some(parent_file) = self
             .snapshot()
@@ -473,13 +462,8 @@ impl SealedParentGenerationV1 {
         let Some(descriptor) = self.file_segment(&file.logical_path) else {
             return Ok(None);
         };
-        self.decode_file(
-            descriptor,
-            &file.file_occurrence_id,
-            generation_id,
-            snapshot_digest,
-        )
-        .map(Some)
+        self.decode_file(descriptor, &file.file_occurrence_id, generation_id)
+            .map(Some)
     }
 
     pub(super) fn file_evidence(
@@ -539,7 +523,6 @@ pub(super) struct SparseFileSourceV1<'p> {
     pub(super) descriptor: &'p PartitionedFileSegmentDescriptorV1,
     pub(super) file_occurrence_id: &'p FileOccurrenceId,
     pub(super) generation_id: &'p CodeGenerationId,
-    pub(super) snapshot_digest: &'p ManifestDigest,
     pub(super) construction_operation: ResidentMemoryOperationV1,
 }
 
@@ -614,7 +597,6 @@ impl ResolutionFileV1 for SparseFileV1<'_> {
             source.descriptor,
             source.file_occurrence_id,
             source.generation_id,
-            source.snapshot_digest,
         )?;
         let source_bytes = u64::try_from(resolution_source_bytes(&file)?)
             .map_err(|_| contract("resolution source exceeds u64"))?;

@@ -14,7 +14,6 @@
 
 pub mod capabilities;
 pub mod chunks;
-pub mod clones;
 pub mod extract;
 pub mod generations;
 pub mod incremental;

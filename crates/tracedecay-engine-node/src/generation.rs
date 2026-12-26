@@ -228,7 +228,6 @@ pub(crate) fn outline(
             MemorySealedPublicationStoreV1::default(),
         )
         .map_err(native_error)?
-        .without_clone_bodies()
         .outline(build_request(snapshot, captured, memory)?, control)
         .map_err(production_error)?
     };
@@ -331,9 +330,7 @@ pub(crate) fn build_generation(
         None => Ok(MemorySealedPublicationStoreV1::default()),
     }
     .map_err(production_error)?;
-    let mut owner = CodeIndexProductionOwnerV1::new(config, store.clone())
-        .map_err(native_error)?
-        .without_clone_bodies();
+    let mut owner = CodeIndexProductionOwnerV1::new(config, store.clone()).map_err(native_error)?;
     // Captured bytes request extraction, even during a cold fallback. Reuse only
     // rows matched against the decoded seal after the owner's compatibility check.
     let incumbent = if let Some(previous) = previous

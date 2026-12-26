@@ -16,7 +16,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracedecay_code_extraction::{
-    CallableArityV1, ExtractedCallableArityV1, ExtractedCloneBodyV1, ExtractedGoMethodSetRowV1,
+    CallableArityV1, ExtractedCallableArityV1, ExtractedGoMethodSetRowV1,
     ExtractedImportEvidenceV1, ExtractedTypeScriptTypeRowV1, ExtractionArtifactV1,
     ImportNamespaceV1, TypeScriptTypeRowV1, is_test_framework_call_signature,
 };
@@ -35,10 +35,6 @@ use super::{
     extract::{ExtractedCodeFileV1, ExtractionCancellation},
     intake::BoundCodeFileV1,
     lineage::LineageSymbolRecordV1,
-};
-use crate::clones::{
-    CloneBodyOccurrenceV1, ClonePayloadBuildContextV1, ClonePayloadBuildStatsV1,
-    CodeIndexCloneBodyV1,
 };
 use crate::extract::{ExtractionBatchV1, ParseOutcomeV1};
 
@@ -546,45 +542,18 @@ impl DeterministicCodeChunker {
         descriptor: &LanguageDescriptorV1,
         cancellation: &dyn ExtractionCancellation,
     ) -> Result<(CodeFileIndexArtifactsV1, ExactExtractionAuthorityV1), ChunkingFailureV1> {
-        let (artifacts, authority, _) = self.index_file_with_authority_from_extraction_reusing(
-            file,
-            extraction,
-            descriptor,
-            cancellation,
-            None,
-        )?;
-        Ok((artifacts, authority))
-    }
-
-    pub(crate) fn index_file_with_authority_from_extraction_reusing(
-        &self,
-        file: &BoundCodeFileV1,
-        extraction: &ExtractedCodeFileV1,
-        descriptor: &LanguageDescriptorV1,
-        cancellation: &dyn ExtractionCancellation,
-        prior_clone_bodies: Option<&[CodeIndexCloneBodyV1]>,
-    ) -> Result<
-        (
-            CodeFileIndexArtifactsV1,
-            ExactExtractionAuthorityV1,
-            ClonePayloadBuildStatsV1,
-        ),
-        ChunkingFailureV1,
-    > {
-        let mut clone_build = ClonePayloadBuildContextV1::new(prior_clone_bodies);
         let result = self.build_file_artifacts_with_parse(
             file,
             extraction.batch(),
             descriptor,
             extraction.parse_artifact(),
             cancellation,
-            &mut clone_build,
         )?;
         let authority = {
             let _span = tracing::trace_span!("code_index.chunk.mint_authority").entered();
             ExactExtractionAuthorityV1::mint(&result.chunks.chunks)
         };
-        Ok((result, authority, clone_build.stats()))
+        Ok((result, authority))
     }
 
     fn file_identity(&self, logical_path: &str) -> Result<FileIdentityDigest, ChunkingFailureV1> {
@@ -803,59 +772,6 @@ fn bind_typescript_types(
     bound.sort();
     bound.dedup();
     bound
-}
-
-fn bind_clone_bodies(
-    extracted: &[ExtractedCloneBodyV1],
-    symbols: &[SymbolRow],
-    file: &ValidatedCodeFileV1,
-    authority: &crate::intake::BoundCodeFileAuthorityV1,
-    batch: &ExtractionBatchV1,
-    clone_build: &mut ClonePayloadBuildContextV1<'_>,
-) -> Result<Vec<CodeIndexCloneBodyV1>, ChunkingFailureV1> {
-    let mut occurrences = HashMap::with_capacity(symbols.len());
-    for symbol in symbols {
-        if occurrences
-            .insert(symbol.node_id.as_str(), &symbol.occurrence)
-            .is_some()
-        {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::DuplicateParserNodeId,
-                ),
-            ));
-        }
-    }
-    let mut bound = Vec::with_capacity(extracted.len());
-    for body in extracted {
-        let symbol_occurrence_id = occurrences
-            .get(body.symbol_occurrence_id.as_str())
-            .ok_or_else(|| {
-                ChunkingFailureV1::NonCanonicalIdentity(crate::noncanonical::NonCanonicalCauseV1::new(crate::noncanonical::NonCanonicalReasonCodeV1::CloneBodyNotBoundToIndexedSymbol))
-            })?;
-        let payload = clone_build.payload(body).map_err(|error| {
-            ChunkingFailureV1::NonCanonicalIdentity(crate::noncanonical::noncanonical_detail(
-                crate::noncanonical::NonCanonicalReasonCodeV1::CloneBodyPayloadNotCanonical,
-                error,
-            ))
-        })?;
-        bound.push(CodeIndexCloneBodyV1 {
-            occurrence: CloneBodyOccurrenceV1 {
-                project_id: authority.project_id.clone(),
-                repository_id: authority.repository_id.clone(),
-                worktree_id: None,
-                source_generation: batch.generation_id.clone(),
-                snapshot_digest: file.snapshot_digest.clone(),
-                symbol_occurrence_id: (*symbol_occurrence_id).clone(),
-                path: body.logical_path.clone(),
-                body_span: body.body_span,
-                payload_digest: payload.payload_digest.clone(),
-                eligibility: body.eligibility,
-            },
-            payload,
-        });
-    }
-    Ok(bound)
 }
 
 /// Byte offset of one line start for every line in the source.
@@ -1115,7 +1031,6 @@ struct PendingChunk {
 }
 
 impl DeterministicCodeChunker {
-    #[allow(clippy::too_many_arguments)]
     fn build_file_artifacts_with_parse(
         &self,
         file: &BoundCodeFileV1,
@@ -1123,12 +1038,10 @@ impl DeterministicCodeChunker {
         descriptor: &LanguageDescriptorV1,
         parse_artifact: &ExtractionArtifactV1,
         cancellation: &dyn ExtractionCancellation,
-        clone_build: &mut ClonePayloadBuildContextV1<'_>,
     ) -> Result<CodeFileIndexArtifactsV1, ChunkingFailureV1> {
         if cancellation.is_cancelled() {
             return Err(ChunkingFailureV1::Cancelled);
         }
-        let authority = file.authority();
         let file = file.validated_file();
         if batch.language != descriptor.language
             || batch.descriptor_revision != descriptor.descriptor_revision
@@ -1153,29 +1066,24 @@ impl DeterministicCodeChunker {
         };
         self.build_partial_artifacts(
             file,
-            authority,
             batch,
             descriptor,
             parse_artifact,
             cancellation,
             partial_reason,
-            clone_build,
         )
     }
 
     /// Shared complete/partial chunk production. `partial_reason` is empty
     /// for complete parses.
-    #[allow(clippy::too_many_arguments)]
     fn build_partial_artifacts(
         &self,
         file: &ValidatedCodeFileV1,
-        authority: &crate::intake::BoundCodeFileAuthorityV1,
         batch: &ExtractionBatchV1,
         descriptor: &LanguageDescriptorV1,
         artifact: &ExtractionArtifactV1,
         cancellation: &dyn ExtractionCancellation,
         partial_reason: String,
-        clone_build: &mut ClonePayloadBuildContextV1<'_>,
     ) -> Result<CodeFileIndexArtifactsV1, ChunkingFailureV1> {
         let full_source = std::str::from_utf8(&file.source_bytes).map_err(|error| {
             ChunkingFailureV1::NonCanonicalIdentity(
@@ -1269,14 +1177,6 @@ impl DeterministicCodeChunker {
                 )
             }
         }?;
-        let clone_bodies = bind_clone_bodies(
-            &artifact.clone_bodies,
-            &symbol_rows,
-            file,
-            authority,
-            batch,
-            clone_build,
-        )?;
         let (mut edges, edge_abstentions) = canonical_relation_edges(&result.edges, &symbol_rows);
         let (same_file_edges, unresolved_references) = resolve_file_references(
             batch.language.as_str(),
@@ -1330,7 +1230,6 @@ impl DeterministicCodeChunker {
             edges,
             edge_abstentions,
             unresolved_references,
-            clone_bodies,
             callable_arities,
             go_method_sets,
             typescript_types,

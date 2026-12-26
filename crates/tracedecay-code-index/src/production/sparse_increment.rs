@@ -410,7 +410,7 @@ impl SparseBuildV1<'_> {
             |file| {
                 sealed_metadata::checkpoint(self.control)?;
                 let before = parent.decode_parent_file(&file.logical_path)?;
-                let (reuse_key, after, _) = extract_file(
+                let (reuse_key, after) = extract_file(
                     self.config,
                     self.physical_artifacts,
                     self.retained_parses,
@@ -422,7 +422,6 @@ impl SparseBuildV1<'_> {
                     self.chunker,
                     self.repository_parse_identity,
                     file,
-                    Some(&before.artifacts.clone_bodies),
                     self.captured_files,
                     self.control,
                 )?;

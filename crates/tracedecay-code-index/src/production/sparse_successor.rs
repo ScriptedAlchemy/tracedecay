@@ -12,7 +12,7 @@ use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
 use tracedecay_domain::{
     CanonicalRelationEdgeV1, CodeGenerationId, CodeGenerationManifestV1, CodeSnapshotFileV1,
-    CodeSnapshotV1, FileOccurrenceId, ManifestDigest, SnapshotFileDispositionV1,
+    CodeSnapshotV1, FileOccurrenceId, SnapshotFileDispositionV1,
 };
 
 use super::CodeIndexProductionErrorV1;
@@ -46,7 +46,6 @@ pub(super) struct CrossFileEdgeCountsV1 {
 pub(super) struct SealedSuccessorV1<'p> {
     snapshot: &'p CodeSnapshotV1,
     generation_id: &'p CodeGenerationId,
-    snapshot_digest: &'p ManifestDigest,
     scope: FileScopeIdentityV1,
     /// Present files in file-occurrence order, the order resolution indexes.
     present: Vec<&'p CodeSnapshotFileV1>,
@@ -105,7 +104,6 @@ impl<'p> SealedSuccessorV1<'p> {
         Ok(Self {
             snapshot,
             generation_id: &manifest.generation_id,
-            snapshot_digest: &manifest.snapshot_digest,
             scope: FileScopeIdentityV1::of(manifest, snapshot),
             present,
             keys,
@@ -169,7 +167,6 @@ impl<'p> SealedSuccessorV1<'p> {
                                 .ok_or_else(|| contract("a carried file has no parent segment"))?,
                             file_occurrence_id: &file.file_occurrence_id,
                             generation_id: self.generation_id,
-                            snapshot_digest: self.snapshot_digest,
                             construction_operation: construction_operation.clone(),
                         },
                     ),
@@ -373,7 +370,6 @@ impl<'p> SealedSuccessorV1<'p> {
                             .ok_or_else(|| contract("a re-decided file has no parent segment"))?,
                         &file.file_occurrence_id,
                         self.generation_id,
-                        self.snapshot_digest,
                     )?,
                     (None, None) => return Err(contract("a re-decided file has no artifacts")),
                 };

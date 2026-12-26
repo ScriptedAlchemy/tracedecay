@@ -95,7 +95,7 @@ impl RetainedParseDocument {
             );
         }
 
-        let delta = extractor.extract_parsed_artifact(
+        let delta = extractor.extract_parsed_artifact_prepared(
             self.identity.logical_path(),
             &self.source,
             self.parsed_source_text(),
@@ -128,7 +128,7 @@ impl RetainedParseDocument {
         extractor: &dyn LanguageExtractor,
         reason: Option<ParsedExtractionResetReason>,
     ) -> ParsedExtractionArtifactV1 {
-        let extracted = extractor.extract_parsed_artifact(
+        let extracted = extractor.extract_parsed_artifact_prepared(
             self.identity.logical_path(),
             &self.source,
             self.parsed_source_text(),
@@ -223,14 +223,6 @@ fn merge_changed_artifact_unmeasured(
         .map(|row| shift_unaffected_import(row, edit, old_end_row))
         .collect::<Option<Vec<_>>>()?;
     imports.extend(delta.imports);
-    let mut clone_bodies = previous
-        .clone_bodies
-        .iter()
-        .filter(|row| !superseded.contains(row.symbol_occurrence_id.as_str()))
-        .cloned()
-        .map(|row| shift_unaffected_clone_body(row, edit))
-        .collect::<Option<Vec<_>>>()?;
-    clone_bodies.extend(delta.clone_bodies);
     let mut callable_arities = previous
         .callable_arities
         .iter()
@@ -261,7 +253,6 @@ fn merge_changed_artifact_unmeasured(
     let mut artifact = ExtractionArtifactV1 {
         result,
         imports,
-        clone_bodies,
         schema_evidence: None,
         callable_arities,
         go_method_sets,
@@ -269,14 +260,6 @@ fn merge_changed_artifact_unmeasured(
     };
     artifact.canonicalize_order();
     Some(artifact)
-}
-
-fn shift_unaffected_clone_body(
-    mut row: crate::ExtractedCloneBodyV1,
-    edit: ParseInputEdit,
-) -> Option<crate::ExtractedCloneBodyV1> {
-    row.body_span = shift_unaffected_span(row.body_span, edit)?.0;
-    Some(row)
 }
 
 fn import_position_is_within(

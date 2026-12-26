@@ -9,9 +9,9 @@
 //! roster takes a reference to the pages the first one decoded instead of
 //! decoding a copy.
 //!
-//! A page restores its generation and snapshot markers against the manifest
+//! A page restores its generation marker against the manifest
 //! that decoded it. Like a page carried forward into a successor generation,
-//! those anchors are extraction provenance; the generation that serves a page
+//! that anchor is extraction provenance; the generation that serves a page
 //! binds serving identity.
 
 use std::collections::HashMap;

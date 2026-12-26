@@ -91,14 +91,13 @@ mod manifest_admission;
 /// stored as a raw DEFLATE stream of its canonical JSON. Only generations
 /// of the current manifest revision address segments, so earlier segment
 /// revisions are never read.
-const FILE_SEGMENT_FORMAT_REVISION: u32 = 7;
+const FILE_SEGMENT_FORMAT_REVISION: u32 = 8;
 /// The zlib default. Changing it changes stored bytes and therefore every
 /// segment's content address, which only costs one generation's reuse.
 const FILE_SEGMENT_COMPRESSION_LEVEL: u32 = 6;
 /// The most sealed file bytes one decode window reads ahead of the pool.
 const DECODE_WINDOW_BYTES_V1: u64 = 64 * 1024 * 1024;
 const GENERATION_ID_MARKER: &str = "$tracedecay:g";
-const SNAPSHOT_DIGEST_MARKER: &str = "$tracedecay:snapshot";
 const FILE_OCCURRENCE_ID_MARKER: &str = "$tracedecay:f";
 const SYMBOL_OCCURRENCE_ID_MARKER_PREFIX: &str = "$tracedecay:s:";
 const GENERATION_EVIDENCE_PAGE_MAX_BYTES_V1: usize = 256 * 1024;
@@ -967,7 +966,6 @@ impl<'a> PartitionedGenerationEvidenceRefV1<'a> {
 enum IdentityFieldV1 {
     Other,
     Generation,
-    SnapshotDigest,
     FileOccurrence,
     SymbolOccurrence,
 }
@@ -975,7 +973,6 @@ enum IdentityFieldV1 {
 fn identity_field(key: &str) -> IdentityFieldV1 {
     match key {
         "generation_id" | "source_generation" => IdentityFieldV1::Generation,
-        "snapshot_digest" => IdentityFieldV1::SnapshotDigest,
         "file_occurrence_id" => IdentityFieldV1::FileOccurrence,
         "occurrence"
         | "from_occurrence"
@@ -993,7 +990,6 @@ fn identity_field(key: &str) -> IdentityFieldV1 {
 /// the serialized payload is rewritten (rules 1, 3, 4 and 5).
 struct FileSegmentEncodePolicyV1<'a> {
     generation_id: &'a str,
-    snapshot_digest: Option<&'a str>,
     file_occurrence_id: &'a str,
     occurrence_identities: &'a HashMap<&'a str, &'a SymbolIdentityDigest>,
     identity_keys: HashMap<&'a str, u32>,
@@ -1022,10 +1018,6 @@ impl CanonicalPolicyV1 for FileSegmentEncodePolicyV1<'_> {
                 write_json_string(GENERATION_ID_MARKER, out)?;
                 Ok(true)
             }
-            IdentityFieldV1::SnapshotDigest if Some(value) == self.snapshot_digest => {
-                write_json_string(SNAPSHOT_DIGEST_MARKER, out)?;
-                Ok(true)
-            }
             IdentityFieldV1::FileOccurrence if value == self.file_occurrence_id => {
                 write_json_string(FILE_OCCURRENCE_ID_MARKER, out)?;
                 Ok(true)
@@ -1052,7 +1044,6 @@ impl CanonicalPolicyV1 for FileSegmentEncodePolicyV1<'_> {
             }
             IdentityFieldV1::Other
             | IdentityFieldV1::Generation
-            | IdentityFieldV1::SnapshotDigest
             | IdentityFieldV1::FileOccurrence => Ok(false),
         }
     }
@@ -1075,7 +1066,6 @@ impl CanonicalPolicyV1 for FileSegmentEncodePolicyV1<'_> {
 /// Restores a file segment's identities from its canonical markers.
 struct FileSegmentDecodePolicyV1<'a> {
     generation_id: &'a str,
-    snapshot_digest: &'a str,
     file_occurrence_id: &'a str,
     symbol_occurrences: &'a [SymbolOccurrenceId],
 }
@@ -1102,10 +1092,6 @@ impl CanonicalPolicyV1 for FileSegmentDecodePolicyV1<'_> {
                 write_json_string(self.generation_id, out)?;
                 Ok(true)
             }
-            IdentityFieldV1::SnapshotDigest if value == SNAPSHOT_DIGEST_MARKER => {
-                write_json_string(self.snapshot_digest, out)?;
-                Ok(true)
-            }
             IdentityFieldV1::FileOccurrence if value == FILE_OCCURRENCE_ID_MARKER => {
                 write_json_string(self.file_occurrence_id, out)?;
                 Ok(true)
@@ -1128,7 +1114,6 @@ impl CanonicalPolicyV1 for FileSegmentDecodePolicyV1<'_> {
             }
             IdentityFieldV1::Other
             | IdentityFieldV1::Generation
-            | IdentityFieldV1::SnapshotDigest
             | IdentityFieldV1::FileOccurrence
             | IdentityFieldV1::SymbolOccurrence => Ok(false),
         }
@@ -1716,10 +1701,6 @@ impl PartitionedSegmentEncoderV1 {
         self.encode_serialized_file_segment(
             FILE_SEGMENT_FORMAT_REVISION,
             generation_id,
-            file.artifacts
-                .clone_bodies
-                .first()
-                .map(|body| body.occurrence.snapshot_digest.as_str()),
             file.extraction.file_occurrence_id.clone(),
             file_key,
             &occurrence_identities,
@@ -1740,7 +1721,6 @@ impl PartitionedSegmentEncoderV1 {
         &mut self,
         format_revision: u32,
         generation_id: &CodeGenerationId,
-        snapshot_digest: Option<&str>,
         file_occurrence_id: FileOccurrenceId,
         file_key: u32,
         occurrence_identities: &HashMap<&'s str, &'s SymbolIdentityDigest>,
@@ -1776,7 +1756,6 @@ impl PartitionedSegmentEncoderV1 {
             .collect::<Result<HashMap<_, _>, _>>()?;
         let mut policy = FileSegmentEncodePolicyV1 {
             generation_id: generation_id.as_str(),
-            snapshot_digest,
             file_occurrence_id: file_occurrence_id.as_str(),
             occurrence_identities,
             identity_keys,
@@ -1900,7 +1879,6 @@ fn verify_segment_identity(
 pub(super) fn decode_file_segment(
     descriptor: &PartitionedFileSegmentDescriptorV1,
     generation_id: &CodeGenerationId,
-    snapshot_digest: &ManifestDigest,
     scope: &FileScopeIdentityV1,
     bytes: &[u8],
     restored: &mut Vec<u8>,
@@ -1918,14 +1896,7 @@ pub(super) fn decode_file_segment(
     }?;
     {
         let _span = tracing::trace_span!("code_index.restore.segment_decode").entered();
-        decode_verified_file_segment(
-            descriptor,
-            generation_id,
-            snapshot_digest,
-            scope,
-            bytes,
-            restored,
-        )
+        decode_verified_file_segment(descriptor, generation_id, scope, bytes, restored)
     }
 }
 
@@ -2309,7 +2280,6 @@ fn decode_file_evidence(
 fn decode_verified_file_segment(
     descriptor: &PartitionedFileSegmentDescriptorV1,
     generation_id: &CodeGenerationId,
-    snapshot_digest: &ManifestDigest,
     scope: &FileScopeIdentityV1,
     bytes: &[u8],
     restored: &mut Vec<u8>,
@@ -2337,7 +2307,6 @@ fn decode_verified_file_segment(
         bind_symbol_occurrences(&descriptor.file_occurrence_id, &segment.symbol_identities)?;
     let mut policy = FileSegmentDecodePolicyV1 {
         generation_id: generation_id.as_str(),
-        snapshot_digest: snapshot_digest.as_str(),
         file_occurrence_id: descriptor.file_occurrence_id.as_str(),
         symbol_occurrences: &symbol_occurrences,
     };
@@ -2377,11 +2346,6 @@ fn decode_verified_file_segment(
             file.artifacts.edges.sort_by(|left, right| {
                 crate::chunks::canonical_edge_key(left)
                     .cmp(&crate::chunks::canonical_edge_key(right))
-            });
-            file.artifacts.clone_bodies.sort_by(|left, right| {
-                left.occurrence
-                    .symbol_occurrence_id
-                    .cmp(&right.occurrence.symbol_occurrence_id)
             });
             file.artifacts.unresolved_references.sort();
         }
@@ -2743,26 +2707,18 @@ fn decode_segment_window(
     descriptors: &[PartitionedFileSegmentDescriptorV1],
     segments: &[Vec<u8>],
     generation_id: &CodeGenerationId,
-    snapshot_digest: &ManifestDigest,
     scope: &FileScopeIdentityV1,
 ) -> Result<Vec<PersistedFileGenerationArtifactsV1>, CodeIndexProductionErrorV1> {
     let window = descriptors.iter().zip(segments).collect::<Vec<_>>();
     collect_bounded_ordered(&window, |(descriptor, segment)| {
         let mut restored = Vec::new();
-        decode_file_segment(
-            descriptor,
-            generation_id,
-            snapshot_digest,
-            scope,
-            segment,
-            &mut restored,
-        )
+        decode_file_segment(descriptor, generation_id, scope, segment, &mut restored)
     })
 }
 
 /// The key of the pages a generation's segment roster decodes to: every
-/// input a page restore reads besides the generation and snapshot markers,
-/// which are provenance. Worktrees and generations sealing identical content
+/// input a page restore reads besides the generation marker,
+/// which records provenance. Worktrees and generations sealing identical content
 /// share it.
 fn decoded_content_digest(
     scope: &FileScopeIdentityV1,
@@ -2819,7 +2775,6 @@ fn decode_file_pages(
             &pending[..read],
             &buffers[..read],
             &generation.manifest.generation_id,
-            &generation.manifest.snapshot_digest,
             scope,
         )?);
     }
@@ -3941,7 +3896,6 @@ mod tests {
                     }
                     IdentityFieldV1::Other
                     | IdentityFieldV1::Generation
-                    | IdentityFieldV1::SnapshotDigest
                     | IdentityFieldV1::FileOccurrence => {}
                 },
                 Value::Array(values) => {
@@ -4237,7 +4191,6 @@ mod tests {
             .encode_serialized_file_segment(
                 FILE_SEGMENT_FORMAT_REVISION,
                 &CodeGenerationId::new(FIXTURE_GENERATION).expect("fixture generation identity"),
-                None,
                 FileOccurrenceId::new(FIXTURE_FILE).expect("fixture file identity"),
                 7,
                 &occurrence_identities,
@@ -4325,7 +4278,6 @@ mod tests {
     fn streaming_file_segment_decode_refuses_an_unknown_symbol_key() {
         let mut policy = FileSegmentDecodePolicyV1 {
             generation_id: FIXTURE_GENERATION,
-            snapshot_digest: "sha256:fixture",
             file_occurrence_id: FIXTURE_FILE,
             symbol_occurrences: &[],
         };

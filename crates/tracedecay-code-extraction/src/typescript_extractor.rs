@@ -2186,7 +2186,6 @@ impl TypeScriptExtractor {
                 duration_ms: start.elapsed().as_millis() as u64,
             },
             imports: state.imports,
-            clone_bodies: Vec::new(),
             schema_evidence: None,
             callable_arities: Vec::new(),
             go_method_sets: Vec::new(),
@@ -2218,7 +2217,7 @@ impl crate::LanguageExtractor for TypeScriptExtractor {
     fn extract_declarations(&self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
         let extension = file_path.rsplit('.').next().unwrap_or("ts");
         let Ok(tree) = Self::parse_source(source, extension) else {
-            return self.extract_document(file_path, source, false);
+            return self.extract_artifact(file_path, source);
         };
         let start = Instant::now();
         let scope = crate::parsed_extraction::ParsedExtractionScope::FullDocument;
@@ -2256,7 +2255,6 @@ run(schema);
         let full = TypeScriptExtractor.extract_artifact("a.ts", source);
         let calls = |artifact: &ExtractionArtifactV1| artifact.result.unresolved_refs.len();
         assert!(calls(&walked) < calls(&full));
-        assert!(walked.clone_bodies.is_empty() && !full.clone_bodies.is_empty());
         let mut walked = names(walked);
         walked.sort_by(|a, b| (a.2, &a.1).cmp(&(b.2, &b.1)));
         let mut full = names(full);
