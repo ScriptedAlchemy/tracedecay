@@ -18,12 +18,38 @@ import { openStandaloneQueries as openQueries } from '../../standalone.mjs';
 import { nativeAddon } from '../engineResources.mjs';
 
 type StandaloneReader = {
+  readonly checkoutId: string;
   worldPlaces(input: unknown): Effect.Effect<unknown, unknown>;
   worldGraph(input: unknown): Effect.Effect<unknown, unknown>;
   survey(input: unknown): Effect.Effect<typeof StandaloneSurvey.Type, { reason: string }>;
 };
-const openStandaloneQueries = openQueries as unknown as
-  (options: { root: string }) => Effect.Effect<StandaloneReader, unknown, Scope.Scope>;
+const isStandaloneReader = (value: unknown): value is StandaloneReader =>
+  typeof value === 'object' && value !== null &&
+  'checkoutId' in value && typeof value.checkoutId === 'string' &&
+  'worldPlaces' in value && typeof value.worldPlaces === 'function' &&
+  'worldGraph' in value && typeof value.worldGraph === 'function' &&
+  'survey' in value && typeof value.survey === 'function';
+const openStandaloneQueries = (options: { root: string }): Effect.Effect<StandaloneReader, unknown, Scope.Scope> => {
+  assert.ok(typeof openQueries === 'function');
+  const opened = openQueries(options);
+  assert.ok(Effect.isEffect(opened));
+  return Effect.map(opened, value => {
+    assert.ok(isStandaloneReader(value), 'expected a standalone reader');
+    return value;
+  }) as Effect.Effect<StandaloneReader, unknown, Scope.Scope>;
+};
+type DashboardMethods = {
+  readonly places: (input: unknown) => Effect.Effect<typeof Places.Type, DashboardProjectError>;
+  readonly file: (input: unknown) => Effect.Effect<{ state: 'source' | 'boundary' | 'unsupported' }, DashboardProjectError>;
+};
+const isDashboardMethods = (value: unknown): value is DashboardMethods =>
+  typeof value === 'object' && value !== null &&
+  'places' in value && typeof value.places === 'function' &&
+  'file' in value && typeof value.file === 'function';
+const dashboardMethods = (value: unknown): DashboardMethods => {
+  assert.ok(isDashboardMethods(value), 'expected dashboard place and file methods');
+  return value;
+};
 
 const text = 'export function alpha() { return 1; }\nexport const beta = 2;\n';
 const digest = createHash('sha256').update(text).digest('hex');
@@ -172,9 +198,8 @@ test.skipIf(process.platform === 'win32')('a dashboard names a timeout in its ow
       const reader = yield* openStandaloneQueries({ root });
       const reads: unknown[] = [];
       const counted = { ...reader, worldPlaces: (input: unknown) => { reads.push(input); return reader.worldPlaces(input); } };
-      const methods = dashboardProjectMethods(projects, (_root: unknown, use: (reader: StandaloneReader) => unknown) => use(counted),
-        <A>(operation: A) => operation, () => new Error('invalid'), undefined) as unknown as
-        Record<'places' | 'file', (input: unknown) => Effect.Effect<{ state: string }, DashboardProjectError>>;
+      const methods = dashboardMethods(dashboardProjectMethods(projects, (_root: unknown, use: (reader: StandaloneReader) => unknown) => use(counted),
+        <A>(operation: A) => operation, () => new Error('invalid'), undefined));
       const { projectId, checkoutId } = projects.main;
       const address = { projectId, checkoutId };
       assert.deepEqual(yield* held(methods.places({ ...address, head, ...span })), { ...timedOut, ...address });
