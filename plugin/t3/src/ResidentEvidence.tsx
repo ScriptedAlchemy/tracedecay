@@ -20,10 +20,10 @@ const failureText: Record<ReadFailure, string> = {
 };
 const runText: Record<Exclude<RunExpansion['state'], 'ready'>, string> = {
   ...failureText,
-  disabled: 'Summaries are off for that thread. Nothing was generated.',
-  stale: 'The saved summary or its sources changed. It is hidden.',
-  unverified: 'The summary did not match this run and thread. It is hidden.',
-  unavailable: 'No verified summary is available for this run.',
+  'not-found': 'This run has no summary. Nothing was generated.',
+  'source-changed': 'A message of this run changed or is gone. The summary is hidden.',
+  unverified: 'The summary did not match this thread. It is hidden.',
+  unavailable: 'The summary could not be read.',
 };
 
 const sourceLabel = (source: ResidentSource) => source.via === 'thread' ? 'this thread' : 'delegated thread';
@@ -62,9 +62,9 @@ function RunSummary({ client, scope, edit, stale }: {
     </div>
     {typeof expansion === 'object' && expansion.state === 'ready' &&
       <section aria-label={`Summary of run ${run.id}`}>
-        <ol>{expansion.summary.summary.statements.map(({ text }, index) => <li key={index}>{text}</li>)}</ol>
-        {expansion.summary.excerpts.map(({ key, text }) => <blockquote key={key}>{text}</blockquote>)}
-        {expansion.summary.truncated && <p className="td-resident-note">Some cited text was shortened or omitted.</p>}
+        <ol>{expansion.summary.statements.map(({ text }, index) => <li key={index}>{text}</li>)}</ol>
+        {expansion.summary.originals.map(({ source, text }) => <blockquote key={source}>{text}</blockquote>)}
+        {expansion.summary.next && <p className="td-resident-note">Some cited text was shortened or omitted.</p>}
         <p className="td-resident-note">A run summary describes the whole run, not this edit alone.</p>
       </section>}
   </>;

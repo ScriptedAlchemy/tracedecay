@@ -16,7 +16,8 @@ import { FileRelationships } from './FileRelationships.tsx';
 import { ThreadLoom } from './loom/ThreadLoom.tsx';
 import type { ProjectSnapshot } from './loom/project.ts';
 import { ImpactPanel } from './ImpactPanel.tsx';
-import { SummaryPanel } from './SummaryPanel.tsx';
+import { ProjectSummaries } from './ProjectSummaries.tsx';
+import { SummarySettings } from './SummarySettings.tsx';
 import { ProjectNavigation, useProjectsSettling, useProjectTravel } from './ProjectNavigation.tsx';
 import { sourceOwner, squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
@@ -415,7 +416,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
     <summary>Tools</summary>
     <div className="td-world-tools-content">
       {canInspect && <ImpactPanel scope={workspace.scope} actions={workspace.actions} inspectFile={inspect} work={current?.work ?? []} />}
-      {canInspect && <SummaryPanel scope={workspace.scope} activity={workspace.activity} />}
+      {canInspect && <ProjectSummaries scope={workspace.scope} />}
       {canInspect && <FactsPanel scope={workspace.scope} />}
       <AdoptedPanel scope={workspace.scope} activity={workspace.activity} />
       {canInspect && !notice && compaction && <p role="status" className="td-world-compaction">
@@ -591,6 +592,7 @@ export const uiPlugin = {
     { kind: 'workspace.panel', localId: 'agents', Component: Panel, followActiveThread: true },
     { kind: 'view.contribution', surface: 'file.preview.actions', localId: 'file-relationships', Component: FileRelationships },
     projectPage,
+    { kind: 'settings.page', localId: 'summaries', Component: SummarySettings },
     backgroundConsumerSearchSource,
     { localId: 'background-context', kind: 'composer.context.codec', codec: backgroundComposerCodec },
   ],

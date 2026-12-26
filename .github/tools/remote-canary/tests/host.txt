@@ -1,3 +1,4 @@
+plugin/t3/test/archivedLandHost.test.mjs
 plugin/t3/test/checkoutIdentity.test.mjs
 plugin/t3/test/citationHost.test.mjs
 plugin/t3/test/compactionHost.test.mjs
@@ -9,13 +10,13 @@ plugin/t3/test/hostDelegation.test.mjs
 plugin/t3/test/hostEditLineage.test.mjs
 plugin/t3/test/leftoverAnswers.test.mjs
 plugin/t3/test/modelReviewHost.test.mjs
-plugin/t3/test/archivedLandHost.test.mjs
 plugin/t3/test/projectLand.test.mjs
 plugin/t3/test/projectMapHost.test.mjs
 plugin/t3/test/projectMembersHost.test.mjs
+plugin/t3/test/projectSummaries.test.mjs
 plugin/t3/test/providerAccounting.test.mjs
 plugin/t3/test/providerTransferReplay.test.mjs
 plugin/t3/test/reproducibleBuild.test.mjs
-plugin/t3/test/squad.test.mjs
 plugin/t3/test/sdk.test.mjs
+plugin/t3/test/squad.test.mjs
 plugin/t3/test/twoMachinesAgent.test.mjs

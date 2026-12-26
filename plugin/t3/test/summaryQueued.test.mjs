@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
 import * as Effect from 'effect/Effect';
 import * as SecureRandom from 'effect/crypto/SecureRandom';
-import { readRunSources, readSummaryRun } from '../src/lcm/hostedEvidence.ts';
+import { readRunSources, readSummaryRun } from '../src/lcm/turnEvidence.ts';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
 
 test('a queued turn completed by T3 cites exactly the user message that started it',
@@ -38,7 +38,7 @@ test('a queued turn completed by T3 cites exactly the user message that started 
       }).pipe(Effect.provideService(FeatureEvidence, evidence));
     }), host.infrastructure);
     assert.ok(result);
-    assert.deepEqual(result.sources.filter(source => source.citation.role === 'user')
+    assert.deepEqual(result.filter(source => source.citation.role === 'user')
       .map(source => [source.citation.messageId, source.text]), [[turn.userMessageId, queued.text]]);
-    assert.equal(result.sources.at(-1).citation.role, 'assistant');
+    assert.equal(result.at(-1).citation.role, 'assistant');
   });

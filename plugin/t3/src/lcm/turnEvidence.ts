@@ -11,8 +11,8 @@ import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { isRetainableMessage } from '../core/messageText.ts';
-import type { SummaryCitation } from './hostedDefinition.ts';
-import { workLedger } from './hostedWork.ts';
+import { type RecordReader, recordReader } from '../recordReader.ts';
+import type { SummaryCitation } from './projectDefinition.ts';
 
 const maxRows = 512;
 const maxPages = 32;
@@ -26,7 +26,6 @@ const decodeThread = recordDecoder(OrchestrationV2AppThreadJson);
 const decodeMessage = recordDecoder(OrchestrationV2ConversationMessageJson);
 const decodeItem = recordDecoder(OrchestrationV2TurnItemJson);
 const itemHeader = Schema.is(Schema.Struct({ type: Schema.String }));
-const toolTypes = new Set(['command_execution', 'file_change', 'file_search', 'web_search', 'todo_list', 'proposed_plan']);
 const parseError = () => new FeatureEvidenceError({ reason: 'internal' });
 const evidenceLimit = () => new FeatureEvidenceError({ reason: 'invalid-input' });
 const stale = () => new FeatureEvidenceError({ reason: 'stale' });
@@ -35,27 +34,18 @@ type Message = typeof OrchestrationV2ConversationMessageJson.Type;
 type Item = typeof OrchestrationV2TurnItemJson.Type;
 type MessageItem = Extract<Item, { type: 'user_message' | 'assistant_message' }>;
 export type Source = { readonly citation: typeof SummaryCitation.Type; readonly text: string };
-type MessageCitation = Exclude<Source['citation'], { role: 'tool' }>;
-type Provenance<T = MessageCitation> = T extends MessageCitation ? Pick<T, 'role' | 'provenance' | 'senderThreadId'> : never;
+type Provenance<T = Source['citation']> = T extends Source['citation'] ? Pick<T, Extract<keyof T, 'role' | 'provenance' | 'senderThreadId'>> : never;
 type Row = FeatureEvidencePage['items'][number];
 
 export const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 type CitationFields<T = Source['citation']> = T extends Source['citation'] ? Omit<T, 'key'> : never;
 export const citationKey = (source: CitationFields) => {
-  const { messageId, itemId, runId, nodeId, ordinal, role, provenance, digest: textDigest, start, end, senderThreadId } = source;
-  return digest([messageId, itemId, runId, nodeId, ordinal, role, provenance, textDigest, start, end,
-    ...(senderThreadId === undefined ? [] : [senderThreadId]), ...(source.role === 'tool' ? [source.itemType] : [])]);
+  const { messageId, itemId, runId, nodeId, ordinal, role, provenance, digest: textDigest, end } = source;
+  return digest([messageId, itemId, runId, nodeId, ordinal, role, provenance, textDigest, end,
+    ...(source.role === 'agent' ? [source.senderThreadId] : [])]);
 };
-function sourceOf(fields: Omit<CitationFields, 'digest' | 'start' | 'end'>, text: string): Source {
-  const cited = { ...fields, digest: digest(text), start: 0, end: text.length } as CitationFields;
-  return { citation: { key: citationKey(cited), ...cited } as Source['citation'], text };
-}
 export const scopeKey = ({ environmentId, projectId, threadId }: PluginOperationScope) =>
   digest([environmentId, projectId, threadId]);
-type Origin = Pick<FeatureEvidenceWorkspace, 'workspaceRoot' | 'worktreePath' | 'branch'>;
-export const checkoutKey = ({ workspaceRoot, cwd, worktreePath, branch }: Origin & { readonly cwd: string }) =>
-  digest([workspaceRoot, cwd, worktreePath, branch]);
-
 export const workspaceFor = Effect.fn('TraceDecay.summaryWorkspaceFor')(function* (scope: PluginOperationScope) {
   const evidence = yield* FeatureEvidence;
   const workspace = yield* evidence.readWorkspace;
@@ -66,8 +56,16 @@ export const workspaceFor = Effect.fn('TraceDecay.summaryWorkspaceFor')(function
   }
   return workspace;
 });
-export const sameWorkspace = (left: FeatureEvidenceWorkspace, right: FeatureEvidenceWorkspace) =>
-  left.revision === right.revision && checkoutKey(left) === checkoutKey(right);
+export const readWhole = Effect.fn('TraceDecay.readWholeRecord')(function* (reader: RecordReader, id: string) {
+  let json = '';
+  for (let offset: number | null = 0; offset !== null;) {
+    const part: Effect.Success<ReturnType<RecordReader['read']>> = yield* reader.read(id, offset, 8_192);
+    if (part.revision !== reader.revision || (part.nextOffset !== null && part.nextOffset <= offset)) return yield* parseError();
+    json += part.json;
+    offset = part.nextOffset;
+  }
+  return json;
+});
 
 const readRows = Effect.fn('TraceDecay.summaryRows')(function* (
   kind: 'message' | 'turn-item', runId: RunId, revision: string,
@@ -110,7 +108,7 @@ function headerOf(json: string) {
 }
 
 const readRecord = Effect.fn('TraceDecay.summaryEvidenceRecord')(function* (
-  kind: 'thread' | 'run' | 'message' | 'turn-item', id: string, revision: string, expectedCharacters?: number, includeTools = false,
+  kind: 'thread' | 'run' | 'message' | 'turn-item', id: string, revision: string, expectedCharacters?: number,
 ) {
   const evidence = yield* FeatureEvidence;
   const chunks: string[] = [];
@@ -133,8 +131,7 @@ const readRecord = Effect.fn('TraceDecay.summaryEvidenceRecord')(function* (
     if (kind === 'turn-item' && header === undefined && (offset === 0 || complete)) {
       header = headerOf(complete ? chunks.join('') : part.json);
       // Only a message is read past its header. Any other item is known by the fields before its body.
-      if (header !== undefined && header.type !== 'user_message' && header.type !== 'assistant_message' &&
-          !(includeTools && toolTypes.has(header.type) && characters <= maxRecordCharacters)) return { header };
+      if (header !== undefined && header.type !== 'user_message' && header.type !== 'assistant_message') return null;
     }
     if (characters > maxRecordCharacters) return yield* evidenceLimit();
     if (kind === 'turn-item' && complete && header === undefined) return yield* parseError();
@@ -145,10 +142,9 @@ const readRecord = Effect.fn('TraceDecay.summaryEvidenceRecord')(function* (
 });
 
 const readJson = Effect.fn('TraceDecay.summaryEvidenceJson')(function* (
-  kind: 'thread' | 'run' | 'message', id: string, revision: string, characters?: number,
+  kind: 'thread' | 'run', id: string, revision: string, characters?: number,
 ) {
-  const json = yield* readRecord(kind, id, revision, characters);
-  return typeof json === 'string' ? json : yield* parseError();
+  return (yield* readRecord(kind, id, revision, characters)) ?? (yield* parseError());
 });
 
 function compatibleMessage(message: Message, item: MessageItem, row: Row, startsRun: boolean, delegatedParent?: string): Provenance | undefined {
@@ -184,15 +180,6 @@ function compatibleMessage(message: Message, item: MessageItem, row: Row, starts
       message.senderThreadId === delegatedParent) return { role: 'agent', provenance: 'delegated-mcp', senderThreadId: message.senderThreadId };
 }
 
-// Commentary is the provider's narration between tool calls. A partial answer carries part
-// of the reply itself, so leaving it out is a gap a handoff may not paper over.
-function isProgress(item: MessageItem, { message }: Row) {
-  return item.type === 'assistant_message' && item.phase === 'commentary' && item.delivery === undefined &&
-    item.status === 'completed' && !item.streaming && item.parentItemId === null && item.deferredWork === undefined &&
-    !item.attachments?.length && message?.role === 'assistant' && message.createdBy === 'agent' &&
-    message.creationSource === 'provider' && message.senderThreadId === undefined && message.linkedSender === undefined;
-}
-
 export const readSummaryRun = Effect.fn('TraceDecay.summaryRun')(function* (
   { scope, revision }: FeatureEvidenceWorkspace, runId: RunId,
 ) {
@@ -200,60 +187,6 @@ export const readSummaryRun = Effect.fn('TraceDecay.summaryRun')(function* (
   if (run.id !== runId || run.threadId !== scope.threadId) return yield* parseError();
   return run;
 });
-
-// Older publications can outlive the recent history pointers. Only an
-// explicit lookup by turn number pays the cost of resolving an older id.
-export const findSummaryTurn = Effect.fn('TraceDecay.findSummaryTurn')(function* (workspace: FeatureEvidenceWorkspace, ordinal: number) {
-  const evidence = yield* FeatureEvidence;
-  const { revision } = workspace;
-  let cursor: string | undefined;
-  const cursors = new Set<string>();
-  for (;;) {
-    const page: FeatureEvidencePage = yield* evidence.query({ kind: 'run', revision, limit: 100, ...(cursor && { cursor }) });
-    if (page.revision !== revision) return yield* stale();
-    for (const item of page.items) {
-      const run = yield* readSummaryRun(workspace, item.id as RunId);
-      if (run.ordinal === ordinal) return run.id;
-    }
-    if (page.completeness === 'complete' && page.nextCursor === null) return null;
-    if (page.completeness !== 'more' || !page.nextCursor || cursors.has(page.nextCursor)) return yield* parseError();
-    cursor = page.nextCursor;
-    cursors.add(cursor);
-  }
-});
-
-function publicToolEvidence(item: Item) {
-  if ((item.status !== 'completed' && item.status !== 'failed') || item.completedAt === null ||
-      item.parentItemId !== null || item.deferredWork !== undefined || item.toolNonExecutionKind !== undefined) return null;
-  let body;
-  switch (item.type) {
-    case 'command_execution':
-      if (item.outputOmitted || item.monitor || item.completionWake) return null;
-      body = { input: item.input, output: item.output, exitCode: item.exitCode, outputIndicatesFailure: item.outputIndicatesFailure };
-      break;
-    case 'file_change':
-      body = { fileName: item.fileName, additions: item.additions, deletions: item.deletions,
-        diffStr: item.diffStr, oldStr: item.oldStr, newStr: item.newStr, changes: item.changes };
-      break;
-    case 'file_search': body = { pattern: item.pattern, results: item.results }; break;
-    case 'web_search': body = { patterns: item.patterns, results: item.results }; break;
-    case 'todo_list': body = { steps: item.steps, explanation: item.explanation }; break;
-    case 'proposed_plan':
-      if (item.streaming) return null;
-      body = { markdown: item.markdown };
-      break;
-    default: return null;
-  }
-  // The digest covers the public payload and status, not native references or
-  // private reasoning. Redacted/omitted and oversized evidence is never covered.
-  const plain = (value: unknown): boolean => typeof value === 'string'
-    ? value === '' || isRetainableMessage(value)
-    : Array.isArray(value) ? value.every(plain)
-    : value !== null && typeof value === 'object' ? Object.values(value).every(plain) : true;
-  if (!plain(body)) return null;
-  const text = JSON.stringify({ type: item.type, status: item.status, ...body });
-  return isRetainableMessage(text) ? { type: item.type, text } : null;
-}
 
 /** What the thread is doing. `working`: a run writes to it, so T3 would refuse a request, and T3 records the
  * end of that run even after a crash. `pending`: a run waits for an approval, or a queued one has not
@@ -285,8 +218,9 @@ export const threadActivity = Effect.fn('TraceDecay.threadActivity')(function* (
   return 'pending' as const;
 });
 
+/** The messages of a finished turn that a summary may cite, in order. Null without a verified exchange. */
 export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function* (
-  { scope, revision }: FeatureEvidenceWorkspace, run: Effect.Success<ReturnType<typeof readSummaryRun>>, includeTools = false,
+  { scope, revision }: FeatureEvidenceWorkspace, run: Effect.Success<ReturnType<typeof readSummaryRun>>,
 ) {
   if (run.status !== 'completed' || run.completedAt === null || run.startedAt === null) return null;
   const runId = run.id;
@@ -304,77 +238,46 @@ export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function
     delegatedParent = start.senderThreadId;
   }
   const items = new Map<string, MessageItem>();
-  const messageIds = new Set(messageRows.map(row => row.id));
-  const work = workLedger(run);
-  const sources: Source[] = [];
-  let otherItems = 0;
   let characters = 0;
   for (const row of itemRows) {
-    const json = yield* readRecord('turn-item', row.id, revision, row.characters, includeTools);
-    if (typeof json !== 'string') {
-      // T3 records a checkpoint after the run settles. Counting it would retire every summary
-      // published before the capture finished.
-      if (work.item(json.header, row.id)) otherItems++;
-      continue;
-    }
+    // A tool call, its output and the model's reasoning are never read past the fields that name their type.
+    const json = yield* readRecord('turn-item', row.id, revision, row.characters);
+    if (json === null) continue;
     characters += row.characters;
     if (characters > maxRunEvidenceCharacters) return yield* evidenceLimit();
     const item = yield* decodeItem(json).pipe(Effect.mapError(parseError));
-    if (item.id !== row.id || item.runId !== runId || item.threadId !== scope.threadId) return yield* parseError();
-    if (item.type !== 'user_message' && item.type !== 'assistant_message') {
-      if (work.item(item, row.id)) otherItems++;
-      if (!includeTools || !toolTypes.has(item.type) || item.ordinal === undefined) continue;
-      const body = publicToolEvidence(item);
-      if (body === null) continue;
-      const fields = { itemId: item.id, runId, nodeId: item.nodeId, ordinal: item.ordinal,
-        role: 'tool' as const, provenance: 'provider' as const, itemType: body.type };
-      sources.push(sourceOf(fields, body.text));
-      continue;
-    }
-    if (items.has(item.messageId)) return yield* parseError();
-    if (!messageIds.has(item.messageId)) {
-      otherItems++;
-      work.refuse();
-    }
+    if (item.id !== row.id || item.runId !== runId || item.threadId !== scope.threadId ||
+        (item.type !== 'user_message' && item.type !== 'assistant_message') || items.has(item.messageId)) return yield* parseError();
     items.set(item.messageId, item);
   }
-  let excludedMessages = 0;
-  for (const row of messageRows) {
+  const eligible = messageRows.flatMap(row => {
     const item = items.get(row.id);
+    return !item || (item.type === 'assistant_message' && (item.delivery !== undefined ||
+      (item.phase !== undefined && item.phase !== 'final_answer'))) ? [] : [{ row, item }];
+  });
+  characters += eligible.reduce((sum, { row }) => sum + row.characters, 0);
+  if (characters > maxRunEvidenceCharacters || eligible.some(({ row }) => row.characters > maxRecordCharacters)) return yield* evidenceLimit();
+  const messages = recordReader(yield* FeatureEvidence, 'message', revision);
+  messages.want(eligible.map(({ row }) => row.id));
+  const sources: Source[] = [];
+  for (const { row, item } of eligible) {
+    const message = yield* decodeMessage(yield* readWhole(messages, row.id)).pipe(Effect.mapError(parseError));
     if (row.message?.threadId !== scope.threadId) return yield* parseError();
-    if (!item || (item.type === 'assistant_message' && (item.delivery !== undefined ||
-        (item.phase !== undefined && item.phase !== 'final_answer')))) {
-      if (row.id === run.userMessageId) return null;
-      excludedMessages++;
-      if (item && isProgress(item, row)) work.progress();
-      else work.refuse();
-      continue;
-    }
-    characters += row.characters;
-    if (characters > maxRunEvidenceCharacters) return yield* evidenceLimit();
-    const message = yield* decodeMessage(yield* readJson('message', row.id, revision, row.characters)).pipe(Effect.mapError(parseError));
     const provenance = compatibleMessage(message, item, row, row.id === run.userMessageId, delegatedParent);
     if (!provenance) {
       if (row.id === run.userMessageId) return null;
-      excludedMessages++;
-      work.refuse();
       continue;
     }
-    // A citation's digest and offsets must refer to the same unchanged host text.
+    // A citation's digest and end must refer to the same unchanged host text.
     const { text } = message;
     if (!isRetainableMessage(text)) return null;
-    const fields = {
-      messageId: message.id, itemId: item.id, runId, nodeId: message.nodeId, ordinal: item.ordinal,
-      ...provenance,
-    };
-    sources.push(sourceOf(fields, text));
+    const cited = { messageId: message.id, itemId: item.id, runId, nodeId: message.nodeId, ordinal: item.ordinal,
+      ...provenance, digest: digest(text), end: text.length } as CitationFields;
+    sources.push({ citation: { key: citationKey(cited), ...cited } as Source['citation'], text });
   }
-  const finalAnswer = sources.reduce((ordinal, { citation }) =>
-    citation.role === 'assistant' ? Math.max(ordinal, citation.ordinal) : ordinal, -1);
-  const ordered = sources.filter(({ citation }) => citation.role !== 'tool' || citation.ordinal < finalAnswer);
-  ordered.sort((a, b) => a.citation.ordinal - b.citation.ordinal);
-  if (ordered[0]?.citation.messageId !== run.userMessageId || ordered[0].citation.role === 'assistant' ||
-      ordered.at(-1)?.citation.role !== 'assistant' ||
-      ordered.some(({ citation }, index) => index > 0 && citation.ordinal === ordered[index - 1]?.citation.ordinal)) return null;
-  return { sources: ordered, excludedMessages, otherItems, work: work.result() };
+  sources.sort((a, b) => a.citation.ordinal - b.citation.ordinal);
+  if (sources[0]?.citation.messageId !== run.userMessageId || sources[0].citation.role === 'assistant' ||
+      sources.at(-1)?.citation.role !== 'assistant' ||
+      sources.some(({ citation }, index) => index > 0 && citation.ordinal === sources[index - 1]?.citation.ordinal)) return null;
+  return sources;
 });

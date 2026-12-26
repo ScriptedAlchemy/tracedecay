@@ -4,7 +4,7 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import type { Actor } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { readDelegation } from './delegation/expand.ts';
-import { hostedSummaryHistoryDefinition } from './lcm/hostedDefinition.ts';
+import { readProjectSummary } from './lcm/projectDefinition.ts';
 import { CodeLineageInput, CodeLineageResult, readCodeLineage, type LineageSymbol } from './lineage/definition.ts';
 import { identity } from './schema.ts';
 
@@ -12,8 +12,7 @@ export type ResidentScope = WorkspacePanelProps['scope'];
 type Lineage = typeof CodeLineageResult.Type;
 type Edit = Lineage['edits'][number];
 type HunkState = Edit['hunks'][number]['state'];
-type HistoryReply = typeof hostedSummaryHistoryDefinition.output.Type;
-export type RunSummary = Extract<HistoryReply, { state: 'ready' }>;
+export type RunSummary = Extract<typeof readProjectSummary.output.Type, { state: 'ready' }>;
 
 /** Where a resident's recorded items can be read. `delegation` reads a local descendant through T3. */
 export interface ResidentSource {
@@ -120,20 +119,17 @@ function failure(result: { code: string; pluginError?: unknown }): ReadFailure {
 }
 
 async function invokeRead(
-  client: FeatureClient, scope: ResidentScope, source: ResidentSource,
-  read: 'lineage' | 'history', input: object, signal: AbortSignal,
+  client: FeatureClient, scope: ResidentScope, source: ResidentSource, input: CodeLineageInput, signal: AbortSignal,
 ): Promise<{ ok: true; value: unknown } | { ok: false; reason: ReadFailure }> {
   const readScope = operationScope(scope);
-  const operation = source.via === 'delegation' ? readDelegation : read === 'lineage' ? readCodeLineage : hostedSummaryHistoryDefinition;
+  const operation = source.via === 'delegation' ? readDelegation : readCodeLineage;
   const options = { scope: readScope, signal, deadlineMs: residentDeadlineMs };
   try {
     if (!client.availability(identity, operation, readScope).available) return { ok: false, reason: 'not-authorized' };
     const result = source.via === 'delegation'
       ? await client.invoke(identity, readDelegation,
-        { threadId: source.threadId, read, input } as typeof readDelegation.input.Type, options)
-      : read === 'lineage'
-        ? await client.invoke(identity, readCodeLineage, input as CodeLineageInput, options)
-        : await client.invoke(identity, hostedSummaryHistoryDefinition, input as typeof hostedSummaryHistoryDefinition.input.Type, options);
+        { threadId: source.threadId, read: 'lineage', input } as typeof readDelegation.input.Type, options)
+      : await client.invoke(identity, readCodeLineage, input, options);
     if (signal.aborted) return { ok: false, reason: 'cancelled' };
     return result.ok ? { ok: true, value: result.value } : { ok: false, reason: failure(result) };
   } catch {
@@ -142,7 +138,6 @@ async function invokeRead(
 }
 
 const decodeLineage = Schema.decodeUnknownResult(CodeLineageResult, { onExcessProperty: 'error' });
-const decodeHistory = Schema.decodeUnknownResult(hostedSummaryHistoryDefinition.output, { onExcessProperty: 'error' });
 
 export type LineageRead = { ok: true; source: ResidentSource; result: Lineage } | { ok: false; source: ResidentSource; reason: ReadFailure };
 
@@ -150,7 +145,7 @@ export type LineageRead = { ok: true; source: ResidentSource; result: Lineage } 
 export async function readResidentLineage(
   client: FeatureClient, scope: ResidentScope, source: ResidentSource, filePath: string, signal: AbortSignal,
 ): Promise<LineageRead> {
-  const reply = await invokeRead(client, scope, source, 'lineage', { filePath }, signal);
+  const reply = await invokeRead(client, scope, source, { filePath }, signal);
   if (!reply.ok) return { ok: false, source, reason: reply.reason };
   const decoded = decodeLineage(reply.value);
   if (Result.isFailure(decoded)) return { ok: false, source, reason: 'unavailable' };
@@ -247,28 +242,18 @@ export async function attribute(
 
 export type RunExpansion =
   | { state: 'ready'; summary: RunSummary }
-  | { state: 'disabled' | 'stale' | 'unverified' | ReadFailure };
+  | { state: 'not-found' | 'source-changed' | 'unverified' | ReadFailure };
 
-const sameScope = (a: { environmentId: string; projectId: string; threadId: string }, b: typeof a) =>
-  a.environmentId === b.environmentId && a.projectId === b.projectId && a.threadId === b.threadId;
-
-/** Expands the saved summary of the run that recorded an edit. This read never starts generation. */
+/** Reads the saved summary of the run that recorded an edit. This read never starts a model. */
 export async function expandRun(
   client: FeatureClient, scope: ResidentScope, source: ResidentSource, runId: string, signal: AbortSignal,
 ): Promise<RunExpansion> {
-  const reply = await invokeRead(client, scope, source, 'history', { runId, maxChars: runExcerptChars }, signal);
-  if (!reply.ok) return { state: reply.reason };
-  const decoded = decodeHistory(reply.value);
-  if (Result.isFailure(decoded)) return { state: 'unavailable' };
-  const value = decoded.success;
-  if (value.state === 'disabled' || value.state === 'stale' || value.state === 'unavailable') return { state: value.state };
-  if (value.state !== 'ready') return { state: 'unverified' };
-  const { summary, excerpts } = value;
-  const cited = new Set(summary.statements.flatMap(statement => statement.sourceKeys));
-  const listed = new Set(summary.sources.map(citation => citation.key));
-  if (summary.runId !== runId ||
-      !sameScope(summary.scope, { environmentId: scope.environmentId, projectId: scope.projectId, threadId: source.threadId }) ||
-      [...cited].some(key => !listed.has(key)) || excerpts.some(({ key }) => !cited.has(key)))
-    return { state: 'unverified' };
-  return { state: 'ready', summary: value };
+  const readScope = operationScope(scope);
+  if (!client.availability(identity, readProjectSummary, readScope).available) return { state: 'not-authorized' };
+  const input = { threadId: source.threadId, runId, source: 1, maxChars: runExcerptChars } as typeof readProjectSummary.input.Type;
+  const reply = await client.invoke(identity, readProjectSummary, input, { scope: readScope, signal, deadlineMs: residentDeadlineMs }).catch(() => undefined);
+  if (signal.aborted) return { state: 'cancelled' };
+  if (!reply?.ok) return { state: reply ? failure(reply) : 'unavailable' };
+  if (reply.value.state !== 'ready') return { state: reply.value.state };
+  return reply.value.threadId === source.threadId ? { state: 'ready', summary: reply.value } : { state: 'unverified' };
 }

@@ -1,0 +1,417 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { FeatureGenerationError } from '@t3tools/plugin-api/feature-generation';
+import { TextGenerationError } from '@t3tools/contracts';
+import * as DateTime from 'effect/DateTime';
+import * as Deferred from 'effect/Deferred';
+import * as Effect from 'effect/Effect';
+import * as Fiber from 'effect/Fiber';
+import { serverImports } from './fixtureHost.mjs';
+import { longAnswer, longQuestion, messagesOf, model, projectSummaryHost, scripted } from './projectSummaryFixture.mjs';
+
+const options = { skip: !process.env.T3_ROOT, timeout: 60_000 };
+const failing = code => request => request.beforeDispatch.pipe(Effect.andThen(Effect.fail(new TextGenerationError({
+  operation: 'generateFeature', detail: 'scripted failure', ...(code && { cause: new FeatureGenerationError({ code, retryable: false }) }),
+}))));
+const published = app => app.stored().filter(({ value }) => value.status === 'published').map(({ value }) => value.runId).sort();
+const record = (app, runId) => app.stored().find(({ value }) => value.runId === runId)?.value;
+const stopReason = app => Effect.map(app.settings, ({ settings }) => settings.stopped?.reason);
+
+test('nothing runs until the user turns summaries on: 100 changes read no thread and call no model', options, async t => {
+  const app = await projectSummaryHost(t, 'project-off');
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a', 'b');
+    assert.equal((yield* app.settings).settings, null, 'no choice is stored by an installation');
+    let tasks = 0;
+    for (let ordinal = 1; ordinal <= 25; ordinal++) for (const id of ['a', 'b']) {
+      yield* app.say(id, ordinal);
+      tasks += yield* app.settle;
+    }
+    // Each turn is two writes, so this is 100 changes. T3 wakes one task after each turn, as it did before.
+    assert.equal(tasks, 50);
+    assert.deepEqual(app.reads, []);
+    assert.deepEqual(app.requests, []);
+    assert.deepEqual(app.stored(), []);
+    // The same holds after summaries were on and are off again.
+    yield* app.on();
+    yield* app.off;
+    for (let ordinal = 26; ordinal <= 50; ordinal++) for (const id of ['a', 'b']) yield* app.say(id, ordinal);
+    yield* app.settle;
+    assert.deepEqual([app.reads, app.requests], [[], []]);
+    assert.deepEqual(yield* app.earlier('a'), { state: 'off' });
+  }));
+});
+
+test('turning summaries on needs a model and starts with new turns only', options, async t => {
+  const app = await projectSummaryHost(t, 'project-on');
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a', 'b');
+    for (const ordinal of [1, 2, 3]) yield* app.say('a', ordinal);
+    const refused = yield* Effect.exit(app.command(app.project, 'set-project-summaries', { enabled: true, hourlyLimit: 20 }));
+    assert.equal(refused._tag, 'Failure');
+    assert.equal((yield* app.settings).settings, null);
+
+    yield* app.on();
+    // T3 had not told the plugin about the three finished turns yet. They are still not new.
+    yield* app.settle;
+    assert.deepEqual([app.requests, published(app)], [[], []]);
+    yield* app.say('a', 4);
+    yield* app.settle;
+    assert.deepEqual(published(app), ['a-4']);
+    assert.equal(app.requests.length, 1);
+    assert.deepEqual(app.requests[0].modelSelection, model);
+    assert.deepEqual(messagesOf(app.requests[0]), [{ number: 1, role: 'user', text: longQuestion }, { number: 2, role: 'assistant', text: longAnswer }]);
+
+    // The amount is known before anything starts, and only the named turns run.
+    const earlier = yield* app.earlier('a');
+    assert.deepEqual([earlier.total, earlier.turns.map(({ ordinal }) => ordinal)], [3, [3, 2, 1]]);
+    assert.equal(app.requests.length, 1);
+    yield* app.summarizeEarlier('a', { ...earlier, turns: earlier.turns.slice(0, 2) });
+    yield* app.settle;
+    assert.deepEqual(published(app), ['a-2', 'a-3', 'a-4']);
+    assert.equal(app.requests.length, 3);
+    assert.equal((yield* app.earlier('a')).total, 1);
+    const stale = yield* Effect.exit(app.summarizeEarlier('a', { optIn: earlier.optIn + 1, turns: earlier.turns }));
+    assert.equal(stale._tag, 'Failure', 'a request made for an earlier choice is refused');
+
+    const { settings: _settings, models, ...status } = yield* app.settings;
+    assert.deepEqual(models.map(({ instanceId, model }) => ({ instanceId, model })), [model]);
+    assert.equal(typeof status.medianMs, 'number');
+    assert.deepEqual({ ...status, medianMs: 0 }, { state: 'ready', sentLastHour: 3, calls: 3, medianMs: 0, skipped: 0, saved: 3, orphans: [] });
+    // Only references are stored. The messages stay with T3.
+    assert.doesNotMatch(JSON.stringify(app.stored()), /Which store should/);
+  }));
+});
+
+test('on a T3 that cannot list models the settings say so', options, async t => {
+  const app = await projectSummaryHost(t, 'project-old', { models: false });
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a');
+    assert.deepEqual(yield* app.settings, { state: 'unsupported' });
+  }));
+});
+
+test('turning summaries off stops every request, including turns that wait', options, async t => {
+  const held = Deferred.makeUnsafe();
+  const release = Deferred.makeUnsafe();
+  const app = await projectSummaryHost(t, 'project-stop', { answer: request => request.beforeDispatch.pipe(
+    Effect.andThen(Deferred.succeed(held, undefined)), Effect.andThen(Deferred.await(release)), Effect.andThen(scripted()({ ...request, beforeDispatch: Effect.void }))) });
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a', 'b');
+    yield* app.on();
+    yield* app.say('a', 1);
+    yield* app.say('b', 1);
+    const worker = yield* Effect.forkChild(app.settle);
+    yield* Deferred.await(held);
+    yield* app.off;
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(worker);
+    yield* app.say('a', 2);
+    yield* app.settle;
+    assert.equal(app.requests.length, 1, 'the request that was already sent is the last one');
+    assert.equal((yield* app.settings).settings.enabled, false);
+    // Turning it on again does not bring back what waited.
+    yield* app.on();
+    yield* app.settle;
+    assert.equal(app.requests.length, 1);
+  }));
+});
+
+test('the hourly limit holds the rest back until the thread goes on', options, async t => {
+  const app = await projectSummaryHost(t, 'project-limit');
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a');
+    yield* app.on({ hourlyLimit: 2 });
+    for (const ordinal of [1, 2, 3, 4]) { yield* app.say('a', ordinal); yield* app.settle; }
+    assert.equal(app.requests.length, 2);
+    assert.deepEqual([(yield* app.settings).sentLastHour, yield* stopReason(app)], [2, undefined], 'a full hour is not a failure');
+    // The same model with a higher limit goes on with the turns that wait, after the next turn.
+    yield* app.on({ hourlyLimit: 10 });
+    assert.equal(yield* app.settle, 0);
+    yield* app.say('a', 5);
+    yield* app.settle;
+    assert.deepEqual(published(app), ['a-1', 'a-2', 'a-3', 'a-4', 'a-5']);
+    assert.equal(app.requests.length, 5);
+  }));
+});
+
+test('a restart continues a prepared turn once and never repeats a request that was sent', options, async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-summaries-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sent = Deferred.makeUnsafe();
+  // Each host.run is one server process: its stores are opened again from the same database.
+  const first = await projectSummaryHost(t, 'project-restart', { root, answer: request => request.beforeDispatch.pipe(
+    Effect.andThen(Deferred.succeed(sent, undefined)), Effect.andThen(Effect.never)) });
+  await first.run(Effect.gen(function* () {
+    yield* first.start('a', 'b');
+    yield* first.on();
+    yield* first.say('a', 1);
+    yield* Effect.forkChild(first.settle);
+    yield* Deferred.await(sent);
+    yield* first.say('b', 1);
+  }));
+  assert.equal(record(first, 'a-1').status, 'prepared');
+  assert.ok(record(first, 'a-1').sentBy, 'the request is on record before it is sent');
+
+  const second = await projectSummaryHost(t, 'project-restart', { root });
+  await second.run(Effect.gen(function* () {
+    yield* second.recover;
+    yield* second.settle;
+    assert.deepEqual(published(second), ['b-1'], 'the turn that finished before the restart is summarized');
+    assert.equal(second.requests.length, 1);
+    assert.deepEqual([record(second, 'a-1').status, record(second, 'a-1').reason], ['skipped', 'no-answer']);
+    assert.equal((yield* second.settings).skipped, 1);
+    yield* second.settle;
+    assert.equal(second.requests.length, 1);
+  }));
+});
+
+test('two workers never send two requests at once, and each turn is sent once', options, async t => {
+  let active = 0;
+  let most = 0;
+  const app = await projectSummaryHost(t, 'project-workers', { answer: request => request.beforeDispatch.pipe(
+    Effect.andThen(Effect.sync(() => { most = Math.max(most, ++active); })), Effect.andThen(Effect.sleep('150 millis')),
+    Effect.andThen(scripted()({ ...request, beforeDispatch: Effect.void })), Effect.ensuring(Effect.sync(() => { active--; }))) });
+  await app.run(Effect.gen(function* () {
+    const threads = ['a', 'b', 'c', 'd'];
+    yield* app.start(...threads);
+    yield* app.on();
+    for (const id of threads) yield* app.say(id, 1);
+    yield* Effect.all([app.settle, app.settle], { concurrency: 2 });
+    yield* app.settle;
+    assert.deepEqual(published(app), ['a-1', 'b-1', 'c-1', 'd-1']);
+    assert.equal(app.requests.length, 4);
+    assert.equal(most, 1);
+  }));
+});
+
+test('a deleted or archived thread gets no summary, and its saved text is withheld', options, async t => {
+  const app = await projectSummaryHost(t, 'project-ended');
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a', 'b', 'c');
+    yield* app.on();
+    for (const id of ['a', 'b', 'c']) yield* app.say(id, 1);
+    yield* app.settle;
+    const ids = Object.fromEntries((yield* app.search('c')).summaries.map(({ threadId, id }) => [threadId, id]));
+    assert.deepEqual(Object.keys(ids).sort(), ['a', 'b', 'c']);
+    yield* app.say('a', 2);
+    yield* app.say('b', 2);
+    yield* app.end('a', 'archived');
+    yield* app.end('b', 'deleted');
+    yield* app.settle;
+    assert.equal(app.requests.length, 3);
+    const { summaries, hidden } = yield* app.search('c');
+    assert.deepEqual([summaries.map(({ threadId }) => threadId), hidden], [['c'], 2]);
+    for (const id of ['a', 'b']) assert.deepEqual(yield* app.read('c', { id: ids[id] }), { state: 'source-changed' });
+    // Only the deleted thread's summary is offered for removal. An archived thread can come back.
+    const { orphans } = yield* app.settings;
+    assert.deepEqual(orphans, [ids.b]);
+    yield* app.command(app.project, 'delete-project-summaries', { ids: orphans });
+    assert.equal(record(app, 'b-1'), undefined);
+    assert.equal(record(app, 'a-1').status, 'published');
+    assert.deepEqual((yield* app.settings).orphans, []);
+  }));
+});
+
+test('a provider failure or a refusal by T3 stops everything until the user goes on', options, async t => {
+  const app = await projectSummaryHost(t, 'project-stops');
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a');
+    yield* app.on();
+    app.script.answer = failing();
+    yield* app.say('a', 1);
+    yield* app.settle;
+    assert.equal(yield* stopReason(app), 'model-failed');
+    yield* app.say('a', 2);
+    yield* app.settle;
+    assert.equal(app.requests.length, 1, 'nothing is sent after a stop');
+    assert.deepEqual(yield* app.earlier('a'), { state: 'off' });
+
+    app.script.answer = scripted();
+    yield* app.on();
+    yield* app.modelUse({ enabled: false });
+    yield* app.say('a', 3);
+    yield* app.settle;
+    assert.equal(yield* stopReason(app), 'model-use-off');
+    yield* app.modelUse({ enabled: true, dailyCallLimit: 1 });
+    yield* app.on();
+    yield* app.say('a', 4);
+    yield* app.settle;
+    assert.equal(yield* stopReason(app), 'daily-limit');
+    assert.deepEqual(published(app), []);
+    // A refused request was not sent, so its turns wait and go on with the next one.
+    yield* app.modelUse({ enabled: true, dailyCallLimit: 50 });
+    yield* app.on();
+    yield* app.say('a', 5);
+    yield* app.settle;
+    assert.deepEqual(published(app), ['a-3', 'a-4', 'a-5']);
+    assert.equal((yield* app.earlier('a')).total, 2, 'the failed turn and the one that ended during the stop can be asked for');
+
+    // A model that T3 no longer offers is never replaced by another one.
+    const current = yield* app.choice;
+    yield* app.on({ modelSelection: { ...current, model: 'gone' } });
+    const before = app.requests.length;
+    yield* app.say('a', 6);
+    yield* app.settle;
+    assert.equal(yield* stopReason(app), 'model-missing');
+    assert.equal(app.requests.length, before);
+  }));
+});
+
+test('a slow request is tried once more with half the text, then skipped, and three in a row stop everything', options, async t => {
+  const app = await projectSummaryHost(t, 'project-slow', { answer: failing('deadline') });
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a');
+    yield* app.on();
+    yield* app.say('a', 1);
+    yield* app.settle;
+    const [whole, half] = app.requests.map(request => messagesOf(request).map(({ text }) => text.length));
+    assert.equal(app.requests.length, 2);
+    assert.deepEqual(half, whole.map(length => Math.ceil(length / 2)));
+    assert.deepEqual([record(app, 'a-1').status, record(app, 'a-1').reason], ['skipped', 'too-slow']);
+    assert.deepEqual([(yield* app.settings).skipped, yield* stopReason(app)], [1, undefined]);
+
+    // A success in between starts the count again.
+    app.script.answer = scripted();
+    yield* app.say('a', 2);
+    yield* app.settle;
+    app.script.answer = failing('deadline');
+    for (const ordinal of [3, 4]) { yield* app.say('a', ordinal); yield* app.settle; }
+    assert.equal(yield* stopReason(app), undefined);
+    yield* app.say('a', 5);
+    yield* app.settle;
+    assert.equal(yield* stopReason(app), 'too-slow');
+    const sent = app.requests.length;
+    yield* app.say('a', 6);
+    yield* app.settle;
+    assert.equal(app.requests.length, sent);
+    assert.equal((yield* app.settings).calls, sent, 'every request is measured');
+  }));
+});
+
+test('unusable answers are skipped, and an answer may only cite messages it was given', options, async t => {
+  const answers = [{ statements: [] }, { statements: [{ text: 'Invented.', sources: [9] }] }, { nonsense: true }];
+  const app = await projectSummaryHost(t, 'project-answers', { answer: request => request.beforeDispatch.pipe(Effect.as(answers.shift())) });
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a');
+    yield* app.on();
+    for (const ordinal of [1, 2, 3]) { yield* app.say('a', ordinal); yield* app.settle; }
+    assert.deepEqual([published(app), yield* stopReason(app), app.requests.length], [[], 'bad-answers', 3]);
+  }));
+});
+
+test('agents in any thread search, list, read and expand to the original text', options, async t => {
+  const app = await projectSummaryHost(t, 'project-read');
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a', 'b');
+    yield* app.on();
+    const long = '🌱 The migration plan has many steps.\r\n'.repeat(400);
+    app.script.answer = scripted('The billing ledger moves to Postgres.');
+    yield* app.say('a', 1, { answer: long });
+    yield* app.settle;
+    app.script.answer = scripted('The village harbour gets a lighthouse.');
+    yield* app.say('b', 1);
+    yield* app.settle;
+    const sent = app.requests.length;
+
+    const all = yield* app.search('b');
+    assert.deepEqual(all.summaries.map(({ threadId, turn }) => [threadId, turn]), [['b', 1], ['a', 1]], 'newest first');
+    assert.deepEqual([all.enabled, all.coverage, all.hidden, all.next], [true, 'complete', 0, null]);
+    const found = yield* app.search('b', { query: 'LEDGER postgres' });
+    assert.deepEqual(found.summaries.map(({ excerpt }) => excerpt), ['The billing ledger moves to Postgres.']);
+    assert.deepEqual((yield* app.search('b', { query: 'ledger lighthouse' })).summaries, [], 'every word must match');
+    assert.deepEqual((yield* app.search('b', { threadId: 'b' })).summaries.length, 1);
+    const first = yield* app.search('b', { limit: 1 });
+    assert.equal(first.next, 1);
+    assert.deepEqual((yield* app.search('b', { limit: 1, offset: first.next })).summaries[0].threadId, 'a');
+
+    const { id } = found.summaries[0];
+    const described = yield* app.read('b', { id });
+    assert.deepEqual(described.statements, [{ text: 'The billing ledger moves to Postgres.', sources: [1, 2] }]);
+    assert.deepEqual([described.originals, described.next, described.model], [[], null, 'local-flash / small-model']);
+    assert.deepEqual(described.sources.map(({ role, whole }) => [role, whole]), [['user', true], ['assistant', false]]);
+    // Follow the pages to the end. Together they are the exact text the model was given.
+    const texts = ['', ''];
+    let next = { source: 1, offset: 0 };
+    for (let pages = 0; next; pages++) {
+      assert.ok(pages < 40);
+      const page = yield* app.read('b', { id, ...next, maxChars: 701 });
+      for (const { source, offset, text } of page.originals) {
+        assert.equal(offset, texts[source - 1].length);
+        texts[source - 1] += text;
+      }
+      next = page.next;
+    }
+    assert.equal(texts[0], longQuestion);
+    assert.equal(texts[1], long.slice(0, described.sources[1].characters));
+    assert.ok(texts[1].length > 5_000 && texts[1].isWellFormed());
+    assert.equal(app.requests.length, sent, 'reading never starts a model');
+
+    // Saved summaries stay readable while summaries are off. An edited message withholds its summary.
+    yield* app.off;
+    assert.deepEqual([(yield* app.search('b')).enabled, (yield* app.read('b', { id })).state], [false, 'ready']);
+    const turn = yield* app.say('b', 2);
+    yield* app.write([{ ...turn.edited, id: 'edit-b', runId: 'b-1', payload: { ...turn.edited.payload, id: 'b-1-user', runId: 'b-1' } }]);
+    const after = yield* app.search('a');
+    assert.deepEqual([after.summaries.map(({ threadId }) => threadId), after.hidden], [['a'], 1]);
+    assert.deepEqual(yield* app.read('a', { id: 'f'.repeat(64) }), { state: 'not-found' });
+  }));
+});
+
+test('only the conversation itself is sent: no tool call, reasoning, attachment or unverified instruction', options, async t => {
+  const app = await projectSummaryHost(t, 'project-sources');
+  await app.run(Effect.gen(function* () {
+    yield* app.start('parent');
+    const child = { createdBy: 'agent', creationSource: 'mcp', forkedFrom: { type: 'node', nodeId: 'node' },
+      lineage: { parentThreadId: 'parent', relationshipToParent: 'subagent', rootThreadId: 'parent' } };
+    yield* app.write([app.host.threadCreated(app.thread('child'), child)]);
+    yield* app.on();
+    yield* app.say('parent', 1, { extraItems: [
+      { type: 'command_execution', input: 'PRIVATE command', output: 'PRIVATE output', exitCode: 0 },
+      { type: 'reasoning', text: 'PRIVATE reasoning', streaming: false },
+    ] });
+    yield* app.settle;
+    assert.deepEqual(messagesOf(app.requests[0]).map(({ role }) => role), ['user', 'assistant']);
+    assert.doesNotMatch(app.requests[0].prompt, /PRIVATE/);
+
+    // An instruction from the delegating agent counts only in the thread it created.
+    const instruction = { createdBy: 'agent', creationSource: 'mcp', senderThreadId: 'parent', text: longQuestion };
+    yield* app.say('child', 1, { input: instruction });
+    yield* app.settle;
+    assert.deepEqual(messagesOf(app.requests[1]).map(({ role }) => role), ['agent', 'assistant']);
+    yield* app.say('parent', 2, { input: { ...instruction, senderThreadId: 'child' } });
+    yield* app.settle;
+    assert.equal(app.requests.length, 2);
+    assert.deepEqual(published(app), ['child-1', 'parent-1']);
+  }));
+});
+
+test('T3 receives handoff summaries only while they are on, and quickly', options, async t => {
+  const app = await projectSummaryHost(t, 'project-handoff');
+  const items = (...turns) => turns.flatMap(turn => [turn + '-user-item', turn + '-assistant-item']);
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a', 'parent');
+    assert.deepEqual(yield* app.handoff('a', items('a-1')), [], 'off offers nothing and reports no missing plugin');
+    yield* app.on();
+    for (const ordinal of [1, 2, 3]) { yield* app.say('a', ordinal); yield* app.settle; }
+    yield* app.say('parent', 1);
+    yield* app.settle;
+    const sent = app.requests.length;
+    const wanted = items('a-1', 'a-3', 'parent-1');
+    const began = performance.now();
+    const offers = yield* app.handoff('a', wanted, ['a', 'parent']);
+    const took = performance.now() - began;
+    assert.ok(took < 1_000, `the handoff waited ${Math.round(took)} ms`);
+    assert.deepEqual(offers.map(({ coveredItemIds }) => [...coveredItemIds].sort()).sort(), [items('a-1'), items('a-3'), items('parent-1')].map(ids => ids.sort()).sort());
+    assert.match(offers[0].text, /summarized by small-model/);
+    assert.equal(yield* offers[0].isCurrent, true);
+    // T3 asked for one message of this turn, so the summary may only stand for that one.
+    assert.deepEqual((yield* app.handoff('a', ['a-2-user-item'])).map(({ coveredItemIds }) => coveredItemIds), [['a-2-user-item']]);
+    yield* app.off;
+    assert.deepEqual(yield* app.handoff('a', wanted, ['a', 'parent']), []);
+    assert.equal(app.requests.length, sent);
+  }));
+});

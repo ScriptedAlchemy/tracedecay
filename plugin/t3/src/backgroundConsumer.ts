@@ -52,14 +52,14 @@ export const backgroundJobInventory: readonly BackgroundJobInventoryEntry[] = Ob
     kind: 'history-search',
     supported: true,
     mode: 'model-free',
-    consumer: 'summary-read search / hostedSummaryHistory',
+    consumer: 'summary-read search / project-summaries',
     reason: 'BM25 statistics and bounded history reads require no model call.',
   }),
   Object.freeze({
     kind: 'summary-rollup',
     supported: true,
     mode: 'model-free',
-    consumer: 'summary-plan + hosted summary finalization',
+    consumer: 'summary-plan',
     reason: 'Range, leaf and rollup planning is deterministic; only prose generation needs a host provider.',
   }),
   Object.freeze({

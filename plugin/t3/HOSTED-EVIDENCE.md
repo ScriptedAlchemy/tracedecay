@@ -99,12 +99,11 @@ that conclusion separate from who ran the tool.
    omit `symbol` to inspect the saved hunk and any verified ranges. A
    range can belong to an enclosing function when a nested declaration
    has no separate symbol.
-4. For an edit with a recorded run, use `"read":"history"` and
-   `"input":{"runId":"…","maxChars":1000}` to retrieve its verified cited
-   excerpts if available. Check the returned run and revision before using
-   the text. This operation cannot opt in, generate a summary or retrieve
-   arbitrary tool output. The edit and the cited conversation are separate
-   evidence about what happened and why.
+4. For an edit with a recorded run, call the `project-summary` tool with
+   `{"threadId":"…","runId":"…","source":1}` for the run’s
+   [conversation summary](README.md#conversation-summaries) and its original
+   messages, if one was saved. This read never starts a model. The edit and
+   the conversation are separate evidence about what happened and why.
 
 T3 supplies up to 1,024 local delegation links within the same project,
 up to 16 edges deep. It reports partial coverage when it reaches the depth
@@ -114,11 +113,9 @@ revoked or unrelated thread cannot be expanded. The
 [hosted test](test/hostDelegation.test.mjs) covers
 a grandchild, a sibling repository, a stale edit and a refused reverse read.
 
-[Hosted summaries](src/lcm/hostedEvidence.ts) require the owning thread’s
+[Conversation summaries](src/lcm/turnEvidence.ts) require the project’s
 opt-in. A verified delegated start is labeled as an agent instruction.
-Progress is excluded. Longer conversations use bounded excerpts and report
-omissions. The latest attempt can be skipped or failed while the last
-verified summary remains available. Check both run IDs.
+Progress is excluded.
 
 ### Interpreting native hook events
 
@@ -129,7 +126,7 @@ below group those events by what they can establish.
 
 | Event family | What to check in T3 |
 | --- | --- |
-| Session start and end | Inspect the thread, run and provider thread for recorded lifecycle and lineage. A completed run can trigger an opted-in summary. It does not prove the provider session ended. |
+| Session start and end | Inspect the thread, run and provider thread for recorded lifecycle and lineage. A completed run can trigger a summary if the project has them on. It does not prove the provider session ended. |
 | Submitted prompt | A direct user message can request Scout or recall at turn start or steer. T3 revalidates the selected sources before delivery. There is no automatic injection on every prompt. |
 | Tool activity | Match the turn item with its node, subagent and run. Open a pending request in its owning thread. Only T3 can approve it. Tool labels alone do not establish ownership or completion. |
 | Saved edit | [Scout](src/scout.ts) checks file-change items. Impact and caller queries use saved bytes from the authorized checkout. A tool name cannot prove a write. |
