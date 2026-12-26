@@ -137,7 +137,11 @@ const surveyReader = (root, query) => input => Effect.gen(function* () {
   const value = yield* query({ survey: {
     ...request, environmentId: 'standalone', standalone: { continuation: continuation ?? null },
   } }).pipe(Effect.mapError(unverified));
-  if (isQueryFailure(value)) return yield* unanswered(survey, value);
+  if (isQueryFailure(value)) {
+    // The next page of a list that changed is gone. The same request cannot succeed later.
+    if (request.offset > 0 && ['stale', 'missing'].includes(value.cause)) return yield* refused('unavailable');
+    return yield* unanswered(survey, value);
+  }
   if (value?.state === 'stale') return yield* refused('stale');
   return yield* decodeSurvey(value).pipe(Effect.mapError(unverified));
 });
