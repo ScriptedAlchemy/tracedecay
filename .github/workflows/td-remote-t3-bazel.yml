@@ -257,7 +257,8 @@ jobs:
             if (packages.length !== 2 || packages.some(p => !p.url)) throw Error("Missing canary URL");
             for (const p of packages) console.log(p.name + " " + p.url)' "$RUNNER_TEMP/preview.json" >> "$GITHUB_STEP_SUMMARY"
 
-  native-search:
+  # The Linux tests start from this package, so it does not wait for the slower Windows build.
+  linux-package:
     name: Packaged native search (${{ matrix.target }})
     if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     runs-on: ${{ fromJSON(matrix.runner) }}
@@ -276,17 +277,10 @@ jobs:
             seed-cache: ci-linux-test-v2
             redirect-temp: "false"
             timeout: 180
-          - target: win32-x64
-            runner: '"windows-latest"'
-            bazel-config: ci-windows
-            bazel-jobs: "2"
-            seed-cache: ci-windows-test-v2
-            redirect-temp: "true"
-            timeout: 240
     env:
       T3_ROOT: ${{ github.workspace }}/t3code
       QUALIFY_TARGET: ${{ matrix.target }}
-    steps:
+    steps: &package-steps
       - name: Check out the TraceDecay revision under review
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -424,11 +418,33 @@ jobs:
           path: ${{ runner.temp }}/verified/
           if-no-files-found: error
 
+  windows-package:
+    name: Packaged native search (${{ matrix.target }})
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    timeout-minutes: ${{ matrix.timeout }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: win32-x64
+            runner: '"windows-latest"'
+            bazel-config: ci-windows
+            bazel-jobs: "2"
+            seed-cache: ci-windows-test-v2
+            redirect-temp: "true"
+            timeout: 240
+    env:
+      T3_ROOT: ${{ github.workspace }}/t3code
+      QUALIFY_TARGET: ${{ matrix.target }}
+    steps: *package-steps
+
   linux-tests:
     name: Linux tests (${{ matrix.suite }})
-    needs: native-search
-    # A failed Windows build must not hide what Linux finds.
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci') }}
+    needs: linux-package
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -536,7 +552,7 @@ jobs:
   installed-companion:
     # t3-companion-release.yml requires both of these jobs by name.
     name: Installed T3 companion without network (${{ matrix.target }})
-    needs: native-search
+    needs: [linux-package, windows-package]
     # Each target needs only its own artifact, so one failed target must not hide the other.
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci') }}
     runs-on: ${{ fromJSON(matrix.runner) }}
@@ -618,7 +634,7 @@ jobs:
   companion-candidate:
     name: Assemble the qualified T3 release candidate
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'ScriptedAlchemy/tracedecay'
-    needs: [integration, native-search, linux-tests, installed-companion]
+    needs: [integration, linux-package, windows-package, linux-tests, installed-companion]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
