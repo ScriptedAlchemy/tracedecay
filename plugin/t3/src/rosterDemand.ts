@@ -1,6 +1,7 @@
 import * as Clock from 'effect/Clock';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
+import { answers, isUnattended } from './core/scanRules.ts';
 
 /** How long one request keeps the worker of its project reading. The panel asks again every five seconds. */
 export const readerLeaseMs = 30_000;
@@ -35,7 +36,7 @@ function wake(demand: Demand) {
 export const askRoster = Effect.fn('TraceDecay.askRoster')(function* (key: string, leaseMs: number = readerLeaseMs) {
   const demand = demandFor(key);
   const now = yield* nowMs;
-  const idle = demand.until <= now;
+  const idle = isUnattended(demand.until, now);
   demand.until = Math.max(demand.until, now + leaseMs);
   if (idle) wake(demand);
 });
@@ -58,12 +59,12 @@ export const awaitRoster = Effect.fn('TraceDecay.awaitRoster')(function* (
 /** Answer the requests up to `at` whose thread, or whole roster for `null`, is saved as of then. */
 export function settleWants(demand: Demand, at: number, current: (threadId: string | null) => boolean) {
   for (const want of demand.wants) {
-    if (want.at > at || !current(want.threadId)) continue;
+    if (!answers(want, at, current)) continue;
     demand.wants.delete(want);
     Deferred.doneUnsafe(want.current, Effect.void);
   }
 }
 
 export const untilAsked = Effect.fn('TraceDecay.untilAsked')(function* (demand: Demand) {
-  while (demand.until <= (yield* nowMs)) yield* Deferred.await(demand.signal);
+  while (isUnattended(demand.until, yield* nowMs)) yield* Deferred.await(demand.signal);
 });
