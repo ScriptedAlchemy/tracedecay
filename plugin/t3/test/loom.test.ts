@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import type { Actor } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { test } from '@rstest/core';
 import { activityCursor, cyclicParentage, observationTime, projectThreads } from '../src/loom/project.ts';
 import { threadScene } from '../src/loom/scene.ts';
 import { squadForProject } from '../src/projection.ts';
@@ -42,7 +43,7 @@ test('a truncated or empty project never produces a thread, time extent or repla
 });
 
 test('delegation links reject self-edges and longer cycles without crossing missing parents', () => {
-  const graph = new Map([
+  const graph = new Map<string, Pick<Actor, 'link' | 'parentId'>>([
     ['a', { link: 'linked', parentId: 'b' }],
     ['b', { link: 'linked', parentId: 'c' }],
   ]);

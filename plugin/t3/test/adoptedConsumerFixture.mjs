@@ -30,6 +30,7 @@ export const summary = (id, extra = {}) => ({
   sources: [{ kind: 'message', messageId: `m-${id}`, digest: digest('d') }], citations: [['m-' + id]], ...extra,
 });
 
+/** @template T @param {T} value @returns {{ ok: true, value: T }} */
 export const ok = value => ({ ok: true, value });
 export const decisionsPage = (facts, next = null, over = {}) =>
   ok(decodeDecisions({ state: 'ready', adoption: adoption(over), facts, next }));

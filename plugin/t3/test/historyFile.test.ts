@@ -6,30 +6,32 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { test } from 'node:test';
+import { test, type TestContext } from '@rstest/core';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
+import type * as Scope from 'effect/Scope';
+import type { ConversationError } from '../src/lcm/standaloneConversation.ts';
 import * as Fiber from 'effect/Fiber';
-import { isHistoryBusy, openHistoryFile } from '../src/historyFile.ts';
+import { type HistoryProfileError, isHistoryBusy, openHistoryFile } from '../src/historyFile.ts';
 
-function scratch(t) {
+function scratch(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'tracedecay-history-file-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
 
-const run = effect => Effect.runPromise(Effect.scoped(effect));
-const reason = effect => run(Effect.flip(effect)).then(error => {
+const run = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) => Effect.runPromise(Effect.scoped(effect));
+const reason = <A>(effect: Effect.Effect<A, ConversationError | HistoryProfileError, Scope.Scope>) => run(Effect.flip(effect)).then(error => {
   assert.equal(error._tag, 'ConversationError');
   return error.reason;
 });
-const identity = file => {
+const identity = (file: string) => {
   const stat = lstatSync(file, { bigint: true });
   return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
 };
 const decisionFixture = `CREATE TABLE tracedecay_decisions (project TEXT, revision INTEGER, path TEXT, record TEXT);
   INSERT INTO tracedecay_decisions(revision) VALUES (1)`;
-const seed = file => {
+const seed = (file: string) => {
   const db = new DatabaseSync(file);
   db.exec(decisionFixture);
   db.close();
@@ -47,11 +49,11 @@ test('explicit creation adds a private file and returns a writable connection', 
   assert.equal(opened.identity, identity(file));
   assert.equal(opened.verified, opened.identity);
   const db = new DatabaseSync(file, { readOnly: true });
-  assert.equal(db.prepare('SELECT revision FROM tracedecay_decisions').get().revision, 1);
+  assert.equal(db.prepare('SELECT revision FROM tracedecay_decisions').get()?.revision, 1);
   db.close();
 });
 
-test('insecure history is refused without modifying the file', { skip: process.platform === 'win32' }, async t => {
+test.skipIf(Boolean(process.platform === 'win32'))('insecure history is refused without modifying the file', async t => {
   const file = join(scratch(t), 'history.sqlite');
   seed(file);
   chmodSync(file, 0o644);
@@ -60,7 +62,7 @@ test('insecure history is refused without modifying the file', { skip: process.p
   assert.equal(statSync(file).mode & 0o777, 0o644);
   assert.equal(identity(file), before);
   const db = new DatabaseSync(file, { readOnly: true });
-  assert.equal(db.prepare('SELECT revision FROM tracedecay_decisions').get().revision, 1);
+  assert.equal(db.prepare('SELECT revision FROM tracedecay_decisions').get()?.revision, 1);
   db.close();
 });
 
@@ -123,14 +125,15 @@ test('a read opens read-only and leaves no side files', async t => {
   const before = statSync(file, { bigint: true });
   const error = await run(openHistoryFile(file, { create: false, write: false }).pipe(
     Effect.map(({ db }) => {
-      assert.equal(db.prepare('SELECT revision FROM tracedecay_decisions').get().revision, 1);
+      assert.equal(db.prepare('SELECT revision FROM tracedecay_decisions').get()?.revision, 1);
       try {
         db.exec('INSERT INTO tracedecay_decisions(revision) VALUES (2)');
       } catch (cause) {
         return cause;
       }
     })));
-  assert.match(String(error?.message), /readonly/u);
+  assert.ok(error instanceof Error);
+  assert.match(error.message, /readonly/u);
   const after = statSync(file, { bigint: true });
   assert.equal(after.mtimeNs, before.mtimeNs);
   assert.equal(after.mode & 0o777n, 0o600n);
@@ -175,7 +178,7 @@ test('the connection closes with its scope and on interruption', async t => {
   assert.equal(scoped.isOpen, false);
 
   const failed = await Effect.runPromise(Effect.gen(function* () {
-    const opened = yield* Deferred.make();
+    const opened = yield* Deferred.make<DatabaseSync>();
     const exit = yield* Effect.exit(Effect.scoped(Effect.gen(function* () {
       const { db } = yield* openHistoryFile(file, { create: false, write: true });
       yield* Deferred.succeed(opened, db);
@@ -187,7 +190,7 @@ test('the connection closes with its scope and on interruption', async t => {
   assert.equal(failed.db.isOpen, false);
 
   const interrupted = await Effect.runPromise(Effect.gen(function* () {
-    const opened = yield* Deferred.make();
+    const opened = yield* Deferred.make<DatabaseSync>();
     const fiber = yield* Effect.forkChild(Effect.scoped(Effect.gen(function* () {
       const { db } = yield* openHistoryFile(file, { create: false, write: true });
       db.exec('BEGIN IMMEDIATE; INSERT INTO tracedecay_decisions(revision) VALUES (2)');
@@ -202,7 +205,7 @@ test('the connection closes with its scope and on interruption', async t => {
   // Closing rolled back the pending write and released the writer lock.
   const db = new DatabaseSync(file, { timeout: 0 });
   db.exec('BEGIN IMMEDIATE; ROLLBACK');
-  assert.equal(db.prepare('SELECT count(*) AS n FROM tracedecay_decisions').get().n, 1);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM tracedecay_decisions').get()?.n, 1);
   db.close();
 });
 
@@ -215,9 +218,9 @@ test('busy and locked SQLite results are typed as conflicts', async t => {
   seed(file);
   const holder = new DatabaseSync(file);
   holder.exec('BEGIN IMMEDIATE');
-  t.after(() => holder.close());
+  t.onTestFinished(() => holder.close());
   const contender = new DatabaseSync(file, { timeout: 0 });
-  t.after(() => contender.close());
+  t.onTestFinished(() => contender.close());
   assert.throws(() => contender.exec('BEGIN IMMEDIATE'), error => isHistoryBusy(error));
 });
 

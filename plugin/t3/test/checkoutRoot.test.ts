@@ -4,11 +4,11 @@ import { constants } from 'node:fs';
 import { mkdir, mkdtemp, open, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from '@rstest/core';
 import { setTimeout as wait } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import * as Effect from 'effect/Effect';
-import { resolveCheckout, resolveRevision } from '../src/core/checkoutRoot.ts';
+import { CheckoutRootError, RevisionError, resolveCheckout, resolveRevision } from '../src/core/checkoutRoot.ts';
 
 const run = promisify(execFile);
 const env = {
@@ -16,15 +16,15 @@ const env = {
   GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
   GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
 };
-const git = async (cwd, ...args) => (await run('git', args, { cwd, env })).stdout.trim();
+const git = async (cwd: string, ...args: string[]) => (await run('git', args, { cwd, env })).stdout.trim();
 
-async function scratch(t) {
+async function scratch(t: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-checkout-')));
-  t.after(() => rm(root, { force: true, recursive: true }));
+  t.onTestFinished(() => rm(root, { force: true, recursive: true }));
   return root;
 }
 
-async function repository(parent, name = 'repo', { commit = true } = {}) {
+async function repository(parent: string, name = 'repo', { commit = true } = {}) {
   const root = join(parent, name);
   await mkdir(root);
   await git(root, 'init', '-q', '-b', 'main');
@@ -36,7 +36,7 @@ async function repository(parent, name = 'repo', { commit = true } = {}) {
   return root;
 }
 
-const fails = effect => Effect.runPromise(Effect.flip(effect));
+const fails = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(Effect.flip(effect));
 
 test('a checkout root resolves to its root, Git directory and head', async t => {
   const repo = await repository(await scratch(t));
@@ -68,7 +68,7 @@ test('each refused checkout names the searched path, the problem and a rerun', a
     [nested, 'inside-checkout', 'invalid-input'],
     [join(repo, '.git'), 'inside-checkout', 'invalid-input'],
     [broken, 'git-unavailable', 'unavailable'],
-  ];
+  ] as const;
   for (const [path, problem, reason] of cases) {
     const error = await fails(resolveCheckout(path));
     assert.equal(error._tag, 'FeatureProjectStorageError', path);
@@ -85,7 +85,8 @@ test('each refused checkout names the searched path, the problem and a rerun', a
   assert.equal((await fails(resolveCheckout(plain))).diagnostic.root, undefined);
 
   for (const argument of ['', 'a\0b', 'x'.repeat(4097), 42]) {
-    const error = await fails(resolveCheckout(argument));
+    const error = await fails(Reflect.apply(resolveCheckout, undefined, [argument]));
+    assert.ok(error instanceof CheckoutRootError);
     assert.deepEqual([error.reason, error.diagnostic.problem], ['invalid-input', 'missing']);
   }
 });
@@ -119,14 +120,15 @@ test('revisions resolve in the bound checkout and malformed refs are refused bef
   }
 
   for (const ref of ['', '-h', '--output=/tmp/x', 'a b', 'a\tb', 'a\nb', 'a\0b', 'x'.repeat(257), 'é'.repeat(129), null]) {
-    const error = await fails(resolveRevision(checkout, ref));
+    const error = await fails(Reflect.apply(resolveRevision, undefined, [checkout, ref]));
+    assert.ok(error instanceof RevisionError);
     assert.equal(error._tag, 'FeatureProjectStorageError');
     assert.equal(error.reason, 'invalid-input', String(ref));
     assert.equal(error.diagnostic.checkoutPath, repo);
   }
 });
 
-test('interrupting a checkout lookup stops Git', async t => {
+test.skipIf(process.platform === 'win32')('interrupting a checkout lookup stops Git', async t => {
   const parent = await scratch(t);
   const stuck = join(parent, 'stuck');
   await mkdir(join(stuck, '.git', 'objects'), { recursive: true });
@@ -144,14 +146,14 @@ test('interrupting a checkout lookup stops Git', async t => {
   const controller = new AbortController();
   const lookup = Effect.runPromise(resolveCheckout(stuck), { signal: controller.signal });
   const started = Date.now();
-  let handle;
+  let handle: Awaited<ReturnType<typeof writer>>;
   while (!(handle = await writer())) {
     assert.ok(Date.now() - started < 4000, 'Git did not start reading HEAD');
     await wait(10);
   }
-  t.after(() => handle.close());
+  t.onTestFinished(() => handle?.close());
   controller.abort();
   await assert.rejects(lookup);
   assert.ok(Date.now() - started < 4500, 'interruption did not wait for the Git deadline');
   await assert.rejects(handle.write('ref: refs/heads/main\n'), { code: 'EPIPE' }, 'Git still holds HEAD open');
-}, { skip: process.platform === 'win32' && 'POSIX FIFO fixture' });
+});

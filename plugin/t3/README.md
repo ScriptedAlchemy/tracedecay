@@ -141,6 +141,7 @@ matching host.
 bazel build //crates/tracedecay-engine-node:addon
 node plugin/t3/build.mjs "$T3_ROOT" --engine
 dashboard/node_modules/.bin/tsc -p plugin/t3
+pnpm exec rstest run --root plugin/t3
 T3_ROOT="$T3_ROOT" node --test plugin/t3/test/*.test.mjs
 ```
 

@@ -1,12 +1,12 @@
 plugin/t3/test/acpReplayAttribution.test.mjs
 plugin/t3/test/replay.test.mjs
 plugin/t3/test/villageReplayCases.test.mjs
-plugin/t3/test/generationModel.test.mjs
+plugin/t3/test/generationModel.test.ts
 plugin/t3/test/decisionSearch.test.mjs
 plugin/t3/test/curationAssist.test.mjs
 plugin/t3/test/curation.test.mjs
 plugin/t3/test/context.test.mjs
-plugin/t3/test/contextPolicy.test.mjs
+plugin/t3/test/contextPolicy.test.ts
 plugin/t3/test/deliveryRecovery.test.mjs
 plugin/t3/test/hostDeliveryScope.test.mjs
 plugin/t3/test/summaryErasure.test.mjs
@@ -19,7 +19,7 @@ plugin/t3/test/summaryPaused.test.mjs
 plugin/t3/test/summaryPlan.test.mjs
 plugin/t3/test/summaryProviderHome.test.mjs
 plugin/t3/test/summaryQueued.test.mjs
-plugin/t3/test/summaryRead.test.mjs
+plugin/t3/test/summaryRead.test.ts
 plugin/t3/test/summaryRecovery.test.mjs
 plugin/t3/test/summaryRestartReview.test.mjs
 plugin/t3/test/summaryRunRecords.test.mjs
@@ -35,7 +35,7 @@ plugin/t3/test/summaryWorkflow.test.mjs
 plugin/t3/test/residentEvidence.test.mjs
 plugin/t3/test/residentEvidencePanel.test.mjs
 plugin/t3/test/checkoutRetention.test.mjs
-plugin/t3/test/decisionSearchSource.test.mjs
+plugin/t3/test/decisionSearchSource.test.ts
 plugin/t3/test/codeLineage.test.mjs
 plugin/t3/test/codeQuery.test.mjs
 plugin/t3/test/repositorySelection.test.mjs
