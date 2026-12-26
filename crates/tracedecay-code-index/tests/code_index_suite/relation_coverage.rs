@@ -647,6 +647,54 @@ fn callers_and_references(graph: &SealedGraph, qualified_name: &str) -> Vec<Stri
     sources
 }
 
+/// Every `annotates` relation as `marker -> kind target`, sorted.
+fn annotations(graph: &SealedGraph) -> Vec<String> {
+    let symbols = &graph.generation.symbols().symbols;
+    let row = |occurrence: &SymbolOccurrenceId| {
+        symbols
+            .iter()
+            .find(|symbol| symbol.occurrence == *occurrence)
+            .expect("relation endpoint")
+    };
+    let mut rows = graph
+        .generation
+        .edges()
+        .iter()
+        .filter(|edge| edge.kind == RelationEdgeKindV1::Annotates)
+        .map(|edge| {
+            let (from, to) = (row(&edge.from_occurrence), row(&edge.to_occurrence));
+            format!("{} -> {} {}", from.simple_name, to.kind, to.simple_name)
+        })
+        .collect::<Vec<_>>();
+    rows.sort();
+    rows
+}
+
+#[test]
+fn a_marker_annotates_its_declaration_and_never_another_marker() {
+    let graph = sealed_graph_of(&[
+        (
+            "rs/src/lib.rs",
+            "#[test]\nfn one() {}\n#[test]\nfn two() {}\n#[test]\nfn three() {}\n#[inline]\nfn four() {}\n",
+        ),
+        (
+            "java/Marked.java",
+            "class Marked {\n  @Deprecated void only() {}\n}\n",
+        ),
+    ]);
+
+    assert_eq!(
+        annotations(&graph),
+        [
+            "Deprecated -> method only",
+            "inline -> function four",
+            "test -> function one",
+            "test -> function three",
+            "test -> function two",
+        ]
+    );
+}
+
 fn rust_reexport_graph() -> SealedGraph {
     sealed_graph_of(&[
         (
