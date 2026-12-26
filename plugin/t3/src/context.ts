@@ -19,8 +19,6 @@ import { type ContextIntent, selectDecisionContext } from './recall/context.ts';
 import { recall } from './release.ts';
 import { findScoutEdit, scoutCommand } from './scout.ts';
 import { offerProjectSummaries } from './lcm/projectRead.ts';
-import { adoptedFactContext } from './adoption/context.ts';
-import { adoptedRecallId } from './adoption/readDefinition.ts';
 
 const command = 'tracedecay recall ';
 const typedCommand = /^tracedecay\s/;
@@ -64,18 +62,11 @@ const selectContext = Effect.fn('TraceDecay.selectContext')(function* (request: 
   if (request.text === recalledCommand)
     return (yield* readDirectUserMessage(request)) === undefined ? [] : yield* recalledReceipts(recall.localId);
   const scout = request.text === scoutCommand;
-  const cited = request.text.endsWith(' --cited');
-  const adopted = adoptedRecallId(cited ? request.text.slice(0, -' --cited'.length) : request.text);
   const recallPath = request.text.startsWith(command) ? request.text.slice(command.length) : '';
-  if (!scout && adopted === undefined && (!validPath(recallPath) || recallPath.trim() !== recallPath)) return [];
+  if (!scout && (!validPath(recallPath) || recallPath.trim() !== recallPath)) return [];
   const direct = yield* readDirectUserMessage(request);
   if (direct === undefined) return [];
   const { evidence, workspace, message } = direct;
-  if (adopted !== undefined) {
-    if (message.attachments.length || (cited ? message.creationSource !== 'web' || !message.context : message.context))
-      return [];
-    return yield* adoptedFactContext(request, adopted, workspace.revision, message.context);
-  }
   const readCheckoutIdentity = evidence.readCheckoutIdentity;
   if (!readCheckoutIdentity) return [];
   const { revision } = workspace;

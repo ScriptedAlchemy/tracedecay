@@ -689,8 +689,8 @@ The test refuses a reused release ID. It starts three processes with a shared
 temporary profile. The previous release saves a cited decision and delivers it
 once. After a file edit, both the candidate and the previous release must
 identify the changed citation, preserve the original receipt and refuse a
-second delivery. This checks plugin compatibility on one host schema. Moving
-from the fork database requires a separate [adoption check](ADOPTION.md).
+second delivery. This checks plugin compatibility on one host schema. It does
+not cover moving from the fork database, which has no importer.
 
 ### Rehearse the pinned installer
 

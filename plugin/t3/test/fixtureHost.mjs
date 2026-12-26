@@ -59,7 +59,7 @@ function provideTestkitAssert(require) {
 
 export function serverImports() {
   const app = resolve(process.env.T3_ROOT, 'apps/server');
-  const load = name => import(pathToFileURL(join(app, 'src', name + '.ts')));
+  const load = name => import(pathToFileURL(join(app, 'src', name + '.ts')).href);
   const require = createRequire(join(app, 'package.json'));
   const testkit = name => {
     provideTestkitAssert(require);
@@ -96,7 +96,7 @@ export async function currentFixtureHost(t, projectId, retainedRoot, configureIn
 
 export async function fixtureHost(t, projectId, packaged, retainedRoot, configureInfrastructure = layer => layer) {
   const { load, require } = serverImports();
-  const platform = name => import(pathToFileURL(require.resolve('@effect/platform-node/' + name)));
+  const platform = name => import(pathToFileURL(require.resolve('@effect/platform-node/' + name)).href);
   const NodeServices = await platform('NodeServices');
   const NodeCrypto = await platform('NodeCrypto');
   const Config = await load('config');
@@ -123,7 +123,7 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
   // A cached host gets both the release and its resource roots from Runtime.layerInstalled.
   let resources, release;
   if (packaged !== 'cached') {
-    resources = packaged?.projectWorkers[0].resources ?? JSON.parse(await readFile(join(dist, 'resources.json'), 'utf8'));
+    resources = packaged ? packaged.projectWorkers[0].resources ?? [] : JSON.parse(await readFile(join(dist, 'resources.json'), 'utf8'));
     release = packaged ?? traceDecayRelease(await (manifest ??= serve()), '/federation/tracedecay/mf-manifest.json', resources);
   }
   const environmentId = 'fixture-environment';

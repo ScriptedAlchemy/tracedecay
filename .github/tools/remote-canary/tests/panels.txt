@@ -11,5 +11,4 @@ plugin/t3/test/fileRelationshipsClient.test.mjs
 plugin/t3/test/checkoutAlias.test.mjs
 plugin/t3/test/survey.test.mjs
 plugin/t3/test/worldReaders.test.mjs
-plugin/t3/test/adoptedConsumerPanel.test.mjs
 plugin/t3/test/prLens.test.mjs

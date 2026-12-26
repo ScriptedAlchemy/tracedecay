@@ -10,7 +10,6 @@ import { ResidentEvidence } from './ResidentEvidence.tsx';
 import { readSymbolBench } from './residentBench.ts';
 import { readRecordedEdits } from './recordedEdits.ts';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
-import { AdoptedPanel } from './AdoptedPanel.tsx';
 import { FactsPanel } from './FactsPanel.tsx';
 import { FileRelationships } from './FileRelationships.tsx';
 import { ThreadLoom } from './loom/ThreadLoom.tsx';
@@ -25,7 +24,6 @@ import { readPages } from './readPages.ts';
 import { createRepositorySelection, projectFolderLabel, repositoryLabels } from './repositorySelection.ts';
 import { boatChecks } from './impact.ts';
 import { identity, openIssues, openPullRequests, readSquad } from './schema.ts';
-import { backgroundComposerCodec } from './backgroundComposer.ts';
 import { DecisionSearchResult } from './DecisionSearchResult.tsx';
 import { decisionSearchSource } from './decisionSearchSource.ts';
 import './client.css';
@@ -422,7 +420,6 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
       {canInspect && <ImpactPanel scope={workspace.scope} actions={workspace.actions} inspectFile={inspect} work={current?.work ?? []} />}
       {canInspect && <ProjectSummaries scope={workspace.scope} />}
       {canInspect && <FactsPanel scope={workspace.scope} />}
-      <AdoptedPanel scope={workspace.scope} activity={workspace.activity} />
       {canInspect && !notice && compaction && <p role="status" className="td-world-compaction">
         Provider compaction {compaction.status} · {compaction.provider ?? 'Provider unconfirmed'} · <time dateTime={compaction.updatedAt}>
           {new Date(compaction.updatedAt).toLocaleString()}
@@ -608,6 +605,5 @@ export const uiPlugin = {
     projectPage,
     { kind: 'settings.page', localId: 'summaries', Component: SummarySettings },
     decisionSearchSource,
-    { localId: 'background-context', kind: 'composer.context.codec', codec: backgroundComposerCodec },
   ],
 } satisfies UiPlugin;
