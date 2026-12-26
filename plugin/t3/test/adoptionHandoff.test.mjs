@@ -15,7 +15,7 @@ import { inspectBoat } from '../src/impactHost.ts';
 import { traceDecayRelease } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
 import { approve, decision, fixture, message, sha, siblingMessage, text } from './adoptionFixture.mjs';
-import { adoptionHost, hostOptions as options, now, other, scope, sibling, source, target } from './adoptionHost.mjs';
+import { adoptionHost, hostOptions as options, other, scope, sibling, source, target } from './adoptionHost.mjs';
 
 const prepare = (request, targetThread = scope) => createAdoptionMaintenance(targetThread, request);
 const refused = reason => ({ status: 'refused', reason });

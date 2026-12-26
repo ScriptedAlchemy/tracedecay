@@ -96,12 +96,9 @@ pedestrian routes, recorded execution and agent activity distinct.
   resolver 3, and the toolchain pinned in `rust-toolchain.toml` remain
   canonical inputs. Never invoke `cargo` directly; route every build, test,
   check, run, bench, and codegen through Bazel.
-- For remote-brain retirement, SQLite plan stability, unused tool context
-  and the rusqlite storage boundary, run `bazel test` on
-  `//scripts:remote_brain_retirement_check_test`,
-  `//scripts:sqlite_plan_stability_check_test`,
-  `//scripts:unused_tool_context_measure_test` and
-  `//scripts:rusqlite_storage_boundary_test`.
+- For remote-brain retirement and unused tool context, run `bazel test` on
+  `//scripts:remote_brain_retirement_check_test` and
+  `//scripts:unused_tool_context_measure_test`.
 - pnpm (pinned by `packageManager`) manages JavaScript packages only. Run
   `pnpm install` after cloning and after `pnpm-lock.yaml` changes. Bazel
   resolves Rust dependencies from the workspace manifests and `Cargo.lock`.

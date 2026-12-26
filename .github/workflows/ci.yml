@@ -54,7 +54,7 @@ jobs:
 
   # Bazel reruns only the actions whose inputs changed, but every Bazel job
   # still pays a hosted runner, Bazel setup, analysis, and, without a warm
-  # cache, a cold build (a Renovate mockup bump ran Clippy for 53 minutes).
+  # cache, a cold build (a Renovate dependency bump ran Clippy for 53 minutes).
   # Pull requests confined to paths no Bazel target or Bazel-backed step
   # reads skip those jobs; scripts/ci-change-scope.py holds the allowlist
   # and fails closed. Pushes and dispatches always run everything.
@@ -214,9 +214,6 @@ jobs:
       - name: Test the real-repository hot-path benchmark harness
         run: python3 scripts/test-bench-hot-paths.py
 
-      - name: Test file-open audit accounting
-        run: python3 scripts/test-audit-file-opens.py
-
       # Configure the output base and restore caches before the first Bazel
       # invocation so this job does not start two independent Bazel servers.
       - uses: ./.github/actions/setup-bazel
@@ -242,8 +239,6 @@ jobs:
           //:rustfmt_check
           //scripts:gen_builds_test
           //scripts:unused_tool_context_measure_test
-          //scripts:sqlite_plan_stability_check_test
-          //scripts:rusqlite_storage_boundary_test
           //scripts:configure_ci_fleet_test
           //scripts:release_pr_refresh_test
 
@@ -285,14 +280,6 @@ jobs:
         run: |
           python3 scripts/test-check-dev-skill-mirrors.py
           python3 scripts/check-dev-skill-mirrors.py check
-
-      # Every SQLite connection plans with SQLITE_DBCONFIG_ENABLE_QPSG, so a
-      # bound partial-index predicate or LIKE pattern silently scans.
-      - name: Check SQL plans stay index-backed under QPSG
-        run: python3 scripts/check-sqlite-plan-stability.py
-
-      - name: Check rusqlite stays inside storage owners
-        run: python3 scripts/check-rusqlite-storage-boundary.py
 
       - name: Save newly fetched Bazel dependencies
         if: always() && !cancelled() && steps.bazel.outputs.repository-cache-key != ''

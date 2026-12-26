@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { CivicView } from './civicInterior.ts';
+import { letters } from './declarationSigns.ts';
 import { plate, seedOf } from './fileHouseRooms.ts';
 import { batch, box, group, shape } from './models.ts';
 import { finishSurface, type SurfaceKind } from './surfaces.ts';
@@ -79,9 +80,6 @@ const sheet = 1024;
 type Patch = readonly [x: number, y: number, width: number, height: number];
 const nameAt: Patch = [0, 0, 1024, 224], bannerAt: Patch = [0, 540, 320, 480];
 const noticeAt: readonly [Patch, Patch] = [[0, 232, 500, 300], [524, 232, 500, 300]];
-
-const graphemes = typeof Intl.Segmenter === 'function' && new Intl.Segmenter();
-const letters = (text: string) => graphemes ? Array.from(graphemes.segment(text), part => part.segment) : [...text];
 
 /** Cut the middle of a text that does not fit. Both ends of a branch name tell it apart. */
 function shorten(text: string, fits: (text: string) => boolean) {

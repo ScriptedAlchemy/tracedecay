@@ -6,7 +6,7 @@ import * as Schema from 'effect/Schema';
 import type { HistoryInvalidation } from '../historyFile.ts';
 import { hash } from '../lcm/standaloneConversation.ts';
 import {
-  AutomationError, Billing, SummaryAnswer, SummaryUsage,
+  AutomationError, Billing, decodeUsage, SummaryAnswer, SummaryUsage,
   type SummaryClaim, type SummaryEntry, type SummaryKey, type SummaryOutcome, type SummaryState,
 } from './contracts.ts';
 import { requireLease } from './runLedger.ts';
@@ -93,7 +93,6 @@ const SummaryReceipt = Schema.Struct({
 });
 type SummaryReceipt = typeof SummaryReceipt.Type;
 const decodeReceipts = Schema.decodeUnknownEffect(Schema.Array(SummaryReceipt));
-const decodeUsage = Schema.decodeUnknownEffect(SummaryUsage, { onExcessProperty: 'error' });
 const decodeAnswer = Schema.decodeUnknownEffect(Schema.Struct({
   binding: Schema.String,
   answer: Schema.fromJsonString(SummaryAnswer),

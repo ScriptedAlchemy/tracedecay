@@ -19,7 +19,7 @@ use super::resolution_view::SymbolsByNameV1;
 use super::sealed_parent::SealedParentGenerationV1;
 use super::sparse_resolution::{SparseDefinitionWindowV1, SparseSymbolsByNameV1};
 use super::typescript_resolution::ImportBindingOutcomeV1;
-use super::worker_tests::{PanicOnFileWorker, worker_config, worker_id};
+use super::worker_tests::{PanicOnFileWorker, sealed_rows, worker_config, worker_id};
 use super::*;
 
 const RUST: &str = "rust";
@@ -470,11 +470,7 @@ fn assert_sparse_matches_cold(
         Some(CodeIndexColdBuildReasonV1::NoParent)
     );
 
-    assert_eq!(
-        sparse.lane_digest(),
-        cold.lane_digest(),
-        "segments and graph pages"
-    );
+    assert_eq!(sealed_rows(&sparse), sealed_rows(&cold), "file segments");
     assert_eq!(
         sparse.metadata().generation_statistics(),
         cold.metadata().generation_statistics()
@@ -726,7 +722,7 @@ fn successive_edits_reseal_explicit_parent_lineage_as_identity() {
         &rust_tree(&first, &main),
         1_300_000,
     );
-    assert_eq!(second.lane_digest(), cold.lane_digest());
+    assert_eq!(sealed_rows(&second), sealed_rows(&cold));
     assert_eq!(
         answers(&store, &second_operation),
         answers(&cold_store, &cold_operation)

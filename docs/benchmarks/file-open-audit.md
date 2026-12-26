@@ -1,5 +1,9 @@
 # Native daemon file-open audit
 
+> **Retired.** This audit measured the Rust daemon, which last shipped in
+> [`v1.0.0-beta.141`](https://github.com/ScriptedAlchemy/tracedecay/tree/v1.0.0-beta.141).
+> The script and workflow below exist at that tag. The dated reports stay here.
+
 Issue [#4533](https://github.com/ScriptedAlchemy/tracedecay/issues/4533) concerns
 the number of file opens paid by endpoint security. Payload byte counts and
 counts of files present on disk cannot establish that cost: the daemon might

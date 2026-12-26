@@ -96,7 +96,6 @@ TEST_DATA = {
     ("tracedecay-code-index", "partitioned_codec"): [
         "benchmark_data/index-bench/corpus/",
     ],
-    ("tracedecay-private-fs", "unit_test"): [":Cargo.toml"],
 }
 
 
@@ -592,7 +591,7 @@ def cfg_applies_linux(target):
     """Whether a member dep's Cargo target gate admits it on Linux.
 
     The generated graph is the Linux resolution only: cfg() gates are
-    evaluated as Cargo does — nested all/any/not included — and a gate whose
+    evaluated as Cargo does, nested all/any/not included. A gate whose
     answer depends on the host aborts the generator instead of baking one
     machine's graph into the tree."""
     if target is None:

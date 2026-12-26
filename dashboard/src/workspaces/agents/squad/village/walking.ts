@@ -1,4 +1,4 @@
-import { Box3, Mesh, Triangle, Vector3, type BufferGeometry, type Matrix4, type Object3D } from 'three';
+import { Box3, Triangle, Vector3, type Matrix4, type Object3D } from 'three';
 import { OBB } from 'three/examples/jsm/math/OBB.js';
 
 export type GroundPoint = { x: number; y: number; z: number };
@@ -232,37 +232,4 @@ export function obstacleBox(box: Box3, matrix: Matrix4): WalkObstacle {
     ).multiplyScalar(2));
   }
   return { bounds, shape };
-}
-
-// Collect before instancing so a distant building cannot turn a whole batch's
-// bounding box into an invisible wall. The world transform includes rotation and scale.
-export function walkingObstacles(root: Object3D) {
-  root.updateWorldMatrix(true, true);
-  const boxes: WalkObstacle[] = [];
-  const measured = new Set<BufferGeometry>();
-  function visit(part: Object3D) {
-    if (isFloorDetail(part)) return;
-    if (part instanceof Mesh) {
-      // Repeated trim and roof pieces share geometry; each placement still gets
-      // its own obstacle, and every new collection refreshes changed vertices.
-      if (!measured.has(part.geometry)) {
-        part.geometry.computeBoundingBox();
-        measured.add(part.geometry);
-      }
-      if (part.geometry.boundingBox) {
-        boxes.push(obstacleBox(part.geometry.boundingBox, part.matrixWorld));
-      }
-    }
-    for (const child of part.children) visit(child);
-  }
-  visit(root);
-  return boxes;
-}
-
-export function rectangularGround(x: number, z: number, width: number, depth: number, y = 0): GroundFace[] {
-  const a = new Vector3(x - width / 2, y, z - depth / 2);
-  const b = new Vector3(x + width / 2, y, z - depth / 2);
-  const c = new Vector3(x + width / 2, y, z + depth / 2);
-  const d = new Vector3(x - width / 2, y, z + depth / 2);
-  return [[a, b, c], [a, c, d]];
 }

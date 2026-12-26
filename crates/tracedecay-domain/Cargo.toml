@@ -8,7 +8,6 @@ description = "Pure domain contracts for TraceDecay V2"
 repository = "https://github.com/ScriptedAlchemy/tracedecay"
 
 [dependencies]
-globset.workspace = true
 schemars.workspace = true
 serde = { workspace = true, features = ["derive"] }
 # `float_roundtrip`: observation identities and payload digests are derived

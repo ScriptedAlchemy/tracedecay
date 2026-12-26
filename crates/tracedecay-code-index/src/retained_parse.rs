@@ -7,7 +7,7 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{Arc, Mutex, PoisonError, Weak},
+    sync::{Arc, Mutex, Weak},
     time::Instant,
 };
 
@@ -130,23 +130,6 @@ struct RetainedParsePoolState {
     last_retained: Option<Instant>,
 }
 
-/// What the pool retains, for the resident-memory inventory.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RetainedParseHoldingV1 {
-    pub documents: usize,
-    pub last_retained: Instant,
-}
-
-/// Outcome of releasing the retained documents.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RetainedParsePoolReleaseV1 {
-    /// Every document was dropped. A parse still running finishes on its own
-    /// copy and does not re-retain it.
-    Released,
-    /// Nothing was retained.
-    Empty,
-}
-
 /// Cloneable production pool. Documents parse concurrently under per-document
 /// locks; the map lock is held only for admission, eviction, and accounting.
 #[derive(Clone)]
@@ -179,16 +162,6 @@ impl SharedRetainedParsePool {
             state: Arc::new(Mutex::new(RetainedParsePoolState::default())),
             first_admissions: Arc::new(Mutex::new(BTreeMap::new())),
         }
-    }
-
-    /// What the pool retains now, or `None` when it holds no document.
-    pub fn holding(&self) -> Option<RetainedParseHoldingV1> {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let last_retained = state.last_retained?;
-        (!state.documents.is_empty()).then(|| RetainedParseHoldingV1 {
-            documents: state.documents.len(),
-            last_retained,
-        })
     }
 
     pub fn parse(
@@ -569,25 +542,6 @@ impl SharedRetainedParsePool {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .stats
             .clone()
-    }
-
-    /// Drop every retained document. The next increment reparses what it
-    /// re-extracts from scratch.
-    pub fn release(&self) -> RetainedParsePoolReleaseV1 {
-        let documents = {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if state.documents.is_empty() {
-                return RetainedParsePoolReleaseV1::Empty;
-            }
-            state.clear_epoch = state.clear_epoch.wrapping_add(1);
-            state.source_bytes.clear();
-            state.lru.clear();
-            state.stats.retained_documents = 0;
-            state.stats.retained_source_bytes = 0;
-            std::mem::take(&mut state.documents)
-        };
-        drop(documents);
-        RetainedParsePoolReleaseV1::Released
     }
 
     fn record_failure(&self) {

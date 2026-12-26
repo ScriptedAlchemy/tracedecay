@@ -1,9 +1,8 @@
 use std::time::Duration;
 
 use tracedecay_code_extraction::incremental::{
-    ParseCompleteness, ParseDocumentIdentity, ParseError, ParseInputEdit, ParseLimits,
-    ParsePartialReason, ParsePoint, ParseReport, ParseResetReason, ParseReuse,
-    RetainedParseDocument,
+    ParseCompleteness, ParseDocumentIdentity, ParseError, ParseLimits, ParsePartialReason,
+    ParsePoint, ParseReuse, RetainedParseDocument,
 };
 use tracedecay_code_extraction::parsed_extraction::{
     ParsedExtractionDisposition, ParsedExtractionResetReason,
@@ -56,15 +55,6 @@ fn typescript_identity(
         dirty,
         logical_path: "src/imports.ts".to_owned(),
     }
-}
-
-fn point_for(source: &str, byte: usize) -> ParsePoint {
-    let prefix = &source[..byte];
-    let row = prefix.bytes().filter(|byte| *byte == b'\n').count();
-    let column = prefix
-        .rfind('\n')
-        .map_or(prefix.len(), |line_start| prefix.len() - line_start - 1);
-    ParsePoint { row, column }
 }
 
 fn assert_artifact_rows_match_fresh_parse(
@@ -249,111 +239,6 @@ fn typescript_alias_initializer_edits_replace_and_remove_receiver_proof() {
         &changed.artifact,
         &TypeScriptExtractor.extract_artifact("src/imports.ts", &mutable),
     );
-}
-
-#[test]
-fn retained_tree_reparse_reports_only_the_edited_function_range() {
-    let before = "fn unchanged() -> u32 { 1 }\n\nfn edited() -> u32 { 2 }\n";
-    let after = "fn unchanged() -> u32 { 1 }\n\nfn edited() -> u32 { 20 }\n";
-    let (mut document, opened) = RetainedParseDocument::open(
-        identity("commit-a", "tree-a", RepositoryDirtyStateV1::Clean),
-        "rust",
-        before,
-        ParseLimits::default(),
-    )
-    .expect("initial parse");
-    assert_eq!(opened.reuse, ParseReuse::Initial);
-
-    let start = before.find("2 }").expect("edited literal");
-    let edit = ParseInputEdit {
-        start_byte: start,
-        old_end_byte: start + 1,
-        new_end_byte: start + 2,
-        start_position: point_for(before, start),
-        old_end_position: point_for(before, start + 1),
-        new_end_position: point_for(after, start + 2),
-    };
-    let report = document
-        .apply_edits(
-            identity("commit-a", "tree-a", RepositoryDirtyStateV1::Dirty),
-            &[edit],
-            after,
-        )
-        .expect("incremental parse");
-
-    assert_eq!(report.reuse, ParseReuse::Incremental);
-    assert_eq!(report.completeness, ParseCompleteness::Complete);
-    assert!(report.metrics.reused_prior_tree);
-    assert_eq!(report.metrics.input_edit_count, 1);
-    assert!(report.metrics.changed_bytes < after.len());
-    assert!(report.changed_ranges.iter().all(|range| {
-        range.start_byte >= before.find("fn edited").expect("edited function")
-            && range.end_byte <= after.len()
-    }));
-    assert_eq!(document.source(), after);
-}
-
-#[test]
-fn invalid_ordered_edit_is_atomic() {
-    let source = "fn main() {}\n";
-    let (mut document, _) = RetainedParseDocument::open(
-        identity("commit-a", "tree-a", RepositoryDirtyStateV1::Clean),
-        "rust",
-        source,
-        ParseLimits::default(),
-    )
-    .expect("initial parse");
-    let invalid = ParseInputEdit {
-        start_byte: source.len() + 1,
-        old_end_byte: source.len() + 1,
-        new_end_byte: source.len() + 1,
-        start_position: ParsePoint { row: 1, column: 1 },
-        old_end_position: ParsePoint { row: 1, column: 1 },
-        new_end_position: ParsePoint { row: 1, column: 1 },
-    };
-
-    assert!(matches!(
-        document.apply_edits(
-            identity("commit-a", "tree-a", RepositoryDirtyStateV1::Dirty),
-            &[invalid],
-            source,
-        ),
-        Err(ParseError::InvalidEdit { .. })
-    ));
-    assert_eq!(document.source(), source);
-    assert!(matches!(
-        document.identity(),
-        ParseDocumentIdentity::Repository {
-            dirty: RepositoryDirtyStateV1::Clean,
-            ..
-        }
-    ));
-}
-
-#[test]
-fn full_replacement_is_a_typed_reset() {
-    let (mut document, _) = RetainedParseDocument::open(
-        identity("commit-a", "tree-a", RepositoryDirtyStateV1::Clean),
-        "rust",
-        "fn before() {}\n",
-        ParseLimits::default(),
-    )
-    .expect("initial parse");
-
-    let report = document
-        .replace(
-            identity("commit-b", "tree-b", RepositoryDirtyStateV1::Dirty),
-            "fn after() {}\n",
-        )
-        .expect("replacement parse");
-
-    assert_eq!(
-        report.reuse,
-        ParseReuse::Reset {
-            reason: ParseResetReason::FullReplacement
-        }
-    );
-    assert!(!report.metrics.reused_prior_tree);
 }
 
 #[test]
@@ -1262,61 +1147,4 @@ fn inserted_terminator_outside_any_callable_stays_unaccounted() {
         .expect("top-level terminator has no callable owner");
     assert_eq!(site.start, ParsePoint { row: 0, column: 15 });
     assert_eq!((site.start_byte, site.end_byte), (15, 15));
-}
-
-#[test]
-fn overload_edits_preserve_current_call_locations_and_reject_malformed_input() {
-    let id = typescript_identity("commit-a", "tree-a", RepositoryDirtyStateV1::Clean);
-    let source = "// λ\r\ninterface Handler {\r\n  <T extends Input>(value: T): Promise<T>\r\n  <T extends Data>(value: T): Promise<T>\r\n}\r\nexport function run() { return helper() }\r\nfunction helper() {}\r\n";
-    let explicit = source.replacen("Promise<T>", "Promise<T>;", 1);
-    let (mut doc, initial) =
-        RetainedParseDocument::open(id.clone(), "typescript", &explicit, ParseLimits::default())
-            .unwrap();
-    let check_call = |doc: &RetainedParseDocument, report: &ParseReport, expected: &str| {
-        assert_eq!(doc.source(), expected);
-        let result = doc
-            .extract_canonical_artifact(&TypeScriptExtractor, report, None)
-            .unwrap()
-            .artifact
-            .result;
-        let run = result.nodes.iter().find(|node| node.name == "run").unwrap();
-        assert_eq!(run.start_line, 5);
-        let calls = result
-            .unresolved_refs
-            .iter()
-            .filter(|r| {
-                r.from_node_id == run.id && r.reference_kind == tracedecay_domain::EdgeKind::Calls
-            })
-            .map(|r| (r.reference_name.as_str(), r.line, r.column))
-            .collect::<Vec<_>>();
-        assert_eq!(calls, [("helper", 5, 31)]);
-    };
-    let check = |doc: &RetainedParseDocument, report: &ParseReport, expected: &str| {
-        assert_eq!(report.completeness, ParseCompleteness::Complete);
-        check_call(doc, report, expected);
-    };
-    check(&doc, &initial, &explicit);
-    let repaired = doc.reparse(id.clone(), source).unwrap();
-    check(&doc, &repaired, source);
-    let unchanged = doc.reparse(id.clone(), source).unwrap();
-    check(&doc, &unchanged, source);
-
-    let invalid = source.replace("helper() {}", "helper( {");
-    let cancelled =
-        doc.reparse_prepared_with_control(id.clone(), &invalid, &invalid, Some(&|| false));
-    assert!(matches!(cancelled, Err(ParseError::TimedOut { .. })));
-    check(&doc, &unchanged, source);
-    let broken = doc.reparse(id.clone(), &invalid).unwrap();
-    check_call(&doc, &broken, &invalid);
-    assert!(
-        matches!(broken.completeness, ParseCompleteness::Partial { reasons } if reasons.contains(&ParsePartialReason::SyntaxErrors))
-    );
-    let restored = doc.replace(id.clone(), source).unwrap();
-    check(&doc, &restored, source);
-    // Removing the newline makes automatic semicolon insertion illegal.
-    let fused = source.replace("Promise<T>\r\n  <", "Promise<T>  <");
-    assert!(matches!(
-        doc.reparse(id, fused).unwrap().completeness,
-        ParseCompleteness::Partial { reasons } if reasons.contains(&ParsePartialReason::SyntaxErrors)
-    ));
 }

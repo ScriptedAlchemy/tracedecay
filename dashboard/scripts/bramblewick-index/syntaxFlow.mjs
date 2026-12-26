@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { callBinding, reaches } from './callLink.mjs';
+import { callBinding, reaches, staticAuthorities } from './callLink.mjs';
 import { flowGraph, TooLarge } from './graph.mjs';
 import { languages } from './languages.mjs';
 
@@ -15,7 +15,6 @@ const maxOperations = 20_000;
 const columns = 5;
 
 const withinFile = 'Calls are matched only within this file. A call into another file is unresolved here.';
-const staticAuthorities = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']);
 
 /** A node of the engine's flat syntax rows. Children are read on demand. */
 class Syntax {

@@ -606,17 +606,6 @@ pub(super) fn staged_resolution_descriptors_bytes(
                 .saturating_add(file.segment_digest.as_str().len())
         },
     )
-    .saturating_add(vec_bytes(
-        &parts.code_graph_pages,
-        parts.code_graph_pages.capacity(),
-        |page| {
-            page.file_occurrence_id
-                .as_str()
-                .len()
-                .saturating_add(page.logical_path.capacity())
-                .saturating_add(page.page_digest.as_str().len())
-        },
-    ))
     .saturating_add(resolution_index_descriptor_bytes(&parts.resolution_index))
 }
 
@@ -754,17 +743,6 @@ pub(super) fn partitioned_manifest_retained_bytes(
                     .saturating_add(evidence.segment_digest.as_str().len())
             },
         ))
-        .saturating_add(vec_bytes(
-            &generation.code_graph_pages,
-            generation.code_graph_pages.capacity(),
-            |page| {
-                page.file_occurrence_id
-                    .as_str()
-                    .len()
-                    .saturating_add(page.logical_path.capacity())
-                    .saturating_add(page.page_digest.as_str().len())
-            },
-        ))
         .saturating_add(generation_evidence_descriptor_bytes(
             &generation.generation_evidence,
         ))
@@ -784,14 +762,12 @@ pub(super) fn partitioned_manifest_retained_bytes(
 pub(super) fn content_pack_roster_workspace_bytes(
     files: &[super::partitioned_codec::PartitionedFileSegmentDescriptorV1],
     evidence: &[super::partitioned_codec::PartitionedFileEvidenceDescriptorV1],
-    graph: &[super::partitioned_codec::PartitionedCodeGraphPageDescriptorV1],
     resolution: &super::resolution_index::PartitionedResolutionIndexDescriptorV1,
 ) -> usize {
     let (count, digest_bytes) = files
         .iter()
         .map(|file| &file.segment_digest)
         .chain(evidence.iter().map(|file| &file.segment_digest))
-        .chain(graph.iter().map(|page| &page.page_digest))
         .chain(resolution.segments().map(|segment| &segment.segment_digest))
         .fold((0_usize, 0_usize), |(count, bytes), digest| {
             (
@@ -848,7 +824,6 @@ pub(super) fn sealed_metadata_bytes(publication: &super::CodeIndexSealedPublicat
 pub(super) fn sealed_publication_bytes(publication: &super::CodeIndexSealedPublicationV1) -> usize {
     projection_heap_bytes(&publication.projection)
         .saturating_add(sealed_metadata_bytes(publication))
-        .saturating_add(publication.lane_digest.as_str().len())
         .saturating_add(publication.pack_layout.retained_bytes())
         .saturating_add(ARC_HEADER_BYTES)
         .saturating_add(ARC_HEADER_BYTES)
@@ -987,6 +962,35 @@ pub(super) fn file_bytes(file: &FileGenerationArtifactsV1) -> usize {
         .saturating_add(exact_authority_bytes)
 }
 
+impl DecodedGenerationContentV1 {
+    /// Every page with the chunk and symbol records it holds; a generation
+    /// over these pages counts the same records through its own index.
+    pub(super) fn measure_resident_bytes(&self) -> usize {
+        self.files.iter().fold(
+            size_of::<Self>()
+                .saturating_add(self.files.capacity().saturating_mul(size_of::<Arc<()>>())),
+            |bytes, file| {
+                let records = file
+                    .artifacts
+                    .chunks
+                    .chunks
+                    .iter()
+                    .map(|chunk| chunk_bytes(chunk))
+                    .chain(
+                        file.artifacts
+                            .symbols
+                            .iter()
+                            .map(|symbol| symbol_bytes(symbol)),
+                    )
+                    .fold(0_usize, usize::saturating_add);
+                bytes
+                    .saturating_add(file_bytes(file))
+                    .saturating_add(records)
+            },
+        )
+    }
+}
+
 impl CodeIndexPublishedGenerationV1 {
     pub(super) fn measure_resident_bytes(&self) -> usize {
         let snapshot = &self.snapshot;
@@ -1042,34 +1046,5 @@ impl CodeIndexPublishedGenerationV1 {
             ))
             .saturating_add(projection)
             .saturating_add(snapshot_bytes)
-    }
-}
-
-impl DecodedGenerationContentV1 {
-    /// Every page with the chunk and symbol records it holds; a generation
-    /// over these pages counts the same records through its own index.
-    pub(super) fn measure_resident_bytes(&self) -> usize {
-        self.files.iter().fold(
-            size_of::<Self>()
-                .saturating_add(self.files.capacity().saturating_mul(size_of::<Arc<()>>())),
-            |bytes, file| {
-                let records = file
-                    .artifacts
-                    .chunks
-                    .chunks
-                    .iter()
-                    .map(|chunk| chunk_bytes(chunk))
-                    .chain(
-                        file.artifacts
-                            .symbols
-                            .iter()
-                            .map(|symbol| symbol_bytes(symbol)),
-                    )
-                    .fold(0_usize, usize::saturating_add);
-                bytes
-                    .saturating_add(file_bytes(file))
-                    .saturating_add(records)
-            },
-        )
     }
 }

@@ -5,7 +5,7 @@
 //! invalidate every crate that depends on this one.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -426,27 +426,6 @@ impl ExtractionResult {
                 })
         });
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GraphStats {
-    pub node_count: u64,
-    pub edge_count: u64,
-    pub file_count: u64,
-    pub nodes_by_kind: HashMap<String, u64>,
-    pub edges_by_kind: HashMap<String, u64>,
-    pub db_size_bytes: u64,
-    pub last_updated: u64,
-    /// Total bytes of all indexed source files.
-    pub total_source_bytes: u64,
-    /// Number of indexed files per language (e.g. "Rust" -> 42).
-    pub files_by_language: HashMap<String, u64>,
-    /// Timestamp of the most recent incremental sync (0 if never synced).
-    pub last_sync_at: u64,
-    /// Timestamp of the most recent full (re)index (0 if never indexed).
-    pub last_full_sync_at: u64,
-    /// Duration in milliseconds of the most recent sync (0 if unknown).
-    pub last_sync_duration_ms: u64,
 }
 
 /// Generates a deterministic node ID from file path, kind, name, and line number.

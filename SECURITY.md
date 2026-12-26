@@ -73,10 +73,9 @@ not a license scan or a claim that all components have been legally reviewed.
 
 ### Unsafe code
 
-Unsafe Rust and FFI exist in several owners, including private filesystem
-identity/platform primitives (`crates/tracedecay-private-fs`), tree-sitter grammar
-bindings (`crates/tracedecay-code-extraction/src/ts_provider.rs`), and platform
-runtime integrations. This is not an exhaustive inventory. Review the relevant
+Unsafe Rust and FFI exist in several owners, including tree-sitter grammar
+bindings (`crates/tracedecay-code-extraction/src/ts_provider.rs`) and process
+memory readings (`crates/tracedecay-process-resources`). This is not an exhaustive inventory. Review the relevant
 platform implementation and its invariants when changing those boundaries;
 an old count of unsafe sites is not a security guarantee.
 

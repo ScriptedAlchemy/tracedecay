@@ -39,10 +39,6 @@ from benchmark_data.runtime.lifecycle import (
     RunWorkspace,
     run_host,
 )
-from benchmark_data.runtime.graph_measurements import (
-    GraphMeasurementError,
-    register_subcommands as register_graph_measurement_subcommands,
-)
 from benchmark_data.runtime.incident_workloads import incident_catalog_document
 from benchmark_data.runtime.policy import (
     PolicyViolation,
@@ -77,8 +73,6 @@ SUBCOMMANDS = (
     "incident",
     "incidents",
     "smoke",
-    "graph-capture",
-    "graph-paired",
 )
 FORBIDDEN_REPORT_FIELDS = frozenset({"pr_stage", "milestone_budget_ns"})
 
@@ -1944,11 +1938,6 @@ def parser() -> argparse.ArgumentParser:
     smoke_parser.add_argument("--output", required=True)
     smoke_parser.add_argument("--prepared")
     smoke_parser.set_defaults(handler=capture)
-    register_graph_measurement_subcommands(
-        subparsers,
-        capture_name="graph-capture",
-        paired_name="graph-paired",
-    )
     return argument_parser
 
 
@@ -1956,7 +1945,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = parser().parse_args(argv)
     try:
         return int(arguments.handler(arguments))
-    except (HarnessError, GraphMeasurementError, OSError) as exc:
+    except (HarnessError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

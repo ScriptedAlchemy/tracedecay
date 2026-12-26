@@ -8,7 +8,6 @@ import { keepShown } from './dashboardLand.ts';
 import { DashboardProjectError } from './dashboardProjects.ts';
 import { git } from './git.mjs';
 import { gitHead, sha256Hex } from './hex.ts';
-import { codePath } from './path.ts';
 import { makeReadPolicy } from './readPolicy.ts';
 import { readSourceRange, SourceRangeQuery } from './sourceRange.ts';
 import { graphInput, placesInputFor, standaloneSurveyInput } from './survey.ts';

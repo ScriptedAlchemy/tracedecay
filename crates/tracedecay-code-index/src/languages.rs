@@ -27,14 +27,8 @@ pub trait LanguageRegistry {
     /// Resolve a descriptor by lowercase file extension (no leading dot).
     fn descriptor_for_extension(&self, extension: &str) -> Option<&LanguageDescriptorV1>;
 
-    /// Resolve a descriptor by alias or host language identifier.
-    fn descriptor_for_alias(&self, alias: &str) -> Option<&LanguageDescriptorV1>;
-
     /// Every registered descriptor, in canonical language-identity order.
     fn descriptors(&self) -> Vec<&LanguageDescriptorV1>;
-
-    /// The descriptor revision recorded for one language.
-    fn descriptor_revision(&self, language: &LanguageId) -> Option<LanguageDescriptorRevision>;
 }
 
 /// Map a human-readable extractor language name to its canonical language
@@ -159,7 +153,6 @@ pub struct StaticLanguageRegistry {
     descriptors: Vec<LanguageDescriptorV1>,
     by_language: HashMap<String, usize>,
     by_extension: HashMap<String, usize>,
-    by_alias: HashMap<String, usize>,
 }
 
 impl StaticLanguageRegistry {
@@ -360,14 +353,10 @@ impl StaticLanguageRegistry {
 
         let mut by_language = HashMap::new();
         let mut by_extension = HashMap::new();
-        let mut by_alias = HashMap::new();
         for (index, descriptor) in descriptors.iter().enumerate() {
             by_language.insert(descriptor.language.as_str().to_owned(), index);
             for extension in &descriptor.extensions {
                 by_extension.insert(extension.clone(), index);
-            }
-            for alias in &descriptor.aliases {
-                by_alias.insert(alias.to_lowercase(), index);
             }
         }
 
@@ -387,7 +376,6 @@ impl StaticLanguageRegistry {
             descriptors,
             by_language,
             by_extension,
-            by_alias,
         })
     }
 }
@@ -415,19 +403,8 @@ impl LanguageRegistry for StaticLanguageRegistry {
             .map(|index| &self.descriptors[*index])
     }
 
-    fn descriptor_for_alias(&self, alias: &str) -> Option<&LanguageDescriptorV1> {
-        self.by_alias
-            .get(&alias.to_lowercase())
-            .map(|index| &self.descriptors[*index])
-    }
-
     fn descriptors(&self) -> Vec<&LanguageDescriptorV1> {
         self.descriptors.iter().collect()
-    }
-
-    fn descriptor_revision(&self, language: &LanguageId) -> Option<LanguageDescriptorRevision> {
-        self.descriptor(language)
-            .map(|descriptor| descriptor.descriptor_revision.clone())
     }
 }
 
@@ -503,25 +480,12 @@ mod tests {
                 .map(|d| d.language.as_str()),
             Some("rust")
         );
-        assert_eq!(
-            registry
-                .descriptor_for_alias("rust")
-                .map(|d| d.language.as_str()),
-            Some("rust")
-        );
-        assert_eq!(
-            registry
-                .descriptor_for_alias("javascript")
-                .map(|d| d.language.as_str()),
-            Some("typescript")
-        );
         assert!(registry.descriptor(&language("cobol-nope")).is_none());
         assert!(registry.descriptor_for_extension("nope").is_none());
         assert_eq!(
             registry
-                .descriptor_revision(&language("rust"))
-                .as_ref()
-                .map(|revision| revision.as_str()),
+                .descriptor(&language("rust"))
+                .map(|descriptor| descriptor.descriptor_revision.as_str()),
             Some("descriptor.rust.v1")
         );
 

@@ -8,7 +8,7 @@ import { coastalStreets } from './coastalStreets.ts';
 import { dispose, v, walkableLayer } from './models.ts';
 import { river } from './springRoutes.ts';
 import { advance } from './walkRoad.ts';
-import { bandLanes, bandSpan, laneIndex, laneKey, laneZ } from './worldPlan.ts';
+import { bandLanes, bandSpan, laneIndex, siteKey, laneZ } from './worldPlan.ts';
 import { creekHalfWidth, creeksBetween, creekWater } from './streetCreeks.ts';
 
 function distantSite(page: number) {
@@ -348,7 +348,7 @@ it('leaves a lane bare while its street is still loading', () => {
       .filter(bed => Math.abs(bed.getWorldPosition(v()).z - lane) < laneSpacing / 2 &&
         bed.getWorldPosition(v()).x < avenueX(lane)).length;
     const land = { width: () => 1, rise: () => undefined };
-    streets.update([departingLane(site)], [], { ...land, awaited: new Set([laneKey(0, lane)]) });
+    streets.update([departingLane(site)], [], { ...land, awaited: new Set([siteKey(0, lane)]) });
     focus(lane);
     expect(beds()).toBe(0);
     streets.update([departingLane(site)], [], land);

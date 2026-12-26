@@ -2,11 +2,10 @@
 //!
 //! The parent is its authenticated partitioned manifest and a reader over
 //! its two content-addressed payload packs. Nothing is decoded until the successor
-//! asks for one file, one file's evidence, one graph page, or one resolution
-//! index page, so what a successor build holds is proportional to what it
+//! asks for one file, one file's evidence, or one resolution index page, so what a successor build holds is proportional to what it
 //! reads.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::mem::{size_of, size_of_val};
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -19,10 +18,10 @@ use tracedecay_domain::{
 
 use super::file_evidence_rows::PersistedFileEvidenceV1;
 use super::partitioned_codec::{
-    PartitionedCodeGraphPageDescriptorV1, PartitionedFileEvidenceDescriptorV1,
-    PartitionedFileSegmentDescriptorV1, PartitionedGenerationEvidenceV1,
-    PartitionedPublishedGenerationV1, SealedGenerationSegmentReadV1, decode_file_evidence_segment,
-    decode_file_segment, decode_generation_evidence, parse_partitioned_manifest_admitted,
+    PartitionedFileEvidenceDescriptorV1, PartitionedFileSegmentDescriptorV1,
+    PartitionedGenerationEvidenceV1, PartitionedPublishedGenerationV1,
+    SealedGenerationSegmentReadV1, decode_file_evidence_segment, decode_file_segment,
+    decode_generation_evidence, parse_partitioned_manifest_admitted,
 };
 use super::resident_bytes::{
     ARC_HEADER_BYTES, hash_table_bytes, hash_table_capacity, partitioned_manifest_retained_bytes,
@@ -394,16 +393,6 @@ impl SealedParentGenerationV1 {
         self.evidence_by_key
             .get(&file_key)
             .map(|position| &self.generation.file_evidence[*position])
-    }
-
-    pub(super) fn graph_pages_by_path(
-        &self,
-    ) -> BTreeMap<&str, &PartitionedCodeGraphPageDescriptorV1> {
-        self.generation
-            .code_graph_pages
-            .iter()
-            .map(|page| (page.logical_path.as_str(), page))
-            .collect()
     }
 
     /// Decode one of the parent's files as the generation `generation_id`

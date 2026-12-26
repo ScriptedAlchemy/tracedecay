@@ -1,19 +1,13 @@
 //! A sealed graph binds every call site it can and discloses the rest, so a
 //! relation answer is complete only when no call site went unbound.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use tracedecay_code_index::graph_projection::{
-    CodeGraphInteractiveReader, CodeGraphProjectionError, CodeGraphReadCostMeter,
-    CodeGraphSymbolRefV1,
-};
 use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
 use tracedecay_domain::{RelationEdgeKindV1, SymbolOccurrenceId};
-use tracedecay_graph_db::NeverCancelled;
 
 use crate::cross_file_import_calls::publish_fixture_tree;
-use crate::typescript_module_resolution::reader;
+use crate::support::unbound_calls_naming;
 
 const EVENTS_TS: &str = r#"export class Logger {
   handle(s: string): number {
@@ -75,7 +69,6 @@ pub fn areas(sides: &[f64]) -> Vec<f64> {
 
 struct SealedGraph {
     generation: Arc<CodeIndexPublishedGenerationV1>,
-    reader: CodeGraphInteractiveReader,
 }
 
 impl SealedGraph {
@@ -113,31 +106,17 @@ impl SealedGraph {
     /// Whether `callers(qualified_name)` must disclose call sites it could
     /// not bind.
     fn callers_partial(&self, qualified_name: &str) -> bool {
-        !self
-            .reader
-            .unresolved_caller_gaps(
-                &[self.symbol(qualified_name)],
-                None,
-                Arc::new(NeverCancelled),
-            )
-            .expect("unresolved caller probe")
-            .is_empty()
+        !unbound_calls_naming(&self.generation, &[self.symbol(qualified_name)]).is_empty()
     }
 
     /// Whether `callees(qualified_name)` must disclose call sites it could
     /// not bind.
     fn callees_partial(&self, qualified_name: &str) -> bool {
-        !self
-            .reader
-            .unresolved_callee_gaps(
-                &[
-                    CodeGraphSymbolRefV1::for_occurrence(&self.symbol(qualified_name))
-                        .expect("symbol graph identity"),
-                ],
-                Arc::new(NeverCancelled),
-            )
-            .expect("unresolved callee probe")
-            .is_empty()
+        let source = self.symbol(qualified_name);
+        self.generation
+            .unresolved_calls()
+            .iter()
+            .any(|call| call.from_occurrence == source && call.kind == RelationEdgeKindV1::Calls)
     }
 }
 
@@ -160,8 +139,7 @@ fn sealed_graph_of(files: &[(&str, &str)]) -> SealedGraph {
         std::fs::write(path, source).expect("fixture source");
     }
     let generation = publish_fixture_tree(root.path(), "relation-coverage");
-    let reader = reader(&generation);
-    SealedGraph { generation, reader }
+    SealedGraph { generation }
 }
 
 #[test]
@@ -578,11 +556,7 @@ fn a_same_file_call_with_two_candidates_makes_both_callers_partial() {
         .map(|symbol| symbol.occurrence.clone())
         .collect::<Vec<_>>();
     assert_eq!(scales.len(), 2);
-    let caller_gaps = graph
-        .reader
-        .unresolved_caller_gaps(&scales, None, Arc::new(NeverCancelled))
-        .expect("unresolved caller probe");
-    assert!(!caller_gaps.is_empty());
+    assert!(!unbound_calls_naming(&graph.generation, &scales).is_empty());
     assert!(graph.callees_partial("rb/units.rb::total"));
 }
 
@@ -646,27 +620,27 @@ fn typescript_ambiguous_local_calls_do_not_poison_imported_call_resolution() {
 /// Every symbol the callers surface lists for `qualified_name`: the incoming
 /// call and reference relations it reads.
 fn callers_and_references(graph: &SealedGraph, qualified_name: &str) -> Vec<String> {
+    let target = graph.symbol(qualified_name);
+    let symbols = &graph.generation.symbols().symbols;
     let mut sources = graph
-        .reader
-        .callers(
-            &[graph.symbol(qualified_name)],
-            &[
-                RelationEdgeKindV1::Calls,
-                RelationEdgeKindV1::Uses,
-                RelationEdgeKindV1::TypeOf,
-                RelationEdgeKindV1::Annotates,
-            ],
-            1_000,
-            Arc::new(NeverCancelled),
-        )
-        .expect("caller read")
-        .into_iter()
-        .flatten()
-        .map(|edge| {
-            edge.neighbor
-                .metadata
-                .expect("caller metadata")
-                .qualified_name
+        .generation
+        .edges()
+        .iter()
+        .filter(|edge| {
+            edge.to_occurrence == target
+                && matches!(
+                    edge.kind,
+                    RelationEdgeKindV1::Calls
+                        | RelationEdgeKindV1::Uses
+                        | RelationEdgeKindV1::TypeOf
+                        | RelationEdgeKindV1::Annotates
+                )
+        })
+        .filter_map(|edge| {
+            symbols
+                .iter()
+                .find(|symbol| symbol.occurrence == edge.from_occurrence)
+                .map(|symbol| symbol.qualified_name.clone())
         })
         .collect::<Vec<_>>();
     sources.sort();
@@ -703,33 +677,6 @@ fn rust_reexport_graph() -> SealedGraph {
 }
 
 #[test]
-fn directory_catalog_pages_stay_in_the_prefix_and_resume_after_the_last_file() {
-    let graph = rust_reexport_graph();
-    let page = graph
-        .reader
-        .files_under_directory("runtime/src/", None, 1, Arc::new(NeverCancelled))
-        .unwrap();
-    assert_eq!(page.len(), 1);
-    assert_eq!(page[0].logical_path, "runtime/src/lib.rs");
-
-    let rest = graph
-        .reader
-        .files_under_directory(
-            "runtime/src/",
-            Some(&page[0].logical_path),
-            4,
-            Arc::new(NeverCancelled),
-        )
-        .unwrap();
-    assert_eq!(
-        rest.iter()
-            .map(|file| file.logical_path.as_str())
-            .collect::<Vec<_>>(),
-        ["runtime/src/workflow.rs", "runtime/src/workflow/schema.rs"],
-    );
-}
-
-#[test]
 fn rust_reexports_preserve_import_sites_and_real_calls() {
     let graph = rust_reexport_graph();
 
@@ -747,108 +694,4 @@ fn rust_reexports_preserve_import_sites_and_real_calls() {
         ],
         "raw adjacency retains module-owned re-export sites for dependencies and rename"
     );
-}
-
-#[test]
-fn rust_caller_keys_preserve_physical_truncation_when_import_owners_are_hidden() {
-    let graph = rust_reexport_graph();
-    let kinds = [RelationEdgeKindV1::Calls, RelationEdgeKindV1::Uses];
-    let constant = CodeGraphSymbolRefV1::for_occurrence(
-        &graph.symbol("runtime/src/workflow/schema.rs::SCHEMA_VERSION"),
-    )
-    .unwrap();
-    let cold_cost = CodeGraphReadCostMeter::start();
-    assert!(matches!(
-        graph.reader.metered(&cold_cost).caller_keys(
-            std::slice::from_ref(&constant),
-            &kinds,
-            1,
-            Arc::new(NeverCancelled),
-        ),
-        Err(CodeGraphProjectionError::Unavailable(_))
-    ));
-    assert_eq!(
-        cold_cost.receipt().catalog_symbols,
-        0,
-        "caller reads cannot implicitly build a catalog"
-    );
-    // Callable queries admit the ready generation catalog before traversal.
-    graph.reader.files(100, Arc::new(NeverCancelled)).unwrap();
-    let physical_window = graph
-        .reader
-        .relation_keys(
-            std::slice::from_ref(&constant),
-            &kinds,
-            true,
-            1,
-            Arc::new(NeverCancelled),
-        )
-        .unwrap();
-    assert_eq!(physical_window.per_seed[0].len(), 1);
-    assert!(physical_window.truncated);
-    let filtered_window = graph
-        .reader
-        .caller_keys(
-            std::slice::from_ref(&constant),
-            &kinds,
-            1,
-            Arc::new(NeverCancelled),
-        )
-        .unwrap();
-    assert!(filtered_window.per_seed[0].is_empty());
-    assert!(
-        filtered_window.truncated,
-        "hidden imports cannot fabricate complete empty callers"
-    );
-    let complete = graph
-        .reader
-        .caller_keys(&[constant], &kinds, 2, Arc::new(NeverCancelled))
-        .unwrap();
-    assert!(complete.per_seed[0].is_empty());
-    assert!(!complete.truncated);
-
-    let function = CodeGraphSymbolRefV1::for_occurrence(
-        &graph.symbol("runtime/src/workflow/schema.rs::install_schema"),
-    )
-    .unwrap();
-    let raw = graph
-        .reader
-        .relation_keys(
-            std::slice::from_ref(&function),
-            &kinds,
-            true,
-            5,
-            Arc::new(NeverCancelled),
-        )
-        .unwrap();
-    assert_eq!(raw.per_seed[0].len(), 4);
-    let cost = CodeGraphReadCostMeter::start();
-    let callable = graph
-        .reader
-        .metered(&cost)
-        .caller_keys(&[function], &kinds, 5, Arc::new(NeverCancelled))
-        .unwrap();
-    assert!(!callable.truncated);
-    assert_eq!(
-        callable.per_seed[0].len(),
-        2,
-        "only real callers consume the logical result count"
-    );
-    assert_eq!(
-        callable.per_seed[0]
-            .iter()
-            .map(|key| key.neighbor.clone())
-            .collect::<BTreeSet<_>>(),
-        ["runtime/src/workflow.rs::open", "store/src/lib.rs::start"]
-            .iter()
-            .map(|name| { CodeGraphSymbolRefV1::for_occurrence(&graph.symbol(name)).unwrap() })
-            .collect::<BTreeSet<_>>()
-    );
-    let receipt = cost.receipt();
-    assert_eq!(
-        receipt.point_reads.graph_sealed, 0,
-        "import owner kinds come from the admitted catalog, not entity reads"
-    );
-    assert_eq!(receipt.point_reads.graph_staging, 0);
-    assert_eq!(receipt.catalog_symbols, 2);
 }

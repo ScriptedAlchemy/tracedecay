@@ -3,6 +3,7 @@ import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import * as SchemaTransformation from 'effect/SchemaTransformation';
+import { sha256Hex as digest } from '../core/hex.ts';
 import { codePath } from '../core/path.ts';
 
 export const lineageMaxProofs = 64;
@@ -19,7 +20,6 @@ const selector = Schema.String.check(Schema.isBetweenLength(1, 256),
   Schema.makeFilter(value => value.trim() === value && !/[\p{Cc}\p{Cf}]/u.test(value)));
 const rows = <S extends Schema.Constraint>(schema: S, limit: number) =>
   Schema.Array(schema).check(Schema.isMaxLength(limit));
-const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 const revision = Schema.String.check(Schema.isBetweenLength(1, 128));
 const changedRange = Schema.Struct({ startLine: line, endLine: line }).check(
   Schema.makeFilter(({ startLine, endLine }) => startLine <= endLine),

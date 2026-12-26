@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use tracedecay_code_index::{
     chunks::content_digest,
-    graph_projection::CodeGraphInteractiveReader,
     production::{
         CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexProductionOwnerV1,
         CodeIndexPublishedGenerationV1,
@@ -20,15 +19,13 @@ use tracedecay_domain::{
     CodeSnapshotFileV1, FileOccurrenceId, LanguageId, RelationEdgeKindV1,
     SnapshotFileDispositionV1, SymbolOccurrenceId,
 };
-use tracedecay_graph_db::NeverCancelled;
 
 use crate::{
     production_orchestration::{
         ActiveControl, SPARSE_FILLERS, SharedPublicationStore, applying_owner, config,
         request_with_source,
     },
-    support::{cold_generation, id},
-    typescript_module_resolution::reader,
+    support::{cold_generation, file_dependents, id, unbound_calls_naming},
 };
 
 const FIXTURE_ROOT: &str = "../tracedecay-code-extraction/fixtures/cross-file-calls";
@@ -325,19 +322,13 @@ fn published(language: &str) -> Arc<CodeIndexPublishedGenerationV1> {
 
 struct CallGraphV1 {
     generation: Arc<CodeIndexPublishedGenerationV1>,
-    reader: CodeGraphInteractiveReader,
     roles: BTreeMap<&'static str, &'static str>,
 }
 
 impl CallGraphV1 {
     fn new(language: &str, roles: BTreeMap<&'static str, &'static str>) -> Self {
         let generation = published(language);
-        let reader = reader(&generation);
-        Self {
-            generation,
-            reader,
-            roles,
-        }
+        Self { generation, roles }
     }
 
     fn occurrence(&self, role: &str) -> SymbolOccurrenceId {
@@ -375,41 +366,7 @@ impl CallGraphV1 {
 
     /// Whether `callers(role)` discloses call sites it could not bind.
     fn callers_partial(&self, role: &str) -> bool {
-        self.reader
-            .has_unresolved_callers(&[self.occurrence(role)], None, Arc::new(NeverCancelled))
-            .expect("unresolved caller probe")
-    }
-
-    /// The other files whose calls reach symbols of `file`, and whether
-    /// `file_dependents` discloses unbound call sites for it.
-    fn file_dependents(&self, file: &str) -> (BTreeSet<String>, bool) {
-        let seeds = self
-            .reader
-            .symbols_in_logical_file(file, 1_000, Arc::new(NeverCancelled))
-            .expect("file symbols")
-            .into_iter()
-            .map(|symbol| symbol.occurrence)
-            .collect::<Vec<_>>();
-        assert!(!seeds.is_empty(), "{file} publishes symbols");
-        let unresolved = self
-            .reader
-            .has_unresolved_callers(&seeds, None, Arc::new(NeverCancelled))
-            .expect("unresolved caller probe");
-        let dependents = self
-            .reader
-            .callers(
-                &seeds,
-                &[RelationEdgeKindV1::Calls, RelationEdgeKindV1::Uses],
-                10_000,
-                Arc::new(NeverCancelled),
-            )
-            .expect("incoming edges")
-            .into_iter()
-            .flatten()
-            .filter_map(|edge| edge.neighbor.binding?.logical_path)
-            .filter(|path| path != file)
-            .collect::<BTreeSet<_>>();
-        (dependents, unresolved)
+        !unbound_calls_naming(&self.generation, &[self.occurrence(role)]).is_empty()
     }
 }
 
@@ -436,7 +393,7 @@ fn assert_import_language_graph(graph: &CallGraphV1, util_file: &str, dependents
         assert!(!graph.callers_partial(role), "callers({role}) is complete");
     }
     assert_eq!(
-        graph.file_dependents(util_file),
+        file_dependents(&graph.generation, util_file),
         (
             dependents.iter().copied().map(str::to_owned).collect(),
             false
@@ -551,7 +508,6 @@ fn ruby_constant_calls_bind_through_each_callers_lexical_module() {
     let bindings = [full, edit].map(|published| {
         let generation = store.generation(&published);
         let graph = CallGraphV1 {
-            reader: reader(&generation),
             generation,
             roles: BTreeMap::from([
                 ("caller A::run", "lib/caller.rb::A::run"),
@@ -654,7 +610,6 @@ fn java_calls_bind_the_overload_their_argument_count_selects() {
         disclosed_gaps(&generation, "src/app/Validate.java"),
         BTreeSet::from(["check".to_owned()])
     );
-    let reader = reader(&generation);
     for (name, partial) in [
         ("notNull(obj)", false),
         ("notNull(obj, msg)", false),
@@ -668,13 +623,7 @@ fn java_calls_bind_the_overload_their_argument_count_selects() {
             .expect("role")
             .1;
         assert_eq!(
-            reader
-                .has_unresolved_callers(
-                    std::slice::from_ref(&symbol.occurrence),
-                    None,
-                    Arc::new(NeverCancelled)
-                )
-                .expect("unresolved caller probe"),
+            !unbound_calls_naming(&generation, std::slice::from_ref(&symbol.occurrence)).is_empty(),
             partial,
             "callers({name}) discloses a gap"
         );

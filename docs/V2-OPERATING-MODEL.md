@@ -1,5 +1,10 @@
 # TraceDecay final V2 operating model
 
+> **Retired.** This describes the storage of the Rust application. It last shipped in
+> [`v1.0.0-beta.141`](https://github.com/ScriptedAlchemy/tracedecay/tree/v1.0.0-beta.141).
+> The crate paths below exist at that tag.
+> [Workflow ownership](../plugin/t3/OWNERSHIP.md) describes the current application.
+
 This guide describes final-V2 storage, scope, host ingestion, and retrieval
 for operators and contributors. The
 [V2 roadmap](plans/tracedecay-v2/00-plan-set-index.md) is the sole authority for

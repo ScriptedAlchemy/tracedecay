@@ -1,4 +1,4 @@
-import { lstat, opendir, readFile, stat } from 'node:fs/promises';
+import { opendir, readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { physicalPath } from './checkoutRoot.ts';
 import * as Effect from 'effect/Effect';

@@ -1,8 +1,9 @@
 //! Canonical project-memory scoring primitives.
 
 use tracedecay_domain::UtcMicros;
-use tracedecay_store::MAX_PROJECT_MEMORY_SEARCH_SCORE_MILLIONTHS;
 
+/// Upper bound of a combined score, in millionths.
+const MAX_PROJECT_MEMORY_SEARCH_SCORE_MILLIONTHS: u32 = 1_500_000;
 const FTS_SCORE_WEIGHT: f64 = 0.40;
 const JACCARD_SCORE_WEIGHT: f64 = 0.30;
 const HOLOGRAPHIC_SCORE_WEIGHT: f64 = 0.30;

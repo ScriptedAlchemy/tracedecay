@@ -209,6 +209,10 @@ pub struct NonCanonicalCauseV1 {
 }
 
 impl NonCanonicalCauseV1 {
+    pub fn details(&self) -> &BTreeMap<NonCanonicalDetailKeyV1, String> {
+        &self.details
+    }
+
     pub fn new(reason_code: NonCanonicalReasonCodeV1) -> Self {
         Self {
             reason_code,
@@ -223,10 +227,6 @@ impl NonCanonicalCauseV1 {
 
     pub const fn reason_code(&self) -> NonCanonicalReasonCodeV1 {
         self.reason_code
-    }
-
-    pub fn details(&self) -> &BTreeMap<NonCanonicalDetailKeyV1, String> {
-        &self.details
     }
 
     pub fn from_domain(error: DomainError) -> Self {

@@ -1,13 +1,13 @@
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { sha256Hex as Digest } from '../core/hex.ts';
 import { maxAdoptionBytes, maxAdoptionRowBytes } from './limits.ts';
 
-const Id = Schema.String.check(Schema.isPattern(/^[^\s\p{Cc}]{1,256}$/u));
+export const Id = Schema.String.check(Schema.isPattern(/^[^\s\p{Cc}]{1,256}$/u));
 // Provider and delegated turn IDs can be longer than project and fact IDs.
 export const evidenceId = Schema.String.check(Schema.isMaxLength(2_048), Schema.isPattern(/^[^\s\p{Cc}]+$/u));
-const Count = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
-const Revision = Count.check(Schema.isGreaterThan(0));
-const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
+export const Count = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
+export const Revision = Count.check(Schema.isGreaterThan(0));
 const Project = Schema.Struct({ environmentId: Id, projectId: Id });
 
 const Range = Schema.Struct({ start: Count, end: Count, total: Count }).check(
