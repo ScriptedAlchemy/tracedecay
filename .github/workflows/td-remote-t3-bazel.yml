@@ -451,7 +451,8 @@ jobs:
     env:
       T3_ROOT: ${{ github.workspace }}/t3code
       TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
-      TEST_JOBS: "3"
+      # Most tests wait for processes. On four cores, five at once took 22 minutes and passed.
+      TEST_JOBS: "5"
     steps:
       - name: Check out the TraceDecay revision under review
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
