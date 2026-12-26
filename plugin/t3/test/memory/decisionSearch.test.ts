@@ -47,7 +47,7 @@ test('native memory ranking needs no source checkout for an admitted project or 
   assert.equal(score.decay, 0.5);
   assert.deepEqual(await reader.query('/absent/linked-checkout', input), [score]);
   reader.close();
-  assert.deepEqual(await reader.query('/absent/linked-checkout', input), { state: 'unavailable' });
+  assert.deepEqual(await reader.query('/absent/linked-checkout', input), { state: 'unavailable', cause: 'internal', retryable: false });
 });
 
 const scope = { environmentId: 'paired', projectId: 'project', threadId: 'reading-thread' };

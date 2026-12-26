@@ -1,7 +1,7 @@
 import type { FeatureOperation } from '@t3tools/plugin-api/feature';
 import type { FeatureClient, FeatureReadScope } from '@t3tools/plugin-api/feature-client';
-import type { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import type { ProjectWork } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { queryFailure } from './core/queryFailure.ts';
 import { noteMap, noticeScope } from './mapNotice.ts';
 import { identity, projectGraph, projectPlaces, projectSurvey, threadGraph, threadPlaces, threadSurvey } from './schema.ts';
 
@@ -15,8 +15,8 @@ export function bindWorldReaders(
     ? { map: threadSurvey, places: threadPlaces, graph: threadGraph }
     : { map: projectSurvey, places: projectPlaces, graph: projectGraph };
 
-  async function invoke<Input, Output>(
-    operation: FeatureOperation<Input, Output, FeatureProjectStorageError>, input: Input, signal: AbortSignal,
+  async function invoke<Input, Output, Failure>(
+    operation: FeatureOperation<Input, Output, Failure>, input: Input, signal: AbortSignal,
   ) {
     signal.throwIfAborted();
     const result = await client.invoke(identity, operation, input, { scope, signal, deadlineMs: 20000 });
@@ -36,7 +36,7 @@ export function bindWorldReaders(
     async readPlaces(query, signal) {
       const result = await invoke(operations.places, { ...query, ...selected }, signal);
       return result.ok ? result.value
-        : { state: 'unavailable', ...(result.code === 'deadline' && { cause: 'timeout' as const }) };
+        : queryFailure(result.code === 'deadline' ? 'timeout' : 'internal');
     },
     async readGraph(query, signal) {
       const result = await invoke(operations.graph, { ...query, ...selected }, signal);

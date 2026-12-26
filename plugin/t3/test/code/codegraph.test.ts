@@ -184,7 +184,7 @@ test('a missing endpoint is distinct from a matched pair with no route', async t
     assert.deepEqual(result.nodes, []);
     assert.deepEqual(result.edges, []);
     assert.deepEqual(await raw({ ...missing, [endpoint]: { name: 'greet', filePath: 'src/missing.ts' } }),
-      { state: 'unavailable' });
+      { state: 'unavailable', cause: 'missing', retryable: false });
   }
 });
 

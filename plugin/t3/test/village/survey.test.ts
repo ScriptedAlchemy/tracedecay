@@ -332,8 +332,8 @@ test('directory census follows Git renames and linked worktrees without reading 
   const last = await read({ directory: 'app', filesOnly: true, offset: 24 });
   assert.equal(last.entries.at(-1)?.path, 'app/inner/0.txt');
   assert.equal((await read({ filesOnly: true })).entries[0]?.path, '.gitignore');
-  assert.deepEqual(await query({ filesOnly: 'true' }), { state: 'unavailable' });
-  assert.deepEqual(await query({ directory: '../private' }), { state: 'unavailable' });
+  assert.deepEqual(await query({ filesOnly: 'true' }), { state: 'unavailable', cause: 'invalid-input', retryable: false });
+  assert.deepEqual(await query({ directory: '../private' }), { state: 'unavailable', cause: 'invalid-input', retryable: false });
   // A mass move can overflow the first 48 transitions. Search must select
   // matching evidence before that limit and rank an exact address first.
   await mkdir(join(root, 'old'));
@@ -356,7 +356,7 @@ test('directory census follows Git renames and linked worktrees without reading 
   assert.equal(exact.changes[0]?.from, 'old/' + late);
   const foreign = join(temp, 'foreign');
   git('init', '-q', foreign);
-  assert.deepEqual(await query({}, foreign), { state: 'unavailable' });
+  assert.deepEqual(await query({}, foreign), { state: 'unavailable', cause: 'missing', retryable: false });
 });
 
 test('locating a working file returns its real street without reordering the directory', async t => {

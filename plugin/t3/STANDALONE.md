@@ -402,6 +402,14 @@ before retrying because the commit may already have completed.
 
 ## Code queries and repository maps
 
+When a worker cannot answer, the CLI prints the cause and retry guidance in
+`diagnostic`. The worker sends the same fields to T3, for example
+`{"state":"unavailable","cause":"stale","retryable":true}`. Retry a
+`timeout` or `stale` read once the checkout settles. For `missing` or
+`invalid-input`, check the path and selector. For `unreadable`, check Git,
+permissions and encoding. Narrow the request for `limit`. Report an
+`internal` failure with the operation and error category from stderr.
+
 ```sh
 node plugin/t3/standalone.mjs "$CHECKOUT" --project-code \
   '{"operation":"symbols","filePath":"src/nested/defs.ts"}'

@@ -60,7 +60,7 @@ test('one owner admits only one read, aliases share its generation and other pro
   const [initial, refused, other] = await Promise.all([
     a.query({ input }), a.query({ repositoryRoot: alias, input }), b.query({ input }),
   ]);
-  assert.deepEqual(refused, { state: 'unavailable' });
+  assert.deepEqual(refused, { state: 'unavailable', cause: 'timeout', retryable: true });
   assert.equal(initial.nodes[0].name, 'first');
   assert.equal(other.nodes[0].name, 'second');
   await writeFile(join(first.workspaceRoot, 'lib.rs'), 'pub fn edited() {}');
@@ -70,7 +70,7 @@ test('one owner admits only one read, aliases share its generation and other pro
   assert.deepEqual((await a.query({ input })).index, edited.index);
   await rename(first.workspaceRoot, join(stage, 'moved'));
   await rename((await project('replacement')).workspaceRoot, first.workspaceRoot);
-  assert.deepEqual(await a.query({ input }), { state: 'unavailable' });
+  assert.deepEqual(await a.query({ input }), { state: 'unavailable', cause: 'missing', retryable: false });
   await a.close();
   assert.deepEqual(await b.query({ input }), other);
 });
@@ -104,10 +104,10 @@ test('checkout replacement during a temporary proof retires its engine and withh
     return indexed;
   });
   const proof = await reader.query(null, { codeLineage: { filePath: 'lib.rs', postimages: [] } });
-  assert.deepEqual(proof, { checkoutPath: repo.workspaceRoot, filePath: 'lib.rs', state: 'unavailable',
+  assert.deepEqual(proof, { checkoutPath: repo.workspaceRoot, filePath: 'lib.rs', state: 'unavailable', cause: 'stale', retryable: true,
     digest: null, symbolsComplete: false, symbols: [], postimages: [] });
   assert.equal(close.mock.calls.length, 1);
-  assert.deepEqual(await reader.query(null, input), { state: 'unavailable' });
+  assert.deepEqual(await reader.query(null, input), { state: 'unavailable', cause: 'missing', retryable: false });
   await reader.close();
   assert.equal(close.mock.calls.length, 1);
 });
@@ -217,8 +217,8 @@ test('a damaged saved map fails its own read and leaves the portable worker serv
   const survey = { environmentId: 'fixture', directory: '', offset: 0, branches: false };
   const open = (revision: number) => ({ survey, map: { revision, member: 'project' } });
   send({ format: 1, project: repo, cache: { directory, retention: 'derived' } });
-  assert.deepEqual(await ask(1, open(0)), { state: 'unavailable' });
-  assert.deepEqual(await ask(2, open(1)), { state: 'unavailable' });
+  assert.deepEqual(await ask(1, open(0)), { state: 'unavailable', cause: 'internal', retryable: false });
+  assert.deepEqual(await ask(2, open(1)), { state: 'unavailable', cause: 'internal', retryable: false });
   assert.equal((await ask(3, input)).nodes[0].name, 'survivor');
   // Without the damaged row the same read reaches the host, so the row is what failed it.
   await rm(join(directory, 'bramblewick-land-v4.json'));
@@ -226,7 +226,7 @@ test('a damaged saved map fails its own read and leaves the portable worker serv
   assert.deepEqual({ state, need }, { state: 'map', need: 'save' });
   child.stdin.end();
   assert.deepEqual(await exit, [0, null], stderr);
-  assert.equal(stderr, '');
+  assert.equal(stderr, 'TraceDecay worker failed survey TypeError\n'.repeat(2));
 });
 
 test('closing on the last captured byte releases the file without opening a temporary engine', async t => {
@@ -296,7 +296,7 @@ test('a failed or cancelled native update leaves the portable reader able to ref
     const update = rs.spyOn(addon.CodeEngine.prototype, 'indexRetained').mockImplementationOnce(function (this: Engine, ...args: Update) {
       return fail(this, ...args);
     });
-    assert.deepEqual(await ask(), { state: 'unavailable' });
+    assert.deepEqual(await ask(), { state: 'unavailable', cause: 'internal', retryable: false });
     assert.equal(update.mock.calls.length, 1);
     await assert.rejects(update.mock.results[0]!.value, error);
     update.mockRestore();

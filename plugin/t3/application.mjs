@@ -37,11 +37,12 @@ import { decisionTable, historySql, openHistoryFile, readDecisionHistoryFile, re
 import { conversationHistory, conversationFrameBytes, decodeHistoryFrame } from './src/standaloneHistory.ts';
 import { runHook } from './hook.mjs';
 import { decisionHistory, retracted } from './src/standaloneDecisions.ts';
+import { failureDetails, isQueryFailure } from './src/core/queryFailure.ts';
 
 class StandaloneError extends Schema.TaggedError()('FeatureProjectStorageError', {
   reason: Schema.Literals(['unavailable', 'invalid-input', 'invalid-record', 'incompatible', 'conflict', 'denied', 'stale']),
   diagnostic: Schema.optionalKey(Schema.Struct({
-    checkoutPath: Schema.String, query: Schema.Unknown, recovery: Schema.String,
+    checkoutPath: Schema.String, query: Schema.Unknown, recovery: Schema.String, ...failureDetails,
   })),
 }) {}
 
@@ -98,19 +99,26 @@ const checkoutDirectory = Effect.fn('TraceDecay.checkoutDirectory')(function* (r
   return workspaceRoot;
 });
 
-const outOfTime = value => value?.state === 'unavailable' && value.cause === 'timeout';
+const guidance = {
+  stale: 'The checkout changed during the read. Retry after edits have settled.',
+  'invalid-input': 'Check the requested operation and arguments.',
+  internal: 'The code engine failed. Report the failure to TraceDecay.',
+  unreadable: 'Check that Git can read the checkout and verify file permissions and encoding.',
+  limit: 'Narrow the request or lower the result limit.',
+};
 // A Git or discovery timeout is not evidence about the selector, so it never
 // gets path or symbol advice.
 const unansweredAt = root => (request, why) => new StandaloneError({ reason: 'unavailable', diagnostic: {
   checkoutPath: root, query: request,
-  recovery: why === 'engine' ? engineAdvice : why === 'timeout'
+  ...(isQueryFailure(why) && { cause: why.cause, retryable: why.retryable }),
+  recovery: guidance[why?.cause] ?? (why === 'engine' ? engineAdvice : why?.cause === 'timeout'
     ? `Git did not finish reading ${JSON.stringify(root)} in time, so the request was not checked. ` +
       'Retry the query once other Git work in the checkout has finished.'
     : request.operation === 'freshness' || request.operation === 'status'
       ? `Retry the ${request.operation} query in ${JSON.stringify(root)}. ` +
         'If it fails again, verify that Git can read the checkout.'
       : `Check that the requested path or symbol exists in ${JSON.stringify(root)}, ` +
-        `or run ${standaloneCommand} with the checkout that contains it.`,
+        `or run ${standaloneCommand} with the checkout that contains it.`),
 } });
 
 // A code query binds the exact Git root it names. A refused checkout carries
@@ -129,7 +137,7 @@ const surveyReader = (root, query) => input => Effect.gen(function* () {
   const value = yield* query({ survey: {
     ...request, environmentId: 'standalone', standalone: { continuation: continuation ?? null },
   } }).pipe(Effect.mapError(unverified));
-  if (outOfTime(value)) return yield* unanswered(survey, 'timeout');
+  if (isQueryFailure(value)) return yield* unanswered(survey, value);
   if (value?.state === 'stale') return yield* refused('stale');
   return yield* decodeSurvey(value).pipe(Effect.mapError(unverified));
 });
@@ -203,7 +211,7 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
     if (refusal) return yield* refusal;
     const value = yield* query({ projectCode, ...(partial && { partial }) })
       .pipe(Effect.mapError(error => unanswered(projectCode, failed(error))));
-    if (outOfTime(value)) return yield* unanswered(projectCode, 'timeout');
+    if (isQueryFailure(value)) return yield* unanswered(projectCode, value);
     const result = yield* decodeCodeResult(value).pipe(Effect.mapError(() => unanswered(projectCode)));
     if (result.operation !== projectCode.operation || result.checkoutPath !== workspaceRoot)
       return yield* unanswered(projectCode);

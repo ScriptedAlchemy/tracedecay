@@ -138,7 +138,7 @@ test('a saved edit to an unselected file invalidates a warm response before publ
     await utimes(quiet, 1_700_000_000, 1_700_000_000);
     return result;
   });
-  assert.deepEqual(await run(query), { state: 'unavailable' });
+  assert.deepEqual(await run(query), { state: 'unavailable', cause: 'stale', retryable: true });
   const next = await run(query);
   assert.deepEqual(next.edges, baseline.edges);
   assert.equal(next.index.generation, baseline.index.generation + 1);
@@ -175,7 +175,7 @@ test('cold and edited status reads transfer only the native census and still ver
   assert.deepEqual(transfers.at(-1), ['status', 0, 0, 0, 0]);
   await write('use.ts', caller);
   editDuringRead = true;
-  assert.deepEqual(await run(query), { state: 'unavailable' });
+  assert.deepEqual(await run(query), { state: 'unavailable', cause: 'stale', retryable: true });
   const verified = await run(query);
   assert.equal(verified.stats?.edges, 1);
   assert.equal(verified.index.generation, edited.index.generation + 2);

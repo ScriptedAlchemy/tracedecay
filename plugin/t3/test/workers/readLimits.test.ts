@@ -139,7 +139,7 @@ for (const [name, limits] of [['default', undefined], ['configured', { deadlineM
       const read = yield* Effect.forkChild(Effect.exit(worker.readWithin({ worktreePath: null, input })));
       yield* Effect.promise(() => started);
       // An overlapping read is refused rather than queued.
-      assert.deepEqual(yield* worker.readWithin({ worktreePath: null, input }), { state: 'unavailable' });
+      assert.deepEqual(yield* worker.readWithin({ worktreePath: null, input }), { state: 'unavailable', cause: 'timeout', retryable: true });
       yield* TestClock.adjust(deadlineMs - 1);
       assert.deepEqual(api.log, ['index']);
       yield* TestClock.adjust(1);
@@ -165,7 +165,7 @@ test('a room that runs out of time says so', async t => {
   const environmentId = 'slow';
   const { checkoutId, head } = await worker.query({ worktreePath: null, input: { survey: { environmentId, directory: '', offset: 0, branches: false } } });
   const ask = { worktreePath: null, input: { worldPlaces: { environmentId, checkoutId, head, path: input.path } } };
-  const late = { state: 'unavailable', cause: 'timeout' };
+  const late = { state: 'unavailable', cause: 'timeout', retryable: true };
   const started = hold();
   const first = worker.query(ask);
   await started;

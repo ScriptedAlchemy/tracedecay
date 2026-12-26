@@ -1,3 +1,4 @@
+import { failureDetails } from '../core/queryFailure.ts';
 import { FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import * as Result from 'effect/Result';
@@ -42,6 +43,7 @@ export type LineageSymbol = typeof LineageSymbol.Type;
 export const PostimageStatus = Schema.Literals(['matched', 'historical', 'ambiguous', 'unknown']);
 export type PostimageStatus = typeof PostimageStatus.Type;
 export const WorkerResult = Schema.Struct({
+  ...failureDetails,
   checkoutPath: Schema.String.check(Schema.isBetweenLength(1, 4096)),
   filePath: codePath,
   state: Schema.Literals(['verified', 'missing', 'unavailable']),

@@ -1,3 +1,4 @@
+import { QueryFailure } from './core/queryFailure.ts';
 import { GitRefName, IsoDateTime, OrchestrationV2TurnItemStatus, PositiveInt, PullRequestChecksState, PullRequestReviewDecision, PullRequestState } from '@t3tools/contracts';
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureProjectStorageCursor, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
@@ -201,7 +202,7 @@ export const readSquad = defineFeatureOperation({
 });
 
 const survey = {
-  version: '1', access: 'read', input: surveyInput, output: Survey, error: FeatureProjectStorageError,
+  version: '1', access: 'read', input: surveyInput, output: Survey, error: Schema.Union([FeatureProjectStorageError, QueryFailure]),
 } as const;
 const projectRepositoryId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}\.[a-f0-9]{64}$/));
 /** A checkout inside the project: a repository T3 lists, then submodules that it or the project's own checkout records. */

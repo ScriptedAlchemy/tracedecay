@@ -235,7 +235,7 @@ test('graph publication refuses stale heads, changed bytes, and another checkout
   const initial = decode(await query());
   api.beforeFacts = () => writeFile(join(root, 'src/b.ts'), files['src/b.ts'] + '// newer source\n');
   const stale = decode(await query());
-  assert.equal(stale.state, 'stale');
+  assert.deepEqual([stale.state, stale.cause, stale.retryable], ['stale', 'stale', true]);
   assert.equal(stale.generation, null);
   assert.deepEqual(stale.edges, []);
   delete api.beforeFacts;
@@ -381,7 +381,7 @@ test('review withholds unverifiable declarations and excludes incoming and pendi
   api.coverage.resultLimitReached = false;
   api.beforeFacts = () => writeFile(join(root, 'src/a.ts'), 'function replaced() {}');
   const stale = await read();
-  assert.equal(stale.state, 'stale');
+  assert.deepEqual([stale.state, stale.cause, stale.retryable], ['stale', 'stale', true]);
   assert.equal(stale.unused, undefined);
 });
 

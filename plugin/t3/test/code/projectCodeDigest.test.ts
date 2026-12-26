@@ -98,7 +98,7 @@ test('a save during extraction invalidates unchanged declarations', async t => {
   });
 
   const query = { operation: 'symbols', filePath } as const;
-  assert.deepEqual(await repo.query(query), { state: 'unavailable' });
+  assert.deepEqual(await repo.query(query), { state: 'unavailable', cause: 'stale', retryable: true });
   assert.equal(save.mock.calls.length, 1);
   const stale = await repo.query({ operation: 'freshness' });
   assert.equal(stale.index.state, 'stale');

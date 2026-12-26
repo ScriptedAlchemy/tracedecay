@@ -154,7 +154,7 @@ test.for([query, { operation: 'freshness' }] as const)('a save after an earlier 
     afterOpen = undefined;
   }
   assert.equal(saved, true);
-  assert.deepEqual(result, { state: 'unavailable' });
+  assert.deepEqual(result, { state: 'unavailable', cause: 'stale', retryable: true });
   const stale = await run({ operation: 'freshness' });
   assert.deepEqual(stale.index.changedPaths, ['use.ts']);
   const next = await run();
@@ -179,7 +179,7 @@ test.for([query, { operation: 'freshness' }] as const)('a dirty save during chec
     saved = true;
   };
   try {
-    assert.deepEqual(await run(input), { state: 'unavailable' });
+    assert.deepEqual(await run(input), { state: 'unavailable', cause: 'stale', retryable: true });
   } finally {
     duringCheckout = undefined;
   }

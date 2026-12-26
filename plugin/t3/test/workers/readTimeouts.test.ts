@@ -53,7 +53,7 @@ const dashboardMethods = (value: unknown): DashboardMethods => {
 
 const text = 'export function alpha() { return 1; }\nexport const beta = 2;\n';
 const digest = createHash('sha256').update(text).digest('hex');
-const timedOut = { state: 'unavailable', cause: 'timeout' };
+const timedOut = { state: 'unavailable', cause: 'timeout', retryable: true };
 const span = { path: 'alpha.ts', digest, source: true, startLine: 2, endLine: 2 };
 
 async function checkout(t: TestContext) {
@@ -93,10 +93,10 @@ test.skipIf(process.platform === 'win32')('a slow Git listing is reported as a t
       assert.equal(read.state, 'source');
       assert.deepEqual([read.state, read.text], ['source', 'export const beta = 2;\n']);
       // A changed source and an unreadable one keep their own answers.
-      assert.deepEqual(yield* places({ ...span, digest: '0'.repeat(64) }), { state: 'stale' });
+      assert.deepEqual(yield* places({ ...span, digest: '0'.repeat(64) }), { state: 'stale', cause: 'stale', retryable: true });
       yield* Effect.promise(() => writeFile(join(root, 'data.ts'), Buffer.from([0, 1])));
       const binary = createHash('sha256').update(Buffer.from([0, 1])).digest('hex');
-      assert.deepEqual(yield* places({ ...span, path: 'data.ts', digest: binary }), { state: 'unavailable' });
+      assert.deepEqual(yield* places({ ...span, path: 'data.ts', digest: binary }), { state: 'unavailable', cause: 'unreadable', retryable: false });
     })));
   });
 
@@ -150,7 +150,7 @@ test.skipIf(process.platform === 'win32')('a slow checkout lookup is a timeout, 
     assert.deepEqual(await place(), first);
     // A checkout that is really gone is not a slow one.
     await rename(join(root, '.git'), join(root, 'moved'));
-    assert.deepEqual(await place(), { state: 'unavailable' });
+    assert.deepEqual(await place(), { state: 'unavailable', cause: 'missing', retryable: false });
   });
 
 test.skipIf(process.platform === 'win32')('a reader whose first checkout lookup was slow binds its checkout on the next read', { timeout: 90_000 }, async t => {

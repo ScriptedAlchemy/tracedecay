@@ -115,8 +115,15 @@ test('a worker cannot return evidence from another checkout, operation or invali
   assert.deepEqual(result.nodes.map(row => row.name), ['load', 'run']);
   const denied = { _tag: 'FeatureDomainReadError', reason: 'unavailable' };
   await assert.rejects(invoke(query), denied);
+  await assert.rejects(read({ operation: 'symbols', filePath: 'absent.ts' }),
+    { state: 'unavailable', cause: 'missing', retryable: false });
+  const changed = { state: 'unavailable', cause: 'stale', retryable: true };
+  await assert.rejects(invoke(query, () => Effect.succeed(changed)), changed);
   for (const reply of [
     { state: 'unavailable' },
+    { ...changed, cause: '/private/file' },
+    { ...changed, message: 'private source' },
+    { ...changed, retryable: false },
     { ...result, checkoutPath: '/private' },
     { ...result, operation: 'search' },
     { ...result, nodes: [{ ...result.nodes[0]!, path: '../private.ts' }] },

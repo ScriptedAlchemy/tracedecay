@@ -128,14 +128,14 @@ test('a thread reads a registered repository through its host ID and nothing els
   // An address belongs to one repository. The folder and the other repository cannot answer for it.
   for (const repository of [undefined, web.id]) {
     const selected = repository === undefined ? {} : { repository };
-    assert.deepEqual(await invoke('checkout-places', { ...address, search: 'load', ...selected }), { state: 'unavailable' });
+    assert.deepEqual(await invoke('checkout-places', { ...address, search: 'load', ...selected }), { state: 'unavailable', cause: repository ? 'invalid-input' : 'missing', retryable: false });
     assert.equal((await invoke('checkout-graph', { ...address, paths: ['app.ts'], ...selected })).state, 'unavailable');
   }
 
   // A path is never an ID, and the operations take no other selector.
   for (const repository of [api.path, 'api', repositoryId('zeta')]) {
     await assert.rejects(invoke('checkout-map', { ...root, repository }), unavailable);
-    assert.deepEqual(await invoke('checkout-places', { ...address, search: 'load', repository }), { state: 'unavailable' });
+    assert.deepEqual(await invoke('checkout-places', { ...address, search: 'load', repository }), { state: 'unavailable', cause: 'internal', retryable: false });
     assert.equal((await invoke('checkout-graph', { ...address, paths: ['app.ts'], repository })).state, 'unavailable');
   }
   for (const selector of [{ repositoryRoot: api.path }, { worktreePath: api.path }, { repository: '' }, { repository: 'x'.repeat(513) }])
@@ -144,7 +144,7 @@ test('a thread reads a registered repository through its host ID and nothing els
   // T3 withdraws the repository. Its ID stops working for every read.
   registered.delete(api.id);
   await assert.rejects(invoke('checkout-map', { ...root, repository: api.id }), unavailable);
-  assert.deepEqual(await invoke('checkout-places', { ...address, search: 'load', repository: api.id }), { state: 'unavailable' });
+  assert.deepEqual(await invoke('checkout-places', { ...address, search: 'load', repository: api.id }), { state: 'unavailable', cause: 'internal', retryable: false });
   assert.equal((await invoke('checkout-graph', { ...address, paths: ['app.ts'], repository: api.id })).state, 'unavailable');
   assert.equal((await invoke('checkout-map', { ...root, repository: web.id })).head, web.head);
 
@@ -173,6 +173,12 @@ async function projectReads(invocation: Repositories, provide: Provide = effect 
     return Schema.decodeUnknownSync(PluginOperationJson)(Schema.encodeSync(definition.output)(value)) as Reply;
   };
 }
+
+test('a hosted map passes a safe worker failure through to the caller', async t => {
+  const failure = { state: 'unavailable', cause: 'stale', retryable: true };
+  const invoke = await projectReads({ scope: project, queryProjectRoot: () => Effect.succeed(failure) }, await maps(t));
+  await assert.rejects(invoke('project-map', root), failure);
+});
 
 test('an opened project can survey a registered checkout and inspect its graph and places without a thread', async t => {
   const { temp, api, web, registered, readers, queryProjectWorker } = await repositories(t);
@@ -528,7 +534,7 @@ test('a refused read relists once and a withdrawn repository returns the world t
   advance(5_000);
   const unavailable = chosen.readPlaces({ ...address, search: 'run' }, signal);
   last().resolve({ ok: false, code: 'unavailable', retryable: false });
-  assert.deepEqual(await unavailable, { state: 'unavailable' });
+  assert.deepEqual(await unavailable, { state: 'unavailable', cause: 'internal', retryable: false });
   await settled();
   assert.equal(listings(), 5);
   assert.deepEqual(selection.getSnapshot(), { offered: [web], withdrawn: 'repository' });
@@ -602,7 +608,7 @@ test('a project reads the streets of a linked worktree only through its opaque I
   reader.close();
   readers.delete(path);
   await rm(path, { recursive: true });
-  await assert.rejects(invoke('project-map', { ...root, worktree: id }), unavailable);
+  await assert.rejects(invoke('project-map', { ...root, worktree: id }), { state: 'unavailable', cause: 'missing', retryable: false });
 
   const older = await projectReads({ scope: project, queryProjectRoot: host.queryProjectRoot }, provide);
   assert.deepEqual(await older('project-worktrees', {}), { state: 'unsupported' });

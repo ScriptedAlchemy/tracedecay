@@ -158,8 +158,8 @@ test('source spans verify file bytes, scope and path before returning verbatim l
   const full = await query({ ...range, startLine: 1, endLine: 100 });
   assert.equal(full.state, 'source');
   assert.equal(full.text.split('\r\n').filter(Boolean).length, 100);
-  assert.deepEqual(await query({ ...range, startLine: 1, endLine: 101 }), { state: 'unavailable' });
-  assert.deepEqual(await query({ ...range, startLine: 3, endLine: 2 }), { state: 'unavailable' });
+  assert.deepEqual(await query({ ...range, startLine: 1, endLine: 101 }), { state: 'unavailable', cause: 'invalid-input', retryable: false });
+  assert.deepEqual(await query({ ...range, startLine: 3, endLine: 2 }), { state: 'unavailable', cause: 'invalid-input', retryable: false });
   await write(path, bytes.replace('世界', 'changed'));
   assert.equal((await query(range)).state, 'stale');
   await rm(join(root, path));
@@ -185,17 +185,17 @@ test('source previews identify the compiler line after a verified terminal newli
       startLine: 2, endLine: 2, nextLine: null, truncated: false, text: '  return 1;' + ending };
     assert.deepEqual(await query({ ...base, startLine: 2, endLine: 2 }), last);
     assert.deepEqual(await query(eof), { ...last, eofLine: 3 });
-    assert.deepEqual(await query({ ...eof, startLine: 4, endLine: 4 }), { state: 'unavailable' });
-    assert.deepEqual(await query({ ...eof, endLine: 4 }), { state: 'unavailable' });
+    assert.deepEqual(await query({ ...eof, startLine: 4, endLine: 4 }), { state: 'unavailable', cause: 'invalid-input', retryable: false });
+    assert.deepEqual(await query({ ...eof, endLine: 4 }), { state: 'unavailable', cause: 'invalid-input', retryable: false });
     await write(path, bytes + '}' + ending);
-    assert.deepEqual(await query(eof), { state: 'stale' });
+    assert.deepEqual(await query(eof), { state: 'stale', cause: 'stale', retryable: true });
   }
   const noNewline = { path: 'no-newline.ts', digest: hash(unterminated), source: true };
   const regular = await query({ ...noNewline, startLine: 2, endLine: 2 });
   assert.equal(regular.state, 'source');
   assert.equal(regular.text, '  return 1;');
   assert.equal(regular.eofLine, undefined);
-  assert.deepEqual(await query({ ...noNewline, startLine: 3, endLine: 3 }), { state: 'unavailable' });
+  assert.deepEqual(await query({ ...noNewline, startLine: 3, endLine: 3 }), { state: 'unavailable', cause: 'invalid-input', retryable: false });
 });
 
 test('search hits carry the declaration ID and owner of same-line methods', async t => {
@@ -346,7 +346,7 @@ test('unsupported files and unadmitted paths never provide fallback text or sear
     assert.notEqual((await query({ path, source: true, digest: hash(text), startLine: 1, endLine: 1 })).state, 'source');
   }
   for (const path of ['ignored.ts', 'outside/main/clean.ts', '../escape', '.git/config']) {
-    assert.deepEqual(await query({ path }), { state: 'unavailable' });
+    assert.deepEqual(await query({ path }), { state: 'unavailable', cause: path.startsWith('.') ? 'invalid-input' : 'missing', retryable: false });
   }
 });
 
@@ -407,12 +407,12 @@ test('a room names what stands in the way of reading its file', async t => {
   assert.ok((await room('away.ts')).includes(join(temp, 'private.ts')));
   assert.ok(!JSON.stringify(await program({ path: 'away.ts' })).includes('outsideTheCheckout'));
   await rm(join(root, 'gone.ts'));
-  assert.deepEqual(await query({ path: 'gone.ts' }), { state: 'unavailable', cause: 'missing' });
+  assert.deepEqual(await query({ path: 'gone.ts' }), { state: 'unavailable', cause: 'missing', retryable: false });
   await chmod(join(root, 'locked.ts'), 0);
   // Root can read any file, so only an ordinary account sees the refusal.
   if (process.getuid?.() !== 0)
-    assert.deepEqual(await query({ path: 'locked.ts' }), { state: 'unavailable', cause: 'unreadable' });
-  assert.deepEqual(await query({ path: 'absent.ts' }), { state: 'unavailable' });
+    assert.deepEqual(await query({ path: 'locked.ts' }), { state: 'unavailable', cause: 'unreadable', retryable: false });
+  assert.deepEqual(await query({ path: 'absent.ts' }), { state: 'unavailable', cause: 'missing', retryable: false });
   await write('pnpm-lock.yaml', large + 'x');
   assert.equal((await query({ path: 'pnpm-lock.yaml', digest: hash('an earlier visit') })).state, 'stale');
 });
@@ -421,10 +421,10 @@ test('a file that moved or lost its folder is missing, not unreadable or changed
   const { query, root, write } = await fixture(t, { 'folder/file.ts': 'export const a = 1;', 'Notes.md': '# Notes' });
   await rm(join(root, 'folder'), { recursive: true });
   await write('folder', 'now a file');
-  assert.deepEqual(await query({ path: 'folder/file.ts' }), { state: 'unavailable', cause: 'missing' });
+  assert.deepEqual(await query({ path: 'folder/file.ts' }), { state: 'unavailable', cause: 'missing', retryable: false });
   await rename(join(root, 'Notes.md'), join(root, 'moving.md'));
   await rename(join(root, 'moving.md'), join(root, 'NOTES.md'));
-  assert.deepEqual(await query({ path: 'Notes.md' }), { state: 'unavailable', cause: 'missing' });
+  assert.deepEqual(await query({ path: 'Notes.md' }), { state: 'unavailable', cause: 'missing', retryable: false });
 });
 
 test.skipIf(process.platform === 'win32')('the dashboard names a link but keeps a nested repository closed', async t => {
@@ -493,15 +493,15 @@ test('unborn and dirty files, stale hits, checkout identity, publication races a
   assert.equal(unborn.dirty, null);
   const { digest } = (await search({ search: 'outer' })).hits[0]!;
   await write(path, 'function changed() {}');
-  assert.deepEqual(await query({ path, digest }), { state: 'stale' });
+  assert.deepEqual(await query({ path, digest }), { state: 'stale', cause: 'stale', retryable: true });
   for (const input of [{ path, search: 'abc' }, { search: ' ' }, { search: 'x'.repeat(129) }, { path, offset: 1 },
     { path, generation: hash('x') }, { path, digest: 'bad' }, { path, checkoutId: hash('foreign') }]) {
-    assert.deepEqual(await query(input), { state: 'unavailable' });
+    assert.deepEqual(await query(input), { state: 'unavailable', cause: 'invalid-input', retryable: false });
   }
-  assert.deepEqual(await reader.query(null, { worldPlaces: { ...identity, path }, path }), { state: 'unavailable' });
+  assert.deepEqual(await reader.query(null, { worldPlaces: { ...identity, path }, path }), { state: 'unavailable', cause: 'invalid-input', retryable: false });
   git('add', '.');
   git('commit', '-qm', 'first');
-  assert.deepEqual(await query({ path }), { state: 'stale' });
+  assert.deepEqual(await query({ path }), { state: 'stale', cause: 'stale', retryable: true });
   const head = git('rev-parse', 'HEAD').toString().trim();
   await write(path, 'function changedAgain() {}');
   const current = await page({ head, path });
@@ -514,7 +514,7 @@ test('unborn and dirty files, stale hits, checkout identity, publication races a
     await write(path, 'function saved() {}');
     return result;
   });
-  assert.deepEqual(await query({ head, path }), { state: 'stale' });
+  assert.deepEqual(await query({ head, path }), { state: 'stale', cause: 'stale', retryable: true });
   assert.equal(save.mock.calls.length, 1);
 });
 
@@ -538,9 +538,9 @@ test('byte pages and name search stay within frames and continuations recheck de
   assert.equal(first.gzip, true);
   assert.equal(first.next, 42_000);
   const continuation = { path, generation: first.generation, offset: first.next };
-  assert.deepEqual(await query({ ...continuation, generation: hash('other') }), { state: 'stale' });
+  assert.deepEqual(await query({ ...continuation, generation: hash('other') }), { state: 'stale', cause: 'stale', retryable: true });
   await write('src/helper.ts', 'export function helper() { return "new"; }');
-  assert.deepEqual(await query(continuation), { state: 'stale' });
+  assert.deepEqual(await query(continuation), { state: 'stale', cause: 'stale', retryable: true });
   assert.notEqual((await page({ path })).generation, first.generation);
 });
 
@@ -555,7 +555,7 @@ test('oversized context can be omitted without leaving dangling calls or emittin
   const call = result.files[0]?.definitions[0]?.blocks.flatMap(row => row.operations).find(op => op.kind === 'call');
   assert.equal(call?.binding, 'unresolved');
   assert.equal(call?.target, undefined);
-  assert.deepEqual(await query({ path: 'large.ts' }), { state: 'unavailable' });
+  assert.deepEqual(await query({ path: 'large.ts' }), { state: 'unavailable', cause: 'limit', retryable: false });
 });
 
 test('different map samples and file visits preserve the active agent index and recheck uncommitted edits', async t => {
@@ -636,8 +636,8 @@ test('installed operation handlers bind place requests and reject malformed or c
     assert.deepEqual(await invoke(value), value);
     for (const invalid of [{}, { ...value, hits: [priorHit] }, { ...value, checkoutId: hash('other') },
       { ...value, head: 'a'.repeat(40) }])
-      assert.deepEqual(await invoke(invalid), { state: 'unavailable' });
-    if (type === 'project') assert.deepEqual(await invoke(value, 'thread'), { state: 'unavailable' });
+      assert.deepEqual(await invoke(invalid), { state: 'unavailable', cause: 'internal', retryable: false });
+    if (type === 'project') assert.deepEqual(await invoke(value, 'thread'), { state: 'unavailable', cause: 'internal', retryable: false });
   }
 });
 

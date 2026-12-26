@@ -39,21 +39,44 @@ import { surveyCursor } from './src/core/surveyCursor.mjs';
 import { maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, StandaloneSurvey, Survey,
   submoduleSteps, workerGraphInput, workerMapSelection, workerMemberInput, workerMembersInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
 import { verifyEngineAddon } from './src/core/verifyEngineAddon.mjs';
+import { isQueryFailure, queryFailure } from './src/core/queryFailure.ts';
 
-const unavailable = Object.freeze({ state: 'unavailable' });
-// A Git or source-discovery deadline says nothing about the requested path or
-// symbol, so a code query reports it apart from an absent selector.
-const timedOut = Object.freeze({ state: 'unavailable', cause: 'timeout' });
-const missingFile = Object.freeze({ state: 'unavailable', cause: 'missing' });
-const unreadable = Object.freeze({ state: 'unavailable', cause: 'unreadable' });
+const unavailable = queryFailure('internal');
+const invalidInput = queryFailure('invalid-input');
+const checkoutChanged = queryFailure('stale');
+const tooLarge = queryFailure('limit');
+const timedOut = queryFailure('timeout');
+const missingFile = queryFailure('missing');
+const unreadable = queryFailure('unreadable');
 const timedOutError = error => Cause.isTimeoutError(error) || error?.code === 'ETIMEDOUT';
-const failedWith = (cause, matches) => cause.reasons.some(reason => Cause.isFailReason(reason) && matches(reason.error));
-const timeoutFailure = cause => failedWith(cause, timedOutError);
+
 // A room can also run out of time in the queue or in the native engine, which
 // reports its own work budget as a plain failure.
 const slowPlace = error => timedOutError(error) || error instanceof DeadlineExceeded ||
   /exceeded its \d+ second work budget/.test(error?.message);
-const staleSurvey = Object.freeze({ state: 'stale' });
+// Worker stdout is framed. Never print exception messages, stacks, paths or arbitrary error codes.
+function internalFailure(operation, kind) {
+  console.error('TraceDecay worker failed', operation, kind);
+  return unavailable;
+}
+
+function failedRead(input, error) {
+  const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+  let failure;
+  if (slowPlace(cause) || slowPlace(error)) failure = timedOut;
+  else if (cause?.reason === 'out-of-range' || cause?.reason === 'invalid-input') failure = invalidInput;
+  else if (['ENOENT', 'ENOTDIR'].includes(cause?.code)) failure = missingFile;
+  else if (['EACCES', 'EPERM', 'EILSEQ'].includes(cause?.code) ||
+    (typeof cause?.code === 'number' && typeof cause.stderr === 'string')) failure = unreadable;
+  else {
+    const kind = cause instanceof TypeError ? 'TypeError' : cause instanceof RangeError ? 'RangeError' :
+      cause instanceof SyntaxError ? 'SyntaxError' : cause?.code === 'EIO' ? 'EIO' : 'Error';
+    failure = internalFailure(input?.projectCode ? 'code' : input?.survey ? 'survey' :
+      input?.worldPlaces ? 'places' : input?.worldGraph ? 'graph' : 'read', kind);
+  }
+  return validWorldGraph(input?.worldGraph) ? unavailableGraph(input.worldGraph, failure) : failure;
+}
+const staleRead = Object.freeze({ ...checkoutChanged, state: 'stale' });
 // These operations resolve declarations and follow edges in the native
 // selector. Values are the default depths of their walks.
 const walkDepths = new Map([['symbols', 1], ['callers', 1], ['callees', 1], ['references', 1],
@@ -112,11 +135,11 @@ const unavailableImpact = Effect.fn('TraceDecay.unavailableImpact')(function* (r
   }).pipe(Effect.catchIf(error => error.code === 'ENOENT' || error.code === 'EILSEQ', () => Effect.succeed(null)));
   if (!stat) return { state: 'missing' };
   if (stat.isDirectory()) return { state: 'invalid-path' };
-  if (!stat.isFile()) return unavailable;
+  if (!stat.isFile()) return unreadable;
   const names = yield* git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
     '--exclude-standard', '-z', '--', path]);
   return { state: names.split('\0').includes(path) ? 'unindexed' : 'missing' };
-}, Effect.orElseSucceed(() => unavailable));
+}, Effect.orElseSucceed(() => unreadable));
 
 function qualifyDefinitions(path, entries, facts) {
   const declarations = Map.groupBy(facts.symbols.filter(row => row.path === path), row => row.name);
@@ -372,7 +395,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     const folder = join(root, directory);
     const valid = yield* Effect.tryPromise(async () =>
       await physicalPath(folder) === folder && (await lstat(folder)).isDirectory()).pipe(Effect.orElseSucceed(() => false));
-    if (!valid) return unavailable;
+    if (!valid) return checkoutChanged;
   }
   const run = (...args) => git(root, args);
   const id = (path) => checkoutAddress(environmentId, path);
@@ -566,7 +589,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
       }
     }
     const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, planned?.survey, members);
-    if (!page) return unavailable;
+    if (!page) return invalidInput;
     partial ||= page.partial;
     ({ count, total, largest, entries, offset: pageOffset, directoryRevision: revision, entrance, neighbourhood: quarter, hills } = page);
     inventory = [listed, deleted];
@@ -579,17 +602,17 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   let next, generation;
   if (standalone) {
     const current = yield* (branches ? Effect.all([refsOf, treesOf], { concurrency: sample.concurrency }) : listPaths);
-    if (inventory.some((snapshot, index) => snapshot !== current[index])) return staleSurvey;
+    if (inventory.some((snapshot, index) => snapshot !== current[index])) return staleRead;
     // A replacement checkout can have the same path, HEAD and visible entries.
     generation = digest(JSON.stringify([
       'survey-v1', physicalCheckoutId, head, branch, directory, branches, search, filesOnly, inventory, ordering,
       ...(members?.size ? [[...members]] : []),
     ]));
-    if (offset > 0 && standalone.continuation !== surveyCursor(generation, offset).continuation) return staleSurvey;
+    if (offset > 0 && standalone.continuation !== surveyCursor(generation, offset).continuation) return staleRead;
     const nextOffset = pageOffset + (branches ? tips.length : entries.length);
     next = nextOffset < total ? surveyCursor(generation, nextOffset) : null;
   }
-  if (head !== (yield* readHead(root)) || branch !== (yield* branchOf)) return standalone ? staleSurvey : unavailable;
+  if (head !== (yield* readHead(root)) || branch !== (yield* branchOf)) return standalone ? staleRead : checkoutChanged;
   const result = {
     checkoutId,
     branch,
@@ -615,7 +638,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     const { from } = changes.pop();
     while (changes.at(-1)?.from === from) changes.pop();
   }
-  if (Buffer.byteLength(JSON.stringify(result)) > resultBytes) return unavailable;
+  if (Buffer.byteLength(JSON.stringify(result)) > resultBytes) return tooLarge;
   if (planned) land.pending = planned;
   return result;
 });
@@ -691,8 +714,8 @@ const prioritizeLineage = Effect.fn('TraceDecay.prioritizeLineage')(function* (n
   return [...rows.values()].slice(0, lineageSymbolLimit);
 });
 
-function unavailableLineage(checkoutPath, filePath) {
-  return { checkoutPath, filePath, state: 'unavailable', digest: null,
+function unavailableLineage(checkoutPath, filePath, failure = unreadable) {
+  return { checkoutPath, filePath, ...failure, digest: null,
     symbolsComplete: false, symbols: [], postimages: [] };
 }
 
@@ -707,15 +730,15 @@ const proveLineage = Effect.fn('TraceDecay.proveLineage')(function* (root, check
   if (names === null) return empty;
   if (!names.split('\0').includes(filePath)) {
     return yield* Effect.promise(() => lstat(join(root, filePath)).then(() => empty, error =>
-      error.code === 'ENOENT' ? { ...empty, state: 'missing' } : empty));
+      error.code === 'ENOENT' ? { ...empty, ...missingFile, state: 'missing' } : empty));
   }
   const head = yield* readHead(root);
   const sourceRead = yield* Effect.result(readSource(root, filePath, { raw: true }));
-  if (sourceRead._tag === 'Failure') return sourceRead.failure.code === 'ENOENT' ? { ...empty, state: 'missing' } : empty;
+  if (sourceRead._tag === 'Failure') return sourceRead.failure.code === 'ENOENT' ? { ...empty, ...missingFile, state: 'missing' } : empty;
   const file = sourceRead.success;
   if (!file) return empty;
   const snapshot = { head, files: [file] };
-  const proof = { ...empty, symbols: [], state: 'verified', digest: file.sha, postimages: verifyPostimages(file.source, postimages) };
+  const proof = { checkoutPath, filePath, symbolsComplete: false, symbols: [], state: 'verified', digest: file.sha, postimages: verifyPostimages(file.source, postimages) };
   // Hunk digests describe bytes. Malformed text cannot supply symbol coordinates.
   if (source(filePath) && isUtf8(file.source)) {
     const text = file.source.toString('utf8');
@@ -745,7 +768,7 @@ const proveLineage = Effect.fn('TraceDecay.proveLineage')(function* (root, check
       }
     }
   }
-  return (yield* verified(root, snapshot, confirmSample)) ? proof : empty;
+  return (yield* verified(root, snapshot, confirmSample)) ? proof : unavailableLineage(checkoutPath, filePath, checkoutChanged);
 });
 
 function folderBinding(root) {
@@ -762,13 +785,13 @@ const workspacePage = Effect.fn('TraceDecay.workspacePage')(function* ({ root, i
   const { directory, offset, branches, environmentId, filesOnly = false, locate, standalone } = query;
   const search = (query.search ?? '').toLowerCase().trim();
   const visible = part => !part.startsWith('.') && part !== 'node_modules';
-  if (!identity || branches || (directory && !directory.split('/').every(visible))) return unavailable;
+  if (!identity || branches || (directory && !directory.split('/').every(visible))) return invalidInput;
   const folder = join(root, directory);
   const present = () => Effect.sync(() => {
     try { return folderBinding(root) === identity && physicalPathSync(folder) === folder && directoryIdentity(folder); } catch { return false; }
   });
   const before = yield* present();
-  if (!before) return unavailable;
+  if (!before) return missingFile;
   const { files, empty, limited, rows } = yield* folderCensus(root, withheld);
   const members = memberIndex(rows, environmentId);
   // A trailing slash reserves the empty folder’s entrance in the plan. It cannot
@@ -783,14 +806,14 @@ const workspacePage = Effect.fn('TraceDecay.workspacePage')(function* ({ root, i
       : { key, home, root, chart, ...placeOn(chart.map, [...paths], { salt: chart.map?.salt ?? chart.salt, history: [] }) };
   }
   const page = directoryEntries(paths, directory, new Set(), search, offset, filesOnly, locate, planned?.survey, members);
-  if (!page) return unavailable;
+  if (!page) return invalidInput;
   yield* measureEntries(root, page.entries);
-  if ((yield* present()) !== before) return standalone ? staleSurvey : unavailable;
+  if ((yield* present()) !== before) return standalone ? staleRead : checkoutChanged;
   const { count, total, largest, entries, directoryRevision: revision, orderedFiles, entrance: gate, neighbourhood: quarter, hills } = page;
   let next, generation;
   if (standalone) {
     generation = digest(JSON.stringify(['folder-v1', root, identity, directory, search, filesOnly, revision ?? orderedFiles, [...members]]));
-    if (offset > 0 && standalone.continuation !== surveyCursor(generation, offset).continuation) return staleSurvey;
+    if (offset > 0 && standalone.continuation !== surveyCursor(generation, offset).continuation) return staleRead;
     const nextOffset = page.offset + entries.length;
     next = nextOffset < total ? surveyCursor(generation, nextOffset) : null;
   }
@@ -861,31 +884,24 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     placePage = undefined;
   }
   const query = (worktreePath, input) => answer(worktreePath, input).pipe(
-    Effect.catchIf(error => error instanceof MapAsk, ({ reply }) => Effect.succeed(reply)));
+    Effect.catchIf(error => error instanceof MapAsk, ({ reply }) => Effect.succeed(reply)),
+    Effect.catchCauseIf(cause => !Cause.hasInterrupts(cause) &&
+      Boolean(input?.projectCode || input?.codeLineage || input?.worldGraph || input?.worldPlaces || input?.survey),
+      cause => Effect.sync(() => failedRead(input, Cause.squash(cause)))));
   const answer = Effect.fn('TraceDecay.workerQuery')(function* (worktreePath, input, replans = 8) {
     const graph = input?.worldGraph;
-    if (graph !== undefined && !validWorldGraph(graph)) return unavailable;
-    const absent = () => graph ? unavailableGraph(graph) : unavailable;
+    if (graph !== undefined && !validWorldGraph(graph)) return invalidInput;
     land.pending = undefined;
-    const result = yield* read(worktreePath, input).pipe(Effect.catchCauseIf(
-      cause => !Cause.hasInterrupts(cause) && (Boolean(input?.projectCode || input?.codeLineage || graph || input?.worldPlaces) ||
-        input?.survey !== undefined && timeoutFailure(cause)),
-      cause => Effect.sync(() => {
-        if (input?.worldPlaces) return failedWith(cause, slowPlace) ? timedOut : unavailable;
-        if (!timeoutFailure(cause) || input?.codeLineage) return absent();
-        if (!graph) return timedOut;
-        const result = absent();
-        result.coverage.limitations = ['Git did not finish reading this checkout in time.'];
-        return result;
-      }),
-    ));
-    if (graph) return validGraph(result) ? result : absent();
-    if (input?.worldPlaces !== undefined) return validPlaces(result) ? result : unavailable;
-    if (input?.projectCode !== undefined) return result === timedOut || validProjectCodeResult(result) ? result : unavailable;
+    const result = yield* read(worktreePath, input);
+    if (isQueryFailure(result)) return graph ? unavailableGraph(graph, result) : result;
+    if (graph) return validGraph(result) ? result : unavailableGraph(graph, internalFailure('graph', 'invalid-result'));
+    if (input?.worldPlaces !== undefined && result?.state === 'stale') return staleRead;
+    if (input?.worldPlaces !== undefined) return validPlaces(result) ? result : internalFailure('places', 'invalid-result');
+    if (input?.projectCode !== undefined) return validProjectCodeResult(result) ? result : internalFailure('code', 'invalid-result');
     if (input?.survey !== undefined) {
-      if (result === timedOut || (input.survey?.standalone && result === staleSurvey)) return result;
+      if (input.survey?.standalone && result === staleRead) return result;
       const valid = input.survey?.standalone ? validStandaloneSurvey : validSurvey;
-      if (!valid(result)) return unavailable;
+      if (!valid(result)) return internalFailure('survey', 'invalid-result');
       const plan = land.pending;
       if (plan) {
         // Save only after the final checkout and reply checks. The host shows
@@ -897,7 +913,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         if (kept === false) {
           // Another dashboard placed this checkout's files first. Build on its lots.
           land.current = undefined;
-          return replans ? yield* answer(worktreePath, input, replans - 1) : unavailable;
+          return replans ? yield* answer(worktreePath, input, replans - 1) : checkoutChanged;
         }
         land.current = plan;
         // Land follows the map of a repository, so the host is told which one this is.
@@ -909,23 +925,23 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
   });
   const read = Effect.fn('TraceDecay.workerRead')(function* (worktreePath, input) {
     const places = input?.worldPlaces;
-    if (places !== undefined && (!validWorldPlaces(places) || Object.keys(input).length !== 1)) return unavailable;
+    if (places !== undefined && (!validWorldPlaces(places) || Object.keys(input).length !== 1)) return invalidInput;
     if (input?.survey !== undefined && (!validSurveyInput(input.survey) || Object.keys(input).some(key => key !== 'survey' && key !== 'map') ||
-        (input.map !== undefined && !validMapSelection(input.map)))) return unavailable;
+        (input.map !== undefined && !validMapSelection(input.map)))) return invalidInput;
     // Only a caller that shows coverage limitations may ask for a partial search. Any other caller gets the timeout.
     const partial = input?.partial === true;
-    if (input?.projectCode !== undefined && (!validQuery(input.projectCode) || Object.keys(input).length !== (partial ? 2 : 1))) return unavailable;
-    if (input?.worldGraph !== undefined && Object.keys(input).length !== 1) return unavailable;
-    if (input?.codeLineage !== undefined && Object.keys(input).length !== 1) return unavailable;
+    if (input?.projectCode !== undefined && (!validQuery(input.projectCode) || Object.keys(input).length !== (partial ? 2 : 1))) return invalidInput;
+    if (input?.worldGraph !== undefined && Object.keys(input).length !== 1) return invalidInput;
+    if (input?.codeLineage !== undefined && Object.keys(input).length !== 1) return invalidInput;
     if (input?.memoryRank !== undefined) {
       const { query, tokens, candidates, now } = input.memoryRank;
       if (!projectId || !Array.isArray(candidates) ||
-          candidates.length === 0 || candidates.length > 32 || typeof rankBatch !== 'function') return unavailable;
+          candidates.length === 0 || candidates.length > 32 || typeof rankBatch !== 'function') return invalidInput;
       return yield* drain(signal => rankBatch(query, tokens, candidates, now, signal));
     }
     const code = input?.projectCode;
     if (input?.codeLineage !== undefined) {
-      if (!validLineage(input.codeLineage)) return unavailable;
+      if (!validLineage(input.codeLineage)) return invalidInput;
     } else if (!code && !input?.worldGraph && !places && !input?.survey && (!impactPath(input?.path) ||
         (input.symbol !== undefined && (typeof input.symbol !== 'string' || !input.symbol.trim() || input.symbol.length > 256)))) {
       return { state: 'invalid-path' };
@@ -939,14 +955,14 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     }
     if (!registered) {
       if (!folder || !input?.survey ||
-          (worktreePath != null && worktreePath !== workspaceRoot)) return unavailable;
+          (worktreePath != null && worktreePath !== workspaceRoot)) return missingFile;
       return yield* withheldCheckouts(projectFolder).pipe(
         Effect.flatMap(withheld => workspacePage({ root: workspaceRoot, identity: folder, land, withheld }, input.survey)),
-        Effect.orElseSucceed(() => unavailable));
+        Effect.catch(error => Effect.succeed(failedRead(input, error))));
     }
     yield* engines.releaseWhere(({ current }) => !present(current.checkout));
     const checkoutPath = resolve(worktreePath ?? workspaceRoot);
-    if (checkoutPath.length > 4096) return unavailable;
+    if (checkoutPath.length > 4096) return invalidInput;
     const boundCheckout = Effect.fn('TraceDecay.bindCheckout')(function* () {
       const main = yield* lookup(workspaceRoot);
       if (!sameCheckout(registered, main)) {
@@ -964,7 +980,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       return null;
     });
     const checkout = selection ?? (yield* boundCheckout());
-    if (!checkout || checkout.root.length > 4096) return unavailable;
+    if (!checkout || checkout.root.length > 4096) return missingFile;
     const { root } = checkout;
     let stillBound;
     // Check HEAD and sampled file identities after the final Git lookup.
@@ -976,7 +992,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     stillBound ??= sameCheckout(checkout, yield* boundCheckout());
     if (stillBound) return yield* Effect.fromResult(result);
     yield* engines.release(root);
-    return input.codeLineage ? unavailableLineage(checkoutPath, input.codeLineage.filePath) : unavailable;
+    return input.codeLineage ? unavailableLineage(checkoutPath, input.codeLineage.filePath, checkoutChanged) : checkoutChanged;
   });
 
   const readCheckout = Effect.fn('TraceDecay.readCheckout')(function* (checkout, checkoutPath, input, confirmSample, registeredRoot) {
@@ -995,8 +1011,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const code = input.projectCode;
     const graph = input.worldGraph;
     if (graph) {
-      if (graph.checkoutId !== digest(JSON.stringify([graph.environmentId, checkoutPath]))) return unavailableGraph(graph);
-      if (graph.head !== ((yield* readHead(root)) ?? null)) return unavailableGraph(graph, 'stale');
+      if (graph.checkoutId !== digest(JSON.stringify([graph.environmentId, checkoutPath]))) return invalidInput;
+      if (graph.head !== ((yield* readHead(root)) ?? null)) return unavailableGraph(graph, checkoutChanged);
     }
     const previous = yield* retainedSlot(checkout);
     const retained = previous?.current;
@@ -1052,15 +1068,16 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       api, unfinished: code && unfinishedNames(checkout),
       withParser: code ? withParser : undefined,
       retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths, editorDocuments, own }));
-    if (graph && snapshot && graph.head !== (snapshot.head ?? null)) return unavailableGraph(graph, 'stale');
+    if (graph && snapshot && graph.head !== (snapshot.head ?? null)) return unavailableGraph(graph, checkoutChanged);
     // A map may warm the engine before the first code query. Its visible
     // paths are not a project code roster to compare against a wider sample.
     // A search that ran out of time chose its files differently, so a different sample does not prove an edit.
     const incomparable = compare && retained?.relevant?.timedOut && snapshot?.fingerprint !== retained.fingerprint;
-    if (compare) return snapshot && !incomparable && (yield* confirmSample(snapshot.head, snapshot.files))
-      ? projectReport(checkoutPath, code.operation, languages, snapshot, retained?.agent ? retained : undefined) : unavailable;
+    if (incomparable) return timedOut;
+    if (compare) return snapshot && (yield* confirmSample(snapshot.head, snapshot.files))
+      ? projectReport(checkoutPath, code.operation, languages, snapshot, retained?.agent ? retained : undefined) : checkoutChanged;
     if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) {
-      return graph ? unavailableGraph(graph, 'unavailable', snapshot?.listed, snapshot?.candidates === 0) : code ? unavailable : yield* unavailableImpact(root, path);
+      return graph ? unavailableGraph(graph, missingFile, snapshot?.listed, snapshot?.candidates === 0) : code ? missingFile : yield* unavailableImpact(root, path);
     }
     if (graph && retained?.agent && (retained.outline || retained.fingerprint !== snapshot.fingerprint)) {
       return yield* readMapSample(checkout, graph, snapshot, retained, confirmSample);
@@ -1102,7 +1119,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         .pipe(Effect.orElseSucceed(() => ({ withheld: true }))) : undefined;
       const checked = yield* verifySnapshot;
       return checked ? yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, coverage, unused)) :
-        unavailableGraph(graph, 'stale');
+        unavailableGraph(graph, checkoutChanged);
     }
     if (code) {
       if (code.operation === 'status') {
@@ -1110,7 +1127,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         // needs neither graph rows nor a traversal across the addon boundary.
         const census = current.stats ? undefined : generationCensus(
           (yield* native(engine => engine.selectProjectCodeV1('status', 1, 1))).summary, current.indexedAt);
-        if (!(yield* verifySnapshot)) return unavailable;
+        if (!(yield* verifySnapshot)) return checkoutChanged;
         if (census) Object.assign(current, census);
         return projectReport(checkoutPath, code.operation, languages, snapshot, current);
       }
@@ -1160,7 +1177,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         if (code.operation === 'affected' || code.operation === 'impact') report.coverage.limitations.push(
           'Import edges indicate static dependencies. Only calls establish direct callers and test paths.');
         const checked = yield* verifySnapshot;
-        if (!checked) return unavailable;
+        if (!checked) return checkoutChanged;
         // Whoever asked for a route has it.
         if (followedAll && !(code.operation === 'path' && selection.pathSearch?.found))
           gaps.unshift(...yield* mentions({ code, asked, selection, rows, depth, walk: walked?.walk, files: checked.files, native, memo }));
@@ -1180,7 +1197,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
           limit = Math.min(limit - 1, Math.floor(shown * resultBytes / size * 0.98));
           if (limit > 0) selection = yield* select(limit);
         }
-        return unavailable;
+        return tooLarge;
       }
       const facts = current.outline ?? (yield* native(engine => engine.facts(code.operation !== 'search')));
       const indexed = { ...current.indexed, coverage: factsCoverage(current.indexed.coverage, facts) };
@@ -1194,7 +1211,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
           indexedLanguages: [...new Set(facts.files.map(file => file.language))].sort(),
           pending: facts.unresolved.length }, current.indexedAt);
       const checked = yield* verifySnapshot;
-      if (!checked) return unavailable;
+      if (!checked) return checkoutChanged;
       Object.assign(current, census);
       const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, indexed });
       return projectQuery(code, report, facts, checked, unused);
@@ -1307,7 +1324,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const key = digest(JSON.stringify([graph.checkoutId, [...graph.paths].sort(), snapshot.fingerprint, snapshot.listed,
       snapshot.failed, snapshot.omitted, snapshot.files.map(file => file.path)]));
     const verify = verified(checkout.root, snapshot, confirmSample);
-    const stale = () => unavailableGraph(graph, 'stale');
+    const stale = () => unavailableGraph(graph, checkoutChanged);
     if (retained.mapSample?.key === key) {
       if (!(yield* verify)) return stale();
       return { ...structuredClone(retained.mapSample.result), observedAt: Date.now() };
@@ -1343,15 +1360,15 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const { checkoutId, head, path, digest: sha, reach: symbol } = request;
     const name = symbol.split('::').at(-1);
     const snapshot = yield* capture(root, path, { own, api, terms: { literals: [name], identifiers: /^[A-Za-z_$][\w$]*$/.test(name) ? [name] : [] } });
-    if (!snapshot) return unavailable;
-    if (head !== (snapshot.head ?? null) || snapshot.files[0]?.sha !== sha) return stalePlaces;
+    if (!snapshot) return missingFile;
+    if (head !== (snapshot.head ?? null) || snapshot.files[0]?.sha !== sha) return staleRead;
     const impact = yield* engines.temporary(root, native => Effect.gen(function* () {
       yield* native(engine => engine.index(rankedSources(snapshot.files).map(
         ({ path, source, pathRank }) => ({ path, source, pathRank })), snapshot.head));
       return yield* native(engine => engine.impact(path, symbol));
     }));
-    if (!impact.sourceDigest) return unavailable;
-    if (!(yield* verified(root, snapshot, confirmSample))) return stalePlaces;
+    if (!impact.sourceDigest) return unreadable;
+    if (!(yield* verified(root, snapshot, confirmSample))) return staleRead;
     const digests = new Map(snapshot.files.map(file => [file.path, file.sha]));
     const rows = list => list.slice(0, 64).map(({ path, name, line }) => ({ path, name, line, digest: digests.get(path) }));
     return { state: 'reach', checkoutId, head, path, digest: sha, symbol, selection: impact.selection,
@@ -1363,15 +1380,15 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
   const readPlaces = Effect.fn('TraceDecay.readPlaces')(function* (checkout, checkoutPath, request, confirmSample, own) {
     const { root } = checkout;
     const { environmentId, checkoutId, head, path, search, generation, offset = 0 } = request;
-    if (checkoutId !== digest(JSON.stringify([environmentId, checkoutPath]))) return unavailable;
-    if (head !== ((yield* readHead(root)) ?? null)) return stalePlaces;
+    if (checkoutId !== digest(JSON.stringify([environmentId, checkoutPath]))) return invalidInput;
+    if (head !== ((yield* readHead(root)) ?? null)) return staleRead;
 
-    if (path && !(yield* own([{ path }])).length) return unavailable;
+    if (path && !(yield* own([{ path }])).length) return missingFile;
     if (request.change) {
       const inspect = (bytes, sha) => inspectDeclarations(root, { path, source: bytes, sha }, head);
       return (yield* readFileChange(root, head, request, {
         inspect, confirm: files => confirmSample(head ?? undefined, files),
-      })) ?? unavailable;
+      })) ?? unreadable;
     }
     if (request.reach) return yield* readReach(root, request, confirmSample, own);
     if (request.proposal) return yield* readProposal(root, head, request);
@@ -1380,20 +1397,20 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       const { startLine, endLine } = request;
       const snapshot = { head: head ?? undefined, files: [{ path, sha: request.digest }] };
       const checked = yield* verified(root, snapshot, confirmSample);
-      if (!checked) return stalePlaces;
+      if (!checked) return staleRead;
       const [file] = checked.files;
-      if (!isUtf8(file.source) || file.source.includes(0)) return unavailable;
+      if (!isUtf8(file.source) || file.source.includes(0)) return unreadable;
       const text = file.source.toString('utf8');
       // The range reader uses LF and CRLF coordinates. The JS/TS analyzer
       // also recognizes standalone CR and Unicode separators.
-      if (/\r(?!\n)|[\u2028\u2029]/.test(text)) return unavailable;
+      if (/\r(?!\n)|[\u2028\u2029]/.test(text)) return unreadable;
       const admitted = yield* engines.temporary(root, native => Effect.gen(function* () {
         yield* native(engine => engine.index([{ path, source: text, pathRank: 0 }], snapshot.head));
         const facts = yield* native(engine => engine.facts(false));
         return sourceEvidence(facts.files, checked).has(path);
       }));
-      if (!admitted) return unavailable;
-      if (!(yield* confirmSample(snapshot.head, checked.files))) return stalePlaces;
+      if (!admitted) return unreadable;
+      if (!(yield* confirmSample(snapshot.head, checked.files))) return staleRead;
       const readLines = (startLine, endLine) => readSourceRange({ path, startLine, endLine, maxBytes: 4096 },
         () => Effect.succeed(file.source));
       // A compiler point after the final newline has no physical source line.
@@ -1421,25 +1438,25 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       const terms = search ? { literals: [search] } : undefined;
       const snapshot = yield* capture(root, path, { terms, placeExtensions: related, own, api });
       if (!snapshot) {
-        if (search || generation || request.digest) return search ? unavailable : stalePlaces;
+        if (search || generation || request.digest) return search ? missingFile : staleRead;
         const boundary = yield* placeBoundary(root, path);
         if (!boundary.limitation) return boundary;
         const bytes = boundaryProgram(path, head, boundary);
-        if (!(yield* confirmSample(head ?? undefined, []))) return stalePlaces;
+        if (!(yield* confirmSample(head ?? undefined, []))) return staleRead;
         return { state: 'page', checkoutId, head, generation: digest(bytes), offset: 0, gzip: false, next: null,
           data: bytes.toString('base64') };
       }
-      if (head !== (snapshot.head ?? null) || (request.digest && request.digest !== snapshot.files[0]?.sha)) return stalePlaces;
+      if (head !== (snapshot.head ?? null) || (request.digest && request.digest !== snapshot.files[0]?.sha)) return staleRead;
       if (search || page?.fingerprint !== snapshot.fingerprint || page.failed !== snapshot.failed || page.omitted !== snapshot.omitted) {
         const result = yield* engines.temporary(root, native =>
           collectPlaces(root, snapshot, native, { revision, scripts, suffixes }, request));
-        if (!result) return unavailable;
+        if (!result) return unreadable;
         if (search) {
           const valid = snapshot.files.length ? yield* verified(root, snapshot, confirmSample) :
             yield* confirmSample(snapshot.head, []);
-          return valid ? result : stalePlaces;
+          return valid ? result : staleRead;
         }
-        if (result.length > maxProgramBytes) return unavailable;
+        if (result.length > maxProgramBytes) return tooLarge;
         const packed = result.length > placeSliceBytes ? gzipSync(result, { level: 1 }) : result;
         const gzip = packed.length < result.length;
         page = { checkout, checkoutId, path, generation: digest(result), bytes: gzip ? packed : result, gzip,
@@ -1448,9 +1465,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       }
     }
     if ((generation && generation !== page.generation) || head !== (page.head ?? null) ||
-        (request.digest && request.digest !== page.files[0].sha)) return stalePlaces;
-    if (offset >= page.bytes.length) return unavailable;
-    if (!(yield* verified(root, page, confirmSample))) return stalePlaces;
+        (request.digest && request.digest !== page.files[0].sha)) return staleRead;
+    if (offset >= page.bytes.length) return invalidInput;
+    if (!(yield* verified(root, page, confirmSample))) return staleRead;
     const end = Math.min(offset + placeSliceBytes, page.bytes.length);
     placePage = page;
     return { state: 'page', checkoutId, head, generation: page.generation, offset, gzip: page.gzip,
@@ -1478,19 +1495,19 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
   const readWithheld = withheldCheckouts(projectFolder);
   const identifyMember = Effect.fn('TraceDecay.identifyMember')(function* (root, { environmentId }) {
     const checkout = yield* repository(root).pipe(Effect.orElseSucceed(() => null));
-    if (!checkout && !folderBinding(root)) return unavailable;
+    if (!checkout && !folderBinding(root)) return missingFile;
     const answer = { checkoutId: checkoutAddress(environmentId, root), key: memberKey(yield* projectRoot, checkout?.root ?? root) };
     if (!checkout) return answer;
     answer.checkout = yield* checkoutMark(checkout);
-    return sameCheckout(checkout, yield* repository(root).pipe(Effect.orElseSucceed(() => null))) ? answer : unavailable;
+    return sameCheckout(checkout, yield* repository(root).pipe(Effect.orElseSucceed(() => null))) ? answer : checkoutChanged;
   });
   const listMembers = Effect.fn('TraceDecay.listMembers')(function* (root, { environmentId }) {
     const checkout = yield* repository(root).pipe(Effect.orElseSucceed(() => null));
     const folder = checkout ? null : folderBinding(root);
-    if (!checkout && !folder) return unavailable;
+    if (!checkout && !folder) return missingFile;
     const { rows, partial, limited } = yield* (checkout ? checkoutMembers(checkout.root, yield* readWithheld) : folderCensus(root, yield* readWithheld));
     if (checkout ? !sameCheckout(checkout, yield* repository(root).pipe(Effect.orElseSucceed(() => null))) : folderBinding(root) !== folder)
-      return unavailable;
+      return checkoutChanged;
     const home = yield* projectRoot, base = checkout?.root ?? root;
     return { checkoutId: checkoutAddress(environmentId, root), key: memberKey(home, base), partial: !!(partial || limited),
       members: [...memberIndex(rows, environmentId)].slice(0, maxMembers)
@@ -1501,7 +1518,7 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
     const { members, member } = input;
     if (((members !== undefined || member !== undefined) && Object.keys(input).length !== 1) ||
         (members !== undefined && !validMembersInput(members)) || (member !== undefined && !validMemberInput(member)) ||
-        (submodule !== undefined && !validSubmodule(submodule))) return unavailable;
+        (submodule !== undefined && !validSubmodule(submodule))) return invalidInput;
     const inspect = members ? root => listMembers(root, members) : member && (root => identifyMember(root, member));
     const base = frame.repositoryRoot ?? project.workspaceRoot;
     if (submodule === undefined) return yield* inspect ? inspect(base) : readCheckout({ ...frame, input });
@@ -1510,9 +1527,9 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
     const resolveSubmodule = readWithheld.pipe(Effect.flatMap(withheld => submoduleCheckout(base, submodule, withheld)),
       Effect.orElseSucceed(() => null));
     const before = yield* resolveSubmodule;
-    if (!before) return unavailable;
+    if (!before) return missingFile;
     const answer = yield* inspect ? inspect(before.root) : readCheckout({ repositoryRoot: before.root, input });
-    return sameCheckout(before, yield* resolveSubmodule) ? answer : unavailable;
+    return sameCheckout(before, yield* resolveSubmodule) ? answer : checkoutChanged;
   });
   const readCheckout = Effect.fn('TraceDecay.readSelectedCheckout')(function* ({ repositoryRoot: root, worktreePath, input }) {
     if (root === undefined) return yield* reader.query(worktreePath, input);
@@ -1520,14 +1537,14 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
     // Only the host envelope authorizes a fresh selection. This replaces the
     // reader's initial checkout lookup. Its final check stays pinned.
     const checkout = yield* lookup(root).pipe(Effect.catch(() => Effect.succeed(undefined)));
-    if (checkout === undefined) return input?.worldPlaces !== undefined ? timedOut : unavailable;
+    if (checkout === undefined) return timedOut;
     let entry = repositories.get(root);
     repositories.delete(root);
     if (entry && !sameCheckout(entry.checkout, checkout)) {
       entry.reader.close();
       entry = undefined;
     }
-    if (!checkout) return unavailable;
+    if (!checkout) return missingFile;
     if (!entry) {
       if (repositories.size >= retainedCheckouts) {
         const oldest = repositories.keys().next().value;
@@ -1539,13 +1556,14 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
     repositories.set(root, entry);
     return yield* entry.reader.query(null, input);
   });
-  const read = frame => owner.read(dispatch(frame), () => frame.input?.worldPlaces !== undefined ? timedOut :
-    validWorldGraph(frame.input?.worldGraph) ? unavailableGraph(frame.input.worldGraph) : unavailable);
+  const read = frame => owner.read(dispatch(frame), () => validWorldGraph(frame.input?.worldGraph)
+    ? unavailableGraph(frame.input.worldGraph, timedOut) : timedOut);
   const query = frame => {
     const projectRead = frame.repositoryRoot !== undefined || frame.input?.memoryRank !== undefined;
     if (projectRead && owner.signal.aborted) return Promise.resolve(unavailable);
     return owner.run(read(frame)).catch(error => {
-      if (frame.input?.worldPlaces !== undefined && slowPlace(error)) return timedOut;
+      if (slowPlace(error) && (frame.input?.worldPlaces || frame.input?.worldGraph || frame.input?.survey || frame.input?.projectCode))
+        return failedRead(frame.input, error);
       throw error;
     });
   };
@@ -1573,15 +1591,14 @@ function serve() {
       return;
     }
     const value = yield* worker.readWithin(frame).pipe(Effect.catch(error =>
-      Effect.succeed(frame.input?.worldPlaces !== undefined && slowPlace(error) ? timedOut : unavailable)));
+      Effect.succeed(failedRead(frame.input, error))));
     const reply = { id: frame.id, value };
-    yield* write(Buffer.byteLength(JSON.stringify(reply)) <= frameBytes ? reply : { id: frame.id, value: unavailable });
+    yield* write(Buffer.byteLength(JSON.stringify(reply)) <= frameBytes ? reply : { id: frame.id, value: tooLarge });
   });
   const frames = Stream.runForEach(readFrameLines(process.stdin, frameBytes), dispatch);
   return Effect.runPromise(Effect.scoped(Effect.raceFirst(frames, stopped)));
 }
 
-const stalePlaces = Object.freeze({ state: 'stale' });
 
 function fileSize(bytes) {
   const mib = Number(bytes) / (1024 * 1024);
@@ -1593,10 +1610,10 @@ function fileSize(bytes) {
 const placeBoundary = Effect.fn('TraceDecay.placeBoundary')(function* (root, path) {
   const names = yield* git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
     '--exclude-standard', '-z', '--', path]);
-  if (!names.split('\0').includes(path)) return unavailable;
+  if (!names.split('\0').includes(path)) return missingFile;
   const file = join(root, path);
   return yield* Effect.tryPromise({ try: async () => {
-    if (await physicalPath(dirname(file)) !== dirname(file)) return unavailable;
+    if (await physicalPath(dirname(file)) !== dirname(file)) return unreadable;
     const stat = await lstat(file, { bigint: true });
     if (stat.isSymbolicLink()) {
       const target = await readlink(file);
@@ -1607,11 +1624,11 @@ const placeBoundary = Effect.fn('TraceDecay.placeBoundary')(function* (root, pat
       limitation: `This file is ${fileSize(stat.size)}. Files over ${fileSize(maxSourceBytes)} are not read. ` +
         'The digest covers the size and time of the last change, not the contents.',
     };
-    if (!stat.isFile()) return unavailable;
+    if (!stat.isFile()) return unreadable;
     // A case-insensitive disk also answers to the old spelling of a renamed file.
     if (await physicalPath(file) !== file) return missingFile;
     await access(file, constants.R_OK);
-    return stalePlaces; // It is readable now, so it changed while it was sampled.
+    return staleRead; // It is readable now, so it changed while it was sampled.
   }, catch: error => error }).pipe(Effect.catch(error =>
     Effect.succeed(['ENOENT', 'ENOTDIR'].includes(error?.code) ? missingFile : unreadable)));
 });
@@ -1797,11 +1814,12 @@ function searchPlaces(files, { checkoutId, head, search, offset = 0 }) {
   return result;
 }
 
-function unavailableGraph(query, state = 'unavailable', filesListed = 0, noCode = false) {
+function unavailableGraph(query, failure, filesListed = 0, noCode = false) {
+  const state = failure.cause === 'stale' ? 'stale' : 'unavailable';
   return { checkoutId: query.checkoutId, head: query.head, generation: null, observedAt: Date.now(),
-    state, nodes: [], edges: [], coverage: { filesListed, filesIndexed: 0, unresolved: 0, truncated: false,
+    state, cause: failure.cause, retryable: failure.retryable, nodes: [], edges: [], coverage: { filesListed, filesIndexed: 0, unresolved: 0, truncated: false,
       ...(noCode && { noCode }),
-      limitations: [noCode ? 'These paths hold no code the engine can read.' :
+      limitations: [failure === timedOut ? 'Git did not finish reading this checkout in time.' : noCode ? 'These paths hold no code the engine can read.' :
         state === 'stale' ? 'The checkout changed before graph evidence could be verified.' :
         'TraceDecay graph evidence is unavailable for this checkout.'] } };
 }
@@ -2090,7 +2108,7 @@ async function streetBuildings(paths, sources, indexed, nodes, edges) {
 async function repositoryGraph(query, facts, snapshot, coverage, unused) {
   const indexed = sourceEvidence(facts.files, snapshot);
   if (!indexed.size) {
-    const graph = unavailableGraph(query, 'unavailable', snapshot.listed);
+    const graph = unavailableGraph(query, unreadable, snapshot.listed);
     graph.coverage.limitations.push(...unreadLimitations(coverage));
     return graph;
   }
@@ -2195,7 +2213,7 @@ async function repositoryGraph(query, facts, snapshot, coverage, unused) {
     result.coverage.truncated = true;
     if (edges.length) edges.pop();
     else if (result.nodes.length) result.nodes.pop();
-    else return unavailableGraph(query, 'unavailable', snapshot.listed);
+    else return unavailableGraph(query, tooLarge, snapshot.listed);
   }
   if (unused && !unused.withheld) {
     result.unused = { candidates: review, limited: unused.limited || review.length !== unused.ids.size };
@@ -2395,18 +2413,18 @@ function shortenIds(result) {
 }
 
 function renderSelection(selection, report, snapshot, limit, depth) {
-  if (selection.state === 'unavailable') return unavailable;
+  if (selection.state === 'unavailable') return missingFile;
   const indexed = sourceEvidence(selection.files, snapshot);
-  if (indexed.size !== selection.files.length) return unavailable;
+  if (indexed.size !== selection.files.length) return internalFailure('code', 'invalid-selection');
   const symbols = new Map();
   const { memberCalls } = selection;
   if (['callers', 'references'].includes(report.operation) && selection.state === 'matched' &&
-      selection.symbols[0]?.kind === 'method' && !memberCalls) return unavailable;
+      selection.symbols[0]?.kind === 'method' && !memberCalls) return internalFailure('code', 'invalid-selection');
   for (const row of [...selection.symbols, ...(memberCalls?.sources ?? [])]) {
     const file = indexed.get(row.path);
-    if (!file) return unavailable;
+    if (!file) return internalFailure('code', 'invalid-selection');
     const node = displaySymbol(row, file);
-    if (!node) return unavailable;
+    if (!node) return internalFailure('code', 'invalid-selection');
     symbols.set(row.id, { node, row, file });
   }
   const result = { ...report, coverage: { ...report.coverage, resultLimitReached: selection.truncated },
@@ -2416,7 +2434,7 @@ function renderSelection(selection, report, snapshot, limit, depth) {
     if (symbols.has(id)) continue;
     const path = id.slice('file:'.length);
     const file = indexed.get(path);
-    if (!file) return unavailable;
+    if (!file) return internalFailure('code', 'invalid-selection');
     symbols.set(id, { node: fileNode(path, file), file });
   }
   const nodes = result.nodes = selection.nodes.map(id => symbols.get(id).node);
@@ -2505,8 +2523,8 @@ function projectQuery(query, report, facts, snapshot, unused) {
   const { operation } = query;
   const { limitations } = report.coverage;
   const indexed = sourceEvidence(facts.files, snapshot);
-  if (query.filePath && !indexed.has(query.filePath)) return unavailable;
-  if (!indexed.size) return unavailable;
+  if (query.filePath && !indexed.has(query.filePath)) return missingFile;
+  if (!indexed.size) return missingFile;
   if (unused?.withheld)
     limitations.push('No hints were evaluated because complete extraction of the requested file could not be verified.');
   const symbols = new Map(facts.symbols.filter(row => indexed.has(row.path)).map(row => [row.id, row]));
@@ -2641,7 +2659,7 @@ function projectQuery(query, report, facts, snapshot, unused) {
     }
     limit = Math.floor(limit * resultBytes / size);
   }
-  return unavailable;
+  return invalidInput;
 }
 
 if (import.meta.main) await serve();

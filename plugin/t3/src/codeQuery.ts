@@ -1,3 +1,4 @@
+import { isQueryFailure } from './core/queryFailure.ts';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import { FeatureEvidence, FeatureEvidenceError, type FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
@@ -40,11 +41,12 @@ export const codeQuery = implementFeatureOperation(readCode, Effect.fn('TraceDec
   if (!checkout || !isAbsolute(checkout)) return yield* unavailable();
   const value = yield* queryProjectWorker('project', 'engine', { projectCode }, repository)
     .pipe(Effect.catch(() => workerFailure(checkout)));
-  const result = yield* decodeResult(value).pipe(Effect.mapError(unavailable));
-  if (result.operation !== projectCode.operation || result.checkoutPath !== resolve(checkout)) return yield* unavailable();
   const after = yield* readWorkspace;
   if (!activeWorkspace(after, scope, before) || root(after) !== checkout)
     return yield* new FeatureEvidenceError({ reason: 'stale' });
+  if (isQueryFailure(value)) return yield* Effect.fail(value);
+  const result = yield* decodeResult(value).pipe(Effect.mapError(unavailable));
+  if (result.operation !== projectCode.operation || result.checkoutPath !== resolve(checkout)) return yield* unavailable();
   return {
     ...result,
     matches: result.matches.map(match => ({ ...match, symbol: hostSymbol(match.symbol) })),
