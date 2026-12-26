@@ -27,4 +27,11 @@ export default [
     replace: '\'refused\';',
     breaks: 'aSlowLookupIsNamed',
   },
+  {
+    name: 'a replaced checkout found after a slow start is forgotten',
+    file: 'checkoutLookup.tla.ts',
+    find: `    bound = first === 'same' ? 'here' : 'gone';`,
+    replace: `    if (first === 'same') bound = 'here';`,
+    breaks: 'aCheckoutFoundReplacedStaysRefused',
+  },
 ];

@@ -14,11 +14,18 @@ export default [
     breaks: 'workStaysBounded',
   },
   {
-    name: 'a facts limit is published as indexed',
+    name: 'a file with too many facts loses all of them',
     file: 'fileIsolation.tla.ts',
-    find: 'if (input === \'parse failed\' || input === \'facts limit\') result[i] = input;',
-    replace: 'if (input === \'parse failed\') result[i] = input;',
+    find: "result[i] === 'indexed' || result[i] === 'indexed in part'",
+    replace: "result[i] === 'indexed'",
     breaks: 'oneFailureCannotLoseAnotherFile',
+  },
+  {
+    name: 'left out facts are not mentioned',
+    file: 'fileIsolation.tla.ts',
+    find: "result[i] = input === 'facts limit' ? 'indexed in part' : 'indexed';",
+    replace: "result[i] = 'indexed';",
+    breaks: 'eachOmissionHasAReason',
   },
   {
     name: 'publication does not wait for the other files',

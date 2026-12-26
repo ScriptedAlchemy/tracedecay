@@ -13,4 +13,14 @@ export default [
     replace: '',
     breaks: 'noWalkLeadsNowhere',
   },
+  {
+    name: 'new streets keep the old door open',
+    file: 'guidedWalk.tla.ts',
+    find: `  if (refreshes === 2) return;
+  doorStands = false;
+  opened = false;`,
+    replace: `  if (refreshes === 2) return;
+  doorStands = false;`,
+    breaks: 'noWalkLeadsToAReplacedDoor',
+  },
 ];

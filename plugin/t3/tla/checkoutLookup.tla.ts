@@ -10,6 +10,7 @@ let reply: 'none' | 'page' | 'timeout' | 'refused' = 'none';
 let seen: 'none' | Look = 'none'; // what decided the last reply
 let after: 'none' | Look = 'none'; // what the checkout was when the reply left
 let everReplaced = false;
+let settledGone = false; // the lookup that settles a slow start found another checkout
 let indexKept = true;
 
 export const start = (look: Look) => {
@@ -35,6 +36,7 @@ export const read = (first: Look, last: Look) => {
   }
   if (bound === 'unknown') {
     if (first === 'slow') return settle('slow');
+    if (first === 'replaced') settledGone = true;
     bound = first === 'same' ? 'here' : 'gone';
   }
   settle(first === 'same' ? last : first);
@@ -46,3 +48,5 @@ export const aSlowLookupKeepsTheIndex = () => seen !== 'slow' || indexKept;
 export const aSlowLookupIsNeverRemembered = () => bound !== 'gone' || everReplaced;
 export const aReplacedCheckoutIsNeverShown = () => (seen !== 'replaced' || reply === 'refused') && (reply !== 'page' || after === 'same');
 export const aSettledCheckoutIsShown = () => seen !== 'same' || reply === 'page';
+/** The first clear answer is kept, also when an earlier lookup was slow. */
+export const aCheckoutFoundReplacedStaysRefused = () => !settledGone || reply === 'refused';

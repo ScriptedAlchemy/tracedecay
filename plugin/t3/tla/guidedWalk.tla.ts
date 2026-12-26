@@ -8,6 +8,7 @@ let left = 2;
 let refreshes = 0;
 let listed = true;
 let opened = true;
+let doorStands = true; // the truth about the door, which `opened` has to follow
 let walking = true;
 
 const stands = () => to === 'landmark' || (to === 'gate' && listed) || (to === 'door' && opened);
@@ -25,15 +26,18 @@ export const refreshProjects = () => {
 };
 export const replaceStreets = () => {
   if (refreshes === 2) return;
+  doorStands = false;
   opened = false;
   refresh();
 };
 export const withdrawProject = () => {
   if (refreshes === 2) return;
   listed = false;
+  doorStands = false;
   opened = false;
   refresh();
 };
 
 export const aWalkEndsAtItsDestinationOrWithoutOne = () => walking || left === 0 || !stands();
 export const noWalkLeadsNowhere = () => !walking || stands();
+export const noWalkLeadsToAReplacedDoor = () => !walking || to !== 'door' || doorStands;

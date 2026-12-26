@@ -73,3 +73,8 @@ export const severalAreNeverChosenBetween = () =>
   count(first !== 'none') + count(second !== 'none') + count(method !== 'none') + count(elsewhere !== 'none') === 1;
 export const aTrueLinkIsKept = () =>
   link === 'none' || !bare || real() !== 1 || link === (first === 'static' || second === 'static' ? 'resolved' : 'candidate');
+/** A call through a receiver or a path is the engine's to name, so its only target is kept. */
+export const aReceiverCallKeepsItsOnlyTarget = () =>
+  link === 'none' || bare ||
+  count(first !== 'none') + count(second !== 'none') + count(method !== 'none') + count(elsewhere !== 'none') !== 1 ||
+  link === (first === 'static' || second === 'static' || method === 'static' || elsewhere === 'static' ? 'resolved' : 'candidate');

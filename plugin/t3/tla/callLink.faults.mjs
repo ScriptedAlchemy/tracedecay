@@ -25,6 +25,13 @@ export default [
     file: 'callLink.tla.ts',
     find: ' || (two && second === \'static\') ||',
     replace: ' ||',
-    breaks: 'aTrueLinkIsKept',
+    breaks: 'aReceiverCallKeepsItsOnlyTarget',
+  },
+  {
+    name: 'calls through a receiver lose their target',
+    file: 'callLink.tla.ts',
+    find: `  return !bare || (!hidden && declared);`,
+    replace: `  return bare && !hidden && declared;`,
+    breaks: 'aReceiverCallKeepsItsOnlyTarget',
   },
 ];
