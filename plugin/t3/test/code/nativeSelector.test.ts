@@ -237,6 +237,32 @@ test('freshness finds a new caller in a previously skipped file without rebuildi
   assert.equal(shared.length, 1);
 });
 
+test('a repeated question about a bare name goes on from the walk it already made', async t => {
+  const files: Record<string, string> = { 'defs.ts': definition, 'use.ts': caller };
+  for (let i = 0; i < 70; i++) files[`pad${i}.ts`] = `export function idle${i}() {}\n`;
+  const { write, run } = await fixture(t, files);
+  const index = rs.spyOn(CodeEngine.prototype, 'index'), update = rs.spyOn(CodeEngine.prototype, 'indexRetained');
+  const builds = () => index.mock.calls.length + update.mock.calls.length;
+  const calls = { operation: 'callers', symbol: { name: 'greet' } };
+  const first = await run(calls);
+  assert.deepEqual(names(first), ['greet', 'caller']);
+  const before = builds();
+  assert.deepEqual(await run(calls), first);
+  assert.equal(builds(), before);
+
+  // A new caller is in no sample yet.
+  await write('late.ts', caller.replace('caller', 'later'));
+  assert.deepEqual(names(await run(calls)).sort(), ['caller', 'greet', 'later']);
+  // The declaration itself changes without its name.
+  await write('defs.ts', definition.replace('return 1', 'return 2'));
+  const edited = await run(calls);
+  assert.deepEqual(names(edited).sort(), ['caller', 'greet', 'later']);
+  assert.equal(edited.sourceDigests.find(row => row.path === 'defs.ts')?.digest, digest(definition.replace('return 1', 'return 2')));
+  // A second declaration makes the name ambiguous, which the held walk does not know.
+  await write('again.ts', definition);
+  assert.equal((await run(calls)).selection?.state, 'ambiguous');
+});
+
 test('a changed selector admits a distant file with unchanged HEAD and reuses the shared sample', async t => {
   const zebra = 'export function zebra() { return 2; }\n';
   const files: Record<string, string> = { 'aa.ts': definition, 'zz.ts': zebra };

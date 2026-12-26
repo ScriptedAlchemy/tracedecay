@@ -1082,12 +1082,22 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     if (graph && retained?.agent && (retained.outline || retained.fingerprint !== snapshot.fingerprint)) {
       return yield* readMapSample(checkout, graph, snapshot, retained, confirmSample);
     }
+    let sampleSelector = graph ? undefined : { agent: true, path, other, terms, declarations: snapshot.declarations,
+      limited: snapshot.limited, listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant, leftOut: snapshot.leftOut, walk };
+    // A bare name was looked up in this same sample before. The engine still holds the walk that
+    // followed from there, and indexing the sample again would only drop it.
+    if (!walk && code && followed.has(code.operation) && retained?.walk?.key === walkKey && retained.walk.from === snapshot.fingerprint) {
+      const held = resumed(retained.walk), sampled = yield* sampleWalk(held);
+      if (sampled) {
+        walk = held;
+        snapshot = sampled;
+        sampleSelector = { ...sampleSelector, relevant: snapshot.relevant, walk };
+      }
+    }
     // A search shows declarations only, so it needs no graph. When one sample holds
     // the whole checkout, the next question can use that graph.
     const outlined = Boolean(inspect ? retained?.outline : code?.operation === 'search' && snapshot.omitted > 0);
     const reused = retained?.fingerprint === snapshot.fingerprint && Boolean(retained.outline) === outlined;
-    let sampleSelector = graph ? undefined : { agent: true, path, other, terms, declarations: snapshot.declarations,
-      limited: snapshot.limited, listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant, leftOut: snapshot.leftOut, walk };
     let slot = reused ? previous : yield* (outlined ? engines.outline : engines.index)(checkout, snapshot, sampleSelector);
     // The retained sample holds these names from here on.
     if (code) unfinishedNames(checkout).clear();
@@ -1271,7 +1281,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         const origins = [...new Set(rows.filter(row => row.hop === 0).map(row => row.path))];
         // Several declarations answer to the name. The caller has to choose one first.
         if (rows.filter(row => row.hop === 0).length !== 1) return undefined;
-        walk = { key: walkKey, starts: [...origins, ...(code.operation === 'path' && code.from.filePath ? [code.from.filePath] : [])], rounds: [] };
+        walk = { key: walkKey, from: sampled.fingerprint, starts: [...origins, ...(code.operation === 'path' && code.from.filePath ? [code.from.filePath] : [])], rounds: [] };
       }
       if (code.operation === 'path' && rows.some(row => row.name === code.from.name && (!code.from.filePath || row.path === code.from.filePath))) { stopped = undefined; break; }
       if (!seen) {
