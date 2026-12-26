@@ -31,7 +31,7 @@ permissions:
 env:
   T3_PIN_SHA: d0766bc4afd94341684d8d81f023acf8df7a2620
   T3_PLUGINS_PIN_SHA: 38e3537b7ca5fa5daad89d8e8e957c859f1c9d3f
-  RELEASE_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'ScriptedAlchemy/tracedecay' }}
+  RELEASE_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && github.repository == 'ScriptedAlchemy/tracedecay' }}
 
 # Other labels get their own group, so they cannot cancel a requested run.
 concurrency:
@@ -103,7 +103,9 @@ jobs:
       - name: Verify the native engine contract
         env:
           BUILT: ${{ steps.engine.outputs.path }}
+          REVISION: ${{ steps.engine.outputs.revision }}
         run: |
+          echo "ENGINE_REVISION=$REVISION" >> "$GITHUB_ENV"
           # Tests of a source checkout look for the engine only where Bazel writes it.
           rm -rf bazel-bin
           mkdir -p "$(dirname "$TRACEDECAY_ENGINE_ADDON")"
@@ -328,7 +330,10 @@ jobs:
         env:
           ADDON: ${{ steps.engine.outputs.path }}
           SHA: ${{ steps.engine.outputs.sha256 }}
-        run: printf 'TRACEDECAY_ENGINE_ADDON=%s\nENGINE_ADDON_SHA256=%s\n' "$ADDON" "$SHA" >> "$GITHUB_ENV"
+          REVISION: ${{ steps.engine.outputs.revision }}
+        run: |
+          printf 'TRACEDECAY_ENGINE_ADDON=%s\nENGINE_ADDON_SHA256=%s\nENGINE_REVISION=%s\n' \
+            "$ADDON" "$SHA" "$REVISION" >> "$GITHUB_ENV"
 
       - name: Verify the native engine contract
         run: bash .github/tools/remote-canary/node-test.sh crates/tracedecay-engine-node/tests/*.cjs
@@ -639,7 +644,7 @@ jobs:
 
   companion-candidate:
     name: Assemble the qualified T3 release candidate
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'ScriptedAlchemy/tracedecay'
+    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && github.repository == 'ScriptedAlchemy/tracedecay'
     needs: [integration, linux-package, windows-package, linux-tests, installed-companion]
     runs-on: ubuntu-26.04
     timeout-minutes: 30

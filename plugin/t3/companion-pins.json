@@ -1,35 +1,4 @@
 {
   "format": 1,
-  "releases": [
-    {
-      "releaseId": "tracedecay-v42",
-      "traceDecayRevision": "4de854dfb942edbc7aa20daac70de51a768a2327",
-      "companionSha256": "e695f1e197443d760bc5920c94c66889d2534703378784189f1c0b705cd22e41",
-      "packages": {
-        "darwin-arm64": "sha512-fE19Vh84Ur9gbhtA0Dt2ZyRMW4RadevxKz0jARvUA7rWr+nRnc8YhH01QzaMBYYi//2A7/iBz3zXqeGVvN7cSQ==",
-        "linux-x64-glibc": "sha512-v9F6LiJpmcQXtLks4XNpv5D+2mERN9VfXr2W/7bU8htb7vgy1MpHzo5a5nmLN43Q5dJ1U718onu0/JwFX4Qoog==",
-        "win32-x64": "sha512-TxaCI85yNX/RQdxe3B9f3mRc0agBo2rzwHegPNRx9wtheOJ6OCLyiqpQnVaKBa+D+RiLyVFfxVCyKtmq9rNXLg=="
-      }
-    },
-    {
-      "releaseId": "tracedecay-v43",
-      "traceDecayRevision": "2bd62e6a4c7ae1b1cb7c002f0bbb418185ccb9dc",
-      "companionSha256": "0bde5b30b77cf2c4760d86e958fe243a285a57effaa20099e94e7e5d9d360838",
-      "packages": {
-        "darwin-arm64": "sha512-FNO+iJcFBUXXWdO2PKty+k+NPVMh1XGFj5wFTwMMvw230Gc2W7jXCxRHi64FrdfvqFjOwSfv8qWBBDAQYweYQg==",
-        "linux-x64-glibc": "sha512-h+UvN07mKXZBJJXCzWA9QolFWtDsa8yTbrB05u7JGA1p608tU1TzoDX6YJnmxbB206iXo3OV+APg08qJe0+Gsw==",
-        "win32-x64": "sha512-Fj+BYd9ffHM6t49FGmxCnl6Et09VPhpx3INBtdCQgT3oGEqPHUbY6RT++yESoCVRdE2k1ZRUCxbr1vDEF5WQXQ=="
-      }
-    },
-    {
-      "releaseId": "tracedecay-v44",
-      "traceDecayRevision": "60d202bbac381f8de37fde22e7117a741a731918",
-      "companionSha256": "bb7e9143c3df7a345dec94348cee3e7f031ce272a17fa7e6c50b98ad89423b9d",
-      "packages": {
-        "darwin-arm64": "sha512-5AphXqo966n3zPUAN2giW0SycHPn0HAwVA+8ehT1XuG65TP7M/+r+l+7p2u3yBPQKKiMhirTiUR/fKefUFw9zw==",
-        "linux-x64-glibc": "sha512-Tu+EklvVZN7Z7Noc/xhi/QHBbleszaZJ6Bbl3JHbRQ4zvbkwbyxPaX1BobaF/pnHPFN/Eepit2JtkZoFQ6mFRA==",
-        "win32-x64": "sha512-1o7BPXzSemOdWjO/9lCvg4STya0bjpoH0g/imSfFQyDoIFRp6Jnr+e9qgS4LWhuPQHmNv0TP7zcL8p4eJbRpxA=="
-      }
-    }
-  ]
+  "releases": []
 }

@@ -47,7 +47,7 @@ destructive_metadata=()
 while IFS=$'\t' read -r status path _; do
   [[ -n ${status:-} ]] || continue
   case "$path" in
-    .release-please-manifest.json | CHANGELOG.md | Cargo.lock | Cargo.toml | crates/tracedecay-engine-node/BUILD.bazel | server.json | version.txt)
+    .release-please-manifest.json | CHANGELOG.md | Cargo.lock | Cargo.toml | crates/tracedecay-engine-node/BUILD.bazel | plugin/t3/src/schema.ts | server.json | version.txt)
       if [[ $status != M ]]; then
         destructive_metadata+=("$status $path")
       fi

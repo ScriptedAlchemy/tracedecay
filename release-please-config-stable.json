@@ -26,6 +26,10 @@
           "type": "json",
           "path": "sdks/typescript/package.json",
           "jsonpath": "$.version"
+        },
+        {
+          "type": "generic",
+          "path": "plugin/t3/src/schema.ts"
         }
       ]
     }

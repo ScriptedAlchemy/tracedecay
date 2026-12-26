@@ -27,6 +27,9 @@ outputs:
     value: ${{ steps.engine.outputs.path }}
   sha256:
     value: ${{ steps.engine.outputs.sha256 }}
+  revision:
+    description: The commit that compiled it.
+    value: ${{ steps.engine.outputs.revision }}
   reused:
     description: Whether an earlier run compiled it.
     value: ${{ steps.cache.outputs.cache-hit == 'true' }}
@@ -90,8 +93,9 @@ runs:
         if [[ "$RUNNER_OS" == Windows ]]; then addon=$(cygpath -m "$addon"); fi
         test -s "$addon"
         sha=$(node -p 'require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1])).digest("hex")' "$addon")
-        printf 'path=%s\nsha256=%s\n' "$addon" "$sha" >> "$GITHUB_OUTPUT"
         commit=$(tr -d '\r\n' < "$RUNNER_TEMP/tracedecay-engine/compiled-from")
+        [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+        printf 'path=%s\nsha256=%s\nrevision=%s\n' "$addon" "$sha" "$commit" >> "$GITHUB_OUTPUT"
         origin='compiled now'
         if [[ "$REUSED" == true ]]; then origin='reused, same inputs'; fi
         echo "Engine $RUNNER_OS-$RUNNER_ARCH from $commit ($origin), SHA-256 $sha" | tee -a "$GITHUB_STEP_SUMMARY"
