@@ -256,6 +256,22 @@ rust_library rule @@c__build-tool-1.0.0//:build_tool
             "scripts/bazel/patches/asupersync-test.patch"
         )
 
+        reused = root / "reused.json"
+        own_versions = {**scoped, "rust_components": [
+            component for component in scoped["rust_components"] if component["name"] != "tracedecay"]}
+        earlier = root / "earlier.json"
+        earlier.write_bytes(INVENTORY.canonical_json(own_versions))
+        INVENTORY.reuse_scope(source, earlier, reused, "x86_64-linux", "c" * 40)
+        assert json.loads(reused.read_bytes()) == {**own_versions, "source_sha": "c" * 40}
+        for change, platform in (({}, "aarch64-linux"), ({"rust_components": []}, "x86_64-linux"),
+                                 ({"rust_components": [{**rust["tracedecay-engine-node"], "version": "9.9.9"}]}, "x86_64-linux")):
+            earlier.write_bytes(INVENTORY.canonical_json({**own_versions, **change}))
+            try:
+                INVENTORY.reuse_scope(source, earlier, reused, platform, "c" * 40)
+            except ValueError:
+                continue
+            raise AssertionError(f"reused a scope that does not fit: {change} {platform}")
+
         archive, mcpb = release_artifacts(root, "1.2.3")
         inventory = root / "inventory.spdx.json"
         arguments = (
