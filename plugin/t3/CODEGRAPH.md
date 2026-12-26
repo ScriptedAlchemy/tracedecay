@@ -264,16 +264,19 @@ backlog. Point it at a clean, disposable clone, because it edits source files.
 It restores them when it finishes.
 
 ```sh
-TD_LOAD_REPOSITORY=/tmp/rust \
+TD_LOAD_REPEAT_MS=1000 TD_LOAD_REPOSITORY=/tmp/rust \
 TD_LOAD_TARGET='{"path":"compiler/rustc_span/src/source_map.rs","symbol":"span_to_snippet"}' \
 node plugin/t3/test/readerLoad.mjs
 ```
 
 `startup` and `unchanged` divide a first and a repeated question into stages:
-Git's search of the whole checkout, the word index, native indexing and the
-native answer. `TD_LOAD_REPEAT_MS` fails the run when the median repeated
-question takes longer, or when Git searches an unchanged checkout again. The
-target is 1,000 ms for a checkout of 40,000 files. `TD_LOAD_WORKER` runs
+Git's search of the whole checkout, source reads, the word index, native
+indexing and the native answer. Source read time sums the worker’s file reads.
+Concurrent reads overlap, so stage times do not add up to elapsed time.
+The run rejects stale and unavailable answers. With `TD_LOAD_REPEAT_MS` set,
+it also fails if the median repeated question exceeds that many milliseconds
+or if Git walks the unchanged checkout more than once. The target is 1,000 ms
+for a checkout of 40,000 files. `TD_LOAD_WORKER` runs
 another bundled worker, to compare two versions on one machine.
 
 Set `TRACEDECAY_ENGINE_ADDON` to the built addon. `TD_LOAD_ROUNDS` defaults to
@@ -282,8 +285,7 @@ indexed. Pass that directory to the `index_build` benchmark as
 `INDEX_BUILD_BENCH_CORPUS` to time a build and one-file update on the same bytes.
 
 The run fails if an unchanged read indexes, if one save starts more than one
-indexing job, or if queued replies cite different generations. Timings are
-reported without a limit. Queue latency includes the wait for earlier frames.
+indexing job, or if queued replies cite different generations. Other timings have no limit. Queue latency includes the wait for earlier frames.
 
 ### Measure searches
 

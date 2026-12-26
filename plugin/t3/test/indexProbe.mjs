@@ -51,7 +51,18 @@ childProcess.execFile = function (file, args, ...rest) {
 const { open } = fs;
 fs.open = async (...args) => {
   const handle = await open(...args);
-  record({ kind: 'open', at: now() });
+  const at = now();
+  const { read, close } = handle;
+  let ms = 0;
+  handle.read = async function (...args) {
+    const start = now();
+    try { return await read.apply(this, args); }
+    finally { ms += now() - start; }
+  };
+  handle.close = function (...args) {
+    record({ kind: 'open', at, ms });
+    return close.apply(this, args);
+  };
   return handle;
 };
 syncBuiltinESMExports();
