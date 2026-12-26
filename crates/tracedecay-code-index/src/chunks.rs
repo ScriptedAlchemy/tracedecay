@@ -2714,10 +2714,12 @@ pub(crate) fn relation_target_kind_is_compatible(
                 | NodeKind::PascalRecord
                 | NodeKind::ProtoMessage
         ),
-        RelationEdgeKindV1::Annotates => matches!(
-            target_kind,
-            NodeKind::Annotation | NodeKind::Decorator | NodeKind::AnnotationUsage
-        ),
+        // An `AnnotationUsage` is another place the name is written, never what
+        // the name refers to. Accepting it links every same-named marker in a
+        // file to every other, which grows with the square of their number.
+        RelationEdgeKindV1::Annotates => {
+            matches!(target_kind, NodeKind::Annotation | NodeKind::Decorator)
+        }
         _ => true,
     }
 }
