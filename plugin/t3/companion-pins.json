@@ -20,6 +20,16 @@
         "linux-x64-glibc": "sha512-h+UvN07mKXZBJJXCzWA9QolFWtDsa8yTbrB05u7JGA1p608tU1TzoDX6YJnmxbB206iXo3OV+APg08qJe0+Gsw==",
         "win32-x64": "sha512-Fj+BYd9ffHM6t49FGmxCnl6Et09VPhpx3INBtdCQgT3oGEqPHUbY6RT++yESoCVRdE2k1ZRUCxbr1vDEF5WQXQ=="
       }
+    },
+    {
+      "releaseId": "tracedecay-v44",
+      "traceDecayRevision": "60d202bbac381f8de37fde22e7117a741a731918",
+      "companionSha256": "bb7e9143c3df7a345dec94348cee3e7f031ce272a17fa7e6c50b98ad89423b9d",
+      "packages": {
+        "darwin-arm64": "sha512-5AphXqo966n3zPUAN2giW0SycHPn0HAwVA+8ehT1XuG65TP7M/+r+l+7p2u3yBPQKKiMhirTiUR/fKefUFw9zw==",
+        "linux-x64-glibc": "sha512-Tu+EklvVZN7Z7Noc/xhi/QHBbleszaZJ6Bbl3JHbRQ4zvbkwbyxPaX1BobaF/pnHPFN/Eepit2JtkZoFQ6mFRA==",
+        "win32-x64": "sha512-1o7BPXzSemOdWjO/9lCvg4STya0bjpoH0g/imSfFQyDoIFRp6Jnr+e9qgS4LWhuPQHmNv0TP7zcL8p4eJbRpxA=="
+      }
     }
   ]
 }
