@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.148](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.147...v1.0.0-beta.148) (2026-12-26)
+
+
+### Features
+
+* **bramblewick:** show all open pull requests and linked worktrees ([b758e29](https://github.com/ScriptedAlchemy/tracedecay/commit/b758e29bf27b70f6b22ec3e618e965647b0f84a6))
+* **bramblewick:** show all open pull requests; faster Linux CI ([24c07a4](https://github.com/ScriptedAlchemy/tracedecay/commit/24c07a4d94b65987e6f4c0b34b2a8ef20909f7d1))
+
+
+### Bug Fixes
+
+* **t3:** keep a stop signal from ending worker cleanup ([4899f7e](https://github.com/ScriptedAlchemy/tracedecay/commit/4899f7e317a0ef5b02ecd4245b421db10a975072))
+* **t3:** reopen decisions for long repository paths ([9676a2c](https://github.com/ScriptedAlchemy/tracedecay/commit/9676a2c6331d28f1cbfb66d9d9d12221d7c498ab))
+* **t3:** reopen decisions for long repository paths ([975ca82](https://github.com/ScriptedAlchemy/tracedecay/commit/975ca82017b11b34271a4a872152371e35163489))
+
 ## [1.0.0-beta.147](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.146...v1.0.0-beta.147) (2026-12-26)
 
 
