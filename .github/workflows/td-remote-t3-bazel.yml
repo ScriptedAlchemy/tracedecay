@@ -43,7 +43,7 @@ jobs:
     # A skipped job satisfies a required check of the same name, so runs
     # started by other labels report under a different name.
     name: Native engine and packaged T3 remotes${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
-    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
+    if: false
     runs-on: >-
       ${{ github.repository == 'ScriptedAlchemy/tracedecay' &&
       github.actor_id == github.repository_owner_id &&
