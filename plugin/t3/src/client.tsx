@@ -24,9 +24,9 @@ import { readPages } from './readPages.ts';
 import { createRepositorySelection, projectFolderLabel, repositoryLabels } from './repositorySelection.ts';
 import { boatChecks } from './impact.ts';
 import { identity, openIssues, readSquad } from './schema.ts';
-import { backgroundComposerCodec } from './backgroundConsumerComposer.ts';
-import { DecisionSearchResult } from './backgroundConsumerResult.tsx';
-import { backgroundConsumerSearchSource } from './backgroundConsumerSearch.ts';
+import { backgroundComposerCodec } from './backgroundComposer.ts';
+import { DecisionSearchResult } from './DecisionSearchResult.tsx';
+import { decisionSearchSource } from './decisionSearchSource.ts';
 import './client.css';
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
@@ -593,7 +593,7 @@ export const uiPlugin = {
     { kind: 'view.contribution', surface: 'file.preview.actions', localId: 'file-relationships', Component: FileRelationships },
     projectPage,
     { kind: 'settings.page', localId: 'summaries', Component: SummarySettings },
-    backgroundConsumerSearchSource,
+    decisionSearchSource,
     { localId: 'background-context', kind: 'composer.context.codec', codec: backgroundComposerCodec },
   ],
 } satisfies UiPlugin;

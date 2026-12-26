@@ -10,7 +10,7 @@ import { readAdoptedDecisions, readAdoptedSummaries } from '../src/adoption/read
 import { decodeAdoptionExport, preservedHandoff } from '../src/adoption/schema.ts';
 import { snapshotPlan } from '../src/adoption/pages.ts';
 import { adoptionCollection } from '../src/adoption/store.ts';
-import { searchBackgroundConsumers } from '../src/backgroundConsumerSearch.ts';
+import { searchDecisions } from '../src/decisionSearchSource.ts';
 import { inspectBoat } from '../src/impactHost.ts';
 import { traceDecayRelease } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
@@ -56,7 +56,7 @@ test('a reviewed handoff exposes the adopted snapshot to the ordinary release un
       await assert.rejects(db.read(rollbackRelease, rollbackPlugin, operation, {}), { code: 'incompatible' });
     }
   };
-  const search = (term, readScope = scope) => searchBackgroundConsumers({
+  const search = (term, readScope = scope) => searchDecisions({
     query: 'adopted: ' + term, scope: readScope, signal: new AbortController().signal, limit: 10,
     invoke: async (operation, input) => ({ ok: true, value: await read(operation.localId, input, readScope) }),
   });

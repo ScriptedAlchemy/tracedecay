@@ -21,7 +21,6 @@ import { readDecisions } from './decisionSearchDefinition.ts';
 import { boatChecks, decisionDomain, decisions, readImpact } from './impact.ts';
 import { generationModels, identity, openIssues, readSquad, projectRepositories, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces } from './schema.ts';
 import { memoryPlanToken, memorySearchToken, summaryPlanToken, summaryReadToken } from './services.ts';
-import { backgroundConsumerInventoryToken, backgroundConsumerPlanToken } from './backgroundConsumer.ts';
 
 export const recall = {
   localId: 'recall', version: 4, order: 30, policy: 'optional', maxTokens: 1024,
@@ -59,8 +58,6 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       { localId: 'summary-read', token: summaryReadToken },
       { localId: 'memory-plan', token: memoryPlanToken },
       { localId: 'memory-search', token: memorySearchToken },
-      { localId: 'background-consumer-inventory', token: backgroundConsumerInventoryToken },
-      { localId: 'background-consumer-plan', token: backgroundConsumerPlanToken },
     ],
     tools: [{
       localId: 'impact', access: 'read', operationId: readImpact.localId,
@@ -98,7 +95,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       { kind: 'view.contribution', surface: 'file.preview.actions', localId: 'file-relationships', order: 30 },
       { kind: 'navigation.page', localId: 'squad', title: 'TraceDecay Squad', order: 30 },
       { kind: 'settings.page', localId: 'summaries', title: 'Conversation summaries', order: 30, searchTerms: ['summary', 'handoff', 'model', 'quota'] },
-      { kind: 'search.source', localId: 'background-consumers', order: 40 },
+      { kind: 'search.source', localId: 'decision-search', order: 40 },
       { kind: 'composer.context.codec', localId: 'background-context', order: 40, schemaVersion: 1 },
     ],
     artifacts: {

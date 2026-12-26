@@ -1,4 +1,15 @@
 {
   "format": 1,
-  "releases": []
+  "releases": [
+    {
+      "releaseId": "tracedecay-v1.0.0-beta.147",
+      "traceDecayRevision": "574aecb7c5f1b6e02835245f1436280097bc210c",
+      "companionSha256": "e08657f39d9a299c416c7c1c74cc8edd4677d071c5ad57c4fec9ea2f9680df15",
+      "packages": {
+        "darwin-arm64": "sha512-gAeuZmATGeZeQHgH7NX1fsEmrJQ3BeAn276t5PGJmEQv0xUSWLNdMy84Shgi86xnS0zf3qTT7CCGg71idCVXsw==",
+        "linux-x64-glibc": "sha512-zzxqbPskEGY1smG/droQ+ma0WwUs1LAR2qVbsl9TGNfNSn22Rc0NxUEWvaLk7hfBVlBgTh5NXiuMgOLmOP7J8A==",
+        "win32-x64": "sha512-ukRFXTCiaLgJDzDPTJ3ED7fBkmJyYEWgXtYVXBt25oHvhP9Pu43GHKedqkmO08J7mEfZ2IPh0RmREqG6Bt6AEQ=="
+      }
+    }
+  ]
 }

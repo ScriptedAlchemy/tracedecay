@@ -2,7 +2,7 @@ import { useFeatureClient, type FeatureClient, type FeatureScope } from '@t3tool
 import type { PluginPageProps } from '@t3tools/plugin-api/ui';
 import { useEffect, useLayoutEffect, useState } from 'react';
 import { readAdoptedDecisions } from './adoption/readDefinition.ts';
-import { adoptedDecisionKey, readDecisionResultKey } from './backgroundConsumerSearch.ts';
+import { adoptedDecisionKey, readDecisionResultKey } from './decisionSearchSource.ts';
 import { readDecisions } from './decisionSearchDefinition.ts';
 import { openImpactSource } from './impactSource.ts';
 import { identity } from './schema.ts';
