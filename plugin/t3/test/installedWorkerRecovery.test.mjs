@@ -21,7 +21,7 @@ import { openPanel } from './openPanel.mjs';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
 import { drainGeneration, providerLayer } from './generationFixture.mjs';
 import { installedTest } from './installedRestart.mjs';
-import { model, scripted, setSummaries } from './projectSummaryFixture.mjs';
+import { model, offeredModel, scripted, setSummaries } from './projectSummaryFixture.mjs';
 import { answer, exchange, question } from './summaryExchange.mjs';
 
 const test = installedTest(import.meta.filename);
@@ -257,9 +257,7 @@ async function publishSummary(root) {
   await host.run(Effect.gen(function* () {
     const runtime = yield* host.Runtime.FeatureRuntime;
     assert.equal(runtime.catalog[0]?.available, true);
-    const { FeatureProviders } = yield* Effect.promise(() => serverImports().load('textGeneration/FeatureProviders'));
-    const [choice] = yield* (yield* FeatureProviders).models(b);
-    yield* setSummaries(host, b, { enabled: true, modelSelection: choice });
+    yield* setSummaries(host, b, { enabled: true, modelSelection: yield* offeredModel(host, b) });
     const startedAt = yield* DateTime.now;
     const turn = exchange(summarized, 1, startedAt);
     const sink = yield* host.Sink.EventSinkV2;

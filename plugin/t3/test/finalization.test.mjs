@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
-import { currentFixtureHost, serverImports } from './fixtureHost.mjs';
+import { currentFixtureHost } from './fixtureHost.mjs';
 import { drainGeneration, providerLayer } from './generationFixture.mjs';
 import { installedTest } from './installedRestart.mjs';
-import { model, scripted, setSummaries } from './projectSummaryFixture.mjs';
+import { model, offeredModel, scripted, setSummaries } from './projectSummaryFixture.mjs';
 import { reviewFixture } from './reviewFixture.mjs';
 import { answer, exchange, question } from './summaryExchange.mjs';
 
@@ -21,7 +21,6 @@ test('the emitted remote summarizes a finished turn once and serves it after a h
     let requests = 0;
     const providers = await providerLayer(host.infrastructure, model, request => { requests++; return scripted('We keep decisions in a store.')(request); });
     const drain = await drainGeneration(Layer.empty);
-    const { FeatureProviders } = await serverImports().load('textGeneration/FeatureProviders');
     return host.run(Effect.gen(function* () {
       const { read } = yield* client;
       const expand = id => read('project-summary', { id, source: 1 });
@@ -38,8 +37,7 @@ test('the emitted remote summarizes a finished turn once and serves it after a h
       }
       yield* host.createProject;
       yield* write({ events: [host.threadCreated(scope)] });
-      const [choice] = yield* (yield* FeatureProviders).models(projectId);
-      yield* setSummaries(host, projectId, { enabled: true, modelSelection: choice });
+      yield* setSummaries(host, projectId, { enabled: true, modelSelection: yield* offeredModel(host, projectId) });
       const at = yield* DateTime.now;
       const turn = exchange(scope.threadId, 1, at);
       yield* write({ events: [turn.started] });
