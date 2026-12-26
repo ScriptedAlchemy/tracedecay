@@ -2387,7 +2387,7 @@ fn partitioned_codec_fixture_with_parent() -> (
 
 // The sealed generation revision is part of the authenticated manifest payload.
 const PARTITIONED_FORMAT_STATE_DIGEST: &str =
-    "sha256:e651eaebb800095c552fa17a561b8ea2cfaf597584026d992f784970e31c9843";
+    "sha256:11340cdb74bc7b59e5c594a9a77267d0aacb2b857263645b2f55621d699c749d";
 
 const PARTITIONED_FORMAT_SEGMENTS: &[(&str, u64)] = &[
     (

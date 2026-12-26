@@ -254,6 +254,13 @@ pub trait LanguageExtractor: Send + Sync {
     /// Human-readable language name.
     fn language_name(&self) -> &str;
 
+    /// Whether this extractor indexes configuration documents: manifest and
+    /// settings keys that resolvers read, not executable code that calls or
+    /// is called.
+    fn indexes_configuration(&self) -> bool {
+        matches!(self.language_name(), "JSON" | "TOML")
+    }
+
     /// Grammar key used by the shared retained parser for this path.
     fn retained_grammar_key(&self, file_path: &str) -> String {
         match self.language_name() {
