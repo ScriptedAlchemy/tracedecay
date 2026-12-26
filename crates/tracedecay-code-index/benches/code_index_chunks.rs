@@ -389,7 +389,7 @@ fn run_cli() -> Result<(), String> {
         }
         [sample, scale, case] if sample == "--sample" => run_sample_cli(scale, case),
         _ => Err(
-            "usage: cargo bench --bench code_index_chunks -- [--validate-only|--describe|--run [--output PATH]]"
+            "usage: bazel test //crates/tracedecay-code-index:code_index_chunks --test_arg=<--validate-only|--describe|--run>"
                 .to_owned(),
         ),
     }
@@ -401,8 +401,8 @@ fn validate_only() -> Result<(), String> {
     validate_manifests(&workload, &expected)?;
     for scale in &workload.scales {
         for case in &workload.cases {
-            let sample = execute_case(&workload, scale, case.name, 0)?;
-            validate_sample(&expected, &sample)?;
+            let observed = execute_case(&workload, scale, case.name, || Ok(()))?.counts;
+            validate_counts(&expected, &scale.name, observed)?;
         }
     }
     println!(
@@ -435,7 +435,7 @@ fn run_sample_cli(scale_name: &str, case_name: &str) -> Result<(), String> {
         .iter()
         .find(|case| case.name.as_str() == case_name)
         .ok_or_else(|| format!("unknown case {case_name}"))?;
-    let sample = execute_case(&workload, scale, case.name, 0)?;
+    let sample = measure_case(&workload, scale, case.name)?;
     println!(
         "{}",
         serde_json::to_string(&sample).map_err(|error| format!("serialize sample: {error}"))?
@@ -527,12 +527,20 @@ fn run_child_sample(
         .map_err(|error| format!("parse {} {} sample: {error}", scale.name, case.as_str()))
 }
 
-fn execute_case(
+struct CaseExecution<T> {
+    counts: ExpectedCase,
+    corpus_files: u64,
+    corpus_bytes: u64,
+    wall_ns: u64,
+    before: T,
+}
+
+fn execute_case<T>(
     workload: &WorkloadManifest,
     scale: &ScaleManifest,
     case: CaseName,
-    repetition: u32,
-) -> Result<RawSample, String> {
+    begin: impl FnOnce() -> Result<T, String>,
+) -> Result<CaseExecution<T>, String> {
     let base_sources = load_base_sources(&workload.corpus.source_files)?;
     let sources = expand_sources(&base_sources, scale.factor);
     let descriptor = rust_descriptor()?;
@@ -550,8 +558,7 @@ fn execute_case(
     };
     let corpus_bytes = sources.iter().map(|source| source.bytes.len() as u64).sum();
 
-    reset_peak_rss()?;
-    let counters_before = process_counters()?;
+    let before = begin()?;
     let started = Instant::now();
     let (current, files_parsed, input_bytes, replay_reason) = match case {
         CaseName::Clean => (
@@ -660,12 +667,60 @@ fn execute_case(
             .count() as u64;
     let projection_operations =
         changes.added_or_changed.len() as u64 + changes.deleted.len() as u64;
+    Ok(CaseExecution {
+        counts: ExpectedCase {
+            name: case,
+            files_parsed,
+            chunks_added_or_changed: changes.added_or_changed.len() as u64,
+            chunks_deleted: changes.deleted.len() as u64,
+            chunks_reused: changes.reused_count,
+            input_bytes,
+            output_bytes,
+            changed_ranges,
+            invalidated_chunks,
+            projection_operations,
+            full_rebuild_reason: (case == CaseName::IncompatibleRebuild)
+                .then(|| "chunker_incompatible".to_owned()),
+        },
+        corpus_files: current.artifacts.len() as u64,
+        corpus_bytes,
+        wall_ns,
+        before,
+    })
+}
+
+fn measure_case(
+    workload: &WorkloadManifest,
+    scale: &ScaleManifest,
+    case: CaseName,
+) -> Result<RawSample, String> {
+    let CaseExecution {
+        counts,
+        corpus_files,
+        corpus_bytes,
+        wall_ns,
+        before: counters_before,
+    } = execute_case(workload, scale, case, || {
+        reset_peak_rss()?;
+        process_counters()
+    })?;
+    let ExpectedCase {
+        files_parsed,
+        chunks_added_or_changed,
+        chunks_deleted,
+        chunks_reused,
+        input_bytes,
+        output_bytes,
+        changed_ranges,
+        invalidated_chunks,
+        projection_operations,
+        full_rebuild_reason,
+        ..
+    } = counts;
     let invalidation_amplification_per_changed_range =
         ratio_per_changed_range(invalidated_chunks, changed_ranges);
     let projection_amplification_per_changed_range =
         ratio_per_changed_range(projection_operations, changed_ranges);
-    let full_rebuild_reason =
-        (case == CaseName::IncompatibleRebuild).then(|| "chunker_incompatible".to_owned());
     let counters_after = process_counters()?;
     let cpu_ticks = counters_after
         .cpu_ticks
@@ -681,12 +736,12 @@ fn execute_case(
     Ok(RawSample {
         scale: scale.name.clone(),
         case,
-        repetition,
+        repetition: 0,
         files_parsed,
-        chunks_added_or_changed: changes.added_or_changed.len() as u64,
-        chunks_deleted: changes.deleted.len() as u64,
-        chunks_reused: changes.reused_count,
-        corpus_files: current.artifacts.len() as u64,
+        chunks_added_or_changed,
+        chunks_deleted,
+        chunks_reused,
+        corpus_files,
         corpus_bytes,
         input_bytes,
         output_bytes,
@@ -992,7 +1047,7 @@ fn calibrate(workload: &WorkloadManifest) -> Result<Calibration, String> {
         });
         let mut cases = Vec::new();
         for case in &workload.cases {
-            cases.push(execute_case(workload, scale, case.name, 0)?.expected());
+            cases.push(execute_case(workload, scale, case.name, || Ok(()))?.counts);
         }
         expected_scales.push(ExpectedScale {
             name: scale.name.clone(),
@@ -1089,18 +1144,25 @@ fn validate_manifests(
 }
 
 fn validate_sample(expected: &ExpectedManifest, sample: &RawSample) -> Result<(), String> {
+    validate_counts(expected, &sample.scale, sample.expected())
+}
+
+fn validate_counts(
+    expected: &ExpectedManifest,
+    scale_name: &str,
+    observed: ExpectedCase,
+) -> Result<(), String> {
     let expected_case = expected
         .scales
         .iter()
-        .find(|scale| scale.name == sample.scale)
-        .and_then(|scale| scale.cases.iter().find(|case| case.name == sample.case))
-        .ok_or_else(|| format!("missing expected {} {}", sample.scale, sample.case.as_str()))?;
-    let observed = sample.expected();
+        .find(|scale| scale.name == scale_name)
+        .and_then(|scale| scale.cases.iter().find(|case| case.name == observed.name))
+        .ok_or_else(|| format!("missing expected {} {}", scale_name, observed.name.as_str()))?;
     if expected_case != &observed {
         return Err(format!(
             "{} {} counts drifted: expected {expected_case:?}, observed {observed:?}",
-            sample.scale,
-            sample.case.as_str()
+            scale_name,
+            observed.name.as_str()
         ));
     }
     Ok(())
