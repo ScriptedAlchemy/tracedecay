@@ -74,11 +74,12 @@ async function open(workspaceRoot, name) {
         .filter(row => row.at >= at);
       const total = rows => rows.reduce((sum, row) => sum + row.ms, 0);
       const jobs = rows.filter(row => row.kind === 'index');
+      const opens = rows.filter(row => row.kind === 'open');
       const commands = rows.filter(row => row.kind === 'git');
       return { jobs, indexMs: total(jobs), git: commands.length, gitMs: total(commands),
         walks: commands.filter(row => row.walk).length, listingMs: total(commands.filter(row => row.walk)),
         wordsMs: total(rows.filter(row => row.kind === 'words')),
-        nativeReadMs: total(rows.filter(row => row.kind === 'read')), opens: rows.filter(row => row.kind === 'open').length };
+        nativeReadMs: total(rows.filter(row => row.kind === 'read')), opens: opens.length, sourceReadMs: total(opens) };
     },
     async close() {
       workers.delete(worker);
@@ -93,9 +94,16 @@ async function open(workspaceRoot, name) {
 const callers = { operation: 'callers', symbol: { name: target.symbol, filePath: target.path }, limit: 50 };
 const status = { operation: 'status' };
 const ready = (value, message) => {
-  assert.ok(value.index?.generation, message + ' failed: ' + JSON.stringify(value).slice(0, 400));
+  assert.ok(value.index?.generation && ['complete', 'partial'].includes(value.coverage?.state),
+    message + ' failed: ' + JSON.stringify(value).slice(0, 400));
   return value;
 };
+async function timeCallers(worker) {
+  const [reply] = await worker.ask(callers);
+  ready(reply.value, 'repeated callers');
+  return reply.ms;
+}
+
 async function save(path, note) {
   if (!touched.has(path)) touched.set(path, await readFile(join(root, path), 'utf8').catch(() => null));
   await writeFile(join(root, path), (touched.get(path) ?? '') + '\n// ' + note + '\n');
@@ -115,7 +123,7 @@ try {
     target, rounds, node: process.version, cpus: availableParallelism(), loadavg: loadavg(),
   });
 
-  const startup = { ms: [], listingMs: [], wordsMs: [], indexMs: [], gitMs: [] };
+  const startup = { ms: [], listingMs: [], sourceReadMs: [], wordsMs: [], indexMs: [], nativeReadMs: [], gitMs: [] };
   let cold;
   for (let trial = 0; trial < 5; trial++) {
     const worker = await open(root, 'startup');
@@ -124,14 +132,15 @@ try {
     ready(first.value, 'startup');
     const work = await worker.since(worker.started);
     assert.ok(work.jobs.length, 'the first question must index');
-    for (const stage of ['listingMs', 'wordsMs', 'indexMs']) startup[stage].push(work[stage]);
+    for (const stage of ['listingMs', 'sourceReadMs', 'wordsMs', 'indexMs', 'nativeReadMs']) startup[stage].push(work[stage]);
     startup.gitMs.push(work.gitMs);
     cold = work;
     await worker.close();
   }
   const [job] = cold.jobs;
-  report('startup', { ms: summary(startup.ms), listingMs: summary(startup.listingMs), wordsMs: summary(startup.wordsMs),
-    indexMs: summary(startup.indexMs), nativeReadMs: cold.nativeReadMs, gitMs: summary(startup.gitMs),
+  report('startup', { ms: summary(startup.ms), listingMs: summary(startup.listingMs),
+    sourceReadMs: summary(startup.sourceReadMs), wordsMs: summary(startup.wordsMs),
+    indexMs: summary(startup.indexMs), nativeReadMs: summary(startup.nativeReadMs), gitMs: summary(startup.gitMs),
     sampleFiles: job.changed.length, sampleBytes: job.bytes, git: cold.git, opens: cold.opens });
 
   // Leave the exact bytes the reader indexed for the segment codec benchmark.
@@ -145,18 +154,19 @@ try {
   ready((await peer.ask(callers))[0].value, 'first peer read');
   const unchanged = [], alone = [];
   const from = now();
-  for (let trial = 0; trial < rounds * 2; trial++) unchanged.push((await worker.ask(callers))[0].ms);
+  for (let trial = 0; trial < rounds * 2; trial++) unchanged.push(await timeCallers(worker));
   const repeat = await worker.since(from);
   assert.equal(repeat.jobs.length, 0, 'an unchanged read must not index');
   report('unchanged', { ms: summary(unchanged), gitPerQuery: repeat.git / unchanged.length,
     gitMsPerQuery: repeat.gitMs / unchanged.length, walks: repeat.walks, listingMsPerQuery: repeat.listingMs / unchanged.length,
+    sourceReadMsPerQuery: repeat.sourceReadMs / unchanged.length, indexMsPerQuery: repeat.indexMs / unchanged.length,
     wordsMsPerQuery: repeat.wordsMs / unchanged.length, nativeMsPerQuery: repeat.nativeReadMs / unchanged.length,
     opensPerQuery: repeat.opens / unchanged.length, limitMs: repeatLimit });
   if (repeatLimit) {
     assert.ok(repeat.walks <= 1, 'Git must not look through an unchanged checkout for every question');
     assert.ok(summary(unchanged).median <= repeatLimit, `a repeated question took ${summary(unchanged).median} ms, over ${repeatLimit} ms`);
   }
-  for (let trial = 0; trial < rounds * 2; trial++) alone.push((await peer.ask(callers))[0].ms);
+  for (let trial = 0; trial < rounds * 2; trial++) alone.push(await timeCallers(peer));
 
   const members = job.changed.filter(path => path !== target.path).slice(0, saved - 1);
   const burst = { ms: [], indexMs: [], git: [], opens: [], retained: [] };
@@ -188,7 +198,7 @@ try {
     // A second project's worker keeps answering while this one has a backlog.
     let busy = true;
     const settled = pending.finally(() => { busy = false; });
-    while (busy) during.push((await peer.ask(callers))[0].ms);
+    while (busy) during.push(await timeCallers(peer));
     const replies = await settled;
     replies.forEach((reply, index) => positions[index].push(reply.ms));
     const work = await worker.since(replies.at);
