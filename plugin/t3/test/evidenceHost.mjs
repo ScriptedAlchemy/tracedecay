@@ -29,7 +29,7 @@ const threadPayload = ({ threadId, projectId }) => ({
 /** T3's canonical events and evidence reads over one temporary SQLite store. */
 export async function evidenceHost(t) {
   const root = await mkdtemp(join(tmpdir(), 'evidence-host-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(root, { recursive: true, force: true }));
   const app = resolve(process.env.T3_ROOT, 'apps/server');
   const require = createRequire(join(app, 'package.json'));
   const load = name => import(pathToFileURL(join(app, 'src', name + '.ts')));

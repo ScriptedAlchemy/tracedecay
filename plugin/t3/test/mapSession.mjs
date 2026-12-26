@@ -1,4 +1,4 @@
-// One T3 server process on a data folder, for projectMapHost.test.mjs. It runs
+// One T3 server process on a data folder, for projectMapHost.test.ts. It runs
 // the steps in TD_MAP_SESSION and writes their answers to the named file.
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -9,7 +9,7 @@ import { fixtureHost } from './fixtureHost.mjs';
 
 const { data, output, steps } = JSON.parse(process.env.TD_MAP_SESSION);
 
-const host = await fixtureHost({ after() {} }, 'alpha', undefined, data);
+const host = await fixtureHost(undefined, 'alpha', undefined, data);
 const at = DateTime.makeUnsafe('2026-12-02T00:00:00Z'), iso = DateTime.formatIso(at);
 let requests = 0;
 const invoke = (scope, operationId, input) => Effect.gen(function* () {

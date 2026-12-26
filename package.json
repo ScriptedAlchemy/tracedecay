@@ -7,6 +7,7 @@
   },
   "devDependencies": {
     "@commitlint/cli": "^21.2.1",
+    "@playwright/test": "1.66.1",
     "@rstest/core": "1.0.0",
     "effect": "4.2.2",
     "tla": "0.0.25"

@@ -1,5 +1,5 @@
 // Preloaded into a T3 server process, and so into its database threads, by
-// projectMapHost.test.mjs. The process dies inside T3's own transaction, at the
+// projectMapHost.test.ts. The process dies inside T3's own transaction, at the
 // nth commit of a map.
 const { DatabaseSync } = require('node:sqlite');
 const { prepare } = DatabaseSync.prototype;

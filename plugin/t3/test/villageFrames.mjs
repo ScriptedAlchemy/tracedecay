@@ -82,7 +82,7 @@ export function villageFrames(t, page, touch) {
         // detail cannot qualify, and reversing the step must restore the framing.
         assert.ok(change > 0.05, `${name} changed only ${change * 100}% of the scene`);
         if (returningTo) assert.ok(difference(returningTo, image) < 0.01, 'Step back must restore the prior view');
-        t.diagnostic(`${mode} ${name} changed ${(change * 100).toFixed(1)}% of the scene`);
+        console.log(`${mode} ${name} changed ${(change * 100).toFixed(1)}% of the scene`);
       }
       frame = image;
     }, `${mode} ${name} should paint the ${scene} view`).toPass({ timeout: 8000 }); // Match openPanel's action deadline.

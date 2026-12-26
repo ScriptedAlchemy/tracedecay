@@ -1,4 +1,4 @@
-// Process-level fixture for test/exitStatusProcess.test.mjs.
+// Process-level fixture for test/standalone/exitStatusProcess.test.ts.
 //
 // Drives the real runCli entry point (including the process signal source and
 // process.exit boundary) so the tests can observe exit codes, stdout/stderr

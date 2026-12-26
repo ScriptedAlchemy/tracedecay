@@ -50,7 +50,7 @@ const allowed = new Map([
   ["tests/retired_graph_routes_test.mjs", { reason: "the checker's test", line: wholeFile }],
   ["plugin/t3/src/core/cliOperations.ts", { reason: "operation `replaces`", line: replacesLine }],
   ["plugin/t3/src/core/mcpSurface.ts", { reason: "tool descriptions", line: null }],
-  ["plugin/t3/test/cliOperations.test.mjs", { reason: "checks each retired route's replacement", line: wholeFile }],
+  ["plugin/t3/test/standalone/cliOperations.test.ts", { reason: "checks each retired route's replacement", line: wholeFile }],
 ]);
 
 const topLevelT3Markdown = (file) => /^plugin\/t3\/[^/]+\.md$/.test(file);

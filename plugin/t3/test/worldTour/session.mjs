@@ -92,7 +92,7 @@ export async function openWorld({ projects, viewport = { width: 1200, height: 80
   // The game is the same on every platform. Only the engine beside it differs.
   const web = releaseId + ' ' + createHash('sha256').update(await readFile(join(remote, 'mf-manifest.json'))).digest('hex').slice(0, 16);
   const cleanups = [];
-  const t = { after: fn => cleanups.push(fn), diagnostic: () => {} };
+  const t = { onTestFinished: fn => cleanups.push(fn) };
   try {
     const host = await fixtureHost(t, projects[0].id, release);
     const { environmentId } = host;

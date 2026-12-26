@@ -21,7 +21,7 @@ The test wrapper fails on skips and forwards timings from both T3 processes.
 
 ```sh
 export TD_PARITY_BENCH=1
-test_file=plugin/t3/test/ingestion.mjs
+test_file=plugin/t3/test/benchmarks/ingestion.bench.ts
 runner=.github/tools/remote-canary/node-test.sh
 env -u TD_INGESTION_CLI TD_INGESTION_MODE=hosted bash "$runner" "$test_file"
 env -u T3_ROOT -u T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE -u TD_QUALIFY_SHA256 \
@@ -46,7 +46,7 @@ On restart, the test queues previously captured sources without summary consent.
 The foreground scheduler must park them. A separate hook process dies immediately before commit.
 After the cursor check, another process dies immediately after commit, before acknowledgement.
 Replay must report stale. Erasure must remove the text, invalidate recall and advance the scheduler checkpoint.
-Run the companion's `test/installedWorkerRecovery.test.mjs` with its pinned browser for the hosted crash,
+Run the companion's `test/host/installedWorkerRecovery.test.ts` with its pinned browser for the hosted crash,
 missed notification, repair and deletion cases.
 
 ## Interpret the output
@@ -127,12 +127,12 @@ Its `checkOnly` summary is a functional check. Use the controlled guest matrix f
 
 ## Run the soak
 
-[ingestionSoak.mjs](test/ingestionSoak.mjs) keeps both installations open and repeats one round until time runs out.
+[ingestionSoak.bench.ts](test/benchmarks/ingestionSoak.bench.ts) keeps both installations open and repeats one round until time runs out.
 It needs both installations. A short run takes about three minutes with the defaults.
 
 ```sh
 TD_PARITY_BENCH=1 TD_INGESTION_SOAK_MS=3600000 TD_INGESTION_ROUND_MS=15000 \
-TD_INGESTION_REPORT="$PWD/soak.jsonl" node --test plugin/t3/test/ingestionSoak.mjs
+TD_INGESTION_REPORT="$PWD/soak.jsonl" pnpm exec rstest run --root plugin/t3 --include test/benchmarks/ingestionSoak.bench.ts
 ```
 
 Each round reads one unedited symbol through every surface, first with nothing else running and then while hooks,

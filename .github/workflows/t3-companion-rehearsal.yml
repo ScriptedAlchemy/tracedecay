@@ -143,4 +143,4 @@ jobs:
             echo 'First release: there is no earlier companion to upgrade from or roll back to.' >> "$GITHUB_STEP_SUMMARY"
           fi
           TD_CANDIDATE_DISTRIBUTION="$RUNNER_TEMP/candidate/assets" TD_CANDIDATE_SHA256="$COMPANION_SHA256" \
-            bash .github/tools/remote-canary/node-test.sh plugin/t3/test/publishedCompanion.test.mjs
+            bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release/publishedCompanion.test.ts

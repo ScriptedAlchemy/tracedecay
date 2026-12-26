@@ -37,7 +37,7 @@ function assertOffline(online) {
   return online;
 }
 
-/** The cases of peerActivityPaired.test.mjs, with each half on its own machine. */
+/** The cases of peerActivityPaired.test.ts, with each half on its own machine. */
 async function paired(cleanups, offline = false) {
   const transcript = createWriteStream(join(out, offline ? 'paired-offline.log' : 'paired.log'));
   const command = `node plugin/t3/test/twoMachines/paired.mjs destination ${port}`;

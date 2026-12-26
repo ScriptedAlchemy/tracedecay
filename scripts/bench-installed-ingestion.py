@@ -41,7 +41,7 @@ def trial(mode, cpus, *, check_only=False):
         for key in ("T3_ROOT", "T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE", "TD_QUALIFY_SHA256"):
             env.pop(key, None)
     command = ["taskset", "-c", ",".join(map(str, cpus)), "bash",
-               ".github/tools/remote-canary/node-test.sh", "plugin/t3/test/ingestion.mjs"]
+               ".github/tools/remote-canary/node-test.sh", "plugin/t3/test/benchmarks/ingestion.bench.ts"]
     before = None if check_only else footprint()
     with tempfile.TemporaryFile(mode="w+") as log:
         start = time.monotonic()

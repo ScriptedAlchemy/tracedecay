@@ -74,11 +74,11 @@ verify() {
   local result=0
   if [[ "$mode" == village || "$mode" == full ]]; then
     echo 'Running village (desktop)'
-    run_tests plugin/t3/test/installedVillage.mjs || result=1
+    run_tests plugin/t3/test/journeys/installedVillage.test.ts || result=1
   fi
   if [[ "$mode" == touch || "$mode" == full ]]; then
     echo 'Running village (touch)'
-    TOUCH=1 run_tests plugin/t3/test/installedVillage.mjs || result=1
+    TOUCH=1 run_tests plugin/t3/test/journeys/installedVillage.test.ts || result=1
   fi
   if [[ "$mode" == village || "$mode" == touch ]]; then check_pair; return "$result"; fi
   node plugin/t3/package.mjs "$T3_ROOT" "$scratch/seed" --dist "$TD_BUILD_DIST"
@@ -93,11 +93,11 @@ verify() {
   test -s "$TRACEDECAY_WEB_DIST/mf-manifest.json"
   export TD_MAP_SHOTS="$evidence" TRACEDECAY_TOUR_EVIDENCE="$evidence/travel"
   local tests=()
-  if [[ "$mode" == journey || "$mode" == full ]]; then tests+=(plugin/t3/test/installedJourney.test.mjs); fi
-  if [[ "$mode" == rooms || "$mode" == full ]]; then tests+=(plugin/t3/test/installedInterior.test.mjs); fi
-  if [[ "$mode" == travel || "$mode" == full ]]; then tests+=(plugin/t3/test/installedProjectTravel.test.mjs); fi
-  if [[ "$mode" == terrain || "$mode" == full ]]; then tests+=(plugin/t3/test/installedTerrain.test.mjs); fi
-  if [[ "$mode" == world || "$mode" == full ]]; then tests+=(plugin/t3/test/installedWorld.test.mjs); fi
+  if [[ "$mode" == journey || "$mode" == full ]]; then tests+=(plugin/t3/test/journeys/installedJourney.test.ts); fi
+  if [[ "$mode" == rooms || "$mode" == full ]]; then tests+=(plugin/t3/test/journeys/installedInterior.test.ts); fi
+  if [[ "$mode" == travel || "$mode" == full ]]; then tests+=(plugin/t3/test/journeys/installedProjectTravel.test.ts); fi
+  if [[ "$mode" == terrain || "$mode" == full ]]; then tests+=(plugin/t3/test/journeys/installedTerrain.test.ts); fi
+  if [[ "$mode" == world || "$mode" == full ]]; then tests+=(plugin/t3/test/journeys/installedWorld.test.ts); fi
   echo "Running ${tests[*]}"
   run_tests "${tests[@]}" || result=1
   check_pair

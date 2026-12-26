@@ -110,7 +110,7 @@ export async function providerLayer(stores, selection, generate, otherModels = [
 export async function generationStorage(t, pluginId, scope, enabledAt) {
   const directory = mkdtempSync(join(tmpdir(), 'generation-reader-floor-'));
   const file = join(directory, 'host.sqlite');
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
   const { load, require } = serverImports();
   const [Sqlite, Projects, Projection, Storage, NodeServices, NodeCrypto] = await Promise.all([
     load('persistence/Sqlite'), load('orchestration-v2/ProjectStore'), load('orchestration-v2/ProjectionStore'),

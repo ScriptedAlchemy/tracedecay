@@ -15,9 +15,10 @@ const exemptions = `${tools}/tests/exempt.txt`;
 const commands = ['.github/workflows/*.yml', '.github/actions/**/*.yml', `${tools}/*.sh`, `${tools}/*.mjs`]
   .flatMap(find).filter(path => !path.endsWith('/check-test-coverage.mjs'))
   .flatMap(lines).join('\n');
-const tests = find('plugin/t3/test/*.test.{mjs,ts}');
+const discovered = 'plugin/t3/test/*/*.test.ts';
+const tests = find('plugin/t3/test/**/*.test.{mjs,ts}');
 const problems = [];
-if (!tests.length) problems.push('Found no plugin/t3/test/*.test.{mjs,ts} files.');
+if (!tests.length) problems.push('Found no plugin test files.');
 
 const listed = [];
 for (const list of find(`${tools}/tests/*.txt`)) {
@@ -40,6 +41,7 @@ for (const [path, reason] of exempt) {
   if (!reason) problems.push(`The exemption for ${path} gives no reason.`);
 }
 for (const test of tests) {
+  if (!matchesGlob(test, discovered)) problems.push(`${test} falls outside Rstest discovery. Use ${discovered}.`);
   const runs = patterns.some(pattern => matchesGlob(test, pattern));
   if (!runs && !exempt.has(test))
     problems.push(`${test} runs in no CI job. Add it to a list in ${tools}/tests, or to exempt.txt with a reason.`);

@@ -34,7 +34,7 @@ function codexStream(request, send, answer) {
 
 export async function loopback(t, driver, binaryPath) {
   const homePath = await mkdtemp(join(tmpdir(), 'provider-loopback-'));
-  t.after(() => rm(homePath, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(homePath, { recursive: true, force: true }));
   const claude = driver === 'claude';
   const calls = [];
   const stopped = Promise.withResolvers();
@@ -65,7 +65,7 @@ export async function loopback(t, driver, binaryPath) {
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => new Promise(resolve => {
+  t.onTestFinished(() => new Promise(resolve => {
     server.close(resolve);
     server.closeAllConnections();
   }));

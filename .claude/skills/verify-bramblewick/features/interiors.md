@@ -10,7 +10,7 @@ Walk to tally.mjs, enter the building and select measure in Indexed symbols. Cho
 
 ## Driving it with Playwright
 
-Run `"$walk" rooms` against `plugin/t3/test/installedInterior.test.mjs`. Confirm call · L2 is pressed again and the gate status names tally.mjs. Check Ledger.entries separately. In settle choose branch · L11, the false block and await · L15. Verify a stale search hit cannot open the wrong revision.
+Run `"$walk" rooms` against `plugin/t3/test/journeys/installedInterior.test.ts`. Confirm call · L2 is pressed again and the gate status names tally.mjs. Check Ledger.entries separately. In settle choose branch · L11, the false block and await · L15. Verify a stale search hit cannot open the wrong revision.
 
 The run then adds a guard and a second call to measure and refreshes the file. Its room must gain branch · L2 and Follow label. The other rooms, the street parcels and the walker's pose at the gate must stay the same.
 

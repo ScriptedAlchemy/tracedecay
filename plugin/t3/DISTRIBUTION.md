@@ -54,7 +54,7 @@ The build prepares the plugin's local dependency links. Run `build.mjs "$T3_SDK"
 The build, package and offline install steps work without an application checkout.
 The T3 host integration tests still need an installed host. To test export and
 relocation against that host, run `TD_TEST_SDK_EXPORT=1 T3_ROOT="$T3_ROOT" node
---test plugin/t3/test/sdk.test.mjs`.
+--test plugin/t3/test/host/sdk.test.ts`.
 
 ## Layout
 
@@ -132,7 +132,7 @@ bazel build //crates/tracedecay-engine-node:addon
 export TD_BUILD_DIST="$OUT/build"
 node plugin/t3/build.mjs "$T3_ROOT" --engine --target "$TARGET" --dist "$TD_BUILD_DIST"
 node plugin/t3/package.mjs "$T3_ROOT" "$OUT/release" --dist "$TD_BUILD_DIST" --target "$TARGET"
-node --test plugin/t3/test/distribution.test.mjs plugin/t3/test/package.test.mjs
+pnpm exec rstest run --root plugin/t3 test/release/distribution.test.ts test/release/package.test.ts
 ```
 
 On a Windows x64 runner with MSVC, use `bazel build --config=ci-windows
@@ -154,14 +154,14 @@ will ship, including both worker resources. Rebuild after any change, including
 a change to the release ID. A development build without `--engine` can read
 saved decisions and summaries. It is not a release: `package.mjs` refuses to
 package it, and no JavaScript-only companion is shipped. The
-[JS-only test](test/jsOnlyRelease.test.mjs) assembles one with T3's artifact
+[JS-only test](test/host/jsOnlyRelease.test.ts) assembles one with T3's artifact
 store to check that a native release's records stay readable without the engine.
 
 Keep the printed lock, target and **companion** SHA-256 with the build evidence.
 Keep each release and pin immutable. Commits share `identity.releaseId` in
 `src/schema.ts` until a pin publishes it. The first change after that to
 anything a companion is built from must set the next ID. The
-[release test](test/release-candidate.test.mjs) compares the checkout with the
+[release test](test/release/release-candidate.test.ts) compares the checkout with the
 commit of the newest pin and fails until it does. Per-target
 bundles must agree on the release, worker helper and protocol. The addon,
 platform declarations, inventory and installed web entry can vary.
@@ -255,8 +255,8 @@ On a headless Linux host with NVIDIA Vulkan drivers, run the panel tests
 with the prepared T3 checkout and emitted web build.
 
 ```sh
-TRACEDECAY_TEST_WEBGL=nvidia T3_ROOT="$T3_ROOT" node --test --test-concurrency=1 \
-  plugin/t3/test/panel.test.mjs plugin/t3/test/panelSelection.test.mjs
+TRACEDECAY_TEST_WEBGL=nvidia T3_ROOT="$T3_ROOT" pnpm exec rstest run --root plugin/t3 --pool.maxWorkers 1 \
+  test/panels/panel.test.ts test/panels/panelSelection.test.ts
 ```
 
 This mode requests ANGLE Vulkan, reports the WebGL renderer and fails if
@@ -318,7 +318,7 @@ uses local records and cannot establish where they came from. Omitting
 `--require` checks for at least one runtime per target. These commands require
 a runtime that can execute Node scripts and do not verify a self-contained
 server executable. Run `TD_QUALIFY_DISTRIBUTION="$SOURCE"
-TD_QUALIFY_SHA256="$PIN" node --test plugin/t3/test/qualification.test.mjs`
+TD_QUALIFY_SHA256="$PIN" pnpm exec rstest run --root plugin/t3 test/release/qualification.test.ts`
 to repeat the smoke with corrupted-copy refusals.
 
 ## Stage a verified hosted release
@@ -554,7 +554,7 @@ from or roll back to.
 ```sh
 T3_ROOT=/path/to/t3code TD_CANDIDATE_DISTRIBUTION="$OUT/candidate/assets" TD_CANDIDATE_SHA256="$PIN" \
 TD_PREVIOUS_DISTRIBUTION="$OUT/previous/assets" TD_PREVIOUS_SHA256="$PREVIOUS_PIN" \
-  bash .github/tools/remote-canary/node-test.sh plugin/t3/test/publishedCompanion.test.mjs
+  bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release/publishedCompanion.test.ts
 ```
 
 The T3 CLI installs the opened files from a temporary loopback HTTPS origin,
@@ -667,7 +667,7 @@ that supports both releases.
 
 ```sh
 T3_ROOT=/path/to/t3code TD_PREVIOUS_DISTRIBUTION=/path/to/previous-release \
-  TD_PREVIOUS_SHA256="$PREVIOUS_PIN" node --test plugin/t3/test/package.test.mjs
+  TD_PREVIOUS_SHA256="$PREVIOUS_PIN" pnpm exec rstest run --root plugin/t3 test/release/package.test.ts
 ```
 
 CI archives omit the `public/` tree. Unpack one, then use
@@ -707,7 +707,7 @@ from the same build environment as above.
 ```sh
 T3_ROOT=/path/to/t3code TD_PREVIOUS_DISTRIBUTION="$PREVIOUS" TD_PREVIOUS_SHA256="$PREVIOUS_PIN" \
 TD_CANDIDATE_DISTRIBUTION="$CANDIDATE" TD_CANDIDATE_SHA256="$CANDIDATE_PIN" \
-  bash .github/tools/remote-canary/node-test.sh plugin/t3/test/package.test.mjs
+  bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release/package.test.ts
 ```
 
 The test uses OpenSSL to generate a temporary loopback certificate trusted

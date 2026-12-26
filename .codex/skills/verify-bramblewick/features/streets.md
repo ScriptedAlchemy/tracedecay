@@ -10,7 +10,7 @@ Open the thread panel, choose Walk Bramblewick and focus the walk. Pick a Villag
 
 ## Driving it with Playwright
 
-Run `"$walk" village` then `"$walk" touch`. See `plugin/t3/test/installedVillage.mjs` and `walkVillage.mjs`. Check `.td-walk[data-zone="Gate"]`, the path, focus on Inspect file and browser Back after opening a request. Verify a moved checkout rejects the late read and permits fresh inspection.
+Run `"$walk" village` then `"$walk" touch`. See `plugin/t3/test/journeys/installedVillage.test.ts` and `walkVillage.mjs`. Check `.td-walk[data-zone="Gate"]`, the path, focus on Inspect file and browser Back after opening a request. Verify a moved checkout rejects the late read and permits fresh inspection.
 
 ## Gotchas
 
