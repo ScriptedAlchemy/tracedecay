@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.149](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.148...v1.0.0-beta.149) (2026-12-26)
+
+
+### Features
+
+* **t3:** add opt-in project summaries and speed up repeated code queries ([fc77eca](https://github.com/ScriptedAlchemy/tracedecay/commit/fc77ecad10836dbb907fe668dd48454f74c3a152))
+
+
+### Bug Fixes
+
+* **t3:** let stalled model imports exit and resume checking ([a9bb15d](https://github.com/ScriptedAlchemy/tracedecay/commit/a9bb15d0bc3f1ce9d42d53fbd3f653a1a7fe28c7))
+
 ## [1.0.0-beta.148](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.147...v1.0.0-beta.148) (2026-12-26)
 
 
