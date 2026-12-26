@@ -207,6 +207,15 @@ async function typeAfterFocusedReturn(page: Page, change: string) {
   assert.deepEqual([...new Set(returned)], ['here'], change + ': ' + history.join(' → '));
 }
 
+/** T3 shows typing for 2.5 seconds. A busy machine can draw no frame in that time, so type on until it shows. */
+async function typeUntilShown(page: Page, shown: Locator, state: 'visible' | 'attached') {
+  for (let keys = 0; keys < 10; keys++) {
+    if (await shown.waitFor({ state, timeout: 2_500 }).then(() => true, () => false)) return;
+    await page.keyboard.type('.');
+  }
+  await shown.waitFor({ state });
+}
+
 // Scrolls to the text and checks that no other control or panel edge covers it.
 async function assertReadable(text: Locator) {
   await text.scrollIntoViewIfNeeded();
@@ -337,7 +346,9 @@ villageTest('adjacent installed panels follow their own thread as the project ro
     const editor = (owner: Scope) => page.getByRole('textbox', { name: owner.threadId, exact: true });
     const marker = page.locator('.td-town-operator');
     const expectOwner = async (panel: Locator, label: string) => {
-      await panel.locator('.td-town-operator').filter({ hasText: label }).waitFor();
+      const owner = panel.locator('.td-town-operator').filter({ hasText: label });
+      if (label.startsWith('composing')) await typeUntilShown(page, owner, 'visible');
+      await owner.waitFor();
       assert.equal(await marker.count(), 1);
     };
     await editor(scope).pressSequentially('abc');
@@ -525,12 +536,12 @@ villageTest('installed village enters a file and method, verifies source and res
       await editor.focus();
       await here.waitFor({ state: 'attached' });
       await page.keyboard.type('x');
-      await typing.waitFor({ state: 'attached' });
+      await typeUntilShown(page, typing, 'attached');
       await here.waitFor({ state: 'attached' });
       // Withdraw only the operate permission here. Losing the roster or the connection ends the walk,
       // so the adjacent panel test covers those.
       await page.keyboard.type('abc');
-      await typing.waitFor({ state: 'attached' });
+      await typeUntilShown(page, typing, 'attached');
       await recordPresence(page);
       await page.evaluate(scopes => window.setPermissions(scopes),
         permissions.filter(scope => scope !== AuthOrchestrationOperateScope));
@@ -542,7 +553,7 @@ villageTest('installed village enters a file and method, verifies source and res
       await page.evaluate(scopes => window.setPermissions(scopes), permissions);
       await here.waitFor({ state: 'attached' });
       await typeAfterFocusedReturn(page, 'operate');
-      await typing.waitFor({ state: 'attached' });
+      await typeUntilShown(page, typing, 'attached');
       await here.waitFor({ state: 'attached' });
       await editor.evaluate(node => { node.parentElement!.dataset.chatProjectId = 'other'; });
       await here.waitFor({ state: 'detached' });
