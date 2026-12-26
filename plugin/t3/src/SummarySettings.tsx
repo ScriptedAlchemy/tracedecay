@@ -24,6 +24,18 @@ const stops: Record<typeof StopReason.Type, string> = {
 const count = (value: number, one: string, many = one + 's') => `${value} ${value === 1 ? one : many}`;
 const nameOf = ({ instanceId, model }: { readonly instanceId: string; readonly model: string }) => `${instanceId} / ${model}`;
 
+function Status({ report }: { report: Ready }) {
+  const { settings } = report;
+  return <div role="status">
+    {!settings?.enabled ? <p>Summaries are off for this project. Nothing runs and no model is called.</p>
+      : settings.stopped ? <p>Summaries stopped on {new Date(settings.stopped.at).toLocaleString()}. {stops[settings.stopped.reason]} No other model is used instead.</p>
+      : <p>Summaries are on for this project, written by {nameOf(settings.modelSelection)}.</p>}
+    {settings && <p>{count(report.saved, 'summary', 'summaries')} saved. {count(report.sentLastHour, 'request')} in the last hour.
+      {report.medianMs !== null && ` Half of the last ${count(report.calls, 'request')} took ${(report.medianMs / 1000).toFixed(1)} seconds or less.`}
+      {report.skipped > 0 && ` ${count(report.skipped, 'turn was', 'turns were')} skipped because the request failed or was too slow.`}</p>}
+  </div>;
+}
+
 function Controls({ report, disabled, send }: { report: Ready; disabled: boolean; send: Send }) {
   const { settings, models } = report;
   // The exact choice, with T3's revision for its account. A listed model with another revision needs a new choice.
@@ -35,14 +47,6 @@ function Controls({ report, disabled, send }: { report: Ready; disabled: boolean
   const hourlyLimit = Number(limit);
   const valid = modelSelection && Number.isInteger(hourlyLimit) && hourlyLimit >= 1 && hourlyLimit <= maxHourlyLimit;
   return <>
-    <div role="status">
-      {!settings?.enabled ? <p>Summaries are off for this project. Nothing runs and no model is called.</p>
-        : settings.stopped ? <p>Summaries stopped on {new Date(settings.stopped.at).toLocaleString()}. {stops[settings.stopped.reason]} No other model is used instead.</p>
-        : <p>Summaries are on for this project, written by {nameOf(settings.modelSelection)}.</p>}
-      {settings && <p>{count(report.saved, 'summary', 'summaries')} saved. {count(report.sentLastHour, 'request')} in the last hour.
-        {report.medianMs !== null && ` Half of the last ${count(report.calls, 'request')} took ${(report.medianMs / 1000).toFixed(1)} seconds or less.`}
-        {report.skipped > 0 && ` ${count(report.skipped, 'turn was', 'turns were')} skipped because the request failed or was too slow.`}</p>}
-    </div>
     {models === null ? <p>T3 could not list its models. Refresh to try again.</p>
       : models.length === 0 ? <p>No connected provider in T3 can write summaries for this project. Connect one under Providers.</p>
       : <form onSubmit={event => {
@@ -109,6 +113,7 @@ function ProjectSettings({ environmentId, projectId }: { environmentId: string; 
   else if (report.state === 'unsupported') body = <p role="status">This version of T3 Code is too old for conversation summaries. Update T3 Code to use them.</p>;
   else if (report.state !== 'ready') body = <p role="status">The settings could not be read. Nothing was changed.</p>;
   else body = <>
+    <Status report={report} />
     <p>After each finished turn, TraceDecay asks the model you choose for a short summary. Agents can search the summaries in every
       thread of this project. When a thread moves to another provider, they stand in for messages that no longer fit.</p>
     <p><strong>This uses the quota of the model you choose.</strong> Each turn is one request, or two if the first is too slow.
@@ -127,7 +132,7 @@ function ProjectSettings({ environmentId, projectId }: { environmentId: string; 
 }
 
 export function SummarySettings({ scope: { environmentId, projectId } }: PluginPageProps) {
-  return <div className="td-impact">{environmentId && projectId
+  return <div className="td-impact td-summary-settings">{environmentId && projectId
     ? <ProjectSettings key={JSON.stringify([environmentId, projectId])} environmentId={environmentId} projectId={projectId} />
     : <p role="status">Choose one project at the top of Settings. Each project has its own switch, and summaries are off until you turn them on.</p>}</div>;
 }
