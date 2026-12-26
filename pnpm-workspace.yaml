@@ -1,7 +1,6 @@
 packages:
   - dashboard
   - sdks/typescript
-  - plugin/cursor-native-extension
   - tests/typescript5
 
 onlyBuiltDependencies:

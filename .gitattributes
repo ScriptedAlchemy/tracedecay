@@ -18,13 +18,9 @@ evals/agent_adoption/fixture/** text eol=lf
 # canonical source files are LF-only, and Windows checkout otherwise rewrites
 # them before the lint runs.
 plugin/** text eol=lf
-# Claude-observation benchmark evidence attests the embedded harness and manifest byte-for-byte.
-# Keep those bytes identical when Git checks the repository out on Windows.
-benchmark_data/claude-observation/** text eol=lf
 # Vendored tree-sitter grammar sources retain their upstream bytes;
 # provenance and the import revision are documented beside the sources.
 # Collapse them out of PR diffs and language stats.
 crates/tracedecay-code-extraction/vendor/** linguist-generated=true
-# Generated wire contracts and the embedded Cursor extension.
-plugin/cursor-native-extension/embedded/extension.js linguist-generated=true
+# Generated wire contracts.
 sdks/typescript/src/standalone.d.ts linguist-generated=true

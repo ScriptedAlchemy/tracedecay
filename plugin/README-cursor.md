@@ -7,7 +7,6 @@ Cursor controls tool approvals. Review the four tools listed in the
 [host guide](README-host-bundles.md) before changing an allowlist.
 A project or account `permissions.json` can replace the in-app MCP allowlist.
 
-The [desktop extension](cursor-native-extension/README.md) starts a language server
-for one trusted folder. The hook provider is `cursor`. It uses `conversation_id`
+The hook provider is `cursor`. It uses `conversation_id`
 and a single `workspace_roots` entry. Cloud agents can have different registration
 support. Desktop installation does not establish cloud delivery.

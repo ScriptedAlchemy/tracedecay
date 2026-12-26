@@ -139,11 +139,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The runtime benchmark harness produces the evidence PRs cite; its own
-      # unit tests only count if something runs them.
-      - name: Test the runtime benchmark harness
-        working-directory: benchmark_data/runtime
-        run: python3 -m unittest discover -s tests -p 'test_*.py'
+      - name: Verify the engine benchmark corpus is reproducible
+        run: |
+          python3 scripts/generate-index-bench-corpus.py --out "$RUNNER_TEMP/corpus"
+          diff -ru benchmark_data/index-bench/corpus "$RUNNER_TEMP/corpus"
 
   # The cheap repository gates in one job: commit lint, cache lineage, the
   # release guards, rustfmt, and the generator feature policy. Each used to
@@ -234,7 +233,6 @@ jobs:
         run: >-
           bazel test --config=ci --test_output=errors
           //:rustfmt_check
-          //scripts:bench_hot_paths_test
           //scripts:gen_builds_test
           //scripts:unused_tool_context_measure_test
           //scripts:configure_ci_fleet_test
@@ -425,7 +423,7 @@ jobs:
           # Dashboard and Repository gates already run these on Linux.
           # Exclude only their targets so new packages still run by default.
           workspace=(//... -//dashboard:all
-            -//scripts:bench_hot_paths_test -//scripts:gen_builds_test
+            -//scripts:gen_builds_test
             -//scripts:unused_tool_context_measure_test -//scripts:configure_ci_fleet_test)
           case "$SHARD" in
             fleet) targets=("${workspace[@]}") ;;
@@ -438,6 +436,21 @@ jobs:
             bazel build --config=ci -- "${targets[@]}"
           fi
           bazel test --config=ci -- "${targets[@]}"
+
+      - name: Validate engine benchmark inputs on Linux
+        if: matrix.shard != 'workspace' && github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE_SHA" HEAD -- benchmark_data scripts/generate-index-bench-corpus.py crates/tracedecay-code-index/benches; then
+            exit 0
+          fi
+          bazel test --config=ci --test_output=errors \
+            --test_env=PARTITIONED_CODEC_BENCH_REPLICAS=1 \
+            --test_env=PARTITIONED_CODEC_BENCH_WARMUPS=1 \
+            --test_env=PARTITIONED_CODEC_BENCH_MEASURED=1 \
+            //crates/tracedecay-code-index:code_index_chunks \
+            //crates/tracedecay-code-index:partitioned_codec
 
       - name: Upload failed test diagnostics
         if: failure()
@@ -916,9 +929,6 @@ jobs:
         with:
           node-version: "26"
 
-      # Committed embedded bytes are generated with the pnpm package layout.
-      # Keep this comparison in that same layout; Bazel's package paths change
-      # bundler module IDs even when the source and dependency versions match.
       - uses: ./.github/actions/setup-pnpm
 
       - name: Check generated frontend contracts
@@ -932,12 +942,6 @@ jobs:
         with:
           tag: ${{ steps.dashboard-version.outputs.tag }}
           verify-install: 'true'
-
-      - name: Check Cursor extension types, diagnostics, and embedded artifact
-        run: |
-          bazel run @nodejs//:node -- "$GITHUB_WORKSPACE/plugin/cursor-native-extension/node_modules/typescript/bin/tsc" --noEmit -p "$GITHUB_WORKSPACE/plugin/cursor-native-extension/tsconfig.json"
-          bazel run @nodejs//:node -- "$GITHUB_WORKSPACE/plugin/cursor-native-extension/node_modules/tsx/dist/cli.mjs" --test "$GITHUB_WORKSPACE/plugin/cursor-native-extension/test/nativeDiagnostics.test.ts"
-          bazel run @nodejs//:node -- "$GITHUB_WORKSPACE/plugin/cursor-native-extension/scripts/build-extension.mjs" --check
 
       - name: Upload failed frontend test diagnostics
         if: failure()
