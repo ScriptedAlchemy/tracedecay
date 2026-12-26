@@ -142,5 +142,8 @@ jobs:
           else
             echo 'First release: there is no earlier companion to upgrade from or roll back to.' >> "$GITHUB_STEP_SUMMARY"
           fi
+          # This workflow runs from master, the test from the released commit. Releases up to beta.149 keep it here.
+          test=plugin/t3/test/release/publishedCompanion.test.ts
+          [[ -f "$test" ]] || test=plugin/t3/test/publishedCompanion.test.mjs
           TD_CANDIDATE_DISTRIBUTION="$RUNNER_TEMP/candidate/assets" TD_CANDIDATE_SHA256="$COMPANION_SHA256" \
-            bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release/publishedCompanion.test.ts
+            bash .github/tools/remote-canary/node-test.sh "$test"
