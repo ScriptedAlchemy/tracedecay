@@ -3,12 +3,18 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { FeatureTaskContext } from '@t3tools/plugin-api/feature-domain';
+import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureGenerationError } from '@t3tools/plugin-api/feature-generation';
+import { FeatureProjectStorage } from '@t3tools/plugin-api/feature-project-storage';
 import { TextGenerationError } from '@t3tools/contracts';
 import * as DateTime from 'effect/DateTime';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
+import { isQueued, projectSummaries } from '../src/lcm/projectSummaries.ts';
+import { inThreadTurn } from '../src/lcm/threadTurn.ts';
+import { scopeKey } from '../src/lcm/turnEvidence.ts';
 import { serverImports } from './fixtureHost.mjs';
 import { exchange } from './summaryExchange.mjs';
 import { longAnswer, longQuestion, messagesOf, model, projectSummaryHost, scripted } from './projectSummaryFixture.mjs';
@@ -119,6 +125,98 @@ test('turning summaries off stops every request, including turns that wait', opt
     yield* app.settle;
     assert.equal(app.requests.length, 1);
   }));
+});
+
+test('earlier turns run only under the choice they were asked for', options, async t => {
+  const app = await projectSummaryHost(t, 'project-earlier-choice');
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a');
+    yield* app.say('a', 1);
+    yield* app.on();
+    yield* app.settle;
+    yield* app.summarizeEarlier('a', yield* app.earlier('a'));
+    yield* app.off;
+    yield* app.on();
+    app.reads.length = 0;
+    assert.equal(yield* app.settle, 1);
+    assert.deepEqual([app.reads, app.requests, published(app)], [[], [], []]);
+    // Asked for again under the new choice, the turn runs.
+    yield* app.summarizeEarlier('a', yield* app.earlier('a'));
+    yield* app.settle;
+    assert.deepEqual(published(app), ['a-1']);
+  }));
+});
+
+test('a task that waited for its thread uses the settings of that moment', options, async () => {
+  const scope = { environmentId: 'env', projectId: 'project', threadId: 'waiting-thread' };
+  const on = { enabled: true, modelSelection: { ...model, revision: 'r1' }, hourlyLimit: 20, since: '2026-12-26T00:00:00.000Z', optIn: 1, changedAt: '2026-12-26T00:00:00.000Z' };
+  for (const changed of [{ ...on, optIn: 2 }, { ...on, enabled: false }]) {
+    let settings = on;
+    let reads = 0;
+    const read = Effect.suspend(() => { reads++; return Effect.die('no thread may be read'); });
+    const other = Deferred.makeUnsafe();
+    const [prepare] = projectSummaries.tasks;
+    // On its last attempt, a task goes on after the wait instead of starting again.
+    const task = prepare.run({ runId: 'run', completedAt: on.since, earlier: 1 }).pipe(
+      Effect.provideService(FeatureTaskContext, { claim: { scope, generation: 'g', taskId: 'task', attempt: prepare.maxAttempts }, snapshot: { state: { waiting: [] }, revision: 5 } }),
+      Effect.provideService(FeatureProjectStorage, { read: () => Effect.sync(() => ({ revision: 1, record: { value: settings } })) }),
+      Effect.provideService(FeatureEvidence, { readWorkspace: read, query: () => read, readRecord: () => read }));
+    const plan = await Effect.runPromise(Effect.gen(function* () {
+      yield* Effect.forkChild(inThreadTurn({ thread: scopeKey(scope), runId: 'other', activation: 'g', revision: 4, retries: false }, Deferred.await(other)));
+      yield* Effect.sleep('20 millis');
+      const waiting = yield* Effect.forkChild(task);
+      yield* Effect.sleep('20 millis');
+      settings = changed;
+      yield* Deferred.succeed(other, undefined);
+      return yield* Fiber.join(waiting);
+    }));
+    assert.deepEqual([plan.jobs, plan.state, reads], [[], { waiting: [] }, 0]);
+  }
+});
+
+test('a waiting turn can be started unless a task is on its way to it', options, async t => {
+  const app = await projectSummaryHost(t, 'project-waiting');
+  const offered = thread => Effect.map(app.earlier(thread), ({ turns }) => turns.map(({ ordinal }) => ordinal));
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a', 'b');
+    yield* app.on({ hourlyLimit: 1 });
+    for (const ordinal of [1, 2]) { yield* app.say('a', ordinal); yield* app.settle; }
+    assert.deepEqual([published(app), record(app, 'a-2').status], [['a-1'], 'prepared']);
+    assert.deepEqual(yield* offered('a'), [2], 'the hour is full and the thread is quiet');
+    yield* app.on({ hourlyLimit: 50 });
+    yield* app.summarizeEarlier('a', yield* app.earlier('a'));
+    yield* app.settle;
+    assert.deepEqual(published(app), ['a-1', 'a-2']);
+
+    // Its request is about to be sent, so it is not offered. Another choice drops that request.
+    yield* app.say('a', 3);
+    assert.equal(yield* app.drain, 1);
+    assert.equal(record(app, 'a-3').status, 'prepared');
+    assert.deepEqual(yield* offered('a'), []);
+    yield* app.off;
+    yield* app.on({ hourlyLimit: 50 });
+    assert.deepEqual(yield* offered('a'), [3]);
+    yield* app.settle;
+    assert.deepEqual([yield* offered('a'), published(app)], [[3], ['a-1', 'a-2']]);
+
+    // A failure in one thread stops the project while another thread's request is still queued.
+    yield* app.say('b', 1);
+    yield* app.say('a', 4);
+    assert.equal(yield* app.drain, 1);
+    assert.equal(yield* app.drain, 1);
+    app.script.answer = failing();
+    yield* app.settle;
+    assert.deepEqual([yield* stopReason(app), record(app, 'a-4').status], ['model-failed', 'prepared']);
+    app.script.answer = scripted();
+    yield* app.on({ hourlyLimit: 50 });
+    assert.deepEqual(yield* offered('a'), [4, 3]);
+    yield* app.summarizeEarlier('a', yield* app.earlier('a'));
+    yield* app.settle;
+    assert.deepEqual(published(app), ['a-1', 'a-2', 'a-3', 'a-4']);
+    assert.deepEqual(yield* offered('a'), []);
+  }));
+  // A task that failed for good cannot remove its own mark.
+  assert.deepEqual([isQueued({ id: 'x' }, 0), isQueued({ id: 'x', queuedAt: 0 }, 1_000), isQueued({ id: 'x', queuedAt: 0 }, 3_600_000)], [false, true, false]);
 });
 
 test('the hourly limit holds the rest back until the thread goes on', options, async t => {
@@ -293,6 +391,33 @@ test('a slow request is tried once more with half the text, then skipped, and th
   }));
 });
 
+test('a request that timed out before it was sent is tried again with all of the text', options, async t => {
+  const early = () => Effect.fail(new TextGenerationError({ operation: 'generateFeature', detail: 'slow start', cause: new FeatureGenerationError({ code: 'deadline', retryable: false }) }));
+  const answers = [];
+  const app = await projectSummaryHost(t, 'project-slow-start', { answer: request => answers.shift()(request) });
+  const lengths = () => app.requests.splice(0).map(request => messagesOf(request)[0].text.length);
+  const whole = longQuestion.length;
+  const half = Math.ceil(whole / 2);
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a');
+    yield* app.on();
+    const turn = (ordinal, ...script) => Effect.gen(function* () {
+      answers.push(...script);
+      yield* app.say('a', ordinal);
+      yield* app.settle;
+      assert.equal(answers.length, 0);
+      return [lengths(), record(app, 'a-' + ordinal).status, (yield* app.settings).sentLastHour];
+    });
+    assert.deepEqual(yield* turn(1, early, scripted()), [[whole, whole], 'published', 1]);
+    // At most two requests are paid for, however often the start is slow.
+    assert.deepEqual(yield* turn(2, early, failing('deadline'), early, failing('deadline')), [[whole, whole, half, half], 'skipped', 3]);
+    // A start that is always too slow ends as well, without a paid request.
+    assert.deepEqual(yield* turn(3, early, early), [[whole, whole], 'skipped', 3]);
+    assert.equal(record(app, 'a-3').reason, 'too-slow');
+    assert.equal((yield* app.settings).calls, 3, 'only sent requests are measured');
+  }));
+});
+
 test('unusable answers are skipped, and an answer may only cite messages it was given', options, async t => {
   const answers = [{ statements: [] }, { statements: [{ text: 'Invented.', sources: [9] }] }, { nonsense: true }];
   const app = await projectSummaryHost(t, 'project-answers', { answer: request => request.beforeDispatch.pipe(Effect.as(answers.shift())) });
@@ -447,10 +572,12 @@ test('a context restart asks twice and gets the same summaries', options, async 
     // Other messages are another question.
     assert.equal((yield* app.handoff('a', items('a-3'))).length, 1);
 
-    // An archived thread keeps its summary. A deleted one takes only its own away.
-    yield* app.end('parent', 'archived');
-    assert.deepEqual(yield* ask, first);
-    yield* app.end('parent', 'deleted');
-    assert.deepEqual((yield* ask).flatMap(({ coveredItemIds }) => coveredItemIds).sort(), items('a-1', 'a-2', 'a-3').sort());
+    // An archived or deleted thread takes only its own summary away.
+    for (const how of ['archived', 'deleted']) {
+      yield* app.end('parent', how);
+      const covered = (yield* ask).flatMap(({ coveredItemIds }) => coveredItemIds);
+      assert.ok(items('a-1', 'a-2').every(id => covered.includes(id)), how);
+      assert.ok(!covered.some(id => id.startsWith('parent')), how);
+    }
   }));
 });

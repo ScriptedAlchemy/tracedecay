@@ -53,6 +53,8 @@ const hourMs = 3_600_000;
 const keptDurations = 50;
 const maxWaiting = 32;
 const maxCommits = 8;
+/** A task that failed for good leaves its mark behind. After this long, its turn counts as waiting without a task. */
+const queuedMs = 600_000;
 
 const decodeSettings = Schema.decodeUnknownOption(ProjectSummarySettings);
 const decodeUsage = Schema.decodeUnknownOption(ProjectSummaryUsage);
@@ -113,13 +115,17 @@ const commit = Effect.fn('TraceDecay.commitProjectSummary')(function* (id: strin
 let sending: Deferred.Deferred<void> | undefined;
 
 const plan = (state: State, jobs: readonly FeatureTaskRequest[] = []): FeatureDomainPlan => ({ state, events: [], intents: [], jobs, result: null });
-const others = ({ waiting }: State, id: string) => waiting.filter(other => other !== id);
+const without = ({ waiting }: State, id: string): State => ({ waiting: waiting.filter(other => other.id !== id) });
+const queued = (state: State, id: string, now: number): State => ({ waiting: [...without(state, id).waiting, { id, queuedAt: now }].slice(-maxWaiting) });
+const held = ({ waiting }: State, id: string): State => ({ waiting: waiting.map(other => other.id === id ? { id } : other) });
+/** Whether a task is still on its way to send this one. */
+export const isQueued = ({ queuedAt }: State['waiting'][number], now: number) => queuedAt !== undefined && now - queuedAt < queuedMs;
 const taskKey = (prefix: string, ...cause: readonly unknown[]) => prefix + digest(cause);
-const prepareJob = (run: { readonly runId: RunId; readonly completedAt: string }, cause: unknown): FeatureTaskRequest => ({
+const prepareJob = (run: { readonly runId: RunId; readonly completedAt: string }, optIn: number, cause: unknown): FeatureTaskRequest => ({
   localId: prepareProjectSummary.localId, version: prepareProjectSummary.version,
   key: taskKey('earlier-', run.runId, cause), serializationKey: 'project-summary',
   payload: { phase: 'terminal', status: 'completed', runId: run.runId, completedAt: run.completedAt, checkpointId: null,
-    resultText: '', resultTruncated: false, resultOmitted: true, earlier: true },
+    resultText: '', resultTruncated: false, resultOmitted: true, earlier: optIn },
 });
 /** T3 allows one model request for each task, so every further try needs a task of its own. */
 const writeJob = (id: string, cause: unknown, again?: true): FeatureTaskRequest => ({
@@ -129,36 +135,36 @@ const writeJob = (id: string, cause: unknown, again?: true): FeatureTaskRequest 
 const stale = () => new FeatureEvidenceError({ reason: 'stale' });
 const taskErrors = Schema.Union([FeatureEvidenceError, FeatureProjectStorageError, FeatureGenerationError]);
 
-/** An unrelated result for this thread would make T3 discard an answer that is on its way, so tasks take turns. */
-const inTurn = <E, R>(subject: string, task: (state: State) => Effect.Effect<FeatureDomainPlan, E, R>) => Effect.gen(function* () {
+/**
+ * An unrelated result for this thread would make T3 discard an answer that is on its way, so tasks take turns.
+ * The settings are read after that wait, and while summaries are off a task reads nothing else.
+ */
+const inTurn = <E, R>(subject: string, task: (state: State, settings: Settings) => Effect.Effect<FeatureDomainPlan, E, R>) => Effect.gen(function* () {
   const { claim, snapshot } = yield* FeatureTaskContext;
   const state = stateIs(snapshot.state) ? snapshot.state : noneWaiting;
   return yield* inThreadTurn({ thread: scopeKey(claim.scope), runId: subject,
     activation: claim.generation, revision: snapshot.revision, attempt: claim.attempt, retries: claim.attempt < prepareProjectSummary.maxAttempts },
-  task(state).pipe(
+  readProjectSettings().pipe(
+    // A task that ends here was the last one for its turn.
+    Effect.flatMap(settings => runs(settings) ? task(state, settings) : Effect.succeed(plan(held(state, subject)))),
     // An archived or deleted thread has nothing to summarize.
     Effect.catchIf(error => error instanceof FeatureEvidenceError && error.reason === 'invalid-scope', () => Effect.succeed(plan(state)))));
-});
-
-/** The settings, if summaries are on. While they are off, a task reads nothing else. */
-const whileOn = Effect.fnUntraced(function* <E, R>(task: (settings: Settings) => Effect.Effect<FeatureDomainPlan, E, R>) {
-  const { snapshot } = yield* FeatureTaskContext;
-  const settings = yield* readProjectSettings();
-  return runs(settings) ? yield* task(settings) : plan(stateIs(snapshot.state) ? snapshot.state : noneWaiting);
 });
 
 /** Chooses the messages of a finished turn. The request gets a task of its own, with nearly all of its 30 seconds. */
 const prepareTurn = defineFeatureTask({
   ...prepareProjectSummary, error: taskErrors,
-  payload: Schema.Struct({ ...FeatureFinalizationInput.fields, earlier: Schema.optionalKey(Schema.Literal(true)) }),
-  run: ({ runId, completedAt, earlier }) => whileOn(settings => inTurn(runId, Effect.fn('TraceDecay.prepareProjectSummary')(function* (state) {
+  payload: Schema.Struct({ ...FeatureFinalizationInput.fields, earlier: Schema.optionalKey(Schema.Int) }),
+  run: ({ runId, completedAt, earlier }) => inTurn(runId, Effect.fn('TraceDecay.prepareProjectSummary')(function* (state, settings) {
     const { claim } = yield* FeatureTaskContext;
     const id = summaryId(claim.scope, runId);
     const { optIn, modelSelection } = settings;
+    // The user asked for this earlier turn under another choice.
+    if (earlier !== undefined && earlier !== optIn) return plan(state);
     const workspace = yield* workspaceFor(claim.scope);
     const run = yield* readSummaryRun(workspace, runId);
     if (run.status !== 'completed' || run.completedAt === null || DateTime.toEpochMillis(run.completedAt) !== Date.parse(completedAt) ||
-        (!earlier && DateTime.toEpochMillis(run.requestedAt) < Date.parse(settings.since))) return plan(state);
+        (earlier === undefined && DateTime.toEpochMillis(run.requestedAt) < Date.parse(settings.since))) return plan(state);
     const evidence = yield* readRunSources(workspace, run).pipe(
       Effect.catchIf(({ reason }) => ['invalid-input', 'not-found', 'internal'].includes(reason), () => Effect.succeed(null)));
     const selected = evidence && selectSummarySources(evidence, maxInputBytes);
@@ -171,12 +177,12 @@ const prepareTurn = defineFeatureTask({
     yield* commit(id, taskKey('prepare-', claim.taskId, claim.attempt), ({ record: saved }) => {
       ready = saved?.status === 'prepared' && saved.optIn === optIn;
       // A finished turn is never paid for twice. Asking for earlier turns tries a skipped one again.
-      if (ready || saved?.status === 'published' || (saved?.status === 'skipped' && !earlier)) return undefined;
+      if (ready || saved?.status === 'published' || (saved?.status === 'skipped' && earlier === undefined)) return undefined;
       ready = true;
       return { record };
     });
-    return ready ? plan({ waiting: [...others(state, id), id].slice(-maxWaiting) }, [writeJob(id, claim.taskId)]) : plan(state);
-  }))),
+    return ready ? plan(queued(state, id, yield* Clock.currentTimeMillis), [writeJob(id, claim.taskId)]) : plan(state);
+  })),
 });
 
 /** The model cites messages by number. It would spend most of a short answer on their digests. */
@@ -203,11 +209,11 @@ const writeTurn = defineFeatureTask({
     const { claim } = yield* FeatureTaskContext;
     const mutation = (purpose: string) => taskKey(purpose, claim.taskId, claim.attempt);
     const lastAttempt = claim.attempt >= writeProjectSummary.maxAttempts;
-    return yield* whileOn(settings => inTurn(id, Effect.fnUntraced(function* (state) {
+    return yield* inTurn(id, Effect.fnUntraced(function* (state, settings) {
       const { optIn, modelSelection } = settings;
-      const done = { waiting: others(state, id) };
-      /** Nothing was sent. The turn waits until this thread completes another one. */
-      const wait = plan(state);
+      const done = without(state, id);
+      /** Nothing was sent. The turn waits until this thread completes another one or the user starts it. */
+      const wait = plan(held(state, id));
       let sentAt = 0;
       let halt: Stop | undefined;
       const now = yield* Clock.currentTimeMillis;
@@ -234,10 +240,14 @@ const writeTurn = defineFeatureTask({
           return { record: { ...record, status: 'skipped', reason },
             usage: { ...rows.usage, took: took(rows.usage, at), failedInRow, skipped: rows.usage.skipped + 1 }, ...halted(rows, halt, at) };
         });
-        return plan(done, halt ? [] : next());
+        return halt ? plan(done) : next();
       });
-      // One waiting turn may follow, and only after a request. A turn that has its own task already is found finished.
-      const next = () => done.waiting.slice(-1).map(other => writeJob(other, claim.taskId));
+      /** One waiting turn without a task may follow, and only after a request. */
+      const next = () => {
+        const other = done.waiting.filter(turn => !isQueued(turn, now)).at(-1);
+        return other ? plan(queued(done, other.id, now), [writeJob(other.id, claim.taskId)]) : plan(done);
+      };
+      const once = (again?: true) => plan(queued(state, id, now), [writeJob(id, claim.taskId, again)]);
 
       const storage = yield* FeatureProjectStorage;
       const record = Option.getOrUndefined(decodeSummary((yield* storage.read(collectionId, summaryKey(id))).record?.value));
@@ -304,7 +314,7 @@ const writeTurn = defineFeatureTask({
         }) : Effect.succeed({ state: 'stale', dispatched: false } as const),
         free => free ? Effect.suspend(() => { sending = undefined; return Effect.asVoid(Deferred.succeed(mine, undefined)); }) : Effect.void);
 
-      if (outcome.state === 'ready' || (outcome.state === 'stale' && outcome.dispatched)) return plan(done, next());
+      if (outcome.state === 'ready' || (outcome.state === 'stale' && outcome.dispatched)) return next();
       if (outcome.state === 'invalid-output') return yield* skip('bad-answer', { inRow: 'bad-answers' });
       if (outcome.state === 'unavailable') return yield* stop('model-missing');
       const code = 'code' in outcome ? outcome.code : undefined;
@@ -314,16 +324,19 @@ const writeTurn = defineFeatureTask({
         return yield* outcome.state === 'uncertain' && !outcome.notSent ? skip('no-answer', { stop: reason }) : stop(reason);
       }
       if (code === 'deadline') {
-        if (record.halved) return yield* skip('too-slow', { inRow: 'too-slow' });
+        // T3's limit also covers the provider's start. Less text does not make that faster, and nothing was paid for.
+        const unsent = !sentAt || ('notSent' in outcome && outcome.notSent === true);
+        if (unsent) sentAt = 0;
+        if (unsent ? again : record.halved) return yield* skip('too-slow', { inRow: 'too-slow' });
         const [first, ...others] = record.sources.map((citation, index) =>
           excerpt({ citation, text: texts[index]!.text }, Math.ceil(citation.end / 2)).citation);
         const at = yield* Clock.currentTimeMillis;
         yield* commit(id, mutation('halve-'), ({ record: saved, usage }) => {
           if (saved?.status !== 'prepared' || !first) return undefined;
           const { sentBy: _sent, ...rest } = saved;
-          return { record: { ...rest, halved: true, sources: [first, ...others] }, usage: { ...usage, took: took(usage, at) } };
+          return unsent ? { record: rest } : { record: { ...rest, halved: true, sources: [first, ...others] }, usage: { ...usage, took: took(usage, at) } };
         });
-        return plan(state, [writeJob(id, claim.taskId)]);
+        return once(unsent || undefined);
       }
       if (outcome.state === 'refused' && !outcome.claimed) return yield* stop('model-failed');
       if (outcome.state === 'uncertain' && code !== undefined && code !== 'stale') return yield* skip('failed', { stop: 'model-failed' });
@@ -335,9 +348,9 @@ const writeTurn = defineFeatureTask({
         const { sentBy: _sent, ...rest } = saved;
         return { record: rest };
       });
-      if (outcome.state === 'refused') return again ? wait : plan(state, [writeJob(id, claim.taskId, true)]);
+      if (outcome.state === 'refused') return again ? wait : once(true);
       return lastAttempt || outcome.state === 'uncertain' ? wait : yield* stale();
-    })));
+    }));
   }),
 });
 
@@ -376,7 +389,7 @@ export const projectSummaries = {
       const settings = settingsOf(records?.[0]);
       if (!runs(settings)) return Result.fail('off' as const);
       if (settings.optIn !== optIn || !stateIs(snapshot.state)) return Result.fail('changed' as const);
-      return Result.succeed({ ...plan(snapshot.state, turns.map(turn => prepareJob(turn, snapshot.revision))), result: { queued: turns.length } });
+      return Result.succeed({ ...plan(snapshot.state, turns.map(turn => prepareJob(turn, optIn, snapshot.revision))), result: { queued: turns.length } });
     }, { reads: () => keys(settingsKey) }),
   ],
 } satisfies FeatureDomainImplementation;

@@ -282,12 +282,12 @@ After each finished turn, one task chooses the messages and a second one sends t
 | --- | --- |
 | You turn summaries on | Only turns that start afterwards count. For earlier ones, open **Tools → Project summaries** in a thread and select **Check this thread’s earlier turns**. It shows the number before you start any. |
 | Several turns finish together | It sends one request at a time across all projects. |
-| The hourly limit is reached, or the thread is busy | The turn waits. It continues after the thread’s next finished turn. Nothing polls. |
-| A request takes too long | It is sent once more with half the text. After a second timeout, the turn is skipped and counted. |
+| The hourly limit is reached, or the thread is busy | The turn waits. It continues after the thread’s next finished turn, or when you start it under **Check this thread’s earlier turns**. Nothing polls. |
+| A request takes too long | It is sent once more with half the text. If the time ran out before anything was sent, the text stays whole. After a second timeout of the same kind, the turn is skipped and counted. |
 | Three turns in a row fail | Summaries stop, and the settings show why. |
 | The model is missing, reports an error, or T3 refuses the call | Summaries stop at once. Select **Try again** when the cause is gone. |
 | T3 stops during a request | The request is never repeated, because it may have been charged. |
-| You turn summaries off | Nothing more is sent. Saved summaries stay readable. |
+| You turn summaries off or change the model | Nothing more is sent under the old choice, including earlier turns you had started. Saved summaries stay readable. |
 
 The settings show how many requests went out in the last hour and the median time of the last 50.
 

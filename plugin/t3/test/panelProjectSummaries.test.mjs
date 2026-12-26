@@ -101,7 +101,7 @@ test('the panel searches summaries, opens the original messages and names the co
       squad: () => ({ revision: 1, state: 'ready', next: null, threads: [] }),
       'project-summaries': ({ query }) => ({ state: 'ready', enabled: true, coverage: 'complete', hidden: 1, next: null,
         summaries: query === 'nothing' ? [] : [{ ...listed, excerpt: 'The ledger uses Postgres.', truncated: false }] }),
-      'project-summary': ({ source, offset }) => ({ state: 'ready', ...listed, model: 'local / small', statements: [{ text: 'The ledger uses Postgres.', sources: [1, 2] }],
+      'project-summary': ({ source, offset }) => state.answer !== undefined ? state.answer : ({ state: 'ready', ...listed, model: 'local / small', statements: [{ text: 'The ledger uses Postgres.', sources: [1, 2] }],
         sources: [{ source: 1, role: 'user', messageId: 'q', characters: 8, whole: true }, { source: 2, role: 'assistant', messageId: 'a', characters: 12, whole: true }],
         originals: source === 1 ? [{ source: 1, offset: 0, text: 'Which DB' }, { source: 2, offset: 0, text: 'Postgr' }] : [{ source: 2, offset, text: 'es, now' }],
         next: source === 1 ? { source: 2, offset: 6 } : null }),
@@ -127,8 +127,27 @@ test('the panel searches summaries, opens the original messages and names the co
   await page.getByRole('button', { name: 'Search summaries' }).click();
   await page.getByText('Ledger design').waitFor();
   await page.getByText('One summary is hidden because a message changed or the thread is archived or deleted.').waitFor();
-  await page.getByRole('button', { name: 'Show the original messages' }).click();
+  // A read that failed says nothing about the messages. A changed message hides the text.
+  const text = page.getByText('The ledger uses Postgres.');
+  const show = page.getByRole('button', { name: 'Show the original messages' });
+  const answer = value => page.evaluate(value => { window.summaries.answer = value; }, value);
+  const failed = page.getByText('The messages could not be checked. Try again.');
+  const gone = page.getByText('A message changed or is no longer available, so this summary is hidden.');
+  for (const [value, notice, shown] of [[null, failed, 1], [{ state: 'source-changed' }, gone, 0], [{ state: 'unavailable' }, failed, 0], [{ state: 'not-found' }, gone, 0]]) {
+    await answer(value);
+    await show.click();
+    await notice.waitFor();
+    assert.equal(await text.count(), shown, JSON.stringify(value));
+  }
+  await answer(undefined);
+  await show.click();
   await page.getByText('Which DB').waitFor();
+  assert.equal(await text.count(), 1);
+  await answer({ state: 'unavailable' });
+  await page.getByRole('button', { name: 'Show more' }).click();
+  await failed.waitFor();
+  assert.equal(await page.getByText('Which DB').count(), 1, 'a failed read hides nothing');
+  await answer(undefined);
   await page.getByRole('button', { name: 'Show more' }).click();
   await page.getByText('es, now').waitFor();
   assert.equal(await page.getByText(/Postgr$/).count(), 1, 'the first part stays');

@@ -22,7 +22,7 @@ import {
   readEarlierTurns, readProjectSummary, readProjectSummarySettings, searchProjectSummaries,
 } from './projectDefinition.ts';
 import {
-  decodeSummary, readProjectSettings, readProjectUsage, sentLastHour, summaryId, summaryPrefix,
+  decodeSummary, isQueued, readProjectSettings, readProjectUsage, sentLastHour, summaryId, summaryPrefix,
 } from './projectSummaries.ts';
 
 type Record = typeof ProjectSummaryRecord.Type;
@@ -146,7 +146,7 @@ export const projectSummaryReader = implementFeatureOperation(readProjectSummary
 
 const stateIs = Schema.is(ProjectSummaryState);
 const decodeRun = Schema.decodeUnknownEffect(Schema.fromJsonString(OrchestrationV2RunJson));
-/** Finished turns of this thread that have no summary, newest first. The user sees the number before asking for any. */
+/** Finished turns of this thread with no summary and none on its way, newest first. The user sees the number before asking for any. */
 export const earlierTurns = implementFeatureOperation(readEarlierTurns, () => Effect.gen(function* () {
   const settings = yield* readProjectSettings();
   if (!settings?.enabled || settings.stopped) return { state: 'off' } as const;
@@ -154,7 +154,11 @@ export const earlierTurns = implementFeatureOperation(readEarlierTurns, () => Ef
   const evidence = yield* FeatureEvidence;
   const { revision } = yield* workspaceFor(scope);
   const { state } = yield* readDomainSnapshot(projectSummaryDomain.localId);
-  const known = new Set([...(yield* loadSummaries()).rows.filter(isPublished).map(({ id }) => id), ...stateIs(state) ? state.waiting : []]);
+  const now = yield* Clock.currentTimeMillis;
+  const queued = new Set(stateIs(state) ? state.waiting.filter(turn => isQueued(turn, now)).map(({ id }) => id) : []);
+  // A turn that waits without a task, or was prepared under another choice, is one the user can start.
+  const known = new Set((yield* loadSummaries()).rows.filter(row => isPublished(row) ||
+    (row.status === 'prepared' && row.optIn === settings.optIn && queued.has(row.id))).map(({ id }) => id));
   const reader = recordReader(evidence, 'run', revision);
   const turns = [];
   let cursor: string | null = null;
@@ -237,9 +241,14 @@ export const offerProjectSummaries = Effect.fn('TraceDecay.offerProjectSummaries
       threads.set(threadId, [...threads.get(threadId) ?? [], { ...record, id }]);
     }
     for (const [threadId, rows] of threads) {
-      const evidence = threadId === scope.threadId ? yield* FeatureEvidence : yield* (yield* FeatureProjectEvidence).thread(threadId);
-      const { revision } = yield* evidence.readWorkspace;
-      const texts = yield* readCited(evidence, revision, rows);
+      // T3 fences its own thread's evidence differently during a handoff, so that one is not opened as a project thread.
+      const texts = yield* Effect.gen(function* () {
+        const { evidence, workspace } = threadId === scope.threadId
+          ? { evidence: yield* FeatureEvidence, workspace: yield* workspaceFor(scope) } : yield* openThread(scope, threadId);
+        return yield* readCited(evidence, workspace.revision, rows);
+      }).pipe(
+        // An archived thread is left out alone. T3 refuses the whole answer anyway if a thread moved.
+        Effect.catchIf(error => !('reason' in error && error.reason === 'stale'), () => Effect.succeed([])));
       rows.forEach((row, index) => {
         const cited = new Set(row.statements.flatMap(({ sourceKeys }) => sourceKeys));
         // A message is covered only if the model saw all of it and a statement cites it.

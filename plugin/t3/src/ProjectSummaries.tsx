@@ -33,23 +33,27 @@ function useReads({ environmentId, projectId, threadId }: Scope) {
 function Summary({ scope, summary }: { scope: Scope; summary: Listed }) {
   const { read } = useReads(scope);
   const [opened, setOpened] = useState<Opened>();
+  const [hidden, setHidden] = useState(false);
   const [notice, setNotice] = useState('');
   async function open(next: { source: number; offset: number }) {
     setNotice('Checking the messages…');
     const result = await read(readProjectSummary, { id: summary.id, ...next });
     if (result === undefined) return;
-    if (result?.state !== 'ready') {
+    if (!result || result.state === 'unavailable') return setNotice('The messages could not be checked. Try again.');
+    if (result.state !== 'ready') {
       setOpened(undefined);
+      setHidden(true);
       return setNotice('A message changed or is no longer available, so this summary is hidden.');
     }
     setNotice('');
+    setHidden(false);
     setOpened(previous => ({ ...result, originals: [...next.source === 1 && !next.offset ? [] : previous?.originals ?? [], ...result.originals] }));
   }
   const next = opened?.next;
   return <article>
     <p><strong>{summary.threadTitle || 'Untitled thread'}</strong> · turn {summary.turn} · <time dateTime={summary.completedAt}>{new Date(summary.completedAt).toLocaleString()}</time></p>
     {opened ? <ol>{opened.statements.map(({ text, sources }, index) => <li key={index}>{text} [{sources.join(', ')}]</li>)}</ol>
-      : <p style={{ whiteSpace: 'pre-wrap' }}>{summary.excerpt}{summary.truncated && '…'}</p>}
+      : !hidden && <p style={{ whiteSpace: 'pre-wrap' }}>{summary.excerpt}{summary.truncated && '…'}</p>}
     {opened?.originals.map(({ source, offset, text }) => <blockquote key={`${source}/${offset}`} style={{ whiteSpace: 'pre-wrap' }}>
       {offset === 0 && <strong>{source}. {opened.sources[source - 1]?.role === 'assistant' ? 'Assistant' : 'User'} </strong>}{text}
     </blockquote>)}
@@ -91,7 +95,7 @@ function EarlierTurns({ scope }: { scope: Scope }) {
     <div role="status">
       {earlier === null || earlier?.state === 'unavailable' ? <p>The earlier turns could not be read.</p> : null}
       {earlier?.state === 'off' && <p>Summaries are off or stopped for this project. Turn them on in Settings, under Plugins and TraceDecay.</p>}
-      {earlier?.state === 'ready' && earlier.total === 0 && <p>Every finished turn of this thread has a summary or waits for one.</p>}
+      {earlier?.state === 'ready' && earlier.total === 0 && <p>Every finished turn of this thread has a summary or will get one soon.</p>}
       {notice && <p>{notice}</p>}
     </div>
     {earlier?.state === 'ready' && earlier.total > 0 && !change.current && <p>

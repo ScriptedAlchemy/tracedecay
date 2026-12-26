@@ -105,8 +105,8 @@ export const summarizeEarlierTurns = defineFeatureCommand({
   output: Schema.Struct({ queued: Count }), error: refused,
 });
 
-/** Summaries of this thread that are prepared and not yet sent, oldest first. */
-export const ProjectSummaryState = Schema.Struct({ waiting: Schema.Array(SummaryId) });
+/** Summaries of this thread that are prepared and not yet sent. `queuedAt` is there while a task is on its way to send one. */
+export const ProjectSummaryState = Schema.Struct({ waiting: Schema.Array(Schema.Struct({ id: SummaryId, queuedAt: Schema.optionalKey(Schema.Number) })) });
 export const projectSummaryDomain = {
   localId: 'project-summaries', stateVersion: 1, events: [], tasks: [prepareProjectSummary, writeProjectSummary],
   commands: [
