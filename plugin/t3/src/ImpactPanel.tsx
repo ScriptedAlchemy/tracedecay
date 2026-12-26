@@ -3,6 +3,7 @@ import { activitySummary } from '../../../dashboard/src/workspaces/agents/squad/
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
+import { maxDecisionPathLength } from './core/path.ts';
 import { openImpactSource } from './impactSource.ts';
 import { Review } from './curation/Review.tsx';
 import { Retraction } from './Retraction.tsx';
@@ -230,7 +231,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     <summary>Code impact and decisions</summary>
     <form onSubmit={event => { event.preventDefault(); void inspect(); }}>
       <fieldset disabled={!!busy || !!pending || feedbackLocked}>
-        <label>Repository path<input required maxLength={360} value={path} placeholder="src/lib.rs"
+        <label>Repository path<input required maxLength={maxDecisionPathLength} value={path} placeholder="src/lib.rs"
           onChange={event => { setPath(event.target.value); setReport(undefined); setNote(''); setMessage(''); }} /></label>
         <label>Symbol (optional)<input maxLength={256} value={symbol}
           onChange={event => { setSymbol(event.target.value); setReport(undefined); setMessage(''); }} /></label>
