@@ -11,7 +11,8 @@ installed="$RUNNER_TEMP/installed"
 install_companion() {
   TD_QUALIFY_SHA256=$(tr -d '\r\n' < "$RUNNER_TEMP/verified/manifest.sha256")
   export TD_QUALIFY_SHA256 T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$installed/plugin-artifacts"
-  node plugin/t3/distribution.mjs install "$T3_ROOT" "$installed" "$TD_QUALIFY_SHA256" "$companion"
+  # The installed and overhead parts can share a machine.
+  [[ -d "$installed" ]] || node plugin/t3/distribution.mjs install "$T3_ROOT" "$installed" "$TD_QUALIFY_SHA256" "$companion"
 }
 failed=0
 case ${1:?Name a suite} in
