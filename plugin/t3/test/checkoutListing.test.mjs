@@ -104,7 +104,14 @@ test('random changes never leave an old listing', { timeout: 300_000 }, async t 
       },
     };
     const history = [], config = readFileSync(join(root, '.git/config'));
-    let applied = 0, refused = 0, reused = 0;
+    // Random changes can disable reuse for the entire run. Check a cacheable save first.
+    await settle();
+    assert.deepEqual(await listed(root), truth(root));
+    const before = walks.get(root);
+    replace(root, 'a/one.ts', 'updated');
+    assert.deepEqual(await listed(root), truth(root));
+    if (reuses) assert.equal(walks.get(root), before, 'saving a tracked file should reuse the listing');
+    let applied = 0, refused = 0;
     for (let step = 0; step < steps; step++) {
       const change = step % 3 ? pick(Object.keys(changes)) : 'nothing';
       history.push(change);
@@ -117,17 +124,12 @@ test('random changes never leave an old listing', { timeout: 300_000 }, async t 
       try { changes[change](); applied++; } catch { refused++; }
       // Half of the questions come right after the change.
       if (random(2)) await settle();
-      const before = walks.get(root);
       assert.deepEqual(await listed(root), truth(root), `seed ${seed}: ${history.join(', ')}`);
-      if (walks.get(root) === before) reused++;
     }
     assert.ok(applied > refused * 5, 'most changes must apply');
-    return reused;
   };
   // Two checkouts are retained at a time.
-  const reused = await Promise.all((process.env.TD_LISTING_SEEDS ?? '5671,20261226').split(',').map(seed => run(Number(seed))));
-  t.diagnostic('listings reused: ' + reused);
-  if (reuses) assert.ok(reused.reduce((sum, count) => sum + count) > 10, 'the changes must also meet a reused listing: ' + reused);
+  await Promise.all((process.env.TD_LISTING_SEEDS ?? '5671,20261226').split(',').map(seed => run(Number(seed))));
 });
 
 test('a question sees each change to the checkout, and an unchanged one is not listed again', { timeout: 120_000 }, async t => {
