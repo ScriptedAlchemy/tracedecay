@@ -18,6 +18,8 @@ from pathlib import Path
 import release_package
 
 MAIN = "standalone"
+# NAPI-RS names a platform package <name>-<os>-<cpu>-<abi>. macOS has a single ABI.
+ABI = {"linux": "-gnu", "win32": "-msvc"}
 
 
 def load_artifacts():
@@ -72,7 +74,7 @@ def verify(targets: list[dict], tag: str, prefix: str, npm: Path, archives: Path
             same = ("version", "os", "cpu", "libc", "engines", "dependencies", "tracedecayStandalone")
             if manifest["name"] != f"@tracedecay/{name}" or any(manifest.get(key) != application.get(key) for key in same):
                 fail(f"{name} does not describe the {target['name']} application")
-            if name != f"standalone-{manifest['os'][0]}-{manifest['cpu'][0]}":
+            if name != f"standalone-{manifest['os'][0]}-{manifest['cpu'][0]}{ABI.get(manifest['os'][0], '')}":
                 fail(f"{name} was built for {manifest['os'][0]}-{manifest['cpu'][0]}")
     print(f"npm packages match the {len(targets)} platform archives of {tag}")
 

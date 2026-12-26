@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-const engine = "@tracedecay/standalone-linux-x64";
+const engine = "@tracedecay/standalone-linux-x64-gnu";
 const names = ["@tracedecay/sdk", "@tracedecay/standalone", engine];
 const [command, input, output] = process.argv.slice(2);
 

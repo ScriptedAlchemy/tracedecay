@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Turn one tested standalone tarball into the npm packages for its platform:
-// `@tracedecay/standalone-<os>-<cpu>` holds the same files, and the small
-// `@tracedecay/standalone` selects it. Uses Node built-ins and npm only.
+// `@tracedecay/standalone-<os>-<cpu>[-<abi>]` holds the same files, and the small
+// `@tracedecay/standalone` selects it. The names follow NAPI-RS, so a musl build
+// can be added beside the glibc one. Uses Node built-ins and npm only.
 import { execFile } from 'node:child_process';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,6 +14,7 @@ const run = promisify(execFile);
 const plugin = import.meta.dirname;
 const checkout = resolve(plugin, '../..');
 const bin = 'plugin/t3/standalone.mjs';
+const abi = { linux: '-gnu', win32: '-msvc' };
 
 const [tarball, output, ...rest] = process.argv.slice(2);
 if (!tarball || !output || rest.length)
@@ -38,7 +40,7 @@ try {
   const platform = join(stage, 'package');
   const { bin: _bin, ...application } = await json(join(platform, 'package.json'));
   const { name, version, license, engines, os, cpu } = application;
-  await writeManifest(platform, { ...application, ...published, name: `${name}-${os[0]}-${cpu[0]}`,
+  await writeManifest(platform, { ...application, ...published, name: `${name}-${os[0]}-${cpu[0]}${abi[os[0]] ?? ''}`,
     description: `TraceDecay for ${os[0]} ${cpu[0]}. Install ${name} instead.` });
 
   const main = join(stage, 'main');
