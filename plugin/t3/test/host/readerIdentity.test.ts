@@ -192,7 +192,8 @@ for (const replaced of ['directory', '.git']) {
     const next = await repository(root, { tag: 'replacement', extra: 'src/new.ts' });
     await inspect(next, 'replacement', [path, 'src/new.ts']);
     assert.deepEqual((await child.ask(freshness, null, peer)).index, sibling.index);
-    assert.deepEqual(await child.ask({ ...symbols, repositoryRoot: root }), unavailable);
+    assert.deepEqual(await child.ask({ ...symbols, repositoryRoot: root }),
+      { state: 'unavailable', cause: 'invalid-input', retryable: false });
     await child.close();
   });
 }

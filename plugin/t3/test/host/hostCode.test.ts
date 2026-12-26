@@ -8,7 +8,7 @@ import { hostCode, symbol } from '../hostCodeFixture.mjs';
 
 type Node = { id: string; name: string };
 type Source = { path: string; digest: string };
-type Failure = { code: string; pluginError?: { reason: string } };
+type Failure = { code: string; pluginError?: { reason?: string } };
 const failure = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.map(Effect.flip(effect), error => error as Failure);
 type Answer = { nodes: Node[]; symbolGroups: Record<'callers' | 'tests', string[]>[]; coverage: { state: string } };
 const names = (result: Pick<Answer, 'nodes'>) => result.nodes.map((node: Node) => node.name);
@@ -193,17 +193,20 @@ test.skipIf(!process.env.T3_ROOT)('scope and filesystem denials reveal no checko
     await host.run(Effect.gen(function* () {
       const input = { operation: 'symbols', filePath: symbol.filePath };
       assert.deepEqual(names(yield* query(input)), ['greet', 'separate']);
-      for (const [request, options, expected] of [
+      // A foreign worktree must give the same answer for existing and absent files.
+      const missing = { state: 'unavailable', cause: 'missing', retryable: false };
+      for (const [request, options, expected, details] of [
         [input, { principal }, 'unavailable'],
         [input, { scope: { ...scope, threadId: 'missing' } }, 'invalid-scope'],
         [input, { scope: { ...scope, environmentId: 'different' } }, 'invalid-scope'],
         [{ ...input, worktreePath: foreign }, {}, 'invalid-input'],
-        [{ operation: 'symbols', filePath: 'private.ts' }, { scope: unrelated }, 'unavailable'],
-      ]) {
+        [{ ...input, filePath: 'private.ts' }, { scope: unrelated }, 'plugin-error', missing],
+        [{ ...input, filePath: 'absent.ts' }, { scope: unrelated }, 'plugin-error', missing],
+      ] as const) {
         const error = yield* failure(query(request, options));
         assert.equal(error.code, expected);
-        assert.equal(error.pluginError, undefined);
-        for (const privateValue of [workspaceRoot, foreign, 'greet', 'hidden'])
+        assert.deepEqual(error.pluginError, details);
+        for (const privateValue of [workspaceRoot, foreign, symbol.filePath, 'private.ts', 'absent.ts', 'greet', 'hidden'])
           assert.equal(JSON.stringify(error).includes(privateValue), false);
       }
     }));
