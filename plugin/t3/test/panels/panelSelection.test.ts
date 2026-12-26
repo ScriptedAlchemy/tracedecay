@@ -33,7 +33,7 @@ type Operation = { localId: string };
 type Client = {
   availability?: (identity: unknown, operation: Operation) => { available: boolean };
   commandAvailability: () => { available: boolean };
-  invoke: (identity: unknown, operation: Operation, input: { read?: string },
+  invoke: (identity: unknown, operation: Operation, input: object,
     options: { scope: ReadScope; signal: AbortSignal }) => Promise<Reply>;
 };
 type OpenDestination = (destination: Resource) => Promise<Outcome>;
@@ -86,7 +86,7 @@ declare const window: Window & typeof globalThis & {
   visits: [string, string][];
   previousScopeRead: AbortSignal | undefined;
   requestRead: AbortSignal | undefined;
-  evidenceReads: { scope: ReadScope; input: { read?: string } }[];
+  evidenceReads: { operation: string; scope: ReadScope; input: object }[];
 };
 
 async function mountSquad(t: TestContext) {
@@ -612,11 +612,13 @@ test.skipIf(!process.env.T3_ROOT)('a grandchild’s recorded edit leads to its v
       window.resident(2).files = [observation];
       window.evidenceReads = [];
       const invoke = window.client.invoke;
-      window.client.availability = (_identity, operation) => ({ available: operation.localId === 'expand-delegation' });
+      const replies = new Map<string, object>([['expand-delegation', trace], ['project-summary', summary]]);
+      window.client.availability = (_identity, operation) => ({ available: replies.has(operation.localId) });
       window.client.invoke = async (identity, operation, input, options) => {
-        if (operation.localId !== 'expand-delegation') return invoke(identity, operation, input, options);
-        window.evidenceReads.push({ scope: options.scope, input });
-        return { ok: true, value: input.read === 'lineage' ? trace : summary };
+        const value = replies.get(operation.localId);
+        if (!value) return invoke(identity, operation, input, options);
+        window.evidenceReads.push({ operation: operation.localId, scope: options.scope, input });
+        return { ok: true, value };
       };
       return window.show();
     }, {
@@ -634,8 +636,8 @@ test.skipIf(!process.env.T3_ROOT)('a grandchild’s recorded edit leads to its v
     await page.getByRole('button', { name: 'Expand run summary' }).click();
     await page.getByText('Please keep load pure.', { exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.evidenceReads), [
-      { scope, input: { threadId: 'grandchild', read: 'lineage', input: { filePath: 'src/lib.rs' } } },
-      { scope, input: { threadId: 'grandchild', read: 'history', input: { runId: 'run-1', maxChars: 2000 } } },
+      { operation: 'expand-delegation', scope, input: { threadId: 'grandchild', read: 'lineage', input: { filePath: 'src/lib.rs' } } },
+      { operation: 'project-summary', scope, input: { threadId: 'grandchild', runId: 'run-1', source: 1, maxChars: 2000 } },
     ]);
     assert.deepEqual(errors, []);
   }, 90000);
