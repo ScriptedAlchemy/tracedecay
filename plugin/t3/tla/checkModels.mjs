@@ -122,19 +122,22 @@ export function createChecker() {
       // An error is followed by an exit, by which time another worker may have taken over.
       if (worker !== started) return;
       worker = undefined;
-      finish(broken(why));
+      finish?.(broken(why));
+      finish = undefined;
     };
     started.on('message', report => {
       started.unref();
       finish(report);
+      finish = undefined;
     });
     started.on('error', error => stopped(error.message));
     started.on('exit', code => stopped(`the checker stopped with exit code ${code}`));
     return started;
   };
   return model => new Promise(done => {
-    finish = done;
+    if (finish) throw new Error('The checker is already checking a model');
     worker ??= start();
+    finish = done;
     worker.ref();
     worker.postMessage(model);
   });
@@ -175,7 +178,11 @@ export async function checkModels(directories, checkers, print) {
 
 if (!isMainThread && workerData?.checksModels) {
   parentPort.on('message', async model => {
-    parentPort.postMessage(await verify(model).catch(error => broken(error.message)));
+    // Let Node exit if a top-level await never settles and no work remains.
+    parentPort.unref();
+    const report = await verify(model).catch(error => broken(error.message));
+    parentPort.ref();
+    parentPort.postMessage(report);
   });
 } else if (import.meta.main) {
   const here = dirname(fileURLToPath(import.meta.url));

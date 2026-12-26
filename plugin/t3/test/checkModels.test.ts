@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
-import { checkModels, createChecker } from '../tla/checkModels.mjs';
 
 const runner = join(import.meta.dirname, '../tla/checkModels.mjs');
 const rule = 'export const next = (n: number) => (n < 3 ? n + 1 : n);\n';
@@ -29,6 +29,7 @@ async function run<T>(t: TestContext, files: Record<string, string>, check: (dir
 const command = (directory: string) => spawnSync(process.execPath, [runner, directory], { encoding: 'utf8' });
 
 // Loading the checker takes most of a run, so the refusals share one.
+const { checkModels, createChecker } = await import(/* webpackIgnore: true */ pathToFileURL(runner).href);
 const checker = createChecker();
 async function verdict(directory: string) {
   const lines: string[] = [];
@@ -77,3 +78,16 @@ for (const [name, [changed, message]] of Object.entries(refused)) {
     assert.match(result.output, message);
   });
 }
+
+test('an unsettled faults module fails its model and the next model still runs', async t => {
+  const result = await run(t, {
+    'rule.ts': rule,
+    'blocked.tla.ts': model,
+    'blocked.faults.mjs': 'await new Promise(() => {});',
+    'count.tla.ts': model,
+    'count.faults.mjs': faults(fault),
+  }, verdict);
+  assert.equal(result.passed, false, result.output);
+  assert.match(result.output, /blocked\.tla\.ts:[\s\S]*checker stopped/);
+  assert.match(result.output, /count\.tla\.ts: 4 states, 1\/1 faults caught/);
+});
