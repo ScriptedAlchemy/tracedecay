@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.151](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.150...v1.0.0-beta.151) (2026-12-26)
+
+
+### Bug Fixes
+
+* **index:** stop linking attribute markers to each other ([945b950](https://github.com/ScriptedAlchemy/tracedecay/commit/945b950015c10cfa2d4c7fe54bed1b044cc2941c))
+* **index:** stop linking attribute markers to each other ([d0af64c](https://github.com/ScriptedAlchemy/tracedecay/commit/d0af64c7ba986c658b7016bf07c0279e06dcb33a))
+* **survey:** say to start again when a listed folder changed ([d651c94](https://github.com/ScriptedAlchemy/tracedecay/commit/d651c9460a98153fffaa74349e6ea23d38d072a1))
+* **survey:** say to start again when a listed folder changed ([d44a2fe](https://github.com/ScriptedAlchemy/tracedecay/commit/d44a2feed92609a144283e7ba92c10699d3abe12))
+* **worker:** explain code and map failures and when to retry ([#5723](https://github.com/ScriptedAlchemy/tracedecay/issues/5723)) ([0347a2c](https://github.com/ScriptedAlchemy/tracedecay/commit/0347a2c93dbfb0a1a530bc73cae3a63a33e43853))
+
+
+### Performance Improvements
+
+* **t3:** continue a held walk when a bare name is asked again ([feba598](https://github.com/ScriptedAlchemy/tracedecay/commit/feba59840a608c078b40936133015be21225a772))
+* **t3:** continue a held walk when a bare name is asked again ([e71f05b](https://github.com/ScriptedAlchemy/tracedecay/commit/e71f05b9a55c8c9316c6ed1521e4b2e3e80507ef))
+* **t3:** keep the last explanation of other mentions ([44d1f56](https://github.com/ScriptedAlchemy/tracedecay/commit/44d1f5632f306c66add036979e2442071a74c33b))
+* **t3:** keep the last explanation of other mentions ([af5f0f5](https://github.com/ScriptedAlchemy/tracedecay/commit/af5f0f53b70d456d48a8b4cb124af552bd12ba76))
+* **t3:** load each view of the plugin when it opens ([578cb70](https://github.com/ScriptedAlchemy/tracedecay/commit/578cb70e1357f6df275de5cd3b28988b4e79591a))
+* **t3:** load each view of the plugin when it opens ([040e8e4](https://github.com/ScriptedAlchemy/tracedecay/commit/040e8e4c10e21e6d1b2fbd90a644483244abc0b0))
+
 ## [1.0.0-beta.150](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.149...v1.0.0-beta.150) (2026-12-26)
 
 
