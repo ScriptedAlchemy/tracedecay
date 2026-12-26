@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
 import * as Effect from 'effect/Effect';
 import * as SecureRandom from 'effect/crypto/SecureRandom';
-import { readRunSources, readSummaryRun } from '../src/lcm/hostedEvidence.ts';
+import { readRunSources, readSummaryRun } from '../src/lcm/turnEvidence.ts';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
 
 test('a queued turn completed by T3 cites exactly the user message that started it',

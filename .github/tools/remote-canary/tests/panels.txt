@@ -5,6 +5,7 @@ plugin/t3/test/panelModelReview.test.mjs
 plugin/t3/test/panelRepositorySelection.test.mjs
 plugin/t3/test/panelRetraction.test.mjs
 plugin/t3/test/panelToolsLoading.test.mjs
+plugin/t3/test/panelProjectSummaries.test.mjs
 plugin/t3/test/fileRelationships.test.mjs
 plugin/t3/test/fileRelationshipsClient.test.mjs
 plugin/t3/test/checkoutAlias.test.mjs

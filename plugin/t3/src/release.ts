@@ -3,11 +3,11 @@ import type { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
 import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
 import { decisionReviewDomain, decisionReviewReceiptCollection, readModelReview } from './curation/assistDefinition.ts';
 import { decisionCurationDomain, decisionFeedbackCollection, readDecisionCuration } from './curation/definition.ts';
-import {
-  hostedSummaryCollection, hostedSummaryDomain, hostedSummaryFinalization, hostedSummaryHistoryDefinition,
-  hostedSummaryHistoryTool, hostedSummarySourceDefinition, readHostedSummary,
-} from './lcm/hostedDefinition.ts';
 import { factsCollection, factsDomain, factTools, searchMemory } from './facts/definition.ts';
+import {
+  projectSummaryCollection, projectSummaryDomain, projectSummaryFinalization, projectSummaryTools, readEarlierTurns, readProjectSummary,
+  readProjectSummarySettings, searchProjectSummaries,
+} from './lcm/projectDefinition.ts';
 import { declaredReads } from './hostReads.ts';
 import { landCollection } from './land.ts';
 import { mapCollection } from './savedMaps.ts';
@@ -23,7 +23,7 @@ import { memoryPlanToken, memorySearchToken, summaryPlanToken, summaryReadToken 
 
 export const recall = {
   localId: 'recall', version: 4, order: 30, policy: 'optional', maxTokens: 1024,
-  phases: ['start', 'steer'], sessionTransition: '1',
+  phases: ['start', 'steer'], handoffSummary: '1',
 } as const;
 
 export const collection = {
@@ -46,12 +46,12 @@ export const worker = projectWorker(typeof __TRACEDECAY_RESOURCES__ === 'undefin
 export function traceDecayRelease(nodeEntry: string, webEntry: string, resources: readonly FeatureProjectWorkerResource[] = []): FeaturePluginRelease {
   return {
     ...identity, ...featureHostCompatibility, format: 29,
-    evidence: { version: '3', openIssues: true, ...declaredReads },
+    evidence: { version: '3', openIssues: true, projectThreads: true, ...declaredReads },
     projectWorkers: [projectWorker(resources), landWorker],
-    projectStorage: [collection, decisions, hostedSummaryCollection, decisionFeedbackCollection,
-      decisionReviewReceiptCollection, landCollection, mapCollection, factsCollection],
-    domains: [decisionDomain, hostedSummaryDomain, decisionCurationDomain, decisionReviewDomain, factsDomain], contexts: [recall],
-    finalizations: [hostedSummaryFinalization],
+    projectStorage: [collection, decisions, decisionFeedbackCollection,
+      decisionReviewReceiptCollection, landCollection, mapCollection, factsCollection, projectSummaryCollection],
+    domains: [decisionDomain, decisionCurationDomain, decisionReviewDomain, factsDomain, projectSummaryDomain], contexts: [recall],
+    finalizations: [projectSummaryFinalization],
     providedServices: [
       { localId: 'summary-plan', token: summaryPlanToken },
       { localId: 'summary-read', token: summaryReadToken },
@@ -77,26 +77,23 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     }, {
       localId: readDelegation.localId, access: 'read', operationId: readDelegation.localId,
       title: 'Expand delegated work',
-      description: 'Read one local descendant with {threadId, read, input}. Use summary or repositories with empty input. Use history with {query, limit?} or {runId, revision?, maxChars?} for opted-in summaries and cited excerpts. Use lineage with {filePath, symbol?, repository?} for edit evidence. Use the child’s repository IDs. This read never starts generation.',
+      description: 'Read one local descendant with {threadId, read, input}. Use repositories with empty input. Use lineage with {filePath, symbol?, repository?} for edit evidence. Use the child’s repository IDs. This read never starts generation.',
     }, {
       localId: readDecisions.localId, access: 'read', operationId: readDecisions.localId,
       title: 'Search project decisions',
       description: 'List saved decisions for this project, optionally filtered by repository-relative path. Supply a query for ranked matches with score and decay. Ranking requires filesystem read access. Use code impact to verify citations.',
-    }, {
-      localId: readHostedSummary.localId, descendantRead: true, access: 'read', operationId: readHostedSummary.localId,
-      title: 'Read thread summary',
-      description: 'Read the latest cited summary of this thread with empty input. Summaries require explicit opt-in. Check the state before using the result. This read never starts generation.',
-    }, discoverDelegationTool, { ...hostedSummaryHistoryTool, descendantRead: true }, threadActivityTool, comparePeerActivityTool, ...factTools],
+    }, discoverDelegationTool, threadActivityTool, comparePeerActivityTool, ...factTools, ...projectSummaryTools],
     operations: [
       projectRepositories, projectWorktrees, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, openPullRequests, boatChecks, readSquad, readImpact, readCode, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
-      readActivity, comparePeerActivity, readHostedSummary, hostedSummarySourceDefinition,
-      hostedSummaryHistoryDefinition, readDecisionCuration, readModelReview, generationModels,
+      readActivity, comparePeerActivity, readDecisionCuration, readModelReview, generationModels,
       searchMemory,
+      readProjectSummarySettings, searchProjectSummaries, readProjectSummary, readEarlierTurns,
     ].map(({ localId, version, scope, access }) => ({ localId, version, scope, access })),
     contributions: [
       { kind: 'workspace.panel', localId: 'agents', title: 'TraceDecay Agents', order: 30 },
       { kind: 'view.contribution', surface: 'file.preview.actions', localId: 'file-relationships', order: 30 },
       { kind: 'navigation.page', localId: 'squad', title: 'TraceDecay Squad', order: 30 },
+      { kind: 'settings.page', localId: 'summaries', title: 'Conversation summaries', order: 30, searchTerms: ['summary', 'handoff', 'model', 'quota'] },
       { kind: 'search.source', localId: 'decision-search', order: 40 },
     ],
     artifacts: {
