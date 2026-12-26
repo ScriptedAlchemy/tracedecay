@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.146](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.145...v1.0.0-beta.146) (2026-12-26)
+
+
+### Bug Fixes
+
+* **bramblewick:** open the map at the walker before the first frame ([60d202b](https://github.com/ScriptedAlchemy/tracedecay/commit/60d202bbac381f8de37fde22e7117a741a731918))
+* **bramblewick:** open the map at the walker before the first frame ([1f329bb](https://github.com/ScriptedAlchemy/tracedecay/commit/1f329bb6686668d52639d5154e6e29faf1e68893))
+
 ## [1.0.0-beta.145](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.144...v1.0.0-beta.145) (2026-12-26)
 
 
