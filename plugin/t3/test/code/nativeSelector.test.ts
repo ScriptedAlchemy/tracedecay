@@ -203,15 +203,16 @@ test('freshness finds a new caller in a previously skipped file without rebuildi
   const head = commit(root);
   const calls = { operation: 'callers', symbol };
   const freshness = { operation: 'freshness' };
+  const update = rs.spyOn(CodeEngine.prototype, 'indexRetained');
   const first = await run(calls);
   assert.deepEqual(names(first), ['greet']);
+  assert.equal(update.mock.calls.length, 0);
   assert.equal(first.index.headCommit, head);
   // Only a file that can hold the call is read.
   assert.equal(first.coverage.filesSkipped, 64);
   assert.deepEqual((await run(freshness)).index, first.index);
   assert.deepEqual(await run(calls), first);
 
-  const update = rs.spyOn(CodeEngine.prototype, 'indexRetained');
   const { size, mtime } = await stat(file);
   await write('zz.ts', caller);
   await utimes(file, mtime, mtime);
