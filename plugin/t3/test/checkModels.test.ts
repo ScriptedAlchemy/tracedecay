@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
+import { checkModels, createChecker } from '../tla/checkModels.mjs';
 
 const runner = join(import.meta.dirname, '../tla/checkModels.mjs');
 const rule = 'export const next = (n: number) => (n < 3 ? n + 1 : n);\n';
@@ -15,20 +16,36 @@ export const bounded = () => n <= 3;
 const fault = { name: 'the guard is one late', file: 'rule.ts', find: 'n < 3', replace: 'n < 4', breaks: 'bounded' };
 const faults = (...list: typeof fault[]) => `export default ${JSON.stringify(list)};\n`;
 
-/** Runs the real runner on a directory holding these files, and says whether it left them alone. */
-async function run(t: TestContext, files: Record<string, string>) {
+/** Hands `check` a directory holding these files, and says whether it left them alone. */
+async function run<T>(t: TestContext, files: Record<string, string>, check: (directory: string) => T) {
   const directory = await mkdtemp(join(tmpdir(), 'check-models-'));
   t.onTestFinished(() => rm(directory, { recursive: true, force: true }));
   for (const [name, text] of Object.entries(files)) await writeFile(join(directory, name), text);
-  const result = spawnSync(process.execPath, [runner, directory], { encoding: 'utf8' });
+  const result = await check(directory);
   for (const [name, text] of Object.entries(files)) assert.equal(await readFile(join(directory, name), 'utf8'), text, name);
   return result;
 }
 
+const command = (directory: string) => spawnSync(process.execPath, [runner, directory], { encoding: 'utf8' });
+
+// Loading the checker takes most of a run, so the refusals share one.
+const checker = createChecker();
+async function verdict(directory: string) {
+  const lines: string[] = [];
+  const passed = await checkModels([directory], [checker], (line: string) => lines.push(line));
+  return { passed, output: lines.join('\n') };
+}
+
 test('a fault in an imported file is caught without changing that file', async t => {
-  const result = await run(t, { 'rule.ts': rule, 'count.tla.ts': model, 'count.faults.mjs': faults(fault) });
+  const result = await run(t, { 'rule.ts': rule, 'count.tla.ts': model, 'count.faults.mjs': faults(fault) }, command);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /count\.tla\.ts: 4 states, 1\/1 faults caught/);
+});
+
+test('the command exits with 1 when a model is refused', async t => {
+  const result = await run(t, { 'rule.ts': rule, 'count.tla.ts': model }, command);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /has no faults file count\.faults\.mjs/);
 });
 
 const refused: Record<string, [Record<string, string>, RegExp]> = {
@@ -55,8 +72,8 @@ const refused: Record<string, [Record<string, string>, RegExp]> = {
 
 for (const [name, [changed, message]] of Object.entries(refused)) {
   test(`the run fails for ${name}`, async t => {
-    const result = await run(t, { 'rule.ts': rule, 'count.tla.ts': model, ...changed });
-    assert.equal(result.status, 1, result.stdout + result.stderr);
-    assert.match(result.stdout, message);
+    const result = await run(t, { 'rule.ts': rule, 'count.tla.ts': model, ...changed }, verdict);
+    assert.equal(result.passed, false, result.output);
+    assert.match(result.output, message);
   });
 }
