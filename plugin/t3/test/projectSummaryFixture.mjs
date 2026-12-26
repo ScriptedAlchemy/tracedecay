@@ -14,6 +14,7 @@ import { identity } from '../src/schema.ts';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
 import { drainGeneration, providerLayer } from './generationFixture.mjs';
 import { exchange } from './summaryExchange.mjs';
+import { withoutWorkers } from './withoutWorkers.mjs';
 
 export const model = { instanceId: 'local-flash', model: 'small-model' };
 export const longQuestion = 'Which store should the ledger use, and why? '.repeat(12).trim();
@@ -43,7 +44,7 @@ export const setSummaries = (host, projectId, input) => Effect.gen(function* () 
 export async function projectSummaryHost(t, projectId, { root, answer = scripted(), models = true } = {}) {
   const host = await fixtureHost(t, projectId, undefined, root);
   const { featurePlugin } = await import('../src/server.ts');
-  const { projectWorkers: _declared, ...release } = traceDecayRelease('http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json');
+  const release = withoutWorkers(traceDecayRelease('http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json'));
   const { projectWorkers: _registered, ...source } = featurePlugin;
   const { load } = serverImports();
   const { FeatureProviders } = await load('textGeneration/FeatureProviders');

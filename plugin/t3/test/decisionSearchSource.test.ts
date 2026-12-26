@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from '@rstest/core';
 import * as Schema from 'effect/Schema';
+import { FeatureProjectStorageRecord } from '@t3tools/plugin-api/feature-project-storage';
 import type { PluginSearchQuery } from '@t3tools/plugin-api/ui';
 import {
   boundedDecisionTitle, decisionResultKey, readDecisionResultKey, searchDecisions, stableDecisionKey,
@@ -8,6 +9,7 @@ import {
 import { readAdoptedDecisions } from '../src/adoption/readDefinition.ts';
 import { adoption, closed, decisionsPage, ok, retracted } from './adoptedConsumerFixture.mjs';
 import { readDecisions } from '../src/decisionSearch.ts';
+import { decisionKey } from '../src/impactHost.ts';
 import { identity } from '../src/schema.ts';
 
 function invokeStub(result: Awaited<ReturnType<PluginSearchQuery>>, abort?: AbortController) {
@@ -52,6 +54,27 @@ test('search source maps ready decisions to validated palette destinations', asy
     title: 'src/foo.ts · revision 7',
     destination: { pageId: 'tracedecay/workspace/squad', resultKey: decisionResultKey('src/foo.ts', 7) },
   }]);
+});
+
+test('a long decision path reopens at the selected revision without truncating the storage key', async () => {
+  for (const path of ['dir/'.repeat(100) + 'x.tsx', ('界'.repeat(80) + '/').repeat(6) + 'x.tsx']) {
+    const { revision } = decision;
+    const stub = invokeStub(ok({ ...ready, decisions: [{ ...decision, path }] }));
+    const page = await searchDecisions({
+      scope: {}, query: 'Decision', limit: 1, signal: new AbortController().signal, ...stub,
+    });
+    const hit = page.results[0];
+    assert.ok(hit?.destination);
+    assert.ok(hit.title.length <= 200);
+    assert.ok(hit.destination.resultKey.length <= 2048);
+    const target = readDecisionResultKey(hit.destination.resultKey);
+    assert.deepEqual(target, { path, revision });
+    assert.ok(Schema.is(readDecisions.input)(target));
+    assert.ok(Schema.is(FeatureProjectStorageRecord.fields.key)(decisionKey(path, revision)));
+  }
+  const tooLong = 'dir/'.repeat(122) + 'x.ts';
+  assert.equal(Schema.is(FeatureProjectStorageRecord.fields.key)(decisionKey(tooLong, 7)), false);
+  assert.equal(readDecisionResultKey(decisionResultKey(tooLong, 7)), undefined);
 });
 
 test('search result keys and titles stay within the host palette contract', () => {

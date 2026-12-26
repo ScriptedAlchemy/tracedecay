@@ -12,7 +12,6 @@ mod types;
 // Lite. Always available (no cfg needed)
 mod astro_extractor;
 mod c_extractor;
-mod clone_body;
 mod cpp_extractor;
 mod csharp_extractor;
 mod go_extractor;
@@ -127,13 +126,6 @@ mod zig_extractor;
 // Lite. Always available (no cfg needed)
 pub use astro_extractor::AstroExtractor;
 pub use c_extractor::CExtractor;
-pub use clone_body::{
-    CONSERVATIVE_CLONE_NORMALIZATION_REVISION_V1, CloneBodyEligibilityV1, CloneBodyRenameIssueV1,
-    CloneBodyRenameStatusV1, CloneBodyTokenizationIssueV1, CloneBodyTokenizationStatusV1,
-    CloneTokenIterV1, CloneTokenStreamErrorV1, CloneTokenStreamV1, ConservativeCloneTokenV1,
-    ExtractedCloneBodyV1, MAX_AUTOMATIC_CLONE_BODY_BYTES_V1, MAX_AUTOMATIC_CLONE_BODY_TOKENS_V1,
-    MIN_AUTOMATIC_CLONE_BODY_TOKENS_V1, RENAME_CLONE_NORMALIZATION_REVISION_V1,
-};
 pub use cpp_extractor::CppExtractor;
 pub use csharp_extractor::CSharpExtractor;
 pub use extraction_artifact::{
@@ -289,24 +281,6 @@ pub trait LanguageExtractor: Send + Sync {
         Cow::Borrowed(source)
     }
 
-    /// Extract graph and source-bound clone facts from one parser-owned tree.
-    fn extract_parsed_artifact(
-        &self,
-        file_path: &str,
-        source: &str,
-        parsed_source: &str,
-        tree: &Tree,
-        scope: ParsedExtractionScope<'_>,
-    ) -> ParsedExtractionArtifactV1 {
-        self.extract_parsed_artifact_prepared(file_path, source, parsed_source, tree, scope)
-            .with_conservative_clone_bodies(
-                tree,
-                parsed_source,
-                &self.retained_grammar_key(file_path),
-                file_path,
-            )
-    }
-
     /// Extract from a retained tree together with the text before any
     /// position-preserving grammar repair (the [`LanguageExtractor::prepare_parse_source`] output the
     /// retained document already holds). This is the one required entry
@@ -324,26 +298,15 @@ pub trait LanguageExtractor: Send + Sync {
         scope: ParsedExtractionScope<'_>,
     ) -> ParsedExtractionArtifactV1;
 
+    /// Extract declarations for callers that do not need full graph evidence.
+    fn extract_declarations(&self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
+        self.extract_artifact(file_path, source)
+    }
+
     /// Parse `source` with this extractor's own grammar and extract the whole
     /// document. A grammar that fails to load or parse yields an artifact
     /// carrying only that error.
     fn extract_artifact(&self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
-        self.extract_document(file_path, source, true)
-    }
-
-    /// The same graph facts without clone bodies, for a caller that only
-    /// reads declarations.
-    fn extract_declarations(&self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
-        self.extract_document(file_path, source, false)
-    }
-
-    #[doc(hidden)]
-    fn extract_document(
-        &self,
-        file_path: &str,
-        source: &str,
-        clone_bodies: bool,
-    ) -> ExtractionArtifactV1 {
         crate::observe::measure_extract_file(|| {
             let started = Instant::now();
             let parsed_source = self.prepare_parse_source(source);
@@ -360,13 +323,7 @@ pub trait LanguageExtractor: Send + Sync {
             };
             match parsed {
                 Ok(tree) => {
-                    let extract = if clone_bodies {
-                        Self::extract_parsed_artifact
-                    } else {
-                        Self::extract_parsed_artifact_prepared
-                    };
-                    extract(
-                        self,
+                    self.extract_parsed_artifact_prepared(
                         file_path,
                         source,
                         &parsed_source,
@@ -384,64 +341,6 @@ pub trait LanguageExtractor: Send + Sync {
                 }),
             }
         })
-    }
-}
-
-/// An extractor without the clone fingerprints of callable bodies, for a build
-/// whose reader only follows the graph.
-pub struct WithoutCloneBodies<'a>(pub &'a dyn LanguageExtractor);
-
-impl LanguageExtractor for WithoutCloneBodies<'_> {
-    fn extensions(&self) -> &[&str] {
-        self.0.extensions()
-    }
-
-    fn language_name(&self) -> &str {
-        self.0.language_name()
-    }
-
-    fn indexes_configuration(&self) -> bool {
-        self.0.indexes_configuration()
-    }
-
-    fn retained_grammar_key(&self, file_path: &str) -> String {
-        self.0.retained_grammar_key(file_path)
-    }
-
-    fn prepare_parse_source<'a>(&self, source: &'a str) -> Cow<'a, str> {
-        self.0.prepare_parse_source(source)
-    }
-
-    fn extract_parsed_artifact(
-        &self,
-        file_path: &str,
-        source: &str,
-        parsed_source: &str,
-        tree: &Tree,
-        scope: ParsedExtractionScope<'_>,
-    ) -> ParsedExtractionArtifactV1 {
-        self.extract_parsed_artifact_prepared(file_path, source, parsed_source, tree, scope)
-    }
-
-    fn extract_parsed_artifact_prepared(
-        &self,
-        file_path: &str,
-        source: &str,
-        parsed_source: &str,
-        tree: &Tree,
-        scope: ParsedExtractionScope<'_>,
-    ) -> ParsedExtractionArtifactV1 {
-        self.0
-            .extract_parsed_artifact_prepared(file_path, source, parsed_source, tree, scope)
-    }
-
-    fn extract_document(
-        &self,
-        file_path: &str,
-        source: &str,
-        _clone_bodies: bool,
-    ) -> ExtractionArtifactV1 {
-        self.0.extract_document(file_path, source, false)
     }
 }
 

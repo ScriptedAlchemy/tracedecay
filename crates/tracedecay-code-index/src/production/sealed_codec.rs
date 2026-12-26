@@ -21,16 +21,14 @@ use crate::intake::content_digest;
 use crate::lineage::LineageSymbolRecordV1;
 use crate::parallelism;
 
-use super::clone_rows::{PersistedCloneBodiesRefV1, PersistedCloneBodiesV1};
 use super::go_satisfaction::go_satisfaction;
 use super::module_resolution::ModuleImportIndexV1;
 use super::*;
 
 /// The partitioned generation manifest revision.
 ///
-/// File segments are compact (DEFLATE-compressed, clone token streams
-/// interned, chunk text stored once per file, symbol identities inside the
-/// segment), each described by its decoded size and an identity digest. They
+/// Each DEFLATE-compressed file segment stores chunk text once alongside
+/// symbol identities. Its descriptor records the decoded size and digest. Segments
 /// live in the project's `code-index-v1/`, shared by every worktree scope, and
 /// carry no scope identity. File occurrences are minted without the worktree,
 /// so identical trees in linked worktrees derive identical artifacts. Each
@@ -51,9 +49,7 @@ use super::*;
 ///
 /// Every other revision is refused through
 /// [`superseded_sealed_generation_revision`], and the generation is rebuilt
-/// from source rather than migrated. Revisions through eight also predate
-/// required clone-body source rows, so the rebuild keeps them from reading as
-/// successful empty clone evidence. Revision 23 requires the TypeScript
+/// from source rather than migrated. Revision 23 requires the TypeScript
 /// receiver facts used by both full and sparse generation resolution.
 /// Revision 24 stores all logical payloads in the two self-contained pack
 /// roles authenticated by the manifest's extent map.
@@ -62,7 +58,8 @@ use super::*;
 /// extents of any inherited pack folded to keep the pack count bounded.
 /// Revision 26 drops the sanitizer, privacy and sensitivity fields.
 /// Revision 27 drops the per-file code graph pages.
-pub const SEALED_GENERATION_FORMAT_REVISION_V1: u32 = 27;
+/// Revision 28 removes the unused function body fingerprints.
+pub const SEALED_GENERATION_FORMAT_REVISION_V1: u32 = 28;
 
 /// The typed refusal for a sealed generation this build no longer reads.
 pub fn superseded_sealed_generation_revision(revision: u32) -> CodeIndexProductionErrorV1 {
@@ -94,8 +91,7 @@ pub(super) struct PersistedFileGenerationArtifactsV1 {
 /// Every chunk's text is a span of the file's one source, and a
 /// chunk's exact terms are spans of its text, so the file stores the source
 /// its chunks cover once ([`ChunkTextBaseV1`]) and rows keep only spans. A
-/// chunk's content digest is the digest of that text and is recomputed. Clone
-/// bodies use the row form in [`super::clone_rows`].
+/// chunk's content digest is the digest of that text and is recomputed.
 ///
 /// Identities and digests are stored once. A chunk id, a symbol's file
 /// identity, and a symbol's content digest are omitted where they equal what
@@ -166,7 +162,6 @@ struct PersistedFileIndexArtifactsRefV2<'a> {
     edges: &'a [CanonicalRelationEdgeV1],
     edge_abstentions: &'a [CodeIndexEdgeAbstentionV1],
     imports: &'a [CodeIndexImportEvidenceV1],
-    clone_bodies: PersistedCloneBodiesRefV1<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     schema_evidence: Option<&'a ExtractedSchemaEvidenceV1>,
     unresolved_references: &'a [CodeIndexUnresolvedReferenceV1],
@@ -185,7 +180,6 @@ struct PersistedFileIndexArtifactsV2 {
     edges: Vec<CanonicalRelationEdgeV1>,
     edge_abstentions: Vec<CodeIndexEdgeAbstentionV1>,
     imports: Vec<CodeIndexImportEvidenceV1>,
-    clone_bodies: PersistedCloneBodiesV1,
     schema_evidence: Option<ExtractedSchemaEvidenceV1>,
     unresolved_references: Vec<CodeIndexUnresolvedReferenceV1>,
     #[serde(default)]
@@ -770,11 +764,6 @@ impl<'a> PersistedFileGenerationArtifactsRefV2<'a> {
                 edges: &artifacts.edges,
                 edge_abstentions: &artifacts.edge_abstentions,
                 imports: &artifacts.imports,
-                clone_bodies: PersistedCloneBodiesRefV1::new(
-                    authority,
-                    extraction,
-                    &clone_bodies_by_symbol_identity(artifacts),
-                )?,
                 schema_evidence: artifacts.schema_evidence.as_ref(),
                 unresolved_references: &artifacts.unresolved_references,
                 callable_arities: &artifacts.callable_arities,
@@ -783,32 +772,6 @@ impl<'a> PersistedFileGenerationArtifactsRefV2<'a> {
             },
         })
     }
-}
-
-/// Clone bodies in memory sort by symbol occurrence, which hashes the
-/// worktree's file occurrence; persisting them by symbol identity instead
-/// lets identical files in linked worktrees seal to one segment. Restore
-/// re-sorts by occurrence.
-fn clone_bodies_by_symbol_identity(
-    artifacts: &CodeFileIndexArtifactsV1,
-) -> Vec<&CodeIndexCloneBodyV1> {
-    let identities = artifacts
-        .symbols
-        .iter()
-        .map(|symbol| (&symbol.occurrence, &symbol.identity))
-        .collect::<HashMap<_, _>>();
-    let mut bodies = artifacts.clone_bodies.iter().collect::<Vec<_>>();
-    bodies.sort_by(|left, right| {
-        let (left, right) = (
-            &left.occurrence.symbol_occurrence_id,
-            &right.occurrence.symbol_occurrence_id,
-        );
-        identities
-            .get(left)
-            .cmp(&identities.get(right))
-            .then_with(|| left.cmp(right))
-    });
-    bodies
 }
 
 /// A row carries its own value only where it differs from the file default.
@@ -836,9 +799,6 @@ impl PersistedFileGenerationArtifactsV2 {
             content_digest: self.authority.content_digest,
         };
         let artifacts = self.artifacts;
-        let clone_bodies = artifacts
-            .clone_bodies
-            .expand(&authority, &self.extraction)?;
         let file = artifacts.chunks;
         let defaults = file.chunk_defaults;
         let text = ChunkTextSlicesV1::new(&file.text_ranges, &file.text)?;
@@ -1008,7 +968,6 @@ impl PersistedFileGenerationArtifactsV2 {
                 edges: artifacts.edges,
                 edge_abstentions: artifacts.edge_abstentions,
                 imports: artifacts.imports,
-                clone_bodies,
                 schema_evidence: artifacts.schema_evidence,
                 unresolved_references: artifacts.unresolved_references,
                 callable_arities: artifacts.callable_arities,

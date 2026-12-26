@@ -1098,7 +1098,8 @@ async function travel(t, id) {
           try {
             await walkTo(landing);
             await card.getByText('Linked worktree · sprout', { exact: true }).waitFor();
-            assert.equal(await card.getByRole('button').count(), 0);
+            // T3 may still offer the worktree itself, inside this project.
+            assert.equal(await into.count(), 0);
             assert.ok(calls.every(call => call.operationId !== 'project-map' || call.scope.projectId !== second.id || !call.result));
             await button('Return to square', street$).click();
           } finally {

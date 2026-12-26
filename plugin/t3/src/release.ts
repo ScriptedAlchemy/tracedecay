@@ -10,6 +10,7 @@ import {
   projectSummaryCollection, projectSummaryDomain, projectSummaryFinalization, projectSummaryTools, readEarlierTurns, readProjectSummary,
   readProjectSummarySettings, searchProjectSummaries,
 } from './lcm/projectDefinition.ts';
+import { declaredReads } from './hostReads.ts';
 import { landCollection } from './land.ts';
 import { mapCollection } from './savedMaps.ts';
 import { comparePeerActivity, comparePeerActivityTool, readActivity, threadActivityTool } from './peerActivity.ts';
@@ -19,7 +20,7 @@ import { discoverDelegationTool, readDelegationDiscovery } from './delegation/di
 import { readDelegation } from './delegation/expand.ts';
 import { readDecisions } from './decisionSearchDefinition.ts';
 import { boatChecks, decisionDomain, decisions, readImpact } from './impact.ts';
-import { generationModels, identity, openIssues, readSquad, projectRepositories, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces } from './schema.ts';
+import { generationModels, identity, openIssues, openPullRequests, readSquad, projectRepositories, projectWorktrees, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces } from './schema.ts';
 import { memoryPlanToken, memorySearchToken, summaryPlanToken, summaryReadToken } from './services.ts';
 
 export const recall = {
@@ -47,7 +48,7 @@ export const worker = projectWorker(typeof __TRACEDECAY_RESOURCES__ === 'undefin
 export function traceDecayRelease(nodeEntry: string, webEntry: string, resources: readonly FeatureProjectWorkerResource[] = []): FeaturePluginRelease {
   return {
     ...identity, ...featureHostCompatibility, format: 29,
-    evidence: { version: '3', openIssues: true, projectThreads: true },
+    evidence: { version: '3', openIssues: true, projectThreads: true, ...declaredReads },
     projectWorkers: [projectWorker(resources), landWorker],
     projectStorage: [collection, decisions, adoptionCollection.declaration, decisionFeedbackCollection,
       decisionReviewReceiptCollection, landCollection, mapCollection, factsCollection, projectSummaryCollection],
@@ -85,7 +86,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       description: 'List saved decisions for this project, optionally filtered by repository-relative path. Supply a query for ranked matches with score and decay. Ranking requires filesystem read access. Use code impact to verify citations.',
     }, discoverDelegationTool, threadActivityTool, comparePeerActivityTool, ...factTools, ...projectSummaryTools],
     operations: [
-      projectRepositories, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, boatChecks, readSquad, readImpact, readCode, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
+      projectRepositories, projectWorktrees, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, openPullRequests, boatChecks, readSquad, readImpact, readCode, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
       readActivity, comparePeerActivity, readDecisionCuration, readModelReview, generationModels,
       readAdoptedDecisions, readAdoptedSummaries, searchMemory,
       readProjectSummarySettings, searchProjectSummaries, readProjectSummary, readEarlierTurns,

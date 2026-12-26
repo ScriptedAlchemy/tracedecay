@@ -200,10 +200,7 @@ impl StaticLanguageRegistry {
             // struct-literal initialisers (never method calls or constructor-like
             // names), records restricted `pub` re-export scopes separately
             // from unrestricted exports, and resolves inherent impl methods across files of
-            // the owning type. Every language moved one revision when clone-body
-            // eligibility gained its token bound and again when it gained the
-            // pre-tokenization byte bound: one multi-megabyte literal is only
-            // a few tokens but still cannot fit a text-artifact page. Rust v11
+            // the owning type. Rust v11
             // stopped emitting the bare method name of a dotted call, so an
             // unrelated same-file callable sharing that name is no longer a
             // caller, and types `self` through the enclosing impl or trait.

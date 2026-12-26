@@ -30,11 +30,12 @@ function swallowtail() {
 const flag = swallowtail();
 flag.userData.shared = true;
 
-export function pennant(boat: T.Group, accent: string, label?: string, top = v(-0.432, 3.246, 0.268)) {
+/** A vessel that no thread claims flies undyed cloth. Its hull still shows the pull request's state. */
+export function pennant(boat: T.Group, accent: string, label?: string, top = v(-0.432, 3.246, 0.268), unowned = false) {
   const banner = group(boat, top.x, top.y - 0.29, top.z);
   banner.name = 'pennant';
   banner.rotation.y = 1.116;
-  shape(banner, flag, accent, 0, 0, 0);
+  shape(banner, flag, unowned ? '#efe2c4' : accent, 0, 0, 0);
   for (const y of [-0.22, 0.22]) {
     ironRing(banner, gold, 0.025, y, 0.01, 0.018);
     spar(banner, hemp, v(0.025, y, 0.01), v(-0.027, y + 0.015, 0), 0.007);
@@ -62,7 +63,7 @@ export function pennant(boat: T.Group, accent: string, label?: string, top = v(-
     }
     ink.computeBoundingBox();
     ink.computeVertexNormals();
-    const text = shape(banner, ink, '!#fff1bb', 0, 0, 0);
+    const text = shape(banner, ink, unowned ? '!' + shadow : '!#fff1bb', 0, 0, 0);
     text.name = 'lettering';
     text.userData.label = label;
   }
@@ -170,7 +171,7 @@ function repairPatch() {
 const patch = repairPatch();
 patch.userData.shared = true;
 
-export function boatRig(boat: T.Group, accent: string, state: BoatState, label?: string) {
+export function boatRig(boat: T.Group, accent: string, state: BoatState, label?: string, unowned = false) {
   spar(boat, oak, foot, head, 0.048).name = 'mast';
   ball(boat, gold, head.x, head.y, head.z, 0.077);
   for (const y of [0.43, 0.49, 1, 1.17, 2.635, 2.696, 3.195]) {
@@ -210,5 +211,5 @@ export function boatRig(boat: T.Group, accent: string, state: BoatState, label?:
       streamer.rotation.y = 1.58;
     }
   }
-  pennant(boat, accent, label);
+  pennant(boat, accent, label, undefined, unowned);
 }

@@ -111,7 +111,7 @@ fn test_astro_fixture() {
 }
 
 #[test]
-fn test_astro_cold_extraction_matches_prepared_traversal_with_original_clone_spans() {
+fn test_astro_cold_extraction_matches_prepared_traversal() {
     let source = "---\nconst title = \"界\";\nexport function read() { load(); }\n---\n<h1>界 { other(); }</h1>\n";
     let extractor = AstroExtractor;
     let cold = extractor.extract_artifact("page.astro", source);
@@ -124,7 +124,7 @@ fn test_astro_cold_extraction_matches_prepared_traversal_with_original_clone_spa
     let prepared_source = extractor.prepare_parse_source(source);
     let tree = TypeScriptExtractor::parse_source(&prepared_source, "astro").unwrap();
     let prepared = extractor
-        .extract_parsed_artifact(
+        .extract_parsed_artifact_prepared(
             "page.astro",
             source,
             &prepared_source,
@@ -143,19 +143,4 @@ fn test_astro_cold_extraction_matches_prepared_traversal_with_original_clone_spa
     );
     assert_eq!(cold.result.edges, prepared.result.edges);
     assert_eq!(cold.result.unresolved_refs, prepared.result.unresolved_refs);
-    assert_eq!(cold.clone_bodies, prepared.clone_bodies);
-
-    // The clone body binds to the original file's bytes, past multibyte text
-    // that the mask replaced byte-for-byte.
-    let body = cold.clone_bodies.first().expect("clone body for read");
-    let start = source.find("{ load(); }").unwrap();
-    assert_eq!(
-        (
-            body.body_span.start_byte as usize,
-            body.body_span.end_byte as usize
-        ),
-        (start, start + "{ load(); }".len())
-    );
-    assert_eq!(body.language, "typescript");
-    assert_eq!(body.logical_path, "page.astro");
 }
