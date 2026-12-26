@@ -446,11 +446,8 @@ jobs:
             exit 0
           fi
           bazel test --config=ci --test_output=errors \
-            --test_env=PARTITIONED_CODEC_BENCH_REPLICAS=1 \
-            --test_env=PARTITIONED_CODEC_BENCH_WARMUPS=1 \
-            --test_env=PARTITIONED_CODEC_BENCH_MEASURED=1 \
             //crates/tracedecay-code-index:code_index_chunks \
-            //crates/tracedecay-code-index:partitioned_codec
+            //crates/tracedecay-code-index:index_build
 
       - name: Upload failed test diagnostics
         if: failure()

@@ -1,7 +1,6 @@
 //! Sparse publication must preserve the cold graph and exact chunk delta,
 //! including callers whose source did not change when a target was re-keyed.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
@@ -9,18 +8,18 @@ use tracedecay_code_index::{
     chunks::content_digest,
     incremental::plan_chunk_increment,
     production::{
-        CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexProductionErrorV1,
-        CodeIndexProductionOwnerV1, CodeIndexPublishedGenerationV1, MemorySealedPublicationStoreV1,
+        CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexProductionOwnerV1,
+        CodeIndexPublishedGenerationV1,
     },
 };
 use tracedecay_domain::{
-    CodeSnapshotFileV1, FileOccurrenceId, LanguageId, ManifestDigest, RelationEdgeKindV1,
+    CodeSnapshotFileV1, FileOccurrenceId, LanguageId, RelationEdgeKindV1,
     SnapshotFileDispositionV1, SymbolOccurrenceId,
 };
 
 use crate::{
     production_orchestration::{ActiveControl, config, request_with_source},
-    support::{PartitionedSealV1, cold_generation, id, reseal_manifest},
+    support::id,
 };
 
 fn tree_request(util: &str, sealed_at: i64, phase: &str) -> CodeIndexBuildRequestV1 {
@@ -123,61 +122,23 @@ fn assert_unrelated_calls(generation: &CodeIndexPublishedGenerationV1) {
 }
 
 #[test]
-fn comment_successor_skips_unrelated_evidence_and_publishes_the_cold_chunk_delta() {
+fn comment_successor_publishes_the_cold_chunk_delta() {
     let util = (0..8)
         .map(|n| {
             format!("pub struct Kind{n};\nimpl Kind{n} {{ pub fn new() -> Self {{ Kind{n} }} }}\n")
         })
         .collect::<String>()
         + "pub fn helper() -> u32 { 1 }\npub fn extra() -> u32 { 2 }\n";
-    let store = MemorySealedPublicationStoreV1::default();
-    let mut owner = CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("owner");
-    let before_request = tree_request(&util, 1_100_000, "before");
+    let owner = CodeIndexProductionOwnerV1::new(config()).unwrap();
     let parent = owner
-        .build_and_publish(before_request.clone(), &ActiveControl)
-        .expect("parent publishes");
-    assert!(parent.cold_reason().is_some());
-    // Descriptor presence alone does not prove a resolved call. Establish
-    // the four actual unrelated edges before taking the read baselines.
-    let before = cold_generation(&parent);
-    assert_unrelated_calls(&before);
-    let envelope: serde_json::Value =
-        serde_json::from_slice(parent.manifest_bytes()).expect("sealed manifest envelope");
-    let segment_digest = |kind: &str, path: &str| {
-        let key = before_request
-            .snapshot
-            .files
-            .iter()
-            .position(|file| file.logical_path == path)
-            .expect("fixture path");
-        let key = u64::try_from(key).expect("file key fits u64");
-        let descriptor = envelope["generation"][kind]
-            .as_array()
-            .expect("segment descriptors")
-            .iter()
-            .find(|descriptor| descriptor["file_key"].as_u64() == Some(key))
-            .unwrap_or_else(|| panic!("{path} must have a sealed {kind} descriptor"));
-        serde_json::from_value::<ManifestDigest>(descriptor["segment_digest"].clone())
-            .expect("segment digest")
-    };
-    let unrelated = (0..4)
-        .map(|n| segment_digest("file_evidence", &format!("src/caller{n}.rs")))
-        .map(|digest| {
-            let reads = store.segment_reads(&digest);
-            (digest, reads)
-        })
-        .collect::<Vec<_>>();
-    let unrelated_files = (0..4)
-        .map(|n| format!("src/caller{n}.rs"))
-        .chain(["src/other.rs".to_owned()])
-        .map(|path| {
-            let digest = segment_digest("file_segments", &path);
-            let reads = store.segment_reads(&digest);
-            (path, digest, reads)
-        })
-        .collect::<Vec<_>>();
-    let dependent = segment_digest("file_evidence", "src/consumer.rs");
-    let dependent_reads = store.segment_reads(&dependent);
+        .build(
+            tree_request(&util, 1_100_000, "before"),
+            None,
+            &ActiveControl,
+        )
+        .unwrap();
+    let before = &parent;
+    assert_unrelated_calls(before);
     let edited = format!("{util}// comment only\n");
     let cold_request = tree_request(&edited, 1_200_000, "after");
     let mut sparse_request = cold_request.clone();
@@ -195,66 +156,12 @@ fn comment_successor_skips_unrelated_evidence_and_publishes_the_cold_chunk_delta
     assert_eq!(sparse_request.captured_files.len(), 1);
     sparse_request.changed_files = ["src/util.rs".to_owned()].into_iter().collect();
     let sparse = owner
-        .build_and_publish(sparse_request, &ActiveControl)
+        .build(sparse_request, Some(before), &ActiveControl)
         .expect("sparse successor publishes without recapturing callers");
-    assert_eq!(sparse.cold_reason(), None);
 
-    // Observe reads before restoring either result, not on a second build.
-    for (digest, reads) in unrelated {
-        assert_eq!(store.segment_reads(&digest), reads, "unrelated evidence");
-    }
-    for (path, digest, reads) in unrelated_files {
-        assert_eq!(store.segment_reads(&digest), reads, "unrelated file {path}");
-    }
-    assert!(store.segment_reads(&dependent) > dependent_reads);
-
-    // Check the same measured publication before either result is restored.
-    let successor_envelope: serde_json::Value =
-        serde_json::from_slice(sparse.manifest_bytes()).expect("successor manifest");
-    let segments = |envelope: &serde_json::Value| {
-        ["file_segments", "file_evidence"]
-            .into_iter()
-            .flat_map(|kind| {
-                envelope["generation"][kind]
-                    .as_array()
-                    .expect("segment descriptors")
-                    .iter()
-                    .map(move |row| {
-                        let key = row["file_key"].as_u64().expect("file key") as usize;
-                        ((kind, key), row["segment_digest"].clone())
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect::<BTreeMap<_, _>>()
-    };
-    let (parent_segments, successor_segments) =
-        (segments(&envelope), segments(&successor_envelope));
-    assert!(
-        parent_segments
-            .keys()
-            .all(|key| successor_segments.contains_key(key))
-    );
-    let changed = successor_segments
-        .iter()
-        .filter(|(key, digest)| parent_segments.get(key) != Some(*digest))
-        .map(|((_, key), _)| before_request.snapshot.files[*key].logical_path.as_str())
-        .collect::<BTreeSet<_>>();
-    assert_eq!(
-        changed,
-        BTreeSet::from(["src/util.rs"]),
-        "callers name their target by path, so only the edited file reseals"
-    );
-
-    let mut cold_owner =
-        CodeIndexProductionOwnerV1::new(config(), MemorySealedPublicationStoreV1::default())
-            .expect("cold owner");
-    let cold = cold_owner
-        .build_and_publish(cold_request, &ActiveControl)
-        .expect("cold successor publishes");
-    assert!(cold.cold_reason().is_some());
-    let after = cold_generation(&sparse);
-    let expected = cold_generation(&cold);
-    assert_unrelated_calls(&after);
+    let after = &sparse;
+    let expected = owner.build(cold_request, None, &ActiveControl).unwrap();
+    assert_unrelated_calls(after);
     let expected_delta = plan_chunk_increment(Some(before.chunks()), expected.chunks())
         .expect("cold chunks define the complete expected delta");
     assert!(!expected_delta.added_or_changed.is_empty());
@@ -297,19 +204,19 @@ fn comment_successor_skips_unrelated_evidence_and_publishes_the_cold_chunk_delta
             .map(|chunk| (chunk.id.clone(), chunk.content_digest.clone()))
             .collect::<Vec<_>>()
     };
-    assert_eq!(corpus(&after), corpus(&expected));
+    assert_eq!(corpus(after), corpus(&expected));
     assert_eq!(after.edges(), expected.edges());
 
-    let old_helper = symbol(&before, "src/util.rs::helper");
-    let helper = symbol(&after, "src/util.rs::helper");
-    let old_other = symbol(&before, "src/util.rs::extra");
-    let other = symbol(&after, "src/util.rs::extra");
-    let run = symbol(&after, "src/consumer.rs::run");
-    let sibling = symbol(&after, "src/sibling.rs::second_caller");
+    let old_helper = symbol(before, "src/util.rs::helper");
+    let helper = symbol(after, "src/util.rs::helper");
+    let old_other = symbol(before, "src/util.rs::extra");
+    let other = symbol(after, "src/util.rs::extra");
+    let run = symbol(after, "src/consumer.rs::run");
+    let sibling = symbol(after, "src/sibling.rs::second_caller");
     assert_ne!(old_helper, helper, "comment edit re-keys its target");
     assert_ne!(old_other, other);
-    assert_eq!(run, symbol(&before, "src/consumer.rs::run"));
-    assert_eq!(sibling, symbol(&before, "src/sibling.rs::second_caller"));
+    assert_eq!(run, symbol(before, "src/consumer.rs::run"));
+    assert_eq!(sibling, symbol(before, "src/sibling.rs::second_caller"));
     for (from, to) in [(&run, &helper), (&run, &other), (&sibling, &helper)] {
         assert_eq!(
             after
@@ -345,49 +252,4 @@ fn comment_successor_skips_unrelated_evidence_and_publishes_the_cold_chunk_delta
         2,
         "untouched caller fan-out survives repointing"
     );
-}
-
-#[test]
-fn sealed_evidence_refuses_a_resealed_false_negative_target_filter() {
-    let util = "pub fn helper() -> u32 { 1 }\npub fn extra() -> u32 { 2 }\n";
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), MemorySealedPublicationStoreV1::default())
-            .expect("owner");
-    let published = owner
-        .build_and_publish(tree_request(util, 1_100_000, "filter"), &ActiveControl)
-        .expect("generation publishes");
-    let generation = cold_generation(&published);
-    assert_unrelated_calls(&generation);
-    let seal = PartitionedSealV1::of(&generation);
-    let mut envelope = seal.envelope();
-    let descriptor = envelope["generation"]["file_evidence"]
-        .as_array_mut()
-        .expect("evidence descriptors")
-        .iter_mut()
-        .find(|descriptor| {
-            descriptor["target_filter"]
-                .as_array()
-                .expect("target filter words")
-                .iter()
-                .any(|word| word.as_u64().expect("target filter word") != 0)
-        })
-        .expect("real cross-file evidence must have a nonempty target filter");
-    descriptor["target_filter"] = serde_json::json!([0_u64, 0_u64, 0_u64, 0_u64]);
-    // Recompute the outer digest so this reaches semantic descriptor checking,
-    // not an unrelated manifest authentication failure. Segment bytes stay intact.
-    let tampered = reseal_manifest(envelope);
-    CodeIndexPublishedGenerationV1::partitioned_text_metadata(&tampered)
-        .expect("resealed metadata is structurally valid");
-    let error = seal
-        .restore(&tampered)
-        .expect_err("a false-negative target filter must not restore");
-    assert!(
-        matches!(
-            &error,
-            CodeIndexProductionErrorV1::Contract(message)
-                if message == "sealed file evidence does not match its descriptor"
-        ),
-        "unexpected evidence refusal: {error}"
-    );
-    assert_eq!(seal.restored().edges(), generation.edges());
 }

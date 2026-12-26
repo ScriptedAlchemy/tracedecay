@@ -38,26 +38,6 @@ pub(super) fn receiver_at<'a>(
     matches.next().is_none().then_some(receiver)
 }
 
-pub(super) fn receiver_name(receiver: &TypeScriptReceiverV1) -> &str {
-    match receiver {
-        TypeScriptReceiverV1::Named { name, .. }
-        | TypeScriptReceiverV1::AwaitedFactory { name } => name,
-    }
-}
-
-/// Additional lookup inputs beyond the spelling of `value.member`.
-pub(super) fn referenced_type_names(
-    file: &dyn ResolutionFileFactsV1,
-) -> impl Iterator<Item = &str> {
-    file.typescript_types()
-        .iter()
-        .filter_map(|row| match &row.row {
-            TypeScriptTypeRowV1::ReceiverCall { receiver, .. } => Some(receiver_name(receiver)),
-            TypeScriptTypeRowV1::CallableReturn { name, .. } => Some(name.as_str()),
-            TypeScriptTypeRowV1::InstanceMethod => None,
-        })
-}
-
 fn module_symbol<T: ResolutionFileV1>(
     files: &[T],
     by_name: &dyn SymbolsByNameV1,

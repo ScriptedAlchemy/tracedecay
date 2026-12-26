@@ -22,10 +22,9 @@ use tracedecay_domain::{
 
 use crate::{
     production_orchestration::{
-        ActiveControl, SPARSE_FILLERS, SharedPublicationStore, applying_owner, config,
-        request_with_source,
+        ActiveControl, SPARSE_FILLERS, applying_owner, config, request_with_source,
     },
-    support::{cold_generation, file_dependents, id, unbound_calls_naming},
+    support::{file_dependents, id, unbound_calls_naming},
 };
 
 const FIXTURE_ROOT: &str = "../tracedecay-code-extraction/fixtures/cross-file-calls";
@@ -248,10 +247,11 @@ fn language_for(path: &str) -> &'static str {
 pub(crate) fn publish_fixture_tree(root: &Path, tag: &str) -> Arc<CodeIndexPublishedGenerationV1> {
     let files = fixture_files(root);
     let changed = files.iter().map(|(path, _)| path.clone()).collect();
-    cold_generation(
-        &applying_owner()
-            .build_and_publish(
+    Arc::new(
+        applying_owner()
+            .build(
                 fixture_tree_request(tag, 1, &files, &changed),
+                None,
                 &ActiveControl,
             )
             .expect("fixture generation publishes"),
@@ -485,12 +485,15 @@ fn ruby_constant_calls_bind_through_each_callers_lexical_module() {
     let tag = "ruby-lexical-scopes";
     let mut files = fixture_files(&Path::new(FIXTURE_ROOT).join("../ruby-lexical-scopes"));
     files.extend(SPARSE_FILLERS.map(|(_, path, source)| (path.to_owned(), source.to_owned())));
-    let store = SharedPublicationStore::default();
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner");
+
+    let owner = CodeIndexProductionOwnerV1::new(config()).expect("production owner");
     let every = files.iter().map(|(path, _)| path.clone()).collect();
     let full = owner
-        .build_and_publish(fixture_tree_request(tag, 1, &files, &every), &ActiveControl)
+        .build(
+            fixture_tree_request(tag, 1, &files, &every),
+            None,
+            &ActiveControl,
+        )
         .expect("full build publishes");
     let edited = files
         .iter_mut()
@@ -499,14 +502,18 @@ fn ruby_constant_calls_bind_through_each_callers_lexical_module() {
     edited.1.insert_str(0, "\n\n");
     let changed = BTreeSet::from([edited.0.clone()]);
     let edit = owner
-        .build_and_publish(
+        .build(
             fixture_tree_request(tag, 2, &files, &changed),
+            Some(&full),
             &ActiveControl,
         )
         .expect("edit publishes");
-    assert_eq!(edit.cold_reason(), None, "the edit seals over its parent");
+    assert_eq!(
+        edit.projection().request().changes.from_generation.as_ref(),
+        Some(&full.manifest().generation_id)
+    );
     let bindings = [full, edit].map(|published| {
-        let generation = store.generation(&published);
+        let generation = Arc::new(published);
         let graph = CallGraphV1 {
             generation,
             roles: BTreeMap::from([
@@ -697,10 +704,11 @@ fn bare_calls_never_bind_methods() {
     ] {
         let files = [(path.to_owned(), source.to_owned())];
         let changed = BTreeSet::from([path.to_owned()]);
-        let generation = cold_generation(
-            &applying_owner()
-                .build_and_publish(
+        let generation = Arc::new(
+            applying_owner()
+                .build(
                     fixture_tree_request("bare-method", 1, &files, &changed),
+                    None,
                     &ActiveControl,
                 )
                 .expect("generation publishes"),
@@ -759,10 +767,11 @@ fn python_function_scope_bindings_hide_the_module_function() {
     ]
     .map(|(path, source)| (path.to_owned(), source.to_owned()));
     let changed = files.iter().map(|(path, _)| path.clone()).collect();
-    let generation = cold_generation(
-        &applying_owner()
-            .build_and_publish(
+    let generation = Arc::new(
+        applying_owner()
+            .build(
                 fixture_tree_request("calls-python-scope", 1, &files, &changed),
+                None,
                 &ActiveControl,
             )
             .expect("fixture generation publishes"),
@@ -853,10 +862,11 @@ fn local_function_calls_publish_edges_from_the_enclosing_function() {
     ] {
         let files = [(path.to_owned(), source.to_owned())];
         let changed = BTreeSet::from([path.to_owned()]);
-        let generation = cold_generation(
-            &applying_owner()
-                .build_and_publish(
+        let generation = Arc::new(
+            applying_owner()
+                .build(
                     fixture_tree_request("local-function", 1, &files, &changed),
+                    None,
                     &ActiveControl,
                 )
                 .expect("generation publishes"),

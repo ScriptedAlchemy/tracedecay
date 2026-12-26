@@ -82,17 +82,6 @@ impl IgnoredSourceRosterV1 {
         Ok(roster)
     }
 
-    pub(super) fn restore(
-        snapshot: &CodeSnapshotV1,
-        repository_parse_identity: &CodeIndexRepositoryParseIdentityV1,
-        admissions: Vec<CodeIndexIgnoredSourceAdmissionV1>,
-        digest: ManifestDigest,
-    ) -> Result<Self, CodeIndexProductionErrorV1> {
-        let roster = Self { admissions, digest };
-        roster.validate(snapshot, repository_parse_identity)?;
-        Ok(roster)
-    }
-
     pub(super) fn validate(
         &self,
         snapshot: &CodeSnapshotV1,
@@ -118,10 +107,6 @@ impl IgnoredSourceRosterV1 {
 
     pub(super) fn admissions(&self) -> &[CodeIndexIgnoredSourceAdmissionV1] {
         &self.admissions
-    }
-
-    pub(super) fn digest(&self) -> &ManifestDigest {
-        &self.digest
     }
 
     fn validate_membership(

@@ -1,12 +1,10 @@
 use std::{collections::BTreeSet, sync::Arc};
 
-use serde_json::Value;
 use tracedecay_code_extraction::{ImportModuleKindV1, ImportNamespaceV1};
 use tracedecay_code_index::{
     chunks::{CodeIndexImportEvidenceV1, content_digest},
     production::{
-        CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexProductionErrorV1,
-        CodeIndexPublishedGenerationV1, SEALED_GENERATION_FORMAT_REVISION_V1,
+        CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexPublishedGenerationV1,
     },
 };
 use tracedecay_domain::{
@@ -16,7 +14,7 @@ use tracedecay_domain::{
 
 use crate::{
     production_orchestration::{ActiveControl, applying_owner, request_with_source},
-    support::{PartitionedSealV1, cold_generation, id, unbound_calls_naming},
+    support::{id, unbound_calls_naming},
 };
 
 const FIRST_SOURCE: &str = concat!(
@@ -69,10 +67,10 @@ fn import_request() -> CodeIndexBuildRequestV1 {
 }
 
 fn published_import_generation() -> Arc<CodeIndexPublishedGenerationV1> {
-    let mut owner = applying_owner();
-    cold_generation(
-        &owner
-            .build_and_publish(import_request(), &ActiveControl)
+    let owner = applying_owner();
+    Arc::new(
+        owner
+            .build(import_request(), None, &ActiveControl)
             .expect("parser-backed import generation publishes"),
     )
 }
@@ -125,9 +123,9 @@ fn published_workspace(
         .validate()
         .expect("workspace snapshot is canonical");
 
-    cold_generation(
-        &applying_owner()
-            .build_and_publish(request, &ActiveControl)
+    Arc::new(
+        applying_owner()
+            .build(request, None, &ActiveControl)
             .expect("workspace generation publishes"),
     )
 }
@@ -1283,26 +1281,6 @@ fn rust_parent_glob_does_not_override_a_local_type_binding() {
     );
 }
 
-fn import_rows_mut(file: &mut Value) -> &mut Vec<Value> {
-    file["artifacts"]["imports"]
-        .as_array_mut()
-        .expect("sealed file imports")
-}
-
-/// Tamper the first file's sealed import rows, re-address the segment, and
-/// reseal the manifest, so the refusal comes from the restored file payload.
-fn tampered_import_payload_error(
-    sealed: &PartitionedSealV1,
-    mutation: &str,
-    mutate: impl FnOnce(&mut Vec<Value>),
-) -> CodeIndexProductionErrorV1 {
-    let tampered = sealed.with_tampered_file_segment(0, |file| mutate(import_rows_mut(file)));
-    match tampered.restore(&tampered.manifest) {
-        Ok(_) => panic!("{mutation} restored after the segment and manifest were re-addressed"),
-        Err(error) => error,
-    }
-}
-
 fn file_imports(generation: &CodeIndexPublishedGenerationV1) -> Vec<CodeIndexImportEvidenceV1> {
     generation
         .imports()
@@ -1365,25 +1343,6 @@ fn file_import_artifacts_require_nondefault_canonical_rows() {
             ),
         ]
     );
-
-    let sealed = PartitionedSealV1::of(&generation);
-    let missing = sealed.with_tampered_file_segment(0, |file| {
-        assert!(
-            file["artifacts"]
-                .as_object_mut()
-                .expect("file artifact object")
-                .remove("imports")
-                .is_some(),
-            "the sealed artifact must carry its required imports field"
-        );
-    });
-    let error = missing
-        .restore(&missing.manifest)
-        .expect_err("imports must be a required field without a serde default");
-    assert!(
-        error.to_string().contains("missing field `imports`"),
-        "unexpected missing-imports error: {error}"
-    );
 }
 
 #[test]
@@ -1434,92 +1393,6 @@ fn raw_use_and_imported_bindings_never_become_canonical_symbols() {
     }));
 }
 
-#[test]
-fn sealed_import_generation_round_trips_to_identical_bytes() {
-    let first = published_import_generation();
-    let first_sealed = PartitionedSealV1::of(&first);
-    let second_sealed = PartitionedSealV1::of(&published_import_generation());
-    assert_eq!(first_sealed.manifest, second_sealed.manifest);
-    assert_eq!(first_sealed.segments, second_sealed.segments);
-
-    assert_eq!(
-        first_sealed.envelope()["generation"]["format_revision"],
-        SEALED_GENERATION_FORMAT_REVISION_V1
-    );
-    let restored = first_sealed.restored();
-    assert_eq!(restored.imports(), first.imports());
-    assert_eq!(
-        PartitionedSealV1::of(&restored).manifest,
-        first_sealed.manifest
-    );
-}
-
-#[test]
-fn sealed_import_generation_rejects_semantic_tampering_after_segment_readdress() {
-    let sealed = PartitionedSealV1::of(&published_import_generation());
-    sealed.restored();
-    assert!(
-        sealed.file_segment_payload(0)["artifacts"]
-            .get("import_rows_digest")
-            .is_none(),
-        "sealed file artifacts must not contain a recomputable self-digest authority"
-    );
-
-    let error = tampered_import_payload_error(&sealed, "binding-name tamper", |rows| {
-        rows[0]["imported_name"] = Value::String("Forged".to_owned());
-    });
-    assert!(
-        matches!(
-            &error,
-            CodeIndexProductionErrorV1::Chunk(
-                tracedecay_code_index::chunks::ChunkingFailureV1::NonCanonicalIdentity(cause)
-            ) if cause.reason_code()
-                == tracedecay_code_index::noncanonical::NonCanonicalReasonCodeV1::ImportAuthorityMismatch
-        ),
-        "semantic tamper reached the wrong authority rejection: {error:?}"
-    );
-}
-
-#[test]
-fn sealed_import_generation_rejects_reorder_and_duplicate_after_segment_readdress() {
-    let sealed = PartitionedSealV1::of(&published_import_generation());
-    sealed.restored();
-
-    tampered_import_payload_error(&sealed, "row reorder", |rows| rows.swap(0, 1));
-    tampered_import_payload_error(&sealed, "duplicate row", |rows| {
-        let duplicate = rows[0].clone();
-        rows.insert(1, duplicate);
-    });
-}
-
-#[test]
-fn sealed_import_generation_rejects_wrong_file_path_and_span_after_segment_readdress() {
-    let sealed = PartitionedSealV1::of(&published_import_generation());
-    sealed.restored();
-
-    tampered_import_payload_error(&sealed, "foreign file occurrence", |rows| {
-        for row in rows {
-            row["file_occurrence_id"] = Value::String("file.foreign".to_owned());
-        }
-    });
-    tampered_import_payload_error(&sealed, "foreign logical path", |rows| {
-        for row in rows {
-            row["logical_path"] = Value::String("src/foreign.ts".to_owned());
-        }
-    });
-    tampered_import_payload_error(&sealed, "empty source span", |rows| {
-        let start = rows[0]["span"]["start_byte"].clone();
-        rows[0]["span"]["end_byte"] = start;
-    });
-    tampered_import_payload_error(&sealed, "out-of-bounds source span", |rows| {
-        rows[0]["span"]["end_byte"] = Value::from(FIRST_SOURCE.len() as u64 + 1);
-    });
-}
-
-/// starship@cc825b00 `src/modules/mod.rs::handle`: `container::module` has one
-/// `#[cfg]` variant per target, and `status::module` goes through the file's
-/// own `mod status;` although `status` is also a blocklisted std name and a
-/// second `status` module exists under `configs`.
 #[test]
 fn rust_calls_bind_every_cfg_variant_and_declared_modules_named_like_std() {
     let generation = published_rust_workspace(&[

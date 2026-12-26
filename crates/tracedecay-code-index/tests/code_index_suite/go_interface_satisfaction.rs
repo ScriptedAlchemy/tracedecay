@@ -13,8 +13,8 @@ use tracedecay_domain::{RelationEdgeKindV1, SymbolOccurrenceId};
 
 use crate::{
     cross_file_import_calls::{fixture_files, fixture_tree_request, publish_fixture_tree},
-    production_orchestration::{ActiveControl, SharedPublicationStore, config},
-    support::{PartitionedSealV1, cold_generation, unbound_calls_naming},
+    production_orchestration::{ActiveControl, config},
+    support::unbound_calls_naming,
 };
 
 const FIXTURE_ROOT: &str = "../tracedecay-code-extraction/fixtures/go-satisfaction";
@@ -78,16 +78,13 @@ fn increment(
     Arc<CodeIndexPublishedGenerationV1>,
     Arc<CodeIndexPublishedGenerationV1>,
 ) {
-    let owner = |store: &SharedPublicationStore| {
-        CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("production owner")
-    };
     let paths = |files: &[(String, String)]| files.iter().map(|(path, _)| path.clone()).collect();
     let mut files = fixture_files(Path::new(FIXTURE_ROOT));
-    let store = SharedPublicationStore::default();
-    let mut incremental = owner(&store);
-    incremental
-        .build_and_publish(
+    let incremental = CodeIndexProductionOwnerV1::new(config()).unwrap();
+    let parent = incremental
+        .build(
             fixture_tree_request(tag, 1, &files, &paths(&files)),
+            None,
             &ActiveControl,
         )
         .expect("parent publishes");
@@ -99,18 +96,21 @@ fn increment(
         }
         changed.insert((*path).to_owned());
     }
-    let child = store.generation(
-        &incremental
-            .build_and_publish(
+    let child = Arc::new(
+        incremental
+            .build(
                 fixture_tree_request(tag, 2, &files, &changed),
+                Some(&parent),
                 &ActiveControl,
             )
             .expect("increment publishes"),
     );
-    let cold = cold_generation(
-        &owner(&SharedPublicationStore::default())
-            .build_and_publish(
+    let cold = Arc::new(
+        CodeIndexProductionOwnerV1::new(config())
+            .unwrap()
+            .build(
                 fixture_tree_request(&format!("{tag}-cold"), 1, &files, &paths(&files)),
+                None,
                 &ActiveControl,
             )
             .expect("cold tree publishes"),
@@ -225,16 +225,6 @@ fn go_increment_without_go_edits_carries_satisfaction_forward() {
     assert_eq!(edges, implements(&cold));
     assert!(undecided(&child, "io/reader.go::Rows"));
     assert!(undecided(&child, "gen/gen.go::Box"));
-}
-
-#[test]
-fn go_satisfaction_survives_sealed_restore() {
-    let generation = published();
-    let sealed = PartitionedSealV1::of(&generation);
-    let restored = sealed.restored();
-    assert_eq!(implements(&restored), implements(&generation));
-    assert!(undecided(&restored, "io/reader.go::Rows"));
-    assert_eq!(PartitionedSealV1::of(&restored).manifest, sealed.manifest);
 }
 
 #[test]

@@ -93,7 +93,7 @@ TEST_DATA = {
         "benchmark_data/query-code-index/workload-v1.json",
         "//tests:fixtures",
     ],
-    ("tracedecay-code-index", "partitioned_codec"): [
+    ("tracedecay-code-index", "index_build"): [
         "benchmark_data/index-bench/corpus/",
     ],
 }

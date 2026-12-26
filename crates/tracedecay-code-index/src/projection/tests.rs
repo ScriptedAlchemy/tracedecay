@@ -156,11 +156,6 @@ fn source_edit_receipt_authenticates_reuse_without_per_chunk_rows() {
     let handoff = project_for_publication(request.clone()).expect("publication prepared");
     let receipt = expanded_receipt(&handoff);
     assert_eq!(receipt, expected);
-    assert_eq!(
-        ProjectionPublicationHandoffV1::restore(request.clone(), receipt.clone())
-            .expect("durable handoff restores"),
-        handoff
-    );
 
     assert_eq!(receipt.reused_count, 1);
     assert_eq!(receipt.receipts.len(), 1);
@@ -169,7 +164,7 @@ fn source_edit_receipt_authenticates_reuse_without_per_chunk_rows() {
 }
 
 #[test]
-fn invalid_or_failed_receipts_cannot_restore_a_publication_handoff() {
+fn invalid_or_failed_receipts_cannot_activate() {
     let request = request();
     let valid = build_batch_receipt(&request, &decisions()).expect("receipt builds");
 
@@ -179,7 +174,7 @@ fn invalid_or_failed_receipts_cannot_restore_a_publication_handoff() {
         ..projection_key()
     };
     assert_eq!(
-        ProjectionPublicationHandoffV1::restore(request.clone(), wrong_key),
+        verify_batch_receipt(&request, &wrong_key).map_err(ProjectionPublicationErrorV1::from),
         Err(ProjectionPublicationErrorV1::Receipt(
             ProjectionReceiptErrorV1::WrongProjectionKey
         ))
@@ -193,21 +188,18 @@ fn invalid_or_failed_receipts_cannot_restore_a_publication_handoff() {
     let failed =
         build_batch_receipt(&request, &failed_decisions).expect("failed receipt is inspectable");
     verify_batch_receipt(&request, &failed).expect("failed receipt remains valid evidence");
-    assert_eq!(
-        ProjectionPublicationHandoffV1::restore(request, failed),
-        Err(ProjectionPublicationErrorV1::NotActivatable)
-    );
+    assert!(!super::batch_can_activate(&failed));
 }
 
 /// Restored evidence must authenticate its own publication seal.
 #[test]
-fn restored_receipt_with_a_tampered_publication_seal_is_rejected() {
+fn receipt_with_a_tampered_publication_seal_is_rejected() {
     let request = request();
     let mut tampered = build_batch_receipt(&request, &decisions()).expect("receipt builds");
     tampered.publication_digest = digest::<ManifestDigest>('9');
 
     assert_eq!(
-        ProjectionPublicationHandoffV1::restore(request, tampered),
+        verify_batch_receipt(&request, &tampered).map_err(ProjectionPublicationErrorV1::from),
         Err(ProjectionPublicationErrorV1::Receipt(
             ProjectionReceiptErrorV1::DigestMismatch
         ))
@@ -216,13 +208,13 @@ fn restored_receipt_with_a_tampered_publication_seal_is_rejected() {
 
 /// Restored evidence must bind the exact publication request.
 #[test]
-fn restored_receipt_with_a_foreign_request_digest_is_rejected() {
+fn receipt_with_a_foreign_request_digest_is_rejected() {
     let request = request();
     let mut tampered = build_batch_receipt(&request, &decisions()).expect("receipt builds");
     tampered.request_digest = digest::<ManifestDigest>('9');
 
     assert_eq!(
-        ProjectionPublicationHandoffV1::restore(request, tampered),
+        verify_batch_receipt(&request, &tampered).map_err(ProjectionPublicationErrorV1::from),
         Err(ProjectionPublicationErrorV1::Receipt(
             ProjectionReceiptErrorV1::DigestMismatch
         ))
@@ -350,34 +342,9 @@ fn replay_and_expanded_evidence_preserve_canonical_golden_digests() {
         serde_json::to_vec(&handoff.receipt_rows()).expect("serialize replay"),
         serde_json::to_vec(&expanded.receipts).expect("serialize expanded rows"),
     );
-    assert!(handoff.output_overrides().is_empty());
-    assert_eq!(handoff.output_override_capacity(), 0);
-    let restored = ProjectionPublicationHandoffV1::restore(handoff.request().clone(), expanded)
-        .expect("restore default rows");
-    assert!(restored.output_overrides().is_empty());
-    assert_eq!(restored.output_override_capacity(), 0);
 }
-
 #[test]
-fn restored_nondefault_outputs_replay_without_normalizing_the_publication() {
-    let request = request();
-    let mut decisions = decisions();
-    decisions[0].output_digest = Some(digest('f'));
-    let expanded = build_batch_receipt(&request, &decisions).expect("independent output");
-    let restored = ProjectionPublicationHandoffV1::restore(request, expanded.clone())
-        .expect("valid output restores");
-    assert_eq!(restored.output_overrides(), &[(0, digest('f'))]);
-    assert_eq!(expanded_receipt(&restored), expanded);
-    assert_eq!(
-        serde_json::to_vec(&restored.receipt_rows()).expect("restored replay"),
-        serde_json::to_vec(&expanded.receipts).expect("expanded replay"),
-    );
-    verify_batch_receipt(restored.request(), &expanded_receipt(&restored))
-        .expect("restore remains verified");
-}
-
-#[test]
-fn restored_evidence_rejects_row_coverage_order_and_identity_corruption() {
+fn receipt_evidence_rejects_row_coverage_order_and_identity_corruption() {
     let mut changes = changeset();
     changes.deleted.push(ChangedCodeChunkV1 {
         chunk_id: chunk("deleted"),
@@ -394,7 +361,7 @@ fn restored_evidence_rejects_row_coverage_order_and_identity_corruption() {
         receipt.publication_digest =
             tracedecay_domain::projection_batch_publication_digest(&receipt)
                 .expect("canonical digest");
-        ProjectionPublicationHandoffV1::restore(request.clone(), receipt)
+        verify_batch_receipt(&request, &receipt).map_err(ProjectionPublicationErrorV1::from)
     };
     let mut missing = valid.clone();
     missing.receipts.remove(0);
@@ -480,10 +447,8 @@ fn restored_evidence_rejects_row_coverage_order_and_identity_corruption() {
     skipped.receipts[0].outcome = ProjectionOutcomeV1::Skipped {
         reason: "not projected".to_owned(),
     };
-    assert_eq!(
-        restore(skipped),
-        Err(ProjectionPublicationErrorV1::NotActivatable)
-    );
+    assert!(!super::batch_can_activate(&skipped));
+    restore(skipped).expect("a skipped receipt is valid evidence");
 }
 
 #[test]

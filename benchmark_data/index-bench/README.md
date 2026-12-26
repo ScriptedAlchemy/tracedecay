@@ -1,17 +1,12 @@
-# Generation encoding and decoding
+# First build and one-file update
 
-The engine builds a generation from the corpus, encodes it, then decodes
-and reopens it. Run the benchmark on Linux from the repository root.
-
-```sh
-bazel test //crates/tracedecay-code-index:partitioned_codec --test_output=errors
-```
-
-To check that the generator still produces the committed bytes, run the
-same comparison as CI in a temporary directory.
+The benchmark builds the index, appends a newline to one source, then builds
+a successor with only that file captured. It reports elapsed microseconds,
+the retained byte estimate for each generation and the number of chunks
+shared by identity. The two estimates each include shared rows.
 
 ```sh
-out=$(mktemp -d)
-python3 scripts/generate-index-bench-corpus.py --out "$out/corpus"
-diff -ru benchmark_data/index-bench/corpus "$out/corpus"
+bazel test //crates/tracedecay-code-index:index_build --test_output=all --nocache_test_results
 ```
+
+Set `--test_env=INDEX_BUILD_BENCH_CORPUS=...` to select a different corpus.

@@ -1,10 +1,7 @@
 //! `CodeIndexPublishedGenerationV1::retained_bytes` is what admission charges
-//! for decoding a sealed generation and what the resident-memory inventory
-//! reports for the decode it holds. This binary counts every allocation, so
-//! the bytes a real decode leaves live are the reference it is held to.
-
+//! for a built index. Count live allocations to check the charge.
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use tracedecay_process_resources::resident_memory::{
@@ -14,11 +11,8 @@ use tracedecay_process_resources::resident_memory::{
 use sha2::{Digest, Sha256};
 use tracedecay_code_index::chunks::content_digest;
 use tracedecay_code_index::production::{
-    CodeIndexAtomicPublicationPort, CodeIndexBuildRequestV1, CodeIndexCapturedFileV1,
-    CodeIndexExecutionControlV1, CodeIndexPreparationPort, CodeIndexProductionConfigV1,
-    CodeIndexProductionErrorV1, CodeIndexProductionOwnerV1, CodeIndexPublishedBuildV1,
-    CodeIndexPublishedGenerationV1, CodeIndexRepositoryParseIdentityV1,
-    MemorySealedPublicationStoreV1, SealedGenerationSegmentReadV1, SharedDecodedContentPoolV1,
+    CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexExecutionControlV1,
+    CodeIndexProductionConfigV1, CodeIndexProductionOwnerV1, CodeIndexRepositoryParseIdentityV1,
     SharedPhysicalCodeArtifactPoolV1,
 };
 use tracedecay_domain::test_fixtures::id;
@@ -62,21 +56,6 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 /// The counters are process-wide, so measurements run one at a time.
 static MEASUREMENT: Mutex<()> = Mutex::new(());
-
-fn decoded(built: &CodeIndexPublishedBuildV1) -> CodeIndexPublishedGenerationV1 {
-    let reader = built
-        .sealed_generation()
-        .begin_read_pass()
-        .expect("published read pass");
-    // Measure the codec allocations themselves, excluding a resident-admission guard.
-    CodeIndexPublishedGenerationV1::decode_partitioned_sealed(
-        built.manifest_bytes(),
-        &SharedDecodedContentPoolV1::default(),
-        |request, buffer| reader(request, buffer),
-        &mut |_| Ok(()),
-    )
-    .expect("published generation decodes")
-}
 
 struct Active;
 
@@ -169,126 +148,49 @@ fn config() -> CodeIndexProductionConfigV1 {
     }
 }
 
-fn seal(generation: &CodeIndexPublishedGenerationV1) -> (Vec<u8>, BTreeMap<String, Vec<u8>>) {
-    let resident_memory = Arc::new(ProcessResidentMemoryV1::new(
-        detected_process_resident_memory_limit_v1(),
-    ));
-    let operation = resident_memory.begin_operation();
-    let mut store = MemorySealedPublicationStoreV1::default();
-    let mut preparation = store
-        .prepare(&generation.sealed_scope(), None, &operation)
-        .expect("canonical publication preparation");
-    let manifest = generation
-        .encode_partitioned_sealed(&mut preparation)
-        .expect("seal");
-    let reader = preparation.pack_reader();
-    let identities = CodeIndexPublishedGenerationV1::partitioned_pack_identities(&manifest)
-        .expect("canonical physical pack roster");
-    let mut segments = BTreeMap::new();
-    for identity in identities {
-        let mut bytes = Vec::new();
-        reader(
-            SealedGenerationSegmentReadV1::Whole {
-                digest: &identity.digest,
-                size_bytes: identity.size_bytes,
-            },
-            &mut bytes,
-        )
-        .expect("prepared physical pack");
-        segments.insert(identity.digest.as_str().to_owned(), bytes);
-    }
-    (manifest, segments)
-}
-
-fn read_segment(
-    segments: &BTreeMap<String, Vec<u8>>,
-    request: SealedGenerationSegmentReadV1<'_>,
-    buffer: &mut Vec<u8>,
-) -> Result<(), CodeIndexProductionErrorV1> {
-    let (digest, offset, length) = match request {
-        SealedGenerationSegmentReadV1::Whole { digest, size_bytes } => (digest, 0, size_bytes),
-        SealedGenerationSegmentReadV1::Range {
-            digest,
-            offset,
-            length,
-            ..
-        } => (digest, offset, length),
-    };
-    let bytes = segments
-        .get(digest.as_str())
-        .ok_or_else(|| CodeIndexProductionErrorV1::Contract("segment missing".to_owned()))?;
-    let start = usize::try_from(offset).expect("offset");
-    let end = start + usize::try_from(length).expect("length");
-    buffer.clear();
-    buffer.extend_from_slice(&bytes[start..end]);
-    Ok(())
-}
-
-fn decode(manifest: &[u8], segments: &BTreeMap<String, Vec<u8>>) -> CodeIndexPublishedGenerationV1 {
-    CodeIndexPublishedGenerationV1::decode_partitioned_sealed(
-        manifest,
-        &SharedDecodedContentPoolV1::default(),
-        |request, buffer| read_segment(segments, request, buffer),
-        // The counting allocator is the authority under test here.
-        &mut |_| Ok(()),
-    )
-    .expect("decode")
-}
-
 #[test]
-fn a_published_generation_decode_leaves_live_only_what_its_generation_charges() {
+fn a_built_generation_leaves_live_only_what_its_generation_charges() {
     let _measurement = MEASUREMENT.lock().unwrap_or_else(PoisonError::into_inner);
     // Grammars and extractor registries initialize once per process.
     drop(
-        CodeIndexProductionOwnerV1::new(config(), MemorySealedPublicationStoreV1::default())
+        CodeIndexProductionOwnerV1::new(config())
             .expect("owner")
-            .build_and_publish(request(300), &Active)
+            .build(request(300), None, &Active)
             .expect("warm build"),
     );
 
-    let mut owner =
-        CodeIndexProductionOwnerV1::new(config(), MemorySealedPublicationStoreV1::default())
-            .expect("owner");
-    let built = owner
-        .build_and_publish(request(300), &Active)
-        .expect("build");
-    // Durable segment ownership is established before measuring the decode.
+    let owner = CodeIndexProductionOwnerV1::new(config()).expect("owner");
     let before = LIVE.load(Ordering::Relaxed);
-    let generation = decoded(&built);
+    let generation = owner.build(request(300), None, &Active).expect("build");
     let live = LIVE.load(Ordering::Relaxed) - before;
     let retained = usize::try_from(generation.retained_bytes()).expect("retained");
     assert_eq!(owner.retained_parse_stats().initial_parses, 300);
     assert!(
         live * 10 <= retained * 11,
-        "a published generation decode left {live} bytes live but its generation charges {retained}"
+        "a built generation left {live} bytes live but its generation charges {retained}"
     );
 }
 
-/// The daemon keeps one physical artifact pool for its lifetime. A `Weak`
+/// A `Weak`
 /// keeps its allocation, so every index entry whose generation is gone pins
 /// that artifact's allocation until the pool drops the entry.
 #[test]
 fn a_dropped_generation_leaves_nothing_once_the_pool_drops_its_dead_entries() {
     let _measurement = MEASUREMENT.lock().unwrap_or_else(PoisonError::into_inner);
     drop(
-        CodeIndexProductionOwnerV1::new(config(), MemorySealedPublicationStoreV1::default())
+        CodeIndexProductionOwnerV1::new(config())
             .expect("owner")
-            .build_and_publish(request(300), &Active)
+            .build(request(300), None, &Active)
             .expect("warm build"),
     );
     let pool = SharedPhysicalCodeArtifactPoolV1::default();
     let before = LIVE.load(Ordering::Relaxed);
     {
-        let mut owner =
-            CodeIndexProductionOwnerV1::new(config(), MemorySealedPublicationStoreV1::default())
-                .expect("owner")
-                .with_physical_artifact_pool(pool.clone());
-        drop(
-            owner
-                .build_and_publish(request(300), &Active)
-                .expect("build"),
-        );
-        // Release the sole fixture store along with the owner; only the
+        let owner = CodeIndexProductionOwnerV1::new(config())
+            .expect("owner")
+            .with_physical_artifact_pool(pool.clone());
+        drop(owner.build(request(300), None, &Active).expect("build"));
+        // Only the
         // process-lifetime pool's weak entries remain in this measurement.
     }
     let pinned = LIVE.load(Ordering::Relaxed).saturating_sub(before);
@@ -302,27 +204,5 @@ fn a_dropped_generation_leaves_nothing_once_the_pool_drops_its_dead_entries() {
     assert!(
         left <= pinned / 20,
         "dropping the dead entries left {left} of {pinned} bytes live"
-    );
-}
-
-#[test]
-fn retained_bytes_account_for_what_a_decode_leaves_live() {
-    let _measurement = MEASUREMENT.lock().unwrap_or_else(PoisonError::into_inner);
-    let built =
-        CodeIndexProductionOwnerV1::new(config(), MemorySealedPublicationStoreV1::default())
-            .expect("owner")
-            .build_and_publish(request(300), &Active)
-            .expect("build");
-    let (manifest, segments) = seal(&decoded(&built));
-    drop(built);
-
-    let before = LIVE.load(Ordering::Relaxed);
-    PEAK.store(before, Ordering::Relaxed);
-    let decoded = decode(&manifest, &segments);
-    let live = LIVE.load(Ordering::Relaxed) - before;
-    let retained = usize::try_from(decoded.retained_bytes()).expect("retained");
-    assert!(
-        retained * 10 >= live * 9 && retained * 10 <= live * 11,
-        "a decode left {live} bytes live but retained_bytes() reports {retained}"
     );
 }

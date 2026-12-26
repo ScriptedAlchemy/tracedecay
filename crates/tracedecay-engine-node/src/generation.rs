@@ -8,7 +8,7 @@ use tracedecay_code_index::extract::ParseOutcomeV1;
 use tracedecay_code_index::production::{
     CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexGenerationScopeV1,
     CodeIndexProductionConfigV1, CodeIndexProductionErrorV1, CodeIndexProductionOwnerV1,
-    CodeIndexRepositoryParseIdentityV1, MemorySealedPublicationStoreV1,
+    CodeIndexRepositoryParseIdentityV1,
 };
 use tracedecay_code_index::{is_test_file, is_test_marker};
 use tracedecay_domain::{
@@ -81,7 +81,6 @@ pub struct Impact {
 }
 
 struct Sealed {
-    publication: MemorySealedPublicationStoreV1,
     index: GenerationIndex,
     _resident_memory: ResidentMemoryReservationV1,
 }
@@ -223,13 +222,10 @@ pub(crate) fn outline(
     let outlines = if captured.is_empty() {
         Vec::new()
     } else {
-        CodeIndexProductionOwnerV1::new(
-            production_config(scope)?,
-            MemorySealedPublicationStoreV1::default(),
-        )
-        .map_err(native_error)?
-        .outline(build_request(snapshot, captured, memory)?, control)
-        .map_err(production_error)?
+        CodeIndexProductionOwnerV1::new(production_config(scope)?)
+            .map_err(native_error)?
+            .outline(build_request(snapshot, captured, memory)?, control)
+            .map_err(production_error)?
     };
     let (mut files, mut symbols, mut partial_paths) = (Vec::new(), Vec::new(), Vec::new());
     for outline in outlines {
@@ -318,35 +314,18 @@ pub(crate) fn build_generation(
     }
     let config = production_config(scope)?;
     let generation_scope = CodeIndexGenerationScopeV1::for_snapshot(&snapshot);
-    let operation = memory.begin_operation();
-    // Share only the incumbent's immutable packs. Publication happens in an
-    // independent slot, so cancellation or a failed decode cannot replace it.
-    let store = match previous.and_then(|generation| generation.sealed.as_ref()) {
-        Some(previous) => previous.publication.fork_active(
-            &generation_scope,
-            &previous.index.sealed.manifest().generation_id,
-            &operation,
-        ),
-        None => Ok(MemorySealedPublicationStoreV1::default()),
-    }
-    .map_err(production_error)?;
-    let mut owner = CodeIndexProductionOwnerV1::new(config, store.clone()).map_err(native_error)?;
-    // Captured bytes request extraction, even during a cold fallback. Reuse only
-    // rows matched against the decoded seal after the owner's compatibility check.
-    let incumbent = if let Some(previous) = previous
-        && owner
-            .active_generation(&generation_scope, &operation)
-            .map_err(production_error)?
-            .is_some()
-    {
-        Some(&previous.prepared)
-    } else {
-        None
-    };
+
+    let owner = CodeIndexProductionOwnerV1::new(config).map_err(native_error)?;
+    let incumbent = previous.filter(|prior| {
+        prior
+            .sealed
+            .as_ref()
+            .is_some_and(|s| owner.can_reuse(&s.index.sealed, &generation_scope))
+    });
     let captured_files = prepared
         .iter()
         .filter_map(|(path, row)| {
-            let prior = incumbent.and_then(|files| files.get(path));
+            let prior = incumbent.and_then(|generation| generation.prepared.get(path));
             if prior.is_some_and(|prior| prior.file == row.file) {
                 None
             } else {
@@ -355,25 +334,17 @@ pub(crate) fn build_generation(
         })
         .collect();
     let request = build_request(snapshot, captured_files, memory)?;
-    let published = owner
-        .build_and_publish(request, control)
-        .map_err(production_error)?;
-    control.checkpoint()?;
-    let sealed = store
-        .decode(published.manifest_bytes(), &operation, control)
-        .map_err(production_error)?;
-    // The successor is self-contained. Retain exactly its current pack roster
-    // and manifest, releasing superseded history before the candidate escapes.
-    let publication = store
-        .fork_active(
-            &generation_scope,
-            &sealed.manifest().generation_id,
-            &operation,
+
+    let sealed = owner
+        .build(
+            request,
+            incumbent
+                .and_then(|p| p.sealed.as_ref())
+                .map(|s| &s.index.sealed),
+            control,
         )
         .map_err(production_error)?;
-    drop(published);
     drop(owner);
-    drop(store);
     control.checkpoint()?;
     let mut index = GenerationIndex::prepare(sealed, &prepared, control)?;
     match index.sealed.prepare_test_attribution(control) {
@@ -399,7 +370,7 @@ pub(crate) fn build_generation(
                 project_id: scope.project.clone(),
                 worktree_id: scope.worktree.clone(),
                 generation_id: sealed.manifest().generation_id.clone(),
-                component: ResidentMemoryComponentIdV1::new("node-decoded-generation")
+                component: ResidentMemoryComponentIdV1::new("node-index-generation")
                     .map_err(native_error)?,
             },
             resident_bytes,
@@ -458,7 +429,6 @@ pub(crate) fn build_generation(
             id: indexed.generation.clone(),
             sealed: Some(Sealed {
                 index,
-                publication,
                 _resident_memory: resident_memory,
             }),
             prepared,
