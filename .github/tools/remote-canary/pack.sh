@@ -67,7 +67,8 @@ failed=0
 TD_INSTALLED_TEST_STATE="$stage/state" T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$store" \
   bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release/installedHost.test.ts \
     plugin/t3/test/host/installedCheckouts.test.ts plugin/t3/test/host/installedWorkerRecovery.test.ts || failed=1
-((failed == 0))
+# The bash of macOS does not stop at a failing (( )).
+[ "$failed" = 0 ] || exit 1
 (cd "$out" && shasum -a 256 "$name" > SHA256SUMS)
 printf '%s\n' "$pin" > "$out/manifest.sha256"
 if [[ $# == 2 ]]; then
