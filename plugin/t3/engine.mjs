@@ -833,12 +833,13 @@ function codeEngineOwner(api, projectId, limits) {
   return ownCodeEngines({ limits, open: root => new api.CodeEngine(projectId, digest(root)) });
 }
 
-export function createReader(project, addon, editorDocuments, limits, cache) {
-  const worker = createWorker(project, addon ? require(addon) : loadStagedEngine(), editorDocuments, cache, limits);
+export function createReader(project, addon, limits, cache) {
+  const worker = createWorker(project, addon ? require(addon) : loadStagedEngine(), cache, limits);
   return {
     ready: worker.ready, close: worker.close,
     query: (worktreePath, input) => worker.query({ worktreePath, input }),
-    read: (worktreePath, input) => worker.read({ worktreePath, input }),
+    // The unsaved text of open files belongs to one read, so no reader ever holds it for the next.
+    read: (worktreePath, input, editorDocuments) => worker.read({ worktreePath, input }, editorDocuments),
   };
 }
 
@@ -854,7 +855,7 @@ function unfinishedNames({ checkoutId }) {
   return names;
 }
 
-function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }, api, owner, selection, editorDocuments) {
+function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }, api, owner, selection) {
   const { engines, cache } = owner;
   const { catalog, rankBatch } = api;
   let languages, placePage;
@@ -883,16 +884,16 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     land.current = land.pending = undefined;
     placePage = undefined;
   }
-  const query = (worktreePath, input) => answer(worktreePath, input).pipe(
+  const query = (worktreePath, input, editorDocuments) => answer(worktreePath, input, editorDocuments).pipe(
     Effect.catchIf(error => error instanceof MapAsk, ({ reply }) => Effect.succeed(reply)),
     Effect.catchCauseIf(cause => !Cause.hasInterrupts(cause) &&
       Boolean(input?.projectCode || input?.codeLineage || input?.worldGraph || input?.worldPlaces || input?.survey),
       cause => Effect.sync(() => failedRead(input, Cause.squash(cause)))));
-  const answer = Effect.fn('TraceDecay.workerQuery')(function* (worktreePath, input, replans = 8) {
+  const answer = Effect.fn('TraceDecay.workerQuery')(function* (worktreePath, input, editorDocuments, replans = 8) {
     const graph = input?.worldGraph;
     if (graph !== undefined && !validWorldGraph(graph)) return invalidInput;
     land.pending = undefined;
-    const result = yield* read(worktreePath, input);
+    const result = yield* read(worktreePath, input, editorDocuments);
     if (isQueryFailure(result)) return graph ? unavailableGraph(graph, result) : result;
     if (graph) return validGraph(result) ? result : unavailableGraph(graph, internalFailure('graph', 'invalid-result'));
     if (input?.worldPlaces !== undefined && result?.state === 'stale') return staleRead;
@@ -913,7 +914,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         if (kept === false) {
           // Another dashboard placed this checkout's files first. Build on its lots.
           land.current = undefined;
-          return replans ? yield* answer(worktreePath, input, replans - 1) : checkoutChanged;
+          return replans ? yield* answer(worktreePath, input, editorDocuments, replans - 1) : checkoutChanged;
         }
         land.current = plan;
         // Land follows the map of a repository, so the host is told which one this is.
@@ -923,7 +924,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     }
     return result;
   });
-  const read = Effect.fn('TraceDecay.workerRead')(function* (worktreePath, input) {
+  const read = Effect.fn('TraceDecay.workerRead')(function* (worktreePath, input, editorDocuments) {
     const places = input?.worldPlaces;
     if (places !== undefined && (!validWorldPlaces(places) || Object.keys(input).length !== 1)) return invalidInput;
     if (input?.survey !== undefined && (!validSurveyInput(input.survey) || Object.keys(input).some(key => key !== 'survey' && key !== 'map') ||
@@ -988,14 +989,14 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       stillBound = sameCheckout(checkout, current);
       return stillBound ? stillSample(root, head, files) : Effect.succeed(false);
     }));
-    const result = yield* readCheckout(checkout, checkoutPath, input, confirmSample, registered.root).pipe(Effect.result);
+    const result = yield* readCheckout(checkout, checkoutPath, input, confirmSample, registered.root, editorDocuments).pipe(Effect.result);
     stillBound ??= sameCheckout(checkout, yield* boundCheckout());
     if (stillBound) return yield* Effect.fromResult(result);
     yield* engines.release(root);
     return input.codeLineage ? unavailableLineage(checkoutPath, input.codeLineage.filePath, checkoutChanged) : checkoutChanged;
   });
 
-  const readCheckout = Effect.fn('TraceDecay.readCheckout')(function* (checkout, checkoutPath, input, confirmSample, registeredRoot) {
+  const readCheckout = Effect.fn('TraceDecay.readCheckout')(function* (checkout, checkoutPath, input, confirmSample, registeredRoot, editorDocuments) {
     // A linked worktree of the project has the same repositories inside it.
     const asked = yield* Clock.currentTimeMillis;
     const withheld = yield* withheldCheckouts(projectFolder,
@@ -1057,7 +1058,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const walkKey = code && JSON.stringify([code.filePath, code.lineRanges, code.symbol, code.from, code.to]);
     let walk = walks ? (inspect ? retained.walk : retained?.walk?.key === walkKey ? resumed(retained.walk) :
       { key: walkKey, starts: [...new Set([path, other].filter(Boolean))], rounds: [] }) : undefined;
-    const memo = new Map(), mentions = mentionsIn(root);
+    const memo = new Map(), mentions = mentionsIn(root, editorDocuments);
     // Nobody has asked about this checkout yet. Counting its declarations would mean parsing all of it.
     if (inspect && !retained?.agent && (yield* largerThanSample(root, memo))) {
       const { head, cached, others } = memo.get('listing');
@@ -1244,7 +1245,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
   });
 
   /** Where else in the checkout the names of a finished walk stand. */
-  const mentionsIn = root => Effect.fn('TraceDecay.findMentions')(function* ({ code, asked, selection, rows, depth, walk, files, native, memo, current }) {
+  const mentionsIn = (root, editorDocuments) => Effect.fn('TraceDecay.findMentions')(function* ({ code, asked, selection, rows, depth, walk, files, native, memo, current }) {
     const budget = asked + mentionMs - (yield* Clock.currentTimeMillis);
     if (budget <= 0) return ['There was no time left to look for other mentions. Ask again to continue.'];
     const followed = rows.filter(row => row.hop < depth);
@@ -1500,9 +1501,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
 
 // The registered reader and each selected repository reader borrow from one
 // engine owner. Repository readers keep only their own survey and place state.
-export function createWorker(project, api, editorDocuments, cache, limits = workerReads) {
+export function createWorker(project, api, cache, limits = workerReads) {
   const owner = { ...codeEngineOwner(api, project.projectId, limits), cache: mapDesk(cache) };
-  const reader = boundReader(project, api, owner, undefined, editorDocuments);
+  const reader = boundReader(project, api, owner);
   const repositories = new Map();
   function close() {
     reader.close();
@@ -1534,7 +1535,7 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
       members: [...memberIndex(rows, environmentId)].slice(0, maxMembers)
         .map(([path, member]) => ({ path, key: memberKey(home, join(base, path)), ...member })) };
   });
-  const dispatch = Effect.fn('TraceDecay.dispatchWorkerRead')(function* ({ input: request, ...frame }) {
+  const dispatch = Effect.fn('TraceDecay.dispatchWorkerRead')(function* ({ input: request, ...frame }, editorDocuments) {
     const { submodule, ...input } = request ?? {};
     const { members, member } = input;
     if (((members !== undefined || member !== undefined) && Object.keys(input).length !== 1) ||
@@ -1542,7 +1543,7 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
         (submodule !== undefined && !validSubmodule(submodule))) return invalidInput;
     const inspect = members ? root => listMembers(root, members) : member && (root => identifyMember(root, member));
     const base = frame.repositoryRoot ?? project.workspaceRoot;
-    if (submodule === undefined) return yield* inspect ? inspect(base) : readCheckout({ ...frame, input });
+    if (submodule === undefined) return yield* inspect ? inspect(base) : readCheckout({ ...frame, input }, editorDocuments);
     // The project's own checkout records the submodule. Nothing the caller
     // sends is a location, and the record must still hold after the read.
     const resolveSubmodule = readWithheld.pipe(Effect.flatMap(withheld => submoduleCheckout(base, submodule, withheld)),
@@ -1552,8 +1553,8 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
     const answer = yield* inspect ? inspect(before.root) : readCheckout({ repositoryRoot: before.root, input });
     return sameCheckout(before, yield* resolveSubmodule) ? answer : checkoutChanged;
   });
-  const readCheckout = Effect.fn('TraceDecay.readSelectedCheckout')(function* ({ repositoryRoot: root, worktreePath, input }) {
-    if (root === undefined) return yield* reader.query(worktreePath, input);
+  const readCheckout = Effect.fn('TraceDecay.readSelectedCheckout')(function* ({ repositoryRoot: root, worktreePath, input }, editorDocuments) {
+    if (root === undefined) return yield* reader.query(worktreePath, input, editorDocuments);
 
     // Only the host envelope authorizes a fresh selection. This replaces the
     // reader's initial checkout lookup. Its final check stays pinned.
@@ -1577,7 +1578,7 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
     repositories.set(root, entry);
     return yield* entry.reader.query(null, input);
   });
-  const read = frame => owner.read(dispatch(frame), () => validWorldGraph(frame.input?.worldGraph)
+  const read = (frame, editorDocuments) => owner.read(dispatch(frame, editorDocuments), () => validWorldGraph(frame.input?.worldGraph)
     ? unavailableGraph(frame.input.worldGraph, timedOut) : timedOut);
   const query = frame => {
     const projectRead = frame.repositoryRoot !== undefined || frame.input?.memoryRank !== undefined;
@@ -1608,7 +1609,7 @@ function serve() {
     const frame = yield* Effect.try(() => JSON.parse(line));
     if (!worker) {
       if (frame.format !== 1 || !frame.project?.projectId) return yield* Effect.fail(new Error('Expected a worker envelope'));
-      worker = yield* acquireReader(Effect.try(() => createWorker(frame.project, loadStagedEngine(), undefined, frame.cache, workerReads)));
+      worker = yield* acquireReader(Effect.try(() => createWorker(frame.project, loadStagedEngine(), frame.cache, workerReads)));
       return;
     }
     const value = yield* worker.readWithin(frame).pipe(Effect.catch(error =>

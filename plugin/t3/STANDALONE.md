@@ -563,7 +563,8 @@ Use `$/cancelRequest` to interrupt a query. Send `shutdown` followed by
 ### Server lifetime
 
 MCP and LSP each retain a reader for one physical checkout. Each query gets
-its own deadline, including time waiting to use the reader. Interrupting an
+its own deadline, including time waiting to use the reader. The text of open
+documents goes along with each LSP query, so the reader never keeps it for the next. Interrupting an
 active read releases the reader. The next query can open another one for the
 same checkout. Restart the server if the repository at that path is replaced.
 The server closes the reader on exit.

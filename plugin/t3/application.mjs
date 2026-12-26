@@ -64,9 +64,9 @@ const decodeRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(Decision))
 
 const identity = root => createHash('sha256').update(root).digest('hex');
 const addon = resolve(import.meta.dirname, '../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
-const openReader = (project, documents, cache) => Effect.tryPromise({
+const openReader = (project, cache) => Effect.tryPromise({
   try: () => import(/* webpackIgnore: true */ './engine.mjs'), catch: unloadable,
-}).pipe(Effect.flatMap(({ createReader }) => acquireQueryReader(() => createReader(project, addon, documents, undefined, cache),
+}).pipe(Effect.flatMap(({ createReader }) => acquireQueryReader(() => createReader(project, addon, undefined, cache),
   unavailable, unloadable)));
 const strict = { onExcessProperty: 'error' };
 
@@ -148,7 +148,7 @@ const surveyReader = (root, query) => input => Effect.gen(function* () {
 
 /** A folder without Git answers surveys only. The caller authorizes the folder around each read. */
 const openFolderQueries = Effect.fn('TraceDecay.openFolderQueries')(function* ({ root, checkoutId, cache, projectFolder }) {
-  const query = yield* openReader({ workspaceRoot: root, projectId: checkoutId, projectFolder }, undefined, cache);
+  const query = yield* openReader({ workspaceRoot: root, projectId: checkoutId, projectFolder }, cache);
   return { checkoutId, survey: surveyReader(root, query) };
 });
 
@@ -196,59 +196,73 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
   // The native scope is the physical checkout, so a repository recreated at
   // this path or reached through an alias never shares a prior scope.
   const { root: workspaceRoot, checkoutId } = yield* checkoutIdentity(options?.root);
-  const editor = options?.editor;
-  if (editor && editor.checkoutId !== checkoutId) return yield* unavailable();
-  const editorSources = editor && (yield* openEditorSources(options.root, workspaceRoot, editor));
-  const readFile = options?.readSource ?? readFileBytes;
-  const evidence = checkEvidence({ checkoutPath: workspaceRoot, readFile: editorSources?.evidence(readFile) ?? readFile });
   const reader = yield* openRetained(
-    openReader({ workspaceRoot, projectId: checkoutId, projectFolder: options.projectFolder }, editorSources?.documents, options.cache)
+    openReader({ workspaceRoot, projectId: checkoutId, projectFolder: options.projectFolder }, options.cache)
       .pipe(Effect.tap(() => verifyQueryCheckout(workspaceRoot, checkoutId))));
-  const query = input => Effect.flatMap(reader, execute => execute(input));
   const worldAddress = { environmentId: 'standalone', checkoutId: identity(JSON.stringify(['standalone', workspaceRoot])) };
   const unanswered = unansweredAt(workspaceRoot);
-  // The native answer before its citations are checked. Source lookup checks
-  // its own file against the same generation.
-  const nativeCode = (input, partial = false) => Effect.gen(function* () {
-    const projectCode = yield* decodeCodeQuery(input).pipe(Effect.mapError(invalidInput));
-    const refusal = editorSources?.refusal(projectCode.filePath ?? projectCode.symbol?.filePath);
-    if (refusal) return yield* refusal;
-    const value = yield* query({ projectCode, ...(partial && { partial }) })
-      .pipe(Effect.mapError(error => unanswered(projectCode, failed(error))));
-    if (isQueryFailure(value)) return yield* unanswered(projectCode, value);
-    const result = yield* decodeCodeResult(value).pipe(Effect.mapError(() => unanswered(projectCode)));
-    if (result.operation !== projectCode.operation || result.checkoutPath !== workspaceRoot)
-      return yield* unanswered(projectCode);
-    return result;
-  });
-  const checkedCode = partial => input => Effect.gen(function* () {
-    const result = yield* nativeCode(input, partial);
-    const checked = yield* evidence(result);
-    if (checked.state === 'current') return result;
-    const { operation, changed, unverified } = checked;
-    return { state: 'stale', checkoutPath: workspaceRoot, operation, changed, unverified };
-  });
+  const readFile = options?.readSource ?? readFileBytes;
   const readCheckoutSource = readCheckoutFile(workspaceRoot);
-  const sources = makeSourceLookup({
-    checkoutPath: workspaceRoot, projectCode: nativeCode,
-    readFile: editorSources ? path => editorSources.read(path, () => readCheckoutSource(path)) : readCheckoutSource,
-  });
-  const readRangeFile = editorSources?.range ?? (path =>
-    Effect.flatMap(makeReadPolicy(workspaceRoot, options.projectFolder), policy => policy.readAllowed(path)));
+  /**
+   * With `editorSources`, open files answer from their unsaved text.
+   * @param {Effect.Success<ReturnType<typeof openEditorSources>>} [editorSources]
+   * @returns {any}
+   */
+  const queriesOver = editorSources => {
+    const query = input => Effect.flatMap(reader, execute => execute(input, editorSources?.documents));
+    const evidence = checkEvidence({ checkoutPath: workspaceRoot, readFile: editorSources?.evidence(readFile) ?? readFile });
+    // The native answer before its citations are checked. Source lookup checks
+    // its own file against the same generation.
+    const nativeCode = (input, partial = false) => Effect.gen(function* () {
+      const projectCode = yield* decodeCodeQuery(input).pipe(Effect.mapError(invalidInput));
+      const refusal = editorSources?.refusal(projectCode.filePath ?? projectCode.symbol?.filePath);
+      if (refusal) return yield* refusal;
+      const value = yield* query({ projectCode, ...(partial && { partial }) })
+        .pipe(Effect.mapError(error => unanswered(projectCode, failed(error))));
+      if (isQueryFailure(value)) return yield* unanswered(projectCode, value);
+      const result = yield* decodeCodeResult(value).pipe(Effect.mapError(() => unanswered(projectCode)));
+      if (result.operation !== projectCode.operation || result.checkoutPath !== workspaceRoot)
+        return yield* unanswered(projectCode);
+      return result;
+    });
+    const checkedCode = partial => input => Effect.gen(function* () {
+      const result = yield* nativeCode(input, partial);
+      const checked = yield* evidence(result);
+      if (checked.state === 'current') return result;
+      const { operation, changed, unverified } = checked;
+      return { state: 'stale', checkoutPath: workspaceRoot, operation, changed, unverified };
+    });
+    const sources = makeSourceLookup({
+      checkoutPath: workspaceRoot, projectCode: nativeCode,
+      readFile: editorSources ? path => editorSources.read(path, () => readCheckoutSource(path)) : readCheckoutSource,
+    });
+    const readRangeFile = editorSources?.range ?? (path =>
+      Effect.flatMap(makeReadPolicy(workspaceRoot, options.projectFolder), policy => policy.readAllowed(path)));
+    return {
+      analysis: readAnalysis(query),
+      source: sources.lookup,
+      // Caller-supplied paths pass the read policy: tracked or untracked files
+      // only, never ignored files, Git internals or paths outside the checkout.
+      sourceRange: input => readSourceRange(input, readRangeFile),
+      projectCode: checkedCode(false),
+      // For callers that show the whole answer, including its coverage limitations.
+      partialProjectCode: checkedCode(true),
+      worldGraph: ({ head, paths }) => query({ worldGraph: { paths, head, ...worldAddress } }),
+      worldPlaces: input => query({ worldPlaces: { ...input, ...worldAddress } }),
+      survey: surveyReader(workspaceRoot, query),
+    };
+  };
   return {
-    checkoutId,
-    analysis: readAnalysis(query),
-    source: sources.lookup,
-    // Caller-supplied paths pass the read policy: tracked or untracked files
-    // only, never ignored files, Git internals or paths outside the checkout.
-    sourceRange: input => readSourceRange(input, readRangeFile),
-    verifyEditor: editorSources?.verify,
-    projectCode: checkedCode(false),
-    // For callers that show the whole answer, including its coverage limitations.
-    partialProjectCode: checkedCode(true),
-    worldGraph: ({ head, paths }) => query({ worldGraph: { paths, head, ...worldAddress } }),
-    worldPlaces: input => query({ worldPlaces: { ...input, ...worldAddress } }),
-    survey: surveyReader(workspaceRoot, query),
+    checkoutId, ...queriesOver(),
+    // The graph is kept between requests, the open documents never are.
+    withEditor: (editor, use) => Effect.gen(function* () {
+      if (editor.checkoutId !== checkoutId) return yield* unavailable();
+      if (!editor.documents.size) return yield* use(queriesOver());
+      const editorSources = yield* openEditorSources(options.root, workspaceRoot, editor);
+      const result = yield* use(queriesOver(editorSources));
+      yield* editorSources.verify;
+      return result;
+    }),
   };
 });
 
@@ -673,17 +687,8 @@ async function main() {
     const checkoutPath = resolve(root);
     const serve = Effect.scoped(Effect.gen(function* () {
       const useQueries = yield* openStandaloneQuerySession({ root, open: openStandaloneQueries, reads });
-      const withQueries = (stage, use, editor) => {
-        const request = editor?.documents.size
-          ? Effect.scoped(Effect.gen(function* () {
-              const queries = yield* openStandaloneQueries({ root, editor });
-              const result = yield* use(queries);
-              yield* queries.verifyEditor;
-              return result;
-            }))
-          : useQueries(queries => editor && queries.checkoutId !== editor.checkoutId ? Effect.fail(unavailable()) : use(queries));
-        return reads.within(stage, request);
-      };
+      const withQueries = (stage, use, editor) => reads.within(stage,
+        useQueries(queries => editor ? queries.withEditor(editor, use) : use(queries)));
       if (operation.name === 'lsp') {
         const { serveLspStdio } = yield* Effect.promise(() => import(/* webpackMode: "eager" */ './src/core/lsp.ts'));
         return yield* serveLspStdio({ checkoutPath, withQueries }, stdio);

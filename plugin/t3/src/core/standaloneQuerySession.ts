@@ -29,8 +29,11 @@ export const openRetained = Effect.fn('TraceDecay.openRetained')(function*<A, E>
   return yield* Effect.cachedWithTTL(attempt, exit => Exit.isSuccess(exit) ? Duration.infinity : Duration.zero);
 });
 
+/** The unsaved text of open files by path. `null` hides a file that the read policy refuses. */
+export type EditorDocuments = ReadonlyMap<string, { readonly text: string; readonly size: number; readonly digest: string } | null>;
+
 type NativeReader = ReaderLifetime & {
-  read(worktree: null, input: unknown): Effect.Effect<unknown, unknown>;
+  read(worktree: null, input: unknown, editorDocuments?: EditorDocuments): Effect.Effect<unknown, unknown>;
 };
 
 export const acquireQueryReader = Effect.fn('TraceDecay.acquireQueryReader')(function*<E>(
@@ -38,7 +41,7 @@ export const acquireQueryReader = Effect.fn('TraceDecay.acquireQueryReader')(fun
 ) {
   const reader = yield* acquireReader(Effect.try({ try: create, catch: unloadable }));
   yield* Effect.tryPromise({ try: () => reader.ready, catch: unavailable });
-  return (input: unknown) => reader.read(null, input).pipe(
+  return (input: unknown, editorDocuments?: EditorDocuments) => reader.read(null, input, editorDocuments).pipe(
     Effect.mapError(unavailable),
     Effect.onInterrupt(() => Effect.promise(() => reader.close())),
   );

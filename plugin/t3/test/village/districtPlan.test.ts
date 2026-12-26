@@ -130,7 +130,7 @@ test('files that leave a checkout return to their own lots, with and without a r
   const adapter = join(temp, 'unused.cjs');
   await writeFile(adapter, 'exports.CodeEngine = class { declarationNames(){throw Error()} selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
   // The cache that T3 gives a project worker, and the project's own storage.
-  const open = (workspaceRoot: string) => createWorker({ workspaceRoot }, createRequire(import.meta.url)(adapter), undefined, { retention: 'derived', directory });
+  const open = (workspaceRoot: string) => createWorker({ workspaceRoot }, createRequire(import.meta.url)(adapter), { retention: 'derived', directory });
   const host = mapHost(noRecords(), directory);
   t.onTestFinished(() => host.close());
   let reader = open(root);
@@ -247,7 +247,7 @@ test('a saved street keeps its order and pages every entry once as the folder ch
   /** The whole street after a restart, following its continuations and again by offset. */
   const read = async () => {
     await reader?.close();
-    const opened = reader = createReader({ workspaceRoot: root }, adapter, undefined, undefined, { retention: 'derived', directory });
+    const opened = reader = createReader({ workspaceRoot: root }, adapter, undefined, { retention: 'derived', directory });
     const survey = (extra: object): Promise<typeof StandaloneSurvey.Type> => opened.query(null, { survey: { environmentId: 'local', directory: '', offset: 0, branches: false, ...extra } });
     const followed = [], stepped = [], revisions = new Set();
     let total = 0;

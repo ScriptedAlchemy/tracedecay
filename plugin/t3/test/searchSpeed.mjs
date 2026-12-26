@@ -16,7 +16,7 @@ const plain = text => text.toLowerCase().replaceAll(' ', '');
 /** Runs in a process of its own, so nothing is warm. */
 async function measure({ mode, plugin, addon, checkout, text }) {
   const { createReader } = await import(pathToFileURL(resolve(plugin, 'engine.mjs')));
-  const reader = createReader({ workspaceRoot: checkout, projectId: 'speed' }, resolve(addon), undefined,
+  const reader = createReader({ workspaceRoot: checkout, projectId: 'speed' }, resolve(addon),
     { deadlineMs: mode === 'deadline' ? 3200 : 120_000 });
   const search = async text => {
     const from = performance.now();
