@@ -410,6 +410,14 @@ pub(crate) fn build_generation(
         test_attribution_limited,
         result_limit_reached: false,
     };
+    // Occurrence IDs include repository identity. Report paths in the same
+    // order across hosts, even when they index the same files independently.
+    let mut partial_paths: Vec<_> = sealed
+        .analysis_coverage()
+        .filter(|(_, batch)| matches!(batch.parse_outcome, ParseOutcomeV1::Partial { .. }))
+        .map(|(path, _)| path.to_owned())
+        .collect();
+    partial_paths.sort_unstable();
     let indexed = Indexed {
         generation: sealed.manifest().generation_id.to_string(),
         head_commit: sealed
@@ -417,11 +425,7 @@ pub(crate) fn build_generation(
             .source_revision
             .as_ref()
             .map(ToString::to_string),
-        partial_paths: sealed
-            .analysis_coverage()
-            .filter(|(_, batch)| matches!(batch.parse_outcome, ParseOutcomeV1::Partial { .. }))
-            .map(|(path, _)| path.to_owned())
-            .collect(),
+        partial_paths,
         coverage: coverage.clone(),
     };
     Ok((
