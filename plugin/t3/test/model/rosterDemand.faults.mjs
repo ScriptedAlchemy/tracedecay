@@ -9,8 +9,12 @@ export default [
     breaks: 'anUnreadThreadAnswersNobody' },
   { name: 'the window answers for a thread that it names', file,
     find: '!members.has(threadId) && ', replace: '', breaks: 'anAnswerIsAsNewAsItsQuestion' },
-  { name: 'the roster is ready while paused', file,
-    find: "worker === 'caught-up' ? 'ready' as const", replace: "worker !== 'changed' ? 'ready' as const",
+  { name: 'the roster stays ready while paused', file: 'rosterDemand.tla.ts',
+    find: `  if (again === 'unattended') {
+    worker.state = 'updating';
+    worker.at = 'idle';`,
+    replace: `  if (again === 'unattended') {
+    worker.at = 'idle';`,
     breaks: 'aPausedRosterIsNeverReady' },
   { name: 'a lease never runs out', file,
     find: 'until <= now;', replace: 'until < now;', breaks: 'nothingIsReadUnasked' },

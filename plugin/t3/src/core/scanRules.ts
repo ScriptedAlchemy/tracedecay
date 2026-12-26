@@ -87,7 +87,3 @@ export const lookAgain = (
   demand: { readonly until: number; readonly wants: Iterable<{ readonly at: number }> }, now: number, windowAt: number,
 ) => isUnattended(demand.until, now) ? 'unattended' as const
   : askedSince(demand.wants, windowAt) ? 'asked' as const : undefined;
-
-/** What the roster may claim. Only a finished pass is ready, until something happens that the worker has not read. */
-export const rosterState = (worker: 'caught-up' | 'changed' | 'unattended') =>
-  worker === 'caught-up' ? 'ready' as const : 'updating' as const;

@@ -54,7 +54,7 @@ import { MappedPage, MemberIdentity, type surveyInput } from './core/survey.ts';
 import { Checkpoint, ThreadSummary, rowFormat, generationModels, identity, openIssues, readSquad, projectRepositories, projectMembers, projectLand, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
 import { askRoster, demandFor, nowMs, projectKey, settleWants, untilAsked } from './rosterDemand.ts';
 import {
-  askedSince, currentOutsideWindow, isUnattended, lookAgain, partialPosition, resumedWindow, rosterState, savedStart,
+  askedSince, currentOutsideWindow, isUnattended, lookAgain, partialPosition, resumedWindow, savedStart,
   threadCurrent, type Scan,
 } from './core/scanRules.ts';
 import { activeWorkspace } from './workspaceScope.ts';
@@ -324,7 +324,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       for (const change of page.items) {
         if (change.threadId !== null) members.set(change.threadId, change.membership);
       }
-      if (members.size || page.completeness === 'resync-required') progress.state = rosterState('changed');
+      if (members.size || page.completeness === 'resync-required') progress.state = 'updating';
       if (page.completeness !== 'more') return { page, members };
       if (!page.cursor || page.cursor === start || visited.has(page.cursor))
         return yield* new FeatureEvidenceError({ reason: 'stale' });
@@ -567,7 +567,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     cursor = page.cursor;
     // A resumed scan still owes the changes since it first began.
     if (resumed) continue;
-    progress.state = rosterState('caught-up');
+    progress.state = 'ready';
     settleWants(demand, windowAt, id => threadCurrent(id, unread));
     const woke = yield* nextWork(cursor, windowAt).pipe(Effect.result);
     if (Result.isFailure(woke)) {
@@ -582,7 +582,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       progress.delay = 100;
       if (woke.success === 'changed') {
         // Something changed that this worker has not read, so it is not current while it waits.
-        progress.state = rosterState('changed');
+        progress.state = 'updating';
         const rest = windowAt + refreshMs - (yield* nowMs);
         if (rest > 0 && !askedSince(demand.wants, windowAt))
           yield* Effect.raceFirst(Effect.sleep(rest), Deferred.await(demand.signal));
@@ -602,7 +602,7 @@ export const synchronize = Effect.gen(function* () {
       const result = yield* follow(progress).pipe(Effect.result);
       if (Result.isSuccess(result)) {
         // Nobody reads the rows, so they can fall behind. The saved checkpoint says how far they got.
-        progress.state = rosterState('unattended');
+        progress.state = 'updating';
         continue;
       }
       if (!transient(result.failure)) return yield* Effect.fail(result.failure);

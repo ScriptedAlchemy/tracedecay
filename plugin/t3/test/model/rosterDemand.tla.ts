@@ -6,7 +6,7 @@
 // any time, also while its reader still waits. A failed read is owed again, behind a cursor that has moved on. `version`
 // counts changes of the thread. Time only orders a question against the window and the read that were there before it.
 import {
-  answers, currentOutsideWindow, isUnattended, lookAgain, rosterState, threadCurrent,
+  answers, currentOutsideWindow, isUnattended, lookAgain, threadCurrent,
 } from '../../src/core/scanRules.ts';
 
 type Version = 0 | 1 | 2 | 3;
@@ -68,7 +68,7 @@ export const wake = () => {
 /** A pass that ran to its end. */
 const finishPass = () => {
   project.cursor = worker.to;
-  worker.state = rosterState('caught-up');
+  worker.state = 'ready';
   settle(worker.windowAt, id => threadCurrent(id, unread()));
   worker.at = 'waiting';
 };
@@ -77,7 +77,7 @@ const takeWindow = (due: boolean) => {
   const members = new Set(due || project.thread !== project.cursor ? ['a'] : []);
   settle(worker.windowAt, id => currentOutsideWindow(id, members, unread()));
   if (members.size === 0) return finishPass();
-  worker.state = rosterState('changed');
+  worker.state = 'updating';
   worker.at = 'read';
 };
 export const window = () => {
@@ -86,7 +86,7 @@ export const window = () => {
 export const read = () => {
   if (worker.at !== 'read') return;
   if (isUnattended(project.until, 0)) {
-    worker.state = rosterState('unattended');
+    worker.state = 'updating';
     worker.at = 'idle';
     return;
   }
@@ -121,11 +121,11 @@ export const wait = () => {
   if (worker.at !== 'waiting') return;
   const again = lookAgain(demand(), 0, worker.windowAt);
   if (again === 'unattended') {
-    worker.state = rosterState('unattended');
+    worker.state = 'updating';
     worker.at = 'idle';
   } else if (again === 'asked') look();
   else if (project.thread !== project.cursor) {
-    worker.state = rosterState('changed');
+    worker.state = 'updating';
     look();
   }
 };
