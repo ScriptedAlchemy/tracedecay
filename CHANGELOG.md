@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.147](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.146...v1.0.0-beta.147) (2026-12-26)
+
+
+### Features
+
+* **release:** give the T3 companion the product version ([107ebc5](https://github.com/ScriptedAlchemy/tracedecay/commit/107ebc50dcfc7048737f292caec36ab3235c4a64))
+* **release:** name the npm platform packages as NAPI-RS does ([0f27166](https://github.com/ScriptedAlchemy/tracedecay/commit/0f27166b242291561fa01dfe97bf9419871dea33))
+* **release:** name the npm platform packages as NAPI-RS does ([59d6ac3](https://github.com/ScriptedAlchemy/tracedecay/commit/59d6ac3063fe1e411c3be6b91d18dc0ced550362))
+* **release:** one version, one engine build and tests that run once ([24297e9](https://github.com/ScriptedAlchemy/tracedecay/commit/24297e9cd638a376585883ca7ba3e309dd393042))
+
+
+### Bug Fixes
+
+* **t3:** give Git 10 seconds to list a whole checkout ([d6a0ca3](https://github.com/ScriptedAlchemy/tracedecay/commit/d6a0ca34b960d6f5e941420b3240ad96084ab3c1))
+* **t3:** give Git 10 seconds to list a whole checkout ([bacd82f](https://github.com/ScriptedAlchemy/tracedecay/commit/bacd82fc1b0501177265ad5397fe1dafe2356ab1))
+
 ## [1.0.0-beta.146](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.145...v1.0.0-beta.146) (2026-12-26)
 
 
