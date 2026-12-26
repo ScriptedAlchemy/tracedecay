@@ -57,9 +57,11 @@ export const ProjectSummaryUsage = Schema.Struct({
   failedInRow: Count, skipped: Count,
 });
 
+const summarizedTurn = { threadId: ThreadId, runId: RunId, ordinal: Count, completedAt: Schema.String, optIn: Count };
+/** In milliseconds. Turns that may be tried again are offered in this order, after those never tried. */
+const triedAt = Schema.Number;
 const lineage = {
-  threadId: ThreadId, runId: RunId, ordinal: Count, completedAt: Schema.String,
-  optIn: Count, modelSelection: ProviderChoice,
+  ...summarizedTurn, modelSelection: ProviderChoice,
   sources: Schema.NonEmptyArray(SummaryCitation).check(Schema.isMaxLength(maxSummarySources)),
 };
 /** A record holds references to messages and never a copy of their text. */
@@ -67,12 +69,16 @@ export const ProjectSummaryRecord = Schema.Union([
   Schema.Struct({ ...lineage, status: Schema.Literal('prepared'),
     /** The input was halved after a request timed out. It is never halved twice. */
     halved: Schema.optionalKey(Schema.Literal(true)),
-    /** Whole messages between the first and the last that did not fit. The model is told how many. */
+    /** Whole messages between the first and the last that did not fit or may not be sent. The model is told how many. */
     leftOut: Schema.optionalKey(Count),
     /** The task that sent the request. Without an answer, the request is never repeated. */
     sentBy: Schema.optionalKey(Schema.String) }),
   Schema.Struct({ ...lineage, status: Schema.Literal('published'), statements: SummaryOutput.fields.statements }),
-  Schema.Struct({ ...lineage, status: Schema.Literal('skipped'), reason: Schema.Literals(['too-slow', 'bad-answer', 'failed', 'no-answer']) }),
+  Schema.Struct({ ...lineage, status: Schema.Literal('skipped'), triedAt, reason: Schema.Literals(['too-slow', 'bad-answer', 'failed', 'no-answer']) }),
+  /** Its messages cannot be summarized. It is not offered again under the same choice. */
+  Schema.Struct({ ...summarizedTurn, status: Schema.Literal('ineligible') }),
+  /** T3 could not return its messages. That may pass. */
+  Schema.Struct({ ...summarizedTurn, status: Schema.Literal('unreadable'), triedAt }),
 ]);
 
 export const projectSummaryCollection = {

@@ -149,6 +149,76 @@ test('earlier turns run only under the choice they were asked for', options, asy
   }));
 });
 
+test('earlier turns that cannot be summarized make room for older ones', options, async t => {
+  const app = await projectSummaryHost(t, 'project-ineligible');
+  const tooLong = 'PRIVATE ' + 'The ledger was checked again. '.repeat(900);
+  const ask = Effect.gen(function* () {
+    const earlier = yield* app.earlier('a');
+    app.reads.length = 0;
+    if (earlier.turns.length) yield* app.summarizeEarlier('a', earlier);
+    yield* app.settle;
+    return [earlier.total, earlier.turns.map(({ ordinal }) => ordinal)];
+  });
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a', 'b');
+    yield* app.say('a', 1);
+    for (let ordinal = 2; ordinal <= 9; ordinal++) yield* app.say('a', ordinal, { answer: tooLong });
+    yield* app.say('b', 1);
+    yield* app.on();
+    yield* app.settle;
+    assert.deepEqual(yield* ask, [9, [9, 8, 7, 6, 5, 4, 3, 2]]);
+    assert.deepEqual([app.requests, published(app)], [[], []]);
+    assert.deepEqual(yield* ask, [1, [1]]);
+    assert.deepEqual([app.requests.length, published(app)], [1, ['a-1']]);
+    assert.deepEqual(yield* ask, [0, []]);
+    assert.deepEqual([app.reads, (yield* app.earlier('b')).total], [[], 1]);
+    assert.doesNotMatch(JSON.stringify([app.stored(), app.requests.map(({ prompt }) => prompt)]), /PRIVATE|checked again/);
+
+    // A finished turn of the thread that cannot be summarized is not offered either.
+    yield* app.say('a', 10, { answer: tooLong });
+    yield* app.settle;
+    assert.deepEqual([(yield* app.earlier('a')).total, app.requests.length], [0, 1]);
+
+    yield* app.off;
+    assert.deepEqual(yield* app.earlier('a'), { state: 'off' });
+    // Another choice looks at the turns again, and still sends nothing for them.
+    yield* app.on();
+    assert.equal((yield* ask)[0], 9);
+    assert.deepEqual(yield* ask, [1, [2]]);
+    assert.deepEqual([yield* ask, app.requests.length], [[0, []], 1]);
+  }));
+});
+
+test('earlier turns that failed or could not be read come after the untried ones, and stay in reach', options, async t => {
+  const app = await projectSummaryHost(t, 'project-retryable', { answer: request =>
+    request.beforeDispatch.pipe(Effect.as({ statements: [{ text: 'It cites nothing.', sources: [] }] })) });
+  const streaming = (turn, streaming) => turn.terminal.filter(({ payload }) => payload.type === 'assistant_message' || payload.role === 'assistant')
+    .map(event => ({ ...event, id: `${event.id}-${streaming}`, payload: { ...event.payload, streaming } }));
+  const offered = Effect.map(app.earlier('a'), ({ total, turns }) => [total, turns.map(({ ordinal }) => ordinal)]);
+  const ask = (...ordinals) => Effect.gen(function* () {
+    const earlier = yield* app.earlier('a');
+    yield* app.summarizeEarlier('a', { ...earlier, turns: earlier.turns.filter(({ ordinal }) => ordinals.includes(ordinal)) });
+    yield* app.settle;
+  });
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a');
+    const turns = [];
+    for (const ordinal of [1, 2, 3]) turns.push(yield* app.say('a', ordinal));
+    // T3 has not finished writing the answer.
+    yield* app.write(streaming(turns[2], true));
+    yield* app.on();
+    yield* app.settle;
+    yield* ask(3);
+    assert.deepEqual([app.requests, yield* offered], [[], [3, [2, 1, 3]]]);
+    yield* ask(2);
+    assert.deepEqual([record(app, 'a-2').status, yield* offered], ['skipped', [3, [1, 3, 2]]]);
+    yield* app.write(streaming(turns[2], false));
+    app.script.answer = scripted();
+    yield* ask(1, 2, 3);
+    assert.deepEqual([published(app), yield* offered], [['a-1', 'a-2', 'a-3'], [0, []]]);
+  }));
+});
+
 test('a task that waited for its thread uses the settings of that moment', options, async () => {
   const scope = { environmentId: 'env', projectId: 'project', threadId: 'waiting-thread' };
   const on = { enabled: true, modelSelection: { ...model, revision: 'r1' }, hourlyLimit: 20, since: '2026-12-26T00:00:00.000Z', optIn: 1, changedAt: '2026-12-26T00:00:00.000Z' };
@@ -468,6 +538,22 @@ test('the model is told how many messages were left out', options, async t => {
     assert.match(app.requests[0].prompt, /1 more message was left out between/);
     assert.match(app.requests[1].prompt, /2 more messages were left out between/);
     assert.equal(record(app, 'a-1').leftOut, undefined);
+  }));
+});
+
+test('messages that may not be sent count as left out, and tool output and progress do not', options, async t => {
+  const app = await projectSummaryHost(t, 'project-left-out-excluded');
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a');
+    yield* app.on();
+    yield* app.say('a', 1, { replies: [{ text: 'PRIVATE ' + 'The replay went well. '.repeat(1_200) }, { text: 'PRIVATE data:text/plain,secret' },
+      { text: 'PRIVATE progress', phase: 'commentary' }, { text: ' ' }, { text: longAnswer }],
+    extraItems: [{ type: 'command_execution', ordinal: 3, input: 'PRIVATE command', output: 'PRIVATE output', exitCode: 0 }] });
+    yield* app.settle;
+    const [{ prompt }] = app.requests;
+    assert.match(prompt, /2 more messages were left out between/);
+    assert.doesNotMatch(prompt, /PRIVATE/);
+    assert.equal(messagesOf({ prompt }).length, 2);
   }));
 });
 

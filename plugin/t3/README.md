@@ -281,7 +281,8 @@ After each finished turn, one task chooses the messages and a second one sends t
 
 | What happens | What TraceDecay does |
 | --- | --- |
-| You turn summaries on | Only turns that start afterwards count. For earlier ones, open **Tools → Project summaries** in a thread and select **Check this thread’s earlier turns**. It shows the number before you start any. |
+| You turn summaries on | Only turns that start afterwards count. For earlier ones, open **Tools → Project summaries** in a thread and select **Check this thread’s earlier turns**. It shows the number before you start any, and starts up to eight at a time, the newest first. Turns that failed before come after those not tried yet. |
+| A turn has no text that can be sent, such as one whose final answer is over 24,000 characters | It gets no summary and no request. It leaves the list of earlier turns once TraceDecay has looked at it, until you make another choice. |
 | Several turns finish together | It sends one request at a time across all projects. |
 | The hourly limit is reached, or the thread is busy | The turn waits. It continues after the thread’s next finished turn, or when you start it under **Check this thread’s earlier turns**. Nothing polls. |
 | A request takes too long | It is sent once more with half the text, again from the beginning and the end of each long message. Text under 1,000 bytes is not cut further. If the time ran out before anything was sent, the text stays whole. After a second timeout of the same kind, the turn is skipped and counted. |

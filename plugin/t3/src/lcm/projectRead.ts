@@ -153,7 +153,10 @@ export const projectSummaryReader = implementFeatureOperation(readProjectSummary
 
 const stateIs = Schema.is(ProjectSummaryState);
 const decodeRun = Schema.decodeUnknownEffect(Schema.fromJsonString(OrchestrationV2RunJson));
-/** Finished turns of this thread with no summary and none on its way, newest first. The user sees the number before asking for any. */
+/**
+ * Finished turns of this thread with no summary and none on its way. Turns never tried come first, the newest
+ * before the others, so failed ones cannot keep older turns out. The user sees the number before asking for any.
+ */
 export const earlierTurns = implementFeatureOperation(readEarlierTurns, () => Effect.gen(function* () {
   const settings = yield* readProjectSettings();
   if (!settings?.enabled || settings.stopped) return { state: 'off' } as const;
@@ -164,8 +167,10 @@ export const earlierTurns = implementFeatureOperation(readEarlierTurns, () => Ef
   const now = yield* Clock.currentTimeMillis;
   const queued = new Set(stateIs(state) ? state.waiting.filter(turn => isQueued(turn, now)).map(({ id }) => id) : []);
   // A turn that waits without a task, or was prepared under another choice, is one the user can start.
-  const known = new Set((yield* loadSummaries()).rows.filter(row => isPublished(row) ||
-    (row.status === 'prepared' && row.optIn === settings.optIn && queued.has(row.id))).map(({ id }) => id));
+  const { rows } = yield* loadSummaries();
+  const known = new Set(rows.filter(row => isPublished(row) || (row.optIn === settings.optIn &&
+    (row.status === 'ineligible' || (row.status === 'prepared' && queued.has(row.id))))).map(({ id }) => id));
+  const triedAt = new Map(rows.flatMap(row => 'triedAt' in row ? [[row.id, row.triedAt] as const] : []));
   const reader = recordReader(evidence, 'run', revision);
   const turns = [];
   let cursor: string | null = null;
@@ -182,7 +187,8 @@ export const earlierTurns = implementFeatureOperation(readEarlierTurns, () => Ef
     }
     cursor = page.nextCursor;
   } while (cursor !== null);
-  turns.sort((a, b) => b.ordinal - a.ordinal);
+  const tried = ({ runId }: { readonly runId: string }) => triedAt.get(summaryId(scope, runId)) ?? 0;
+  turns.sort((a, b) => tried(a) - tried(b) || b.ordinal - a.ordinal);
   return { state: 'ready', optIn: settings.optIn, total: turns.length, turns: turns.slice(0, maxEarlierTurns) } as const;
 }).pipe(Effect.catch(() => Effect.succeed(unavailable))));
 

@@ -10,7 +10,7 @@ import type { ProjectSummaryRecord } from './projectDefinition.ts';
 
 const decodeRun = Schema.decodeUnknownEffect(Schema.fromJsonString(OrchestrationV2RunJson));
 const decodeMessage = Schema.decodeUnknownEffect(Schema.fromJsonString(OrchestrationV2ConversationMessageJson));
-type Cited = Pick<typeof ProjectSummaryRecord.Type, 'runId' | 'threadId' | 'completedAt' | 'sources'>;
+type Cited = Pick<Extract<typeof ProjectSummaryRecord.Type, { sources: unknown }>, 'runId' | 'threadId' | 'completedAt' | 'sources'>;
 /**
  * The whole messages that each summary cites, as T3 holds them now. The citations tell which parts the model saw.
  * Null for a summary if a cited message or its turn changed or is gone. All of them must come from the

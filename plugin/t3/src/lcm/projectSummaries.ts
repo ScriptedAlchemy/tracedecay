@@ -166,23 +166,29 @@ const prepareTurn = defineFeatureTask({
     if (run.status !== 'completed' || run.completedAt === null || DateTime.toEpochMillis(run.completedAt) !== Date.parse(completedAt) ||
         (earlier === undefined && DateTime.toEpochMillis(run.requestedAt) < Date.parse(settings.since))) return plan(state);
     const evidence = yield* readRunSources(workspace, run).pipe(
-      Effect.catchIf(({ reason }) => ['invalid-input', 'not-found', 'internal'].includes(reason), () => Effect.succeed(null)));
-    const selected = evidence && selectSummarySources(evidence, maxInputBytes);
-    if (!selected) return plan(state);
-    const [first, ...rest] = selected;
-    const leftOut = evidence.length - selected.length;
-    const record = { status: 'prepared', ...(leftOut && { leftOut }), threadId: claim.scope.threadId, runId, ordinal: run.ordinal,
-      completedAt: DateTime.formatIso(run.completedAt), optIn, modelSelection,
-      sources: [first.citation, ...rest.map(source => source.citation)] } as const satisfies Record;
+      // More rows or text than one turn may have will not change. The other two may pass.
+      Effect.catchIf(({ reason }) => reason === 'invalid-input', () => Effect.succeed(null)),
+      Effect.catchIf(({ reason }) => reason === 'not-found' || reason === 'internal', () => Effect.succeed('unreadable' as const)));
+    const now = yield* Clock.currentTimeMillis;
+    const turn = { threadId: claim.scope.threadId, runId, ordinal: run.ordinal, completedAt: DateTime.formatIso(run.completedAt), optIn };
+    const chosen = (): Record => {
+      if (evidence === 'unreadable') return { ...turn, status: 'unreadable', triedAt: now };
+      const selected = evidence && selectSummarySources(evidence.sources, maxInputBytes);
+      if (!selected) return { ...turn, status: 'ineligible' };
+      const [first, ...rest] = selected;
+      const leftOut = evidence.leftOut + evidence.sources.length - selected.length;
+      return { ...turn, status: 'prepared', ...(leftOut && { leftOut }), modelSelection, sources: [first.citation, ...rest.map(source => source.citation)] };
+    };
+    const record = chosen();
     let ready = false;
     yield* commit(id, taskKey('prepare-', claim.taskId, claim.attempt), ({ record: saved }) => {
       ready = saved?.status === 'prepared' && saved.optIn === optIn;
       // A finished turn is never paid for twice. Asking for earlier turns tries a skipped one again.
       if (ready || saved?.status === 'published' || (saved?.status === 'skipped' && earlier === undefined)) return undefined;
-      ready = true;
+      ready = record.status === 'prepared';
       return { record };
     });
-    return ready ? plan(queued(state, id, yield* Clock.currentTimeMillis), [writeJob(id, claim.taskId)]) : plan(state);
+    return ready ? plan(queued(state, id, now), [writeJob(id, claim.taskId)]) : plan(state);
   })),
 });
 
@@ -241,7 +247,7 @@ const writeTurn = defineFeatureTask({
           const { sentBy: _sent, halved: _halved, leftOut: _leftOut, ...record } = rows.record;
           const failedInRow = rows.usage.failedInRow + Number(options.inRow !== undefined);
           halt = options.stop ?? (failedInRow >= maxFailuresInRow ? options.inRow : undefined);
-          return { record: { ...record, status: 'skipped', reason },
+          return { record: { ...record, status: 'skipped', reason, triedAt: at },
             usage: { ...rows.usage, took: took(rows.usage, at), failedInRow, skipped: rows.usage.skipped + 1 }, ...halted(rows, halt, at) };
         });
         return halt ? plan(done) : next();

@@ -181,7 +181,8 @@ export const threadActivity = Effect.fn('TraceDecay.threadActivity')(function* (
 
 /**
  * The messages of a finished turn that a summary may cite, in order: every message with text that a person
- * or an agent sent, and the final answers. Null if either side is missing.
+ * or an agent sent, and the final answers. `leftOut` counts those between the first and the last that may not
+ * be sent. Null if either side is missing. Fails with `internal` if T3 may still be writing the missing one.
  */
 export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function* (
   { scope, revision }: FeatureEvidenceWorkspace, run: Effect.Success<ReturnType<typeof readSummaryRun>>,
@@ -192,6 +193,7 @@ export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function
   if (messageRows.length < 2) return null;
   const items = new Map<string, MessageItem>();
   let characters = 0;
+  let writing = false;
   for (const row of yield* readRows('turn-item', runId, revision)) {
     // A tool call, its output and the model's reasoning are never read past the fields that name their type.
     const json = yield* readRecord('turn-item', row.id, revision, row.characters);
@@ -201,6 +203,7 @@ export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function
     const item = yield* decodeItem(json).pipe(Effect.mapError(parseError));
     if (item.id !== row.id || item.runId !== runId || item.threadId !== scope.threadId ||
         (item.type !== 'user_message' && item.type !== 'assistant_message') || items.has(item.messageId)) return yield* parseError();
+    writing ||= (item.type === 'assistant_message' && item.streaming) || ['idle', 'pending', 'running', 'waiting'].includes(item.status);
     // Progress between tool calls is not an answer, and a cut prompt never reached the agent in full.
     if (item.status === 'completed' && item.parentItemId === null && item.deferredWork === undefined && (item.type === 'user_message' ? !item.restartCut
       : !item.streaming && item.delivery === undefined && (item.phase === undefined || item.phase === 'final_answer'))) items.set(item.messageId, item);
@@ -213,6 +216,7 @@ export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function
   for (const { row, item } of eligible) {
     const message = yield* decodeMessage(yield* readWhole(messages, row.id)).pipe(Effect.mapError(parseError));
     const { text } = message;
+    writing ||= message.streaming || item.text !== text;
     if (message.id !== row.id || message.runId !== runId || message.threadId !== scope.threadId || message.streaming || item.text !== text ||
         (message.role === 'assistant') !== (item.type === 'assistant_message') || !text.trim() || !isRetainableMessage(text)) continue;
     const cited = { messageId: message.id, itemId: item.id, runId, nodeId: message.nodeId, ordinal: item.ordinal,
@@ -223,5 +227,11 @@ export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function
   }
   sources.sort((a, b) => a.citation.ordinal - b.citation.ordinal);
   const answered = sources.findLastIndex(({ citation }) => citation.role === 'assistant');
-  return answered > 0 && sources[0]!.citation.role !== 'assistant' ? sources.slice(0, answered + 1) : null;
+  const first = sources[0]?.citation;
+  const last = sources[answered]?.citation;
+  if (!first || !last || first === last || first.role === 'assistant') return writing ? yield* parseError() : null;
+  const given = new Set(sources.map(({ citation }) => citation.itemId));
+  const leftOut = [...items.values()].filter(({ id, ordinal, text }) =>
+    ordinal > first.ordinal && ordinal < last.ordinal && !given.has(id) && text.trim()).length;
+  return { sources: sources.slice(0, answered + 1), leftOut };
 });

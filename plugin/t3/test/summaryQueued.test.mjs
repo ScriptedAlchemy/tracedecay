@@ -38,7 +38,7 @@ test('a queued turn completed by T3 cites exactly the user message that started 
       }).pipe(Effect.provideService(FeatureEvidence, evidence));
     }), host.infrastructure);
     assert.ok(result);
-    assert.deepEqual(result.filter(source => source.citation.role === 'user')
+    assert.deepEqual(result.sources.filter(source => source.citation.role === 'user')
       .map(source => [source.citation.messageId, source.text]), [[turn.userMessageId, queued.text]]);
-    assert.equal(result.at(-1).citation.role, 'assistant');
+    assert.equal(result.sources.at(-1).citation.role, 'assistant');
   });

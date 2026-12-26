@@ -96,13 +96,13 @@ function EarlierTurns({ scope }: { scope: Scope }) {
     <div role="status">
       {earlier === null || earlier?.state === 'unavailable' ? <p>The earlier turns could not be read.</p> : null}
       {earlier?.state === 'off' && <p>Summaries are off or stopped for this project. Turn them on in Settings, under Plugins and TraceDecay.</p>}
-      {earlier?.state === 'ready' && earlier.total === 0 && <p>Every finished turn of this thread has a summary or will get one soon.</p>}
+      {earlier?.state === 'ready' && earlier.total === 0 && <p>No other finished turn of this thread can be summarized.</p>}
       {notice && <p>{notice}</p>}
     </div>
     {earlier?.state === 'ready' && earlier.total > 0 && !change.current && <p>
-      {earlier.total === 1 ? 'One earlier turn has' : `${earlier.total} earlier turns have`} no summary. Starting {earlier.turns.length === 1 ? 'it' : `the newest ${earlier.turns.length}`} sends
+      {earlier.total === 1 ? 'One earlier turn has' : `${earlier.total} earlier turns have`} no summary. Starting {earlier.turns.length === 1 ? 'it' : `the next ${earlier.turns.length}`} sends
       up to {earlier.turns.length} model {earlier.turns.length === 1 ? 'request' : 'requests'}, or twice that if the model is slow.{' '}
-      <button type="button" disabled={busy} onClick={() => void start(earlier)}>Summarize {earlier.turns.length === 1 ? 'it' : `the newest ${earlier.turns.length}`}</button>
+      <button type="button" disabled={busy} onClick={() => void start(earlier)}>Summarize {earlier.turns.length === 1 ? 'it' : `the next ${earlier.turns.length}`}</button>
     </p>}
     {change.current && !busy && <button type="button" onClick={() => void change.current?.send()}>Retry the same request</button>}
   </section>;

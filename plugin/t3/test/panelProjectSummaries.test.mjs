@@ -154,9 +154,9 @@ test('the panel searches summaries, opens the original messages and names the co
 
   const commands = () => page.evaluate(() => window.summaries.commands);
   await page.getByRole('button', { name: 'Check this thread’s earlier turns' }).click();
-  await page.getByText(/11 earlier turns have no summary\. Starting the newest 2 sends\s+up to 2 model requests/).waitFor();
+  await page.getByText(/11 earlier turns have no summary\. Starting the next 2 sends\s+up to 2 model requests/).waitFor();
   assert.deepEqual(await commands(), [], 'the amount is shown before anything starts');
-  await page.getByRole('button', { name: 'Summarize the newest 2' }).click();
+  await page.getByRole('button', { name: 'Summarize the next 2' }).click();
   await page.getByText('2 turns are queued.').waitFor();
   assert.deepEqual(await commands(), [{ command: 'summarize-earlier-turns', threadId: 'thread',
     input: { optIn: 4, turns: ['run-2', 'run-1'].map(runId => ({ runId, completedAt: '2026-12-25T00:00:00.000Z' })) } }]);
