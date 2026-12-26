@@ -49,7 +49,7 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
   const { ServerSettingsService } = await load('serverSettings');
   const requests = [];
   const reads = [];
-  const script = { answer };
+  const script = { answer, handoffReadMs: 0 };
   const counted = evidence => ({
     ...evidence,
     readWorkspace: Effect.suspend(() => { reads.push('readWorkspace'); return evidence.readWorkspace; }),
@@ -61,6 +61,10 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
     ...source,
     domains: source.domains.map(domain => ({ ...domain, tasks: domain.tasks.map(task => ({ ...task,
       run: payload => Effect.flatMap(FeatureEvidence, evidence => task.run(payload).pipe(Effect.provideService(FeatureEvidence, counted(evidence)))) })) })),
+    // A busy machine: each handoff answer first waits this long for its evidence.
+    contexts: source.contexts.map(context => ({ ...context, summarizeHandoff: request => Effect.flatMap(FeatureEvidence, evidence =>
+      context.summarizeHandoff(request).pipe(Effect.provideService(FeatureEvidence,
+        { ...evidence, readWorkspace: Effect.suspend(() => Effect.delay(evidence.readWorkspace, script.handoffReadMs)) }))) })),
     // The model list that T3 gives to project operations, from T3's own provider service, or a T3 without one.
     activate: source.activate.pipe(Effect.map(handlers => handlers.map(handler => handler.definition.localId !== readProjectSummarySettings.localId ? handler : {
       ...handler, handle: input => Effect.flatMap(FeatureServiceInvocation, ({ generationModels: _own, ...invocation }) => handler.handle(input).pipe(

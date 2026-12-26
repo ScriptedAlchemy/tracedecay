@@ -293,7 +293,7 @@ The settings show how many requests went out in the last hour and the median tim
 
 Every read checks a summary against the messages it cites. If a message changed, or its thread is archived or deleted, the summary is hidden. Records hold references to messages, not their text. The settings offer to delete the summaries of deleted threads.
 
-When a thread moves to another provider and its history does not fit, T3 asks for summaries that can stand in for messages. TraceDecay offers saved ones for messages that the model saw in full, and only while summaries are on. A message with an attachment is never replaced. It answers within a second and starts no model. T3’s own handoff covers everything else.
+When a thread moves to another provider and its history does not fit, T3 asks for summaries that can stand in for messages. TraceDecay offers saved ones for messages that the model saw in full, and only while summaries are on. A message with an attachment is never replaced. It answers within a second and starts no model. If T3 asks again about the same messages, as a context restart does, it gets the same summaries as long as the messages are unchanged. T3’s own handoff covers everything else.
 
 ## Availability and recovery
 

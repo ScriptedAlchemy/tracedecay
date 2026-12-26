@@ -418,3 +418,39 @@ test('T3 receives handoff summaries only while they are on, and quickly', option
     assert.equal(app.requests.length, sent);
   }));
 });
+
+test('a context restart asks twice and gets the same summaries', options, async t => {
+  const app = await projectSummaryHost(t, 'project-restart-handoff');
+  const items = (...turns) => turns.flatMap(turn => [turn + '-user-item', turn + '-assistant-item']);
+  const answer = offers => offers.map(({ text, coveredItemIds }) => ({ text, coveredItemIds }));
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a', 'parent');
+    yield* app.on();
+    for (const [thread, ordinal] of [['a', 1], ['a', 2], ['parent', 1]]) { yield* app.say(thread, ordinal); yield* app.settle; }
+    yield* app.say('a', 3);
+    const wanted = items('a-1', 'a-2', 'a-3', 'parent-1');
+    const ask = Effect.suspend(() => Effect.map(app.handoff('a', wanted, ['a', 'parent']), answer));
+    const sent = app.requests.length;
+    const first = yield* ask;
+    assert.equal(first.length, 3);
+    assert.equal(app.requests.length, sent, 'an answer calls no model');
+
+    // Between the two questions another summary is saved, and the machine gets slower than the first answer may take.
+    yield* app.settle;
+    assert.deepEqual(published(app), ['a-1', 'a-2', 'a-3', 'parent-1']);
+    app.script.handoffReadMs = 1_100;
+    const after = app.requests.length;
+    assert.deepEqual(yield* ask, first);
+    assert.equal(app.requests.length, after);
+    app.script.handoffReadMs = 0;
+    assert.deepEqual(yield* ask, first);
+    // Other messages are another question.
+    assert.equal((yield* app.handoff('a', items('a-3'))).length, 1);
+
+    // An archived thread keeps its summary. A deleted one takes only its own away.
+    yield* app.end('parent', 'archived');
+    assert.deepEqual(yield* ask, first);
+    yield* app.end('parent', 'deleted');
+    assert.deepEqual((yield* ask).flatMap(({ coveredItemIds }) => coveredItemIds).sort(), items('a-1', 'a-2', 'a-3').sort());
+  }));
+});
