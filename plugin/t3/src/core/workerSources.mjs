@@ -564,22 +564,34 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
   const words = yield* sourceWords();
   const copies = roots.length ? false : [...listed].some(path => copiedPackage(path, listed));
   const context = { listed, words, keep: project, read };
-  const steps = (a, b) => {
-    const from = dirname(a).split('/'), to = dirname(b).split('/');
-    let common = 0;
-    while (common < from.length && from[common] === to[common]) common++;
-    return from.length + to.length - 2 * common;
-  };
+  // Later hops and tighter byte allowances replay earlier rounds in the same order.
+  const rankRound = Effect.fn(function* (round) {
+    const { files, direct, support } = yield* usesOf(round, context);
+    const folders = [...new Set(round.map(row => dirname(row.path)))].map(dir => dir.split('/'));
+    const distance = path => {
+      const from = dirname(path).split('/');
+      let nearest = Infinity;
+      for (const to of folders) {
+        let common = 0;
+        while (common < from.length && from[common] === to[common]) common++;
+        nearest = Math.min(nearest, from.length + to.length - 2 * common);
+        if (!nearest) break;
+      }
+      return nearest;
+    };
+    const ranked = files.map(path => ({ path, tier: tier(path), direct: direct.has(path), distance: distance(path) }));
+    ranked.sort((a, b) => a.tier - b.tier || b.direct - a.direct || a.distance - b.distance || (a.path < b.path ? -1 : 1));
+    return { files: ranked.map(row => row.path), support };
+  });
   // Each file belongs to the first round that needs it.
   const order = new Map(starts.map(path => [path, undefined]));
   const tally = [];
   for (const round of rounds) {
-    const { files, direct, support } = yield* once(round, () => usesOf(round, context));
+    const { files, support } = yield* once(round, () => rankRound(round));
     const row = { matched: 0, omitted: 0 };
     tally.push(row);
-    const near = new Map(files.map(path => [path, Math.min(...round.map(row => steps(path, row.path)))]));
     for (const path of [...round.map(({ path }) => path), ...support]) if (!order.has(path)) order.set(path, row);
-    for (const path of [...files].sort((a, b) => tier(a) - tier(b) || direct.has(b) - direct.has(a) || near.get(a) - near.get(b) || (a < b ? -1 : 1))) {
+    for (const path of files) {
       if (order.has(path)) continue;
       row.matched++;
       order.set(path, row);
