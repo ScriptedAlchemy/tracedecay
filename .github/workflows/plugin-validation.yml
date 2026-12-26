@@ -5,9 +5,8 @@ name: Plugin Validation
 on:
   push:
     branches: [master]
-    paths:
+    paths: &plugin-inputs
       - "plugin/**"
-      - "plugin/cursor-native-extension/**"
       - "tests/fixtures/cursor-schemas/**"
       - "scripts/check-agent-guidance.mjs"
       - "tests/agent_guidance_check_test.mjs"
@@ -16,15 +15,7 @@ on:
       - ".github/workflows/plugin-validation.yml"
   pull_request:
     types: [labeled]
-    paths:
-      - "plugin/**"
-      - "plugin/cursor-native-extension/**"
-      - "tests/fixtures/cursor-schemas/**"
-      - "scripts/check-agent-guidance.mjs"
-      - "tests/agent_guidance_check_test.mjs"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - ".github/workflows/plugin-validation.yml"
+    paths: *plugin-inputs
   workflow_dispatch:
 
 permissions:
@@ -36,13 +27,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  manifest-schema:
+  validate:
     # A skipped job satisfies a required check of the same name, so runs
     # started by other labels report under a different name.
-    name: Manifest schema${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    name: Plugin validation${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
     if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -53,12 +44,14 @@ jobs:
           package-manager-cache: false
 
       - name: Install ajv-cli
-        run: npm install --no-save ajv-cli@5.0.0 ajv-formats@2.1.1
+        run: |
+          npm install --prefix "$RUNNER_TEMP/schema" --no-save ajv-cli@5.0.0 ajv-formats@2.1.1
+          echo "$RUNNER_TEMP/schema/node_modules/.bin" >> "$GITHUB_PATH"
 
       - name: Compile vendored schemas
         run: |
           set -euo pipefail
-          npx --no-install ajv compile --spec=draft7 -c ajv-formats \
+          ajv compile --spec=draft7 -c ajv-formats \
             -s tests/fixtures/cursor-schemas/plugin.schema.json \
             -s tests/fixtures/cursor-schemas/marketplace.schema.json \
             -s tests/fixtures/cursor-schemas/mcp.schema.json \
@@ -67,48 +60,19 @@ jobs:
       - name: Validate Cursor plugin manifest
         run: |
           set -euo pipefail
-          npx --no-install ajv validate --spec=draft7 -c ajv-formats --errors=text \
+          ajv validate --spec=draft7 -c ajv-formats --errors=text \
             -s tests/fixtures/cursor-schemas/plugin.schema.json \
             -d plugin/.cursor-plugin/plugin.json
 
       - name: Check bundle JSON files parse
+        shell: python
         run: |
-          set -euo pipefail
-          find plugin -name '*.json' -print0 |
-            while IFS= read -r -d '' f; do
-              python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$f" \
-                || { echo "invalid JSON: $f" >&2; exit 1; }
-              echo "ok: $f"
-            done
+          import json
+          from pathlib import Path
 
-  agent-guidance:
-    name: Agent guidance${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
-    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-          package-manager-cache: false
-
-      - uses: ./.github/actions/setup-pnpm
-
-      - name: Check that guidance names only real tools and commands
-        run: node scripts/check-agent-guidance.mjs
-
-      - name: Test the check
-        run: node --test tests/agent_guidance_check_test.mjs
-
-  claude-native-validation:
-    name: Claude native plugin validation${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
-    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          for path in Path("plugin").rglob("*.json"):
+              print(path)
+              json.loads(path.read_bytes())
 
       - name: Install Claude Code
         run: |
@@ -119,3 +83,10 @@ jobs:
       - name: Validate Claude plugin bundle
         run: claude plugin validate plugin --strict
 
+      - uses: ./.github/actions/setup-pnpm
+
+      - name: Check that guidance names only real tools and commands
+        run: node scripts/check-agent-guidance.mjs
+
+      - name: Test the check
+        run: node --test tests/agent_guidance_check_test.mjs

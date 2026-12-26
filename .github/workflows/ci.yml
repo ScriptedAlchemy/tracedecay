@@ -78,6 +78,7 @@ jobs:
       # The base revision, never the head or merge commit: the script that
       # decides the scope of this run comes from the branch being targeted.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
         with:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
           sparse-checkout: scripts/ci-change-scope.py
@@ -174,7 +175,6 @@ jobs:
       # Reject invalid commit messages before fetching toolchains or running
       # repository-wide checks, without rejudging published history.
       - name: Validate commit messages
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
         env:
           EVENT_NAME: ${{ github.event_name }}
           BEFORE_SHA: ${{ github.event.before }}
@@ -211,9 +211,6 @@ jobs:
       - name: Test Bazel workspace provenance
         run: python3 scripts/test-bazel-workspace-status.py
 
-      - name: Test the real-repository hot-path benchmark harness
-        run: python3 scripts/test-bench-hot-paths.py
-
       # Configure the output base and restore caches before the first Bazel
       # invocation so this job does not start two independent Bazel servers.
       - uses: ./.github/actions/setup-bazel
@@ -221,7 +218,7 @@ jobs:
         with:
           release-download-token: ${{ github.token }}
           cache-key: ci-format-linux
-          tailscale-client-id: >-
+          tailscale-client-id: &fleet-client >-
             ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
                 && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
                     || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
@@ -237,6 +234,7 @@ jobs:
         run: >-
           bazel test --config=ci --test_output=errors
           //:rustfmt_check
+          //scripts:bench_hot_paths_test
           //scripts:gen_builds_test
           //scripts:unused_tool_context_measure_test
           //scripts:configure_ci_fleet_test
@@ -281,7 +279,8 @@ jobs:
           python3 scripts/test-check-dev-skill-mirrors.py
           python3 scripts/check-dev-skill-mirrors.py check
 
-      - name: Save newly fetched Bazel dependencies
+      - &save-dependencies
+        name: Save newly fetched Bazel dependencies
         if: always() && !cancelled() && steps.bazel.outputs.repository-cache-key != ''
         uses: ./.github/actions/setup-bazel/save
         with:
@@ -289,7 +288,8 @@ jobs:
           key: ${{ steps.bazel.outputs.repository-cache-key }}
           restored-entries: ${{ steps.bazel.outputs.repository-cache-entries }}
 
-      - name: Report final build disk usage
+      - &report-disk
+        name: Report final build disk usage
         if: ${{ always() && hashFiles('.github/actions/setup-bazel/report_disk.sh') != '' }}
         continue-on-error: true
         timeout-minutes: 2
@@ -366,28 +366,16 @@ jobs:
             bazel-testlogs/**/test.log
             bazel-testlogs/**/test.xml
 
-      - name: Save compiled Bazel actions
+      - &save-actions
+        name: Save compiled Bazel actions
         if: always() && !cancelled() && github.ref == 'refs/heads/master' && steps.bazel.outputs.disk-cache-key != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.bazel.outputs.disk-cache-path }}
           key: ${{ steps.bazel.outputs.disk-cache-key }}
 
-      - name: Save newly fetched Bazel dependencies
-
-        if: always() && !cancelled() && steps.bazel.outputs.repository-cache-key != ''
-        uses: ./.github/actions/setup-bazel/save
-        with:
-          path: ${{ steps.bazel.outputs.repository-cache-path }}
-          key: ${{ steps.bazel.outputs.repository-cache-key }}
-          restored-entries: ${{ steps.bazel.outputs.repository-cache-entries }}
-
-      - name: Report final build disk usage
-        if: ${{ always() && hashFiles('.github/actions/setup-bazel/report_disk.sh') != '' }}
-        continue-on-error: true
-        timeout-minutes: 2
-        shell: bash
-        run: bash .github/actions/setup-bazel/report_disk.sh
+      - *save-dependencies
+      - *report-disk
 
   # A trusted fleet run submits the whole workspace from one hosted runner.
   # Hosted-only runs retain their shards so local CPU and disk limits do not
@@ -426,11 +414,7 @@ jobs:
           cache-key: ci-linux-test-v2
           # Tailscale binds each client to this repository, workflow, and actor ID.
           # Fork PRs never receive a fleet identity.
-          tailscale-client-id: >-
-            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-                && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
-                    || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
-                    || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID)) || '' }}
+          tailscale-client-id: *fleet-client
 
       - name: Build and test the selected targets
         env:
@@ -438,10 +422,15 @@ jobs:
         shell: bash
         run: |
           code_index=(//crates/tracedecay-code-extraction/... //crates/tracedecay-code-index/...)
+          # Dashboard and Repository gates already run these on Linux.
+          # Exclude only their targets so new packages still run by default.
+          workspace=(//... -//dashboard:all
+            -//scripts:bench_hot_paths_test -//scripts:gen_builds_test
+            -//scripts:unused_tool_context_measure_test -//scripts:configure_ci_fleet_test)
           case "$SHARD" in
-            fleet) targets=(//...) ;;
+            fleet) targets=("${workspace[@]}") ;;
             code-index) targets=("${code_index[@]}") ;;
-            workspace) targets=(//... "${code_index[@]/#/-}") ;;
+            workspace) targets=("${workspace[@]}" "${code_index[@]/#/-}") ;;
             *) echo "Unknown Linux test shard: $SHARD" >&2; exit 1 ;;
           esac
           # Filesystem durability tests need compilation to finish first.
@@ -474,21 +463,8 @@ jobs:
           path: ${{ steps.bazel.outputs.disk-cache-path }}
           key: ${{ steps.bazel.outputs.disk-cache-key }}
 
-      - name: Save newly fetched Bazel dependencies
-
-        if: always() && !cancelled() && steps.bazel.outputs.repository-cache-key != ''
-        uses: ./.github/actions/setup-bazel/save
-        with:
-          path: ${{ steps.bazel.outputs.repository-cache-path }}
-          key: ${{ steps.bazel.outputs.repository-cache-key }}
-          restored-entries: ${{ steps.bazel.outputs.repository-cache-entries }}
-
-      - name: Report final build disk usage
-        if: ${{ always() && hashFiles('.github/actions/setup-bazel/report_disk.sh') != '' }}
-        continue-on-error: true
-        timeout-minutes: 2
-        shell: bash
-        run: bash .github/actions/setup-bazel/report_disk.sh
+      - *save-dependencies
+      - *report-disk
 
   # Preserves the "Test Linux" check name for branch protection.
   linux-test-result:
@@ -547,11 +523,7 @@ jobs:
           # Start a new generation for the changed compile/link configuration.
           cache-key: ci-windows-test-v2
           windows-redirect-temp: "true"
-          tailscale-client-id: >-
-            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-                && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
-                    || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
-                    || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID)) || '' }}
+          tailscale-client-id: *fleet-client
 
       - name: Build and test native targets
         shell: bash
@@ -629,21 +601,8 @@ jobs:
             exit 1
           fi
 
-      - name: Save newly fetched Bazel dependencies
-
-        if: always() && !cancelled() && steps.bazel.outputs.repository-cache-key != ''
-        uses: ./.github/actions/setup-bazel/save
-        with:
-          path: ${{ steps.bazel.outputs.repository-cache-path }}
-          key: ${{ steps.bazel.outputs.repository-cache-key }}
-          restored-entries: ${{ steps.bazel.outputs.repository-cache-entries }}
-
-      - name: Report final build disk usage
-        if: ${{ always() && hashFiles('.github/actions/setup-bazel/report_disk.sh') != '' }}
-        continue-on-error: true
-        timeout-minutes: 2
-        shell: bash
-        run: bash .github/actions/setup-bazel/report_disk.sh
+      - *save-dependencies
+      - *report-disk
 
   # Blocking Clippy policy over every Bazel Rust target, the
   # `cargo clippy --workspace --all-targets -D warnings` equivalent.
@@ -674,38 +633,15 @@ jobs:
           cache-key: ci-linux-clippy
           # Tailscale binds each client to this repository, workflow, and actor ID.
           # Fork PRs never receive a fleet identity.
-          tailscale-client-id: >-
-            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-                && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
-                    || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
-                    || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID)) || '' }}
+          tailscale-client-id: *fleet-client
           extra-restore-keys: ci-linux-test-v2
 
       - name: Run blocking Clippy policy
         run: bazel build --config=ci --config=clippy //...
 
-      - name: Save compiled Bazel actions
-        if: always() && !cancelled() && github.ref == 'refs/heads/master' && steps.bazel.outputs.disk-cache-key != ''
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.bazel.outputs.disk-cache-path }}
-          key: ${{ steps.bazel.outputs.disk-cache-key }}
-
-      - name: Save newly fetched Bazel dependencies
-
-        if: always() && !cancelled() && steps.bazel.outputs.repository-cache-key != ''
-        uses: ./.github/actions/setup-bazel/save
-        with:
-          path: ${{ steps.bazel.outputs.repository-cache-path }}
-          key: ${{ steps.bazel.outputs.repository-cache-key }}
-          restored-entries: ${{ steps.bazel.outputs.repository-cache-entries }}
-
-      - name: Report final build disk usage
-        if: ${{ always() && hashFiles('.github/actions/setup-bazel/report_disk.sh') != '' }}
-        continue-on-error: true
-        timeout-minutes: 2
-        shell: bash
-        run: bash .github/actions/setup-bazel/report_disk.sh
+      - *save-actions
+      - *save-dependencies
+      - *report-disk
 
   # The generator test runs in Repository gates. Also verify that checks
   # with fixed names ran or skipped exactly as the base policy requires.
@@ -768,11 +704,7 @@ jobs:
           release-download-token: ${{ github.token }}
           cache-key: ci-linux-debug
           remote-download-outputs: toplevel
-          tailscale-client-id: >-
-            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-                && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
-                    || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
-                    || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID)) || '' }}
+          tailscale-client-id: *fleet-client
       - uses: ./.github/actions/build-standalone
         id: standalone
         with:
@@ -843,11 +775,7 @@ jobs:
           release-download-token: ${{ github.token }}
           cache-key: release-x86_64-linux
           remote-download-outputs: toplevel
-          tailscale-client-id: >-
-            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-                && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
-                    || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
-                    || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID)) || '' }}
+          tailscale-client-id: *fleet-client
 
       - name: Test the installed standalone CLI
         id: standalone
@@ -873,12 +801,7 @@ jobs:
           archive: tar.gz
           epoch: ${{ steps.packaging.outputs.epoch }}
 
-      - name: Report final build disk usage
-        if: ${{ always() && hashFiles('.github/actions/setup-bazel/report_disk.sh') != '' }}
-        continue-on-error: true
-        timeout-minutes: 2
-        shell: bash
-        run: bash .github/actions/setup-bazel/report_disk.sh
+      - *report-disk
 
   # beta.142 failed only on these two release runners: the ARM64 build tool
   # needed a newer glibc than Ubuntu 22.04 has, and the installed CLI rejected
@@ -987,10 +910,7 @@ jobs:
           cache-key: ci-dashboard
 
       - name: Check frontend types, tests, and artifacts
-        run: >-
-          bazel test --config=ci --test_output=errors
-          //dashboard:typecheck //dashboard:unit_test
-          //dashboard:bundle_determinism_test //dashboard:standalone_files_test
+        run: bazel test --config=ci --test_output=errors //dashboard:all
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -1030,25 +950,6 @@ jobs:
       # disk cache hosted runs can actually use. No Linux disk cache existed
       # at all before this save: fleet runs skip the restore, which leaves
       # the save key empty, so master never wrote one.
-      - name: Save compiled Bazel actions
-        if: always() && !cancelled() && github.ref == 'refs/heads/master' && steps.bazel.outputs.disk-cache-key != ''
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.bazel.outputs.disk-cache-path }}
-          key: ${{ steps.bazel.outputs.disk-cache-key }}
-
-      - name: Save newly fetched Bazel dependencies
-
-        if: always() && !cancelled() && steps.bazel.outputs.repository-cache-key != ''
-        uses: ./.github/actions/setup-bazel/save
-        with:
-          path: ${{ steps.bazel.outputs.repository-cache-path }}
-          key: ${{ steps.bazel.outputs.repository-cache-key }}
-          restored-entries: ${{ steps.bazel.outputs.repository-cache-entries }}
-
-      - name: Report final build disk usage
-        if: ${{ always() && hashFiles('.github/actions/setup-bazel/report_disk.sh') != '' }}
-        continue-on-error: true
-        timeout-minutes: 2
-        shell: bash
-        run: bash .github/actions/setup-bazel/report_disk.sh
+      - *save-actions
+      - *save-dependencies
+      - *report-disk
