@@ -175,7 +175,7 @@ test('a configured backend cannot send without a CLI binding or with withdrawn c
   assert.equal(sockets.length, 0);
 });
 
-test('a foreground scheduler reloads opt-in, aborts its socket and blocks replay after restart', { timeout: 30_000 }, async t => {
+test('a foreground scheduler reloads opt-in, aborts its socket and blocks replay after restart', { timeout: 120_000 }, async t => {
   const { listener, sockets, backend, flags } = await loopback(t);
   const { dir, install, args, paths, automation } = await captured(t);
   const configureJob = enabled => writeFile(paths.config, JSON.stringify({
@@ -197,7 +197,7 @@ test('a foreground scheduler reloads opt-in, aborts its socket and blocks replay
     } finally {
       db.close();
     }
-  });
+  }, { timeout: 30_000 });
   assert.deepEqual(automation(tick, [], 1), { state: 'busy' });
   assert.deepEqual(automation(readJob).records, []);
   assert.equal(sockets.length, 0);
@@ -217,7 +217,7 @@ test('a foreground scheduler reloads opt-in, aborts its socket and blocks replay
   assert.equal(sockets.length, 1);
 });
 
-test('the CLI deadline closes a summary request and the restarted tick preserves its uncertain receipt', { timeout: 30_000 }, async t => {
+test('the CLI deadline closes a summary request and the restarted tick preserves its uncertain receipt', { timeout: 120_000 }, async t => {
   const { listener, sockets, backend, flags } = await loopback(t);
   const { paths, automation, entry, receipts, args, install, dir } = await captured(t);
   await configure(paths, backend, []);

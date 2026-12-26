@@ -314,12 +314,20 @@ Re-run all jobs together after a failed attempt. The producers come from the
 same TraceDecay commit and T3 SDK revision. Node and Electron must match T3's
 declared versions. Each receipt binds its original target manifest to the exact
 inventory, descriptor and native resources. Search and symbols must succeed in
-two isolated projects, and the first must verify the expected caller. The macOS job also runs the installed T3 host and browser
-journeys, including keyboard and touch. Linux and Windows install the selected
+two isolated projects, and the first must verify the expected caller. Linux and Windows install the selected
 inventory from the local source directory and repeat the native smoke on the
 result. Those producer jobs keep network access and restart nothing. Their
 native checks cover the worker running under Electron. They do not launch or
 render a signed Desktop app.
+
+Each test runs on one system. The macOS job has the GPU, so it runs every test
+that draws the 3D world: `tests/graphics.txt`, project travel, the village and
+the workshop, by keyboard and touch. The **Linux tests** jobs run everything
+else, performance included. Only checks of a target's own files repeat: the
+engine contract, the package, both runtimes and an installed host. Run a Linux
+part locally with `linux-suite.sh <native|host|evidence|installed|overhead>`,
+and set `TEST_JOBS` to run several files at once. Both live in
+`.github/tools/remote-canary`.
 
 The **Installed T3 companion without network** jobs cover offline installation
 and restart on Linux x64 glibc and Windows x64. Each starts on a new runner and
