@@ -48,11 +48,10 @@ python3 evals/agent_adoption/discovery_replay.py \
   --filter tracedecay_code_source > discovery.json
 ```
 
-The report records actual MCP wire bytes and compact catalog bytes. It keeps
-historical tool-name coverage and checks current first requests against evidence
-from the fixture. It records the returned evidence status, refusals, and request
-latency. A scripted retry repairs a missing required argument. The report also
-includes the four zero-call fixtures and the specialist prompts.
+The report records actual MCP wire bytes and compact catalog bytes. It checks
+current first requests against evidence from the fixture. It records the
+returned evidence status, refusals, and request latency. A scripted retry
+repairs a missing required argument.
 
 Caller checks resolve the selected declaration and follow call edges by ID.
 Source checks use the requested declaration and distinguish code from comments.
@@ -72,16 +71,14 @@ sending it. Repeat `--filter` to include more tools in the filtered catalog.
 The replay uses the same observed result when the variants would send an
 identical request to the same server.
 
-The retired Rust daemon provided catalog profiles and promotion. Its tool
-names do not establish coverage for the Effect standalone. In particular,
-`tracedecay_lcm_grep` was dropped in the Effect cutover. The Hermes host adapter had already
-been retired. The current standalone uses `tracedecay_history` with a provider and session. The replay
-checks explicit message recall, expands a citation, and tests that clients
-cannot override the server's history file or use a history write command.
+The standalone uses `tracedecay_history` with a provider and session. The
+replay checks explicit message recall, expands a citation, and tests that
+clients cannot override the server's history file or use a history write
+command.
 
 Passing a scripted first request establishes usable evidence for that step.
 The live comparison measures model choice, retries, task correctness, and
-usage. Keep the existing standalone catalogs until those outcomes are known.
+usage.
 
 ## Scenario coverage
 
@@ -92,11 +89,7 @@ fixture has a changed stock-reservation contract, an unchanged caller, a test
 that reaches the regression, and a moved module that preserves behavior.
 The grader checks correctness independently of tool choice.
 
-The retired daemon runner also evaluated native plugin installation, hook and
-skill ablations, repeated-query hints, fact-store lookup and feedback, and
-scheduler-driven learned-skill generation. Those scenarios and existing
-transcripts remain available for historical analysis with `grade.py`.
-
-Run the offline grader tests through
-`bazel test //evals/agent_adoption:selftest`. The hermetic eval
-workflow also runs the stock-edit oracle against valid and destructive edits.
+The offline grader and discovery replay also use cases outside the live
+comparison. Run `bazel test //evals/agent_adoption:selftest` to check grading
+and `python3 evals/agent_adoption/stock_check_selftest.py` to exercise valid
+and destructive edits.
