@@ -1,0 +1,138 @@
+import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
+import type { FeatureDomainCommandDefinition } from '@t3tools/plugin-api/feature-domain';
+import type { PluginPageProps } from '@t3tools/plugin-api/ui';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  defaultHourlyLimit, deleteProjectSummaries, maxHourlyLimit, projectSummaryDomain, readProjectSummarySettings, setProjectSummaries,
+  type StopReason,
+} from './lcm/projectDefinition.ts';
+import { identity } from './schema.ts';
+import './ImpactPanel.css';
+
+type Report = typeof readProjectSummarySettings.output.Type;
+type Ready = Extract<Report, { state: 'ready' }>;
+type Send = <Input, Output, Error>(command: FeatureDomainCommandDefinition<Input, Output, Error>, input: Input) => void;
+
+const stops: Record<typeof StopReason.Type, string> = {
+  'model-missing': 'T3 does not offer the chosen model any more, or its account or settings changed. Choose a model again.',
+  'model-failed': 'The model reported an error. It may be offline or out of quota.',
+  'model-use-off': 'T3 does not let TraceDecay call models. Turn on Background model calls under Model use on this page, then try again.',
+  'daily-limit': 'TraceDecay reached the daily limit under Model use on this page. The count starts again at midnight on the T3 server.',
+  'too-slow': 'The model took too long three times in a row, even with half the text. T3 allows a request about 28 seconds.',
+  'bad-answers': 'The model gave three unusable answers in a row. Try another model.',
+};
+const count = (value: number, one: string, many = one + 's') => `${value} ${value === 1 ? one : many}`;
+const nameOf = ({ instanceId, model }: { readonly instanceId: string; readonly model: string }) => `${instanceId} / ${model}`;
+
+function Status({ report }: { report: Ready }) {
+  const { settings } = report;
+  return <div role="status">
+    {!settings?.enabled ? <p>Summaries are off for this project. Nothing runs and no model is called.</p>
+      : settings.stopped ? <p>Summaries stopped on {new Date(settings.stopped.at).toLocaleString()}. {stops[settings.stopped.reason]} No other model is used instead.</p>
+      : <p>Summaries are on for this project, written by {nameOf(settings.modelSelection)}.</p>}
+    {settings && <p>{count(report.saved, 'summary', 'summaries')} saved. {count(report.sentLastHour, 'request')} in the last hour.
+      {report.medianMs !== null && ` Half of the last ${count(report.calls, 'request')} took ${(report.medianMs / 1000).toFixed(1)} seconds or less.`}
+      {report.skipped > 0 && ` ${count(report.skipped, 'turn was', 'turns were')} skipped because the request failed or was too slow.`}</p>}
+  </div>;
+}
+
+function Controls({ report, disabled, send }: { report: Ready; disabled: boolean; send: Send }) {
+  const { settings, models } = report;
+  // The exact choice, with T3's revision for its account. A listed model with another revision needs a new choice.
+  const current = models?.findIndex(({ instanceId, model, revision }) => settings?.modelSelection.revision === revision &&
+    settings.modelSelection.instanceId === instanceId && settings.modelSelection.model === model) ?? -1;
+  const [chosen, setChosen] = useState(current < 0 ? '' : String(current));
+  const [limit, setLimit] = useState(String(settings?.hourlyLimit ?? defaultHourlyLimit));
+  const modelSelection = chosen === '' ? undefined : models?.[Number(chosen)];
+  const hourlyLimit = Number(limit);
+  const valid = modelSelection && Number.isInteger(hourlyLimit) && hourlyLimit >= 1 && hourlyLimit <= maxHourlyLimit;
+  return <>
+    {models === null ? <p>T3 could not list its models. Refresh to try again.</p>
+      : models.length === 0 ? <p>No connected provider in T3 can write summaries for this project. Connect one under Providers.</p>
+      : <form onSubmit={event => {
+        event.preventDefault();
+        if (valid) send(setProjectSummaries, { enabled: true, modelSelection, hourlyLimit });
+      }}>
+        <fieldset disabled={disabled}>
+          <label>Model<select required value={chosen} onChange={event => setChosen(event.target.value)}>
+            <option value="">Choose a model</option>
+            {models.map((choice, index) => <option key={index} value={index}>{nameOf(choice)}</option>)}
+          </select></label>
+          <label>Requests per hour, at most<input type="number" required min={1} max={maxHourlyLimit} step={1} value={limit}
+            onChange={event => setLimit(event.target.value)} /></label>
+          <button type="submit" disabled={!valid}>{!settings?.enabled ? 'Turn on summaries' : settings.stopped ? 'Try again' : 'Save changes'}</button>
+        </fieldset>
+      </form>}
+    {settings?.enabled && <button type="button" disabled={disabled} onClick={() => send(setProjectSummaries, { enabled: false })}>Turn off summaries</button>}
+    {report.orphans[0] && <p>{count(report.orphans.length, 'saved summary belongs', 'saved summaries belong')} to deleted threads.{' '}
+      <button type="button" disabled={disabled} onClick={() => {
+        const [first, ...others] = report.orphans;
+        if (first) send(deleteProjectSummaries, { ids: [first, ...others] });
+      }}>Delete {report.orphans.length === 1 ? 'it' : 'them'}</button></p>}
+  </>;
+}
+
+function ProjectSettings({ environmentId, projectId }: { environmentId: string; projectId: string }) {
+  const client = useFeatureClient();
+  const [report, setReport] = useState<Report>();
+  const [refresh, setRefresh] = useState(0);
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  // An unconfirmed change is sent again under its own ID, so T3 applies it once.
+  const [pending, setPending] = useState<() => void>();
+  const alive = useRef(new AbortController());
+  const scope = { type: 'project', environmentId, projectId } as const;
+  useEffect(() => {
+    const controller = alive.current = new AbortController();
+    const { signal } = controller;
+    void client.invoke(identity, readProjectSummarySettings, {}, { scope: { type: 'project', environmentId, projectId }, signal })
+      .then(result => { if (!signal.aborted) setReport(result.ok ? result.value : { state: 'unavailable' }); })
+      .catch(() => { if (!signal.aborted) setReport({ state: 'unavailable' }); });
+    return () => controller.abort();
+  }, [client, environmentId, projectId, refresh]);
+
+  const send: Send = (command, input) => {
+    const commandId = crypto.randomUUID();
+    const attempt = async () => {
+      const { signal } = alive.current;
+      setBusy(true);
+      setNotice('');
+      const result = await client.command(identity, projectSummaryDomain.localId, command, input, { scope, commandId, signal }).catch(() => undefined);
+      if (signal.aborted) return;
+      setBusy(false);
+      if (!result || (!result.ok && result.uncertain)) return setPending(() => () => void attempt());
+      setPending(undefined);
+      if (!result.ok) setNotice('T3 did not save the change. Refresh and try again.');
+      setRefresh(value => value + 1);
+    };
+    void attempt();
+  };
+  const writable = client.commandAvailability(identity, projectSummaryDomain.localId, setProjectSummaries, scope).available;
+  let body: ReactNode;
+  if (!report) body = <p role="status">Reading the settings…</p>;
+  else if (report.state === 'unsupported') body = <p role="status">This version of T3 Code is too old for conversation summaries. Update T3 Code to use them.</p>;
+  else if (report.state !== 'ready') body = <p role="status">The settings could not be read. Nothing was changed.</p>;
+  else body = <>
+    <Status report={report} />
+    <p>After each finished turn, TraceDecay asks the model you choose for a short summary. Agents can search the summaries in every
+      thread of this project. When a thread moves to another provider, they stand in for messages that no longer fit.</p>
+    <p><strong>This uses the quota of the model you choose.</strong> Each turn is one request, or two if the first is too slow.
+      Only turns that start after you turn summaries on are included. For earlier ones, open Tools in a thread’s TraceDecay panel.</p>
+    <p>TraceDecay sends one request at a time and keeps to the hourly limit in this project. T3 also has its own switch and a daily limit
+      for all projects together, 50 requests unless you change it. Both are under Model use on this page, and that switch must be on too.</p>
+    {!writable && <p>This connection cannot change the settings.</p>}
+    <Controls key={JSON.stringify([report.settings, report.models])} report={report} disabled={!writable || busy || !!pending} send={send} />
+  </>;
+  return <>
+    {body}
+    {pending && <p role="alert">T3 has not confirmed the change. <button type="button" disabled={busy} onClick={pending}>Retry the same change</button></p>}
+    {notice && <p role="alert">{notice}</p>}
+    {report && report.state !== 'unsupported' && <button type="button" disabled={busy} onClick={() => { setNotice(''); setRefresh(value => value + 1); }}>Refresh</button>}
+  </>;
+}
+
+export function SummarySettings({ scope: { environmentId, projectId } }: PluginPageProps) {
+  return <div className="td-impact td-summary-settings">{environmentId && projectId
+    ? <ProjectSettings key={JSON.stringify([environmentId, projectId])} environmentId={environmentId} projectId={projectId} />
+    : <p role="status">Choose one project at the top of Settings. Each project has its own switch, and summaries are off until you turn them on.</p>}</div>;
+}

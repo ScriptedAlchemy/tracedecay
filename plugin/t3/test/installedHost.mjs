@@ -185,8 +185,9 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
         ['thread-activity']);
       const activity = yield* invokeTool('thread-activity', {}, viewer);
       assert.deepEqual(activity, { revision, counts: { messages: 1, runs: 1 }, coverage: 'complete' });
-      if (release.tools.some(tool => tool.localId === 'thread-summary')) {
-        assert.deepEqual(yield* invokeTool('thread-summary', {}, viewer), { state: 'disabled' });
+      if (release.tools.some(tool => tool.localId === 'project-summaries')) {
+        assert.deepEqual(yield* invokeTool('project-summaries', {}, viewer),
+          { state: 'ready', enabled: false, coverage: 'complete', summaries: [], hidden: 0, next: null });
         const comparison = yield* invoke('compare-thread-activity', {
           environmentId: 'another-environment', threadId,
         }).pipe(Effect.flip);
@@ -194,7 +195,6 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
       }
       const supportsFeedback = id => !['tracedecay-v1', 'tracedecay-v2', 'tracedecay-v3'].includes(id);
       if (supportsFeedback(releaseId)) {
-        assert.deepEqual(yield* invokeTool('thread-summary-history', { query: 'checkout' }, viewer), { state: 'disabled' });
         const binding = { path, worktree: report.analysis.worktree, digest: report.analysis.digest };
         const review = () => invoke('decision-curation', binding);
         const initial = yield* review();

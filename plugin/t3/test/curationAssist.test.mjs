@@ -17,7 +17,7 @@ import {
   cancelReview, decisionReviewDomain, decisionReviewReceiptCollection, readModelReview, requestReview, ReviewReceipt,
 } from '../src/curation/assistDefinition.ts';
 import { receiptKey, withoutAnswer } from '../src/curation/reviewReceipt.ts';
-import { configureHostedSummary } from '../src/lcm/hostedDefinition.ts';
+import { setProjectSummaries } from '../src/lcm/projectDefinition.ts';
 import { decisionKey } from '../src/impactHost.ts';
 import { generationStorage, refusal } from './generationFixture.mjs';
 
@@ -215,14 +215,15 @@ test('only one exact selection enters the request, read or job', () => {
 });
 
 test('both commands accept a 256-character provider model and reject a longer one', () => {
-  const decodeSummary = Schema.decodeUnknownSync(configureHostedSummary.input);
+  const decodeSummary = Schema.decodeUnknownSync(setProjectSummaries.input);
   for (const length of [256, 257]) {
     const selected = { ...modelSelection, model: 'm'.repeat(length), source: 'provider' };
     const review = () => decodeRequest({ ...binding, modelSelection: selected });
-    const summary = () => decodeSummary({ enabled: true, modelSelection: selected });
+    const { source: _source, ...choice } = { ...selected, revision: 'r1' };
+    const summary = () => decodeSummary({ enabled: true, modelSelection: choice, hourlyLimit: 20 });
     if (length === 256) {
       assert.deepEqual(review().modelSelection, selected);
-      assert.deepEqual(summary().modelSelection, selected);
+      assert.deepEqual(summary().modelSelection, choice);
     } else {
       assert.throws(review);
       assert.throws(summary);

@@ -12,6 +12,7 @@ import { identity } from '../src/schema.ts';
 import { path, prompt, setupContext, sha256 } from './contextFixture.mjs';
 import { drainGeneration, providerLayer } from './generationFixture.mjs';
 import { reviewFixture } from './reviewFixture.mjs';
+import { messagesOf, setSummaries } from './projectSummaryFixture.mjs';
 import { exchange } from './summaryExchange.mjs';
 
 const options = { skip: !process.env.T3_ROOT, timeout: 60000 };
@@ -332,8 +333,7 @@ test('Scout, recall, history reads and feedback send nothing while a paid provid
   const providers = await providerLayer(host.infrastructure, { instanceId: 'connected', model: 'simulated' }, input => Effect.gen(function* () {
     yield* input.beforeDispatch;
     calls.push(input.prompt);
-    const sourceKeys = JSON.parse(input.prompt.split('\n')[1]).map(row => row.key);
-    return { statements: [{ text: 'The team chose blue.', sourceKeys }] };
+    return { statements: [{ text: 'The team chose blue.', sources: messagesOf(input).map(({ number }) => number) }] };
   }));
   const services = host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provideMerge(providers));
   const drain = await drainGeneration(Layer.empty);
@@ -349,23 +349,19 @@ test('Scout, recall, history reads and feedback send nothing while a paid provid
     const decision = yield* save(0, note);
     const [choice] = yield* read('generation-models', {});
     assert.equal(choice.instanceId, 'connected');
-    yield* write('enable', 'summary', 'configure', { enabled: true, modelSelection: { ...choice, source: 'provider' } });
+    yield* setSummaries(host, scope.projectId, { enabled: true, modelSelection: choice });
     const turn = exchange(author.threadId, 1, yield* DateTime.now, {
       input: { text: 'Which color did the team choose?' }, replies: [{ text: 'We chose blue.' }],
     });
     yield* (yield* host.Sink.EventSinkV2).write({ events: [turn.started, ...turn.terminal] });
     yield* drain;
-    const published = yield* read('thread-summary', {});
-    assert.equal(published.state, 'ready');
+    const { summaries: [published] } = yield* read('project-summaries', { query: 'blue' });
     const paid = yield* ledger;
     assert.equal(paid.length, 1);
     assert.equal(calls.length, 1);
 
-    const { summary } = published;
-    const expanded = yield* read('thread-summary-source', { key: summary.statements[0].sourceKeys[0], revision: summary.revision });
-    assert.equal(expanded.state, 'ready');
-    assert.equal((yield* read('thread-summary-history', { query: 'blue' })).state, 'matches');
-    assert.equal((yield* read('thread-summary-history', { ordinal: 1 })).state, 'ready');
+    const expanded = yield* read('project-summary', { id: published.id, source: 1 });
+    assert.deepEqual(expanded.originals.map(({ text }) => text), ['Which color did the team choose?', 'We chose blue.']);
     assert.equal((yield* read('decision-search', { path })).decisions.length, 1);
     yield* read('decision-search', { query: 'stable API' });
     yield* write('vote', 'decision-curation', 'decision-feedback', {

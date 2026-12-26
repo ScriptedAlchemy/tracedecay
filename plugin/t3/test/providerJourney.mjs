@@ -6,6 +6,7 @@ import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import { currentFixtureHost, serverImports } from './fixtureHost.mjs';
 import { drainGeneration, providerLayer } from './generationFixture.mjs';
+import { messagesOf, setSummaries } from './projectSummaryFixture.mjs';
 import { note, path, prepareCitation, reviewFixture } from './reviewFixture.mjs';
 import { exchange } from './summaryExchange.mjs';
 
@@ -62,11 +63,10 @@ export async function reviewAndSummary(t, config) {
   const answer = 'We chose blue.';
   const checkInput = (index, prompt) => {
     assert.ok(index < 2, 'Unexpected additional provider request');
-    const evidence = JSON.parse(prompt.split('\n')[1]);
     if (index === 0) {
-      assert.deepEqual(evidence, { decision: note });
+      assert.deepEqual(JSON.parse(prompt.split('\n')[1]), { decision: note });
       assert.match(prompt, /unhelpful/);
-    } else assert.deepEqual(evidence.map(row => row.text), [question, answer]);
+    } else assert.deepEqual(messagesOf({ prompt }).map(row => row.text), [question, answer]);
   };
   const { host, scope, client, seed, services, drain, calls, ledger, EffectOutboxV2 } =
     await providerJourney(t, { ...config, checkInput });
@@ -93,24 +93,22 @@ export async function reviewAndSummary(t, config) {
     assert.equal(impact.decisions[0].note, note);
     const vote = yield* read('decision-curation', { path, digest: binding.digest, worktree: binding.worktree });
     assert.deepEqual(vote.feedback, [{ decisionRevision: 1, verdict: 'unhelpful' }]);
-    yield* write('enable', 'summary', 'configure', { enabled: true, modelSelection });
+    yield* setSummaries(host, scope.projectId, { enabled: true, modelSelection: choice });
     const turn = exchange(scope.threadId, 1, yield* DateTime.now, {
       input: { text: question }, replies: [{ text: answer }],
     });
     yield* (yield* host.Sink.EventSinkV2).write({ events: [turn.started, ...turn.terminal] });
-    assert.equal(yield* drain, 1);
-    const publication = yield* read('thread-summary', {});
+    assert.equal(yield* drain, 2, 'one task chooses the messages and one sends the request');
+    const { summaries: [publication] } = yield* read('project-summaries', {});
     const rows = yield* ledger;
     assert.equal(rows.length, 2);
     const second = rows[1];
-    t.diagnostic(JSON.stringify({ domain: second.domain_id, outcome: second.outcome, usage: second.usage_json, state: publication.state }));
-    assert.equal(publication.state, 'ready');
-    assert.deepEqual(publication.summary.modelSelection, modelSelection);
-    const citation = { key: publication.summary.statements[0].sourceKeys[0], revision: publication.summary.revision };
-    const expanded = yield* read('thread-summary-source', citation);
-    assert.equal(expanded.state, 'ready');
-    assert.ok([question, answer].includes(expanded.text));
-    assert.deepEqual(rows.map(row => row.domain_id), ['decision-review', 'summary']);
+    t.diagnostic(JSON.stringify({ domain: second.domain_id, outcome: second.outcome, usage: second.usage_json }));
+    const citation = { id: publication.id, source: 1 };
+    const expanded = yield* read('project-summary', citation);
+    assert.equal(expanded.model, `${config.instanceId} / ${config.model}`);
+    assert.deepEqual(expanded.originals.map(({ text }) => text), [question, answer]);
+    assert.deepEqual(rows.map(row => row.domain_id), ['decision-review', 'project-summaries']);
     assert.notEqual(first.dispatch_id, second.dispatch_id);
     assert.notEqual(first.task_id, second.task_id);
     for (const row of rows) {
@@ -129,8 +127,8 @@ export async function reviewAndSummary(t, config) {
     yield* (yield* host.Sink.EventSinkV2).write({ events: [before.duplicate] });
     assert.equal(yield* drain, 0);
     assert.deepEqual(yield* read('model-review', before.binding), before.review);
-    assert.deepEqual(yield* read('thread-summary', {}), before.publication);
-    assert.deepEqual(yield* read('thread-summary-source', before.citation), before.expanded);
+    assert.deepEqual((yield* read('project-summaries', {})).summaries, [before.publication]);
+    assert.deepEqual(yield* read('project-summary', before.citation), before.expanded);
     assert.deepEqual(yield* ledger, before.rows);
     assert.equal(calls.length, 2);
   }), services);
