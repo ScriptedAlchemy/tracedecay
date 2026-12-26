@@ -6,8 +6,7 @@ export function summaryExcerpt(text: string, end: number) {
   return text.slice(0, split ? end - 1 : end);
 }
 
-const promptRow = ({ citation: { key, role, provenance }, text }: Source) => JSON.stringify({ key, role, provenance, text });
-const promptBytes = (source: Source) => Buffer.byteLength(promptRow(source)) + 1;
+const promptBytes = ({ citation: { role }, text }: Source) => Buffer.byteLength(JSON.stringify({ number: 99, role, text })) + 1;
 
 /** The first `end` characters of a source, under the key of that shorter excerpt. */
 export function excerpt(source: Source, end: number): Source {

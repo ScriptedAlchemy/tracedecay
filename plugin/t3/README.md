@@ -274,7 +274,7 @@ They need a T3 with project model lists for plugins (`FeatureServiceInvocation.g
 
 Open **Settings → Plugins → TraceDecay → Conversation summaries** and select one project at the top of Settings. Choose a model from T3’s list and a limit for requests per hour, then select **Turn on summaries**. This uses the quota of the model you choose. There is no default model, and no other model is used in its place. T3 also has its own switch and daily limit for a plugin’s model calls, under **Model use** on the same page. That switch must be on too.
 
-After each finished turn, one task chooses the messages and a second one sends the request, so the model gets nearly all of the 30 seconds that T3 allows a task. A request carries at most 8,000 bytes: the message that started the turn, the final answer, and the newest messages between them that fit. The model is asked for up to four short statements. At 30 tokens a second they take about 12 seconds, which leaves time for a slow start. Tool calls, their output and reasoning are never sent.
+After each finished turn, one task chooses the messages and a second one sends the request, so the model gets nearly all of the 30 seconds that T3 allows a task. A request carries at most 8,000 bytes: the message that started the turn, the final answer, and the newest messages between them that fit. Messages from agents, the command line and schedules count like yours, and the model is told that no person typed them. The model is asked for up to four short statements. At 30 tokens a second they take about 12 seconds, which leaves time for a slow start. Only text is sent. Tool calls, their output, reasoning and attachments stay in T3.
 
 | What happens | What TraceDecay does |
 | --- | --- |
@@ -291,7 +291,7 @@ The settings show how many requests went out in the last hour and the median tim
 
 Every read checks a summary against the messages it cites. If a message changed, or its thread is archived or deleted, the summary is hidden. Records hold references to messages, not their text. The settings offer to delete the summaries of deleted threads.
 
-When a thread moves to another provider and its history does not fit, T3 asks for summaries that can stand in for messages. TraceDecay offers saved ones for messages that the model saw in full, and only while summaries are on. It answers within a second and starts no model. T3’s own handoff covers everything else.
+When a thread moves to another provider and its history does not fit, T3 asks for summaries that can stand in for messages. TraceDecay offers saved ones for messages that the model saw in full, and only while summaries are on. A message with an attachment is never replaced. It answers within a second and starts no model. T3’s own handoff covers everything else.
 
 ## Availability and recovery
 

@@ -13,19 +13,16 @@ const id = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(512));
 
 export const maxSummarySources = 12;
 const sourceIdLength = Schema.isMaxLength(512);
-const citationFields = {
+export const SummaryCitation = Schema.Struct({
   key: SummaryId, messageId: MessageId.check(sourceIdLength), itemId: TurnItemId.check(sourceIdLength), runId: RunId.check(sourceIdLength),
   nodeId: Schema.NullOr(NodeId.check(sourceIdLength)), ordinal: Count,
+  /** `agent` for a message that no person typed, such as a delegated task or a notification. */
+  role: Schema.Literals(['user', 'agent', 'assistant']),
   /** Of the whole message as T3 holds it. */
   digest: SummaryId,
   /** The model saw the text up to here, in UTF-16 units. */
-  end: Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(24_000)),
-};
-export const SummaryCitation = Schema.Union([
-  Schema.Struct({ ...citationFields, role: Schema.Literal('user'), provenance: Schema.Literals(['web', 'mobile']) }),
-  Schema.Struct({ ...citationFields, role: Schema.Literal('assistant'), provenance: Schema.Literal('provider') }),
-  Schema.Struct({ ...citationFields, role: Schema.Literal('agent'), provenance: Schema.Literal('delegated-mcp'), senderThreadId: ThreadId.check(sourceIdLength) }),
-]);
+  end: Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(32_768)),
+});
 export const SummaryOutput = Schema.Struct({
   statements: Schema.Array(Schema.Struct({
     text: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed(), Schema.isMaxLength(600)),

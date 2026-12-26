@@ -10,6 +10,7 @@ import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import { serverImports } from './fixtureHost.mjs';
+import { exchange } from './summaryExchange.mjs';
 import { longAnswer, longQuestion, messagesOf, model, projectSummaryHost, scripted } from './projectSummaryFixture.mjs';
 
 const options = { skip: !process.env.T3_ROOT, timeout: 60_000 };
@@ -361,31 +362,33 @@ test('agents in any thread search, list, read and expand to the original text', 
   }));
 });
 
-test('only the conversation itself is sent: no tool call, reasoning, attachment or unverified instruction', options, async t => {
+test('every message with text counts, and nothing but text is sent', options, async t => {
   const app = await projectSummaryHost(t, 'project-sources');
   await app.run(Effect.gen(function* () {
-    yield* app.start('parent');
-    const child = { createdBy: 'agent', creationSource: 'mcp', forkedFrom: { type: 'node', nodeId: 'node' },
-      lineage: { parentThreadId: 'parent', relationshipToParent: 'subagent', rootThreadId: 'parent' } };
-    yield* app.write([app.host.threadCreated(app.thread('child'), child)]);
+    yield* app.start('a');
     yield* app.on();
-    yield* app.say('parent', 1, { extraItems: [
+    const image = { type: 'image', id: 'PRIVATE-image', name: 'PRIVATE.png', mimeType: 'image/png', sizeBytes: 1 };
+    const withFiles = turn => [...turn.terminal, ...['message', 'turn-item'].map((type, index) => {
+      const event = turn.terminal.find(event => event.type === type + '.updated');
+      return { ...event, id: event.id + '-files', payload: { ...event.payload, attachments: [image] } };
+    })];
+    yield* app.say('a', 1, { extraItems: [
       { type: 'command_execution', input: 'PRIVATE command', output: 'PRIVATE output', exitCode: 0 },
       { type: 'reasoning', text: 'PRIVATE reasoning', streaming: false },
-    ] });
+    ], replies: [{ text: 'PRIVATE progress', phase: 'commentary' }, { text: longAnswer }] });
+    // Agents, the command line and schedules start turns too. The model is told that no person typed this.
+    yield* app.say('a', 2, { input: { createdBy: 'agent', creationSource: 'mcp', senderThreadId: 'elsewhere', text: longQuestion } });
+    const turn = exchange('a', 3, yield* DateTime.now, { runId: 'a-3', input: { text: longQuestion }, replies: [{ text: longAnswer }] });
+    yield* app.write([turn.started]);
+    yield* app.write(withFiles(turn));
     yield* app.settle;
-    assert.deepEqual(messagesOf(app.requests[0]).map(({ role }) => role), ['user', 'assistant']);
-    assert.doesNotMatch(app.requests[0].prompt, /PRIVATE/);
-
-    // An instruction from the delegating agent counts only in the thread it created.
-    const instruction = { createdBy: 'agent', creationSource: 'mcp', senderThreadId: 'parent', text: longQuestion };
-    yield* app.say('child', 1, { input: instruction });
-    yield* app.settle;
-    assert.deepEqual(messagesOf(app.requests[1]).map(({ role }) => role), ['agent', 'assistant']);
-    yield* app.say('parent', 2, { input: { ...instruction, senderThreadId: 'child' } });
-    yield* app.settle;
-    assert.equal(app.requests.length, 2);
-    assert.deepEqual(published(app), ['child-1', 'parent-1']);
+    assert.deepEqual(published(app), ['a-1', 'a-2', 'a-3']);
+    const roles = Object.fromEntries(app.requests.map((request, index) => [index, messagesOf(request).map(({ role }) => role).join()]));
+    assert.deepEqual(Object.values(roles).sort(), ['agent,assistant', 'user,assistant', 'user,assistant']);
+    assert.doesNotMatch(app.requests.map(({ prompt }) => prompt).join(), /PRIVATE/);
+    // The summary cannot stand for the image, so a handoff keeps that message.
+    const [offer] = yield* app.handoff('a', ['a-3-user-item', 'a-3-assistant-item']);
+    assert.deepEqual(offer.coveredItemIds, ['a-3-assistant-item']);
   }));
 });
 

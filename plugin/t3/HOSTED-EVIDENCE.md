@@ -114,8 +114,8 @@ revoked or unrelated thread cannot be expanded. The
 a grandchild, a sibling repository, a stale edit and a refused reverse read.
 
 [Conversation summaries](src/lcm/turnEvidence.ts) require the project’s
-opt-in. A verified delegated start is labeled as an agent instruction.
-Progress is excluded.
+opt-in. A message that no person typed is labeled as an agent’s.
+Progress between tool calls is excluded.
 
 ### Interpreting native hook events
 

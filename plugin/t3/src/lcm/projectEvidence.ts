@@ -33,7 +33,9 @@ export const readCited = Effect.fn('TraceDecay.readCitedMessages')(function* (
       const { text } = message;
       if (message.id !== source.messageId || message.runId !== runId || message.threadId !== threadId || message.streaming ||
           digest(text) !== source.digest || !isRetainableMessage(text)) return null;
-      texts.push({ text: text.slice(0, source.end), characters: text.length });
+      texts.push({ text: text.slice(0, source.end), characters: text.length,
+        // Attachments and added context never reach the model.
+        textOnly: !message.attachments.length && message.context === undefined });
     }
     return texts;
   });

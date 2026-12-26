@@ -61,10 +61,10 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
     ...source,
     domains: source.domains.map(domain => ({ ...domain, tasks: domain.tasks.map(task => ({ ...task,
       run: payload => Effect.flatMap(FeatureEvidence, evidence => task.run(payload).pipe(Effect.provideService(FeatureEvidence, counted(evidence)))) })) })),
-    // The model list that a newer T3 gives to project operations, from T3's own provider service.
-    activate: source.activate.pipe(Effect.map(handlers => handlers.map(handler => !models || handler.definition.localId !== readProjectSummarySettings.localId ? handler : {
-      ...handler, handle: input => Effect.flatMap(FeatureServiceInvocation, invocation => handler.handle(input).pipe(
-        Effect.provideService(FeatureServiceInvocation, { ...invocation, generationModels: providers.models(projectId) }))),
+    // The model list that T3 gives to project operations, from T3's own provider service, or a T3 without one.
+    activate: source.activate.pipe(Effect.map(handlers => handlers.map(handler => handler.definition.localId !== readProjectSummarySettings.localId ? handler : {
+      ...handler, handle: input => Effect.flatMap(FeatureServiceInvocation, ({ generationModels: _own, ...invocation }) => handler.handle(input).pipe(
+        Effect.provideService(FeatureServiceInvocation, { ...invocation, ...(models && { generationModels: providers.models(projectId) }) }))),
     }))),
   };
   const stores = await providerLayer(host.infrastructure, model, request => { requests.push(request); return script.answer(request); }, [], root && join(root, 'provider-home'));

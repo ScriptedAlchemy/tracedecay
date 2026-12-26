@@ -142,7 +142,7 @@ const saveSummary = host => Effect.gen(function* () {
   const digest = character => character.repeat(64);
   const citation = (role, ordinal) => ({
     key: digest(String(ordinal)), itemId: role + '-item', runId: 'summary-run', nodeId: null, ordinal,
-    digest: digest('d'), end: 10, messageId: role + '-message', role, provenance: role === 'user' ? 'web' : 'provider',
+    digest: digest('d'), end: 10, messageId: role + '-message', role,
   });
   const sources = [citation('user', 1), citation('assistant', 2)];
   const value = {
