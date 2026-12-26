@@ -149,7 +149,7 @@ export const Checkpoint = Schema.Struct({
 });
 
 export const identity = {
-  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v45', hostApiVersion: '1',
+  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v44', hostApiVersion: '1',
 } as const;
 
 export const generationModels = defineFeatureOperation({
