@@ -8,6 +8,7 @@ import type { PluginProjectDestination, PluginProjectNavigation, WorkspaceAction
   from '@t3tools/plugin-api/ui';
 import type { ComponentType, ReactNode } from 'react';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { identity } from '../../src/schema.ts';
 
 const root = process.env.T3_ROOT;
 const skip = !root && 'T3_ROOT is not set';
@@ -80,15 +81,17 @@ async function loadModules() {
     const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://127.0.0.1/', pretendToBeVisual: true });
     for (const key of ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'Node', 'Event', 'MutationObserver'])
       Object.defineProperty(globalThis, key, { value: key === 'window' ? dom.window : Reflect.get(dom.window, key), configurable: true });
-    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, __TRACEDECAY_IDENTITY__: identity });
     const [{ act, createElement }, { createRoot }, { FeatureClientProvider }, { uiPlugin }, { decisionResultKey },
       { ProjectNavigation, useProjectTravel }, { useRegionWalk }, { onSurface }] = await Promise.all([
       import('react'),
       // The plugin package has no react-dom types; the module comes from the T3 web app.
       import('react-dom/client' as string) as Promise<{ createRoot: (container: Element) => Root }>,
       import('@t3tools/plugin-api/feature-client'),
-      import('../../src/client.tsx'), import('../../src/decisionSearchSource.ts'), import('../../src/ProjectNavigation.tsx'),
+      import('../../src/ui.tsx'), import('../../src/decisionSearchSource.ts'), import('../../src/ProjectNavigation.tsx'),
       import('../../../../dashboard/src/workspaces/agents/squad/village/RegionWalk.tsx'), import('../hostSurface.mjs'),
+      // The views load on demand. Warm them here so a mount does not wait for transpiling.
+      import('../../src/client.tsx'),
     ]);
     return { act, createElement, createRoot, FeatureClientProvider, uiPlugin, decisionResultKey, dom,
       ProjectNavigation, useProjectTravel, useRegionWalk, onSurface };

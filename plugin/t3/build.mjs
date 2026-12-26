@@ -142,6 +142,7 @@ async function build() {
   const { resources, target: engineTarget } = await stageEngine();
   // The descriptor this bundle implements; packaging refuses a release that differs from it.
   const { releaseSnapshot, buildSnapshot } = await import("./distribution.mjs");
+  const { identity } = await import("./src/schema.ts");
   const release = releaseSnapshot(resources);
   const { createRslib, loadConfig } = await import("@rslib/core");
   const targets = [
@@ -155,7 +156,9 @@ async function build() {
       content.lib[0].output.cleanDistPath = false;
     }
     if (target === "node") content.source.define = { __TRACEDECAY_RESOURCES__: JSON.stringify(resources) };
-    else content.source.define = { __TRACEDECAY_HAS_ENGINE__: JSON.stringify(native) };
+    else content.source.define = {
+      __TRACEDECAY_HAS_ENGINE__: JSON.stringify(native), __TRACEDECAY_IDENTITY__: JSON.stringify(identity),
+    };
     const rslib = await createRslib({ cwd: packageRoot, config: content });
     await rslib.build();
     await verify(target, container, expose);

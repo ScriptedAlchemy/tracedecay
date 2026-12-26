@@ -1,5 +1,5 @@
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
-import type { PluginPageProps, UiPlugin, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
+import type { PluginPageProps, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Actor, RequestOwner, Squad, ProjectWork, FileGate, VillageViewpoint } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { useScopedState } from '../../../dashboard/src/workspaces/agents/squad/scopedState.ts';
@@ -11,12 +11,10 @@ import { readSymbolBench } from './residentBench.ts';
 import { readRecordedEdits } from './recordedEdits.ts';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
 import { FactsPanel } from './FactsPanel.tsx';
-import { FileRelationships } from './FileRelationships.tsx';
 import { ThreadLoom } from './loom/ThreadLoom.tsx';
 import type { ProjectSnapshot } from './loom/project.ts';
 import { ImpactPanel } from './ImpactPanel.tsx';
 import { ProjectSummaries } from './ProjectSummaries.tsx';
-import { SummarySettings } from './SummarySettings.tsx';
 import { overtaken } from './hostUi.ts';
 import { ProjectNavigation, useProjectsSettling, useProjectTravel } from './ProjectNavigation.tsx';
 import { sourceOwner, squadForProject, threadKey } from './projection.ts';
@@ -25,11 +23,9 @@ import { createRepositorySelection, projectFolderLabel, repositoryLabels } from 
 import { boatChecks } from './impact.ts';
 import { identity, openIssues, openPullRequests, readSquad } from './schema.ts';
 import { DecisionSearchResult } from './DecisionSearchResult.tsx';
-import { decisionSearchSource } from './decisionSearchSource.ts';
 import './client.css';
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
-const squadPageLocalId = 'squad';
 
 type SourceVisit = {
   origin: NonNullable<ProjectWork['sourceReturn']>;
@@ -570,7 +566,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
   </div>;
 }
 
-function Panel(props: WorkspacePanelProps & Presented) {
+export function Panel(props: WorkspacePanelProps & Presented) {
   const { environmentId, projectId } = props.scope;
   const { bridge, session } = useScene(props.presentation);
   return <ProjectNavigation key={JSON.stringify([environmentId, projectId, props.scope.threadId, session])}
@@ -581,7 +577,7 @@ function Panel(props: WorkspacePanelProps & Presented) {
 
 // A host identity can recover only the cleared renderer, the anonymous coast and where the walker stood.
 // An older host remounts this page for each project, and its page identity carries the same things.
-function ProjectPage({ pageInstance, presentation, scope: { environmentId, projectId, threadId }, resultKey, actions, projectNavigation }: PluginPageProps & Presented) {
+export function ProjectPage({ pageInstance, presentation, scope: { environmentId, projectId, threadId }, resultKey, actions, projectNavigation }: PluginPageProps & Presented) {
   const { bridge, session } = useScene(presentation, pageInstance);
   if (!environmentId || !projectId) return <p role="status">Select a project to see its agents.</p>;
   return <ProjectNavigation key={JSON.stringify([environmentId, session])}
@@ -594,16 +590,3 @@ function ProjectPage({ pageInstance, presentation, scope: { environmentId, proje
         pageBridge={projectNavigation ? bridge : undefined} />}
   </ProjectNavigation>;
 }
-// Newer hosts keep this page across projects and give it the next one in a single update. Older hosts ignore the flag.
-const projectPage = { kind: 'navigation.page', localId: squadPageLocalId, Component: ProjectPage, retainAcrossProjects: true } as const;
-
-export const uiPlugin = {
-  ...identity, target: 'web',
-  contributions: [
-    { kind: 'workspace.panel', localId: 'agents', Component: Panel, followActiveThread: true },
-    { kind: 'view.contribution', surface: 'file.preview.actions', localId: 'file-relationships', Component: FileRelationships },
-    projectPage,
-    { kind: 'settings.page', localId: 'summaries', Component: SummarySettings },
-    decisionSearchSource,
-  ],
-} satisfies UiPlugin;

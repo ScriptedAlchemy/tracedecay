@@ -65,9 +65,3 @@ export const searchDecisions: PluginSearch = async (request: PluginSearchRequest
   });
   return { results, ...(response.value.next && { nextCursor: JSON.stringify(response.value.next) }) };
 };
-
-export const decisionSearchSource = {
-  localId: 'decision-search',
-  kind: 'search.source' as const,
-  search: searchDecisions,
-};

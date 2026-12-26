@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import type { ComponentType, ReactNode } from 'react';
 import type { FeatureClient } from '@t3tools/plugin-api/feature-client';
+import { identity } from '../../src/schema.ts';
 import type { ProjectWork, SquadViewProps } from '../../../../dashboard/src/workspaces/agents/squad/model.ts';
 
 type Project = { environmentId: string; projectId: string };
@@ -26,6 +27,7 @@ type Host = {
 declare const globalThis: typeof global & {
   IS_REACT_ACT_ENVIRONMENT: boolean;
   __TRACEDECAY_HAS_ENGINE__: boolean;
+  __TRACEDECAY_IDENTITY__: typeof identity;
   tdWorld?: World;
 };
 
@@ -72,10 +74,13 @@ async function loadFixture() {
       Object.defineProperty(globalThis, key, { value: key === 'window' ? dom.window : dom.window[key], configurable: true });
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     globalThis.__TRACEDECAY_HAS_ENGINE__ = true;
+    globalThis.__TRACEDECAY_IDENTITY__ = identity;
     const reactDomClient = 'react-dom/client';
     const rootModule: Promise<{ createRoot(container: HTMLElement): { render(node: ReactNode): void; unmount(): void } }> = import(reactDomClient);
     const [{ act, createElement, StrictMode }, { createRoot }, { FeatureClientProvider }, { uiPlugin }, { onSurface }] = await Promise.all([
-      import('react'), rootModule, import('@t3tools/plugin-api/feature-client'), import('../../src/client.tsx'), import('../hostSurface.mjs'),
+      import('react'), rootModule, import('@t3tools/plugin-api/feature-client'), import('../../src/ui.tsx'), import('../hostSurface.mjs'),
+      // The views load on demand. Warm them here so a mount does not wait for transpiling.
+      import('../../src/client.tsx'),
     ]);
     return { act, createElement, createRoot, FeatureClientProvider, StrictMode, uiPlugin, onSurface, dom };
 
