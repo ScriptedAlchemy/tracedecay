@@ -41,6 +41,28 @@ The provider requires the paid-generation grant even for local inference. A file
 
 For summaries, supply the checkout and `--history` on the same command. Follow the [capture and summary consent instructions](STANDALONE.md#automation) for each exchange. Capture alone does not authorize generation. Before dispatch, the worker checks the checkout, consent, and exact source revision. The answer must cite every supplied source ID exactly once. Publication checks the binding again. A saved answer can resume publication without another generation.
 
+## How both apps write summaries
+
+Standalone keeps local generation so a checkout with private history can use
+llama.cpp without a T3 installation or provider account. Both apps start with
+summaries off. Enabling one has no effect on the other. Recording a session
+does not authorize a model call.
+
+Both use the [summary policy](src/automation/summaryPolicy.ts) after the host
+has checked consent and read the current evidence.
+
+| Step | Shared rule | T3 project | Standalone history |
+| --- | --- | --- | --- |
+| Choose evidence | Keep messages in order within a byte budget. | Keep the start and final answer of a completed turn, then the newest intervening messages that fit in 8,000 bytes. Record omitted ranges. | Keep the entire authorized exchange. Skip it if the prompt exceeds 32,000 bytes because history cannot represent partial coverage. |
+| Build the prompt | Encode the messages as JSON and treat their content as data. | Number the messages and describe omissions. | Include the stored source IDs. |
+| Check the answer | Require nonblank, well-formed text and citations to the supplied evidence. | Each statement cites one or more message numbers. An out-of-range number invalidates the answer. | The answer must cite every ID exactly once. |
+| Decide on retry | Never automatically resend an unresolved dispatch. Retry known transient failures within the scheduler's allowance. | A startup timeout can retry with the same text. A provider deadline can retry once with fewer bytes. | Retry a known retryable failure with backoff. A saved answer awaiting publication needs no new generation. |
+
+T3 owns project tasks, provider admission, usage limits and project records.
+The CLI owns the foreground scheduler, SQLite leases, usage receipts and
+local model connection. Both recheck authority at dispatch. See the
+[T3 settings and recovery guide](README.md#conversation-summaries).
+
 ## How a tick shares the summary queue
 
 Each tick applies the history invalidations present when the pass starts. Later writes remain queued for the next pass. A new revocation or edit still blocks dispatch and publication through the live consent and revision checks.
@@ -65,7 +87,7 @@ The [summary dispatch model](test/model/README.md) covers competing leases, with
 | --- | --- |
 | Fact extraction and reflection | Retired as automatic jobs. A capture grant does not authorize model-written facts or changes to memory. |
 | Decision curation | Automatic model edits are retired. T3 ranks candidates without a model and offers explicit, cited review through its own generation service. |
-| Cross-exchange rollups | Standalone grants cover one exchange. T3 retains its own consented summary workflow and rollup planner. |
+| Cross-exchange rollups | Standalone grants cover one exchange. T3 project summaries cover one completed turn at a time. |
 | Managed skill proposals | Retired as a scheduled write. File delivery does not authorize edits to agent profiles. |
 
 Scout remains model-free. Hosted generation uses the T3 task service and never reads the standalone provider flag.

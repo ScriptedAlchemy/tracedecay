@@ -1,3 +1,4 @@
+import { summaryRetry } from './summaryPolicy.ts';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Result from 'effect/Result';
@@ -16,11 +17,12 @@ export const retryDelayMs = (failures: number) =>
 function failedGeneration(failure: GenerationFailure, source: SummarySource, failureCount: number, nowMs: number): SummaryOutcome {
   const { code, retryable } = failure;
   const sent = dispatchStatus(failure);
-  if (sent === 'unknown') return { state: 'uncertain', code };
+  const decision = summaryRetry({ sent, code, retryable });
+  if (decision === 'uncertain') return { state: 'uncertain', code };
   const billing = sent === 'yes' ? 'charged' : 'none';
   if (sent === 'no' && ['generation-unavailable', 'sources-changed', consentWithdrawn, 'automation-disabled'].includes(code))
     return { state: 'unavailable', code, source, billing: 'none' };
-  if (!retryable) return { state: 'permanent', code, source, billing };
+  if (decision !== 'retry') return { state: 'permanent', code, source, billing };
   return { state: 'retryable', code, source, billing, nextAttemptAtMs: nowMs + retryDelayMs(failureCount + 1) };
 }
 

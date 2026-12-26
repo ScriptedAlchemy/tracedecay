@@ -1,3 +1,4 @@
+import { selectMessages } from '../automation/summaryPolicy.ts';
 import { citationKey, type Source } from './turnEvidence.ts';
 import { maxSummarySources } from './projectDefinition.ts';
 
@@ -51,24 +52,7 @@ function fit(source: Source, budget: number) {
 // remaining complete messages that fit. The published order is always conversational.
 // `current` holds whole messages.
 export function selectSummarySources(current: readonly Source[], budget: number) {
-  const start = current[0];
-  const end = current.at(-1);
-  if (!start || !end || start === end) return null;
-  const startLimit = Math.max(Math.floor(budget / 2), budget - promptBytes(end));
-  const selectedStart = fit(start, startLimit);
-  if (!selectedStart) return null;
-  const selectedEnd = fit(end, budget - promptBytes(selectedStart));
-  if (!selectedEnd) return null;
-  let remaining = budget - promptBytes(selectedStart) - promptBytes(selectedEnd);
-  const middle: Source[] = [];
-  for (const source of current.slice(1, -1).reverse()) {
-    if (middle.length === maxSummarySources - 2) break;
-    const bytes = promptBytes(source);
-    if (bytes > remaining) continue;
-    middle.push(source);
-    remaining -= bytes;
-  }
-  return [selectedStart, ...middle.reverse(), selectedEnd] as const;
+  return selectMessages(current, budget, promptBytes, { limit: maxSummarySources, fit });
 }
 
 /** Below this, less text saves no time worth having, and a cut would leave only scraps of each message. */
