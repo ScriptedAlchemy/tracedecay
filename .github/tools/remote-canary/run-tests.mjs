@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Runs each node:test file in its own runner, up to TEST_JOBS at once (default 1), in the order given.
-// Put the longest files first. `KEY=value@file` sets a variable for one run of a file.
+// Put the longest files first. `KEY=value@file` sets a variable for one run of a file, `A=1,B=2@file` several.
 // Fails if any test is skipped or todo, so an absent T3_ROOT, browser or remote cannot pass as success.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -8,8 +8,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const runs = process.argv.slice(2).map(name => {
-  const [, key, value, file] = /^([A-Z_]+)=([^@]*)@(.+)$/.exec(name) ?? [];
-  return key ? { name, file, env: { [key]: value } } : { name, file: name };
+  const [, settings, file] = /^([A-Z][A-Z0-9_]*=.*)@([^@]+)$/.exec(name) ?? [];
+  if (!settings) return { name, file: name };
+  const env = Object.fromEntries(settings.split(',').map(setting => {
+    const [, key, value] = /^([^=]+)=(.*)$/.exec(setting);
+    return [key, value];
+  }));
+  // The variables only prepare the run. Name it by them if the file runs more than once.
+  return { name: settings.length > 40 ? file : name, file, env };
 });
 if (!runs.length) {
   console.error('Pass at least one test file.');

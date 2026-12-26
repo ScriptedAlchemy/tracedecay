@@ -533,21 +533,8 @@ jobs:
           dashboard/node_modules/.bin/playwright install --with-deps --only-shell chromium
           "$T3_ROOT/apps/web/node_modules/.bin/playwright" install --only-shell chromium
 
-      - name: Test the plugin inside the T3 host
-        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
-        run: bash .github/tools/remote-canary/linux-suite.sh host
-
-      - name: Test evidence, replay and adoption
-        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
-        run: bash .github/tools/remote-canary/linux-suite.sh evidence
-
-      - name: Test the installed companion and its panels
-        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
-        run: bash .github/tools/remote-canary/linux-suite.sh installed
-
-      - name: Test the engine, the standalone CLI and the contracts
-        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
-        run: bash .github/tools/remote-canary/linux-suite.sh native
+      - name: Run every test that needs no GPU
+        run: bash .github/tools/remote-canary/linux-suite.sh host evidence installed native
 
       - name: Measure the installed companion against the standalone package
         if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
