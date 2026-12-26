@@ -29,7 +29,7 @@ export default defineConfig({
     pluginModuleFederation({
       name: "tracedecay_web",
       filename: "remoteEntry.js",
-      exposes: { "./ui": "./src/client.tsx" },
+      exposes: { "./ui": "./src/ui.tsx" },
       dts: false,
       shared: producerShares(featureClientShareKeys),
     }),
