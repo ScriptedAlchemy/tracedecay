@@ -272,6 +272,30 @@ test.skipIf(!process.env.T3_ROOT)('isolated standalone and selected host agree o
         [owner.root, '--project-code', JSON.stringify(input)], status === undefined ? {} : { status }),
     });
     yield* graph('return-to-main', revised);
+
+    // The test calls run directly. Only the receiver name suggests a call to Item.refresh.
+    yield* Effect.promise(() => Promise.all([
+      writeFile(join(checkout, 'item.rs'), 'pub struct Item;\nimpl Item { pub fn refresh(&mut self) {} }'),
+      writeFile(join(checkout, 'calls.rs'), 'fn run(new_item: &mut Item) { new_item.refresh(); }\n#[test]\nfn test_runner() { run(); }'),
+    ]));
+    const method = { name: 'refresh', filePath: 'item.rs' };
+    for (const operation of ['callers', 'references'] as const) {
+      const pair = yield* codePair('receiver-' + operation, { operation, symbol: method });
+      for (const answer of [pair.hosted, pair.local]) {
+        const sites = answer.edges.filter(edge => edge.referenceName === 'new_item.refresh');
+        assert.deepEqual(sites.map(edge => edge.evidenceGrade), ['heuristic-candidate']);
+      }
+    }
+    for (const target of [method, { name: 'run', filePath: 'calls.rs' }]) {
+      const pair = yield* codePair('tests-' + target.name, { operation: 'tests', symbol: target });
+      for (const answer of [pair.hosted, pair.local]) {
+        const group = answer.symbolGroups?.find(row => answer.nodes.some(node =>
+          node.id === row.symbol && node.name === target.name));
+        assert.ok(group);
+        assert.deepEqual(group.tests.map(id => answer.nodes.find(node => node.id === id)?.name),
+          target.name === 'run' ? ['test_runner'] : []);
+      }
+    }
     if (measure) console.log('parity timings ' + JSON.stringify({
       head, activationMs, cancellation, releaseId, companion: process.env.TD_QUALIFY_SHA256,
       hostedEffect: installation?.selection.plugins[0].release.effectVersion,
