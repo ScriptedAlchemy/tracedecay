@@ -198,7 +198,8 @@ test('files that leave a checkout return to their own lots, with and without a r
   // A survey that fails, then one that lists part of the files.
   const index = join(root, '.git/index'), saved = await readFile(index);
   await writeFile(index, 'damaged');
-  await assert.rejects(reader.query({ worktreePath: null, input: { survey: { environmentId: 'local', directory: '', offset: 0, branches: false } } }));
+  assert.deepEqual(await reader.query({ worktreePath: null, input: { survey: { environmentId: 'local', directory: '', offset: 0, branches: false } } }),
+    { state: 'unavailable', cause: 'unreadable', retryable: false });
   await rm(index);
   git('read-tree', start);
   await rm(join(root, 'topic'), { recursive: true });
