@@ -736,12 +736,13 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   const visitOrigin = useScopedRef<string | undefined>(scope, () => undefined);
   const { manifest, boats } = harborFleet(replay ? [] : people, checkout, underway ?? choice,
     replay ? [] : openPullRequests.pullRequests);
+  const partialOwnership = !actorsAvailable || partialRoster || partialLinks;
   const selectedBoat = boats.find(boat => boat.id === choice);
   const boatButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (underway && !boats.some(boat => boat.id === underway)) setSailing(undefined);
     // A peer-only layer has no local berth, but Back can still reach the original boat.
-    if (actorsAvailable && !partialRoster) {
+    if (!partialOwnership) {
       if (choice && !manifest.some(boat => boat.id === choice)) chooseBerth(undefined);
       if (visitOrigin.current && !manifest.some(boat => boat.id === visitOrigin.current)) visitOrigin.current = undefined;
     }
@@ -1069,13 +1070,13 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     );
   }
   const harborState = replay ? undefined : harborNotice(openPullRequests);
-  const berthLabel = (boat: Vessel) => boat.unowned ? boat.label + ' · ' + unlinkedWork(partialRoster || !actorsAvailable) : boat.label;
+  const berthLabel = (boat: Vessel) => boat.unowned ? boat.label + ' · ' + unlinkedWork(partialOwnership) : boat.label;
   // An empty harbor proves nothing while links are missing.
   const harbor = (boats.length > 0 || harborState || (partialLinks && !replay)) && (
     <section className="td-coast-card td-coast-fleet" aria-label="Harbor pull requests">
       <strong>{[checkout?.name ?? projectTravel?.title, 'Harbor'].filter(Boolean).join(' · ')}</strong>
       {harborState && <small role="status">{harborState}</small>}
-      {partialLinks && !harborState && <small>Some linked pull requests may be missing</small>}
+      {partialLinks && !replay && <small>Some linked pull requests may be missing</small>}
       {manifest.length > boats.length && <select aria-label="Bring pull request to berth"
         disabled={!!underway} value={selectedBoat?.id ?? boats[0]?.id}
         onChange={event => chooseBerth(event.currentTarget.value)}
