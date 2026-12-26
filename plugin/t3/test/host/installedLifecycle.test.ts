@@ -64,7 +64,7 @@ function waitForStart(file: string, signal: AbortSignal) {
 }
 
 // This preload observes the real native methods without modifying either verified artifact.
-function observeNative(file: string) {
+function observeNative(file: string, load: NodeJS.Require) {
   type Native = {
     index(files: readonly { source: string }[], ...args: unknown[]): Promise<unknown>;
     facts(): unknown;
@@ -73,8 +73,8 @@ function observeNative(file: string) {
   };
   type LoadedModule = { exports: { CodeEngine?: { prototype: Native } } };
   type Extension = (module: LoadedModule, filename: string) => void;
-  const { appendFileSync, existsSync } = require('node:fs');
-  const Module: { _extensions: { '.node': Extension } } = require('node:module');
+  const { appendFileSync, existsSync } = load('node:fs');
+  const Module: { _extensions: { '.node': Extension } } = load('node:module');
   const original = Module._extensions['.node'];
   const log = (kind: string, fields: object = {}) => appendFileSync(file, JSON.stringify({
     kind, pid: process.pid, elapsedMs: performance.now(), ...fields,
@@ -191,7 +191,7 @@ test('disable and reload during installed native indexing preserves durable know
   const preload = join(root, 'observe.cjs');
   await mkdir(stageParent);
   await writeFile(file, '');
-  await writeFile(preload, '(' + observeNative.toString() + ')(' + JSON.stringify(file) + ');');
+  await writeFile(preload, '(' + observeNative.toString() + ')(' + JSON.stringify(file) + ', require);');
   const executable = process.execPath;
   const wrapper = join(root, 'node');
   const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";

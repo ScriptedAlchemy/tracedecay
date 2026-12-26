@@ -118,6 +118,8 @@ export async function openPanel(t, {
   const builder = await createRsbuild({
     cwd: root,
     rsbuildConfig: {
+      // Rstest sets NODE_ENV=test. The browser bundle needs React's production branches resolved at build time.
+      mode: 'production',
       ...config,
       ...(presence ? { resolve: { ...config?.resolve, alias: { ...config?.resolve?.alias, '~': join(web, 'src') } } } : {}),
       source: { ...config?.source, entry: { host: entry } },
@@ -153,6 +155,11 @@ export async function openPanel(t, {
     const file = resolve(directory, url.pathname.slice(isRemote ? 8 : 1));
     return file.startsWith(directory + sep) ? route.fulfill({ path: file }) : route.abort();
   });
+  const startupErrors = [];
+  const recordError = error => startupErrors.push(error.message);
+  page.on('pageerror', recordError);
   await page.goto(origin + '/host.html');
+  page.off('pageerror', recordError);
+  assert.deepEqual(startupErrors, [], 'Panel host failed during startup');
   return page;
 }

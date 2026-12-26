@@ -168,7 +168,7 @@ async function installStandalone(scratch: string) {
   const env = { PATH: [dirname(process.execPath), '/usr/bin:/bin'].join(delimiter), HOME: home, CODEX_HOME: home,
     XDG_CONFIG_HOME: home, TMPDIR: scratch, NODE_NO_WARNINGS: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
     npm_config_cache: join(scratch, 'npm-cache'), npm_config_update_notifier: 'false' };
-  const npm = join(dirname(process.execPath), '../lib/node_modules/npm/bin/npm-cli.js');
+  const npm = process.env.TD_NPM_CLI ?? join(dirname(process.execPath), '../lib/node_modules/npm/bin/npm-cli.js');
   await promisify(execFile)(process.execPath, [npm, 'install', '--prefix', consumer, '--offline', '--ignore-scripts',
     '--no-audit', '--no-fund', resolve(tarball)], { env, cwd: scratch, timeout: 120_000 });
   const installed = join(consumer, 'node_modules/@tracedecay/standalone');
