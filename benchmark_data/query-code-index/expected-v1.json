@@ -16,7 +16,7 @@
           "projection_operations": 1984,
           "full_rebuild_reason": null,
           "input_bytes": 153569,
-          "output_bytes": 4756197
+          "output_bytes": 4475903
         },
         {
           "name": "warm_one_file",
@@ -29,7 +29,7 @@
           "projection_operations": 2,
           "full_rebuild_reason": null,
           "input_bytes": 22394,
-          "output_bytes": 2755426
+          "output_bytes": 2474988
         },
         {
           "name": "deletion",
@@ -42,7 +42,7 @@
           "projection_operations": 886,
           "full_rebuild_reason": null,
           "input_bytes": 0,
-          "output_bytes": 2368136
+          "output_bytes": 2212765
         },
         {
           "name": "no_op",
@@ -55,7 +55,7 @@
           "projection_operations": 0,
           "full_rebuild_reason": null,
           "input_bytes": 0,
-          "output_bytes": 2752394
+          "output_bytes": 2472097
         },
         {
           "name": "chunker_replay",
@@ -68,7 +68,7 @@
           "projection_operations": 3968,
           "full_rebuild_reason": null,
           "input_bytes": 153569,
-          "output_bytes": 6750145
+          "output_bytes": 6469851
         },
         {
           "name": "incompatible_rebuild",
@@ -81,7 +81,7 @@
           "projection_operations": 3968,
           "full_rebuild_reason": "chunker_incompatible",
           "input_bytes": 153569,
-          "output_bytes": 6762049
+          "output_bytes": 6481755
         }
       ]
     },
@@ -99,7 +99,7 @@
           "projection_operations": 19840,
           "full_rebuild_reason": null,
           "input_bytes": 1535690,
-          "output_bytes": 47554203
+          "output_bytes": 44756213
         },
         {
           "name": "warm_one_file",
@@ -112,7 +112,7 @@
           "projection_operations": 2,
           "full_rebuild_reason": null,
           "input_bytes": 22394,
-          "output_bytes": 27518874
+          "output_bytes": 24720739
         },
         {
           "name": "deletion",
@@ -125,7 +125,7 @@
           "projection_operations": 886,
           "full_rebuild_reason": null,
           "input_bytes": 0,
-          "output_bytes": 27131584
+          "output_bytes": 24458516
         },
         {
           "name": "no_op",
@@ -138,7 +138,7 @@
           "projection_operations": 0,
           "full_rebuild_reason": null,
           "input_bytes": 0,
-          "output_bytes": 27515842
+          "output_bytes": 24717848
         },
         {
           "name": "chunker_replay",
@@ -151,7 +151,7 @@
           "projection_operations": 39680,
           "full_rebuild_reason": null,
           "input_bytes": 1535690,
-          "output_bytes": 67493431
+          "output_bytes": 64695441
         },
         {
           "name": "incompatible_rebuild",
@@ -164,7 +164,7 @@
           "projection_operations": 39680,
           "full_rebuild_reason": "chunker_incompatible",
           "input_bytes": 1535690,
-          "output_bytes": 67612471
+          "output_bytes": 64814481
         }
       ]
     }
