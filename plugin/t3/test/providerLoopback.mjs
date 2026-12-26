@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { messagesOf } from './projectSummaryFixture.mjs';
 
 function claudeStream(request, send, answer, partial) {
   const usage = { input_tokens: 31, cache_creation_input_tokens: 6, cache_read_input_tokens: 13, output_tokens: 1 };
@@ -53,9 +54,8 @@ export async function loopback(t, driver, binaryPath) {
     }
     const prompt = (body.messages ?? body.input).flatMap(entry => entry.content ?? [])
       .map(block => typeof block === 'string' ? block : block.text).find(text => text?.includes('Which color'));
-    const keys = prompt ? JSON.parse(prompt.split('\n').find(line => line.startsWith('[{"key":'))).map(row => row.key) : [];
     const answer = prompt
-      ? { statements: [{ text: 'The team chose blue.', sourceKeys: keys }] }
+      ? { statements: [{ text: 'The team chose blue.', sources: messagesOf({ prompt }).map(({ number }) => number) }] }
       : { recommendation: 'revise', explanation: 'Name the storage owner.' };
     res.writeHead(200, { 'content-type': 'text/event-stream', 'request-id': 'req_fixture' });
     const send = (type, fields) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n');

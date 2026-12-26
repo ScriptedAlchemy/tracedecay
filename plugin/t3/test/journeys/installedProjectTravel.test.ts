@@ -168,7 +168,7 @@ declare const window: Window & {
 // page with the scope that T3's own pluginPageLink and validatePluginPageSearch produce. Every read of another
 // project, such as crossing into its region, goes through T3's own bindProjectNavigation, which checks the scope,
 // access, release, listed destination and owner lifetime. T3's router and session checks are not run here.
-// T3 covers those in HostWorkspacePanel.browser.test.tsx, and installedWorld.test.mjs runs the real router.
+// T3 covers those in HostWorkspacePanel.browser.test.tsx, and installedWorld.test.ts runs the real router.
 
 // Optional JSON with other worlds, each a project ID, a label, a list of repository paths and optional sources
 // for some of them. Other paths are planted as empty files. Without it the worlds of projectTravelWorld.mjs are used.

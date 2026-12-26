@@ -68,7 +68,8 @@ export async function drainGeneration(generators, maxEffects = 4, beforeCommit) 
 
 // Only the connected driver's answer is synthetic. The real registry-facing port,
 // installation gate, temporary directory and dispatch fences stay in the test.
-export async function providerLayer(stores, selection, generate, otherModels = []) {
+// `home` keeps the key that signs a model's consent revision, so one account stays the same after a restart.
+export async function providerLayer(stores, selection, generate, otherModels = [], home) {
   const { load, require } = serverImports();
   const { TextGenerators } = await load('textGeneration/TextGenerators');
   const { ProviderInstanceRegistry } = await load('provider/ProviderInstanceRegistry');
@@ -82,7 +83,8 @@ export async function providerLayer(stores, selection, generate, otherModels = [
   const instance = {
     instanceId, driverKind: driver, enabled: true,
     snapshot: { getSnapshot: Effect.succeed({
-      instanceId, driver, enabled: true, installed: true, status: 'ready', auth: { status: 'authenticated' },
+      instanceId, driver, enabled: true, installed: true, status: 'ready',
+      auth: { status: 'authenticated', ...(home && { email: 'fixture@example.com' }) },
       models: [model, ...otherModels].map(slug => ({ slug, name: slug, isCustom: true, capabilities: null })),
     }) },
     textGeneration: { generateFeature: generate },
@@ -93,7 +95,7 @@ export async function providerLayer(stores, selection, generate, otherModels = [
     Layer.succeed(TextGenerators, { featureRunner: () => Effect.die('Unexpected HTTP generator lookup') }),
     providers.layer.pipe(Layer.provide(Layer.mergeAll(
       crypto.layer,
-      config.layerTest(process.cwd(), { prefix: 'tracedecay-feature-providers-' }),
+      config.layerTest(process.cwd(), home ?? { prefix: 'tracedecay-feature-providers-' }),
       settings,
       Layer.succeed(ProviderInstanceRegistry, {
         listInstances: Effect.succeed([instance]),

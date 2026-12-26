@@ -64,7 +64,6 @@ lang-lean = ["tracedecay-code-extraction/lang-lean"]
 
 [dependencies]
 flate2.workspace = true
-hex.workspace = true
 rayon.workspace = true
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json = { workspace = true, features = ["raw_value"] }
@@ -81,6 +80,7 @@ tracing.workspace = true
 # the `test-helpers` hooks; production builds never select them.
 tracedecay-code-index = { path = ".", default-features = false, features = ["test-helpers"] }
 criterion.workspace = true
+hex.workspace = true
 ignore = "0.4"
 tempfile.workspace = true
 tracedecay-code-extraction = { path = "../tracedecay-code-extraction", default-features = false, features = ["lite", "test-helpers"] }

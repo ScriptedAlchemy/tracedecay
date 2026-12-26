@@ -9,7 +9,7 @@ That run publishes publicly when its checks pass.
    - Opens or updates a draft release PR, then marks it ready once the
      lockfile matches the bumped manifests.
    - Bumps `.release-please-manifest.json`, `version.txt`, `Cargo.toml`,
-     `server.json`, the T3 companion's `plugin/t3/src/schema.ts` and
+     the T3 companion's `plugin/t3/src/schema.ts` and
      `Cargo.lock`; updates `CHANGELOG.md`.
    - Merging the PR creates the `vX.Y.Z-beta.N` tag and a draft GitHub
      prerelease.
@@ -118,7 +118,7 @@ shows up as `ENEEDAUTH` or 404 when the job publishes.
 
 Release PRs may modify only `.release-please-manifest.json`, `CHANGELOG.md`,
 `Cargo.lock`, `Cargo.toml`, `crates/tracedecay-engine-node/BUILD.bazel`,
-`plugin/t3/src/schema.ts`, `server.json`, and `version.txt`. The
+`plugin/t3/src/schema.ts`, and `version.txt`. The
 read-only `Release PR integrity` workflow loads its guard from the trusted base
 commit, not from the proposed release branch. If a reviewed release PR must
 carry another change, apply the `release-extra-files-approved` label; tracked
@@ -267,7 +267,7 @@ gh workflow run release.yml --ref master -f release_tag=vX.Y.Z
 ```
 
 `release.yml` builds and uploads the assets, publishes the release as `latest`,
-refreshes `server.json`, and publishes `@tracedecay/sdk` to npm. A failed SDK
+refreshes and publishes `@tracedecay/sdk` to npm. A failed SDK
 build also keeps the release a draft. The next push to `master` resumes
 proposing betas above the new stable version.
 

@@ -11,7 +11,7 @@ Use the [standalone reference](STANDALONE.md) for the commands and
 | Decisions | Project sharing, citation freshness, feedback conflicts, retraction and captures during a pending save | [Installed decision requests](test/memory/standaloneDecisions.test.ts) |
 | Hooks and history | Provider observations, missing evidence, consent, redaction and handoff | [Provider fixtures](test/providers/providerHook.test.ts), [conversation reads](test/history/standaloneConversation.test.ts) |
 | Automation | Scheduled work, dispatch admission, receipt recovery, erasure and isolation | [CLI and scheduler](test/automation/automationStandalone.test.ts), [erasure](test/summaries/summaryErasureAdversarial.test.ts), [scope](test/summaries/summaryScopeAdversarial.test.ts) |
-| SDK and dashboard | Offline install, source lookup, decision persistence, stale writes and private access | [Installed packages](../../sdks/typescript/test/installed-package.test.ts) |
+| SDK and dashboard | Offline install, source lookup, decision persistence, stale writes and private access | [Installed packages](../../sdks/typescript/test/installed-package.test.mjs) |
 | Release | Offline npm install, native code queries and packaged servers | [Package tests](test/release/standalonePackage.test.ts), [npm registry installs](test/release/npmPackages.test.ts), [MCPB exercise](../../scripts/build-mcpb.py) |
 | T3 | Hosted startup and worker restart without a TraceDecay daemon | [Hosted startup](test/host/hostedStartup.test.ts) |
 | T3 project memory | Fact tools and retries, recall across threads and restarts, erasure, project isolation and the panel | [Facts](test/memory/facts.test.ts), [panel](test/panels/panelFacts.test.ts) |

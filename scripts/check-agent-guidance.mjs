@@ -140,11 +140,10 @@ export function unknownNames(file, text, surface) {
   return found;
 }
 
-// plugin/t3 documents the application itself, including retired names. The
-// Cursor extension is a separate package with its own tests.
+// plugin/t3 documents the application itself, including retired names.
 export function shippedGuidance(root) {
   return execFileSync("git", ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
-    "plugin", ":!plugin/t3", ":!plugin/cursor-native-extension"], { encoding: "utf8" })
+    "plugin", ":!plugin/t3"], { encoding: "utf8" })
     .split("\0")
     // A file deleted but not yet staged is still in the index.
     .filter((file) => /\.(?:md|mdc|json)$/.test(file) && existsSync(path.join(root, file)));

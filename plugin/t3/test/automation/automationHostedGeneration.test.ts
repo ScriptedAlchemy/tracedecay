@@ -103,7 +103,7 @@ test('an unavailable host is distinguishable from a duplicate or potentially sen
   assert.equal(duplicate.sends(), 0);
   const rejected = h.adapter();
   rejected.provider.generate = () => Effect.fail(new FeatureGenerationError({ code: 'provider', retryable: false }));
-  assert.deepEqual(await h.run(rejected), { state: 'refused', reason: 'not-started' });
+  assert.deepEqual(await h.run(rejected), { state: 'refused', reason: 'not-started', code: 'provider' });
   assert.equal(h.sends(), 0);
 });
 
@@ -113,7 +113,7 @@ test('a refusal names its reason only while no reservation is held', async () =>
     const h = hostedTask();
     const refused = h.adapter();
     refused.provider.generate = () => Effect.fail(refusal(code));
-    assert.deepEqual(await h.run(refused), { state: 'refused', reason,
+    assert.deepEqual(await h.run(refused), { state: 'refused', reason, code,
       ...(code === 'dispatch-already-claimed' && { claimed: true }) });
     assert.equal(h.sends(), 0);
     assert.deepEqual(await h.run(h.adapter()), { state: 'ready', output: 'valid' }, 'the unsent request stays available');
@@ -124,7 +124,7 @@ test('a refusal names its reason only while no reservation is held', async () =>
     const late = sent.adapter();
     const { generate } = late.provider;
     late.provider.generate = input => generate(input).pipe(Effect.andThen(Effect.fail(refusal(code))));
-    assert.deepEqual(await sent.run(late), { state: 'uncertain' });
+    assert.deepEqual(await sent.run(late), { state: 'uncertain', code });
     assert.equal(sent.sends(), 1);
   }
 });
@@ -160,7 +160,7 @@ test('interrupting a request before T3 claims its dispatch leaves the same task 
   assert.equal(h.sends(), 1);
 });
 
-const claimedUnsent = { state: 'refused', reason: 'not-started', claimed: true };
+const claimedUnsent = { state: 'refused', reason: 'not-started', code: 'dispatch-already-claimed', claimed: true };
 
 test('interrupting a request between T3\'s claim and its reservation needs a fresh task to send', async () => {
   const reserving = Deferred.makeUnsafe<void>();

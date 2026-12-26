@@ -17,7 +17,7 @@ export default defineConfig({
       }
       if (!context || !request?.startsWith('.')) return callback();
       const path = resolve(context, request);
-      if (!path.startsWith(fixtures) || /\/(fixtureHost|adoptionHost|openPanel|portableParityRuntime)\.mjs$/.test(request)) {
+      if (!path.startsWith(fixtures) || /\/(fixtureHost|evidenceHost|openPanel|portableParityRuntime)\.mjs$/.test(request)) {
         return callback(null, 'module ' + pathToFileURL(path).href);
       }
       callback();

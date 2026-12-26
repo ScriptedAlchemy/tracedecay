@@ -1,3 +1,4 @@
+plugin/t3/test/checkout/checkoutListing.test.ts
 plugin/t3/test/automation/cliAutomation.test.ts
 plugin/t3/test/code/codeEngines.test.ts
 plugin/t3/test/code/codeSourceNative.test.ts

@@ -6,8 +6,6 @@ import { join } from 'node:path';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import { remember } from '../src/impact.ts';
-import { configureHostedSummary, hostedSummaryDomain, hostedSummaryHistoryDefinition, readHostedSummary }
-  from '../src/lcm/hostedDefinition.ts';
 import { currentFixtureHost, fixtureHost } from './fixtureHost.mjs';
 import { generationWorker } from './generationFixture.mjs';
 import { answer, exchange, modelSelection, question } from './summaryExchange.mjs';
@@ -49,11 +47,7 @@ await host.run(Effect.gen(function* () {
       commandName: command.localId, commandVersion: command.version, input }, host.principal);
   });
   // The same reads a panel or an agent makes. None of them needs the code engine.
-  const knowledge = Effect.gen(function* () {
-    const { state, summary } = yield* invoke(readHostedSummary.localId, {});
-    return { list: yield* invoke('decision-search', { path }), state, summary,
-      cited: yield* invoke(hostedSummaryHistoryDefinition.localId, { runId: 'run-1' }) };
-  });
+  const knowledge = Effect.map(invoke('decision-search', { path }), list => ({ list }));
 
   if (phase === 'save') {
     const sink = yield* host.Sink.EventSinkV2;
@@ -61,14 +55,6 @@ await host.run(Effect.gen(function* () {
     assert.equal(analysis.state, 'ready', 'The first release must have a working engine.');
     yield* execute('knowledge', remember,
       { path, note, digest: analysis.digest, worktree: analysis.worktree, projectRevision });
-    yield* execute(hostedSummaryDomain.localId, configureHostedSummary, { enabled: true, modelSelection });
-    const turn = exchange(scope.threadId, 1, yield* DateTime.now);
-    yield* sink.write({ events: [turn.started] });
-    yield* sink.write({ events: turn.terminal });
-    const drain = yield* Effect.promise(() => generationWorker(modelSelection.instanceId, request =>
-      Effect.succeed({ statements: [{ text: statement,
-        sourceKeys: JSON.parse(request.prompt.split('\n')[1]).map(row => row.key) }] })));
-    assert.equal(yield* drain, 1);
     const saved = yield* knowledge;
     yield* Effect.promise(() => writeFile(observed, JSON.stringify(saved)));
     return;
@@ -81,9 +67,6 @@ await host.run(Effect.gen(function* () {
   const saved = JSON.parse(yield* Effect.promise(() => readFile(observed, 'utf8')));
   const current = yield* knowledge;
   assert.deepEqual(current.list.decisions.map(row => row.note), [note]);
-  assert.equal(current.state, 'ready');
-  assert.deepEqual(current.summary.statements.map(row => row.text), [statement]);
-  assert.deepEqual(current.cited.excerpts.map(row => row.text), [question, answer]);
   assert.deepEqual(current, saved, 'Losing the engine must not change what was saved.');
   const report = yield* invoke('impact', { path });
   assert.deepEqual(report.analysis, { state: 'unavailable' });

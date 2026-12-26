@@ -6,8 +6,6 @@ import type { PluginSearchQuery } from '@t3tools/plugin-api/ui';
 import {
   boundedDecisionTitle, decisionResultKey, readDecisionResultKey, searchDecisions, stableDecisionKey,
 } from '../../src/decisionSearchSource.ts';
-import { readAdoptedDecisions } from '../../src/adoption/readDefinition.ts';
-import { adoption, closed, decisionsPage, ok, retracted } from '../adoptedConsumerFixture.mjs';
 import { readDecisions } from '../../src/decisionSearch.ts';
 import { decisionKey } from '../../src/impactHost.ts';
 import { identity } from '../../src/schema.ts';
@@ -59,7 +57,7 @@ test('search source maps ready decisions to validated palette destinations', asy
 test('a long decision path reopens at the selected revision without truncating the storage key', async () => {
   for (const path of ['dir/'.repeat(100) + 'x.tsx', ('界'.repeat(80) + '/').repeat(6) + 'x.tsx']) {
     const { revision } = decision;
-    const stub = invokeStub(ok({ ...ready, decisions: [{ ...decision, path }] }));
+    const stub = invokeStub({ ok: true, value: { ...ready, decisions: [{ ...decision, path }] } });
     const page = await searchDecisions({
       scope: {}, query: 'Decision', limit: 1, signal: new AbortController().signal, ...stub,
     });
@@ -142,34 +140,4 @@ test('cancelled searches skip dispatch and discard late replies', async () => {
   assert.deepEqual(await searchDecisions({
     ...request, signal: controller.signal, ...invokeStub(hit, controller),
   }), { results: [] });
-});
-
-test('explicit adopted searches require thread scope, bound requests and never fall back to the archive listing', async () => {
-  const scope = { environmentId: 'host', projectId: 'source-project', threadId: 'thread' };
-  const match = { index: 73, id: 'x'.repeat(256), revision: 11 };
-  const value = { state: 'matches', adoption: adoption(), matches: [match] };
-  const stub = invokeStub(ok(value));
-  const request = { query: ' Adopted: Invoice ', scope, limit: 100, signal: new AbortController().signal, ...stub };
-  for (const change of [{ query: 'adopted: ' }, { scope: {} }, { scope: { environmentId: scope.environmentId, projectId: scope.projectId } },
-    { signal: AbortSignal.abort() }, { limit: 0 }])
-    assert.deepEqual(await searchDecisions({ ...request, ...change }), { results: [] });
-  assert.equal(stub.calls.length, 0);
-  const { results: [hit] } = await searchDecisions(request);
-  assert.deepEqual(stub.calls, [{ operation: readAdoptedDecisions, input: { recall: { query: 'Invoice', limit: 10 } } }]);
-  assert.ok(hit?.destination);
-  assert.match(hit.title, /^Adopted · …x+ · revision 11$/);
-  assert.ok(hit.title.length <= 200);
-  assert.match(hit.id, /^decision:adopted:[a-f0-9]{64}:73$/);
-  assert.equal(hit.id, hit.destination.resultKey);
-  for (const reply of [closed('unavailable'), closed('stale'), retracted(), decisionsPage([]),
-    { ok: false, code: 'forbidden', retryable: false }, ok({ ...value, adoption: adoption({
-      source: { environmentId: 'host', projectId: 'another-project' },
-    }) })] as const) {
-    const refused = invokeStub(reply);
-    assert.deepEqual(await searchDecisions({ ...request, ...refused }), { results: [] });
-    assert.equal(refused.calls.length, 1);
-  }
-  const controller = new AbortController();
-  assert.deepEqual(await searchDecisions({ ...request, signal: controller.signal,
-    ...invokeStub(ok(value), controller) }), { results: [] });
 });

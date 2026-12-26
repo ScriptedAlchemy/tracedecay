@@ -1,5 +1,4 @@
 plugin/t3/test/history/canonicalFeedCoverage.test.ts
-plugin/t3/test/adoption/installedAdoption.test.ts
 plugin/t3/test/host/jsOnlyRelease.test.ts
 plugin/t3/test/host/installedReaderRotation.test.ts
 plugin/t3/test/memory/facts.test.ts

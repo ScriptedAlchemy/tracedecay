@@ -27,7 +27,7 @@ const rounds = Number(process.env.TD_INGESTION_ROUNDS ?? 3);
 
 installedTest(import.meta.filename)('installed ingestion stays current across edits and recovery',
   { phases: 2, timeout: 90_000 }, async (t, { root, phase }) => {
-    assert.ok(['standalone', 'hosted', 'both'].includes(mode!));
+    assert.ok(mode !== undefined && ['standalone', 'hosted', 'both'].includes(mode));
     assert.equal(!!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE, mounted);
     assert.equal(!!process.env.TD_INGESTION_CLI, local);
     assert.ok(!mounted || (process.env.T3_ROOT && process.env.TD_QUALIFY_SHA256));

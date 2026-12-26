@@ -20,16 +20,17 @@ import * as Fiber from 'effect/Fiber';
 import * as Layer from 'effect/Layer';
 import { decisionCurationDomain, decisionFeedbackCollection, recordDecisionFeedback } from '../../src/curation/definition.ts';
 import { readDecisions } from '../../src/decisionSearchDefinition.ts';
-import { Decision, decisionDomain, decisions, readImpact, remember, retract } from '../../src/impact.ts';
-import { hostedSummaryStorage } from '../../src/lcm/hosted.ts';
-import { configureHostedSummary, hostedSummaryDomain, hostedSummaryHistoryDefinition } from '../../src/lcm/hostedDefinition.ts';
-import { ThreadSummary } from '../../src/schema.ts';
-import { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
+import { Decision, readImpact, decisionDomain, decisions, remember, retract } from '../../src/impact.ts';
+import { readProjectSummary } from '../../src/lcm/projectDefinition.ts';
+import { projectSummaryStorage } from '../../src/lcm/projectSummaries.ts';
 import { openPanel } from '../openPanel.mjs';
 import { fixtureHost, serverImports } from '../fixtureHost.mjs';
-import { generationWorker } from '../generationFixture.mjs';
+import { drainGeneration, providerLayer } from '../generationFixture.mjs';
 import { installedTest } from '../installedRestart.mjs';
-import { answer, exchange, modelSelection, question } from '../summaryExchange.mjs';
+import { model, offeredModel, scripted, setSummaries } from '../projectSummaryFixture.mjs';
+import { answer, exchange, question } from '../summaryExchange.mjs';
+import { ThreadSummary } from '../../src/schema.ts';
+import { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
 
 const test = installedTest(import.meta.filename);
 const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
@@ -64,7 +65,7 @@ const PageObservation = Schema.Struct({
   projectId: Schema.String, completeness: Schema.String, size: Schema.Number, removal: Schema.NullOr(Schema.Number),
 });
 const RebuildObservation = Schema.Struct({
-  startedAt: Schema.String, expanded: hostedSummaryHistoryDefinition.output, boundary: Schema.Number,
+  startedAt: Schema.String, expanded: readProjectSummary.output, boundary: Schema.Number,
   watermark: Schema.Number, roster: Schema.Array(Schema.Record(Schema.String, RecordValue)), durable: Schema.Unknown,
   symbols: Schema.Array(Schema.String), movedRow: RecordValue, checkpoint: Checkpoint, cursor: Schema.String,
   removal: Schema.Number,
@@ -72,9 +73,9 @@ const RebuildObservation = Schema.Struct({
 const WorkerObservation = Schema.Struct({
   lastReplayGap: Schema.optionalKey(Schema.Unknown),
   cursor: Schema.String, workerGeneration: Schema.String, nativeGeneration: Schema.Number, checkout: Schema.String,
-  symbols: Schema.Array(Schema.String), pages: Schema.Array(PageObservation), expanded: hostedSummaryHistoryDefinition.output,
+  symbols: Schema.Array(Schema.String), pages: Schema.Array(PageObservation), expanded: readProjectSummary.output,
 });
-const SummaryObservation = Schema.Struct({ startedAt: Schema.String, expanded: hostedSummaryHistoryDefinition.output });
+const SummaryObservation = Schema.Struct({ startedAt: Schema.String, expanded: readProjectSummary.output });
 type WorkerObservation = typeof WorkerObservation.Type;
 type Mode = 'publish' | 'seed' | 'recover' | 'interrupt' | 'clean' | 'legacy' | 'deleted';
 
@@ -129,9 +130,9 @@ function readDurable(root: string, projectId: string) {
   try {
     return {
       collections: all(`SELECT collection_id, revision, schema_version FROM plugin_project_collections
-        WHERE plugin_id = ? AND project_id = ? AND collection_id IN ('decision-feedback', 'decisions', 'summaries') ORDER BY collection_id`),
+        WHERE plugin_id = ? AND project_id = ? AND collection_id IN ('decision-feedback', 'decisions', 'project-summaries') ORDER BY collection_id`),
       records: all(`SELECT collection_id, record_key, schema_version, value_json FROM plugin_project_records
-        WHERE plugin_id = ? AND project_id = ? AND collection_id IN ('decision-feedback', 'decisions', 'summaries')
+        WHERE plugin_id = ? AND project_id = ? AND collection_id IN ('decision-feedback', 'decisions', 'project-summaries')
         ORDER BY collection_id, record_key`),
     };
   } finally {
@@ -206,24 +207,22 @@ const saveSummary = (host: Host) => Effect.gen(function* () {
   const digest = (character: string) => character.repeat(64);
   const citation = (role: string, ordinal: number) => ({
     key: digest(String(ordinal)), itemId: role + '-item', runId: 'summary-run', nodeId: null, ordinal,
-    digest: digest('d'), start: 0, end: 10, messageId: role + '-message', role,
-    provenance: role === 'user' ? 'web' : 'provider',
+    digest: digest('d'), end: 10, messageId: role + '-message', role,
   });
   const sources = [citation('user', 1), citation('assistant', 2)];
   const value = {
-    status: 'published', policyVersion: 2, scope: owner, checkout: digest('a'), interval: digest('b'),
-    revision: digest('c'), runId: 'summary-run', ordinal: 1, modelSelection: { instanceId: 'fixture', model: 'simulated' },
-    sources, coverage: { omittedMessages: 0, clippedMessages: 0, excludedMessages: 0, otherItems: 0 }, verbatim: true,
+    status: 'published', threadId: owner.threadId, runId: 'summary-run', ordinal: 1, completedAt: '2026-12-01T00:00:00.000Z',
+    optIn: 1, modelSelection: { ...model, revision: 'fixture' }, sources,
     statements: [{ text: 'Recovery keeps this summary.', sourceKeys: sources.map(source => source.key) }],
   };
   const storage = (yield* host.Storage.FeatureProjectStorageStore).bind({
-    pluginId, environmentId: host.environmentId, isCurrent: () => true, collections: [hostedSummaryStorage],
+    pluginId, environmentId: host.environmentId, isCurrent: () => true, collections: [projectSummaryStorage],
   });
   yield* storage.compileWrites([{
-    collectionId: 'summaries', mutationId: 'recovery-summary', expectedRevision: 0,
-    changes: [{ type: 'put', key: 'run/recovery', value }],
+    collectionId: 'project-summaries', mutationId: 'recovery-summary', expectedRevision: 0,
+    changes: [{ type: 'put', key: 'summary/' + digest('e'), value }],
   }], { scope: owner, commandId: 'recovery-summary', isCurrent: () => true,
-    source: { type: 'command', domainId: 'summary', sessionId: 'fixture' } });
+    source: { type: 'command', domainId: 'project-summaries', sessionId: 'fixture' } });
 });
 
 function verifyPublication(root: string, snapshot: Pick<WorkerObservation, 'cursor' | 'workerGeneration'>) {
@@ -335,8 +334,8 @@ const invoker = (host: Host, runtime: Runtime, release: FeaturePluginRelease, pr
   }, host.principal).pipe(Effect.map(result => result.value));
 };
 // Expansion rereads every cited message from T3 and checks it against the saved digests.
-const expandSummary = (host: Host, invoke: ReturnType<typeof invoker>) => invoke(hostedSummaryHistoryDefinition.localId, scope(host, b, summarized),
-  { runId: exchange(summarized, 1, DateTime.makeUnsafe(0)).started.runId });
+const expandSummary = (host: Host, invoke: ReturnType<typeof invoker>) => invoke(readProjectSummary.localId, scope(host, b, summarized),
+  { threadId: summarized, runId: exchange(summarized, 1, DateTime.makeUnsafe(0)).started.runId, source: 1 });
 const report = (value: object) => Effect.promise(() => new Promise<void>((resolve, reject) => {
   assert.ok(process.send);
   process.send(value, error => error ? reject(error) : resolve());
@@ -352,28 +351,21 @@ async function publishSummary(root: string) {
     return Layer.effectContext(Effect.map(Layer.build(infrastructure), context =>
       Context.add(context, services.FeatureProjectWorkers, { register: () => Effect.void, statuses: () => [] })));
   });
-  const drain = await generationWorker(modelSelection.instanceId, ({ prompt }: { prompt: string }) => Effect.sync(() => {
-    const sources = checked(Schema.Array(Schema.Struct({ key: Schema.String })), json(prompt.split('\n')[1]));
-    return { statements: [{ text: statement, sourceKeys: sources.map(source => source.key) }] };
-  }));
+  const providers = await providerLayer(host.infrastructure, model, scripted(statement));
+  const drain = await drainGeneration(Layer.empty);
   await host.run(Effect.gen(function* () {
     const runtime = yield* host.Runtime.FeatureRuntime;
     assert.equal(runtime.catalog[0]?.available, true);
-    yield* (yield* host.Domain.DomainCommit).execute({
-      pluginId, releaseId: release.releaseId, hostApiVersion: release.hostApiVersion, scope: scope(host, b, summarized),
-      generation: requireValue(runtime.catalog[0]).generation, domainId: hostedSummaryDomain.localId,
-      commandName: configureHostedSummary.localId, commandVersion: configureHostedSummary.version,
-      commandId: 'recovery-opt-in', requestId: 'recovery-opt-in', input: { enabled: true, modelSelection },
-    }, host.principal);
+    yield* setSummaries(host, b, { enabled: true, modelSelection: yield* offeredModel(host, b) });
     const startedAt = yield* DateTime.now;
     const turn = exchange(summarized, 1, startedAt);
     const sink = yield* host.Sink.EventSinkV2;
     yield* sink.write({ events: [turn.started] });
     yield* sink.write({ events: turn.terminal });
-    assert.equal(yield* drain, 1);
+    assert.equal(yield* drain, 2);
     yield* report({ startedAt: DateTime.formatIso(startedAt),
       expanded: yield* expandSummary(host, invoker(host, runtime, release, 'publish')) });
-  }));
+  }), host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provideMerge(providers)));
 }
 
 async function child(root: string, mode: Mode) {
@@ -786,16 +778,15 @@ if (process.env.TD_WORKER_RECOVERY_CHILD === '1') {
     const { startedAt, expanded } = await runChild(root, 'publish', t.signal);
     assert.equal(expanded.state, 'ready');
     assert.ok(expanded.state === 'ready');
-    assert.equal(expanded.truncated, false);
-    const keys = expanded.summary.sources.map(source => source.key);
-    assert.deepEqual(expanded.summary.statements, [{ text: statement, sourceKeys: keys }]);
-    assert.deepEqual(expanded.excerpts, [{ key: keys[0], text: question }, { key: keys[1], text: answer }]);
+    assert.equal(expanded.next, null);
+    assert.deepEqual(expanded.statements, [{ text: statement, sources: [1, 2] }]);
+    assert.deepEqual(expanded.originals.map(({ text }) => text), [question, answer]);
     const seed = await runChild(root, 'seed', t.signal);
     assert.deepEqual(seed.expanded, expanded);
     const saved = readRecords(root, b);
     const durable = readDurable(root, b);
-    assert.deepEqual(durable.collections.map(row => row.collection_id), ['decision-feedback', 'decisions', 'summaries']);
-    assert.deepEqual([...new Set(durable.records.map(row => row.collection_id))], ['decision-feedback', 'decisions', 'summaries']);
+    assert.deepEqual(durable.collections.map(row => row.collection_id), ['decision-feedback', 'decisions', 'project-summaries']);
+    assert.deepEqual([...new Set(durable.records.map(row => row.collection_id))], ['decision-feedback', 'decisions', 'project-summaries']);
     verifyPublication(root, seed);
     assert.deepEqual(seed.symbols, ['beforeRecovery']);
     assert.ok(saved['thread/' + moved]);
@@ -955,7 +946,7 @@ if (process.env.TD_WORKER_RECOVERY_CHILD === '1') {
       const deleted = await runChild(root, 'deleted', t.signal);
       assert.ok(deleted.pages.some(page => page.projectId === c && page.removal !== null));
       assert.equal(checked(Cursor, json(deleted.cursor)).prunedThrough, watermark);
-      assert.deepEqual(deleted.expanded, { state: 'stale' }, 'an edited citation retires the saved summary');
+      assert.deepEqual(deleted.expanded, { state: 'source-changed' }, 'an edited citation retires the saved summary');
       for (const project of projectIds) assert.equal(readRecords(root, project)['thread/' + moved], undefined);
     }
   });

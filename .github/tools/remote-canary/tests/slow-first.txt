@@ -1,4 +1,3 @@
-plugin/t3/test/summaries/summaryPaused.test.ts
 plugin/t3/test/village/projectMapHost.test.ts
 plugin/t3/test/summaries/finalization.test.ts
 plugin/t3/test/history/canonicalFeedCoverage.test.ts

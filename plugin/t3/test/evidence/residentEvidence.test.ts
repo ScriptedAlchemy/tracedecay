@@ -5,7 +5,7 @@ import type { FeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { Actor } from '../../../../dashboard/src/workspaces/agents/squad/model.ts';
 import * as Schema from 'effect/Schema';
 import { readDelegation } from '../../src/delegation/expand.ts';
-import { hostedSummaryHistoryDefinition } from '../../src/lcm/hostedDefinition.ts';
+import { readProjectSummary } from '../../src/lcm/projectDefinition.ts';
 import { CodeLineageResult, readCodeLineage } from '../../src/lineage/definition.ts';
 import {
   attribute, editedPaths, expandRun, observationId, readResidentLineage, residentSources, runExcerptChars,
@@ -166,18 +166,11 @@ test('attribution credits only the resident’s exact items and verified matched
   assert.deepEqual(unverified.gaps, ['file-missing']);
 });
 
-const history = (overrides: object = {}) => Schema.decodeUnknownSync(hostedSummaryHistoryDefinition.output)({
-  state: 'ready', truncated: false, excerpts: [{ key: digest('c'), text: 'Please keep load pure.' }],
-  summary: {
-    scope, checkout: digest('1'), interval: digest('2'), runId: 'run-1', ordinal: 0, policyVersion: 2,
-    modelSelection: { instanceId: 'fixture', model: 'model' },
-    coverage: { omittedMessages: 0, clippedMessages: 0, excludedMessages: 0, otherItems: 0 },
-    sources: [{ key: digest('c'), messageId: 'm1', itemId: 'i1', runId: 'run-1', nodeId: null, ordinal: 0,
-      digest: digest('d'), start: 0, end: 22, role: 'user', provenance: 'web' }],
-    statements: [{ text: 'The user asked to keep load pure.', sourceKeys: [digest('c')] }],
-    status: 'published', revision: digest('e'),
-    ...overrides,
-  },
+const history = (overrides = {}) => Schema.decodeUnknownSync(readProjectSummary.output)({
+  state: 'ready', id: digest('a'), threadId: 'parent', threadTitle: 'Load', turn: 1, completedAt: '2026-12-12T00:00:00.000Z', model: 'fixture / model',
+  statements: [{ text: 'The user asked to keep load pure.', sources: [1] }],
+  sources: [{ source: 1, role: 'user', messageId: 'm1', characters: 22, whole: true }],
+  originals: [{ source: 1, offset: 0, text: 'Please keep load pure.' }], next: null, ...overrides,
 });
 
 test('run expansion is bounded, exact, and never generates', async () => {
@@ -186,22 +179,19 @@ test('run expansion is bounded, exact, and never generates', async () => {
   const expanded = await expandRun(ready, scope, source, 'run-1', signal);
   assert.equal(expanded.state, 'ready');
   assert.ok(expanded.state === 'ready');
-  assert.equal(expanded.summary.summary.statements[0]?.text, 'The user asked to keep load pure.');
-  assert.deepEqual(ready.calls.map(({ operation, input }) => [operation, input]),
-    [[hostedSummaryHistoryDefinition.localId, { runId: 'run-1', maxChars: runExcerptChars }]]);
+  assert.equal(expanded.summary.statements[0]?.text, 'The user asked to keep load pure.');
+  const input = { threadId: 'parent', runId: 'run-1', source: 1, maxChars: runExcerptChars };
+  assert.deepEqual(ready.calls.map(({ operation, input }) => [operation, input]), [[readProjectSummary.localId, input]]);
 
-  assert.equal((await expandRun(client({ ok: true, value: history() }), scope, source, 'run-2', signal)).state, 'unverified');
-  assert.equal((await expandRun(client({ ok: true, value: history({ scope: { ...scope, threadId: 'other' } }) }),
-    scope, source, 'run-1', signal)).state, 'unverified');
-  for (const state of ['disabled', 'stale', 'unavailable'])
+  assert.equal((await expandRun(client({ ok: true, value: history({ threadId: 'other' }) }), scope, source, 'run-1', signal)).state, 'unverified');
+  for (const state of ['not-found', 'source-changed', 'unavailable'])
     assert.equal((await expandRun(client({ ok: true, value: { state } }), scope, source, 'run-1', signal)).state, state);
-  assert.equal((await expandRun(client({ ok: true, value: { state: 'matches', partial: false, summaries: [] } }),
-    scope, source, 'run-1', signal)).state, 'unverified');
 
-  const delegated = client({ ok: true, value: history({ scope: { ...scope, threadId: 'child' } }) });
+  // A delegate's summary is read from the panel's own thread. It needs no delegated read.
+  const delegated = client({ ok: true, value: history({ threadId: 'child' }) });
   assert.equal((await expandRun(delegated, scope, { threadId: 'child', via: 'delegation' }, 'run-1', signal)).state, 'ready');
-  assert.deepEqual(delegated.calls.map(({ operation, input, scope }) => [operation, input, scope]), [[readDelegation.localId,
-    { threadId: 'child', read: 'history', input: { runId: 'run-1', maxChars: runExcerptChars } }, scope]]);
+  assert.deepEqual(delegated.calls.map(({ operation, input, scope }) => [operation, input, scope]),
+    [[readProjectSummary.localId, { ...input, threadId: 'child' }, scope]]);
 
   const denied = client(() => assert.fail('must not invoke'), { allow: () => false });
   assert.equal((await expandRun(denied, scope, source, 'run-1', signal)).state, 'not-authorized');

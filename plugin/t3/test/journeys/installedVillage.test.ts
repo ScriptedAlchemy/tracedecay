@@ -1008,8 +1008,9 @@ villageTest('installed village walks to a linked checkout and a local branch on 
         await activate(button('Walk to gate'));
         await card.getByText(title, { exact: true }).waitFor({ timeout: 35000 });
         assert.equal(await walk.locator('.td-walk-sign strong').getAttribute('title'), id);
-        assert.equal(await card.getByRole('button').count(), 0);
         if (id === linked) {
+          await card.getByText(/T3 does not offer this worktree/).waitFor();
+          assert.deepEqual(await card.getByRole('button').allTextContents(), ['Check again']);
           await page.waitForFunction(id => document.querySelector<HTMLElement>('.td-town canvas')?.dataset.gate === id, id);
           const building = await canvas.getAttribute('data-building');
           assert.ok(building);
@@ -1027,6 +1028,8 @@ villageTest('installed village walks to a linked checkout and a local branch on 
           await card.waitFor();
           assert.equal(await canvas.getAttribute('data-gate'), id);
           assert.equal(await canvas.getAttribute('data-building'), building);
+        } else {
+          assert.equal(await card.getByRole('button').count(), 0);
         }
         await activate(button('Return to square'));
         assert.equal(await current.getAttribute('value'), root);

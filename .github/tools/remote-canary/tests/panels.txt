@@ -5,10 +5,10 @@ plugin/t3/test/panels/panelModelReview.test.ts
 plugin/t3/test/panels/panelRepositorySelection.test.ts
 plugin/t3/test/panels/panelRetraction.test.ts
 plugin/t3/test/panels/panelToolsLoading.test.ts
+plugin/t3/test/panels/panelProjectSummaries.test.ts
 plugin/t3/test/code/fileRelationships.test.ts
 plugin/t3/test/code/fileRelationshipsClient.test.ts
 plugin/t3/test/checkout/checkoutAlias.test.ts
 plugin/t3/test/village/survey.test.ts
 plugin/t3/test/village/worldReaders.test.ts
-plugin/t3/test/adoption/adoptedConsumerPanel.test.ts
 plugin/t3/test/panels/prLens.test.ts

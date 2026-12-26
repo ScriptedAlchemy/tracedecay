@@ -16,8 +16,7 @@ const commands = ['.github/workflows/*.yml', '.github/actions/**/*.yml', `${tool
   .flatMap(find).filter(path => !path.endsWith('/check-test-coverage.mjs'))
   .flatMap(lines).join('\n');
 const discovered = 'plugin/t3/test/*/*.test.ts';
-const tests = find('plugin/t3/test/**/*.test.{mjs,ts}')
-  .filter(path => !path.startsWith('plugin/t3/test/compatibility/prior/'));
+const tests = find('plugin/t3/test/**/*.test.{mjs,ts}');
 const problems = [];
 if (!tests.length) problems.push('Found no plugin test files.');
 

@@ -27,7 +27,7 @@ Use `panels` for feature client and UI behavior, `village` for map and world rul
 
 A path after `--root plugin/t3` filters the default suite. For example, `pnpm exec rstest run --root plugin/t3 test/automation/` runs the automation folder. Check each suite's prerequisites before running a whole folder. Host tests use `T3_ROOT`, native cases need the engine addon, and release tests can require package archives.
 
-Benchmarks are opt-in. Use `--include test/benchmarks/<name>.bench.ts` with the environment specified by the benchmark. The [prior-host rehearsal](../ADOPTION.md) runs separately against archived sources and the pinned artifact inventory.
+Benchmarks are opt-in. Use `--include test/benchmarks/<name>.bench.ts` with the environment specified by the benchmark.
 
 Assign every new suite to the job that provides its dependencies in [the remote canary lists](../../../.github/tools/remote-canary/tests/) or a direct workflow step. The CI runner starts a fresh process per file and rejects empty, skipped and todo runs. Use `TEST_JOBS` to limit simultaneous files. For example, to reproduce the checks for one standalone contract, run
 

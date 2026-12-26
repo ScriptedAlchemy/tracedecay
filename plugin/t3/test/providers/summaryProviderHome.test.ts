@@ -4,15 +4,15 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { RunId } from '@t3tools/contracts';
 import type { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
 import { test, type TestContext } from '@rstest/core';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import { rstestArgs } from '../rstestProcess.ts';
-import type { hostedSummaryHistoryDefinition } from '../../src/lcm/hostedDefinition.ts';
+import * as Layer from 'effect/Layer';
 import { currentFixtureHost } from '../fixtureHost.mjs';
-import { generationWorker } from '../generationFixture.mjs';
+import { drainGeneration, providerLayer } from '../generationFixture.mjs';
+import { messagesOf, model, setSummaries, type ScriptRequest } from '../projectSummaryFixture.mjs';
 import { reviewFixture } from '../reviewFixture.mjs';
 import { installStandalone, runCli } from '../standaloneFixture.mjs';
 import { exchange, modelSelection } from '../summaryExchange.mjs';
@@ -125,12 +125,13 @@ if (process.env.TD_PROVIDER_HOME_CHILD) {
     const scope = { environmentId: host.environmentId, projectId, threadId: 'hosted' };
     const fork = { ...scope, threadId: 'fork' };
     let generated = 0;
-    const drain = await generationWorker(modelSelection.instanceId, ({ prompt }: { prompt: string }) => Effect.sync(() => {
+    const providers = await providerLayer(host.infrastructure, model, (request: ScriptRequest) => request.beforeDispatch.pipe(Effect.andThen(Effect.sync(() => {
       generated++;
-      const sources: { text: string; key: string }[] = JSON.parse(prompt.split('\n')[1]!);
-      assert.deepEqual(sources.map(({ text }) => text), ['Where was the marker?', sharedText]);
-      return { statements: [{ text: sharedText, sourceKeys: [sources[1]!.key] }] };
-    }));
+      assert.deepEqual(messagesOf(request).map(message => 'text' in message ? message.text : undefined), ['Where was the marker?', sharedText]);
+      return { statements: [{ text: sharedText, sources: [2] }] };
+    }))));
+    const services = host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provideMerge(providers));
+    const drain = await drainGeneration(Layer.empty);
     const { client } = reviewFixture(host, scope);
     await host.run(host.createProject, host.infrastructure);
     await host.run(Effect.gen(function* () {
@@ -164,23 +165,22 @@ if (process.env.TD_PROVIDER_HOME_CHILD) {
       assert.deepEqual((yield* providers(fork)).map(({ nativeThreadRef }) => nativeThreadRef), [null]);
       const foreign = yield* Effect.flip(bound({ ...scope, environmentId: 'foreign' }).readWorkspace);
       assert.equal(foreign.reason, 'invalid-scope');
-      const { read, write } = yield* client;
-      const summaryHistory = (input: typeof hostedSummaryHistoryDefinition.input.Type):
-        Effect.Effect<typeof hostedSummaryHistoryDefinition.output.Type> => read('thread-summary-history', input);
-      const search = (query: string) => summaryHistory({ query });
-      assert.deepEqual(yield* search('cobalt'), { state: 'disabled' });
-      yield* write('enable', 'summary', 'configure', { enabled: true, modelSelection });
+      const { read } = yield* client;
+      const search = (query: string) => read('project-summaries', { query });
+      assert.deepEqual((yield* search('cobalt')).summaries, []);
+      const [choice] = yield* read('generation-models', {});
+      yield* setSummaries(host, projectId, { enabled: true, modelSelection: choice });
       const turn = exchange(scope.threadId, 1, yield* DateTime.now, {
         input: { text: 'Where was the marker?' }, replies: [{ text: sharedText }],
       });
       yield* sink.write({ events: [turn.started] });
       yield* sink.write({ events: turn.terminal });
-      assert.equal(yield* drain, 1);
+      assert.equal(yield* drain, 2);
       using db = new DatabaseSync(join(scratch, 'host.sqlite'), { readOnly: true });
-      const commits = db.prepare(`SELECT COUNT(*) AS count FROM plugin_project_commits WHERE collection_id = 'summaries'`);
+      const commits = db.prepare(`SELECT COUNT(*) AS count FROM plugin_project_commits WHERE collection_id = 'project-summaries'`);
       const messages = db.prepare(`SELECT COUNT(*) AS count FROM orchestration_v2_projection_messages WHERE thread_id = ?`);
       const publications = db.prepare(`SELECT COUNT(*) AS count FROM plugin_project_records
-        WHERE collection_id = 'summaries' AND json_extract(value_json, '$.status') = 'published'`).get()?.count;
+        WHERE collection_id = 'project-summaries' AND json_extract(value_json, '$.status') = 'published'`).get()?.count;
       const summaryWrites = commits.get()?.count;
       assert.equal(publications, 1);
       assert.ok(typeof summaryWrites === 'number' && summaryWrites > 0);
@@ -191,25 +191,20 @@ if (process.env.TD_PROVIDER_HOME_CHILD) {
       assert.equal(commits.get()?.count, summaryWrites);
       assert.equal(messages.get(scope.threadId)?.count, 2);
       const result = yield* search('cobalt');
-      assert.equal(result.state, 'matches');
-      assert.deepEqual(result.summaries.map(({ runId }) => runId), ['run-1']);
+      assert.deepEqual(result.summaries.map(({ turn }: { turn: number }) => turn), [1]);
       console.log(JSON.stringify({ hostedMessages: messages.get(scope.threadId)?.count, hostedSummaryOffers: generated,
         hostedSummaryWrites: summaryWrites, hostedSearchHits: result.summaries.length }));
-      const reopened = yield* summaryHistory({ runId: RunId.make('run-1') });
-      assert.equal(reopened.state, 'ready');
-      assert.deepEqual(reopened.excerpts.map(({ text }) => text), [sharedText]);
-      for (const query of ['indigo', 'vermilion']) {
-        const absent = yield* search(query);
-        assert.ok('summaries' in absent);
-        assert.deepEqual(absent.summaries, []);
-      }
+      const reopened = yield* read('project-summary', { threadId: scope.threadId, runId: 'run-1', source: 2 });
+      assert.deepEqual(reopened.originals.map(({ text }: { text: string }) => text), [sharedText]);
+      assert.deepEqual((yield* search('indigo')).summaries, []);
+      assert.deepEqual((yield* search('vermilion')).summaries, []);
 
       yield* writeProvider('transferred-provider', { ...original, appThreadId: fork.threadId });
       assert.deepEqual(yield* providers(scope), []);
       assert.deepEqual((yield* providers(fork)).map(({ id, nativeThreadRef }) => [id, nativeThreadRef]),
         [['forked', null], ['original', nativeRef]]);
-      yield* write('revoke', 'summary', 'configure', { enabled: false });
-      assert.deepEqual(yield* search('cobalt'), { state: 'disabled' });
+      yield* setSummaries(host, projectId, { enabled: false });
+      assert.equal((yield* search('cobalt')).enabled, false);
       const thread = yield* (yield* host.Projection.ProjectionStoreV2).getThread(scope.threadId);
       yield* sink.write({ events: [{ id: 'delete-hosted', type: 'thread.deleted', threadId: scope.threadId,
         occurredAt: at, payload: { ...thread, deletedAt: at } }] });
@@ -218,7 +213,7 @@ if (process.env.TD_PROVIDER_HOME_CHILD) {
       assert.equal(workspace.threadDeleted, true);
       assert.equal((yield* Effect.flip(deleted.query({ kind: 'message', revision: workspace.revision, limit: 10 }))).reason,
         'invalid-scope');
-    }));
+    }), services);
   });
 } else {
   for (const shared of [true, false]) {

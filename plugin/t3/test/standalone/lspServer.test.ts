@@ -19,7 +19,7 @@ import { frame, lspClient } from '../lspClient.mjs';
 
 // The LSP protocol layer with controlled queries: framing, lifecycle,
 // notification silence, cancellation and deadlines. Native answers are in
-// lspNative.test.mjs.
+// lspNative.test.ts.
 
 const unexpected = () => Effect.die(new Error('unexpected'));
 const unavailableQueries = { projectCode: unexpected, source: unexpected, sourceRange: unexpected };

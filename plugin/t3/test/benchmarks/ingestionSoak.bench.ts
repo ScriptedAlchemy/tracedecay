@@ -55,10 +55,63 @@ type Summary = {
   slowdown: Record<string, Drift>;
 };
 type Target = {
-  provider: string; sessionId: string; checkoutId: string; runId: string; sourceId: unknown;
-  revision: unknown; captureRevision: unknown; consentRevision: string;
+  provider: string; sessionId: string; checkoutId: string; runId: string; sourceId: number;
+  revision: string; captureRevision: string; consentRevision: string;
 };
 type Previous = { accepted: number; files: number; targets: Target[] };
+
+function required<T>(value: T | undefined, message: string): T {
+  assert.ok(value !== undefined, message);
+  return value;
+}
+
+function isNumericRecord(value: unknown): value is Record<string, number> {
+  return typeof value === 'object' && value !== null
+    && Object.values(value).every(entry => typeof entry === 'number');
+}
+
+function isNestedNumericRecord(value: unknown): value is Record<string, Record<string, number>> {
+  return typeof value === 'object' && value !== null && Object.values(value).every(isNumericRecord);
+}
+
+function isCensus(value: unknown): value is Census {
+  return typeof value === 'object' && value !== null
+    && 'writers' in value && isNestedNumericRecord(value.writers)
+    && 'writersAtOnce' in value && isNumericRecord(value.writersAtOnce)
+    && 'indexers' in value && isNumericRecord(value.indexers)
+    && 'schedulers' in value && typeof value.schedulers === 'number';
+}
+
+function isTarget(value: unknown): value is Target {
+  if (typeof value !== 'object' || value === null) return false;
+  return 'provider' in value && typeof value.provider === 'string'
+    && 'sessionId' in value && typeof value.sessionId === 'string'
+    && 'checkoutId' in value && typeof value.checkoutId === 'string'
+    && 'runId' in value && typeof value.runId === 'string'
+    && 'sourceId' in value && typeof value.sourceId === 'number'
+    && 'revision' in value && typeof value.revision === 'string'
+    && 'captureRevision' in value && typeof value.captureRevision === 'string'
+    && 'consentRevision' in value && typeof value.consentRevision === 'string';
+}
+
+function isPrevious(value: unknown): value is Previous {
+  if (typeof value !== 'object' || value === null) return false;
+  return 'accepted' in value && typeof value.accepted === 'number'
+    && 'files' in value && typeof value.files === 'number'
+    && 'targets' in value && Array.isArray(value.targets) && value.targets.every(isTarget);
+}
+
+function processSample(pid: number): ProcessSample {
+  const sample = processSnapshot(pid);
+  assert.ok(sample !== null, 'The process snapshot for ' + pid + ' is missing');
+  assert.ok('openFiles' in sample && 'childCpuMs' in sample,
+    'The process snapshot for ' + pid + ' has no file or child CPU counters');
+  assert.ok(typeof sample.rssKiB === 'number' && typeof sample.threads === 'number'
+    && typeof sample.openFiles === 'number' && typeof sample.cpuMs === 'number'
+    && typeof sample.childCpuMs === 'number', 'The process snapshot for ' + pid + ' is incomplete');
+  return { rssKiB: sample.rssKiB, threads: sample.threads, openFiles: sample.openFiles,
+    cpuMs: sample.cpuMs, childCpuMs: sample.childCpuMs };
+}
 
 const soakMs = Number(process.env.TD_INGESTION_SOAK_MS ?? 60_000);
 const roundMs = Number(process.env.TD_INGESTION_ROUND_MS ?? 7500);
@@ -67,7 +120,22 @@ const report = process.env.TD_INGESTION_REPORT;
 const providers = ['codex', 'claude'];
 const surfaces = new Set(['cli', 'mcp', 'search', 'lsp', 'dashboard', 'hosted-query']);
 const retained = ['mcp', 'lsp', 'dashboard', 'scheduler', 't3-worker'];
-const median = (values: number[]) => distribution(values).median!;
+const median = (values: number[]): number => {
+  const { median } = distribution(values);
+  assert.ok(median !== undefined, 'The distribution has no finite samples');
+  return median;
+};
+
+function latencyMedian(latency: Record<string, ReturnType<typeof distribution>>, key: string): number {
+  const summary = latency[key];
+  assert.ok(summary !== undefined && summary.median !== undefined, 'Missing ' + key + ' latency distribution');
+  return summary.median;
+}
+
+function processGrowth(rounds: Round[], role: string, key: Metric): Drift {
+  return drift(rounds, row => required(required(row.processes[role], 'Missing process samples for ' + role)[key],
+    'Missing ' + role + ' ' + key + ' samples'));
+}
 
 // Compare the first and last quarter of a run. One slow round cannot decide it.
 function drift(rounds: Round[], read: (round: Round) => number): Drift {
@@ -78,13 +146,21 @@ function drift(rounds: Round[], read: (round: Round) => number): Drift {
 function summarize(startup: Samples, rounds: Round[]) {
   const merged: Samples = { ...startup };
   for (const { samples } of rounds) for (const [key, values] of Object.entries(samples)) (merged[key] ??= []).push(...values);
-  const latency = Object.fromEntries(Object.entries(merged).map(([key, values]) => [key, distribution(values)]));
+  const latency: Record<string, ReturnType<typeof distribution>> = Object.fromEntries(
+    Object.entries(merged).map(([key, values]) => [key, distribution(values)]));
   const ratio = Object.fromEntries([...surfaces].map(name =>
-    [name, latency['busy:' + name]!.median! / latency['quiet:' + name]!.median!]));
-  const growth = Object.fromEntries([...retained, 'driver'].map(role => [role, Object.fromEntries(
-    (['rssKiB', 'threads', 'openFiles', 'idleCpuMs'] as const).map(key => [key, drift(rounds, row => row.processes[role]![key])]))])) as Summary['growth'];
+    [name, latencyMedian(latency, 'busy:' + name) / latencyMedian(latency, 'quiet:' + name)]));
+  const growth: Summary['growth'] = {};
+  for (const role of [...retained, 'driver']) {
+    growth[role] = {
+      rssKiB: processGrowth(rounds, role, 'rssKiB'),
+      threads: processGrowth(rounds, role, 'threads'),
+      openFiles: processGrowth(rounds, role, 'openFiles'),
+      idleCpuMs: processGrowth(rounds, role, 'idleCpuMs'),
+    };
+  }
   const slowdown = Object.fromEntries(['quiet:mcp', 'quiet:hosted-query', 'hooks', 'hosted-commit', 'context-send', 'visibility']
-    .map(key => [key, drift(rounds, row => median(row.samples[key]!))]));
+    .map(key => [key, drift(rounds, row => median(required(row.samples[key], 'Missing ' + key + ' samples')))]));
   return { latency, ratio, growth, slowdown };
 }
 
@@ -99,7 +175,8 @@ function check({ rounds, ownership, ratio, growth, slowdown }: Summary) {
   // `automation` queues a source before the scheduler starts. The scheduler publishes summaries to the history.
   const allowed = { jobs: ['scheduler', 'automation'], host: ['driver'], history: ['hook', 'conversation', 'scheduler'] };
   for (const [store, roles] of Object.entries(allowed)) {
-    assert.deepEqual(Object.keys(writers[store]!).filter(role => !roles.includes(role)), [], store + ' has an unexpected writer');
+    const storeWriters = required(writers[store], store + ' has no writer samples');
+    assert.deepEqual(Object.keys(storeWriters).filter(role => !roles.includes(role)), [], store + ' has an unexpected writer');
   }
   for (const [role, peak] of Object.entries(indexers)) assert.equal(peak, 1, role + ' ran two indexers');
   assert.deepEqual(duplicateSends, { context: 0, attempts: 0, summaries: 0, files: 0 });
@@ -107,8 +184,9 @@ function check({ rounds, ownership, ratio, growth, slowdown }: Summary) {
   for (const [name, value] of Object.entries(ratio)) assert.ok(value < 4, `${name} slowed ${value} times under ingestion`);
   if (rounds < 8) return;
   for (const role of retained) {
-    const { threads, openFiles, rssKiB } = growth[role]!;
-    assert.ok(threads.last <= threads.first + 2 && openFiles.last <= openFiles.first + 2, role + ' leaks ' + JSON.stringify(growth[role]));
+    const roleGrowth = required(growth[role], role + ' has no growth samples');
+    const { threads, openFiles, rssKiB } = roleGrowth;
+    assert.ok(threads.last <= threads.first + 2 && openFiles.last <= openFiles.first + 2, role + ' leaks ' + JSON.stringify(roleGrowth));
     assert.ok(rssKiB.last <= rssKiB.first * 1.5 + 65_536, role + ' keeps growing ' + JSON.stringify(rssKiB));
   }
   for (const [name, { first, last }] of Object.entries(slowdown)) assert.ok(last <= first * 3, `${name} slowed from ${first} to ${last} ms`);
@@ -116,7 +194,8 @@ function check({ rounds, ownership, ratio, growth, slowdown }: Summary) {
 
 installedTest(import.meta.filename)('a sustained ingestion run stays bounded, responsive and single-owner',
   { phases: 2, timeout: soakMs + 240_000 }, async (t, { root, phase, previous: saved }) => {
-    let previous = saved as Previous | undefined;
+    assert.ok(saved === undefined || isPrevious(saved), 'The saved soak phase has an invalid shape');
+    let previous: Previous | undefined = saved;
     for (const name of ['T3_ROOT', 'T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE', 'TD_QUALIFY_SHA256', 'TD_INGESTION_CLI']) {
       assert.ok(process.env[name], 'The soak runs both installations and needs ' + name);
     }
@@ -183,9 +262,11 @@ installedTest(import.meta.filename)('a sustained ingestion run stays bounded, re
 
       if (phase) {
         // Both sessions were queued offline. Read while the scheduler generates their summaries.
-        await during('summaries', () => rs.waitFor(() => assert.equal(
-          app.jobs("SELECT count(*) AS n FROM summary_receipts WHERE disposition='published'")[0]!.n, providers.length),
-        { timeout: 60_000, interval: 250 }));
+        await during('summaries', () => rs.waitFor(() => {
+          const [published] = app.jobs("SELECT count(*) AS n FROM summary_receipts WHERE disposition='published'");
+          assert.ok(published !== undefined && typeof published.n === 'number', 'The published receipt count is missing');
+          assert.equal(published.n, providers.length);
+        }, { timeout: 60_000, interval: 250 }));
       }
       await Promise.all([app.ingest(backlog, 2), host.firstWait]);
       commit(backlog);
@@ -202,7 +283,9 @@ installedTest(import.meta.filename)('a sustained ingestion run stays bounded, re
       }
       const leaseOwners = new Set();
       const refuse = async () => {
-        assert.equal(await app.replay(accepted.at(-1)!), 'stale');
+        const last = accepted.at(-1);
+        assert.ok(last !== undefined, 'The accepted delivery list is empty');
+        assert.equal(await app.replay(last), 'stale');
         const rival = await count.without(app.contend);
         assert.equal(rival.code, 1, 'A second scheduler ran beside the first');
         assert.match(rival.refusal, /busy/);
@@ -211,13 +294,19 @@ installedTest(import.meta.filename)('a sustained ingestion run stays bounded, re
       };
       const rival = await refuse();
 
-      const processes = () => {
+      const processes = (): Record<string, ProcessSample> => {
         const workers = count.find('t3-worker');
         assert.equal(workers.length, 1, 'T3 must keep one code worker for the project');
-        const pids: [string, number][] = [...[...app.roles].map(([pid, role]): [string, number] => [role, pid!]),
-          ['t3-worker', workers[0]!], ['driver', process.pid]];
+        const [worker] = workers;
+        assert.ok(worker !== undefined, 'The code worker has no pid');
+        const pids: [string, number][] = [];
+        for (const [pid, role] of app.roles) {
+          assert.ok(typeof pid === 'number', role + ' has no numeric pid');
+          pids.push([role, pid]);
+        }
+        pids.push(['t3-worker', worker], ['driver', process.pid]);
         // The census reads /proc, so these are the Linux snapshots, which carry every counter.
-        return Object.fromEntries(pids.map(([role, pid]) => [role, processSnapshot(pid) as ProcessSample]));
+        return Object.fromEntries(pids.map(([role, pid]) => [role, processSample(pid)]));
       };
       const startup = samples;
       const rounds: Round[] = [];
@@ -246,8 +335,10 @@ installedTest(import.meta.filename)('a sustained ingestion run stays bounded, re
         const after = processes();
         assert.deepEqual({ ...host.work }, work, 'An unchanged project must not wake its worker');
         const row: Round = { round: rounds.length, events: accepted.length, samples, idleMs: rest,
-          processes: Object.fromEntries(Object.entries(after).map(([role, { rssKiB, threads, openFiles, cpuMs, childCpuMs }]) => [role, {
-            rssKiB, threads, openFiles, idleCpuMs: cpuMs + childCpuMs - before[role]!.cpuMs - before[role]!.childCpuMs }])) };
+          processes: Object.fromEntries(Object.entries(after).map(([role, { rssKiB, threads, openFiles, cpuMs, childCpuMs }]) => {
+            const prior = required(before[role], 'Missing the before snapshot for ' + role);
+            return [role, { rssKiB, threads, openFiles, idleCpuMs: cpuMs + childCpuMs - prior.cpuMs - prior.childCpuMs }];
+          })) };
         rounds.push(row);
         leaseOwners.add(app.leaseOwner());
         await record(row);
@@ -259,11 +350,14 @@ installedTest(import.meta.filename)('a sustained ingestion run stays bounded, re
       await read();
       await validate(accepted.slice(-2));
 
-      const owned = count.stop() as ReturnType<typeof count.stop> & Census;
+      const owned = count.stop();
+      assert.ok(isCensus(owned), 'The census did not report writer, indexer and scheduler peaks');
       const journal = await sends.journal();
       const [totals] = app.jobs(`SELECT (SELECT count(*) FROM automation_runs) AS runs,
         (SELECT count(*) FROM summary_receipts) AS receipts`);
-      const { runs, receipts } = totals as { runs: number; receipts: number };
+      assert.ok(totals !== undefined && typeof totals.runs === 'number' && typeof totals.receipts === 'number',
+        'The automation run and receipt totals are missing');
+      const runs = totals.runs, receipts = totals.receipts;
       const ownership = { ...owned, projectWorkers: host.workers(), takeoverMs, rival,
         duplicateSends: { context: journal.repeatedContext, attempts: journal.repeatedAttempts,
           summaries: backend.work.summaries - receipts,
@@ -277,7 +371,9 @@ installedTest(import.meta.filename)('a sustained ingestion run stays bounded, re
         const checkoutId = (await Effect.runPromise(checkoutIdentity(repo))).checkoutId;
         const targets = await Promise.all(providers.map(async provider => {
           const { cursor, consentRevision } = await app.capture(provider);
-          const { id } = accepted.findLast(item => item.provider === provider)!;
+          const last = accepted.findLast(item => item.provider === provider);
+          assert.ok(last !== undefined, 'No accepted delivery exists for ' + provider);
+          const { id } = last;
           return { provider, sessionId: provider + '-session', checkoutId, runId: 'Stop:id:' + id, sourceId: cursor,
             revision: app.revision(id), captureRevision: consentRevision, consentRevision: 'c'.repeat(64) };
         }));

@@ -29,7 +29,7 @@ permissions:
   contents: read
 
 env:
-  T3_PIN_SHA: d0766bc4afd94341684d8d81f023acf8df7a2620
+  T3_PIN_SHA: f0fcb3d69fc3ac234c2d4b015d309f194e62eb1a
   T3_PLUGINS_PIN_SHA: 38e3537b7ca5fa5daad89d8e8e957c859f1c9d3f
   RELEASE_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && github.repository == 'ScriptedAlchemy/tracedecay' }}
 

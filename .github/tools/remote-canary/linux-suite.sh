@@ -63,7 +63,19 @@ if [[ -s "$queue" ]]; then
   # slow-first.txt keeps the long files from starting last. Its order need not be exact.
   mapfile -t files < <(awk -F@ 'NR == FNR { rank[$0] = NR; next } { print ($NF in rank ? rank[$NF] : 9999) "\t" $0 }' \
     .github/tools/remote-canary/tests/slow-first.txt "$queue" | sort -s -n -k1,1 | cut -f2-)
-  bash "$run" "${files[@]}" || failed=1
+  # These suites start their own processes. Running them alongside the host builds starves
+  # model compilation and the capture hook's lock check on shared runners.
+  parallel=()
+  for file in "${files[@]}"; do
+    case "$file" in
+      */checkModels.test.ts|*/captureEvidence.test.ts)
+        TEST_JOBS=1 bash "$run" "$file" || failed=1 ;;
+      *) parallel+=("$file") ;;
+    esac
+  done
+  if ((${#parallel[@]})); then
+    bash "$run" "${parallel[@]}" || failed=1
+  fi
 fi
 if [[ $overhead == true ]]; then
   # Nothing may run beside a measurement.

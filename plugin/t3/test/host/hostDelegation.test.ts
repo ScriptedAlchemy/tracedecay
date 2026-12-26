@@ -98,9 +98,8 @@ test.skipIf(!process.env.T3_ROOT)('T3 discovers delegated work and proves only s
       const changed = yield* expand('lineage', target);
       assert.equal(changed.edits[0].hunks[0].state, 'historical');
       assert.deepEqual(changed.edits[0].hunks[0].symbolChanges, []);
-      assert.equal((yield* expand('summary', {})).state, 'disabled');
       assert.equal((yield* failure(invoke('expand-delegation',
-        { threadId: 'parent', read: 'summary', input: {} }, threadId))).code, 'unavailable');
+        { threadId: 'parent', read: 'repositories', input: {} }, threadId))).code, 'unavailable');
       assert.equal((yield* failure(invoke('discover-delegation', { workspaceRoot: '/' }))).code, 'invalid-input');
       let roster: Outcome | undefined;
       for (let i = 0; i < 100; i++) {

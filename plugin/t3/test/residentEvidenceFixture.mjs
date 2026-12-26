@@ -24,16 +24,10 @@ const lineage = (threadId, edits) => ({
   coverage: { history: 'complete', checkout: 'verified', symbols: 'complete', itemsScanned: edits.length, gaps: [] },
 });
 const history = threadId => ({
-  state: 'ready', truncated: true, excerpts: [{ key: digest('c'), text: 'Please keep load pure.' }],
-  summary: {
-    scope: { ...scope, threadId }, checkout: digest('1'), interval: digest('2'), runId: 'run-1', ordinal: 0, policyVersion: 2,
-    modelSelection: { instanceId: 'fixture', model: 'model' },
-    coverage: { omittedMessages: 0, clippedMessages: 0, excludedMessages: 0, otherItems: 0 },
-    sources: [{ key: digest('c'), messageId: 'm1', itemId: 'i1', runId: 'run-1', nodeId: null, ordinal: 0,
-      digest: digest('d'), start: 0, end: 22, role: 'user', provenance: 'web' }],
-    statements: [{ text: 'The user asked to keep load pure.', sourceKeys: [digest('c')] }],
-    status: 'published', revision: digest('e'),
-  },
+  state: 'ready', id: digest('a'), threadId, threadTitle: 'Load', turn: 1, completedAt: '2026-12-12T00:00:00.000Z', model: 'fixture / model',
+  statements: [{ text: 'The user asked to keep load pure.', sources: [1] }],
+  sources: [{ source: 1, role: 'user', messageId: 'm1', characters: 22, whole: true }],
+  originals: [{ source: 1, offset: 0, text: 'Please keep load pure.' }], next: { source: 1, offset: 22 },
 });
 
 export { scope, resident, file, lineage, history };

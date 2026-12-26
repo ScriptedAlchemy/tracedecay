@@ -1,4 +1,3 @@
-plugin/t3/test/memory/backgroundComposer.test.ts
 plugin/t3/test/evidence/captureEvidence.test.ts
 plugin/t3/test/workers/checkModels.test.ts
 plugin/t3/test/checkout/checkoutRoot.test.ts

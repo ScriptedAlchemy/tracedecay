@@ -81,8 +81,9 @@ pedestrian routes, recorded execution and agent activity distinct.
 - `tests/`, shared fixtures, distribution suites, and shell/Python gates that
   no single crate owns; crate-level integration suites and criterion benches
   live under that crate's own `tests/` and `benches/`.
-- `benchmark_data/`, benchmark fixtures, harnesses, and provenance;
-  `evals/`, memory, hermetic, and agent-adoption evals; `docs/`, plans and guides.
+- `benchmark_data/`, engine benchmark fixtures and provenance.
+- `evals/agent_adoption/`, installed MCP comparisons.
+- `docs/`, architecture decisions and guides.
 - `scripts/`. CI/dev gates (commit-msg check, bundle checks, release drift).
 
 ## Build & test
@@ -214,8 +215,7 @@ pedestrian routes, recorded execution and agent activity distinct.
   placeholders, unreachable enum variants, or feature flags for unfinished
   production behavior. Wire it now or omit it truthfully.
 - Comments and docs explain invariants and why; remove narration, stale PR
-  language, and superseded plan authority. `00-plan-set-index.md` is the sole
-  roadmap precedence; historical plans and benchmarks are archival.
+  language, and superseded plan authority.
 - Name production modules, APIs, tests, scripts, and CI jobs for durable product
   capabilities, not PR numbers, milestones, phases, or temporary gates. Keep
   PR/milestone labels only in clearly archival plans and benchmark provenance.
@@ -243,7 +243,7 @@ nothing enforces, enforce it in the same change instead of adding prose.
 
 | Rule | Enforced by |
 | --- | --- |
-| Committed generated outputs (embedded host bundles, Bazel BUILD files) match a fresh build of master. | `.github/workflows/regenerate-generated-outputs.yml` opens an auto-merging regeneration PR after any push to master that leaves them stale; the Dashboard and Repository gates checks fail a PR that commits stale ones. |
+| Committed Bazel BUILD files match a fresh build of master. | `.github/workflows/regenerate-generated-outputs.yml` opens an auto-merging regeneration PR after any push to master that leaves them stale; the Repository gates check fails a PR that commits stale ones. |
 | A name-filtered libtest run executes the test it names. | `scripts/require-exact-test.sh` fails when the filter matches no test. |
 
 ## Learned Workspace Facts

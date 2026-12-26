@@ -38,9 +38,6 @@ __pycache__/
 *~
 *#
 
-# transient fact-store eval baseline (written by evals/hermetic corpus setup_cmd)
-.factstore_baseline_count
-
 .superpowers/
 
 # A local copy of the removed concept app can still hold operator profile snapshots
