@@ -1,10 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { FeatureGenerationError } from '@t3tools/plugin-api/feature-generation';
-import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
-import { MinimumLogLevel } from 'effect/References';
-import * as SecureRandom from 'effect/crypto/SecureRandom';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Option from 'effect/Option';
@@ -103,49 +97,4 @@ export async function providerLayer(stores, selection, generate, otherModels = [
       }),
     ).pipe(Layer.provideMerge(platform.layer)))),
   ).pipe(Layer.provideMerge(stores));
-}
-
-// Exercise the actual host's migrations and reader floors across fresh
-// storage layers, independent of a configured provider or a built release.
-export async function generationStorage(t, pluginId, scope, enabledAt) {
-  const directory = mkdtempSync(join(tmpdir(), 'generation-reader-floor-'));
-  const file = join(directory, 'host.sqlite');
-  t.onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
-  const { load, require } = serverImports();
-  const [Sqlite, Projects, Projection, Storage, NodeServices, NodeCrypto] = await Promise.all([
-    load('persistence/Sqlite'), load('orchestration-v2/ProjectStore'), load('orchestration-v2/ProjectionStore'),
-    load('plugins/FeatureProjectStorageStore'), import(require.resolve('@effect/platform-node/NodeServices')),
-    import(require.resolve('@effect/platform-node/NodeCrypto')),
-  ]);
-  const stores = Layer.merge(Projects.layer, Projection.layer).pipe(
-    Layer.provideMerge(Sqlite.layerFromPath(file)),
-  );
-  const services = Storage.layer.pipe(Layer.provideMerge(stores));
-  const runHost = program => Effect.runPromise(program.pipe(
-    Effect.provideService(FeatureServiceInvocation, {
-      pluginId, consumerPluginId: pluginId,
-      scope: { type: 'project', environmentId: scope.environmentId, projectId: scope.projectId },
-      principal: { taskId: 'generation-storage-test', commandId: 'generation-storage-test' },
-    }),
-    Effect.provideService(Storage.ProjectStorageTask, {
-      taskId: 'generation-storage-test', commandId: 'generation-storage-test', projectId: scope.projectId,
-      isCurrent: Effect.succeed(true), claimCommit: () => () => {},
-    }),
-    Effect.provide(Layer.fresh(services)),
-    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerDigest, SecureRandom.layerWebCrypto)),
-    Effect.provideService(MinimumLogLevel, 'None'),
-    Effect.scoped,
-  ));
-  const bind = (store, collection) => store.bind({
-    pluginId, environmentId: scope.environmentId, isCurrent: () => true, collections: [collection],
-  });
-  await runHost(Effect.gen(function* () {
-    yield* (yield* Projects.ProjectStoreV2).apply({
-      sequence: 1, eventId: 'generation-project-created', aggregateKind: 'project', aggregateId: scope.projectId,
-      occurredAt: enabledAt, commandId: null, causationEventId: null, correlationId: null, metadata: {},
-      type: 'project.created', payload: { projectId: scope.projectId, title: 'Generation fixture', workspaceRoot: directory,
-        defaultModelSelection: null, scripts: [], createdAt: enabledAt, updatedAt: enabledAt },
-    });
-  }));
-  return { file, bind, runHost, Storage };
 }

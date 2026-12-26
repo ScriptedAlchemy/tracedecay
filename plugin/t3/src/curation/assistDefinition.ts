@@ -30,7 +30,7 @@ const recommendation = {
 };
 export const ReviewRecommendation = exact(recommendation);
 export const ReviewProviderOutput = Schema.Struct(recommendation);
-// Filler that keeps a receipt at the length it had with its answer. Earlier releases ignore it.
+// Filler that keeps a receipt at the length it had with its answer.
 const cleared = Schema.optionalKey(Schema.String);
 export const ReviewReceipt = Schema.Union([
   Schema.Struct({
@@ -42,15 +42,12 @@ export const ReviewReceipt = Schema.Union([
     checkpoint: Schema.optionalKey(Schema.Struct({ binding: digest, output: ReviewRecommendation })),
   }),
 ]);
-const reviewCheckpoints = {
-  id: 'review-checkpoints', fromVersion: 1, toVersion: 2,
-  checksum: '359e2cfaa1b1f94ed928fa1d14024ab7ae078e8dcbce16b2b18ec61838d90459',
-} as const;
+// Give new reviews their own receipts. A queued task must never replay against an empty dispatch history.
 export const decisionReviewReceiptCollection = {
-  localId: 'decision-review-receipts', schemaVersion: 2, minimumReaderVersion: 2, migrations: [reviewCheckpoints],
+  localId: 'decision-review-attempts', schemaVersion: 1, minimumReaderVersion: 1, migrations: [],
 } as const satisfies FeatureProjectCollectionDeclaration;
 // Each job names its attempt's receipt. Stop, a later request or a retraction can replace the binding first.
-export const ReviewJob = exact({ key: FeatureDomainIdentifier, receipt: Schema.optionalKey(digest) });
+export const ReviewJob = exact({ key: FeatureDomainIdentifier, receipt: digest });
 const settled = Schema.Literals(['cancelled', 'stale', 'unavailable']);
 const pending = {
   state: Schema.Literal('pending'), binding: ReviewBinding, key: FeatureDomainIdentifier, expiresAt: Schema.Int,
@@ -82,7 +79,7 @@ export const cancelReview = defineFeatureCommand({
 });
 
 export const decisionReviewTask = {
-  localId: 'review-decision', version: 2, lane: 'maintenance', resourceClass: 'generation',
+  localId: 'review-decision', version: 3, lane: 'maintenance', resourceClass: 'generation',
   cancellation: 'thread', recovery: 'replay-safe', maxAttempts: 3, timeoutMs: 30_000, retryDelayMs: 0,
 } as const satisfies FeatureTaskDeclaration;
 

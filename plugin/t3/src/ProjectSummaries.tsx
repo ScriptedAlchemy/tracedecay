@@ -124,6 +124,7 @@ function Details({ scope }: { scope: Scope }) {
   }
   return <>
     <p>Short summaries of finished turns in this project. Turn them on or off in Settings, under Plugins and TraceDecay. Searching calls no model.</p>
+    <p>Summaries saved in the old thread format can’t be read here. Use “Check this thread’s earlier turns” to make new summaries from the original messages.</p>
     <form onSubmit={event => {
       event.preventDefault();
       void search(String(new FormData(event.currentTarget).get('query') ?? '').trim());
