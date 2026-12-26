@@ -544,10 +544,10 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
   });
   const read = path => load(path).pipe(Effect.map(file => file?.source));
   const keep = path => source(path) && listed.has(path) && tier(path) < 2;
-  const words = yield* once('words', () => openWords(api, root, [...listed].filter(keep), editorDocuments));
+  const sourceWords = () => once('words', () => openWords(api, root, [...listed].filter(keep), editorDocuments));
   // A name in a page, a script or a setting is no use that the engine sees, but it can be one.
   const everyWord = budget => once('every word', () => openWords(api, root, [...listed, ...odd], editorDocuments, budget));
-  return { head, once, memo, listed, nested, words, everyWord, keep, read, load, tier, roots };
+  return { head, once, memo, listed, nested, sourceWords, everyWord, keep, read, load, tier, roots };
 });
 
 /**
@@ -558,8 +558,9 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
 export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
   root, { starts, rounds, bytes = Infinity }, { retained, editorDocuments, own, api, memo = new Map() },
 ) {
-  const { head, once, listed, words, keep: project, load, tier, roots, read } = yield* openUses(root, starts, { editorDocuments, api, memo });
+  const { head, once, listed, sourceWords, keep: project, load, tier, roots, read } = yield* openUses(root, starts, { editorDocuments, api, memo });
   if (starts.some(path => !listed.has(path))) return null;
+  const words = yield* sourceWords();
   const copies = roots.length ? false : [...listed].some(path => copiedPackage(path, listed));
   const context = { listed, words, keep: project, read };
   const steps = (a, b) => {
