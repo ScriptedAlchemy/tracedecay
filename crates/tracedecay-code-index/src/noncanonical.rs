@@ -46,13 +46,6 @@ pub enum NonCanonicalReasonCodeV1 {
     UnresolvedReferencesUnordered,
     UnresolvedReferenceEmptyName,
     UnresolvedReferenceEmptySpan,
-    CloneBodyOccurrenceOrder,
-    CloneBodyEmptyPath,
-    CloneBodyEmptySpan,
-    CloneBodyPayloadDigestMismatch,
-    CloneBodyPayloadNotCanonical,
-    CloneBodyMissingSymbol,
-    CloneBodyNotBoundToIndexedSymbol,
     ImportEmptyPathOrSpecifier,
     ImportEmptyBindingName,
     ImportEmptySourceSpan,
@@ -114,13 +107,6 @@ impl NonCanonicalReasonCodeV1 {
             Self::UnresolvedReferencesUnordered => "unresolved_references_unordered",
             Self::UnresolvedReferenceEmptyName => "unresolved_reference_empty_name",
             Self::UnresolvedReferenceEmptySpan => "unresolved_reference_empty_span",
-            Self::CloneBodyOccurrenceOrder => "clone_body_occurrence_order",
-            Self::CloneBodyEmptyPath => "clone_body_empty_path",
-            Self::CloneBodyEmptySpan => "clone_body_empty_span",
-            Self::CloneBodyPayloadDigestMismatch => "clone_body_payload_digest_mismatch",
-            Self::CloneBodyPayloadNotCanonical => "clone_body_payload_not_canonical",
-            Self::CloneBodyMissingSymbol => "clone_body_missing_symbol",
-            Self::CloneBodyNotBoundToIndexedSymbol => "clone_body_not_bound_to_indexed_symbol",
             Self::ImportEmptyPathOrSpecifier => "import_empty_path_or_specifier",
             Self::ImportEmptyBindingName => "import_empty_binding_name",
             Self::ImportEmptySourceSpan => "import_empty_source_span",
@@ -162,14 +148,6 @@ impl fmt::Display for NonCanonicalReasonCodeV1 {
 pub enum NonCanonicalDetailKeyV1 {
     Field,
     Detail,
-    File,
-    FileOccurrenceId,
-    LeftPayloadDigest,
-    LeftSymbolOccurrenceId,
-    LeftBound,
-    RightPayloadDigest,
-    RightSymbolOccurrenceId,
-    RightBound,
     QualifiedName,
     Error,
     ChunkId,
@@ -180,14 +158,6 @@ impl NonCanonicalDetailKeyV1 {
         match self {
             Self::Field => "field",
             Self::Detail => "detail",
-            Self::File => "file",
-            Self::FileOccurrenceId => "file_occurrence_id",
-            Self::LeftPayloadDigest => "left_payload_digest",
-            Self::LeftSymbolOccurrenceId => "left_symbol_occurrence_id",
-            Self::LeftBound => "left_bound",
-            Self::RightPayloadDigest => "right_payload_digest",
-            Self::RightSymbolOccurrenceId => "right_symbol_occurrence_id",
-            Self::RightBound => "right_bound",
             Self::QualifiedName => "qualified_name",
             Self::Error => "error",
             Self::ChunkId => "chunk_id",
@@ -284,9 +254,7 @@ impl NonCanonicalCauseV1 {
 impl fmt::Display for NonCanonicalCauseV1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.reason_code.as_str())?;
-        if self.details.is_empty()
-            || self.reason_code == NonCanonicalReasonCodeV1::CloneBodyOccurrenceOrder
-        {
+        if self.details.is_empty() {
             return Ok(());
         }
         write!(f, " {{")?;
@@ -465,25 +433,6 @@ mod tests {
         assert_eq!(
             NonCanonicalReasonCodeV1::InvalidRange.as_str(),
             "invalid_range"
-        );
-    }
-
-    #[test]
-    fn clone_order_display_omits_identity_details_without_discarding_them() {
-        let cause = NonCanonicalCauseV1::new(NonCanonicalReasonCodeV1::CloneBodyOccurrenceOrder)
-            .with(
-                NonCanonicalDetailKeyV1::LeftSymbolOccurrenceId,
-                "symbol.v1.left",
-            )
-            .with(NonCanonicalDetailKeyV1::LeftPayloadDigest, "sha256:payload");
-        assert_eq!(cause.to_string(), "clone_body_occurrence_order");
-        assert_eq!(
-            cause.details()[&NonCanonicalDetailKeyV1::LeftSymbolOccurrenceId],
-            "symbol.v1.left"
-        );
-        assert_eq!(
-            cause.details()[&NonCanonicalDetailKeyV1::LeftPayloadDigest],
-            "sha256:payload"
         );
     }
 }

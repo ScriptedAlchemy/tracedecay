@@ -9,7 +9,7 @@
 //! change shows which section it moved.
 //!
 //! `decoded_digest` hashes what readers observe after restore: every lexical
-//! page's chunks and clone bodies, the lineage roster, symbols, and edges.
+//! page's chunks, the lineage roster, symbols, and edges.
 //! A storage change that preserves behaviour leaves it unchanged.
 //!
 //! ```text

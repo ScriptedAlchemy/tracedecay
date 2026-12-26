@@ -1222,7 +1222,7 @@ fn retained_worker_artifact(
         .cloned()
         .map(|file| (file.file_occurrence_id.clone(), file))
         .collect();
-    let (key, artifact, _) = materialize_present_file(
+    let (key, artifact) = materialize_present_file(
         &config,
         pool,
         &SharedRetainedParsePool::default(),
@@ -1243,7 +1243,7 @@ fn retained_worker_artifact(
 }
 
 #[test]
-fn held_physical_artifacts_share_payloads_and_rebind_without_pinning_the_corpus() {
+fn held_physical_artifacts_rebind_without_pinning_the_corpus() {
     let source = b"pub fn transform(input: u32) -> u32 {\n    let doubled = input * 2;\n    let shifted = doubled + 3;\n    shifted * shifted + doubled\n}\n";
     let pool = SharedPhysicalCodeArtifactPoolV1::default();
     let seed_request = worker_request_with_source("file.worker.shared", 1_100_000, source);
@@ -1251,10 +1251,6 @@ fn held_physical_artifacts_share_payloads_and_rebind_without_pinning_the_corpus(
     assert_eq!(pool.stats().resident, 1);
     assert_eq!(pool.stats().inserted, 1);
     assert_eq!(pool.stats().reused, 0);
-    assert!(
-        !held.artifacts.clone_bodies.is_empty(),
-        "the fixture has shared payloads"
-    );
 
     let request = worker_request_with_source("file.worker.shared", 1_200_000, source);
     let borrowed = std::thread::scope(|scope| {
@@ -1265,18 +1261,6 @@ fn held_physical_artifacts_share_payloads_and_rebind_without_pinning_the_corpus(
     });
     assert_eq!(pool.stats().reused, 1);
     assert_eq!(pool.stats().resident, 1);
-    assert_eq!(
-        held.artifacts.clone_bodies.len(),
-        borrowed.artifacts.clone_bodies.len()
-    );
-    for (source, rebound) in held
-        .artifacts
-        .clone_bodies
-        .iter()
-        .zip(&borrowed.artifacts.clone_bodies)
-    {
-        assert!(Arc::ptr_eq(&source.payload, &rebound.payload));
-    }
     let (_, cold) =
         retained_worker_artifact(&request, &SharedPhysicalCodeArtifactPoolV1::default());
     assert_eq!(borrowed.authority, cold.authority);
@@ -1312,14 +1296,6 @@ fn held_physical_artifacts_share_payloads_and_rebind_without_pinning_the_corpus(
             .iter()
             .all(|chunk| chunk.anchor.file_occurrence_id == foreign_id)
     );
-    for (source, rebound) in held
-        .artifacts
-        .clone_bodies
-        .iter()
-        .zip(&foreign.artifacts.clone_bodies)
-    {
-        assert!(Arc::ptr_eq(&source.payload, &rebound.payload));
-    }
     let (_, foreign_cold) = retained_worker_artifact(
         &foreign_request,
         &SharedPhysicalCodeArtifactPoolV1::default(),

@@ -668,9 +668,6 @@ fn production_increment_reuses_retained_tree_and_reports_bounded_parse_work() {
     assert_eq!(cold.initial_parses, fillers + 1);
     assert_eq!(cold.full_extractions, fillers + 1);
     assert_eq!(cold.retained_documents, 0);
-    let initial_clone_stats = owner.physical_artifact_pool_stats();
-    assert_eq!(initial_clone_stats.clone_payloads_computed, 2);
-    assert_eq!(initial_clone_stats.clone_payloads_reused, 0);
 
     build(&mut owner, 2, 20);
     let first_increment = owner.retained_parse_stats();
@@ -690,14 +687,10 @@ fn production_increment_reuses_retained_tree_and_reports_bounded_parse_work() {
     assert!(stats.changed_bytes - first_increment.changed_bytes < 60);
     assert!(stats.visited_top_level_nodes - first_increment.visited_top_level_nodes <= 3);
     assert!(stats.extracted_bytes - first_increment.extracted_bytes < 120);
-    let clone_stats = owner.physical_artifact_pool_stats();
-    assert_eq!(clone_stats.clone_payloads_reused, 2);
-    assert_eq!(clone_stats.clone_payloads_computed, 4);
 }
 
 /// An unchanged file is carried by its sealed descriptor, including after
-/// restore: the increment neither parses nor extracts it and builds no clone
-/// payload for it, so a later fallback to re-extraction fails these counts.
+/// restore. An incremental build must neither parse nor extract it.
 #[test]
 fn unchanged_increment_does_not_reextract_carried_files() {
     let store = SharedPublicationStore::default();
@@ -708,7 +701,6 @@ fn unchanged_increment_does_not_reextract_carried_files() {
         .build_and_publish(request("file.carry.1", 1_100_000), &ActiveControl)
         .expect("first generation");
     let after_first = owner.retained_parse_stats();
-    let clone_after_first = owner.physical_artifact_pool_stats();
     assert_eq!(after_first.full_extractions, 1);
     assert_eq!(after_first.initial_parses, 1);
     assert_eq!(after_first.incremental_parses, 0);
@@ -719,7 +711,6 @@ fn unchanged_increment_does_not_reextract_carried_files() {
         .build_and_publish(request("file.carry.1", 1_200_000), &ActiveControl)
         .expect("unchanged increment");
     let after_second = owner.retained_parse_stats();
-    let clone_after_second = owner.physical_artifact_pool_stats();
 
     assert_eq!(
         after_second.full_extractions, after_first.full_extractions,
@@ -735,14 +726,6 @@ fn unchanged_increment_does_not_reextract_carried_files() {
         after_first.incremental_parses
     );
     assert_eq!(after_second.noop_parses, after_first.noop_parses);
-    assert_eq!(
-        clone_after_second.clone_payloads_computed,
-        clone_after_first.clone_payloads_computed
-    );
-    assert_eq!(
-        clone_after_second.clone_payloads_reused,
-        clone_after_first.clone_payloads_reused
-    );
 
     let mut restarted =
         CodeIndexProductionOwnerV1::new(config(), store.clone()).expect("restart owner");
@@ -754,7 +737,6 @@ fn unchanged_increment_does_not_reextract_carried_files() {
         .build_and_publish(request("file.carry.1", 1_300_000), &ActiveControl)
         .expect("unchanged increment after restore");
     let after_restored = restarted.retained_parse_stats();
-    let clone_after_restored = restarted.physical_artifact_pool_stats();
     assert_eq!(
         after_restored.full_extractions, 0,
         "restored carry-forward rematerialize must not fall back to full re-extract"
@@ -763,8 +745,6 @@ fn unchanged_increment_does_not_reextract_carried_files() {
     assert_eq!(after_restored.initial_parses, 0);
     assert_eq!(after_restored.incremental_parses, 0);
     assert_eq!(after_restored.noop_parses, 0);
-    assert_eq!(clone_after_restored.clone_payloads_computed, 0);
-    assert_eq!(clone_after_restored.clone_payloads_reused, 0);
 }
 
 /// A completed build retains sealed segments, while the weak extraction index
@@ -2387,48 +2367,48 @@ fn partitioned_codec_fixture_with_parent() -> (
 
 // The sealed generation revision is part of the authenticated manifest payload.
 const PARTITIONED_FORMAT_STATE_DIGEST: &str =
-    "sha256:11340cdb74bc7b59e5c594a9a77267d0aacb2b857263645b2f55621d699c749d";
+    "sha256:5b9ac4c8d941c55f6d1b369704e70c95207d2ced5ab3d0bf92238a49ee807122";
 
 const PARTITIONED_FORMAT_SEGMENTS: &[(&str, u64)] = &[
     (
-        "sha256:f0bfe1219a96988b1df0bd2dd4417fda2216efcf702d4d2171785f36052c7adf",
-        1_730,
+        "sha256:5c51533fa44fbeff37fe75c72d1f55edeb3d9217b6e9e2b35b961ceff3a17586",
+        1_480,
     ),
     (
-        "sha256:4960caffd2c09760b5a2c2ca31021e1ac82496122080ab69b4bfebdf566592d0",
-        1_270,
+        "sha256:31234895b95fac86903bee1eda45f5195c5488cbed54ba802be10c88098f37d1",
+        1_091,
     ),
     (
-        "sha256:c71140c3e69c1d301bab9068261d7a3945578d520db76a3c05fe8941bc80ea37",
-        1_049,
+        "sha256:80f1b3380427d0c92ef068aa9e2c6d4a66c8cdef84cc9a83203174e1a4648531",
+        1_032,
     ),
     (
-        "sha256:f69328ed44ed4654f0708b165eed5d7bda3abf69e40a945eb8d5313f567cb182",
-        1_051,
+        "sha256:eb9c26579745cc2fc34e8cf8849271e30d9f73385450d9cdf9768529f998ea9b",
+        1_034,
     ),
     (
-        "sha256:a6f3b42480a74178a185afc29801b666bf46ee72c785bce99b19056c52a81058",
-        1_049,
+        "sha256:b3521cc43a9a2451328a702decda0ab25782e37983c40b3292b020345473767d",
+        1_032,
     ),
     (
-        "sha256:546fc55a84d411457c2df6c3a1482b58f32dce3171f1ea0db4a3c608dd9bf6ee",
-        1_048,
+        "sha256:83808f8d64cd0f9c9c615803a5ef337196bbcefccf38bd3f3c5de71694770be8",
+        1_032,
     ),
     (
-        "sha256:18d9e6c80fbab4f5c4087d1db73bc17a8fc31d8ae3b4457699273b77719848dd",
-        1_048,
+        "sha256:d28b010dd05ba1791f6c5a334c9b8bfd34df61d50671f348ac44d0abaa8cf7db",
+        1_030,
     ),
     (
-        "sha256:03c993152c0d084fa9192cda4b513ef5c87073323c01d4734f711e9b15f6c46f",
-        1_046,
+        "sha256:749c151825cdd241932cf9d062597cfc754162f218de9036182498ed61f4a2bb",
+        1_029,
     ),
     (
-        "sha256:84fda1f106aebb1e69ca321f3415138a54bd95850143766bebfd7bd322100ea7",
-        1_051,
+        "sha256:a4c9216b915177bd221be2902bf1d1abad97d9f570e059993aaad16def87dd19",
+        1_034,
     ),
     (
-        "sha256:a410bb505ebe3de227bea24e95beae1b63cdf53e1e5c7de10e326026dd129e75",
-        1_324,
+        "sha256:3a24a37baa783954978cf577e67925a455f6c9f7a510bd330920c746e133fc77",
+        1_101,
     ),
     (
         "sha256:165f48c378905b4ce90684ece5cab75ed183f64fb6dc297685e2971efc2c3cf8",
@@ -3355,12 +3335,8 @@ fn partitioned_encode_publishes_only_the_edited_file_segment() {
     assert_reused_segment_descriptors_stable(&parent_manifest, &child_manifest);
 }
 
-/// A Python suite that is empty or only comments is a missing clone
-/// candidate. Emitting its zero-width span used to fail chunk identity
-/// (`clone_body_empty_span`) and refuse the whole generation (#3401). The
-/// stub stays a symbol; the neighboring function still publishes.
 #[test]
-fn empty_python_clone_bodies_do_not_refuse_the_generation() {
+fn empty_python_suites_do_not_refuse_the_generation() {
     const PYTHON_SOURCE: &str = "\
 def pending():
     # leftover from a generator
@@ -3395,13 +3371,8 @@ def publish(value):
     );
 }
 
-/// Every function body keeps a conservative and a rename clone-token stream
-/// for the life of the generation, so their resident form bounds what one
-/// index holds. On this 500-file fixture the generation retains 12,203,554
-/// bytes with compact streams; one 48-byte enum per token, with the rename
-/// stream repeated in full, held another 6.9 MB of token streams on top.
 #[test]
-fn a_500_file_generation_holds_its_clone_streams_within_the_resident_budget() {
+fn a_500_file_generation_stays_within_the_resident_budget() {
     const RESIDENT_BUDGET_BYTES: u64 = 13_500_000;
 
     let mut request = request("file.resident.seed", 1_100_000);

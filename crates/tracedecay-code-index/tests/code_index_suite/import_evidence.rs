@@ -388,33 +388,6 @@ fn typescript_calls_bind_to_module_constants_and_not_past_a_hiding_local() {
 }
 
 #[test]
-fn a_build_without_clone_bodies_keeps_every_symbol_and_relation() {
-    let request = || {
-        request_with_source(
-            "file.graph.only",
-            1_500_000,
-            "commit.graph.1",
-            "tree.graph.1",
-            "pub fn first() { second(); }\npub fn second() { for i in 0..9 { println!(\"{i}\"); } }\n",
-        )
-    };
-    let full = cold_generation(
-        &applying_owner()
-            .build_and_publish(request(), &ActiveControl)
-            .expect("full build"),
-    );
-    let graph_only = cold_generation(
-        &applying_owner()
-            .without_clone_bodies()
-            .build_and_publish(request(), &ActiveControl)
-            .expect("graph build"),
-    );
-    assert_eq!(full.symbols().symbols, graph_only.symbols().symbols);
-    assert_eq!(full.edges(), graph_only.edges());
-    assert!(!full.edges().is_empty());
-}
-
-#[test]
 fn rust_cross_crate_impl_binds_through_public_reexport_chain() {
     let generation = published_rust_workspace(&[
         (
