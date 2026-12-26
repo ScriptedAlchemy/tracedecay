@@ -230,6 +230,8 @@ export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function
   const first = sources[0]?.citation;
   const last = sources[answered]?.citation;
   if (!first || !last || first === last || first.role === 'assistant') return writing ? yield* parseError() : null;
+  if ([...items.values()].some(item => item.type === 'assistant_message' && item.ordinal > last.ordinal && item.text.trim()))
+    return writing ? yield* parseError() : null;
   const given = new Set(sources.map(({ citation }) => citation.itemId));
   const leftOut = [...items.values()].filter(({ id, ordinal, text }) =>
     ordinal > first.ordinal && ordinal < last.ordinal && !given.has(id) && text.trim()).length;

@@ -174,8 +174,8 @@ test('earlier turns that cannot be summarized make room for older ones', options
     assert.deepEqual([app.reads, (yield* app.earlier('b')).total], [[], 1]);
     assert.doesNotMatch(JSON.stringify([app.stored(), app.requests.map(({ prompt }) => prompt)]), /PRIVATE|checked again/);
 
-    // A finished turn of the thread that cannot be summarized is not offered either.
-    yield* app.say('a', 10, { answer: tooLong });
+    // An earlier answer cannot stand in for a final answer that may not be sent.
+    yield* app.say('a', 10, { replies: [{ text: longAnswer }, { text: tooLong }] });
     yield* app.settle;
     assert.deepEqual([(yield* app.earlier('a')).total, app.requests.length], [0, 1]);
 
