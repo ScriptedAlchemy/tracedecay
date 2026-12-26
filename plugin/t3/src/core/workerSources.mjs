@@ -534,12 +534,13 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
     const vendored = copiedPackage(path, listed);
     return vendored ? (roots.includes(vendored) ? 0 : 2) : Number(generatedName.test(path));
   };
-  const load = Effect.fn(function* (path) {
+  const load = Effect.fn(function* (path, budget) {
     if (memo.has(path)) return memo.get(path);
     const document = editorDocuments?.get(path);
     const file = document ? { path, source: document.text, size: document.size, sha: document.digest, editor: true } :
-      yield* readSource(root, path).pipe(Effect.orElseSucceed(() => null));
-    memo.set(path, file);
+      yield* readSource(root, path, { budget }).pipe(Effect.orElseSucceed(() => undefined));
+    // A later round or a required manifest can have room for a file that did not fit.
+    if (file !== null) memo.set(path, file);
     return file;
   });
   const read = path => load(path).pipe(Effect.map(file => file?.source));
@@ -587,9 +588,11 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
   const taken = new Set();
   const take = Effect.fn(function* (path, required) {
     if (taken.has(path)) return true;
-    const file = yield* load(path);
-    if (!file) { failed++; return false; }
-    if (!required && (files.length >= sample.walk.files || size + file.size > Math.min(bytes, sample.walk.bytes))) return false;
+    if (!required && files.length >= sample.walk.files) return false;
+    const remaining = required ? Infinity : Math.min(bytes, sample.walk.bytes) - size;
+    const file = yield* load(path, remaining);
+    if (file === undefined) { failed++; return false; }
+    if (!file || file.size > remaining) return false;
     taken.add(path);
     files.push(file);
     size += file.size;
