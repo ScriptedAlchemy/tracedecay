@@ -1,0 +1,59 @@
+#!/usr/bin/env node
+// Runs each node:test file in its own runner, up to TEST_JOBS at once (default 1), in the order given.
+// Put the longest files first. `KEY=value@file` sets a variable for one run of a file.
+// Fails if any test is skipped or todo, so an absent T3_ROOT, browser or remote cannot pass as success.
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const runs = process.argv.slice(2).map(name => {
+  const [, key, value, file] = /^([A-Z_]+)=([^@]*)@(.+)$/.exec(name) ?? [];
+  return key ? { name, file, env: { [key]: value } } : { name, file: name };
+});
+if (!runs.length) {
+  console.error('Pass at least one test file.');
+  process.exit(2);
+}
+const jobs = Number(process.env.TEST_JOBS || 1);
+if (!Number.isInteger(jobs) || jobs < 1) throw new Error('TEST_JOBS must be a positive integer.');
+
+const reports = mkdtempSync(join(tmpdir(), 'tap-'));
+const results = [];
+// One run at a time streams its output. Several would mix theirs, so each is printed when it ends.
+const output = jobs === 1 ? 'inherit' : 'pipe';
+async function run({ name, file, env }, index) {
+  const tap = join(reports, `${index}.tap`), started = performance.now();
+  const child = spawn(process.execPath, ['--test', '--test-concurrency=1',
+    '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=tap', `--test-reporter-destination=${tap}`, file],
+  { env: { ...process.env, ...env }, stdio: ['ignore', output, output] });
+  const printed = [];
+  child.stdout?.on('data', data => printed.push(data));
+  child.stderr?.on('data', data => printed.push(data));
+  const code = await new Promise((resolve, reject) => child.once('error', reject).once('close', resolve));
+  let report = '';
+  try { report = readFileSync(tap, 'utf8'); } catch {}
+  const lines = report.split('\n');
+  const complete = lines.includes('# skipped 0') && lines.includes('# todo 0');
+  const seconds = Math.round((performance.now() - started) / 1000);
+  const problem = code !== 0 ? 'failed' : complete ? '' : 'did not run every test';
+  results.push({ name, seconds, problem });
+  if (printed.length) process.stdout.write(Buffer.concat([Buffer.from(`\n=== ${name}\n`), ...printed]));
+  if (!complete) console.error(lines.filter(line => /# (SKIP|TODO)/.test(line)).join('\n'));
+  if (problem) console.error(`${process.env.GITHUB_ACTIONS ? '::error::' : ''}${name} ${problem} after ${seconds} s`);
+}
+
+const queue = runs.entries();
+try {
+  await Promise.all(Array.from({ length: Math.min(jobs, runs.length) }, async () => {
+    for (const [index, one] of queue) await run(one, index);
+  }));
+} finally {
+  rmSync(reports, { recursive: true, force: true });
+}
+if (runs.length > 1) {
+  console.log(`\nSlowest of ${runs.length}, ${jobs} at once:`);
+  for (const { name, seconds, problem } of results.toSorted((a, b) => b.seconds - a.seconds).slice(0, 10))
+    console.log(`${String(seconds).padStart(5)} s  ${name}${problem && `  ${problem}`}`);
+}
+if (results.some(({ problem }) => problem)) process.exitCode = 1;

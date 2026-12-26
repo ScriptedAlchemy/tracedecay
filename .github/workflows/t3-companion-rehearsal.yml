@@ -107,7 +107,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version="$(jq -r .releaseId "$RUNNER_TEMP/pin.json" | sed 's/^tracedecay-v//').0.0"
+          version="$(jq -r .releaseId "$RUNNER_TEMP/pin.json" | sed 's/^tracedecay-v//')"
           for target in $(jq -r '.packages | keys[]' "$RUNNER_TEMP/pin.json"); do
             name="t3-companion-$target"
             curl --proto '=https' --fail --silent --show-error --output "$RUNNER_TEMP/$target.tgz" \

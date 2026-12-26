@@ -9,7 +9,8 @@ That run publishes publicly when its checks pass.
    - Opens or updates a draft release PR, then marks it ready once the
      lockfile matches the bumped manifests.
    - Bumps `.release-please-manifest.json`, `version.txt`, `Cargo.toml`,
-     `server.json`, and `Cargo.lock`; updates `CHANGELOG.md`.
+     `server.json`, the T3 companion's `plugin/t3/src/schema.ts` and
+     `Cargo.lock`; updates `CHANGELOG.md`.
    - Merging the PR creates the `vX.Y.Z-beta.N` tag and a draft GitHub
      prerelease.
    - To propose a **stable** release, dispatch `Release Please` with
@@ -116,7 +117,8 @@ it has expired. npm does not check these fields when you save them. A mistake
 shows up as `ENEEDAUTH` or 404 when the job publishes.
 
 Release PRs may modify only `.release-please-manifest.json`, `CHANGELOG.md`,
-`Cargo.lock`, `Cargo.toml`, `server.json`, and `version.txt`. The
+`Cargo.lock`, `Cargo.toml`, `crates/tracedecay-engine-node/BUILD.bazel`,
+`plugin/t3/src/schema.ts`, `server.json`, and `version.txt`. The
 read-only `Release PR integrity` workflow loads its guard from the trusted base
 commit, not from the proposed release branch. If a reviewed release PR must
 carry another change, apply the `release-extra-files-approved` label; tracked

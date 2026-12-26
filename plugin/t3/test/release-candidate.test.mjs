@@ -12,7 +12,7 @@ import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { companionManifest, companionName, pinnedVariants, sha256, targetKey, workerResources } from '../distribution.mjs';
-import { advertisedTargets, checkedPins, packageFile, packageName, readPins, requirePinned, requireUnusedReleaseId, selectPin }
+import { advertisedTargets, checkedPins, packageFile, packageName, readPins, requirePinned, selectPin }
   from '../companion-release.mjs';
 import { packageRelease } from '../package.mjs';
 import { expectedImpact, expectedQuery, isolationCheck, receiptKind, requiredChecks } from '../qualification.mjs';
@@ -35,7 +35,7 @@ const fixture = async t => {
 
 // SYNTHETIC FIXTURES. No value here names a real commit, Actions run, runner,
 // receipt or production pin. They exercise the record, assembly and review rules.
-const workflow = { GITHUB_SHA: 'a'.repeat(40), T3_PIN_SHA: 'b'.repeat(40), GITHUB_RUN_ID: '7',
+const workflow = { ENGINE_REVISION: 'e'.repeat(40), GITHUB_SHA: 'a'.repeat(40), T3_PIN_SHA: 'b'.repeat(40), GITHUB_RUN_ID: '7',
   GITHUB_RUN_ATTEMPT: '1', GITHUB_REPOSITORY: 'ScriptedAlchemy/tracedecay' };
 const source = { traceDecayRevision: workflow.GITHUB_SHA, t3Revision: workflow.T3_PIN_SHA, runId: '7', attempt: '1',
   repository: workflow.GITHUB_REPOSITORY };
@@ -153,10 +153,11 @@ test('record binds a producer handoff to the workflow source and its own compani
   const root = await fixture(t);
   const { variant } = syntheticVariant('win32', 'x64', undefined, 'r');
   const record = await handoff(join(root, 'win32-x64'), variant, {});
-  assert.deepEqual(record.build, { ...source, target: 'win32-x64', companionSha256: pinOf(variant) });
+  assert.deepEqual(record.build, { ...source, target: 'win32-x64', companionSha256: pinOf(variant),
+    engineRevision: workflow.ENGINE_REVISION });
   for (const missing of Object.keys(workflow)) {
     const env = { ...workflow, [missing]: undefined };
-    await assert.rejects(handoff(join(root, missing), variant, {}, env), /canonical Actions run and attempt/);
+    await assert.rejects(handoff(join(root, missing), variant, {}, env), /canonical Actions run and attempt|Set ENGINE_REVISION/);
   }
   await assert.rejects(handoff(join(root, 'fork'), variant, {}, { ...workflow, GITHUB_REPOSITORY: 'fork/tracedecay' }),
     /canonical Actions run and attempt/);
@@ -271,6 +272,8 @@ test('staging refuses missing, rewritten or unqualified provenance even under th
     node: { ...item.receipts.node, companionSha256: pinOf(variants[0]) } } })), /Expected node .* win32-x64/);
   await refused(target(1, item => ({ ...item, build: { ...item.build, runId: '8' } })), /Build provenance differs/);
   await refused(target(1, item => ({ ...item, build: { ...item.build, sdkArchiveSha256 } })), /Build provenance differs/);
+  for (const engineRevision of [undefined, 'main'])
+    await refused(target(1, item => ({ ...item, build: { ...item.build, engineRevision } })), /Build provenance differs/);
   await refused(target(0, item => ({ ...item, build: { ...item.build, sdkArchiveSha256: undefined } })),
     /Build provenance differs/);
   await refused(target(0, item => ({ ...item, build: { ...item.build, sdkArchiveSha256: [sdkArchiveSha256] } })),
@@ -358,71 +361,45 @@ test('hosted verification reviews provenance and the release ID before any HTTPS
 });
 
 const integrity = letter => 'sha512-' + letter.repeat(86) + '==';
-const pinOfRelease = (number, change = {}) => ({ releaseId: `tracedecay-v${number}`, traceDecayRevision: 'a'.repeat(40),
+const pinOfRelease = (number, change = {}) => ({ releaseId: `tracedecay-v1.0.0-beta.${number}`, traceDecayRevision: 'a'.repeat(40),
   companionSha256: 'b'.repeat(64), packages: Object.fromEntries(advertisedTargets.map(target => [target, integrity('c')])),
   ...change });
 
-test('the pin file accepts only complete, increasing release pins', async () => {
+test('the pin file accepts only complete release pins, each once', async () => {
   assert.ok(await readPins());
   const pins = (...releases) => ({ format: 1, releases });
   const both = checkedPins(pins(pinOfRelease(40), pinOfRelease(41)));
-  assert.equal(selectPin(both, 'tracedecay-v41').previous.releaseId, 'tracedecay-v40');
-  assert.equal(selectPin(both, 'tracedecay-v40').previous, undefined);
-  assert.equal(selectPin(both, 'tracedecay-v42').previous.releaseId, 'tracedecay-v41');
-  for (const releases of [[pinOfRelease(40), pinOfRelease(40)], [pinOfRelease(41), pinOfRelease(40)]])
-    assert.throws(() => checkedPins(pins(...releases)), /must increase and never repeat/);
+  assert.equal(selectPin(both, 'tracedecay-v1.0.0-beta.41').previous.releaseId, 'tracedecay-v1.0.0-beta.40');
+  assert.equal(selectPin(both, 'tracedecay-v1.0.0-beta.40').previous, undefined);
+  assert.equal(selectPin(both, 'tracedecay-v1.0.0-beta.42').previous.releaseId, 'tracedecay-v1.0.0-beta.41');
+  // List order counts, not the version: a stable release may follow a beta of any number.
+  assert.equal(selectPin(checkedPins(pins(pinOfRelease(41), pinOfRelease(40))), 'tracedecay-v1.0.0').previous.releaseId, 'tracedecay-v1.0.0-beta.40');
+  assert.throws(() => checkedPins(pins(pinOfRelease(40), pinOfRelease(41), pinOfRelease(40))), /must never repeat/);
   const { packages } = pinOfRelease(40);
   const { 'win32-x64': _, ...partial } = packages;
   for (const change of [{ companionSha256: 'B'.repeat(64) }, { packages: undefined }, { packages: partial },
     { packages: { ...packages, 'linux-x64-musl': integrity('c') } }, { packages: { ...packages, 'win32-x64': 'sha1-c' } },
-    { traceDecayRevision: 'a' }, { releaseId: 'v40' }, { note: 'extra' }])
+    { traceDecayRevision: 'a' }, { releaseId: 'tracedecay-v40' }, { releaseId: 'tracedecay-v1.0.0+x' }, { note: 'extra' }])
     assert.throws(() => checkedPins(pins(pinOfRelease(40, change))), /A companion pin needs exactly/);
   const built = pinOfRelease(41);
-  assert.equal(requirePinned(both, built).releaseId, 'tracedecay-v41');
-  assert.throws(() => requirePinned(both, { ...built, releaseId: 'tracedecay-v42' }), /No reviewed pin names tracedecay-v42/);
+  assert.equal(requirePinned(both, built).releaseId, 'tracedecay-v1.0.0-beta.41');
+  assert.throws(() => requirePinned(both, { ...built, releaseId: 'tracedecay-v1.0.0-beta.42' }), /No reviewed pin names tracedecay-v1.0.0-beta.42/);
   for (const [field, value] of [['companionSha256', 'd'.repeat(64)], ['traceDecayRevision', 'd'.repeat(40)]])
     assert.throws(() => requirePinned(both, { ...built, [field]: value }), new RegExp(`names a different ${field}`));
   assert.throws(() => requirePinned(both, { ...built, packages: { ...packages, 'win32-x64': integrity('d') } }),
     /names a different win32-x64 package/);
 });
 
-test('contents that change under a published release ID need the next ID', async t => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-release-id-')));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', ...args],
-    { cwd: root, encoding: 'utf8', env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).trim();
-  const write = async (path, text) => {
-    await mkdir(dirname(join(root, path)), { recursive: true });
-    await writeFile(join(root, path), text);
-  };
-  git('init', '-q');
-  await write('plugin/t3/engine.mjs', 'one');
-  git('add', '.');
-  git('commit', '-qm', 'publish');
-  const published = { format: 1, releases: [pinOfRelease(41, { traceDecayRevision: git('rev-parse', 'HEAD') })] };
-  const check = (releaseId, pins = published) => requireUnusedReleaseId(pins, releaseId, root);
-  await check('tracedecay-v41');
-  // Pins, tests, documentation and unrelated files are not part of a companion.
-  for (const path of ['plugin/t3/companion-pins.json', 'plugin/t3/test/a.test.mjs', 'plugin/t3/README.md', 'docs/a.md'])
-    await write(path, 'changed');
-  git('add', '.');
-  await check('tracedecay-v41');
-  for (const path of ['plugin/t3/engine.mjs', 'crates/a/src/lib.rs', 'dashboard/src/a.tsx']) {
-    await write(path, 'two');
-    git('add', '.');
-    await assert.rejects(check('tracedecay-v41'), /tracedecay-v41 is published with other contents\. Set releaseId .* to tracedecay-v42\./);
-    await check('tracedecay-v42');
-    // Before publication, commits may share an ID.
-    await check('tracedecay-v41', { format: 1, releases: [] });
-    git('reset', '-q', '--hard');
+test('the companion carries the version that Release Please set', async () => {
+  const root = join(import.meta.dirname, '../../..');
+  const version = (await readFile(join(root, 'version.txt'), 'utf8')).trim();
+  assert.equal(identity.releaseId, 'tracedecay-v' + version);
+  // Release Please rewrites only a line that carries this mark.
+  assert.match(await readFile(join(root, 'plugin/t3/src/schema.ts'), 'utf8'), /releaseId: '.*', \/\/ x-release-please-version$/m);
+  for (const config of ['release-please-config.json', 'release-please-config-stable.json']) {
+    const { packages } = JSON.parse(await readFile(join(root, config), 'utf8'));
+    assert.ok(packages['.']['extra-files'].some(file => file.type === 'generic' && file.path === 'plugin/t3/src/schema.ts'), config);
   }
-  await assert.rejects(check('tracedecay-v40'), /older than the published tracedecay-v41/);
-  const missing = { format: 1, releases: [pinOfRelease(41)] };
-  await assert.rejects(check('tracedecay-v41', missing), /Cannot read the published commit/);
-});
-
-test('this checkout does not reuse a published release ID', async () => {
-  await requireUnusedReleaseId(await readPins(), identity.releaseId, join(import.meta.dirname, '../../..'));
 });
 
 test('a packed candidate has reproducible packages and is reviewed again after a registry download',
@@ -450,7 +427,7 @@ test('a packed candidate has reproducible packages and is reviewed again after a
         `${inventory}/files/node/mf-manifest.json`, `${inventory}/inventory.json`, 'package/provenance.json'].sort());
       const manifest = JSON.parse((await run('tar', ['-xOzf', file(target), 'package/package.json'], { cwd: outputs[0] })).stdout);
       assert.deepEqual([manifest.name, manifest.version, manifest.os, manifest.cpu, manifest.libc],
-        [packageName(target), releaseId.replace('tracedecay-v', '') + '.0.0', [variant.platform], [variant.architecture],
+        [packageName(target), releaseId.replace('tracedecay-v', ''), [variant.platform], [variant.architecture],
           variant.libc && [variant.libc]]);
     }
 

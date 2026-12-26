@@ -314,12 +314,20 @@ Re-run all jobs together after a failed attempt. The producers come from the
 same TraceDecay commit and T3 SDK revision. Node and Electron must match T3's
 declared versions. Each receipt binds its original target manifest to the exact
 inventory, descriptor and native resources. Search and symbols must succeed in
-two isolated projects, and the first must verify the expected caller. The macOS job also runs the installed T3 host and browser
-journeys, including keyboard and touch. Linux and Windows install the selected
+two isolated projects, and the first must verify the expected caller. Linux and Windows install the selected
 inventory from the local source directory and repeat the native smoke on the
 result. Those producer jobs keep network access and restart nothing. Their
 native checks cover the worker running under Electron. They do not launch or
 render a signed Desktop app.
+
+Each test runs on one system. The macOS job has the GPU, so it runs every test
+that draws the 3D world: `tests/graphics.txt`, project travel, the village and
+the workshop, by keyboard and touch. The **Linux tests** jobs run everything
+else, performance included. Only checks of a target's own files repeat: the
+engine contract, the package, both runtimes and an installed host. Run a Linux
+part locally with `linux-suite.sh <native|host|evidence|installed|overhead>`,
+and set `TEST_JOBS` to run several files at once. Both live in
+`.github/tools/remote-canary`.
 
 The **Installed T3 companion without network** jobs cover offline installation
 and restart on Linux x64 glibc and Windows x64. Each starts on a new runner and
@@ -427,7 +435,10 @@ Each entry names the release ID, the TraceDecay commit, the companion SHA-256
 and the npm integrity of each package. An entry on `master` authorizes those
 bytes and no others. The registry is not a source of pins.
 
-Release `tracedecay-v42` is version `42.0.0` of these packages:
+The companion has the same version as the standalone app. Release Please sets
+it, also in `releaseId` in `src/schema.ts`, so nobody edits it by hand. Release
+`tracedecay-v1.0.0-beta.147` is version `1.0.0-beta.147` of these packages.
+Versions 42 to 44 on npm come from an older counter.
 
 | Host | Package |
 | --- | --- |
@@ -440,28 +451,33 @@ only its own target's files. npm never lets a published version change and
 records which workflow run built it. Packing the same candidate again with the
 same npm gives the same bytes. If they differ, publication stops.
 
-1. Dispatch **TraceDecay T3 remotes** on `master`. Wait for all six jobs:
-   three producers, two offline installs and the assembly. This uploads Actions
-   artifacts, which anyone signed in to GitHub can download.
-2. Dispatch **T3 companion release** with that commit, the run ID and
+1. Merge the release PR. Release Please creates the tag.
+2. Dispatch **TraceDecay T3 remotes** on that tag. Wait for all jobs: three
+   producers, the Linux tests, two offline installs and the assembly. This
+   uploads Actions artifacts, which anyone signed in to GitHub can download.
+   A run reuses an engine that an earlier run compiled from the same inputs.
+   `provenance.json` names the commit that compiled it as `engineRevision`.
+3. Dispatch **T3 companion release** with the tagged commit, the run ID and
    `mode: dry-run`. It requires both offline jobs in that run, merges the three
    targets, checks every Node and Electron receipt, packs the npm packages and
    rehearses them on each target. It publishes nothing. The run summary shows
    the pin entry.
-3. Commit that entry to the end of `companion-pins.json` through a reviewed
-   pull request. The file is public from then on.
-4. Dispatch the workflow again with the same commit and run ID and
+4. Commit that entry to the end of `companion-pins.json` on `master` through a
+   reviewed pull request. It cannot be part of the tagged commit, because it
+   holds the hashes of what that commit builds. The file is public from then on.
+5. Dispatch the workflow again with the same commit and run ID and
    `mode: publish`. It repeats the dry run, then publishes the packages and
    their provenance. Both are permanent. The last job repeats the rehearsal
    from the registry and verifies the provenance.
 
 The package names need a [one-time setup](../../docs/RELEASE-AUTOMATION.md#first-npm-publication-owner)
-before step 4. Add required reviewers to the `t3-companion-release` environment,
+before step 5. Add required reviewers to the `t3-companion-release` environment,
 which GitHub otherwise creates without protection.
 
 A rerun is safe. It publishes the packages that are missing and skips those that
 already have these bytes. It stops before publishing anything if one version
-holds other bytes. Build changed bytes under a new release ID. The Actions
+holds other bytes. Only the commit that the version's tag names can be packed,
+so changed bytes always need a new release. The Actions
 artifacts expire, so publish before the producing run's artifacts do.
 
 ## Install a published release in T3

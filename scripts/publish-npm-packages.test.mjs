@@ -25,7 +25,8 @@ async function fixture(t, { seed = [engine, main] } = {}) {
   const pack = async (name, version, text = 'one') => {
     const directory = join(home, 'source', `${name}-${version}-${text}`);
     await mkdir(directory, { recursive: true });
-    await writeFile(join(directory, 'package.json'), JSON.stringify({ name, version, files: ['index.js'] }));
+    await writeFile(join(directory, 'package.json'), JSON.stringify({ name, version, files: ['index.js'],
+      ...(name === main && { optionalDependencies: { [engine]: version } }) }));
     await writeFile(join(directory, 'index.js'), text);
     const { stdout } = await run(process.execPath, [npmCli, 'pack', '--silent'], { cwd: directory, env });
     return join(directory, stdout.trim());
@@ -109,6 +110,17 @@ test('a stale registry answer neither republishes a version nor releases its dep
   registry.fail = name => { if (name === engine) registry.stale.clear(); return false; };
   await publish(files);
   assert.deepEqual(registry.writes, [`${engine}@1.0.0-beta.2`, `${main}@1.0.0-beta.2`]);
+});
+
+test('packages that do not need each other are all uploaded before npm shows any of them', async t => {
+  const other = '@example/app-win32-x64';
+  const { registry, pack, publish } = await fixture(t, { seed: [engine, other, main] });
+  for (const name of [engine, other]) registry.stale.set(name, structuredClone(registry.packages.get(name).document));
+  const files = [await pack(engine, '1.0.0-beta.2'), await pack(other, '1.0.0-beta.2'), await pack(main, '1.0.0-beta.2')];
+  await assert.rejects(publish(files), /the registry does not show it yet/);
+  assert.deepEqual(registry.writes, [`${engine}@1.0.0-beta.2`, `${other}@1.0.0-beta.2`]);
+  registry.stale.clear();
+  assert.match((await publish(files)).stdout, /app@1.0.0-beta.2 \(beta\): published-now/);
 });
 
 test('a stopped npm command says how much it wrote and how recently', async t => {
