@@ -10,7 +10,7 @@ At a file gate press M, zoom in, then choose Walk Bramblewick. Check the origina
 
 ## Driving it with Playwright
 
-Run `"$walk" travel` against `plugin/t3/test/installedProjectTravel.test.mjs`. Its cases share one installation and run side by side, each in its own process. Each case opens the project it is about, because streets lie far inland and the walk there takes real time. Compare each `travel/<case>/reads.json` with the numbered frames beside it. Check road identity, scene, actor, camera, feet and focus through map return. Capture intermediate movement across the boundary. Verify authorized reads belong to the intended project and refused visits leave a usable origin.
+Run `"$walk" travel` against `plugin/t3/test/journeys/installedProjectTravel.test.ts`. Its cases share one installation and run side by side, each in its own process. Each case opens the project it is about, because streets lie far inland and the walk there takes real time. Compare each `travel/<case>/reads.json` with the numbered frames beside it. Check road identity, scene, actor, camera, feet and focus through map return. Capture intermediate movement across the boundary. Verify authorized reads belong to the intended project and refused visits leave a usable origin.
 
 ## Built-in and custom worlds
 

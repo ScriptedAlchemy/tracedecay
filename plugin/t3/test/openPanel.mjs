@@ -1,3 +1,5 @@
+/** @import { BrowserContextOptions, Page } from '@playwright/test' */
+/** @import { TestContext } from '@rstest/core' */
 import assert from 'node:assert/strict';
 import { copyFile, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -13,7 +15,9 @@ export async function hostFixture(root, name) {
   return target;
 }
 
-/** Utility panels stay closed until the user chooses Tools. */
+/** Utility panels stay closed until the user chooses Tools.
+ * @param {Page} page
+ */
 export async function openTools(page) {
   await page.locator('.td-squad').waitFor({ state: 'visible' });
   const drawer = page.locator('details.td-world-tools');
@@ -24,6 +28,12 @@ export async function openTools(page) {
   return drawer;
 }
 
+/**
+ * @param {TestContext} t
+ * @param {{ remote?: string, pageOptions?: BrowserContextOptions, presence?: boolean, presenceOnly?: boolean,
+ *   configureHost?: (context: { web: string, require: NodeJS.Require, root: string }) => unknown }} options
+ * @returns {Promise<Page>}
+ */
 export async function openPanel(t, {
   remote = process.env.TRACEDECAY_WEB_DIST ?? resolve(import.meta.dirname, '../dist/web'),
   pageOptions, configureHost, presence = false, presenceOnly = false,
@@ -33,7 +43,7 @@ export async function openPanel(t, {
   const { createRsbuild } = await import(pathToFileURL(require.resolve('@rsbuild/core')));
   const { chromium } = require('playwright');
   const root = await mkdtemp(join(tmpdir(), 'td-curation-web-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(root, { recursive: true, force: true }));
   await symlink(join(web, 'node_modules'), join(root, 'node_modules'), 'dir');
   const presenceImports = presence ? `
     import { useOperatorPresenceSnapshot } from ${JSON.stringify(join(web, 'src/components/plugins/useOperatorPresence.ts'))};
@@ -118,7 +128,7 @@ export async function openPanel(t, {
     ? ['--enable-gpu', '--use-angle=vulkan', '--enable-features=Vulkan', '--disable-vulkan-surface']
     : ['--enable-gpu', '--enable-unsafe-swiftshader'];
   const browser = await chromium.launch({ headless: true, args });
-  t.after(() => browser.close());
+  t.onTestFinished(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 460, height: 840 }, ...pageOptions });
   if (expected) {
     const renderer = await page.evaluate(() => {
@@ -126,7 +136,7 @@ export async function openPanel(t, {
       const info = gl?.getExtension('WEBGL_debug_renderer_info');
       return info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'WebGL 2 renderer unavailable';
     });
-    t.diagnostic(renderer);
+    console.log(renderer);
     assert.match(renderer, expected === 'nvidia' ? /NVIDIA/i : /Metal/i);
   }
   // Several browser tests share the machine.

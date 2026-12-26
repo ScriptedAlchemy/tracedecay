@@ -24,7 +24,7 @@ export async function generator(t) {
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => new Promise(done => {
+  t.onTestFinished(() => new Promise(done => {
     server.close(done);
     server.closeAllConnections();
   }));

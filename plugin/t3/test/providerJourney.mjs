@@ -86,7 +86,7 @@ export async function reviewAndSummary(t, config) {
     assert.equal(yield* drain, 1);
     const review = yield* read('model-review', binding);
     const [first] = yield* ledger;
-    t.diagnostic(JSON.stringify({ domain: first.domain_id, outcome: first.outcome, usage: first.usage_json, state: review.state }));
+    console.log(JSON.stringify({ domain: first.domain_id, outcome: first.outcome, usage: first.usage_json, state: review.state }));
     assert.equal(review.state, 'ready');
     const impact = yield* read('impact', { path });
     assert.equal(impact.projectRevision, 1);
@@ -103,7 +103,7 @@ export async function reviewAndSummary(t, config) {
     const rows = yield* ledger;
     assert.equal(rows.length, 2);
     const second = rows[1];
-    t.diagnostic(JSON.stringify({ domain: second.domain_id, outcome: second.outcome, usage: second.usage_json, state: publication.state }));
+    console.log(JSON.stringify({ domain: second.domain_id, outcome: second.outcome, usage: second.usage_json, state: publication.state }));
     assert.equal(publication.state, 'ready');
     assert.deepEqual(publication.summary.modelSelection, modelSelection);
     const citation = { key: publication.summary.statements[0].sourceKeys[0], revision: publication.summary.revision };

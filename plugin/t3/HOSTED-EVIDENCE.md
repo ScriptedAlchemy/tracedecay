@@ -60,10 +60,10 @@ An upgrade that changes attribution rebuilds the saved rows and keeps the replay
 boundary. If a thread cannot be read during the rebuild, its older row stays
 with `null` in place of any provider it did not record.
 
-The [transfer replay](test/providerTransferReplay.test.mjs) checks provider
+The [transfer replay](test/evidence/providerTransferReplay.test.ts) checks provider
 transfers against records from T3's own orchestrator.
 
-The [host integration test](test/hostEditLineage.test.mjs) checks that a
+The [host integration test](test/evidence/hostEditLineage.test.ts) checks that a
 completed tool's edit remains attributable, missing ancestry stays unknown,
 and the parent cannot read its child's item as its own. The roster carries
 a scoped observation ID and file metadata. The patch stays in T3. A
@@ -111,7 +111,7 @@ up to 16 edges deep. It reports partial coverage when it reaches the depth
 limit or omits links. [Discovery](src/delegation/discover.ts) checks up to
 96 eligible links per window against the synchronized roster. An archived,
 revoked or unrelated thread cannot be expanded. The
-[hosted test](test/hostDelegation.test.mjs) covers
+[hosted test](test/host/hostDelegation.test.ts) covers
 a grandchild, a sibling repository, a stale edit and a refused reverse read.
 
 [Hosted summaries](src/lcm/hostedEvidence.ts) require the owning thread’s
@@ -154,7 +154,7 @@ A branch name or a green check alone says nothing about unsaved edits.
 
 ### Check provider compaction coverage
 
-The [canonical feed test](test/canonicalFeedCoverage.test.mjs) replays
+The [canonical feed test](test/history/canonicalFeedCoverage.test.ts) replays
 T3's recorded provider transcripts through T3's own adapters. It then
 reads them through the project worker. CI runs it against the built plugin
 and again against the installed package. No live provider is contacted. The
@@ -222,7 +222,7 @@ treats the source as unavailable and the project stays in `retrying`.
 
 ### Reproduce hosted worker reads
 
-Run the [hosted evidence test](test/hostedEvidenceReads.test.mjs) against
+Run the [hosted evidence test](test/evidence/hostedEvidenceReads.test.ts) against
 the pinned T3 host and the built remotes. Use the same test with
 `T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE` and `TD_QUALIFY_SHA256` set to exercise
 the verified package. The [build guide](README.md#build-and-check-a-development-release)

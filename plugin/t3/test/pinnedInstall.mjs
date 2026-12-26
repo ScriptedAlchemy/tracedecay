@@ -1,3 +1,4 @@
+import { rstestArgs } from './rstestProcess.ts';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -17,11 +18,9 @@ export async function checkInstalled(home, store, state, options = {}) {
   const env = { PATH: process.env.PATH, HOME: home, TMPDIR: home,
     ...(windows && { USERPROFILE: home, TEMP: home, TMP: home }), T3_ROOT: process.env.T3_ROOT,
     ...(store && { T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE: store }), TD_INSTALLED_TEST_STATE: state, ...options };
-  // The spec reporter preserves the installer's error type alongside its message.
-  const args = ['--test', '--test-reporter=spec', join(import.meta.dirname, 'installedHost.mjs')];
+  const args = rstestArgs(join(import.meta.dirname, 'release/installedHost.test.ts'));
   const output = await promisify(execFile)(process.execPath, args,
-    { env, timeout: 60000 }).catch(error => { throw new Error(error.stdout + error.stderr, { cause: error }); });
-  assert.match(output.stdout, /\bpass 1$/m);
+    { env: { ...env, TD_TEST_CASE: 'installed host' }, timeout: 60000 }).catch(error => { throw new Error(error.stdout + error.stderr, { cause: error }); });
   const timings = output.stdout.match(/installed-host (\{[^\n]+\})/);
   if (timings) console.log(timings[1]);
   assert.doesNotMatch(output.stdout + output.stderr, /unexpected execution/);
@@ -55,7 +54,7 @@ async function pinnedInstaller(t) {
   }
   const root = await mkdtemp(join(tmpdir(), 'tracedecay-pinned-'));
   // Windows can hold a closed process's files for a moment.
-  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10 }));
+  t.onTestFinished(() => rm(root, { recursive: true, force: true, maxRetries: 10 }));
   const state = join(root, 'state');
   const home = join(state, 'test-home');
   const cache = join(home, 'userdata', 'feature-artifacts');
@@ -107,7 +106,7 @@ async function pinnedInstaller(t) {
     server.closeAllConnections();
     await closed;
   };
-  t.after(closePublisher);
+  t.onTestFinished(closePublisher);
   const url = 'https://127.0.0.1:' + server.address().port + '/' + companionName;
   const acquire = async (source, fault, expectedError) => {
     const before = await readActivation();
@@ -179,7 +178,7 @@ async function pinnedInstaller(t) {
         await assert.rejects(readFile(join(cache, 'locks', digest + '.json')), { code: 'ENOENT' });
       await assert.rejects(readdir(join(cache, 'installed', source.inventorySha256)), /ENOENT/);
     }
-    t.diagnostic(JSON.stringify({ releaseId: source.release.releaseId, step: fault ?? 'install',
+    console.log(JSON.stringify({ releaseId: source.release.releaseId, step: fault ?? 'install',
       pin, target: hostTarget(), requests: request.paths.length, inventoryAndFileBytes: request.bytes,
       elapsedMs: performance.now() - start }));
   };
@@ -202,7 +201,7 @@ async function pinnedInstaller(t) {
         assert.ok(error.message.includes(refusal), error.message);
         return true;
       });
-      t.diagnostic(refusal);
+      console.log(refusal);
     } else await result;
     assert.deepEqual(await readActivation(), before);
   };

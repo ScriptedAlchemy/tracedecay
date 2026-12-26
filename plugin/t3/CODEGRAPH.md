@@ -125,7 +125,7 @@ agent can look at these places itself. A place is explained when it is:
 
 The notes also name what was not searched: files that Git ignores, submodules,
 other repositories inside this one, images and archives, files that a sparse checkout leaves out and
-files that cannot be read. `test/usesNamed.test.mjs` asks one question about each
+files that cannot be read. `test/code/usesNamed.test.ts` asks one question about each
 of 283 small checkouts, and expects each use to be shown or its place to be listed.
 
 An answer can be at most 64 KiB. To keep every relation, the reader first drops
@@ -160,7 +160,7 @@ each reader's coverage.
 
 ### Measure the readers side by side
 
-[surfaceOverhead.test.mjs](test/surfaceOverhead.test.mjs) compares the
+[surfaceOverhead.test.ts](test/workers/surfaceOverhead.test.ts) compares the
 installed T3 reader, one standalone MCP session, and a fresh standalone CLI
 process per request. Each CLI process rebuilds its generation. The test uses
 a disposable clone and two linked worktrees. A second host process reads an
@@ -173,7 +173,7 @@ pins and each other. After preparing the host imports, run this command
 from the repository root in the same guest.
 
 ```sh
-TD_SURFACE_REPORT="$PWD/readers.jsonl" node --test plugin/t3/test/surfaceOverhead.test.mjs
+TD_SURFACE_REPORT="$PWD/readers.jsonl" pnpm exec rstest run --root plugin/t3 test/workers/surfaceOverhead.test.ts
 ```
 
 - `TD_SURFACE_REPOSITORY` selects a local Git repository. The default is the
@@ -277,7 +277,7 @@ node plugin/t3/test/searchSpeed.mjs /path/to/large/checkout \
 
 ### Rotate three installed checkouts
 
-[installedReaderRotation.test.mjs](test/installedReaderRotation.test.mjs) reads
+[installedReaderRotation.test.ts](test/host/installedReaderRotation.test.ts) reads
 three worktrees through T3 and the installed worker, which retains two. It runs
 in the packaged macOS check. Each checkout has 60 TypeScript files. Saves keep
 the file size and modification time, and HEAD does not move.
@@ -451,7 +451,7 @@ scores, unresolved candidates, timestamps, search counters, and limitation text.
 The table covers the TypeScript fixture at default limits. It makes no
 performance claim.
 
-The [reader regression](test/codegraph.test.mjs) exercises both generations in
+The [reader regression](test/code/codegraph.test.ts) exercises both generations in
 a disposable checkout with an unborn HEAD. It uses the native addon and runs
 independently of the fork. The original comparison also ran the fork's
 `apps/server/src/project/knowledge/codeIntelligenceWorker.ts` on a committed fixture.
@@ -480,4 +480,4 @@ when the import itself has no resolved target. A missing result cannot rule
 out an unsampled declaration or an unresolved dependency.
 
 From the TraceDecay root with the addon built, run
-`node --test plugin/t3/test/{codegraph,projectCode,codeQuery}.test.mjs`.
+`pnpm exec rstest run --root plugin/t3 test/code/{codegraph,projectCode,codeQuery}.test.ts`.

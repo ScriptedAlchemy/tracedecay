@@ -22,7 +22,7 @@ import { serverImports } from './fixtureHost.mjs';
 // The two halves of a paired read, linked by T3's real pairing. Each half has
 // its own database, event log and environment identity. The destination serves
 // MCP on a real socket behind T3's client authenticator. The origin reaches it
-// through T3's forwarding and peer client. peerActivityPaired.test.mjs runs both
+// through T3's forwarding and peer client. peerActivityPaired.test.ts runs both
 // in one process. twoMachines/ runs each on its own machine.
 const projectId = 'project:paired-activity';
 const originThreadId = 'thread:origin';
@@ -36,7 +36,7 @@ const target = { environmentId: 'environment:there', threadId: 'thread:destinati
 
 const fixture = async () => {
   const { load, testkit, require } = serverImports();
-  const NodeHttpServer = await import(pathToFileURL(require.resolve('@effect/platform-node/NodeHttpServer')));
+  const NodeHttpServer = await import(pathToFileURL(require.resolve('@effect/platform-node/NodeHttpServer')).href);
   const [Environment, Projection, Sink, Threads, Evidence, Events, Runtime, State, Previews, Commits, Mcp, Registry,
     Forwarding, Links, CheckoutIdentity, Repositories, Peekaboo] = await Promise.all([
     'environment/ServerEnvironment', 'orchestration-v2/ProjectionStore', 'orchestration-v2/EventSink',

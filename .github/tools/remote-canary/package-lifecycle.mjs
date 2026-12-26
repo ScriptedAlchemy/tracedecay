@@ -43,7 +43,7 @@ try {
     { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }));
   console.log(`Candidate ${release.releaseId} SHA-256 ${companion.sha256}`);
   console.log(`Prior test fixture ${priorId} SHA-256 ${prior.sha256}`);
-  execFileSync('bash', ['.github/tools/remote-canary/node-test.sh', 'plugin/t3/test/package.test.mjs'], {
+  execFileSync('bash', ['.github/tools/remote-canary/node-test.sh', 'plugin/t3/test/release/package.test.ts'], {
     stdio: 'inherit', env: { ...process.env, TD_BUILD_DIST: dist,
       TD_PREVIOUS_DISTRIBUTION: previous, TD_PREVIOUS_SHA256: prior.sha256,
       TD_CANDIDATE_DISTRIBUTION: candidate, TD_CANDIDATE_SHA256: companion.sha256 },

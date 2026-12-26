@@ -26,7 +26,7 @@ and source verification. [Adoption adapter](src/adoption/store.ts)
   ordered arrays. The export and the digest both need trusted provenance.
 
 See the [export schema](src/adoption/schema.ts) and the
-[synthetic example](test/cleanAdoption.test.mjs). This format covers current facts,
+[synthetic example](test/adoption/cleanAdoption.test.ts). This format covers current facts,
 tombstones, and ordered summary references. Converted fork exports also carry
 reconciliation records for fact history, feedback, verdicts, supersession, and
 summary citations. The clean host verifies message and tool references against
@@ -418,12 +418,12 @@ original user database to test compatibility.
 
 ## Run the clean host tests
 
-Run the source-level tests from `plugin/t3` with Node 26 and the clean T3 checkout's
+Run the source-level tests from the repository root with Node 26 and the clean T3 checkout's
 installed dependencies.
 
 ```sh
 export T3_ROOT=/path/to/clean/t3code
-node --test --test-concurrency=1 test/cleanAdoption.test.mjs test/adoption*.test.mjs test/adopted*.test.mjs
+pnpm exec rstest run --root plugin/t3 --pool.maxWorkers 1 --include 'test/adoption/adopt*.test.ts' --include test/adoption/cleanAdoption.test.ts
 ```
 
 The tests use synthetic exports and temporary SQLite databases. They cover
@@ -442,7 +442,7 @@ unset. Run from the same prepared checkout and an isolated temporary home.
 ```sh
 export T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE=/path/to/distribution/plugin-artifacts
 export TD_QUALIFY_SHA256='<trusted companion manifest SHA-256>'
-node --test test/installedAdoption.test.mjs
+pnpm exec rstest run --root plugin/t3 test/adoption/installedAdoption.test.ts
 ```
 
 The [installed reader](test/adoptionInstalled.mjs) starts a fresh host for each
@@ -452,7 +452,7 @@ T3's delivery path and checks the text the provider would receive. This exercise
 against synthetic data. Keep the original store authoritative until a separate
 existing-user rehearsal verifies the source export, destination and callers.
 
-The [conversion tests](test/adoptionConversion.test.mjs) cover the prior host's
+The [conversion tests](test/adoption/adoptionConversion.test.ts) cover the prior host's
 multi-revision history and both summary ID forms. They check the refusal of
 competing revisions, the divergent-reference report, and receipt validation.
 They verify the source digest after reopen and replay, refuse a competing
@@ -460,7 +460,7 @@ snapshot, and confirm that a retraction removes the source binding.
 
 ## Run the historical fork rehearsal
 
-The [prior compatibility suite](test/compatibility/prior/adoptionMigration.test.mjs)
+The [prior compatibility suite](test/compatibility/prior/adoptionMigration.test.ts)
 tests the raw fork format against a different, disposable host. It uses the
 prepared `t3code-tracedecay-282` checkout at
 `f43faaadad01125a4b1466add2f7025c2d688ef9` with its local adoption exporter and

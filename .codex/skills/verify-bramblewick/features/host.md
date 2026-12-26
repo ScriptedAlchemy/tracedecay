@@ -10,7 +10,7 @@ On the squad page choose Project and Visit project. In Attention select World Ch
 
 ## Driving it with Playwright
 
-Run `"$walk" world` against `plugin/t3/test/installedWorld.test.mjs`. Compare project-navigation screenshots with navigation enabled and absent. Verify the environment, thread and request IDs, source location and Saved decision note in the fixture. On a real host observe the resulting destination as well as the originating action.
+Run `"$walk" world` against `plugin/t3/test/journeys/installedWorld.test.ts`. Compare project-navigation screenshots with navigation enabled and absent. Verify the environment, thread and request IDs, source location and Saved decision note in the fixture. On a real host observe the resulting destination as well as the originating action.
 
 ## Gotchas
 

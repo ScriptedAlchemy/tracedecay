@@ -48,7 +48,7 @@ export async function adoptionHost(t, messages) {
     await reader?.runtime.dispose();
     reader = undefined;
   };
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await closeReader();
     await rm(root, { recursive: true, force: true });
   });

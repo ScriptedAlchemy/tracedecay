@@ -20,12 +20,21 @@ trap 'rm -rf "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 mirror="$stage/plugin/t3"
 mkdir -p "$mirror/test/compatibility" "$mirror/dist" "$stage/home"
-git -C ../.. archive --output="$stage/source.tar" "$historical" plugin/t3/src plugin/t3/test/contextFixture.mjs
+git -C ../.. archive --output="$stage/source.tar" "$historical" plugin/t3/src \
+  plugin/t3/test/contextFixture.mjs plugin/t3/test/fixtureHost.mjs
 tar -xf "$stage/source.tar" -C "$stage"
-cp package.json tsconfig.json "$mirror"
-cp test/fixtureHost.mjs "$mirror/test"
+cp package.json tsconfig.json rstest.config.ts "$mirror"
+# The archived host fixture matches the pinned T3 APIs. Adapt its test lifecycle in staging.
+sed -e "/^import { after } from 'node:test';$/d" \
+  -e '/^after(async () => {$/,/^});$/d' \
+  -e 's/t\.after(/t.onTestFinished(/' \
+  -e "s/await once(server, 'listening');/& server.unref();/" \
+  "$mirror/test/fixtureHost.mjs" > "$mirror/test/fixtureHost.rstest.mjs"
+mv "$mirror/test/fixtureHost.rstest.mjs" "$mirror/test/fixtureHost.mjs"
+
 cp -R test/compatibility/prior "$mirror/test/compatibility"
 ln -s "$T3_ROOT/packages/plugin-thread-context/node_modules" "$mirror/node_modules"
+ln -s "$remote/../../node_modules" "$stage/node_modules"
 ln -s "$remote/../../dashboard" "$stage/dashboard"
 node --input-type=module - "$installed" "$inventory" "$artifacts" "$mirror/dist" <<'JS'
 import assert from 'node:assert/strict';
@@ -56,4 +65,4 @@ unset T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE
 export T3_ROOT HOME="$stage/home" TD_ADOPTION_CURRENT="$remote"
 cd "$mirror"
 ../../dashboard/node_modules/.bin/tsc -p test/compatibility/prior
-node --test --test-concurrency=2 test/compatibility/prior/*.test.mjs
+../../node_modules/.bin/rstest run --pool.maxWorkers 2 --include 'test/compatibility/prior/*.test.ts'

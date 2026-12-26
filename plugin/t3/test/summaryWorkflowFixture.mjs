@@ -50,7 +50,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
   const file = join(directory, 'project.sqlite');
   let db = new DatabaseSync(file);
   db.exec('CREATE TABLE records (key TEXT PRIMARY KEY, value TEXT); CREATE TABLE metadata (revision INTEGER); INSERT INTO metadata VALUES (0)');
-  t.after(() => { db.close(); rmSync(directory, { recursive: true, force: true }); });
+  t.onTestFinished(() => { db.close(); rmSync(directory, { recursive: true, force: true }); });
   let state = implementation.initialState;
   let domainRevision = 0;
   let evidenceRevision = 'core-1';

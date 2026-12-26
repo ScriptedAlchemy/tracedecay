@@ -10,7 +10,7 @@ In a thread walk into the folder, enter the file and choose greet then Inspect i
 
 ## Driving it with Playwright
 
-Run `"$walk" journey` against `plugin/t3/test/installedJourney.test.mjs`. Check the reaching test opens src/reach.test.ts at line 2. In the disposable fixture save a decision, open the cited file and verify its digest and draft contents. Reopen the Saved decision and compare note, thread and source verification status.
+Run `"$walk" journey` against `plugin/t3/test/journeys/installedJourney.test.ts`. Check the reaching test opens src/reach.test.ts at line 2. In the disposable fixture save a decision, open the cited file and verify its digest and draft contents. Reopen the Saved decision and compare note, thread and source verification status.
 
 ## Gotchas
 

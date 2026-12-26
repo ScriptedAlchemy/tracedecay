@@ -33,7 +33,7 @@ name="tracedecay-t3-darwin-arm64-$GITHUB_SHA.tgz"
 COPYFILE_DISABLE=1 tar -czf "$out/$name" -C "$stage" package
 npm install --prefix "$stage/consumer" --offline --ignore-scripts --no-audit --no-fund "$out/$name"
 TD_CANARY_ARCHIVE="$out/$name" TD_CANDIDATE_SHA256="$pin" T3_ROOT="$T3_ROOT" \
-  bash .github/tools/remote-canary/node-test.sh plugin/t3/test/canary.test.mjs
+  bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release/canary.test.ts
 installed="$stage/consumer/node_modules/@tracedecay/t3-darwin-arm64/store"
 node plugin/t3/distribution.mjs install "$T3_ROOT" "$stage/verified" "$pin" "$installed"
 cmp "$stage/verified/plugin-artifacts/lock.json" "$installed/plugin-artifacts/lock.json"
@@ -52,12 +52,12 @@ failed=0
   export TRACEDECAY_WEB_DIST="$stage/verified/public$web"
   failed=0
   # Its cases run side by side, so nothing else runs beside them.
-  TD_TRAVEL_CASES="${TEST_JOBS:-1}" bash .github/tools/remote-canary/node-test.sh plugin/t3/test/installedProjectTravel.test.mjs || failed=1
+  TD_TRAVEL_CASES="${TEST_JOBS:-1}" bash .github/tools/remote-canary/node-test.sh plugin/t3/test/journeys/installedProjectTravel.test.ts || failed=1
   xargs bash .github/tools/remote-canary/node-test.sh < .github/tools/remote-canary/tests/graphics.txt || failed=1
   # Each panel width needs its own T3 host process. Keep the screenshots out of the companion archive.
   export TRACEDECAY_TOUR_EVIDENCE="${RUNNER_TEMP:-$stage}/workshop"
   bash .github/tools/remote-canary/node-test.sh \
-    TOUCH=@plugin/t3/test/installedWork.test.mjs TOUCH=1@plugin/t3/test/installedWork.test.mjs || failed=1
+    TOUCH=@plugin/t3/test/journeys/installedWork.test.ts TOUCH=1@plugin/t3/test/journeys/installedWork.test.ts || failed=1
   for width in 1280 460; do
     test -s "$TRACEDECAY_TOUR_EVIDENCE/$width-bench-two.png" || failed=1
   done
@@ -65,8 +65,8 @@ failed=0
 ) || failed=1
 # linux-suite.sh runs every other test of an installed companion. These prove this platform's own files.
 TD_INSTALLED_TEST_STATE="$stage/state" T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$store" \
-  bash .github/tools/remote-canary/node-test.sh plugin/t3/test/installedHost.mjs \
-    plugin/t3/test/installedCheckouts.test.mjs plugin/t3/test/installedWorkerRecovery.test.mjs || failed=1
+  bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release/installedHost.test.ts \
+    plugin/t3/test/host/installedCheckouts.test.ts plugin/t3/test/host/installedWorkerRecovery.test.ts || failed=1
 ((failed == 0))
 (cd "$out" && shasum -a 256 "$name" > SHA256SUMS)
 printf '%s\n' "$pin" > "$out/manifest.sha256"

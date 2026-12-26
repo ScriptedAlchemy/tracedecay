@@ -6,7 +6,7 @@ import * as savedMaps from '../src/savedMaps.ts';
 
 /**
  * One T3 process and its project worker over `records`, with T3's rules for
- * revisions and limits. projectMapHost.test.mjs runs the real storage. Two
+ * revisions and limits. projectMapHost.test.ts runs the real storage. Two
  * hosts are two processes only if each has its own `maps` module. `replied`
  * runs after the reader's answer and before the host acts on it. `listed` names
  * the other repositories of the project.

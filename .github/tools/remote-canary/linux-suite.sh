@@ -57,7 +57,7 @@ case ${1:?Name a suite} in
     mv "$work/$archive" "$TD_STANDALONE_TARBALL"
     install_companion
     export TD_SURFACE_REPORT="$work/readers.jsonl" TD_SURFACE_TRIALS="${TD_SURFACE_TRIALS:-3}"
-    compare=(bash "$run" plugin/t3/test/surfaceOverhead.test.mjs)
+    compare=(bash "$run" plugin/t3/test/workers/surfaceOverhead.test.ts)
     "${compare[@]}" || failed=1
     # The pinned T3 checkout is the real repository. Its delivery test would only repeat the one above.
     TD_SURFACE_REPOSITORY="$T3_ROOT" TD_SURFACE_RECEIPTS=0 \

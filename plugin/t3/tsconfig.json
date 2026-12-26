@@ -3,6 +3,7 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "target": "ES2023",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "jsx": "react-jsx",
     "strict": true,
     "noUncheckedIndexedAccess": true,
@@ -14,5 +15,5 @@
     "allowImportingTsExtensions": true,
     "types": ["node", "react"]
   },
-  "include": ["src", "*.config.ts", "test/*.test.ts"]
+  "include": ["src", "*.config.ts", "test/*/*.test.ts", "test/benchmarks/*.bench.ts", "test/*.ts"]
 }
