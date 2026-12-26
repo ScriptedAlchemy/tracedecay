@@ -28,7 +28,7 @@ import { physicalPath, physicalPathSync } from './src/core/checkoutRoot.ts';
 import { git } from './src/core/git.mjs';
 import { readFileChange, readProposal } from './src/core/fileChange.mjs';
 import { openMentions } from './src/core/mentions.mjs';
-import { capture, captureWalk, digest, extensions, largerThanSample, logicalPath, nameScorer, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
+import { capture, captureWalk, digest, extensions, impactPath, largerThanSample, logicalPath, nameScorer, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
   source, stillSample, testPath, verified } from './src/core/workerSources.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
@@ -926,7 +926,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const code = input?.projectCode;
     if (input?.codeLineage !== undefined) {
       if (!validLineage(input.codeLineage)) return unavailable;
-    } else if (!code && !input?.worldGraph && !places && !input?.survey && (!logicalPath(input?.path) ||
+    } else if (!code && !input?.worldGraph && !places && !input?.survey && (!impactPath(input?.path) ||
         (input.symbol !== undefined && (typeof input.symbol !== 'string' || !input.symbol.trim() || input.symbol.length > 256)))) {
       return { state: 'invalid-path' };
     }

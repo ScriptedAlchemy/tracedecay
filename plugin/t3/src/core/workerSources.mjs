@@ -7,7 +7,7 @@ import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { git } from './git.mjs';
 import { manifestsFor, usesOf } from './nameUses.mjs';
-import { codePath, maxSourceBytes } from './path.ts';
+import { codePath, maxSourceBytes, relativePath } from './path.ts';
 import { openWords, wordParts } from './wordIndex.mjs';
 
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -100,6 +100,7 @@ export function nameScorer(terms) {
 }
 
 export const logicalPath = Schema.is(codePath);
+export const impactPath = Schema.is(relativePath);
 function sourceStamp(stat) {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 }
@@ -300,7 +301,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     if (document) listed.add(name);
     else listed.delete(name);
   }
-  const paths = new Set([...listed].filter(name => logicalPath(name) && include(name)));
+  const paths = new Set([...listed].filter(name => (name === path ? impactPath(name) : logicalPath(name)) && include(name)));
   if (!compare && ((path && !paths.has(path)) || (other && !paths.has(other)))) return null;
   const goQuery = path ? path.endsWith('.go') || other?.endsWith('.go') : paths.values().some(name => name.endsWith('.go'));
   if (!placeExtensions && goQuery) {
