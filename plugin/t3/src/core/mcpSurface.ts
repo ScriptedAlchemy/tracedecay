@@ -31,7 +31,7 @@ const toolkit = Toolkit.make(
   }),
   Tool.make('tracedecay_project_code', {
     description: 'Start with search (text) or symbols (filePath or name). Use callers, impact or tests with a symbol ' +
-      'for static candidates. Impact includes imports. Depth is 1–4, default 1 for callers and 3 for impact and tests.',
+      'for static candidates. An answer without users does not show that a symbol is unused, so read its limitations before you delete it. Impact includes imports. Depth is 1–4, default 1 for callers and 3 for impact and tests.',
     parameters: ProjectCodeQuery,
   }),
   Tool.make('tracedecay_file_impact', {

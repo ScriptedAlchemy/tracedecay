@@ -90,6 +90,9 @@ struct Accountant<'a> {
     index: &'a GenerationIndex,
     calls_only: bool,
     wanted: BTreeMap<String, Wanted>,
+    /// The same methods in the interfaces and base classes of their types. A call of
+    /// one can run a followed method.
+    inherited: HashSet<usize>,
     /// Relations by file and end of their evidence.
     relations: HashMap<(usize, u64), Vec<&'a CanonicalRelationEdgeV1>>,
     imports: HashMap<usize, Vec<Import<'a>>>,
@@ -297,6 +300,7 @@ impl<'a> Accountant<'a> {
             }
         }
         Ok(Self {
+            inherited: inherited(index, &wanted),
             index,
             calls_only: !matches!(query.operation, Operation::References | Operation::Impact),
             wanted,
@@ -432,9 +436,9 @@ impl<'a> Accountant<'a> {
                 self.index
                     .ordinal(&edge.to_occurrence)
                     .is_some_and(|target| {
-                        !wanted.ids.contains(&target)
-                            || !self.calls_only
-                            || edge.kind == RelationEdgeKindV1::Calls
+                        !wanted.ids.contains(&target) && !self.inherited.contains(&target)
+                            || wanted.ids.contains(&target)
+                                && (!self.calls_only || edge.kind == RelationEdgeKindV1::Calls)
                     })
             })
     }
@@ -467,6 +471,48 @@ impl<'a> Accountant<'a> {
         // file does.
         self.calls_only || !wanted.homes.contains(&file)
     }
+}
+
+fn inherited(index: &GenerationIndex, wanted: &BTreeMap<String, Wanted>) -> HashSet<usize> {
+    let ends = |kinds: &'static [RelationEdgeKindV1]| {
+        let edges = index.sealed.edges().iter();
+        edges
+            .filter(|edge| kinds.contains(&edge.kind))
+            .filter_map(|edge| {
+                Some((
+                    index.ordinal(&edge.from_occurrence)?,
+                    index.ordinal(&edge.to_occurrence)?,
+                ))
+            })
+            .collect::<Vec<_>>()
+    };
+    let contains = ends(&[RelationEdgeKindV1::Contains]);
+    let above = ends(&[RelationEdgeKindV1::Implements, RelationEdgeKindV1::Extends]);
+    let followed = |id: &usize| wanted.values().any(|wanted| wanted.ids.contains(id));
+    let mut types = contains
+        .iter()
+        .filter(|(_, member)| followed(member))
+        .map(|(owner, _)| *owner)
+        .collect::<Vec<_>>();
+    let mut at = 0;
+    while let Some(&below) = types.get(at) {
+        at += 1;
+        for (_, base) in above.iter().filter(|(from, _)| *from == below) {
+            if !types.contains(base) {
+                types.push(*base);
+            }
+        }
+    }
+    let symbols = &index.sealed.symbols().symbols;
+    contains
+        .into_iter()
+        .filter(|(owner, member)| {
+            !followed(member)
+                && types.contains(owner)
+                && wanted.contains_key(&symbols[*member].simple_name)
+        })
+        .map(|(_, member)| member)
+        .collect()
 }
 
 /// The file declares the name at its top level and takes it from nowhere else.
