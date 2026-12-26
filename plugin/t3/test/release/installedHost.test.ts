@@ -8,6 +8,11 @@ import * as Effect from 'effect/Effect';
 import { fixtureHost, serverImports } from '../fixtureHost.mjs';
 import { exchange, startAttempt } from '../summaryExchange.mjs';
 
+function operationCode(error: unknown) {
+  assert.ok(error && typeof error === 'object' && 'code' in error);
+  return error.code;
+}
+
 // The frozen v1 remote imports its service definitions from the original fork host.
 const verifyFrozenV1 = Effect.fn('verifyFrozenV1')(function* (projectId, symbols) {
   const { load } = serverImports();
@@ -194,7 +199,7 @@ test.skipIf(!process.env.T3_ROOT || !(process.env.T3CODE_PACKAGED_PLUGIN_ARTIFAC
         const comparison = yield* invoke('compare-thread-activity', {
           environmentId: 'another-environment', threadId,
         }).pipe(Effect.flip);
-        assert.partialDeepStrictEqual(comparison, { code: 'unavailable' });
+        assert.equal(operationCode(comparison), 'unavailable');
       }
       const supportsFeedback = (id: string) => !['tracedecay-v1', 'tracedecay-v2', 'tracedecay-v3'].includes(id);
       if (supportsFeedback(releaseId)) {
@@ -226,9 +231,9 @@ test.skipIf(!process.env.T3_ROOT || !(process.env.T3CODE_PACKAGED_PLUGIN_ARTIFAC
         }
       }
       const override = yield* invoke('thread-activity', { threadId: 'other' }, viewer).pipe(Effect.flip);
-      assert.partialDeepStrictEqual(override, { code: 'invalid-input' });
+      assert.equal(operationCode(override), 'invalid-input');
       const denied = yield* invoke('code-query', symbols, viewer).pipe(Effect.flip);
-      assert.partialDeepStrictEqual(denied, { code: 'unavailable' });
+      assert.equal(operationCode(denied), 'unavailable');
       const symbolsStart = performance.now();
       const result = yield* invoke('code-query', symbols);
       console.log('installed-host ' + JSON.stringify({ releaseId, reopen, activationMs, impactMs,
