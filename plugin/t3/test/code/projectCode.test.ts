@@ -124,6 +124,16 @@ test('repository world graph retains real native call and import evidence across
   assert.deepEqual(stale.edges, []);
 });
 
+test('a small caller query refreshes only the index that includes non-source mentions', async t => {
+  const { root, run } = await fixture(t);
+  await writeFile(join(root, 'notes.txt'), 'greet\n');
+  const refresh = rs.spyOn(WordIndex.prototype, 'refresh');
+  const answer = await run({ operation: 'callers', symbol });
+  assert.deepEqual(names(answer), ['greet', 'caller']);
+  assert.ok(answer.coverage.limitations.some(note => note.includes('notes.txt')));
+  assert.equal(refresh.mock.calls.length, 1);
+});
+
 test('project queries preserve native symbol and call evidence, UTF-16 locations and shortest routes', async t => {
   const { run, reader } = await fixture(t);
   const outline = await run({ operation: 'symbols', filePath: symbol.filePath });
