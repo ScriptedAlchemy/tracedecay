@@ -336,6 +336,21 @@ result. Those producer jobs keep network access and restart nothing. Their
 native checks cover the worker running under Electron. They do not launch or
 render a signed Desktop app.
 
+### Desktop runtime prerequisites
+
+[T3 #13](https://github.com/ScriptedAlchemy/t3code/issues/13) traced a
+desktop indexing failure to a missing `web-tree-sitter` dependency in
+`app.asar`. The TraceDecay worker loads the verified native addon from its
+staging directory. The execution host needs Git and a compatible Node or
+Electron runtime with the Node-API level declared by the selected target.
+The application supplies that executable explicitly. A smoke run without
+Node on `PATH` still uses this executable and Git.
+
+The [cross-OS canary](CANARY.md#check-a-client-on-another-os) checks what
+a remote web client receives. The client needs no native engine.
+
+### Workflow coverage
+
 Each test runs on one system. The macOS job has the GPU, so it runs every test
 that draws the 3D world: `tests/graphics.txt`, project travel, the village and
 the workshop, by keyboard and touch. The **Linux tests** jobs run everything

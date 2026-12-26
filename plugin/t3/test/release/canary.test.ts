@@ -55,6 +55,29 @@ async function restricted(name: string) {
 const node = async (name: string, args: string[]) => run(process.execPath, args, { env: await restricted(name), timeout: 180000,
   maxBuffer: 16 * 1024 * 1024 });
 
+type WebReply = { platform: string; arch: string; replies: [string, number, string, string][] };
+
+async function fetchWebFiles(port: number, paths: string[]): Promise<WebReply> {
+  const host = process.env.TD_CANARY_WEB_CLIENT_SSH;
+  // Only the loopback port is forwarded. The client gets no filesystem access to the installation.
+  const request = host
+    ? run('ssh', ['-T', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes',
+      '-R', `127.0.0.1:${port}:127.0.0.1:${port}`, '--', host, 'node', '-'], { timeout: 180_000 })
+    : run(process.execPath, ['-'], { env: await restricted('web-client'), timeout: 180_000 });
+  request.child.stdin!.end(`
+    const { createHash } = require('node:crypto');
+    const paths = ${JSON.stringify(paths)};
+    Promise.all(paths.map(async path => {
+      const response = await fetch('http://127.0.0.1:${port}' + path, { redirect: 'error' });
+      const bytes = Buffer.from(await response.arrayBuffer());
+      return [path, response.status, createHash('sha256').update(bytes).digest('hex'), bytes.subarray(0, 4).toString('hex')];
+    })).then(replies => console.log(JSON.stringify({ platform: process.platform, arch: process.arch, replies })));
+  `);
+  const client: WebReply = JSON.parse((await request).stdout);
+  if (host) assert.notEqual(client.platform, process.platform, 'Choose a client on a different operating system.');
+  return client;
+}
+
 // Same layout, package name and npm platform fields as pack.sh.
 async function pack(source: string, pin: string, name: string, declared?: Target) {
   const [variant, ...rest] = await pinnedVariants({ directory: source, pin });
@@ -157,7 +180,7 @@ test.skipIf(!ready)('the canary installs offline on a clean consumer with no Nod
       [{ target: targetKey(candidateVariant), runtimes: ['node'] }]);
     const archiveBytes = (await lstat(candidateArchive)).size;
     console.log(`target ${receipt.target}; archive ${archiveBytes} bytes; pinned install ${installed.ms} ms; `
-      + `first symbols ${receipt.query.ms} ms; concurrent peer ${receipt.isolation.peer.ms} ms`);
+      + `first symbols ${receipt.query.firstReplyMs} ms; concurrent peer ${receipt.isolation.peer.firstReplyMs} ms`);
     await noStaging();
   });
 
@@ -210,7 +233,6 @@ test.skipIf(!ready)('a consumer on another OS cannot install the server package 
     try {
       const address = server.address();
       assert.ok(address && typeof address !== 'string');
-      const origin = `http://127.0.0.1:${address.port}`;
       const selection = JSON.parse(await readFile(join(candidateInstall, 'plugin-artifacts/selection.json'), 'utf8'));
       const entry = JSON.parse(selection.environment.T3CODE_FEATURE_PLUGINS).plugins[0].release.artifacts.web.entry;
       assert.equal(entry, `${base}web/mf-manifest.json`);
@@ -219,12 +241,7 @@ test.skipIf(!ready)('a consumer on another OS cannot install the server package 
         `${resourceDirectory}/engine.node.gz`, `${resourceDirectory}/engine.node`, `../../../${companionName}`,
         '../../../plugin-artifacts/lock.json'].map(path => base + path);
       const paths = [...webFiles.map(file => base + file.path), ...serverOnly];
-      // A separate process with no shared state stands in for the remote client.
-      const client = 'const [o,...p]=process.argv.slice(1);const c=require("node:crypto");Promise.all(p.map(async x=>{'
-        + 'const r=await fetch(o+x);const b=Buffer.from(await r.arrayBuffer());return [x,r.status,'
-        + 'c.createHash("sha256").update(b).digest("hex"),b.subarray(0,4).toString("hex")]})).then(r=>console.log(JSON.stringify(r)))';
-      const { stdout } = await node('web-client', ['-e', client, origin, ...paths]);
-      const replies: [string, number, string, string][] = JSON.parse(stdout);
+      const { platform, arch, replies } = await fetchWebFiles(address.port, paths);
       const fetched = new Map(replies.map(([path, status, digest, magic]) => [path, { status, digest, magic }]));
       for (const file of webFiles) {
         const reply = fetched.get(base + file.path);
@@ -248,6 +265,7 @@ test.skipIf(!ready)('a consumer on another OS cannot install the server package 
         }
       }
       for (const path of serverOnly) assert.equal(fetched.get(path)?.status, 404, path);
+      console.log(`web client ${platform}-${arch} verified ${webFiles.length} files and ${serverOnly.length} refusals on ${targetKey(candidateVariant)}`);
       const manifest = JSON.parse(await readFile(join(publicRoot, entry), 'utf8'));
       assert.ok(webFiles.some(file => file.path === `web/${manifest.metaData.remoteEntry.name}`));
     } finally {
