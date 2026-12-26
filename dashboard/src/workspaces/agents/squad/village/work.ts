@@ -13,7 +13,17 @@ function preferPullRequest(candidate: PullRequest, current: PullRequest) {
   return (candidate.stack?.layers.length ?? 0) > (current.stack?.layers.length ?? 0);
 }
 
-export function destinations(streets: readonly (readonly Resident[])[], issues: readonly Issue[] = []) {
+/** A saved link knows the stack, checks and size. The project's list corrects one that is older than its reopening. */
+function observedOpen(linked: LinkedWork, { title, snapshot: listed }: PullRequest): LinkedWork {
+  if (linked.kind !== 'pr' || !listed) return linked;
+  const saved = linked.snapshot;
+  if (saved && (saved.state === 'open' || Date.parse(saved.syncedAt) >= Date.parse(listed.syncedAt)))
+    return { ...linked, snapshot: { ...saved, ...(listed.author && { author: listed.author }) } };
+  return { ...linked, title, snapshot: { ...listed, ...(saved?.linesChanged !== undefined && { linesChanged: saved.linesChanged }) } };
+}
+
+export function destinations(streets: readonly (readonly Resident[])[], issues: readonly Issue[] = [],
+  pullRequests: readonly PullRequest[] = []) {
   const places = new Map<string, Destination>();
   for (const street of streets) {
     for (const { actor } of street) {
@@ -35,6 +45,10 @@ export function destinations(streets: readonly (readonly Resident[])[], issues: 
       }
     }
   }
+  for (const item of pullRequests) {
+    const linked = places.get(item.id);
+    places.set(item.id, linked ? { ...linked, item: observedOpen(linked.item, item) } : { item, residents: [] });
+  }
   for (const item of issues) {
     const linked = places.get(item.id);
     places.set(item.id, { item, residents: linked?.residents ?? [] });
@@ -54,6 +68,9 @@ export function activitySummary({ activity, parts }: Extract<BoatReport, { state
     activity.commits.length + ' of ' + activity.commitCount + ' commit IDs included',
   ].filter(Boolean).join(' · ');
 }
+
+/** Without a full roster, a missing link shows only what the loaded threads say. */
+export const unlinkedWork = (partial: boolean) => partial ? 'No link observed in loaded threads' : 'No linked thread';
 
 export const failedCI = (item: LinkedWork) =>
   item.kind === 'pr' && item.snapshot?.state === 'open' && item.snapshot.checks === 'failing';

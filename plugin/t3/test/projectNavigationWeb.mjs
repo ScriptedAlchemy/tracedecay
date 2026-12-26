@@ -1,6 +1,7 @@
 import { useAtomValue } from '@effect/atom-react';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useLocation } from '@tanstack/react-router';
 import { sessionGrantsScope } from '@t3tools/contracts';
+import { onSurface } from './hostSurface.mjs';
 import { FeatureClientProvider } from '@t3tools/plugin-api/feature-client';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
@@ -75,7 +76,7 @@ window.startProjectNavigation = async ({ client, scope, child, release, catalog,
     const enabled = useAtomValue(capability);
     const { projectNavigation } = useProjectNavigation({ entry: enabled ? entry : undefined, scope,
       originIsCurrent: () => router.latestLocation.href === href });
-    return h(FeatureClientProvider, { client }, h(Suspense, null, h(entry.Component, {
+    return h(FeatureClientProvider, { client }, h(Suspense, null, h(onSurface(entry.Component), {
       scope, ...(resultKey && { resultKey }), ...(projectNavigation && { projectNavigation }),
       actions: {
         openRuntimeRequest: owner => window.openExactApproval(owner, router.state.location.search),

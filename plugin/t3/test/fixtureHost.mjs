@@ -138,6 +138,9 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
   const linkKey = { host: 'github.com', repository: 'example/fixture', number: 7 };
   let providerReads = 0;
   const provider = Layer.mock(PullRequestService)({
+    // The project has no open pull request.
+    repositoryFolders: () => Effect.succeed({ repositories: [], wasListed: () => true }),
+    list: () => Effect.succeed({ entries: [], errors: [], providers: [{ provider: 'github', configured: true }], truncated: false }),
     detail: request => Effect.sync(() => {
       assert.deepEqual(request, { ...linkKey, projectId, allowStale: false });
       return {

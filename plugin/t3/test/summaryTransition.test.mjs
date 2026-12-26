@@ -17,6 +17,7 @@ import { recall, traceDecayRelease } from '../src/release.ts';
 import { featurePlugin } from '../src/server.ts';
 import { currentFixtureHost } from './fixtureHost.mjs';
 import { exchange, startAttempt } from './summaryExchange.mjs';
+import { withoutWorkers } from './withoutWorkers.mjs';
 
 const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
 const enabledAt = '2026-12-12T00:00:00.000Z';
@@ -388,8 +389,8 @@ test('the host coordinator validates the contributor and keeps the session witho
   const host = await currentFixtureHost(t, 'transition');
   const { run, infrastructure, Runtime, Domain, Sink, ContextCoordinator, threadCreated, environmentId, workspaceRoot } = host;
   const threadScope = { environmentId, projectId: 'transition', threadId: 'reader' };
-  const { projectWorkers: _declaredWorkers, ...release } = traceDecayRelease(
-    'http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json');
+  const release = withoutWorkers(traceDecayRelease(
+    'http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json'));
   const { projectWorkers: _registeredWorkers, ...plugin } = featurePlugin;
   const outcomes = [];
   const source = {

@@ -299,8 +299,19 @@ test('a failed or cancelled native update leaves the portable reader able to ref
 
 test('the portable worker drains replies and exits cleanly on EOF or termination', { timeout: 30000 }, async t => {
   const repo = await project('portable');
-  for (const stop of ['EOF', 'SIGTERM']) {
-    const child = spawn(process.execPath, [entry], { cwd: stage, env });
+  // T3 ends the input and then signals, so the signal can arrive while the engine closes.
+  const signalOnClose = join(stage, 'signalOnClose.cjs');
+  await writeFile(signalOnClose, `const { _extensions } = require('node:module'), load = _extensions['.node'];
+_extensions['.node'] = (module, filename) => {
+  load(module, filename);
+  const { prototype } = module.exports.CodeEngine, { close } = prototype;
+  prototype.close = function () { process.stderr.write('closing'); process.kill(process.pid, 'SIGTERM'); return close.call(this); };
+};
+`);
+  // Windows has no signal that a process can handle here.
+  for (const stop of ['EOF', 'SIGTERM', ...(process.platform === 'win32' ? [] : ['EOF, SIGTERM'])]) {
+    const both = stop === 'EOF, SIGTERM';
+    const child = spawn(process.execPath, [...(both ? ['--require', signalOnClose] : []), entry], { cwd: stage, env });
     const exit = once(child, 'exit');
     t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL'); });
     let stderr = '';
@@ -315,9 +326,9 @@ test('the portable worker drains replies and exits cleanly on EOF or termination
       assert.equal(frame.id, id);
       assert.equal(frame.value.nodes[0].name, 'portable');
     }
-    if (stop === 'EOF') child.stdin.end();
-    else child.kill(stop);
+    if (stop === 'SIGTERM') child.kill(stop);
+    else child.stdin.end();
     assert.deepEqual(await exit, [0, null], stderr);
-    assert.equal(stderr, '');
+    assert.equal(stderr, both ? 'closing' : '');
   }
 });

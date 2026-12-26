@@ -13,6 +13,7 @@ import { identity } from '../src/schema.ts';
 import { path, prompt, sha256 } from './contextFixture.mjs';
 import { retryTurn, writeTurn } from './contextTurn.mjs';
 import { currentFixtureHost } from './fixtureHost.mjs';
+import { withoutWorkers } from './withoutWorkers.mjs';
 
 const projectId = 'decisions';
 export const note = 'Keep the recovery API stable.';
@@ -31,7 +32,7 @@ export const recordPrompt = (root, { threadId, messageId, attemptId, text }) => 
 
 export async function recoveryHost(t, root) {
   const { artifacts, evidence, format, hostApiVersion, effectVersion, reactVersion } =
-    traceDecayRelease('https://fixture.invalid/mf-manifest.json', '/fixture');
+    withoutWorkers(traceDecayRelease('https://fixture.invalid/mf-manifest.json', '/fixture'));
   const collection = { declaration: decisions, schema: Decision, migrations: [] };
   const release = { ...identity, format, hostApiVersion, effectVersion, reactVersion, artifacts: { node: artifacts.node }, evidence,
     contexts: [decisionContext.declaration], projectStorage: [decisions],

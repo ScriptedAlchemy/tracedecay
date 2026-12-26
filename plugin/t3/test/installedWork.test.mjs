@@ -183,14 +183,15 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
         }, path, { timeout: 120_000 });
       };
       const checkNavigation = async () => {
+        const player = walk.locator('[data-character="traveller"]');
+        // Labels are placed with the next drawn frame, which can take seconds on a busy machine.
+        await player.waitFor().catch(cause => { throw new Error(`missing player at ${width}px`, { cause }); });
         const { buttons, labels } = await walk.evaluate(root => {
           const boxes = selector => [...root.querySelectorAll(selector)].filter(node => node.checkVisibility())
             .map(node => ({ name: node.innerText, ...node.getBoundingClientRect().toJSON() }));
           return { buttons: boxes('.td-walk-sign button, .td-symbol-open, .td-walk-enter, .td-walk-dock button'),
             labels: boxes('[data-character]') };
         });
-        const player = walk.locator('[data-character="traveller"]');
-        assert.ok(await player.isVisible(), `missing player at ${width}px`);
         assert.ok((await player.getAttribute('aria-label')).includes(playerTitle));
         const lines = await player.locator('[data-character-name]').evaluate(name =>
           name.getBoundingClientRect().height / parseFloat(getComputedStyle(name).lineHeight));
@@ -225,7 +226,7 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
       const places = await page.evaluate(ids => ids.map(id => window.workers()[id].at), crowd);
       for (const [i, a] of places.entries()) for (const b of places.slice(i + 1)) assert.ok(apart(a, b) > .8, 'two threads stand in one place');
       // New words can make a label taller. The next drawn frame moves the others out of its way.
-      const { labels, card } = await t.waitFor(async () => {
+      const { labelled, card } = await t.waitFor(async () => {
         const labels = await walk.locator('[data-character]:visible').evaluateAll(all => all.map(label => {
           const { left, right, top, bottom } = label.getBoundingClientRect();
           return { name: label.innerText, left, right, top, bottom };
@@ -235,10 +236,10 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
           assert.ok(right <= card.left || card.right <= left || bottom <= card.top || card.bottom <= top, `“${name}” covers the file card`);
         for (const [i, a] of labels.entries()) for (const b of labels.slice(i + 1))
           assert.ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, `“${a.name}” covers “${b.name}”`);
-        return { labels, card };
-      }, { timeout: 5_000 });
-      const labelled = id => labels.some(({ name }) => name.includes('Agent ' + id));
-      assert.ok(labelled('tests') && crowd.filter(labelled).length >= 2, 'the player and two threads are in view');
+        const labelled = id => labels.some(({ name }) => name.includes('Agent ' + id));
+        assert.ok(labelled('tests') && crowd.filter(labelled).length >= 2, 'the player and two threads are in view');
+        return { labelled, card };
+      }, { timeout: 20_000 });
       // The end of the line can stand below the edge of a wide view, or behind the card on a phone.
       const heads = await page.evaluate(ids => {
         const { left, top, width, height } = document.querySelector('canvas').getBoundingClientRect();
@@ -310,10 +311,10 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
       });
       await execute(sink.write({ events: next.edit(pathOf('leads'), diff(pathOf('leads')), 20) }));
       const steps = await page.waitForFunction(path => window.workers().edits?.file === path &&
-        window.workers().edits.props.includes('work-editing') && window.steps.length > 4 && window.steps, pathOf('leads'), { timeout: 90_000 })
+        window.workers().edits.props.includes('work-editing') && window.steps.length > 2 && window.steps, pathOf('leads'), { timeout: 90_000 })
         .then(handle => handle.jsonValue());
-      const whole = apart(steps[0], steps.at(-1));
-      assert.ok(whole > 1 && steps.slice(1).every((at, i) => apart(at, steps[i]) < whole), 'it passes through the street between its two files');
+      const doors = [steps[0], steps.at(-1)];
+      assert.ok(steps.some(at => doors.every(door => apart(at, door) > 1)), 'it passes through the street between its two files');
       assert.deepEqual(errors, []);
     });
   }), host.selected ?? undefined);

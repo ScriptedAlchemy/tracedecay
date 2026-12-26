@@ -11,6 +11,7 @@ import { featurePlugin } from '../src/server.ts';
 import { currentFixtureHost } from './fixtureHost.mjs';
 import { startAttempt } from './summaryExchange.mjs';
 import { generationWorker } from './generationFixture.mjs';
+import { withoutWorkers } from './withoutWorkers.mjs';
 
 const modelSelection = { instanceId: 'fixture', model: 'simulated' };
 const question = 'Fix the failing store test.';
@@ -84,8 +85,8 @@ test('T3 hands off a coding run with counts of its settled work and keeps the se
     const projectId = 'coding-handoff';
     const host = await currentFixtureHost(t, projectId);
     // Use the verified installation when provided. Local runs can register the source without a remote.
-    const { projectWorkers: _declaredWorkers, ...release } = traceDecayRelease(
-      'http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json');
+    const release = withoutWorkers(traceDecayRelease(
+      'http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json'));
     const { projectWorkers: _registeredWorkers, ...source } = featurePlugin;
     const installed = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE && process.env.TRACEDECAY_SUMMARY_SOURCE !== '1';
     const services = installed ? host.selected : host.Domain.layer.pipe(Layer.provideMerge(host.Runtime.layerFromSelection(

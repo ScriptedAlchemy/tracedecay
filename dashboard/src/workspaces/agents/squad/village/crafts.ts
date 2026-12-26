@@ -35,15 +35,16 @@ export function boatDesign(seed: number) {
   return boatDesigns[seed % boatDesigns.length]!;
 }
 
-export function riverboat(parent: T.Object3D, state: BoatState, seed: number, label?: string, design: BoatDesign = 'sloop') {
+export function riverboat(parent: T.Object3D, state: BoatState, seed: number, label?: string, design: BoatDesign = 'sloop',
+  unowned = false) {
   const boat = group(parent);
   const accent = colors[state];
   boat.name = design;
   boatHull(boat, state === 'closed', accent, brush(seed), design === 'sloop');
-  if (design === 'sloop') boatRig(boat, accent, state, label);
+  if (design === 'sloop') boatRig(boat, accent, state, label, unowned);
   else {
     const top = decks[design](boat, accent, state === 'draft' || state === 'closed');
-    pennant(boat, accent, label, top);
+    pennant(boat, accent, label, top, unowned);
   }
   // Finish raw fittings while keeping the materials already assigned by the
   // lantern and barrel helpers, and the hulls' and sails' vertex paint.

@@ -17,12 +17,13 @@ import { ThreadLoom } from './loom/ThreadLoom.tsx';
 import type { ProjectSnapshot } from './loom/project.ts';
 import { ImpactPanel } from './ImpactPanel.tsx';
 import { SummaryPanel } from './SummaryPanel.tsx';
+import { overtaken } from './hostUi.ts';
 import { ProjectNavigation, useProjectsSettling, useProjectTravel } from './ProjectNavigation.tsx';
 import { sourceOwner, squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { createRepositorySelection, projectFolderLabel, repositoryLabels } from './repositorySelection.ts';
 import { boatChecks } from './impact.ts';
-import { identity, openIssues, readSquad } from './schema.ts';
+import { identity, openIssues, openPullRequests, readSquad } from './schema.ts';
 import { backgroundComposerCodec } from './backgroundComposer.ts';
 import { DecisionSearchResult } from './DecisionSearchResult.tsx';
 import { decisionSearchSource } from './decisionSearchSource.ts';
@@ -360,7 +361,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
       const source = {
         origin: { actorId: selected.id, checkoutDigest: owner.checkoutDigest, path, ...(camera && { camera }) },
         failure: open().then(result => {
-          if (result.status === 'completed') return null;
+          if (result.status === 'completed' || overtaken(result)) return null;
           return result.status === 'refused' ? `T3 could not open this file (${result.reason}).` : unavailable;
         }, () => unavailable),
       };
@@ -370,6 +371,8 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
 
   async function openRequest(owner: RequestOwner) {
     if (!currentChoice()) return;
+    // T3 shows another project's request over this world and gives focus back itself.
+    if (owner.projectId !== projectId && projectTravel?.openRequest) return projectTravel.openRequest(owner);
     const request: RequestIntent = { owner, completed: false };
     setReturning(undefined);
     rememberPanelValue(requests, panel, request);
@@ -382,6 +385,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
         : await pageActions?.openRuntimeRequest({ ...resource, projectId });
       const result = action?.status === 'pending' ? await action.result : action;
       if (!result) throw new Error('T3 request navigation is unavailable.');
+      if (overtaken(result)) return;
       if (result.status === 'refused') throw new Error(`T3 declined to open this request (${result.reason}).`);
       if (result.status !== 'completed') throw new Error('T3 could not open this request.');
       if (requests.get(panel) !== request || result.returnFocus === false) return;
@@ -456,16 +460,17 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
     }}>
     {toolbar}
     {!shown && (pageBridge || bridge.canvas || visit?.journey.switched) && <div className="td-crossing" ref={crossing} aria-hidden="true" />}
-    {model && (repositoryChoice.offered.length > 0 || repositoryChoice.withdrawn) &&
+    {model && (repositoryChoice.offered.length > 0 || repositoryChoice.withdrawn || repositoryChoice.worktree) &&
       <div className="td-project-navigation-controls">
-        {repositoryChoice.offered.length > 0 && <label>Repository
+        {(repositoryChoice.offered.length > 0 || repositoryChoice.worktree) && <label>Repository
           <select value={repository ?? ''} onFocus={() => { if (currentChoice()) repositories.refresh(2000); }}
             onChange={event => { if (currentChoice()) repositories.choose(event.currentTarget.value || undefined); }}>
             <option value="">{projectFolderLabel}</option>
+            {repositoryChoice.worktree && <option value={repositoryChoice.worktree.id}>Worktree · {repositoryChoice.worktree.label}</option>}
             {repositoryChoice.offered.map(({ id }) => <option key={id} value={id}>{repositoryNames.get(id)}</option>)}
           </select>
         </label>}
-        {repositoryChoice.withdrawn && <p role="status">That repository is no longer available. Showing the project folder.</p>}
+        {repositoryChoice.withdrawn && <p role="status">That {repositoryChoice.withdrawn} is no longer available. Showing the project folder.</p>}
       </div>}
     {(progress || notice || sourceError) && <p className="td-project-world-notice" role="status">{sourceError || progress || notice}</p>}
     {shown && <SquadView
@@ -493,6 +498,15 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
         // A thread's roster names its checkout. Its readers wait for that, so its streets are read once.
         ...(__TRACEDECAY_HAS_ENGINE__ && { ...(!(arriving && workspace) && worldReaders), startOnFoot: !!projectTravel || !!visit }),
         ...(repository !== undefined && { selectedRepository: repository }),
+        ...(__TRACEDECAY_HAS_ENGINE__ && !refused && { findWorktree: repositories.findWorktree }),
+        ...(repositoryChoice.worktree && { worktree: { id: repositoryChoice.worktree.id, leave: () => repositories.choose(undefined) } }),
+        ...(!refused && { async readPullRequests(signal) {
+          const result = await client.invoke(identity, openPullRequests, {}, {
+            scope: { type: 'project', environmentId, projectId }, signal, deadlineMs: 30000,
+          });
+          if (!result.ok) throw new Error('Open pull requests unavailable');
+          return result.value;
+        } }),
         // The Tools drawer reads this thread's checkout. A path in a chosen repository is not a path there.
         ...(workspace && canInspect && !notice && !model?.coverage.stale && repository === undefined && {
           inspectPath: (path, symbol) => {

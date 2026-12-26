@@ -2,8 +2,9 @@ import type { PluginProjectNavigation, WorkspaceActionResult } from '@t3tools/pl
 import type { ProjectTravel } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { createContext, useCallback, useContext, useMemo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
+import { overtaken, useHostActions } from './hostUi.ts';
 import { mapNotice, noteMap, noticeScope } from './mapNotice.ts';
-import { squadForProject } from './projection.ts';
+import { sourceOwner, squadForProject } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { identity, projectGraph, projectPlaces, projectLand, projectSurvey, readSquad } from './schema.ts';
 import { useProjectMembers, type Destination } from './useProjectMembers.ts';
@@ -145,7 +146,29 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
       return result.value;
     } : undefined, [read, select]);
   const saved = useSyncExternalStore(mapNotice.subscribe, () => mapNotice.get(noticeScope(environmentId, projectId)));
+  const actions = useHostActions();
+  function requireListed(id: string) {
+    if (!navigation?.getSnapshot().some(project => project.projectId === id))
+      throw new Error('This project is no longer available.');
+  }
+  const openSource = actions?.openSource;
   const travel: ProjectTravel | undefined = current ? {
+    ...(openSource && {
+      async openSource(id, actor, path) {
+        requireListed(id);
+        const owner = sourceOwner(actor);
+        if (!owner) throw new Error('This agent has no source in T3.');
+        const result = await openSource({ kind: 'workspace', environmentId, projectId: id, ...owner, path });
+        if (result.status !== 'completed' && !overtaken(result)) throw new Error('T3 could not open this file.');
+      },
+    }),
+    ...(actions && {
+      async openRequest({ environmentId, projectId: id, threadId, requestId }) {
+        requireListed(id);
+        const result = await actions.openRuntimeRequest({ kind: 'runtime-request', environmentId, projectId: id, threadId, requestId });
+        if (result.status !== 'completed' && !overtaken(result)) throw new Error('T3 could not open this request.');
+      },
+    }),
     title: current.label,
     currentId: projectId,
     places,

@@ -51,13 +51,13 @@ async function load() {
       Object.defineProperty(globalThis, key, { value: key === 'window' ? dom.window : dom.window[key], configurable: true });
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     const [{ act, createElement }, { createRoot }, { FeatureClientProvider }, { uiPlugin }, { decisionResultKey },
-      { ProjectNavigation, useProjectTravel }, { useRegionWalk }] = await Promise.all([
+      { ProjectNavigation, useProjectTravel }, { useRegionWalk }, { onSurface }] = await Promise.all([
       import('react'), import('react-dom/client'), import('@t3tools/plugin-api/feature-client'),
       import('../src/client.tsx'), import('../src/decisionSearchSource.ts'), import('../src/ProjectNavigation.tsx'),
-      import('../../../dashboard/src/workspaces/agents/squad/village/RegionWalk.tsx'),
+      import('../../../dashboard/src/workspaces/agents/squad/village/RegionWalk.tsx'), import('./hostSurface.mjs'),
     ]);
     return { act, createElement, createRoot, FeatureClientProvider, uiPlugin, decisionResultKey, dom,
-      ProjectNavigation, useProjectTravel, useRegionWalk };
+      ProjectNavigation, useProjectTravel, useRegionWalk, onSurface };
   })();
   return loaded;
 }
@@ -81,7 +81,7 @@ function destinations(initial = projects, open = async () => ({ status: 'complet
 }
 
 async function mount(t, kind, props, read = async () => forbidden) {
-  const { act, createElement, createRoot, FeatureClientProvider, uiPlugin, dom } = await load();
+  const { act, createElement, createRoot, FeatureClientProvider, uiPlugin, dom, onSurface } = await load();
   const calls = [];
   const client = {
     availability: () => ({ available: false }),
@@ -104,7 +104,7 @@ async function mount(t, kind, props, read = async () => forbidden) {
   const settle = () => act(() => new Promise(done => setTimeout(done, 0)));
   const render = async (next, destination = kind) => {
     const { Component } = uiPlugin.contributions.find(contribution => contribution.kind === destination);
-    await act(() => view.render(createElement(FeatureClientProvider, { client }, createElement(Component, {
+    await act(() => view.render(createElement(FeatureClientProvider, { client }, createElement(onSurface(Component), {
       ...(destination === 'workspace.panel' && { activity, actions }), ...next,
     }))));
     await settle();
@@ -363,7 +363,7 @@ test('restoring the same controller after removal permits a fresh visit and igno
 
 test('a destination replaced under the same ID and title withdraws its streets and rooms before another read',
   { skip, timeout: 30000 }, async t => {
-    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, useRegionWalk } = await load();
+    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, useRegionWalk, onSurface } = await load();
     globalThis.__TRACEDECAY_HAS_ENGINE__ = true;
     t.after(() => { delete globalThis.__TRACEDECAY_HAS_ENGINE__; });
     const entries = [{ path: 'src/index.ts', folder: false, files: 1, changed: 0, extension: '.ts' }];
@@ -396,7 +396,7 @@ test('a destination replaced under the same ID and title withdraws its streets a
     const container = document.createElement('div');
     const view = createRoot(container);
     t.after(() => act(() => view.unmount()));
-    await act(() => view.render(createElement(ProjectNavigation, {
+    await act(() => view.render(createElement(onSurface(ProjectNavigation), {
       environmentId: origin.environmentId, projectId: origin.projectId, navigation: host.navigation,
     }, createElement(Region))));
     const visit = () => act(() => region.enter({ id: 'beta', label: 'Visited', group: origin.environmentId }));
@@ -438,7 +438,7 @@ test('a destination replaced under the same ID and title withdraws its streets a
 
 test('another project’s agents are read in its own scope, bounded, and refused as a denial',
   { skip, timeout: 30000 }, async t => {
-    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel } = await load();
+    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, onSurface } = await load();
     globalThis.__TRACEDECAY_HAS_ENGINE__ = true;
     t.after(() => { delete globalThis.__TRACEDECAY_HAS_ENGINE__; });
     const thread = id => ({ type: 'thread', threadId: id, revision: 'r', watermark: 1, operations: [], requests: [], gaps: [],
@@ -457,7 +457,7 @@ test('another project’s agents are read in its own scope, bounded, and refused
     function Travel() { travel = useProjectTravel(); return null; }
     const view = createRoot(document.createElement('div'));
     t.after(() => act(() => view.unmount()));
-    const render = () => act(() => view.render(createElement(ProjectNavigation, {
+    const render = () => act(() => view.render(createElement(onSurface(ProjectNavigation), {
       environmentId: origin.environmentId, projectId: origin.projectId, navigation: host.navigation,
     }, createElement(Travel))));
     await render();
@@ -597,3 +597,32 @@ test('the project page restores the lead request once when the host confirms foc
     await changed.settle();
     assert.match(changed.container.querySelector('[aria-label="Selected agent"]').textContent, /Reviewer/);
   });
+
+test('an open that a later one overtakes is not a failure, and a refused one is', { skip, timeout: 30000 }, async t => {
+  const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, onSurface } = await load();
+  const host = destinations();
+  let reply;
+  const calls = [];
+  const actions = Object.fromEntries(['openSource', 'openRuntimeRequest'].map(name =>
+    [name, async request => { calls.push([name, request.projectId]); return reply; }]));
+  let travel;
+  function Travel() { travel = useProjectTravel(); return null; }
+  const view = createRoot(document.createElement('div'));
+  t.after(() => act(() => view.unmount()));
+  await act(() => view.render(createElement(onSurface(ProjectNavigation), { environmentId: 'environment', projectId: 'alpha',
+    navigation: host.navigation, scope: origin, actions }, createElement(Travel))));
+  // An older host has no action hook, and its world keeps the visit to the other project.
+  if (!('usePluginActions' in await import('@t3tools/plugin-api/ui'))) return assert.equal(travel.openSource, undefined);
+  const owner = { environmentId: 'environment', projectId: 'beta', threadId: 'worker', requestId: 'r1' };
+  const actor = { id: JSON.stringify(['thread', 'worker']), checkout: { id: 'tree', digest: 'a'.repeat(64) } };
+  for (const open of [() => travel.openRequest(owner), () => travel.openSource('beta', actor, 'src/main.ts')]) {
+    reply = { status: 'refused', reason: 'inactive' };
+    await open();
+    reply = { status: 'refused', reason: 'unavailable' };
+    await assert.rejects(open(), /T3 could not open/);
+  }
+  host.update([{ projectId: 'alpha', label: 'Alpha' }]);
+  const before = calls.length;
+  await assert.rejects(travel.openRequest(owner), /no longer available/);
+  assert.equal(calls.length, before, 'A withdrawn project is never asked');
+});

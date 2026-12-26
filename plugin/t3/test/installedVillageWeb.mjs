@@ -1,6 +1,7 @@
 import '~/i18n/initializeI18n';
 import { createHashHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useLocation } from '@tanstack/react-router';
 import { scopedThreadKey, scopeThreadRef } from '@t3tools/client-runtime/environment';
+import { onSurface } from './hostSurface.mjs';
 import { FeatureClientProvider } from '@t3tools/plugin-api/feature-client';
 import { createActivityController } from '@t3tools/plugin-api/ui';
 import { derivePluginActivity, resolveWorkspaceRuntimeRequest } from '@t3tools/client-runtime/state/plugin-activity';
@@ -152,7 +153,7 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
             : access.invoke(identity, operation, input, options),
       };
       return h(Fragment, null,
-        h(FeatureClientProvider, { client: scoped }, h(page.Component, { scope, actions })),
+        h(FeatureClientProvider, { client: scoped }, h(onSurface(page.Component), { scope, actions })),
         h(WorkspaceSourceDialog, { host: visit }));
     }
     window.connection = { environmentId };
@@ -215,7 +216,7 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
     const signals = useOperatorPresenceSnapshot(window, threadRef, projectId,
       enabled ? workspaceRuntimeRequestGeneration(config, scope, entry) : null);
     return h(Fragment, null,
-      h(FeatureClientProvider, { client }, h(Component, {
+      h(FeatureClientProvider, { client }, h(onSurface(Component), {
         ...props, operatorActivity: signals.activity, operatorPresence: signals.value,
       })),
       sourceDialog());
