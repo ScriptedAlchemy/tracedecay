@@ -173,7 +173,7 @@ export const searchProjectSummaries = defineFeatureOperation({
   error: Schema.Never,
 });
 
-export const maxOriginalText = 16_000;
+const maxOriginalText = 16_000;
 const position = { source: Schema.Int.check(Schema.isGreaterThan(0)), offset: Count };
 const page = {
   source: Schema.optionalKey(position.source), offset: Schema.optionalKey(Count),

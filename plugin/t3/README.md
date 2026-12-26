@@ -274,6 +274,8 @@ They need a T3 with project model lists for plugins (`FeatureServiceInvocation.g
 
 Open **Settings → Plugins → TraceDecay → Conversation summaries** and select one project at the top of Settings. Choose a model from T3’s list and a limit for requests per hour, then select **Turn on summaries**. This uses the quota of the model you choose. There is no default model, and no other model is used in its place. T3 also has its own switch and daily limit for a plugin’s model calls, under **Model use** on the same page. That switch must be on too.
 
+A choice is tied to the provider’s account and settings. If they change, T3 no longer accepts the saved choice, and the settings ask you to choose again. For a Claude instance with a custom endpoint, set `T3CODE_CLAUDE_PIN_ROUTE=1` in its environment next to the endpoint and token. Without it, T3 cannot recognize the instance after a restart, and you have to choose the model again each time.
+
 After each finished turn, one task chooses the messages and a second one sends the request, so the model gets nearly all of the 30 seconds that T3 allows a task. A request carries at most 8,000 bytes: the message that started the turn, the final answer, and the newest messages between them that fit. Messages from agents, the command line and schedules count like yours, and the model is told that no person typed them. The model is asked for up to four short statements. At 30 tokens a second they take about 12 seconds, which leaves time for a slow start. Only text is sent. Tool calls, their output, reasoning and attachments stay in T3.
 
 | What happens | What TraceDecay does |

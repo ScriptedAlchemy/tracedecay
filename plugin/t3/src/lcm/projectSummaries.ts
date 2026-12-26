@@ -152,30 +152,30 @@ const prepareTurn = defineFeatureTask({
   ...prepareProjectSummary, error: taskErrors,
   payload: Schema.Struct({ ...FeatureFinalizationInput.fields, earlier: Schema.optionalKey(Schema.Literal(true)) }),
   run: ({ runId, completedAt, earlier }) => whileOn(settings => inTurn(runId, Effect.fn('TraceDecay.prepareProjectSummary')(function* (state) {
-  const { claim } = yield* FeatureTaskContext;
-  const id = summaryId(claim.scope, runId);
-  const { optIn, modelSelection } = settings;
-  const workspace = yield* workspaceFor(claim.scope);
-  const run = yield* readSummaryRun(workspace, runId);
-  if (run.status !== 'completed' || run.completedAt === null || DateTime.toEpochMillis(run.completedAt) !== Date.parse(completedAt) ||
-      (!earlier && DateTime.toEpochMillis(run.requestedAt) < Date.parse(settings.since))) return plan(state);
-  const evidence = yield* readRunSources(workspace, run).pipe(
-    Effect.catchIf(({ reason }) => ['invalid-input', 'not-found', 'internal'].includes(reason), () => Effect.succeed(null)));
-  const selected = evidence && selectSummarySources(evidence, maxInputBytes);
-  if (!selected) return plan(state);
-  const [first, ...rest] = selected;
-  const record = { status: 'prepared', threadId: claim.scope.threadId, runId, ordinal: run.ordinal,
-    completedAt: DateTime.formatIso(run.completedAt), optIn, modelSelection,
-    sources: [first.citation, ...rest.map(source => source.citation)] } as const satisfies Record;
-  let ready = false;
-  yield* commit(id, taskKey('prepare-', claim.taskId, claim.attempt), ({ record: saved }) => {
-    ready = saved?.status === 'prepared' && saved.optIn === optIn;
-    // A finished turn is never paid for twice. Asking for earlier turns tries a skipped one again.
-    if (ready || saved?.status === 'published' || (saved?.status === 'skipped' && !earlier)) return undefined;
-    ready = true;
-    return { record };
-  });
-  return ready ? plan({ waiting: [...others(state, id), id].slice(-maxWaiting) }, [writeJob(id, claim.taskId)]) : plan(state);
+    const { claim } = yield* FeatureTaskContext;
+    const id = summaryId(claim.scope, runId);
+    const { optIn, modelSelection } = settings;
+    const workspace = yield* workspaceFor(claim.scope);
+    const run = yield* readSummaryRun(workspace, runId);
+    if (run.status !== 'completed' || run.completedAt === null || DateTime.toEpochMillis(run.completedAt) !== Date.parse(completedAt) ||
+        (!earlier && DateTime.toEpochMillis(run.requestedAt) < Date.parse(settings.since))) return plan(state);
+    const evidence = yield* readRunSources(workspace, run).pipe(
+      Effect.catchIf(({ reason }) => ['invalid-input', 'not-found', 'internal'].includes(reason), () => Effect.succeed(null)));
+    const selected = evidence && selectSummarySources(evidence, maxInputBytes);
+    if (!selected) return plan(state);
+    const [first, ...rest] = selected;
+    const record = { status: 'prepared', threadId: claim.scope.threadId, runId, ordinal: run.ordinal,
+      completedAt: DateTime.formatIso(run.completedAt), optIn, modelSelection,
+      sources: [first.citation, ...rest.map(source => source.citation)] } as const satisfies Record;
+    let ready = false;
+    yield* commit(id, taskKey('prepare-', claim.taskId, claim.attempt), ({ record: saved }) => {
+      ready = saved?.status === 'prepared' && saved.optIn === optIn;
+      // A finished turn is never paid for twice. Asking for earlier turns tries a skipped one again.
+      if (ready || saved?.status === 'published' || (saved?.status === 'skipped' && !earlier)) return undefined;
+      ready = true;
+      return { record };
+    });
+    return ready ? plan({ waiting: [...others(state, id), id].slice(-maxWaiting) }, [writeJob(id, claim.taskId)]) : plan(state);
   }))),
 });
 
