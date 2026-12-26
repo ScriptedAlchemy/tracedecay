@@ -502,6 +502,18 @@ a disposable checkout with an unborn HEAD. It uses the native addon and runs
 independently of the fork. The original comparison also ran the fork's
 `apps/server/src/project/knowledge/codeIntelligenceWorker.ts` on a committed fixture.
 
+The [packaged comparison](test/release/portableParity.test.ts) runs the
+[same assertions](test/callRemoval.ts) through T3 and a standalone MCP
+session on one committed checkout. Both readers stay open while the fixture
+replaces a call with an expression of equal byte length. Freshness must report
+the previous generation as stale. The next search must advance it once.
+The import survives, while the caller and the route to the test disappear.
+MCP marks an ambiguous selection as a tool error and returns both candidates.
+
+The fixture owns the edit. The readers leave HEAD and every source byte as
+the fixture wrote them. The [retired source editor](OWNERSHIP.md#retired-entry-points)
+and its journal are outside the read API.
+
 ## Other languages and bounded answers
 
 The same call-removal exercise also ran against the fork with JavaScript,
