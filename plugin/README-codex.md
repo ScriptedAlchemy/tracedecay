@@ -7,8 +7,8 @@ The command `tracedecay . --mcp` exposes the standalone code queries with their 
 ## Check capture after an install or update
 
 If you used the Rust CLI through beta.141, follow the [upgrade steps](../docs/USER-GUIDE.md#upgrade-from-the-rust-application)
-first. A command such as `tracedecay hook-codex-user-prompt-submit` belongs to
-the old registration. Remove it in the host and register the current plugin.
+first. If `/hooks` lists the old `hook-codex-user-prompt-submit` subcommand,
+remove that registration in Codex and register the current plugin.
 The current hooks run `tracedecay . --hook codex` and need a new history file
 and a session grant.
 
