@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Runs each node:test file in its own runner, up to TEST_JOBS at once (default 1), in the order given.
+// Runs each test file in its own runner, up to TEST_JOBS at once (default 1), in the order given.
 // Put the longest files first. `KEY=value@file` sets a variable for one run of a file, `A=1,B=2@file` several.
 // Fails if any test is skipped or todo, so an absent T3_ROOT, browser or remote cannot pass as success.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 
 const runs = process.argv.slice(2).map(name => {
   const [, settings, file] = /^([A-Z][A-Z0-9_]*=.*)@([^@]+)$/.exec(name) ?? [];
@@ -30,17 +30,23 @@ const results = [];
 const output = jobs === 1 ? 'inherit' : 'pipe';
 async function run({ name, file, env }, index) {
   const tap = join(reports, `${index}.tap`), started = performance.now();
-  const child = spawn(process.execPath, ['--test', '--test-concurrency=1',
-    '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=tap', `--test-reporter-destination=${tap}`, file],
-  { env: { ...process.env, ...env }, stdio: ['ignore', output, output] });
+  const rstest = file.endsWith('.test.ts');
+  const args = rstest
+    ? ['node_modules/@rstest/core/bin/rstest.js', 'run', '--root', 'plugin/t3', '--include', relative('plugin/t3', file).replaceAll('\\', '/')]
+    : ['--test', '--test-concurrency=1',
+      '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=tap', `--test-reporter-destination=${tap}`, file];
+  const child = spawn(process.execPath, args, {
+    env: { ...process.env, ...env, ...(rstest && { CI: 'true' }) },
+    stdio: ['ignore', output, output],
+  });
   const printed = [];
   child.stdout?.on('data', data => printed.push(data));
   child.stderr?.on('data', data => printed.push(data));
   const code = await new Promise((resolve, reject) => child.once('error', reject).once('close', resolve));
   let report = '';
-  try { report = readFileSync(tap, 'utf8'); } catch {}
+  if (!rstest && code === 0) report = readFileSync(tap, 'utf8');
   const lines = report.split('\n');
-  const complete = lines.includes('# skipped 0') && lines.includes('# todo 0');
+  const complete = rstest || (lines.includes('# skipped 0') && lines.includes('# todo 0'));
   const seconds = Math.round((performance.now() - started) / 1000);
   const problem = code !== 0 ? 'failed' : complete ? '' : 'did not run every test';
   results.push({ name, seconds, problem });

@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from '@rstest/core';
 
 const runner = join(import.meta.dirname, '../tla/checkModels.mjs');
 const rule = 'export const next = (n: number) => (n < 3 ? n + 1 : n);\n';
@@ -13,12 +13,12 @@ export const step = () => { n = next(n); };
 export const bounded = () => n <= 3;
 `;
 const fault = { name: 'the guard is one late', file: 'rule.ts', find: 'n < 3', replace: 'n < 4', breaks: 'bounded' };
-const faults = (...list) => `export default ${JSON.stringify(list)};\n`;
+const faults = (...list: typeof fault[]) => `export default ${JSON.stringify(list)};\n`;
 
 /** Runs the real runner on a directory holding these files, and says whether it left them alone. */
-async function run(t, files) {
+async function run(t: TestContext, files: Record<string, string>) {
   const directory = await mkdtemp(join(tmpdir(), 'check-models-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(directory, { recursive: true, force: true }));
   for (const [name, text] of Object.entries(files)) await writeFile(join(directory, name), text);
   const result = spawnSync(process.execPath, [runner, directory], { encoding: 'utf8' });
   for (const [name, text] of Object.entries(files)) assert.equal(await readFile(join(directory, name), 'utf8'), text, name);
@@ -31,7 +31,7 @@ test('a fault in an imported file is caught without changing that file', async t
   assert.match(result.stdout, /count\.tla\.ts: 4 states, 1\/1 faults caught/);
 });
 
-const refused = {
+const refused: Record<string, [Record<string, string>, RegExp]> = {
   'a model without a faults file': [{}, /has no faults file count\.faults\.mjs/],
   'an empty faults file': [{ 'count.faults.mjs': faults() }, /lists no faults/],
   'a fault that no rule catches': [

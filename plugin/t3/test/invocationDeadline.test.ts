@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from '@rstest/core';
 import * as Deferred from 'effect/Deferred';
 import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
@@ -11,14 +11,14 @@ import {
   layerInvocationDeadline,
 } from '../src/core/deadline.ts';
 
-function run(budget, program) {
+function run<E>(budget: number, program: Effect.Effect<void, E, InvocationDeadline>) {
   return Effect.runPromise(program.pipe(
     Effect.provide(layerInvocationDeadline(budget)),
     Effect.provide(TestClock.layer()),
   ));
 }
 
-function assertDeadline(error, stage, budgetMs, elapsedMs) {
+function assertDeadline(error: unknown, stage: string, budgetMs: number, elapsedMs: number) {
   assert.ok(error instanceof DeadlineExceeded);
   assert.deepEqual(deadlineState(error), { state: 'deadline-exceeded', stage, budgetMs, elapsedMs });
 }
@@ -44,7 +44,7 @@ test('an exhausted budget refuses to start a stage', () => run(100, Effect.gen(f
 
 test('deadline interruption waits for scoped resource cleanup', () => run(100, Effect.gen(function* () {
   const deadline = yield* InvocationDeadline;
-  const events = [];
+  const events: string[] = [];
   const started = yield* Deferred.make();
   const resource = Effect.acquireRelease(
     Effect.sync(() => events.push('open')),

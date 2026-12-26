@@ -8,10 +8,11 @@
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
     "noEmit": true,
+    "allowJs": true,
     "skipLibCheck": true,
     "resolveJsonModule": true,
     "allowImportingTsExtensions": true,
     "types": ["node", "react"]
   },
-  "include": ["src", "*.config.ts"]
+  "include": ["src", "*.config.ts", "test/*.test.ts"]
 }
