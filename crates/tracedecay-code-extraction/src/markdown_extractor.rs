@@ -640,12 +640,7 @@ impl crate::LanguageExtractor for MarkdownExtractor {
     /// Links need the inline grammar's second parse, which only the
     /// extractor-owned parse performs, so the own-parser path stays distinct
     /// from the supplied-tree path.
-    fn extract_document(
-        &self,
-        file_path: &str,
-        source: &str,
-        _clone_bodies: bool,
-    ) -> crate::ExtractionArtifactV1 {
+    fn extract_artifact(&self, file_path: &str, source: &str) -> crate::ExtractionArtifactV1 {
         crate::observe::measure_extract_file(|| {
             crate::ExtractionArtifactV1::from_result(Self::extract_markdown(file_path, source))
         })

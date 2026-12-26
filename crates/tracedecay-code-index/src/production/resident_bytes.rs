@@ -897,18 +897,6 @@ pub(super) fn file_bytes(file: &FileGenerationArtifactsV1) -> usize {
             .capacity()
             .saturating_add(artifacts.symbols.capacity()),
     );
-    let clone_bytes = artifacts.clone_bodies.iter().fold(
-        artifacts
-            .clone_bodies
-            .capacity()
-            .saturating_mul(size_of::<crate::clones::CodeIndexCloneBodyV1>()),
-        |bytes, body| {
-            bytes
-                .saturating_add(ARC_HEADER_BYTES)
-                .saturating_add(size_of::<crate::clones::CloneBodyPayloadV1>())
-                .saturating_add(body.retained_owned_bytes())
-        },
-    );
     let schema_bytes = artifacts.schema_evidence.as_ref().map_or(0, |evidence| {
         evidence.logical_path.capacity().saturating_add(
             evidence
@@ -937,7 +925,6 @@ pub(super) fn file_bytes(file: &FileGenerationArtifactsV1) -> usize {
             artifacts.imports.capacity(),
             import_heap_bytes,
         ))
-        .saturating_add(clone_bytes)
         .saturating_add(schema_bytes)
         .saturating_add(vec_bytes(
             &artifacts.unresolved_references,

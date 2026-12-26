@@ -14,7 +14,6 @@ use tracedecay_domain::{
 };
 
 use super::{ChunkingFailureV1, CodeFileChunksV1, canonical_edge_key, symbol_occurrence_id};
-use crate::clones::CodeIndexCloneBodyV1;
 use crate::extract::ExtractionBatchV1;
 use crate::extract::parser_import_rows_digest;
 use crate::lineage::LineageSymbolRecordV1;
@@ -211,7 +210,6 @@ pub struct CodeFileIndexArtifactsV1 {
     pub edges: Vec<CanonicalRelationEdgeV1>,
     pub edge_abstentions: Vec<CodeIndexEdgeAbstentionV1>,
     pub imports: Vec<CodeIndexImportEvidenceV1>,
-    pub clone_bodies: Vec<CodeIndexCloneBodyV1>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schema_evidence: Option<ExtractedSchemaEvidenceV1>,
     /// References this file could not bind locally, canonically ordered.
@@ -290,7 +288,6 @@ impl CodeFileIndexArtifactsV1 {
         edges: Vec<CanonicalRelationEdgeV1>,
         edge_abstentions: Vec<CodeIndexEdgeAbstentionV1>,
         unresolved_references: Vec<CodeIndexUnresolvedReferenceV1>,
-        clone_bodies: Vec<CodeIndexCloneBodyV1>,
         callable_arities: Vec<CodeIndexCallableArityV1>,
         go_method_sets: Vec<CodeIndexGoMethodSetRowV1>,
         typescript_types: Vec<CodeIndexTypeScriptTypeRowV1>,
@@ -310,7 +307,6 @@ impl CodeFileIndexArtifactsV1 {
             edges,
             edge_abstentions,
             imports,
-            clone_bodies,
             artifact.schema_evidence.clone(),
             unresolved_references,
             callable_arities,
@@ -328,7 +324,6 @@ impl CodeFileIndexArtifactsV1 {
         edges: Vec<CanonicalRelationEdgeV1>,
         edge_abstentions: Vec<CodeIndexEdgeAbstentionV1>,
         mut imports: Vec<CodeIndexImportEvidenceV1>,
-        mut clone_bodies: Vec<CodeIndexCloneBodyV1>,
         mut schema_evidence: Option<ExtractedSchemaEvidenceV1>,
         mut unresolved_references: Vec<CodeIndexUnresolvedReferenceV1>,
         mut callable_arities: Vec<CodeIndexCallableArityV1>,
@@ -336,11 +331,6 @@ impl CodeFileIndexArtifactsV1 {
         mut typescript_types: Vec<CodeIndexTypeScriptTypeRowV1>,
     ) -> Result<Self, ChunkingFailureV1> {
         imports.sort_by(canonical_import_order);
-        clone_bodies.sort_by(|left, right| {
-            left.occurrence
-                .symbol_occurrence_id
-                .cmp(&right.occurrence.symbol_occurrence_id)
-        });
         if let Some(evidence) = &mut schema_evidence {
             evidence.issues.sort();
             evidence.issues.dedup();
@@ -359,16 +349,13 @@ impl CodeFileIndexArtifactsV1 {
             edges,
             edge_abstentions,
             imports,
-            clone_bodies,
             schema_evidence,
             unresolved_references,
             callable_arities,
             go_method_sets,
             typescript_types,
         };
-        // Every payload was just derived from its tokens or reused under a
-        // key covering every digest input; re-deriving them proves nothing.
-        artifacts.validate_reusing_clone_payloads()?;
+        artifacts.validate()?;
         Ok(artifacts)
     }
 
@@ -377,20 +364,8 @@ impl CodeFileIndexArtifactsV1 {
     /// the persisted extraction batch through
     /// `Self::validate_generation_import_authority`.
     pub fn validate(&self) -> Result<(), ChunkingFailureV1> {
-        self.validate_with_clone_payloads(true)
-    }
-
-    fn validate_reusing_clone_payloads(&self) -> Result<(), ChunkingFailureV1> {
-        self.validate_with_clone_payloads(false)
-    }
-
-    fn validate_with_clone_payloads(
-        &self,
-        validate_clone_payloads: bool,
-    ) -> Result<(), ChunkingFailureV1> {
         self.chunks.validate()?;
         self.validate_imports()?;
-        self.validate_clone_bodies(validate_clone_payloads)?;
         self.validate_schema_evidence()?;
         if self
             .symbols
@@ -474,97 +449,6 @@ impl CodeFileIndexArtifactsV1 {
                     crate::noncanonical::NonCanonicalReasonCodeV1::UnresolvedReferencesUnordered,
                 ),
             ));
-        }
-        Ok(())
-    }
-
-    fn validate_clone_bodies(&self, validate_payloads: bool) -> Result<(), ChunkingFailureV1> {
-        let occurrences = self
-            .symbols
-            .iter()
-            .map(|symbol| &symbol.occurrence)
-            .collect::<std::collections::BTreeSet<_>>();
-        if let Some(pair) = self.clone_bodies.windows(2).find(|pair| {
-            pair[0].occurrence.symbol_occurrence_id >= pair[1].occurrence.symbol_occurrence_id
-        }) {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::CloneBodyOccurrenceOrder,
-                )
-                .with(
-                    crate::noncanonical::NonCanonicalDetailKeyV1::File,
-                    pair[0].occurrence.path.clone(),
-                )
-                .with(
-                    crate::noncanonical::NonCanonicalDetailKeyV1::FileOccurrenceId,
-                    self.chunks.document.file_occurrence_id.as_str(),
-                )
-                .with(
-                    crate::noncanonical::NonCanonicalDetailKeyV1::LeftPayloadDigest,
-                    pair[0].occurrence.payload_digest.as_str(),
-                )
-                .with(
-                    crate::noncanonical::NonCanonicalDetailKeyV1::LeftSymbolOccurrenceId,
-                    pair[0].occurrence.symbol_occurrence_id.as_str(),
-                )
-                .with(
-                    crate::noncanonical::NonCanonicalDetailKeyV1::LeftBound,
-                    occurrences
-                        .contains(&pair[0].occurrence.symbol_occurrence_id)
-                        .to_string(),
-                )
-                .with(
-                    crate::noncanonical::NonCanonicalDetailKeyV1::RightPayloadDigest,
-                    pair[1].occurrence.payload_digest.as_str(),
-                )
-                .with(
-                    crate::noncanonical::NonCanonicalDetailKeyV1::RightSymbolOccurrenceId,
-                    pair[1].occurrence.symbol_occurrence_id.as_str(),
-                )
-                .with(
-                    crate::noncanonical::NonCanonicalDetailKeyV1::RightBound,
-                    occurrences
-                        .contains(&pair[1].occurrence.symbol_occurrence_id)
-                        .to_string(),
-                ),
-            ));
-        }
-        for body in &self.clone_bodies {
-            if body.occurrence.path.is_empty() {
-                return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                    crate::noncanonical::NonCanonicalCauseV1::new(
-                        crate::noncanonical::NonCanonicalReasonCodeV1::CloneBodyEmptyPath,
-                    ),
-                ));
-            }
-            if body.occurrence.body_span.is_empty() {
-                return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                    crate::noncanonical::NonCanonicalCauseV1::new(
-                        crate::noncanonical::NonCanonicalReasonCodeV1::CloneBodyEmptySpan,
-                    ),
-                ));
-            }
-            if body.occurrence.payload_digest != body.payload.payload_digest {
-                return Err(ChunkingFailureV1::NonCanonicalIdentity(crate::noncanonical::NonCanonicalCauseV1::new(crate::noncanonical::NonCanonicalReasonCodeV1::CloneBodyPayloadDigestMismatch)));
-            }
-            if validate_payloads && let Err(detail) = body.payload.validate() {
-                return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                    crate::noncanonical::NonCanonicalCauseV1::new(
-                        crate::noncanonical::NonCanonicalReasonCodeV1::CloneBodyPayloadNotCanonical,
-                    )
-                    .with(
-                        crate::noncanonical::NonCanonicalDetailKeyV1::Detail,
-                        detail.to_string(),
-                    ),
-                ));
-            }
-            if !occurrences.contains(&body.occurrence.symbol_occurrence_id) {
-                return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                    crate::noncanonical::NonCanonicalCauseV1::new(
-                        crate::noncanonical::NonCanonicalReasonCodeV1::CloneBodyMissingSymbol,
-                    ),
-                ));
-            }
         }
         Ok(())
     }
@@ -703,25 +587,12 @@ impl CodeFileIndexArtifactsV1 {
         Ok(())
     }
 
-    pub(crate) fn rematerialize_for_generation_reusing_clone_payloads(
+    pub(crate) fn rematerialize_for_generation(
         &self,
         generation_id: CodeGenerationId,
         file_occurrence_id: FileOccurrenceId,
     ) -> Result<Self, ChunkingFailureV1> {
-        self.rematerialize_for_generation_inner(generation_id, file_occurrence_id, false)
-    }
-
-    fn rematerialize_for_generation_inner(
-        &self,
-        generation_id: CodeGenerationId,
-        file_occurrence_id: FileOccurrenceId,
-        validate_clone_payloads: bool,
-    ) -> Result<Self, ChunkingFailureV1> {
-        if validate_clone_payloads {
-            self.validate()?;
-        } else {
-            self.validate_reusing_clone_payloads()?;
-        }
+        self.validate()?;
         let mut occurrences = BTreeMap::new();
         for symbol in &self.symbols {
             occurrences.insert(
@@ -776,35 +647,19 @@ impl CodeFileIndexArtifactsV1 {
             row.occurrence = rematerialized_occurrence(&occurrences, &row.occurrence)?;
         }
         typescript_types.sort();
-        let mut clone_bodies = self.clone_bodies.clone();
-        for body in &mut clone_bodies {
-            body.occurrence.source_generation = generation_id.clone();
-            body.occurrence.symbol_occurrence_id =
-                rematerialized_occurrence(&occurrences, &body.occurrence.symbol_occurrence_id)?;
-        }
-        clone_bodies.sort_by(|left, right| {
-            left.occurrence
-                .symbol_occurrence_id
-                .cmp(&right.occurrence.symbol_occurrence_id)
-        });
         let result = Self {
             chunks,
             symbols,
             edges,
             edge_abstentions: self.edge_abstentions.clone(),
             imports,
-            clone_bodies,
             schema_evidence: self.schema_evidence.clone(),
             unresolved_references,
             callable_arities,
             go_method_sets,
             typescript_types,
         };
-        if validate_clone_payloads {
-            result.validate()?;
-        } else {
-            result.validate_reusing_clone_payloads()?;
-        }
+        result.validate()?;
         Ok(result)
     }
 }

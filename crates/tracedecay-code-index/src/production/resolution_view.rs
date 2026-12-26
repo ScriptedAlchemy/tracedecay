@@ -188,7 +188,7 @@ pub(super) fn reserve_resolution_set<T: Eq + Hash>(
 }
 
 /// The binding facts a resolution pass may retain after dropping a file page.
-/// No source text, chunk, exact-authority, or clone payload is retained here.
+/// No source text, chunk or exact authority is retained here.
 #[derive(Clone)]
 pub(super) struct CompactFileResolutionV1 {
     logical_path: String,
@@ -1049,7 +1049,6 @@ mod allocation_tests {
                 descriptor,
                 file_occurrence_id: &row.file_occurrence_id,
                 generation_id: &parent.manifest().generation_id,
-                snapshot_digest: &parent.manifest().snapshot_digest,
                 construction_operation: operation,
             },
         );
@@ -1069,7 +1068,6 @@ mod allocation_tests {
                 descriptor,
                 file_occurrence_id: &row.file_occurrence_id,
                 generation_id: &parent.manifest().generation_id,
-                snapshot_digest: &parent.manifest().snapshot_digest,
                 construction_operation: denied.begin_operation(),
             },
         );

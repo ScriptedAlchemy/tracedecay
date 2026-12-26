@@ -36,7 +36,6 @@ use super::{
         CodeIndexImportEvidenceV1, CodeIndexUnresolvedReferenceV1, DeterministicCodeChunker,
         ExactExtractionAuthorityV1, content_digest,
     },
-    clones::{ClonePayloadBuildStatsV1, CodeIndexCloneBodyV1},
     extract::{ExtractionCancellation, TreeSitterExtractor, rebind_extraction_batch},
     generations::{GenerationPlanner, GenerationPlanningErrorV1, placeholder_digest},
     incremental::{ChunkIncrementErrorV1, GenerationChunkManifestV1},
@@ -62,7 +61,6 @@ use super::{
 };
 
 mod canonical_json;
-mod clone_rows;
 mod file_evidence_rows;
 mod go_satisfaction;
 mod helpers;
@@ -1022,8 +1020,6 @@ where
 pub struct PhysicalCodeArtifactPoolStatsV1 {
     pub inserted: u64,
     pub reused: u64,
-    pub clone_payloads_reused: u64,
-    pub clone_payloads_computed: u64,
     /// Artifact allocations still owned by a published or staged generation.
     /// The physical pool indexes these allocations weakly and never extends
     /// their lifetime.
@@ -1036,8 +1032,6 @@ struct PhysicalCodeArtifactPoolStateV1 {
     insertion_order: VecDeque<ManifestDigest>,
     inserted: u64,
     reused: u64,
-    clone_payloads_reused: u64,
-    clone_payloads_computed: u64,
 }
 
 /// Registry-scoped physical parse/chunk artifact pool. The key binds every
@@ -1128,15 +1122,6 @@ impl SharedPhysicalCodeArtifactPoolV1 {
         insertion_order.retain(|key| artifacts.contains_key(key));
     }
 
-    fn record_clone_payloads(&self, reused: u64, computed: u64) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.clone_payloads_reused = state.clone_payloads_reused.saturating_add(reused);
-        state.clone_payloads_computed = state.clone_payloads_computed.saturating_add(computed);
-    }
-
     pub fn stats(&self) -> PhysicalCodeArtifactPoolStatsV1 {
         let state = self
             .state
@@ -1145,8 +1130,6 @@ impl SharedPhysicalCodeArtifactPoolV1 {
         PhysicalCodeArtifactPoolStatsV1 {
             inserted: state.inserted,
             reused: state.reused,
-            clone_payloads_reused: state.clone_payloads_reused,
-            clone_payloads_computed: state.clone_payloads_computed,
             resident: u64::try_from(
                 state
                     .artifacts
@@ -1170,19 +1153,10 @@ impl FileGenerationArtifactsV1 {
             if &self.extraction.extractor_revision != extractor_revision {
                 return Err(ChunkingFailureV1::GenerationMismatch);
             }
-            let mut artifacts = self
-                .artifacts
-                .rematerialize_for_generation_reusing_clone_payloads(
-                    target.generation_id.clone(),
-                    target.file.file_occurrence_id.clone(),
-                )?;
-            for body in &mut artifacts.clone_bodies {
-                body.occurrence.project_id = file.authority().project_id.clone();
-                body.occurrence.repository_id = file.authority().repository_id.clone();
-                body.occurrence.worktree_id = None;
-                body.occurrence.snapshot_digest = target.snapshot_digest.clone();
-                body.occurrence.path = file.authority().logical_path.clone();
-            }
+            let artifacts = self.artifacts.rematerialize_for_generation(
+                target.generation_id.clone(),
+                target.file.file_occurrence_id.clone(),
+            )?;
             let exact_authority = self
                 .exact_authority
                 .rematerialize_for_generation(&self.artifacts.chunks, &artifacts.chunks)?;
@@ -1505,10 +1479,9 @@ impl CodeIndexPublishedGenerationV1 {
     /// Bytes this decoded generation holds: the decode itself plus the test
     /// attribution once built. The decode is summed from the lengths of its
     /// own allocations (every chunk's text, terms, subtokens and identifiers,
-    /// every clone body's token streams, every symbol, edge and per-file
-    /// record); containers count their element slots. Allocator headers and
-    /// spare capacity are not visible here, so this is a floor of the true
-    /// resident cost, never an extrapolation above it.
+    /// every symbol, edge and per-file record). Containers count their element
+    /// slots. The estimate excludes allocator headers and spare capacity, so
+    /// it provides a lower bound on resident memory.
     #[must_use]
     pub fn retained_bytes(&self) -> u64 {
         let decode = *self
@@ -2178,7 +2151,6 @@ pub struct CodeIndexProductionOwnerV1<P: CodeIndexAtomicPublicationPort> {
     reconstruction_requirement: Option<ResidentMemoryReconstructionDemandV1>,
     physical_artifacts: SharedPhysicalCodeArtifactPoolV1,
     retained_parses: SharedRetainedParsePool,
-    clone_bodies: bool,
 }
 
 impl<P> CodeIndexProductionOwnerV1<P>
@@ -2197,7 +2169,6 @@ where
             reconstruction_requirement: None,
             physical_artifacts: SharedPhysicalCodeArtifactPoolV1::default(),
             retained_parses: SharedRetainedParsePool::default(),
-            clone_bodies: true,
         })
     }
 
@@ -2206,15 +2177,6 @@ where
         physical_artifacts: SharedPhysicalCodeArtifactPoolV1,
     ) -> Self {
         self.physical_artifacts = physical_artifacts;
-        self
-    }
-
-    /// Build without clone fingerprints, for a reader that only follows the
-    /// graph. They take a third of a build. Never mix the two in one store:
-    /// an unchanged file carries whatever its first build recorded.
-    #[must_use]
-    pub fn without_clone_bodies(mut self) -> Self {
-        self.clone_bodies = false;
         self
     }
 
@@ -2438,8 +2400,7 @@ where
         };
         sealed_metadata::checkpoint(control)?;
 
-        let mut extractor = TreeSitterExtractor::new();
-        extractor.clone_bodies = self.clone_bodies;
+        let extractor = TreeSitterExtractor::new();
         let chunker = DeterministicCodeChunker::new(
             manifest.generation_id.clone(),
             self.config.repository.clone(),
@@ -2577,8 +2538,7 @@ where
             request.sealed_at,
         )
         .map_err(CodeIndexProductionErrorV1::Generation)?;
-        let mut extractor = TreeSitterExtractor::new();
-        extractor.clone_bodies = self.clone_bodies;
+        let extractor = TreeSitterExtractor::new();
         let chunker = DeterministicCodeChunker::new(
             manifest.generation_id.clone(),
             self.config.repository.clone(),
@@ -2598,7 +2558,7 @@ where
             &present,
             |file| (&file.logical_path, &file.content_digest),
             |file| {
-                let (_, artifact, _) = extract_file(
+                let (_, artifact) = extract_file(
                     config,
                     physical_artifacts,
                     retained_parses,
@@ -2610,7 +2570,6 @@ where
                     &chunker,
                     &request.repository_parse_identity,
                     file,
-                    None,
                     &captured_files,
                     control,
                 )?;
@@ -2736,7 +2695,7 @@ where
                 window,
                 |(_, file)| (&file.logical_path, &file.content_digest),
                 |(key, file)| {
-                    let (reuse_key, artifact, _) = materialize_present_file(
+                    let (reuse_key, artifact) = materialize_present_file(
                         config,
                         physical_artifacts,
                         retained_parses,
@@ -3255,14 +3214,7 @@ fn materialize_present_file(
     file: &CodeSnapshotFileV1,
     captured_files: &BTreeMap<FileOccurrenceId, CodeIndexCapturedFileV1>,
     control: &dyn CodeIndexExecutionControlV1,
-) -> Result<
-    (
-        ManifestDigest,
-        Arc<FileGenerationArtifactsV1>,
-        ClonePayloadBuildStatsV1,
-    ),
-    CodeIndexProductionErrorV1,
-> {
+) -> Result<(ManifestDigest, Arc<FileGenerationArtifactsV1>), CodeIndexProductionErrorV1> {
     if captured_files.contains_key(&file.file_occurrence_id) {
         return extract_file(
             config,
@@ -3276,7 +3228,6 @@ fn materialize_present_file(
             chunker,
             repository_parse_identity,
             file,
-            None,
             captured_files,
             control,
         );
@@ -3284,9 +3235,7 @@ fn materialize_present_file(
     let Some(parent) = parent else {
         return Err(CodeIndexInputErrorV1::MissingCapturedFile.into());
     };
-    let Some(carried) =
-        parent.carry_unchanged_file(file, &manifest.generation_id, &manifest.snapshot_digest)?
-    else {
+    let Some(carried) = parent.carry_unchanged_file(file, &manifest.generation_id)? else {
         return Err(CodeIndexInputErrorV1::MissingCapturedFile.into());
     };
     let language = file.language.as_ref().ok_or_else(|| {
@@ -3300,16 +3249,7 @@ fn materialize_present_file(
         )
     })?;
     let physical_reuse_key = physical_reuse_key(config, file, descriptor)?;
-    let reused = u64::try_from(carried.artifacts.clone_bodies.len()).unwrap_or(u64::MAX);
-    physical_artifacts.record_clone_payloads(reused, 0);
-    Ok((
-        physical_reuse_key,
-        carried,
-        ClonePayloadBuildStatsV1 {
-            reused,
-            computed: 0,
-        },
-    ))
+    Ok((physical_reuse_key, carried))
 }
 
 /// Extract one file's generation artifacts, returning the physical reuse
@@ -3329,17 +3269,9 @@ fn extract_file(
     chunker: &DeterministicCodeChunker,
     repository_parse_identity: &CodeIndexRepositoryParseIdentityV1,
     file: &CodeSnapshotFileV1,
-    prior_clone_bodies: Option<&[CodeIndexCloneBodyV1]>,
     captured_files: &BTreeMap<FileOccurrenceId, CodeIndexCapturedFileV1>,
     control: &dyn CodeIndexExecutionControlV1,
-) -> Result<
-    (
-        ManifestDigest,
-        Arc<FileGenerationArtifactsV1>,
-        ClonePayloadBuildStatsV1,
-    ),
-    CodeIndexProductionErrorV1,
-> {
+) -> Result<(ManifestDigest, Arc<FileGenerationArtifactsV1>), CodeIndexProductionErrorV1> {
     crate::observe::measure_hot_loop!("code_index.materialize.file", {
         sealed_metadata::checkpoint(control)?;
         let captured = captured_files
@@ -3371,16 +3303,8 @@ fn extract_file(
         if let Some(reused) =
             physical_artifacts.reuse(&physical_reuse_key, &bound, &descriptor.extractor_revision)
         {
-            physical_artifacts.record_clone_payloads(
-                u64::try_from(reused.artifacts.clone_bodies.len()).unwrap_or(u64::MAX),
-                0,
-            );
             sealed_metadata::checkpoint(control)?;
-            let clone_stats = ClonePayloadBuildStatsV1 {
-                reused: u64::try_from(reused.artifacts.clone_bodies.len()).unwrap_or(u64::MAX),
-                computed: 0,
-            };
-            return Ok((physical_reuse_key, reused, clone_stats));
+            return Ok((physical_reuse_key, reused));
         }
         let snapshot = &capability.snapshot().snapshot;
         let parser = extractor
@@ -3403,12 +3327,6 @@ fn extract_file(
                 },
             ));
         }
-        let graph_only = tracedecay_code_extraction::WithoutCloneBodies(parser);
-        let parser = if extractor.clone_bodies {
-            parser
-        } else {
-            &graph_only
-        };
         let cancellation = ExtractionControlBridge { control };
         let extraction = match parse_for_indexing(
             retained_parses,
@@ -3456,19 +3374,17 @@ fn extract_file(
             Err(error) => return Err(error),
         };
         sealed_metadata::checkpoint(control)?;
-        let (artifacts, exact_authority, clone_stats) = chunker
-            .index_file_with_authority_from_extraction_reusing(
+        let (artifacts, exact_authority) = chunker
+            .index_file_with_authority_from_extraction(
                 &bound,
                 &extraction,
                 descriptor,
                 &cancellation,
-                prior_clone_bodies,
             )
             .map_err(|error| match error {
                 ChunkingFailureV1::Cancelled => interruption_error(control),
                 error => CodeIndexProductionErrorV1::Chunk(error),
             })?;
-        physical_artifacts.record_clone_payloads(clone_stats.reused, clone_stats.computed);
         sealed_metadata::checkpoint(control)?;
         let (authority, extraction, _) = extraction.into_parts();
         let artifact = Arc::new(FileGenerationArtifactsV1 {
@@ -3477,7 +3393,7 @@ fn extract_file(
             artifacts,
             exact_authority,
         });
-        Ok((physical_reuse_key, artifact, clone_stats))
+        Ok((physical_reuse_key, artifact))
     })
 }
 
