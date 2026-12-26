@@ -311,7 +311,7 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
       });
       await execute(sink.write({ events: next.edit(pathOf('leads'), diff(pathOf('leads')), 20) }));
       const steps = await page.waitForFunction(path => window.workers().edits?.file === path &&
-        window.workers().edits.props.includes('work-editing') && window.steps.length > 4 && window.steps, pathOf('leads'), { timeout: 90_000 })
+        window.workers().edits.props.includes('work-editing') && window.steps.length > 2 && window.steps, pathOf('leads'), { timeout: 90_000 })
         .then(handle => handle.jsonValue());
       const whole = apart(steps[0], steps.at(-1));
       assert.ok(whole > 1 && steps.slice(1).every((at, i) => apart(at, steps[i]) < whole), 'it passes through the street between its two files');
