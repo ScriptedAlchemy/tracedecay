@@ -238,11 +238,16 @@ it('reports missing links apart from missing agents', async () => {
   const user = userEvent.setup();
   const readIssues = vi.fn(async () => ({ issues: [issue], partial: false, observedAt: '2026-12-11T00:00:00Z' }));
   const roster = { partialRoster: true, readIssues };
-  const { rerender } = render(view([lower], false, undefined, undefined, { ...roster, links: { partialLinks: false } }));
+  const { rerender } = render(view([lower], false, undefined, undefined, { readIssues }));
   await user.click(screen.getByText('Explore'));
   expect(screen.getByText('1 linked PR in loaded threads')).toBeTruthy();
   await user.click(screen.getByText('Explore open issues'));
   expect(screen.getByText(/No link in this squad/)).toBeTruthy();
+  rerender(view([lower], false, undefined, undefined, { ...roster, links: { partialLinks: false } }));
+  expect(screen.getByText(/No link observed in loaded residents/)).toBeTruthy();
+  await user.click(screen.getByText('Explore'));
+  expect(screen.getByText('1 linked PR in loaded threads')).toBeTruthy();
+  await user.click(screen.getByText('Close Explore'));
   rerender(view([lower], false, undefined, undefined, { ...roster, links: { partialLinks: true, omittedLinks: 3 } }));
   expect(screen.getByText(/No link observed in loaded residents/)).toBeTruthy();
   await user.click(screen.getByText('Explore'));

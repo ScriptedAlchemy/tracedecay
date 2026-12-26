@@ -275,7 +275,9 @@ export function Village({
   const residentsById = useMemo(() => new Map(people.map(row => [row.actor.id, row])), [people]);
   const liveRosterMatches = replay ? undefined : rosterMatches;
   const pages = useMemo(() => neighborhoods(sceneStreets, liveRosterMatches), [sceneStreets, liveRosterMatches]);
-  const unlinkedCaption = partialLinks || stale ? 'No link observed in loaded residents' : 'No link in this squad';
+  const partialOwnership = partialRoster || partialLinks || stale;
+  const unlinkedPullRequest = unlinkedWork(partialOwnership);
+  const unlinkedCaption = partialOwnership ? 'No link observed in loaded residents' : 'No link in this squad';
   const pins = new Map(tags.map((t) => [t.key, { left: t.x, top: t.y }]));
   const [historyAt, rewind] = useScopedState<{ actor: string; id: string | null; path: string | null } | null>(scope ?? '', () => null);
   const orchard = useOrchard(stale, scope ?? '');
@@ -406,9 +408,9 @@ export function Village({
     if (focus >= 0) setAnchor(selectedId);
   }, [focus, selectedId]);
   useEffect(() => {
-    const partial = stale || partialRoster || (visiting?.issue && orchard.value?.partial);
+    const partial = partialOwnership || (visiting?.issue && orchard.value?.partial);
     if (selectedId || (!spot && !partial)) setVisiting(null);
-  }, [spot, selectedId, stale, partialRoster, visiting, orchard.value?.partial]);
+  }, [spot, selectedId, partialOwnership, visiting, orchard.value?.partial]);
   const chosen = residents.find((a) => a.actor.id === selectedId);
   const history = useMemo(() => (chosen ? observations(chosen.actor) : []), [chosen]);
   const position =
@@ -1046,6 +1048,7 @@ export function Village({
               selected={spot?.item.id ?? null}
               source={projectWork}
               unlinkedCaption={unlinkedCaption}
+              unlinkedPullRequest={unlinkedPullRequest}
               partialLinks={partialLinks}
               omittedLinks={omittedLinks}
               orchard={orchard}
@@ -1086,7 +1089,7 @@ export function Village({
                 {spot.item.snapshot.author && ' · By ' + spot.item.snapshot.author}
               </span>
             )}
-            {spot.item.kind === 'pr' && !spot.residents.length && <span>{unlinkedWork(partialRoster || stale)}</span>}
+            {spot.item.kind === 'pr' && !spot.residents.length && <span>{unlinkedPullRequest}</span>}
             {spot.item.kind === 'issue' && (
               <span>
                 {spot.residents.length ? 'Linked in this squad' : unlinkedCaption}

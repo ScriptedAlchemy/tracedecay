@@ -1950,14 +1950,14 @@ const active: Actor = {
   files: [{ id: 'edit', path: 'lib/active.ts', status: 'completed', kind: 'file_change', checkoutId: 'project', at: '2026-09-01T00:00:00Z' }],
 };
 
-function harborFixture(work: PullRequest[]) {
+function harborFixture(work: PullRequest[], readPullRequests?: ProjectWork['readPullRequests']) {
   const town = new Group();
   const harbor = coastalHarbor(town);
   const sail = vi.spyOn(harbor, 'sail');
   const moor = vi.spyOn(harbor, 'moor');
   harborScene = { harbor, town };
   const panel = (work: PullRequest[], coverage: Partial<Squad['coverage']> = {}, others: Actor[] = []) =>
-    squad({ currentActorId: active.id, startOnFoot: true },
+    squad({ currentActorId: active.id, startOnFoot: true, ...(readPullRequests && { readPullRequests }) },
       { ...live, actors: [{ ...active, work }, ...others], coverage: { ...live.coverage, ...coverage } });
   const { rerender } = render(panel(work));
   return { harbor, sail, moor, refresh: (...args: Parameters<typeof panel>) => rerender(panel(...args)) };
@@ -1977,6 +1977,23 @@ function harborPullRequest(number: number, host = 'github.com', repository = 'cr
     title: null, snapshot: null, linkKey: { host, repository, number },
   };
 }
+
+it('reports incomplete PR lists and missing thread links independently', async () => {
+  const work = [harborPullRequest(1)];
+  const { refresh } = harborFixture(work, async () => ({
+    state: 'listed', incomplete: true, pullRequests: [harborPullRequest(2)],
+  }));
+  refresh(work, { actors: 'complete', links: 'partial' });
+  const controls = await openHarbor();
+  const notice = 'Some open pull requests could not be listed.';
+  expect(await controls.findByText(notice)).toBeTruthy();
+  expect(controls.getByText('Some linked pull requests may be missing')).toBeTruthy();
+  expect(controls.getByRole('button', { name: 'PR #2 · No link observed in loaded threads' })).toBeTruthy();
+  refresh(work, { actors: 'complete', links: 'complete' });
+  expect(controls.getByText(notice)).toBeTruthy();
+  expect(controls.queryByText('Some linked pull requests may be missing')).toBeNull();
+  expect(controls.getByRole('button', { name: 'PR #2 · No linked thread' })).toBeTruthy();
+});
 
 it('keeps a full harbor when a newer PR joins and only replaces the pier it shares on request', async () => {
   const a = harborPullRequest(5), b = harborPullRequest(2), c = harborPullRequest(3), d = harborPullRequest(4);
@@ -2188,13 +2205,16 @@ it.each(['back', 'stay', 'withdrawn'])('returns from a peer-only stack layer wit
   }
 });
 
-it('returns focus to a visited boat restored after a partial absence', async () => {
+it.each([
+  { actors: 'partial', links: 'complete' },
+  { actors: 'complete', links: 'partial' },
+] as const)('returns focus to the visited boat after a gap (actors $actors, links $links)', async coverage => {
   const user = userEvent.setup();
   const work = [1, 2, 3, 4].map(n => harborPullRequest(n));
   const { harbor, refresh } = harborFixture(work);
   const controls = await openHarbor();
   await user.click(controls.getByRole('button', { name: 'PR #2' }));
-  refresh(work.filter(item => item.key !== '#2'), { actors: 'partial' });
+  refresh(work.filter(item => item.key !== '#2'), coverage);
   expect(harbor.positions.has(work[1]!.id)).toBe(false);
   refresh(work);
   expect(screen.getByRole('heading', { name: /PR #2/ })).toBeTruthy();

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useScopedState } from '../scopedState.ts';
 import type { BoatReport, OpenIssues, ProjectWork, PullRequest, StackGap } from '../model.ts';
-import { activitySummary, failedCI, unlinkedWork, workName, workScope, workStatus, type Destination } from './work.ts';
+import { activitySummary, failedCI, workName, workScope, workStatus, type Destination } from './work.ts';
 
 function useRead<T>(stale: boolean, onStale: 'retain' | 'clear', scope = '') {
   const [busy, setBusy] = useScopedState(scope, () => false);
@@ -48,6 +48,7 @@ export function Excursions({
   source,
   orchard,
   unlinkedCaption,
+  unlinkedPullRequest,
   partialLinks,
   omittedLinks,
   stale,
@@ -62,6 +63,7 @@ export function Excursions({
   source: ProjectWork | undefined;
   orchard: ReturnType<typeof useOrchard>;
   unlinkedCaption: string;
+  unlinkedPullRequest: string;
   partialLinks: boolean;
   omittedLinks: number | undefined;
   stale: boolean;
@@ -114,7 +116,7 @@ export function Excursions({
                   {entries.map(({ item, residents }) => (
                     <option key={item.id} value={item.id}>
                       {failedCI(item) ? '✕ ' : ''}
-                      {item.kind === 'pr' && !residents.length ? unlinkedWork(partialLinks || stale) + ' · ' : ''}
+                      {item.kind === 'pr' && !residents.length ? unlinkedPullRequest + ' · ' : ''}
                       {item.key} · {item.title ? item.title + ' · ' : ''}
                       {workScope(item)}
                     </option>
