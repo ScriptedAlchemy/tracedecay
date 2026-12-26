@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.145](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.144...v1.0.0-beta.145) (2026-12-26)
+
+
+### Bug Fixes
+
+* **bramblewick:** keep the walk home when a project arrives late ([ca070af](https://github.com/ScriptedAlchemy/tracedecay/commit/ca070af66116294177fdc5b6141736bd89ae579d))
+* **bramblewick:** keep the walk home when a project arrives late ([07a1af8](https://github.com/ScriptedAlchemy/tracedecay/commit/07a1af813050fb2333f62ba709ce4ca3c8c14e37))
+* **index:** keep two functions that the new word index uses ([30f4b11](https://github.com/ScriptedAlchemy/tracedecay/commit/30f4b11046d4cc7b8df07af5323af1d63896e77c))
+* **t3:** warn that a declaration without a visible use can still be used ([68464c1](https://github.com/ScriptedAlchemy/tracedecay/commit/68464c11772562a872f2967dceb633ccfbb619b2))
+* **t3:** warn that a declaration without a visible use can still be used ([6d7a20b](https://github.com/ScriptedAlchemy/tracedecay/commit/6d7a20bc894c1cdec3306c1384c03ee45593ade4))
+
 ## [1.0.0-beta.144](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.143...v1.0.0-beta.144) (2026-12-26)
 
 
