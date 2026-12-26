@@ -23,6 +23,16 @@ afterEach(() => { rs.restoreAllMocks(); });
 const require = createRequire(import.meta.url);
 const input = { path: 'lib.rs', symbol: 'target' };
 const timed = <A, E>(program: Effect.Effect<A, E, TestClock.TestClock>) => Effect.runPromise(program.pipe(Effect.provide(TestClock.layer())));
+type QueryReader = ReturnType<Parameters<typeof acquireQueryReader>[0]>;
+const isQueryReader = (value: unknown): value is QueryReader =>
+  typeof value === 'object' && value !== null &&
+  'ready' in value && value.ready instanceof Promise &&
+  'close' in value && typeof value.close === 'function' &&
+  'read' in value && typeof value.read === 'function';
+const queryReader = (value: unknown): QueryReader => {
+  assert.ok(isQueryReader(value), 'expected a reader with ready, read and close');
+  return value;
+};
 
 // Real Git, sampling and verification over an engine whose indexing can be held.
 async function fixture(t: TestContext) {
@@ -176,7 +186,7 @@ test('a standalone deadline above the worker default is not cut short, and later
   const started = hold();
   await timed(Effect.scoped(Effect.gen(function* () {
     const use = yield* openStandaloneQuerySession({ root, reads, open: () => Effect.map(
-      acquireQueryReader(() => createReader(project, adapter) as unknown as ReturnType<Parameters<typeof acquireQueryReader>[0]>, () => new Error('unavailable')),
+      acquireQueryReader(() => queryReader(createReader(project, adapter)), () => new Error('unavailable')),
       query => ({ checkoutId, query })) });
     const ask = () => reads.within('query', use(({ query }) => query(input)));
     const first = yield* Effect.forkChild(ask());
@@ -222,7 +232,7 @@ test('an idle session frees its index, and the next query opens a new reader', a
   const freed = ['index', 'cancel', 'close'];
   await timed(Effect.scoped(Effect.gen(function* () {
     const use = yield* openStandaloneQuerySession({ root, reads, open: () => Effect.map(
-      acquireQueryReader(() => createReader(project, adapter) as unknown as ReturnType<Parameters<typeof acquireQueryReader>[0]>, () => new Error('unavailable')),
+      acquireQueryReader(() => queryReader(createReader(project, adapter)), () => new Error('unavailable')),
       query => ({ checkoutId, query })) });
     const ask = use(({ query }) => query(input));
     assert.equal(((yield* ask) as { state: string }).state, 'ready');
