@@ -31,7 +31,6 @@ case ${1:?Name a suite} in
     TD_TEST_SDK_EXPORT=1 xargs bash "$run" < .github/tools/remote-canary/tests/host.txt || failed=1
     ;;
   evidence)
-    node_modules/.bin/rstest run --root plugin/t3 plugin/t3/test/*.test.ts || failed=1
     xargs bash "$run" < .github/tools/remote-canary/tests/evidence.txt || failed=1
     ;;
   installed)

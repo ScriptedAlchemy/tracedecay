@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { codeAnalysis, validateCitation } from '../src/citation.ts';
@@ -18,9 +18,9 @@ const ready = {
   },
 };
 
-async function validate(answer, cited = command) {
-  const calls = [];
-  const queryProjectWorker = (...args) => {
+async function validate(answer: unknown, cited = command) {
+  const calls: unknown[][] = [];
+  const queryProjectWorker = (...args: unknown[]) => {
     calls.push(args);
     return typeof answer === 'function' ? answer() : Effect.succeed(answer);
   };

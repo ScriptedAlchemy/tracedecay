@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from '@rstest/core';
 import { promisify } from 'node:util';
 import * as Effect from 'effect/Effect';
 import { resolveCheckout, resolveRevision } from '../src/core/checkoutRoot.ts';
@@ -24,18 +24,18 @@ const gitEnv = {
   GIT_COMMITTER_EMAIL: 'team8-test@example.invalid',
 };
 
-async function git(cwd, ...args) {
+async function git(cwd: string, ...args: string[]) {
   const { stdout } = await exec('git', args, { cwd, env: gitEnv });
   return stdout.trim();
 }
 
-async function scratch(t) {
+async function scratch(t: TestContext) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'checkout-root-repos-')));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }
 
-async function makeRepository(parent, name, content) {
+async function makeRepository(parent: string, name: string, content: string) {
   const root = join(parent, name);
   await mkdir(root);
   await git(root, 'init', '-q', '-b', 'main');
@@ -45,8 +45,8 @@ async function makeRepository(parent, name, content) {
   return realpath(root);
 }
 
-const runEffect = effect => Effect.runPromise(effect);
-const failure = effect => Effect.runPromise(Effect.flip(effect));
+const runEffect = Effect.runPromise;
+const failure = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(Effect.flip(effect));
 
 test('a commit from repository B cannot resolve through a checkout bound to A', async t => {
   const parent = await scratch(t);
