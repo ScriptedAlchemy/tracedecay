@@ -31,6 +31,8 @@ holds its turn until native work settles. A failed rebuild leaves the previous
 generation available. A successful rebuild publishes the successor together
 with its matching file roster and query selector.
 
-The [sealed format](../crates/tracedecay-code-index/src/production/sealed_codec.rs)
-stores derived data. When the engine rejects an incompatible revision, rebuild
-from source. The engine does not migrate old index formats.
+The [index builder](../crates/tracedecay-code-index/src/production/mod.rs)
+shares immutable file data across compatible generations. It resolves the graph
+again because an edit can change the meaning of a reference in an unchanged
+file. Both generations count against the memory budget until the engine
+[replaces the current index](../crates/tracedecay-engine-node/src/generation.rs).

@@ -327,7 +327,7 @@ extract remains available independently. See [the audit method](file-open-audit.
 for reproduction and qualification rules. The retained workflow uses manual
 dispatch with the same 55-minute native-step and 60-minute job bounds.
 
-[manifest]: ../../crates/tracedecay-code-index/src/production/partitioned_codec.rs
+[manifest]: https://github.com/ScriptedAlchemy/tracedecay/blob/7742513fc959fad4a270327984decb7542c82b20/crates/tracedecay-code-index/src/production/partitioned_codec.rs
 [pack-pass]: ../../crates/tracedecay-code-index-runtime/src/code_index_scheduler/publication_store/pack_read_pass.rs
 [graph-pass]: ../../crates/tracedecay-store-runtime/src/session_registry/code_graph_manifest.rs
 [memory-sampler]: ../../crates/tracedecay-process-resources/src/resident_memory/linux.rs
