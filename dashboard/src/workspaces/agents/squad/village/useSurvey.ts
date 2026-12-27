@@ -30,6 +30,7 @@ export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?
     [read, actorId, checkout?.id, checkout?.branch, checkout?.digest]);
   const [query, go] = useState(root);
   const adopted = useRef<MapQuery | null>(null);
+  const moved = useRef<{ reader: SurveyReader | undefined; at: number }>(undefined);
   const cancel = useRef<() => void>(undefined);
   const touch = useRef<() => void>(undefined);
   const [revision, refresh] = useState(0);
@@ -59,6 +60,10 @@ export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?
     // An adopted page can be older than the latest file event. It is read again soon, not in two minutes.
     const adoption = adopted.current === query, current = adoption && answered.current === events.current;
     adopted.current = null;
+    // Read a single step at once and settle after quick ones. A new checkout settles first, because it returns to the root.
+    const last = moved.current, now = performance.now();
+    moved.current = { reader, at: now };
+    const step = !adoption && !!last && last.reader === reader && now - last.at >= settleDelay;
     setStatus(adoption && !current && reader ? { reader, query, state: 'busy' } : undefined);
     if (!reader) return;
     const activeReader = reader;
@@ -97,7 +102,7 @@ export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?
     }
     const show = () => schedule(0);
     document.addEventListener('visibilitychange', show);
-    schedule(current ? 120000 : settleDelay);
+    schedule(current ? 120000 : step ? 0 : settleDelay);
     // A busy project changes files faster than a large survey is read. Finish the read under way, then read again.
     touch.current = () => { if (!reading && !soon) schedule(settleDelay); };
     cancel.current = () => {

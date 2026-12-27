@@ -133,3 +133,23 @@ it('keeps the street when a newer read takes over, and reads again', async () =>
   await refuse(2, new Error('refused'));
   expect(result.current).toMatchObject({ error: true, value: undefined });
 });
+
+it('reads one step at once and waits for the last of several quick ones', async () => {
+  const { result, read, wait, answer } = await openSurvey();
+  await answer(0, 'root.ts');
+  const go = (directory: string) => act(() => result.current.go({ directory, offset: 0, branches: false }));
+  const directories = () => read.mock.calls.map(([query]) => query.directory);
+  await wait(1000);
+  go('src');
+  await wait(0);
+  expect(directories()).toEqual(['', 'src']);
+  await answer(1, 'src/a.ts');
+  await wait(1000);
+  for (const directory of ['a', 'b', 'c', 'd', 'e']) {
+    go(directory);
+    await wait(50);
+  }
+  await wait();
+  expect(directories()).toEqual(['', 'src', 'a', 'e']);
+  expect(read.mock.lastCall![1].aborted).toBe(false);
+});
