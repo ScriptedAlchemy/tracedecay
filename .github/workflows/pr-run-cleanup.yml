@@ -23,6 +23,7 @@ jobs:
           - Runner policy-${{ github.event.pull_request.number }}
           - SDK conformance-${{ github.event.pull_request.number }}
           - td-remote-t3-${{ github.event.pull_request.number }}
+          - td-remote-t3-windows-${{ github.event.pull_request.number }}
           - upstream-compat-${{ github.event.pull_request.number }}
     concurrency:
       group: ${{ matrix.group }}

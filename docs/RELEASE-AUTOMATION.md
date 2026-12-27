@@ -265,6 +265,12 @@ A ready release PR also builds, installs and packages the application on the
 ARM64 Linux and Windows release runners. The required `Shipped CLI build` check
 fails if either does.
 
+Release PRs and manual **TraceDecay T3 remotes** runs include Windows companion
+packaging and offline installation. Other ready PRs get those checks through
+**TraceDecay T3 remotes on Windows** when their changed paths match its filter.
+The Windows workflow runs daily on `master`. Publication requires a separately
+dispatched remotes run with successful checks and the same attempt's artifacts.
+
 Install a published beta with `install.sh`, which resolves the newest
 complete release, prereleases included:
 
