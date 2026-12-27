@@ -1,5 +1,4 @@
 name: TraceDecay T3 remotes
-# pr-run-cleanup.yml finds the runs of a closed pull request by this title.
 run-name: >-
   ${{ github.event_name == 'pull_request' && format('TraceDecay T3 remotes for PR #{0}', github.event.pull_request.number) || format('TraceDecay T3 remotes for {0}', github.ref_name) }}
 
@@ -27,6 +26,11 @@ on:
       - "package.json"
       - "pnpm-*.yaml"
   workflow_dispatch:
+    inputs:
+      benchmarks:
+        description: "Also measure the installed companion against the standalone package"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -97,11 +101,8 @@ jobs:
           # Releases ship this engine, so a dispatched run builds it optimized.
           profile: ${{ github.event_name == 'workflow_dispatch' && 'dist' || 'ci' }}
           setup-bazel-key: td-remote-t3-engine-macos
-
-      - name: Test the Rust code that only macOS compiles
-        # A reused engine was compiled from these sources after this test passed.
-        if: steps.engine.outputs.reused != 'true'
-        run: bazel test --config=ci --test_output=errors //crates/tracedecay-process-resources:unit_test
+          # Only macOS compiles some of this crate.
+          test: //crates/tracedecay-process-resources:unit_test
 
       - name: Verify the native engine contract
         env:
@@ -567,11 +568,11 @@ jobs:
         run: bash .github/tools/remote-canary/linux-suite.sh host evidence installed native
 
       - name: Measure the installed companion against the standalone package
-        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.benchmarks && steps.remotes.outcome == 'success' }}
         run: bash .github/tools/remote-canary/linux-suite.sh overhead
 
       - name: Retain the overhead samples
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && inputs.benchmarks }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: tracedecay-overhead-linux-x64-glibc-${{ github.sha }}

@@ -1,0 +1,15 @@
+name: Cancel a concurrency group
+
+# The caller joins a group with cancel-in-progress. Its job is then skipped, so
+# the runs in that group stop without waiting for a runner.
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  join:
+    if: false
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"

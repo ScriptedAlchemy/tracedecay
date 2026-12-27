@@ -233,9 +233,10 @@ TD_SURFACE_REPORT="$PWD/readers.jsonl" pnpm exec rstest run --root plugin/t3 tes
 - `TD_SURFACE_RECEIPTS` defaults to 1,000 unrelated messages. Set it to zero
   for the short history control. The journal records sends without a provider.
 
-The Linux job in `td-remote-t3-bazel.yml` runs this comparison twice with three
-trials: on the synthetic fixture, and on the pinned T3 checkout as a real
-repository. [surfaceOverheadReport.mjs](test/surfaceOverheadReport.mjs) turns
+Pull requests skip this comparison. Start `td-remote-t3-bazel.yml` by hand with
+`benchmarks` checked, and its Linux job runs it twice with three trials: on the
+synthetic fixture, and on the pinned T3 checkout as a real repository.
+[surfaceOverheadReport.mjs](test/surfaceOverheadReport.mjs) turns
 the samples into the job summary and labels each workload. It subtracts the MCP
 time from the T3 and CLI times within each trial. It refuses a report with a
 missing reader, planned trial or restart. The job keeps the raw samples for 14

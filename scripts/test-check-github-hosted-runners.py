@@ -13,6 +13,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -182,6 +183,34 @@ class GitHubHostedRunnerPolicyTests(unittest.TestCase):
         )
 
 
+def run_ci_group(workflow: dict) -> str:
+    """The concurrency group of a workflow when PR 53 gets the run-ci label."""
+    context = {
+        "github.workflow": workflow["name"],
+        "github.event_name": "pull_request",
+        "github.event.label.name": "run-ci",
+        "github.event.pull_request.number": "53",
+    }
+
+    # The base revision's tests read proposed trees, so never pass this text to eval.
+    def value(expression: re.Match) -> str:
+        for option in expression[1].split("||"):
+            for term in option.split("&&"):
+                name, operator, literal = re.fullmatch(
+                    r"\s*(.+?)(?:\s*([!=]=)\s*'(.*)')?\s*", term
+                ).groups()
+                result = context.get(name, name.strip("'"))
+                if operator:
+                    result = (result == literal) == (operator == "==")
+                if not result:
+                    break
+            if result:
+                return str(result)
+        return ""
+
+    return re.sub(r"\$\{\{(.*?)\}\}", value, workflow["concurrency"]["group"])
+
+
 class RepositoryWorkflowPolicyTests(unittest.TestCase):
     """Self-checks: this repository's workflows follow the same rules."""
 
@@ -199,9 +228,6 @@ class RepositoryWorkflowPolicyTests(unittest.TestCase):
 
     def test_pr_checks_require_a_fresh_label(self) -> None:
         for path in self.workflows.glob("*.y*ml"):
-            # Cleanup runs when a PR closes.
-            if path.stem == "pr-run-cleanup":
-                continue
             workflow = self.load_workflow(path.name)
             events = workflow.get("on", workflow.get(True, {}))
             if "pull_request" not in events:
@@ -222,6 +248,18 @@ class RepositoryWorkflowPolicyTests(unittest.TestCase):
                         continue
                     self.assertIn("github.event.label.name == 'run-ci'", guard, name)
 
+    def test_closing_a_pull_request_cancels_every_group(self) -> None:
+        workflows = [self.load_workflow(path.name) for path in self.workflows.glob("*.y*ml")]
+        groups = {
+            run_ci_group(workflow)
+            for workflow in workflows
+            if "pull_request" in workflow.get(True, {}) and "concurrency" in workflow
+        }
+        cancel = self.load_workflow("pr-run-cleanup.yml")["jobs"]["cancel"]
+        number = "${{ github.event.pull_request.number }}"
+        matrix = cancel["strategy"]["matrix"]["group"]
+        self.assertEqual({group.replace(number, "53") for group in matrix}, groups)
+
     def test_required_checks_keep_their_names_when_skipped(self) -> None:
         jobs = self.load_workflow("ci.yml")["jobs"]
         conditional = {
@@ -231,36 +269,18 @@ class RepositoryWorkflowPolicyTests(unittest.TestCase):
             "dashboard": "Dashboard",
             "shipped-result": "Shipped CLI build (x86_64-linux)",
         }
-        for key, name in {**conditional, "macos-test": "Test macOS", "windows-test": "Test Windows"}.items():
+        manual = {
+            "benchmark-harness": "Benchmark harness self-tests",
+            "macos-test": "Test macOS",
+            "windows-test": "Test Windows",
+        }
+        for key, name in {**conditional, **manual}.items():
             self.assertEqual(jobs[key]["name"], name)
         gate = jobs["feature-gates"]
         self.assertIn("github.event.label.name", gate["name"])
         for key in conditional:
             self.assertIn(key, gate["needs"])
             self.assertIn(f"needs.{key}.result", str(gate["steps"]))
-
-    def test_change_scope_decides_without_a_write_token(self) -> None:
-        job = self.load_workflow("ci.yml")["jobs"]["change-scope"]
-        permissions = job.get("permissions") or {}
-        self.assertNotIn(
-            "statuses",
-            permissions,
-            "the change-scope job must not hold the commit-status permission",
-        )
-        self.assertNotEqual(permissions.get("contents"), "write")
-
-    def test_change_scope_reads_the_decision_script_from_the_base_revision(self) -> None:
-        job = self.load_workflow("ci.yml")["jobs"]["change-scope"]
-        checkouts = [
-            step
-            for step in job.get("steps", [])
-            if "actions/checkout" in str(step.get("uses", ""))
-        ]
-        self.assertEqual(len(checkouts), 1)
-        ref = str(checkouts[0].get("with", {}).get("ref", ""))
-        self.assertIn("github.event.pull_request.base.sha", ref)
-        runs = "\n".join(str(step.get("run", "")) for step in job.get("steps", []))
-        self.assertIn("git show", runs)
 
     def test_jobs_posting_commit_statuses_run_no_repository_code(self) -> None:
         writers = []

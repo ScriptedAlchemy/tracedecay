@@ -11,6 +11,9 @@ inputs:
   jobs:
     description: Bazel job limit.
     default: auto
+  test:
+    description: Bazel test that must pass before a newly compiled engine is saved.
+    default: ""
   setup-bazel-key:
     description: Disk-cache name for setup-bazel. Leave empty if the caller has already set up Bazel.
     default: ""
@@ -99,6 +102,13 @@ runs:
         origin='compiled now'
         if [[ "$REUSED" == true ]]; then origin='reused, same inputs'; fi
         echo "Engine $RUNNER_OS-$RUNNER_ARCH from $commit ($origin), SHA-256 $sha" | tee -a "$GITHUB_STEP_SUMMARY"
+
+    - name: Test before saving
+      if: steps.cache.outputs.cache-hit != 'true' && inputs.test != ''
+      shell: bash
+      env:
+        TEST: ${{ inputs.test }}
+      run: bazel test --config=ci --test_output=errors "$TEST"
 
     - name: Save the engine for later runs
       if: steps.cache.outputs.cache-hit != 'true'
