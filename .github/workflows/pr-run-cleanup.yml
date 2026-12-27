@@ -18,7 +18,7 @@ jobs:
     name: Cancel closed PR runs and delete their caches
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       actions: write
       checks: read
@@ -44,17 +44,19 @@ jobs:
           failed=0
           # ci.yml appends a native/targets suffix. Keep the number boundary
           # so closing PR #53 cannot cancel PR #534.
-          runs=$(
+          runs_titled() {
             for state in queued in_progress waiting pending requested; do
-              gh api --paginate -X GET "repos/$REPO/actions/workflows/ci.yml/runs" \
+              gh api --paginate -X GET "repos/$REPO/actions/workflows/$1/runs" \
                 -f event=pull_request -f per_page=100 -f status="$state" |
-                jq -r --arg title "CI for PR #$PR_NUMBER" --arg closed "$CLOSED_AT" '
+                jq -r --arg title "$2 for PR #$PR_NUMBER" --arg closed "$CLOSED_AT" '
                   .workflow_runs[]
                   | select(.created_at and .created_at < $closed)
                   | select(.display_title == $title or (.display_title // "" | startswith($title + " [")))
-                  | .id' || exit 1
+                  | .id' || return 1
             done
-          )
+          }
+          # The T3 build holds the only Mac for half an hour.
+          runs=$(runs_titled ci.yml CI && runs_titled td-remote-t3-bazel.yml 'TraceDecay T3 remotes')
           runs=$(sort -u <<<"$runs")
           for run in $runs; do
             require_same_closure
