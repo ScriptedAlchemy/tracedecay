@@ -32,6 +32,22 @@ REPOSITORIES = {
                     "evals/agent_adoption/**", "scripts/lib/portable_process.py", ".github/workflows/hermetic-evals.yml",
                 ),
             },
+            "tdbramblewickterrain": {
+                "status": "xyOps / Terrain, shoreline and map in Chromium", "required": False,
+                "pr_paths": (
+                    ".github/workflows/bramblewick-terrain.yml",
+                    "dashboard/e2e/terrain/**",
+                    "dashboard/src/workspaces/agents/squad/village/**",
+                ),
+            },
+            "tdbramblewickblender": {
+                "status": "xyOps / Bramblewick Blender round trip", "required": False,
+                "pr_paths": (
+                    ".github/workflows/bramblewick-blender.yml",
+                    "dashboard/scripts/bramblewick-blender/**",
+                    "dashboard/src/workspaces/agents/squad/village/**",
+                ),
+            },
             "tdpluginvalidation": {
                 "status": "xyOps / Plugin validation", "required": False,
                 "pr_paths": (
@@ -50,6 +66,11 @@ REPOSITORIES = {
     "ScriptedAlchemy/t3code": {
         "branch": "main",
         "events": {
+            "t3forklinux": {
+                "status": "xyOps / T3 Code Linux CI",
+                "required": True,
+                "pull_requests_only": True,
+            },
             "t3mobile": {
                 "status": "xyOps / T3 mobile native checks",
                 "required": False,
@@ -285,7 +306,7 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
     status = event_config["status"]
     metadata = event_config.get("pull_metadata", False)
     patterns = event_config.get("pr_paths")
-    if patterns:
+    if patterns or event_config.get("pull_requests_only"):
         targets = {name: target for name, target in targets.items() if name.startswith("#")}
     event_jobs = {key: job for key, job in jobs.items() if job["event"] == event}
     stop, start = plan(branch, targets, event_jobs, metadata=metadata,

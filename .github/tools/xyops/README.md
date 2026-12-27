@@ -169,6 +169,19 @@ drops more if less than 20 GiB of disk space is free.
 keys and logins. If the root-owned program `/usr/local/libexec/xyops-mac-fleet` is
 installed, fleet uses it to run jobs as `xyops-ci`, which cannot.
 
+To install it on a Mac that has the `xyops-ci` account, copy
+[xyops-mac-fleet](xyops-mac-fleet) there and run this as an administrator. Replace
+`Apple` with the account of the xyOps worker:
+
+```sh
+sudo install -d -o root -g wheel -m 755 /usr/local/libexec
+echo 'Apple ALL=(xyops-ci) NOPASSWD: /usr/local/libexec/xyops-mac-fleet ""' > xyops_fleet
+visudo -cf xyops_fleet && sudo install -o root -g wheel -m 440 xyops_fleet /etc/sudoers.d/xyops_fleet
+sudo install -o root -g wheel -m 755 xyops-mac-fleet /usr/local/libexec/xyops-mac-fleet
+```
+
+Install the program last, because fleet switches accounts as soon as it exists.
+
 Jobs have no terminal or input. Ctrl-C, or ending the client with a timeout, stops
 the job. The client overwrites its upload after the run.
 

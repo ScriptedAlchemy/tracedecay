@@ -128,6 +128,19 @@ class BridgeTests(unittest.TestCase):
         filtered = [job for job in self.services.jobs.values() if job["event"] == "tdpluginvalidation"]
         self.assertEqual([job["params"] for job in filtered], [{"ref": "plugin", "merge": "master"}])
 
+    def test_t3_linux_runs_only_the_owners_pull_requests(self):
+        config = {"status": "T3 Code CI", "required": True, "pull_requests_only": True}
+        with patch.object(bridge, "REPOSITORIES", {
+            T3CODE: {"branch": "main", "events": {"t3forklinux": config}},
+        }):
+            self.services.t3_pulls = [
+                pull(1, "own", repository=T3CODE, base="main"),
+                pull(2, "fork", repository="someone/t3code", base="main"),
+                pull(3, "other", user=7, repository=T3CODE, base="main"),
+            ]
+            self.turn()
+            self.assertEqual(self.running(), ["own"])
+
     def test_a_push_stops_the_older_job_and_starts_one(self):
         self.services.pulls = [pull(1, "a")]
         self.turn()

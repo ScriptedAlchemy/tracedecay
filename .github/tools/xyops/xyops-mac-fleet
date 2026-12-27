@@ -1,0 +1,12 @@
+#!/bin/bash
+# A root-owned sudo target that runs one fleet job as xyops-ci. See README.md.
+# fleet-worker.py sends the job as one JSON line and keeps the input open. The job stops when it closes.
+set -euo pipefail
+[[ $(id -un) == xyops-ci && $# == 0 ]] || exit 2
+cd /Users/xyops-ci
+exec /usr/bin/env -i HOME=/Users/xyops-ci USER=xyops-ci LOGNAME=xyops-ci LANG=en_US.UTF-8 \
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin CSC_IDENTITY_AUTO_DISCOVERY=false \
+  /usr/bin/python3 -I -c 'import json, os, sys
+job = json.loads(sys.stdin.buffer.readline())
+os.environ.update(job["env"])
+exec(compile(job["script"], "fleet-worker", "exec"), {"__name__": "__main__"})'
