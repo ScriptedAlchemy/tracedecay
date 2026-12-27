@@ -13,6 +13,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -182,6 +183,34 @@ class GitHubHostedRunnerPolicyTests(unittest.TestCase):
         )
 
 
+def run_ci_group(workflow: dict) -> str:
+    """The concurrency group of a workflow when PR 53 gets the run-ci label."""
+    context = {
+        "github.workflow": workflow["name"],
+        "github.event_name": "pull_request",
+        "github.event.label.name": "run-ci",
+        "github.event.pull_request.number": "53",
+    }
+
+    # The base revision's tests read proposed trees, so never pass this text to eval.
+    def value(expression: re.Match) -> str:
+        for option in expression[1].split("||"):
+            for term in option.split("&&"):
+                name, operator, literal = re.fullmatch(
+                    r"\s*(.+?)(?:\s*([!=]=)\s*'(.*)')?\s*", term
+                ).groups()
+                result = context.get(name, name.strip("'"))
+                if operator:
+                    result = (result == literal) == (operator == "==")
+                if not result:
+                    break
+            if result:
+                return str(result)
+        return ""
+
+    return re.sub(r"\$\{\{(.*?)\}\}", value, workflow["concurrency"]["group"])
+
+
 class RepositoryWorkflowPolicyTests(unittest.TestCase):
     """Self-checks: this repository's workflows follow the same rules."""
 
@@ -199,9 +228,6 @@ class RepositoryWorkflowPolicyTests(unittest.TestCase):
 
     def test_pr_checks_require_a_fresh_label(self) -> None:
         for path in self.workflows.glob("*.y*ml"):
-            # Cleanup runs when a PR closes.
-            if path.stem == "pr-run-cleanup":
-                continue
             workflow = self.load_workflow(path.name)
             events = workflow.get("on", workflow.get(True, {}))
             if "pull_request" not in events:
@@ -221,6 +247,18 @@ class RepositoryWorkflowPolicyTests(unittest.TestCase):
                     if "github.event_name == 'workflow_dispatch'" in guard and "pull_request" not in guard:
                         continue
                     self.assertIn("github.event.label.name == 'run-ci'", guard, name)
+
+    def test_closing_a_pull_request_cancels_every_group(self) -> None:
+        workflows = [self.load_workflow(path.name) for path in self.workflows.glob("*.y*ml")]
+        groups = {
+            run_ci_group(workflow)
+            for workflow in workflows
+            if "pull_request" in workflow.get(True, {}) and "concurrency" in workflow
+        }
+        cancel = self.load_workflow("pr-run-cleanup.yml")["jobs"]["cancel"]
+        number = "${{ github.event.pull_request.number }}"
+        matrix = cancel["strategy"]["matrix"]["group"]
+        self.assertEqual({group.replace(number, "53") for group in matrix}, groups)
 
     def test_required_checks_keep_their_names_when_skipped(self) -> None:
         jobs = self.load_workflow("ci.yml")["jobs"]

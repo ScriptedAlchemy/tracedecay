@@ -1,27 +1,42 @@
 name: Pull request run hygiene
 
+# pull_request_target needs no approval on fork PRs and holds a write token.
+# Never check out the pull request or put its text into a script here.
 on:
-  pull_request:
+  pull_request_target:
     types: [closed]
 
-# The write-scoped job is limited to same-repository PRs and never checks out code.
 permissions: {}
 
-# A late close event must not cancel a reopened PR before its state is checked.
-concurrency:
-  group: pr-hygiene-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
-  queue: max
-
 jobs:
+  cancel:
+    name: Cancel closed PR runs
+    strategy:
+      matrix:
+        group:
+          - Bramblewick terrain in WebGL-${{ github.event.pull_request.number }}
+          - ci-${{ github.event.pull_request.number }}-default
+          - hermetic-evals-${{ github.event.pull_request.number }}
+          - Plugin Validation-${{ github.event.pull_request.number }}
+          - Release PR integrity-${{ github.event.pull_request.number }}
+          - Runner policy-${{ github.event.pull_request.number }}
+          - SDK conformance-${{ github.event.pull_request.number }}
+          - td-remote-t3-${{ github.event.pull_request.number }}
+          - upstream-compat-${{ github.event.pull_request.number }}
+    concurrency:
+      group: ${{ matrix.group }}
+      cancel-in-progress: true
+    uses: ./.github/workflows/cancel-group.yml
+
   cache-cleanup:
-    name: Cancel closed PR runs and delete their caches
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    name: Delete closed PR caches
+    needs: cancel
+    # The cancel jobs always report skipped.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       actions: write
-      checks: read
       pull-requests: read
     env:
       GH_TOKEN: ${{ github.token }}
@@ -42,39 +57,6 @@ jobs:
           }
           require_same_closure
           failed=0
-          # ci.yml appends a native/targets suffix. Keep the number boundary
-          # so closing PR #53 cannot cancel PR #534.
-          runs_titled() {
-            for state in queued in_progress waiting pending requested; do
-              gh api --paginate -X GET "repos/$REPO/actions/workflows/$1/runs" \
-                -f event=pull_request -f per_page=100 -f status="$state" |
-                jq -r --arg title "$2 for PR #$PR_NUMBER" --arg closed "$CLOSED_AT" '
-                  .workflow_runs[]
-                  | select(.created_at and .created_at < $closed)
-                  | select(.display_title == $title or (.display_title // "" | startswith($title + " [")))
-                  | .id' || return 1
-            done
-          }
-          # The T3 build holds the only Mac for half an hour.
-          runs=$(runs_titled ci.yml CI && runs_titled td-remote-t3-bazel.yml 'TraceDecay T3 remotes')
-          runs=$(sort -u <<<"$runs")
-          for run in $runs; do
-            require_same_closure
-            current=$(gh api "repos/$REPO/actions/runs/$run")
-            # A queued first attempt can start after closure; a rerun keeps
-            # the original creation time, so require its own start before closure.
-            if ! jq -e --arg closed "$CLOSED_AT" \
-              '.status != "completed" and (.run_attempt == 1 or ((.run_started_at | type) == "string" and .run_started_at < $closed))' <<<"$current" >/dev/null; then
-              continue
-            fi
-            if ! gh api -X POST "repos/$REPO/actions/runs/$run/cancel" >/dev/null; then
-              status=$(gh api "repos/$REPO/actions/runs/$run" --jq .status)
-              [[ $status == completed ]] || failed=1
-            fi
-            # Cache post steps can still write after cancellation is requested.
-            gh run watch "$run" --repo "$REPO" --interval 3 >/dev/null
-          done
-          [[ $failed == 0 ]] || exit 1
           merge_ref="refs/pull/$PR_NUMBER/merge"
           caches=$(gh api --paginate "repos/$REPO/actions/caches?ref=$merge_ref&per_page=100" --jq '.actions_caches[].id')
           deleted=0

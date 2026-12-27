@@ -1,5 +1,4 @@
 name: TraceDecay T3 remotes
-# pr-run-cleanup.yml finds the runs of a closed pull request by this title.
 run-name: >-
   ${{ github.event_name == 'pull_request' && format('TraceDecay T3 remotes for PR #{0}', github.event.pull_request.number) || format('TraceDecay T3 remotes for {0}', github.ref_name) }}
 
