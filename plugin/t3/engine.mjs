@@ -18,6 +18,7 @@ import { mustGiveUp, nameIn, placeOn } from './src/core/lastingMap.mjs';
 import { homeOf, MapAsk, mapDesk } from './src/core/mapDesk.mjs';
 import { folderMark, holdsCommit, isLinked, isShallow, markCommits, memberKey } from './src/core/repositoryMark.mjs';
 import { seekCheckout } from './src/core/seekCheckout.mjs';
+import { listNames } from './src/core/checkoutListing.mjs';
 import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { DeadlineExceeded } from './src/core/deadline.ts';
@@ -348,6 +349,18 @@ const memberIndex = (rows, environmentId) => new Map(rows.map(({ path, kind, che
   ...(closed && { closed }),
 }]));
 
+/** The text of `ls-files --cached --others -t -z`. A listing that still holds is the same object, so it keeps its text. */
+const listingTexts = new WeakMap();
+function listingText(listing) {
+  let text = listingTexts.get(listing);
+  if (text === undefined) {
+    const others = listing.others.map(path => Buffer.from('? ' + path)).sort(Buffer.compare).map(String);
+    text = [...others, ...listing.cached.map(path => 'H ' + path), ''].join('\0');
+    listingTexts.set(listing, text);
+  }
+  return text;
+}
+
 /** The project's folder can disappear at any time. That fails the read, not the worker. */
 const physicalFolder = path => Effect.try({ try: () => physicalPathSync(path), catch: error => error });
 
@@ -410,7 +423,8 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   );
   const treesOf = run('worktree', 'list', '--porcelain', '-z');
   const listPaths = Effect.all([
-    run('ls-files', '--cached', '--others', '--exclude-standard', '-t', '-z'),
+    // A standalone page lists twice. T3 lists once, where keeping a listing costs more than it saves when files come and go.
+    standalone ? Effect.map(listNames(root), listingText) : run('ls-files', '--cached', '--others', '--exclude-standard', '-t', '-z'),
     run('ls-files', '--deleted', '-z'),
   ], { concurrency: sample.concurrency });
   const [head, branch, refs, trees, shallow] = yield* Effect.all([

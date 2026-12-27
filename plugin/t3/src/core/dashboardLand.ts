@@ -85,12 +85,22 @@ const readPlaces = Effect.fn('TraceDecay.readSavedPlaces')(function* (db: Databa
 /** One repository's lots: a map, or the allocation that development builds saved for each checkout. */
 type Lots = { readonly stamp: string; readonly map: LastingMap };
 const decodeAllocation = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Tuple([sha256Hex, sha256Hex, Schema.String])));
+/** Every page reads the saved record again, and the same text always unpacks to the same map. */
+const unpackedMaps = new Map<string, LastingMap>();
+const mostUnpacked = 2;
+function mapIn(record: string) {
+  const map = unpackedMaps.get(record) ?? unpackMap(record);
+  unpackedMaps.delete(record);
+  unpackedMaps.set(record, map);
+  for (const oldest of unpackedMaps.keys()) if (unpackedMaps.size > mostUnpacked) unpackedMaps.delete(oldest);
+  return map;
+}
 const readLots = Effect.fn('TraceDecay.readSavedLots')(function* (db: DatabaseSync, mapId: string, checkouts: readonly string[]) {
   const record = yield* recordOf(db, mapId);
   const lots = (map: LastingMap): Lots => ({ stamp: map.stamp, map });
   if (record !== undefined) {
     if (typeof record !== 'string') return yield* invalidRecord();
-    return lots(yield* Effect.try({ try: () => unpackMap(record),
+    return lots(yield* Effect.try({ try: () => mapIn(record),
       catch: error => error instanceof MapRefused && error.reason === 'newer' ? newerRecord() : invalidRecord() }));
   }
   // The checkout listed first gives the repository its map. That is the one the dashboard was opened on.

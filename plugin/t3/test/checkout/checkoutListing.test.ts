@@ -200,3 +200,65 @@ test('a question sees each change to the checkout, and an unchanged one is not l
   assert.deepEqual(await holders('laterOnly', linked), ['src/later.ts']);
   assert.deepEqual(await holders('laterOnly'), []);
 }, 120_000);
+
+test('a folder page shows what Git lists now, and an unchanged checkout is not listed again', async t => {
+  const root = await checkout(t, { '.gitignore': '*.log\n', 'lib/one.ts': '1', 'lib/two.ts': '2', 'far/three.ts': '3', 'top.ts': '4' });
+  const elsewhere = join(dirname(root), 'rules');
+  writeFileSync(elsewhere, 'fresh.ts\n');
+  const reader = createReader({ projectId: 'pages', workspaceRoot: root }, nativeAddon);
+  t.onTestFinished(() => reader.close());
+  type Page = { count: number; entries: { path: string }[] };
+  const page = async (directory: string, search = ''): Promise<Page> => {
+    const answer = await reader.query(null, { survey: { environmentId: 'pages', directory, offset: 0, branches: false,
+      ...(search && { search }), standalone: { continuation: null } } }) as Page;
+    assert.ok(answer.entries, JSON.stringify(answer));
+    return answer;
+  };
+  /** The files that Git names, without those that are gone. A name that ends with a separator is another repository. */
+  const files = () => {
+    const { cached, others } = truth(root), gone = new Set(git(root, 'ls-files', '-z', '--deleted').split('\0'));
+    return [...new Set([...cached, ...others])].filter(path => !gone.has(path));
+  };
+  const agree = async (label: string) => {
+    const now = files(), own = now.filter(path => !path.endsWith('/'));
+    const top = [...new Set(now.map(path => path.split('/')[0]!))].sort();
+    const whole = await page('');
+    assert.deepEqual(whole.entries.map(entry => entry.path).sort(), top, label);
+    assert.equal(whole.count, own.length, label);
+    assert.deepEqual((await page('', '.ts')).entries.map(entry => entry.path).sort(), own.filter(path => path.includes('.ts')).sort(), label);
+  };
+  const steps: [label: string, change: () => unknown][] = [
+    ['an edited file', () => writeFileSync(join(root, 'top.ts'), 'edited')],
+    ['a new file', () => put(root, 'new/fresh.ts', '')],
+    ['another in the same second', () => put(root, 'new/later.ts', '')],
+    ['a rule in .gitignore', () => appendFileSync(join(root, '.gitignore'), 'later.ts\n')],
+    ['a rule in info/exclude', () => put(root, '.git/info/exclude', 'fresh.ts\n')],
+    ['that rule removed', () => put(root, '.git/info/exclude', '')],
+    ['rules in a file of the user', () => git(root, 'config', 'core.excludesFile', elsewhere)],
+    ['a change to that file', () => writeFileSync(elsewhere, '')],
+    ['no such file any more', () => git(root, 'config', '--unset', 'core.excludesFile')],
+    ['a name that changes only its case', () => renameSync(join(root, 'lib/one.ts'), join(root, 'lib/ONE.ts'))],
+    ['a sparse checkout', () => git(root, 'sparse-checkout', 'set', 'lib')],
+    ['a file where the sparse checkout has none', () => put(root, 'far/extra.ts', '')],
+    ['the whole checkout again', () => git(root, 'sparse-checkout', 'disable')],
+    ['a commit', () => { git(root, 'add', 'new', 'far'); git(root, 'commit', '-qm', 'more'); }],
+    // From here on nothing can be reused, so these stay last.
+    ['a folder where a file stood', () => { rmSync(join(root, 'top.ts')); put(root, 'top.ts/inner.ts', ''); }],
+    ['the file again', () => { rmSync(join(root, 'top.ts'), { recursive: true }); put(root, 'top.ts', ''); }],
+    ['another repository inside', () => git(root, 'init', '-q', '--template=', 'nested')],
+  ];
+  await agree('at first');
+  await settle();
+  await page('');
+  const before = walks.get(root);
+  replace(root, 'top.ts', 'saved');
+  await agree('a saved file');
+  if (reuses) assert.equal(walks.get(root), before, 'pages of an unchanged listing must not look through the checkout');
+  for (const [label, change] of steps) {
+    change();
+    // Half of what goes wrong is asked right after the change, the other half once the times have settled.
+    await agree(label);
+    await settle();
+    await agree(label + ', settled');
+  }
+}, 120_000);
