@@ -81,9 +81,9 @@ requires the `ubuntu-main` hostname. Keep log annotation off. The terrain check 
 its captures and report to the job.
 
 Set a queue limit of 20 with a one-hour wait and a time limit for each event.
-Plugin validation and hermetic evaluation use weight one. The Bazel
-compatibility build, both browser checks and installed SDK conformance use
-job amount two, weight two, and the shared capacity key `ubuntu-heavy`.
+Plugin validation, hermetic evaluation, Bramblewick terrain, and the Blender
+round trip use weight one. The Bazel compatibility build and installed SDK
+conformance use weight two and the shared capacity key `ubuntu-heavy`.
 
 ## Route TraceDecay Linux CI
 
