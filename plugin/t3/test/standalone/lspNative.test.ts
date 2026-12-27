@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { test, type TestContext } from '@rstest/core';
+import { rs, test, type TestContext } from '@rstest/core';
 import { pathToFileURL } from 'node:url';
 import * as Effect from 'effect/Effect';
 import type { Scope } from 'effect/Scope';
-import type { LspQueries } from '../../src/core/lspFeatures.ts';
+import type { EditorQueryScope, LspQueries } from '../../src/core/lspFeatures.ts';
 import { openStandaloneQueries } from '../../standalone.mjs';
 import { serveLspStdio } from '../../src/core/lsp.ts';
+import { checkoutAddon } from '../engineResources.mjs';
 import { lspClient } from '../lspClient.mjs';
 
 // The real CLI over the native reader. Positions are UTF-16 code units: the
@@ -253,6 +256,55 @@ test('files outside the read policy are refused by name and class', async t => {
   assert.equal(symbols.error.data.policy, 'outside');
   for (const answer of [ignored, linked, missing, elsewhere, symbols])
     assert.ok(!JSON.stringify(answer).includes('export function'), 'no refused file content is returned');
+});
+
+test('one kept reader answers each request from its own open documents and from nothing it held before', async t => {
+  type Kept = LspQueries & { checkoutId: string;
+    withEditor<A>(editor: EditorQueryScope, use: (queries: LspQueries) => Effect.Effect<A, unknown>): Effect.Effect<A, unknown> };
+  const { CodeEngine }: { CodeEngine: { prototype: { index(files: unknown[]): unknown; indexRetained(files: { path: string }[]): unknown; close(): void } } } =
+    createRequire(import.meta.url)(checkoutAddon());
+  const extra = Object.fromEntries(Array.from({ length: 70 }, (_, i) => [`pad/p${i}.ts`, `export function pad${i}() {}\n`]));
+  const { root, uri } = await fixture(t, extra);
+  assert.ok(openStandaloneQueries);
+  const openKept = openStandaloneQueries as (input: { root: string }) => Effect.Effect<Kept, unknown, Scope>;
+  const index = rs.spyOn(CodeEngine.prototype, 'index'), update = rs.spyOn(CodeEngine.prototype, 'indexRetained');
+  const close = rs.spyOn(CodeEngine.prototype, 'close');
+  const file = 'src/defs.ts';
+  const open = (texts: Record<string, string>) => new Map(Object.entries(texts).map(([path, text]) => [path, { uri: uri(path), version: 1, state: 'current' as const,
+    text, size: Buffer.byteLength(text), digest: createHash('sha256').update(text).digest('hex') }]));
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const kept = yield* openKept({ root });
+    const ask = (filePath: string) => (queries: LspQueries) => queries.projectCode({ operation: 'symbols', filePath }).pipe(
+      Effect.map(answer => 'nodes' in answer ? answer.nodes.map(node => node.name) : answer.state));
+    const callers = (queries: LspQueries) => queries.projectCode({ operation: 'callers', symbol: { name: 'greet', filePath: file } }).pipe(
+      Effect.map(answer => 'nodes' in answer ? answer.nodes.map(node => node.name) : answer.state));
+    const during = <A>(texts: Record<string, string>, use: (queries: LspQueries) => Effect.Effect<A, unknown>) =>
+      kept.withEditor({ checkoutId: kept.checkoutId, documents: open(texts) }, use);
+    const one = 'export function firstText() {}\n', two = 'export function secondText() {}\n';
+    assert.deepEqual(yield* ask(file)(kept), ['greet']);
+    assert.deepEqual(yield* during({ [file]: one }, ask(file)), ['firstText']);
+    assert.deepEqual(yield* during({ [file]: two, 'src/new.ts': one }, ask(file)), ['secondText']);
+    assert.deepEqual(yield* during({ [file]: two, 'src/new.ts': one }, ask('src/new.ts')), ['firstText']);
+    // The first document closed again, the second one never saved.
+    assert.deepEqual(yield* ask(file)(kept), ['greet']);
+    assert.equal((yield* Effect.result(ask('src/new.ts')(kept)))._tag, 'Failure');
+    assert.deepEqual(yield* during({ 'src/use.ts': 'export {};\n' }, callers), ['greet']);
+    assert.deepEqual(yield* callers(kept), ['greet', 'start']);
+
+    // A refused question and one whose document leaves the checkout keep the reader usable.
+    assert.equal((yield* Effect.result(during({ [file]: one }, ask('../outside.ts'))))._tag, 'Failure');
+    const moved = yield* Effect.result(during({ 'late/a.ts': one }, queries => Effect.tap(ask('late/a.ts')(queries),
+      () => Effect.promise(() => symlink(tmpdir(), join(root, 'late'))))));
+    assert.equal(moved._tag, 'Failure');
+    const other = yield* Effect.result(kept.withEditor({ checkoutId: 'another', documents: open({ [file]: one }) }, ask(file)));
+    assert.equal(other._tag, 'Failure');
+    assert.deepEqual(yield* during({ [file]: one }, ask(file)), ['firstText']);
+    assert.deepEqual(yield* ask(file)(kept), ['greet']);
+    // No request opened an engine of its own.
+    assert.equal(close.mock.calls.length, 0);
+  })));
+  assert.equal(close.mock.calls.length, 1);
+  assert.ok(index.mock.calls.length + update.mock.calls.length > 0);
 });
 
 test('a source changed after indexing is withheld as stale', async t => {

@@ -112,7 +112,7 @@ test.skipIf(process.platform === 'win32')('a code query answers when Git takes s
       return yield* Fiber.join(fiber).pipe(Effect.ensuring(Effect.sync(() => writer.kill('SIGKILL'))));
     }));
     const opened = async (options?: ReadLimits) => {
-      const reader = createReader({ projectId: 'large', workspaceRoot: root }, nativeAddon, undefined, options);
+      const reader = createReader({ projectId: 'large', workspaceRoot: root }, nativeAddon, options);
       t.onTestFinished(() => reader.close());
       await reader.ready;
       return reader;
@@ -184,7 +184,7 @@ test.skipIf(process.platform === 'win32')('standalone queries whose reader met a
 
 test('a room that outlasts the whole read budget is a timeout, not a thrown deadline', async t => {
   const { root, head } = await checkout(t);
-  const reader = createReader({ projectId: 'late', workspaceRoot: root }, nativeAddon, undefined, { deadlineMs: 1 });
+  const reader = createReader({ projectId: 'late', workspaceRoot: root }, nativeAddon, { deadlineMs: 1 });
   t.onTestFinished(() => reader.close());
   await reader.ready;
   const place = { environmentId: 'local', checkoutId: '0'.repeat(64), head, path: 'alpha.ts' };

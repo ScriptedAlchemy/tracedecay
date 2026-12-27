@@ -264,10 +264,11 @@ test('a repeated question about a bare name goes on from the walk it already mad
   assert.equal((await run(calls)).selection?.state, 'ambiguous');
 });
 
-test('a changed selector admits a distant file with unchanged HEAD and reuses the shared sample', async t => {
+test('a bare name samples the files that hold it and reuses the ones it shares with the last question', async t => {
   const zebra = 'export function zebra() { return 2; }\n';
-  const files: Record<string, string> = { 'aa.ts': definition, 'zz.ts': zebra };
-  for (let i = 0; i < 63; i++) files[`other${i}.ts`] = `export function idle${i}() {}\n`;
+  const files: Record<string, string> = { 'aa.ts': definition, 'zz.ts': zebra,
+    'both.ts': 'import { greet } from "./aa";\nimport { zebra } from "./zz";\nexport const sum = () => greet() + zebra() + unheld();\n' };
+  for (let i = 0; i < 62; i++) files[`other${i}.ts`] = `export function idle${i}() {}\n`;
   const { root, run } = await fixture(t, files);
   const head = commit(root);
   const index = rs.spyOn(CodeEngine.prototype, 'index');
@@ -278,11 +279,11 @@ test('a changed selector admits a distant file with unchanged HEAD and reuses th
   const first = await outline('greet');
   assert.deepEqual(names(first), ['greet']);
   assert.equal(first.index.headCommit, head);
-  assert.equal(first.coverage.filesIndexed, 64);
-  assert.equal(first.coverage.filesSkipped, 1);
+  assert.equal(first.coverage.filesIndexed, 2);
+  assert.equal(first.coverage.filesSkipped, 63);
   assert.equal(first.coverage.state, 'partial');
   assert.equal(first.sourceDigests[0]?.digest, digest(definition));
-  assert.ok(!index.mock.calls[0]![0].some(row => row.path === 'zz.ts'));
+  assert.deepEqual(index.mock.calls[0]![0].map(row => row.path), ['aa.ts', 'both.ts']);
 
   const second = await outline('zebra');
   assert.deepEqual(names(second), ['zebra']);
@@ -292,7 +293,7 @@ test('a changed selector admits a distant file with unchanged HEAD and reuses th
   assert.deepEqual(await outline('zebra'), second);
   const [added, shared, indexedHead] = update.mock.calls[0]!;
   assert.deepEqual(added.map(({ path, source }) => [path, source]), [['zz.ts', zebra]]);
-  assert.equal(shared.length, 63);
+  assert.deepEqual(shared.map(row => row.path), ['both.ts']);
   assert.ok(shared.every(row => !('source' in row)));
   assert.equal(indexedHead, head);
 
@@ -300,11 +301,38 @@ test('a changed selector admits a distant file with unchanged HEAD and reuses th
   assert.deepEqual(names(again), ['greet']);
   assert.equal(again.index.headCommit, head);
   assert.equal(again.index.generation, second.index.generation + 1);
-  assert.equal(update.mock.calls[1]?.[0].length, 1);
-  assert.equal(update.mock.calls[1]?.[1].length, 63);
+  assert.deepEqual(update.mock.calls[1]?.map(rows => Array.isArray(rows) ? rows.length : rows), [1, 1, head]);
   assert.equal(index.mock.calls.length, 1);
   assert.equal(update.mock.calls.length, 2);
   assert.equal(facts.mock.calls.length, 0);
+
+  // The word index can miss a declaration. Without a file that seems to declare the name, the sample stays wide.
+  const unknown = await outline('unheld');
+  assert.deepEqual(names(unknown), []);
+  assert.equal(unknown.coverage.filesIndexed, 64);
+});
+
+test('the symbols of one file read that file alone, and status describes that sample', async t => {
+  const files: Record<string, string> = { 'defs.ts': definition, 'use.ts': caller, 'README.md': 'greet\n' };
+  for (let i = 0; i < 70; i++) files[`pad${i}.ts`] = `export function idle${i}() {}\n`;
+  const { write, run } = await fixture(t, files);
+  const index = rs.spyOn(CodeEngine.prototype, 'index');
+  const outline = { operation: 'symbols', filePath: 'defs.ts' };
+  const first = await run(outline);
+  assert.deepEqual(names(first), ['greet']);
+  assert.deepEqual(index.mock.calls[0]![0].map(row => row.path), ['defs.ts']);
+  assert.match(first.coverage.limitations[0]!, /^Only the named file is analyzed/);
+  const status = await run({ operation: 'status' });
+  assert.deepEqual([status.coverage.filesIndexed, status.coverage.filesListed, status.index.state], [1, 73, 'partial']);
+
+  await write('use.ts', '\n' + caller);
+  assert.equal((await run({ operation: 'freshness' })).index.state, 'partial');
+  await write('defs.ts', '\n' + definition);
+  assert.deepEqual((await run({ operation: 'freshness' })).index.changedPaths, ['defs.ts']);
+  assert.equal((await run(outline)).nodes[0]?.startLine, 2);
+  // The next question about uses is not limited to that file.
+  assert.deepEqual(names(await run({ operation: 'callers', symbol })), ['greet', 'caller']);
+  assert.equal((await run({ operation: 'symbols', filePath: 'README.md' }) as { state?: string }).state, 'unavailable');
 });
 
 test('other mentions are explained again only after a file that holds the name changed', async t => {

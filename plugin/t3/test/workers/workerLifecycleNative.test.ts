@@ -157,7 +157,7 @@ test('closing the portable worker interrupts the Git read before publishing a ma
   const repo = await project('map');
   const directory = await mkdtemp(join(stage, 'map-'));
   await writeFile(join(directory, 'maps-0.json'), '[]');
-  const worker = api.createWorker(repo, addon, undefined, { directory, retention: 'derived' });
+  const worker = api.createWorker(repo, addon, { directory, retention: 'derived' });
   t.onTestFinished(worker.close);
   const started = Promise.withResolvers<childProcess.ChildProcess>();
   const { execFile } = childProcess;

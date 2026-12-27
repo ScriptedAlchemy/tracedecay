@@ -457,15 +457,22 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   let files = [];
   let size = 0, failed = 0, opens = 0, matched = 0, relevantOmitted = 0;
   const omittedTiers = [0, 0, 0];
+  // Once the sample has a file that seems to declare the name, files that do not hold it add nothing.
+  let declared = false;
+  const noteDeclaration = Effect.fn(function* (path) {
+    if (declared || !terms?.only || !hints.declarations?.has(path)) return;
+    // A file that belongs to another checkout is dropped below.
+    declared = !own || (yield* own([{ path }])).length > 0;
+  });
   const omit = (name, tier) => {
     relevantOmitted++;
     omittedTiers[tier]++;
     unread ||= scores.get(name) === best;
   };
   for (const { name, priority, tier } of candidates) {
-    if (editorDocuments?.has(name)) continue;
+    if (editorDocuments?.has(name)) { yield* noteDeclaration(name); continue; }
     const relevant = priority < 4;
-    if (placeExtensions && terms && hints.mentions && !relevant) break;
+    if ((declared || (placeExtensions && terms && hints.mentions)) && !relevant) break;
     const limit = !relevant ? sample.context : needed ? sample.walk : sample.relevant;
     if (relevant && priority) matched++;
     if (files.length >= limit.files || size >= limit.bytes || opens >= sample.opens || (needed && priority && !needed.has(name))) {
@@ -491,9 +498,10 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     }
     size += file.size;
     files.push(file);
+    yield* noteDeclaration(name);
   }
   for (const [path, document] of editorDocuments ?? []) {
-    if (document && paths.has(path)) {
+    if (document && paths.has(path) && (!declared || hints.mentions.has(path))) {
       files.push({ path, source: document.text, size: document.size, sha: document.digest, editor: true });
     }
   }
@@ -513,22 +521,29 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     leftOut: words?.leftOut.length, rustDeclarations: words?.rustDeclarations };
 });
 
+// Every question proves its listing. One that still holds is the same object, so its names are sorted out once.
+const sorted = new WeakMap();
+function sortNames({ cached, others }) {
+  const plain = names => names.filter(name => logicalPath(name));
+  const names = { cached: plain(cached), others: plain(others),
+    // Git lists another repository in this folder as one name.
+    nested: others.filter(name => name.endsWith('/')),
+    odd: [...cached, ...others].filter(name => !name.endsWith('/') && !logicalPath(name)) };
+  return { ...names, sources: [names.cached, names.others].reduce((total, list) => total + list.filter(source).length, 0) };
+}
+
 const listCheckout = Effect.fn('TraceDecay.listCheckout')(function* (root) {
   // Read before the files are listed and indexed, so the last check of HEAD covers both.
-  const head = yield* readHead(root);
-  const { cached, others } = yield* listNames(root);
-  const plain = names => names.filter(name => logicalPath(name));
-  // Git lists another repository in this folder as one name.
-  const nested = others.filter(name => name.endsWith('/'));
-  return { head, cached: plain(cached), others: plain(others), nested,
-    odd: [...cached, ...others].filter(name => !name.endsWith('/') && !logicalPath(name)) };
+  const head = yield* readHead(root), listing = yield* listNames(root);
+  if (!sorted.has(listing)) sorted.set(listing, sortNames(listing));
+  return { head, ...sorted.get(listing) };
 });
 
 /** Whether a checkout holds more sources than one sample reads. */
 export const largerThanSample = Effect.fn('TraceDecay.largerThanSample')(function* (root, memo) {
   const listing = memo.get('listing') ?? (yield* listCheckout(root));
   memo.set('listing', listing);
-  return [...listing.cached, ...listing.others].filter(source).length > sample.context.files;
+  return listing.sources > sample.context.files;
 });
 
 /** The checkout as a question about uses sees it. `memo` keeps what one query has read. */
@@ -565,15 +580,15 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
 /**
  * The files a walk needs: where it starts, then for each round of declarations
  * it has reached, the files that can use them. `memo` keeps each round's search
- * for the rest of one query.
+ * for the rest of one query. Without `rounds` it needs no more than its start.
  */
 export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
   root, { starts, rounds, bytes = Infinity }, { retained, editorDocuments, own, api, memo = new Map() },
 ) {
   const { head, once, listed, sourceWords, keep: project, load, tier, roots, read } = yield* openUses(root, starts, { editorDocuments, api, memo });
   if (starts.some(path => !listed.has(path))) return null;
-  const words = yield* sourceWords();
-  const copies = roots.length ? false : [...listed].some(path => copiedPackage(path, listed));
+  const words = rounds && (yield* sourceWords());
+  const copies = roots.length || !rounds ? false : [...listed].some(path => copiedPackage(path, listed));
   const context = { listed, words, keep: project, read };
   // Later hops and tighter byte allowances replay earlier rounds in the same order.
   const rankRound = Effect.fn(function* (round) {
@@ -597,7 +612,7 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
   // Each file belongs to the first round that needs it.
   const order = new Map(starts.map(path => [path, undefined]));
   const tally = [];
-  for (const round of rounds) {
+  for (const round of rounds ?? []) {
     const { files, support } = yield* once(round, () => rankRound(round));
     const row = { matched: 0, omitted: 0 };
     tally.push(row);
@@ -628,12 +643,12 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
       row.omitted++;
       continue;
     }
-    for (const manifest of manifestsFor(path, listed)) yield* take(manifest, true);
+    for (const manifest of rounds ? manifestsFor(path, listed) : []) yield* take(manifest, true);
   }
   if (own) files = yield* own(files);
   if (starts.some(path => !files.some(file => file.path === path))) return null;
   return { files, head, fingerprint: fingerprint(root, head, files), declarations: retained?.declarations, limited: false, tier,
     omitted: listed.size - files.length, listed: listed.size, candidates: order.size, failed,
-    leftOut: words.leftOut.length, rustDeclarations: words.rustDeclarations,
-    relevant: { rounds: tally, vendoredFolders: copies } };
+    ...(words ? { leftOut: words.leftOut.length, rustDeclarations: words.rustDeclarations, relevant: { rounds: tally, vendoredFolders: copies } } :
+      { relevant: { alone: true } }) };
 });

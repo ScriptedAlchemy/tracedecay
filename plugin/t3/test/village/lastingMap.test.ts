@@ -219,7 +219,7 @@ async function world(t: TestContext) {
   /** A new process. Without a directory it gets an empty cache, as after a worker update. */
   const launch = async (root: string, records: Records, { directory, ...options }: MapHostOptions = {}) => {
     if (!directory) await mkdir(directory = join(temp, 'cache-' + ++launches));
-    const reader = createWorker({ workspaceRoot: root, projectId: 'p' }, require(adapter), undefined, { retention: 'derived', directory });
+    const reader = createWorker({ workspaceRoot: root, projectId: 'p' }, require(adapter), { retention: 'derived', directory });
     const host = mapHost(records, directory, options as Parameters<typeof mapHost>[2]);
     let open = true;
     const close = async () => { if (open) { open = false; await host.close(); await reader.close(); } };

@@ -139,7 +139,7 @@ test('a restart keeps the lots inside a project after its history has moved on',
   const doors = async (file?: string, roots = [root]) => {
     const unsaved: string[] = [];
     const lots = file ? dashboardLand({ history: file }, roots.map(root => ({ root, placeId: '', mapId: 'a'.repeat(64) })), reason => { unsaved.push(reason); }).lots : undefined;
-    const reader = createReader({ workspaceRoot: root, projectId: 'fixture' }, adapter, undefined, undefined, { map: 'a'.repeat(64), lots: lots ?? { previous: async () => undefined, save: async () => {} } });
+    const reader = createReader({ workspaceRoot: root, projectId: 'fixture' }, adapter, undefined, { map: 'a'.repeat(64), lots: lots ?? { previous: async () => undefined, save: async () => {} } });
     try {
       const found = new Map();
       for (let offset = 0, total = 1; offset < total; offset += 12) {

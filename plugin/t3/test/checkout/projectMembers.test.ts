@@ -79,8 +79,8 @@ async function repository(root: string, name: string, more: Record<string, strin
   return root;
 }
 const none = () => false;
-function open(t: TestContext, workspaceRoot: string, cache?: Parameters<typeof createWorker>[3]) {
-  const worker = createWorker({ workspaceRoot, projectId: 'fixture' }, api, undefined, cache);
+function open(t: TestContext, workspaceRoot: string, cache?: Parameters<typeof createWorker>[2]) {
+  const worker = createWorker({ workspaceRoot, projectId: 'fixture' }, api, cache);
   t.onTestFinished(() => worker.close());
   const survey = (query: object = {}, at: Target = {}): Promise<Page> => worker.query({ repositoryRoot: at.repositoryRoot, input: {
     survey: { environmentId, directory: '', offset: 0, branches: false, ...query }, ...(at.submodule && { submodule: at.submodule }) } });
