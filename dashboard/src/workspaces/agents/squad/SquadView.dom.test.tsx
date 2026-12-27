@@ -8,7 +8,7 @@ import { bandLanes, sharedRegions } from './village/worldPlan.ts';
 import { districtPlaces, surveySize } from './village/coastalDistrict.ts';
 import { mountWorld } from './village/world.ts';
 import type CoastalWalk from './village/CoastalWalk.tsx';
-import type { Actor, AttentionRequest, Operation, RepositorySurvey, Squad, SquadViewProps } from './model.ts';
+import { NavigationRefusal, type Actor, type AttentionRequest, type Operation, type RepositorySurvey, type Squad, type SquadViewProps } from './model.ts';
 
 vi.mock('./village/CoastalWalk.tsx', () => ({
   default: ({ overview, people, visit, exit, requests }: ComponentProps<typeof CoastalWalk>) => overview ? null : <>
@@ -1013,6 +1013,17 @@ describe('SquadView', () => {
     expect(open).toHaveBeenCalledExactlyOnceWith(owner);
     expect((await attention().findByRole('alert')).textContent).toMatch(/Could not open this request/);
     expect(attention().queryByText('host route details')).toBeNull();
+
+    const button = attention().getByRole('button', { name: 'Open request' });
+    open.mockRejectedValueOnce(new NavigationRefusal('permission-denied'));
+    await user.click(button);
+    expect((await attention().findByRole('alert')).textContent).toMatch(/do not have permission/);
+    open.mockRejectedValueOnce(new NavigationRefusal('inactive'));
+    await user.click(button);
+    expect((await attention().findByRole('alert')).textContent).toMatch(/interrupted/);
+    open.mockRejectedValueOnce(new DOMException('Cancelled', 'AbortError'));
+    await user.click(button);
+    expect(attention().queryByRole('alert')).toBeNull();
   });
 
   it('suppresses an old rejection after the request becomes stale and can open the refreshed request', async () => {

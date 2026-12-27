@@ -6,6 +6,7 @@ import {
   defaultHourlyLimit, deleteProjectSummaries, maxHourlyLimit, projectSummaryDomain, readProjectSummarySettings, setProjectSummaries,
   type StopReason,
 } from './lcm/projectDefinition.ts';
+import { sameProviderChoice } from './generationModel.ts';
 import { identity } from './schema.ts';
 import './ImpactPanel.css';
 
@@ -38,9 +39,7 @@ function Status({ report }: { report: Ready }) {
 
 function Controls({ report, disabled, send }: { report: Ready; disabled: boolean; send: Send }) {
   const { settings, models } = report;
-  // The exact choice, with T3's revision for its account. A listed model with another revision needs a new choice.
-  const current = models?.findIndex(({ instanceId, model, revision }) => settings?.modelSelection.revision === revision &&
-    settings.modelSelection.instanceId === instanceId && settings.modelSelection.model === model) ?? -1;
+  const current = models?.findIndex(choice => !!settings && sameProviderChoice(choice, settings.modelSelection)) ?? -1;
   const [chosen, setChosen] = useState(current < 0 ? '' : String(current));
   const [limit, setLimit] = useState(String(settings?.hourlyLimit ?? defaultHourlyLimit));
   const modelSelection = chosen === '' ? undefined : models?.[Number(chosen)];
@@ -48,7 +47,7 @@ function Controls({ report, disabled, send }: { report: Ready; disabled: boolean
   const valid = modelSelection && Number.isInteger(hourlyLimit) && hourlyLimit >= 1 && hourlyLimit <= maxHourlyLimit;
   return <>
     {models === null ? <p>T3 could not list its models. Refresh to try again.</p>
-      : models.length === 0 ? <p>No connected provider in T3 can write summaries for this project. Connect one under Providers.</p>
+      : models.length === 0 ? <p>T3 has no models available for plugin requests in this project. A model you use for chat may be unavailable here.</p>
       : <form onSubmit={event => {
         event.preventDefault();
         if (valid) send(setProjectSummaries, { enabled: true, modelSelection, hourlyLimit });
@@ -116,7 +115,7 @@ function ProjectSettings({ environmentId, projectId }: { environmentId: string; 
     <Status report={report} />
     <p>After each finished turn, TraceDecay asks the model you choose for a short summary. Agents can search the summaries in every
       thread of this project. When a thread moves to another provider, they stand in for messages that no longer fit.</p>
-    <p><strong>This uses the quota of the model you choose.</strong> Each turn is one request, or two if the first is too slow.
+    <p><strong>Your provider settings determine whether requests use subscription quota or incur API charges.</strong> Each turn is one request, or two if the first is too slow.
       Only turns that start after you turn summaries on are included. For earlier ones, open Tools in a thread’s TraceDecay panel.</p>
     <p>TraceDecay sends one request at a time and keeps to the hourly limit in this project. T3 also has its own switch and a daily limit
       for all projects together, 50 requests unless you change it. Both are under Model use on this page, and that switch must be on too.</p>

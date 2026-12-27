@@ -7,10 +7,9 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { installedTest } from '../installedRestart.mjs';
 import { AuthOrchestrationOperateScope, TextGenerationError } from '@t3tools/contracts';
-import { FeatureProjectStorageError, type FeatureProjectStorage, type FeatureProjectStorageWriter } from '@t3tools/plugin-api/feature-project-storage';
+import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import { decodeFeaturePluginSelection } from '@t3tools/plugin-api/feature-release';
 import * as Clock from 'effect/Clock';
-import * as Context from 'effect/Context';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
@@ -21,6 +20,7 @@ import { ReviewBinding, ReviewReceipt } from '../../src/curation/assistDefinitio
 import { currentFixtureHost, fixtureHost, serverImports } from '../fixtureHost.mjs';
 import { drainGeneration, generationWorker, providerLayer } from '../generationFixture.mjs';
 import { note, path, prepareCitation, reviewFixture } from '../reviewFixture.mjs';
+import { taskStorage, type CommitInput } from '../taskStorage.ts';
 import { exchange } from '../summaryExchange.mjs';
 
 const test = installedTest(import.meta.filename);
@@ -34,25 +34,6 @@ type GenerationRequest = {
 };
 type Infrastructure = Layer.Layer<unknown, unknown, unknown>;
 type Binding = typeof ReviewBinding.Type;
-type Storage = { reader: FeatureProjectStorage['Service']; writer: FeatureProjectStorageWriter['Service'] };
-type CommitInput = Parameters<Storage['writer']['commit']>[1];
-type StorageHook = Effect.Effect<unknown, FeatureProjectStorageError> | undefined;
-type Registry = {
-  register(domain: { domain: { declaration: { localId: string } } }, services?: unknown, evidence?: unknown,
-    storage?: Storage): Effect.Effect<void, unknown>;
-};
-type ReviewHooks = {
-  beforeRead?: ((collection: string) => StorageHook) | undefined;
-  beforeCommit?: ((input: CommitInput) => StorageHook) | undefined;
-  afterCommit?: ((input: CommitInput) => StorageHook) | undefined;
-  commitError?: string;
-};
-
-function readRegistry(value: unknown): Registry {
-  assert.ok(value && typeof value === 'object' && 'register' in value && typeof value.register === 'function');
-  return value as Registry;
-}
-
 function writesCheckpoint(input: CommitInput) {
   return input.changes.some(change => 'value' in change && change.value && typeof change.value === 'object'
     && 'checkpoint' in change.value && change.value.checkpoint);
@@ -71,31 +52,9 @@ function required<T>(value: T | undefined): T {
 
 // Commit the first saved answer, then fail its write as if T3 lost the acknowledgment.
 async function loseFirstCheckpointReply() {
-  const { TaskRegistry } = await serverImports().load('plugins/TaskRegistry');
-  const injection = { lost: false };
-  const layer = (infrastructure: Infrastructure) => Layer.effectContext(Effect.gen(function* () {
-    const context = yield* Layer.build(infrastructure);
-    const tasks = readRegistry(Context.get(context, TaskRegistry));
-    const wrapped: Registry = {
-      ...tasks,
-      register: (domain, services, evidence, storage) => tasks.register(domain, services, evidence,
-        storage && domain.domain.declaration.localId === 'decision-review' ? {
-          ...storage,
-          writer: {
-            ...storage.writer,
-            commit: (collection, input) => storage.writer.commit(collection, input).pipe(
-              Effect.tap(() => {
-                if (injection.lost || !writesCheckpoint(input)) return Effect.void;
-                injection.lost = true;
-                return Effect.fail(new FeatureProjectStorageError({ reason: 'storage' }));
-              }),
-            ),
-          },
-        } : storage),
-    };
-    return Context.add(context, TaskRegistry, wrapped);
-  }));
-  return Object.assign(injection, { layer });
+  const hooks = await reviewStorage();
+  hooks.loseFirstCheckpointReply();
+  return hooks;
 }
 
 const storedReceipts = (host: Host, projectId: string) => {
@@ -496,36 +455,16 @@ for (const replacement of ['another decision', 'the same decision after it expir
 
 // Hold, fail or observe the review task's own storage calls before or after T3 commits them.
 async function reviewStorage() {
-  const { TaskRegistry } = await serverImports().load('plugins/TaskRegistry');
-  const hooks: ReviewHooks = {};
-  const layer = (infrastructure: Infrastructure) => Layer.effectContext(Effect.gen(function* () {
-    const context = yield* Layer.build(infrastructure);
-    const tasks = readRegistry(Context.get(context, TaskRegistry));
-    const wrapped: Registry = {
-      ...tasks,
-      register: (domain, services, evidence, storage) => tasks.register(domain, services, evidence,
-        storage && domain.domain.declaration.localId === 'decision-review' ? {
-          ...storage,
-          reader: { ...storage.reader, read: (collection, key) =>
-            Effect.suspend(() => hooks.beforeRead?.(collection) ?? Effect.void).pipe(
-              Effect.andThen(storage.reader.read(collection, key))) },
-          writer: { ...storage.writer, commit: (collection, input) =>
-            Effect.suspend(() => hooks.beforeCommit?.(input) ?? Effect.void).pipe(
-              Effect.andThen(storage.writer.commit(collection, input)),
-              Effect.tapError(error => Effect.sync(() => { hooks.commitError = error.reason; })),
-              Effect.tap(() => Effect.suspend(() => hooks.afterCommit?.(input) ?? Effect.void))) },
-        } : storage),
-    };
-    return Context.add(context, TaskRegistry, wrapped);
-  }));
+  const hooks = Object.assign(await taskStorage('decision-review'), { lost: false });
   const loseFirstCheckpointReply = () => {
     hooks.afterCommit = input => {
       if (!writesCheckpoint(input)) return;
       hooks.afterCommit = undefined;
+      hooks.lost = true;
       return Effect.fail(new FeatureProjectStorageError({ reason: 'storage' }));
     };
   };
-  return Object.assign(hooks, { layer, loseFirstCheckpointReply });
+  return Object.assign(hooks, { loseFirstCheckpointReply });
 }
 
 async function retractionHost(t: TestContext, projectId: string, { root, fresh = true, layer, generate }: {

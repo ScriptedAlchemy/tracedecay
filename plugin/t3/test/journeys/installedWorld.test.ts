@@ -74,7 +74,7 @@ declare const window: Window & {
   }) => Promise<void>;
   projectNavigationCapability: (capable: boolean) => void;
   projectRoute: () => ProjectRoute;
-  unmount: () => void;
+  unmount: () => Promise<void>;
   showWorld: () => Promise<void>;
   showSavedDecision: (key: string) => Promise<void>;
   disposeProjectNavigation: () => void;

@@ -20,7 +20,7 @@ declare const window: Window & typeof globalThis & {
   presenceShow: (scopes?: PresenceScope[], generation?: string, hidden?: boolean) => Promise<void>;
   presenceShowAbsent: (scope?: PresenceScope) => Promise<void>;
   presenceEvidence: (state: string, sameRevision?: boolean) => void;
-  unmount: () => void;
+  unmount: () => Promise<void>;
 };
 
 async function changedPixels(before: Buffer, after: Buffer) {
@@ -136,8 +136,11 @@ test.skipIf(!process.env.T3_ROOT)('the 32-resident consumer renders scoped prese
   await page.getByText('You’re here · Harbor resident', { exact: true }).waitFor();
   await harborComposer.pressSequentially('hello');
   await page.getByText('You’re composing · Harbor resident', { exact: false }).waitFor();
-  await page.evaluate(scope => window.presenceShow([scope], 'withdrawn', true), harborScope);
-  await marker.waitFor({ state: 'detached' });
+  const withdrawn = await page.evaluate(async scope => {
+    await window.presenceShow([scope], 'withdrawn', true);
+    return document.querySelector('.td-town-operator') === null;
+  }, harborScope);
+  assert.ok(withdrawn, 'a completed switch must already have removed the previous presence marker');
   await page.evaluate(scope => window.presenceShow([scope], 'reconnected'), harborScope);
   await page.getByText('You’re here · Harbor resident', { exact: true }).waitFor();
   await page.evaluate(() => window.presenceShow());

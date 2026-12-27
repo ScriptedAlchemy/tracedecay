@@ -2,7 +2,7 @@ import { checkoutLabel, workName, workStatus } from './village/work.ts';
 import { Fragment, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode, RefObject } from 'react';
 import { assignSlots, mapSlots, SECTORS, slotPosition } from './layout.ts';
-import { actorLabel, actorOmissions, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type DeliveryReceipt, type Operation, type Squad, type SquadViewProps } from './model.ts';
+import { navigationNotice, actorLabel, actorOmissions, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type DeliveryReceipt, type Operation, type Squad, type SquadViewProps } from './model.ts';
 import './SquadView.css';
 import { useScopedState } from './scopedState.ts';
 import { MapDoors } from './village/MapDoors.tsx';
@@ -208,7 +208,7 @@ function RequestCard({ request, actor, blocked, onOpenRequest, onSelect, restore
   discriminators: ReadonlyMap<string, string>;
 }) {
   const [opening, setOpening] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<string>();
   const ownerId = useId();
   const attempt = useRef<object | null>(null);
   const card = useRef<HTMLLIElement>(null);
@@ -225,11 +225,11 @@ function RequestCard({ request, actor, blocked, onOpenRequest, onSelect, restore
     const token = {};
     attempt.current = token;
     setOpening(true);
-    setError(false);
+    setError(undefined);
     try {
       await onOpenRequest(request.owner);
-    } catch {
-      if (attempt.current === token) setError(true);
+    } catch (cause) {
+      if (attempt.current === token) setError(navigationNotice(cause, 'Could not open this request. Try again.'));
     } finally {
       if (attempt.current === token) {
         attempt.current = null;
@@ -271,7 +271,7 @@ function RequestCard({ request, actor, blocked, onOpenRequest, onSelect, restore
             {opening ? 'Opening…' : 'Open request'}
           </button>
         ) : <p className="td-squad-muted">Opening is unavailable in this view.</p>}
-      {error && <p role="alert">Could not open this request. It may have changed or resolved.</p>}
+      {error && <p role="alert">{error}</p>}
     </li>
   );
 }

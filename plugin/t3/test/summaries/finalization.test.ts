@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import * as DateTime from 'effect/DateTime';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
+import * as Fiber from 'effect/Fiber';
 import * as Layer from 'effect/Layer';
 import * as Schema from 'effect/Schema';
 import { readProjectSummary, searchProjectSummaries } from '../../src/lcm/projectDefinition.ts';
@@ -13,6 +14,7 @@ import { installedTest } from '../installedRestart.mjs';
 import { messagesOf, model, offeredModel, readSettings, scripted, setSummaries, shown, type ScriptRequest } from '../projectSummaryFixture.mjs';
 import { reviewFixture } from '../reviewFixture.mjs';
 import { answer, exchange, question } from '../summaryExchange.mjs';
+import { taskStorage } from '../taskStorage.ts';
 
 const test = installedTest(import.meta.filename);
 
@@ -38,7 +40,8 @@ test('the summary reader refuses a newer store and recovers citations and consen
           .map(row => ({ ...row }));
       } finally { db.close(); }
     };
-    const host = await currentFixtureHost(t, projectId, root);
+    const hooks = await taskStorage('project-summaries');
+    const host = await currentFixtureHost(t, projectId, root, hooks.layer);
     const scope = { environmentId: host.environmentId, projectId, threadId: 'author' };
     const { client } = reviewFixture(host, scope);
     let requests = 0;
@@ -78,7 +81,21 @@ test('the summary reader refuses a newer store and recovers citations and consen
       const turn = exchange(scope.threadId, 1, at);
       yield* write({ events: [turn.started] });
       yield* write({ events: turn.terminal });
-      assert.equal(yield* drain, 2, 'one task chooses the messages and one sends the request');
+      // Change the collection revision after the provider replies but before its answer commits.
+      const publishing = Deferred.makeUnsafe<void>();
+      const resume = Deferred.makeUnsafe<void>();
+      hooks.beforeCommit = input => {
+        if (!input.changes.some(change => 'value' in change && change.value && typeof change.value === 'object'
+          && 'status' in change.value && change.value.status === 'published')) return;
+        hooks.beforeCommit = undefined;
+        return Deferred.succeed(publishing, undefined).pipe(Effect.andThen(Deferred.await(resume)));
+      };
+      const worker = yield* Effect.forkChild(drain);
+      yield* Deferred.await(publishing).pipe(Effect.timeout('10 seconds'));
+      yield* setSummaries(host, projectId, { enabled: true, modelSelection: yield* offeredModel(host, projectId) });
+      yield* Deferred.succeed(resume, undefined);
+      assert.equal(yield* Fiber.join(worker), 2, 'one task chooses the messages and one sends the request');
+      assert.equal(hooks.commitError, 'conflict');
       assert.equal(requests, 1);
       const { summaries: [saved] } = yield* read('project-summaries', { query: 'decisions' });
       const expanded = yield* expand(saved.id);
@@ -139,5 +156,58 @@ test('restart skips a dispatched summary with no answer and sends the waiting tu
       const result = Schema.decodeUnknownSync(searchProjectSummaries.output)(yield* read('project-summaries', {}));
       assert.ok(result.state === 'ready');
       assert.deepEqual(result.summaries.map(row => row.threadId), ['waiting']);
+    }), host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provideMerge(providers)));
+  });
+
+test('withdrawing consent during a send keeps queued turns off across restart and renewed consent',
+  { skip: !process.env.T3_ROOT, timeout: 60_000, phases: 2 }, async (t, { root, phase }) => {
+    const projectId = 'summary-withdrawal';
+    const host = await currentFixtureHost(t, projectId, root);
+    const sent = Deferred.makeUnsafe<void>();
+    const release = Deferred.makeUnsafe<void>();
+    const dispatched: string[] = [];
+    const providers = await providerLayer(host.infrastructure, model, (request: ScriptRequest) => request.beforeDispatch.pipe(
+      Effect.andThen(Effect.sync(() => { dispatched.push(shown(messagesOf(request)[0]!)); })),
+      Effect.andThen(Deferred.succeed(sent, undefined)),
+      Effect.andThen(phase === 0 ? Deferred.await(release) : Effect.void),
+      Effect.andThen(scripted()({ ...request, beforeDispatch: Effect.void })),
+    ), [], join(root, 'provider-home'));
+    const drain = await drainGeneration(Layer.empty);
+    await host.run(Effect.gen(function* () {
+      const { write } = yield* host.Sink.EventSinkV2;
+      const turn = Effect.fnUntraced(function* (threadId: string, ordinal: number, text: string) {
+        const run = exchange(threadId, ordinal, yield* DateTime.now, { input: { text } });
+        yield* write({ events: [run.started, ...run.terminal] });
+      });
+      const enable = Effect.gen(function* () {
+        yield* setSummaries(host, projectId, { enabled: true, modelSelection: yield* offeredModel(host, projectId) });
+      });
+      if (phase === 0) {
+        yield* host.createProject;
+        const scope = { environmentId: host.environmentId, projectId };
+        yield* write({ events: ['active', 'queued'].map(threadId => host.threadCreated({ ...scope, threadId })) });
+        yield* enable;
+        yield* turn('active', 1, 'Already sent');
+        const worker = yield* Effect.forkChild(drain);
+        yield* Deferred.await(sent).pipe(Effect.timeout('10 seconds'));
+        yield* turn('queued', 2, 'Waiting for the provider');
+        yield* setSummaries(host, projectId, { enabled: false });
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(worker);
+        yield* turn('active', 3, 'Written while off');
+        assert.deepEqual(dispatched, ['Already sent']);
+        return;
+      }
+
+      const settings = yield* readSettings(host, projectId);
+      assert.ok(settings.state === 'ready');
+      assert.equal(settings.settings?.enabled, false);
+      yield* drain;
+      yield* enable;
+      yield* drain;
+      assert.deepEqual(dispatched, []);
+      yield* turn('active', 4, 'After renewed consent');
+      yield* drain;
+      assert.deepEqual(dispatched, ['After renewed consent']);
     }), host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provideMerge(providers)));
   });
