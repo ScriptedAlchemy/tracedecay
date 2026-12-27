@@ -82,7 +82,9 @@ class BridgeTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.state = Path(folder.name) / "state.json"
         config = bridge.REPOSITORIES[TRACEDECAY]
-        existing_events = {name: event for name, event in config["events"].items() if name != "tdlinuxci"}
+        existing_events = {
+            name: event for name, event in config["events"].items() if name not in {"tdlinuxci", "tdmac"}
+        }
         catalog = patch.object(bridge, "REPOSITORIES", {TRACEDECAY: {**config, "events": existing_events}})
         catalog.start()
         self.addCleanup(catalog.stop)

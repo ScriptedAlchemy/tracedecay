@@ -26,6 +26,11 @@ REPOSITORIES = {
         "status_dispatch": "tracedecay-xyops-result",
         "events": {
             "t3linux": {"status": "xyOps / T3 Linux tests", "required": False},
+            "tdmac": {
+                "status": "xyOps / TraceDecay macOS",
+                "required": False,
+                "cancel_superseded": False,
+            },
             "tdhermeticevals": {
                 "status": "xyOps / Hermetic evaluation regressions", "required": False,
                 "pr_paths": (
