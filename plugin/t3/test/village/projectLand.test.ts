@@ -39,10 +39,18 @@ test.skipIf(!process.env.T3_ROOT)('two devices settle one map, which survives a 
       return result.value as LandClaim;
     });
     const patient = (projectId: Project) => Effect.gen(function* () {
+      // An unavailable census still gives the project a permanent gate.
+      let entrance: LandClaim | undefined;
       for (let attempt = 0; ; attempt++) {
         const result = yield* Effect.result(land(projectId));
-        if (result._tag === 'Success') return result.success;
-        if (attempt === 40) return yield* Effect.fail(result.failure);
+        if (result._tag === 'Success') {
+          const claim = result.success;
+          entrance ??= claim;
+          assert.equal(claim.gate, entrance.gate);
+          assert.equal(claim.settled, entrance.settled);
+          if (claim.land.length) return claim;
+          assert.ok(attempt < 40, `No census for ${projectId}`);
+        } else if (attempt === 40) return yield* Effect.fail(result.failure);
         yield* Effect.sleep('250 millis');
       }
     });

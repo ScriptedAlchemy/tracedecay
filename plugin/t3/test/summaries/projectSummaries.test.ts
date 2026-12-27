@@ -248,7 +248,8 @@ hostTest('earlier turns that cannot be summarized make room for older ones', opt
     assert.deepEqual(yield* ask, [1, [1]]);
     assert.deepEqual([app.requests.length, published(app)], [1, ['a-1']]);
     assert.deepEqual(yield* ask, [0, []]);
-    assert.deepEqual([app.reads, ready(yield* app.earlier('b')).total], [[], 1]);
+    assert.deepEqual(app.reads, []);
+    assert.equal(ready(yield* app.earlier('b')).total, 1);
     assert.doesNotMatch(JSON.stringify([app.stored(), app.requests.map(({ prompt }) => prompt)]), /PRIVATE|checked again/);
 
     // An earlier answer cannot stand in for a final answer that may not be sent.
@@ -520,6 +521,19 @@ hostTest('a provider failure or a refusal by T3 stops everything until the user 
   }));
 });
 
+hostTest('a dispatched timeout never repeats a prompt that is already short', options, async t => {
+  const app = await projectSummaryHost(t, 'project-short-timeout', { answer: failing('deadline') });
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a');
+    yield* app.on();
+    yield* app.say('a', 1, { question: 'Where is the note?', answer: 'In the ledger.' });
+    yield* app.settle;
+    assert.equal(app.requests.length, 1);
+    assert.equal(ready(yield* app.settings).calls, 1);
+    assert.equal(recordField(present(record(app, 'a-1')), 'reason'), 'too-slow');
+  }));
+});
+
 hostTest('a slow request is tried once more with half the text, then skipped, and three in a row stop everything', options, async t => {
   const app = await projectSummaryHost(t, 'project-slow', { answer: failing('deadline') });
   await app.run(Effect.gen(function* () {
@@ -738,9 +752,20 @@ hostTest('agents in any thread search, list, read and expand to the original tex
     assert.ok(texts[1].length > 5_000 && texts[1].isWellFormed());
     assert.equal(app.requests.length, sent, 'reading never starts a model');
 
-    // Saved summaries stay readable while summaries are off. An edited message withholds its summary.
     yield* app.off;
-    assert.deepEqual([ready(yield* app.search('b')).enabled, (yield* app.read('b', { id })).state], [false, 'ready']);
+    app.reads.length = 0;
+    assert.equal(ready(yield* app.settings).saved, 2);
+    const disabled = ready(yield* app.search('b'));
+    assert.deepEqual([disabled.enabled, disabled.summaries], [false, []]);
+    assert.deepEqual(yield* app.read('b', { id, source: 1 }), { state: 'off' });
+    assert.deepEqual(yield* app.read('b', { threadId: ThreadId.make('a'), runId: RunId.make('a-1') }), { state: 'off' });
+    assert.deepEqual(yield* app.earlier('a'), { state: 'off' });
+    assert.deepEqual(yield* app.handoff('a', ['a-1-user-item', 'a-1-assistant-item']), []);
+    assert.deepEqual([app.reads, app.requests.length], [[], sent]);
+
+    // Turning summaries back on restores access, subject to the same source checks.
+    yield* app.on();
+    assert.deepEqual(ready(yield* app.read('b', { id })).statements, described.statements);
     const turn = yield* app.say('b', 2);
     yield* app.write([{ ...turn.edited, id: 'edit-b', runId: 'b-1', payload: { ...turn.edited.payload, id: 'b-1-user', runId: 'b-1' } }]);
     const after = ready(yield* app.search('a'));

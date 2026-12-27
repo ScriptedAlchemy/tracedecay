@@ -20,7 +20,7 @@ declare const window: Window & typeof globalThis & {
   presenceShow: (scopes?: PresenceScope[], generation?: string, hidden?: boolean) => Promise<void>;
   presenceShowAbsent: (scope?: PresenceScope) => Promise<void>;
   presenceEvidence: (state: string, sameRevision?: boolean) => void;
-  unmount: () => void;
+  unmount: () => Promise<void>;
 };
 
 async function changedPixels(before: Buffer, after: Buffer) {
@@ -86,10 +86,22 @@ test.skipIf(!process.env.T3_ROOT)('the 32-resident consumer renders scoped prese
   await page.waitForTimeout(1700);
   await page.getByText('You’re here · Orchard resident 31', { exact: true }).waitFor();
 
+  // Type in the middle so a reconnect that sends the caret to the end is visible.
+  await composer.press('ArrowLeft');
+  await composer.press('ArrowLeft');
+  const checkDraft = async (prefix: string) => {
+    assert.deepEqual(await composer.evaluate(input => {
+      if (!(input instanceof HTMLInputElement)) throw new Error('Expected the fixture composer');
+      return [input === document.activeElement, input.value, input.selectionStart, input.selectionEnd];
+    }), [true, prefix + 'ef', prefix.length, prefix.length]);
+  };
+  let prefix = 'abcd';
   for (const generation of ['reconnect-a', 'reconnect-b', 'reconnect-c']) {
     await page.evaluate(next => window.presenceShow(undefined, next), generation);
     await page.getByText('You’re here · Orchard resident 31', { exact: true }).waitFor();
-    await composer.pressSequentially('x');
+    await checkDraft(prefix);
+    await page.keyboard.type('x');
+    prefix += 'x';
     await page.getByText('You’re composing · Orchard resident 31', { exact: false }).waitFor();
   }
 
@@ -99,6 +111,7 @@ test.skipIf(!process.env.T3_ROOT)('the 32-resident consumer renders scoped prese
   });
   await page.getByText('You’re here · Orchard resident 31', { exact: true }).waitFor();
 
+  await checkDraft(prefix);
   await page.evaluate(() => {
     const root = document.getElementById('root');
     if (!root) throw new Error('The host root is missing');
@@ -114,8 +127,8 @@ test.skipIf(!process.env.T3_ROOT)('the 32-resident consumer renders scoped prese
   await page.evaluate(() => window.unmount());
   await marker.waitFor({ state: 'detached' });
   await page.evaluate(() => window.presenceShow(undefined, 'remount'));
-  await composer.click();
   await page.getByText('You’re here · Orchard resident 31', { exact: true }).waitFor();
+  await checkDraft(prefix);
 
   await harborComposer.click();
   await marker.waitFor({ state: 'detached' });
@@ -123,8 +136,11 @@ test.skipIf(!process.env.T3_ROOT)('the 32-resident consumer renders scoped prese
   await page.getByText('You’re here · Harbor resident', { exact: true }).waitFor();
   await harborComposer.pressSequentially('hello');
   await page.getByText('You’re composing · Harbor resident', { exact: false }).waitFor();
-  await page.evaluate(scope => window.presenceShow([scope], 'withdrawn', true), harborScope);
-  await marker.waitFor({ state: 'detached' });
+  const withdrawn = await page.evaluate(async scope => {
+    await window.presenceShow([scope], 'withdrawn', true);
+    return document.querySelector('.td-town-operator') === null;
+  }, harborScope);
+  assert.ok(withdrawn, 'a completed switch must already have removed the previous presence marker');
   await page.evaluate(scope => window.presenceShow([scope], 'reconnected'), harborScope);
   await page.getByText('You’re here · Harbor resident', { exact: true }).waitFor();
   await page.evaluate(() => window.presenceShow());

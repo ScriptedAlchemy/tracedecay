@@ -69,7 +69,7 @@ where to find the beta. No release ever moves `latest` to a prerelease.
 | Packages | Workflow | Environment |
 | --- | --- | --- |
 | `standalone`, `standalone-darwin-arm64`, `standalone-linux-x64-gnu`, `standalone-linux-arm64-gnu`, `standalone-win32-x64-msvc` | `npm-release.yml` | `npm-tracedecay-standalone` |
-| `t3-companion-darwin-arm64`, `t3-companion-linux-x64-glibc`, `t3-companion-win32-x64` | `t3-companion-release.yml` | `t3-companion-release` |
+| `t3-companion-darwin-arm64`, `t3-companion-linux-arm64-glibc`, `t3-companion-linux-x64-glibc`, `t3-companion-win32-x64` | `t3-companion-release.yml` | `t3-companion-release` |
 | `sdk` (exists) | `release.yml` | `npm-tracedecay-sdk` |
 
 1. In the repository settings, create the environments `npm-tracedecay-standalone`
@@ -82,7 +82,7 @@ where to find the beta. No release ever moves `latest` to a prerelease.
    ```sh
    cd "$(mktemp -d)"
    for name in standalone-darwin-arm64 standalone-linux-x64-gnu standalone-linux-arm64-gnu standalone-win32-x64-msvc standalone \
-     t3-companion-darwin-arm64 t3-companion-linux-x64-glibc t3-companion-win32-x64; do
+     t3-companion-darwin-arm64 t3-companion-linux-arm64-glibc t3-companion-linux-x64-glibc t3-companion-win32-x64; do
      mkdir "$name"
      cat > "$name/package.json" <<JSON
    {"name":"@tracedecay/$name","version":"0.0.0","license":"MIT","description":"Placeholder. Releases follow.","repository":{"type":"git","url":"git+https://github.com/ScriptedAlchemy/tracedecay.git"}}

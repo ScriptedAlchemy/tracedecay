@@ -241,7 +241,8 @@ new directory and publishes it by rename after verification.
   A companion manifest is limited to 8 MiB. The expanded addon is limited to 192 MiB.
 - On a mismatch, check the execution host and the trusted release pin. Never
   rewrite a manifest to fit a host. A host without a published target is not
-  supported. Run the T3 server on `darwin-arm64`, `linux-x64-glibc` or
+  supported. For Linux ARM64, check that the selected release includes
+  `linux-arm64-glibc`. Earlier releases only support `darwin-arm64`, `linux-x64-glibc` or
   `win32-x64`. Browsers and paired clients on other hosts can connect to it.
 - After an interrupted URL acquisition, repeat the same command. T3 reclaims
   the abandoned activation lock. A corrupt download
@@ -324,8 +325,8 @@ to repeat the smoke with corrupted-copy refusals.
 ## Stage a verified hosted release
 
 Run **TraceDecay T3 remotes** from `master` in `ScriptedAlchemy/tracedecay`. The
-assembly job requires the same attempt's macOS arm64, Linux x64 glibc and
-Windows x64 producers, and both **Installed T3 companion without network** jobs.
+assembly job requires the same attempt's macOS arm64, Linux arm64 and x64 glibc, and
+Windows x64 producers, and all three **Installed T3 companion without network** jobs.
 Re-run all jobs together after a failed attempt. The producers come from the
 same TraceDecay commit and T3 SDK revision. Node and Electron must match T3's
 declared versions. Each receipt binds its original target manifest to the exact
@@ -361,7 +362,7 @@ and set `TEST_JOBS` to run several files at once. Both live in
 `.github/tools/remote-canary`.
 
 The **Installed T3 companion without network** jobs cover offline installation
-and restart on Linux x64 glibc and Windows x64. Each starts on a new runner and
+and restart on Linux arm64 and x64 glibc, and Windows x64. Each starts on a new runner and
 has no engine build of its own. In a release run it downloads the same artifact
 that assembly consumes. `.github/tools/remote-canary/offline.sh` then limits
 network access, and the limit differs by target:
@@ -386,7 +387,7 @@ server, connect a client to it or start a Desktop app. They read no published
 package and upgrade no earlier release.
 
 **T3 companion release** reads the jobs of the chosen run's latest attempt and
-refuses the candidate unless both offline jobs succeeded there. A successful run
+refuses the candidate unless all three offline jobs succeeded there. A successful run
 from before those jobs existed is refused. `stage` and `verify-hosted` cannot
 see Actions jobs, so check them yourself before staging a candidate by hand:
 
@@ -395,7 +396,7 @@ gh api "repos/ScriptedAlchemy/tracedecay/actions/runs/$RUN_ID/attempts/$ATTEMPT/
   --jq '.jobs[] | select(.name | startswith("Installed T3 companion")) | [.name, .conclusion] | @tsv'
 ```
 
-Expect one `success` line each for `linux-x64-glibc` and `win32-x64`. Download
+Expect one `success` line each for `linux-arm64-glibc`, `linux-x64-glibc` and `win32-x64`. Download
 the candidate from the successful assembly job for that run and attempt. Keep
 the source revision, SDK revision, runtime receipts, and assembled bytes
 together for recovery. The artifact is a staging input. Keep its reviewed
@@ -474,6 +475,7 @@ Versions 42 to 44 on npm come from an older counter.
 | Host | Package |
 | --- | --- |
 | macOS arm64 | `@tracedecay/t3-companion-darwin-arm64` |
+| Linux arm64, glibc | `@tracedecay/t3-companion-linux-arm64-glibc` |
 | Linux x64, glibc | `@tracedecay/t3-companion-linux-x64-glibc` |
 | Windows x64 | `@tracedecay/t3-companion-win32-x64` |
 
@@ -483,13 +485,13 @@ records which workflow run built it. Packing the same candidate again with the
 same npm gives the same bytes. If they differ, publication stops.
 
 1. Merge the release PR. Release Please creates the tag.
-2. Dispatch **TraceDecay T3 remotes** on that tag. Wait for all jobs: three
-   producers, the Linux tests, two offline installs and the assembly. This
+2. Dispatch **TraceDecay T3 remotes** on that tag. Wait for all four
+   producers, the Linux tests, three offline installs and the assembly. This
    uploads Actions artifacts, which anyone signed in to GitHub can download.
    A run reuses an engine that an earlier run compiled from the same inputs.
    `provenance.json` names the commit that compiled it as `engineRevision`.
 3. Dispatch **T3 companion release** with the tagged commit, the run ID and
-   `mode: dry-run`. It requires both offline jobs in that run, merges the three
+   `mode: dry-run`. It requires all three offline jobs in that run, merges the four
    targets, checks every Node and Electron receipt, packs the npm packages and
    rehearses them on each target. It publishes nothing. The run summary shows
    the pin entry.
@@ -501,9 +503,11 @@ same npm gives the same bytes. If they differ, publication stops.
    their provenance. Both are permanent. The last job repeats the rehearsal
    from the registry and verifies the provenance.
 
-The package names need a [one-time setup](../../docs/RELEASE-AUTOMATION.md#first-npm-publication-owner)
-before step 5. Add required reviewers to the `t3-companion-release` environment,
-which GitHub otherwise creates without protection.
+Before step 3, have an npm owner [register each missing package name](../../docs/RELEASE-AUTOMATION.md#first-npm-publication-owner).
+The dry run checks that the names exist. It cannot verify the trusted publisher.
+Connect each new package to GitHub OIDC in the two days before step 5, since
+an unused trusted publisher expires. Add required reviewers to the
+`t3-companion-release` environment, which GitHub otherwise creates without protection.
 
 A rerun is safe. It publishes the packages that are missing and skips those that
 already have these bytes. It stops before publishing anything if one version
@@ -553,7 +557,7 @@ node plugin/t3/release-candidate.mjs verify-packages pin.json "$OUT/candidate"
 node plugin/t3/distribution.mjs install "$T3_ROOT" "$OUT/installed" "$PIN" "$OUT/candidate/assets"
 ```
 
-The first command downloads all three packages, checks each against its pin
+The first command downloads all packages in the pin, checks each against its pin
 before unpacking it, joins them and repeats the candidate review. To check a dry
 run, add the folder that holds its packages. `$OUT/candidate/assets` is also a
 directory that `t3 plugins feature stage` and T3's CLI archive builder accept.
@@ -563,8 +567,8 @@ npm records who built each package. The release workflow checks it with
 
 Rehearse the installer against those bytes with a prepared T3 host. Open the
 previous release the same way for `TD_PREVIOUS_DISTRIBUTION`. Leave both
-previous variables unset for the first release, which has nothing to upgrade
-from or roll back to.
+previous variables unset when the previous pin has no package for this host.
+For example, Linux arm64 starts with a clean install after beta.152.
 
 ```sh
 T3_ROOT=/path/to/t3code TD_CANDIDATE_DISTRIBUTION="$OUT/candidate/assets" TD_CANDIDATE_SHA256="$PIN" \

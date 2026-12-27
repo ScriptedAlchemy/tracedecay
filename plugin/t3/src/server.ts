@@ -51,6 +51,7 @@ import { peerActivity, threadActivity } from './peerActivity.ts';
 import { listMembers } from './projectMembers.ts';
 import { MappedPage, MemberIdentity, type surveyInput } from './core/survey.ts';
 import { Checkpoint, ThreadSummary, rowFormat, generationModels, identity, openIssues, openPullRequests, readSquad, projectRepositories, projectWorktrees, projectMembers, projectLand, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
+import { heldAfter, rememberAnswer, rosterDifference } from './heldRosters.ts';
 import { askRoster, demandFor, nowMs, projectKey, settleWants, untilAsked } from './rosterDemand.ts';
 import {
   askedSince, currentOutsideWindow, isUnattended, lookAgain, partialPosition, resumedWindow, savedStart,
@@ -110,6 +111,11 @@ type Progress = {
   readonly worktrees: FeatureProjectWorker['Service']['worktrees'];
 };
 const workers = new Map<string, Progress>();
+
+// Older hosts ignore the checkout hint and still return the same thread IDs.
+function rosterPage(afterThreadId?: ThreadId) {
+  return { limit: 64, checkouts: false as const, ...(afterThreadId && { afterThreadId }) };
+}
 
 function bounded(thread: ThreadSummary) {
   const actors = [...thread.actors];
@@ -374,11 +380,11 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       const savedRows = readable ? yield* savedThreads() : [];
       if (resumed === undefined) for (const { id } of savedRows) members.set(id, 'removed');
       // A thread that departed after the first attempt began has a change event behind its cursor.
-      let batch = yield* context.worktrees({ limit: 64, checkouts: false, ...(resumed && { afterThreadId: resumed as ThreadId }) });
+      let batch = yield* context.worktrees(rosterPage(resumed as ThreadId | undefined));
       while (true) {
         for (const row of batch.items) if (!row.archived) present.push(row.threadId);
         if (batch.complete) break;
-        batch = yield* context.worktrees({ limit: 64, checkouts: false, afterThreadId: batch.nextThreadId! });
+        batch = yield* context.worktrees(rosterPage(batch.nextThreadId));
       }
       for (const id of present) members.delete(id);
       // Threads without a row are new. Among the others, the one that changed last is the likeliest to run.
@@ -669,7 +675,7 @@ const confirmThreads = Effect.fn('TraceDecay.confirmThreads')(function* (
   const last = ids.reduce((a, b) => a > b ? a : b, '');
   let afterThreadId = after as ThreadId | undefined;
   while (sought.size > 0) {
-    const page = yield* worktrees({ limit: 64, checkouts: false, ...(afterThreadId && { afterThreadId }) }).pipe(
+    const page = yield* worktrees(rosterPage(afterThreadId)).pipe(
       Effect.mapError(() => new FeatureProjectStorageError({ reason: 'unavailable' })));
     for (const { threadId, archived } of page.items) if (sought.delete(threadId) && !archived) present.add(threadId);
     if (page.complete || page.nextThreadId === undefined || page.nextThreadId >= last) break;
@@ -678,7 +684,7 @@ const confirmThreads = Effect.fn('TraceDecay.confirmThreads')(function* (
   return present;
 });
 
-const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(function* (input) {
+const readSquadPage = Effect.fn('TraceDecay.squadPage')(function* (input: typeof readSquad.input.Type) {
   const storage = yield* FeatureProjectStorage;
   const { scope } = yield* FeatureServiceInvocation;
   if (scope.type !== 'project') return yield* new FeatureProjectStorageError({ reason: 'unavailable' });
@@ -783,6 +789,61 @@ const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(
     ...(checkpoint?.lastReplayGap && { lastReplayGap: checkpoint.lastReplayGap }),
     ...(actorCount !== undefined && { actorCount }),
   };
+});
+
+// T3 can start Git processes for each page, so a request only goes on to another page while it is still quick.
+const maxAnswerMs = 100;
+const maxAnswerBytes = 56_000;
+/** An answer with more than this seldom has room for another page. */
+const smallAnswerBytes = 8000;
+
+/** Reads the same pages for every reader, and leaves out the threads that this one already holds. */
+const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(function* ({ held: name, pages: limit = 1, ...input }) {
+  if (name === undefined) return yield* readSquadPage(input);
+  const project = projectKey((yield* FeatureServiceInvocation).scope as ProjectScope);
+  const until = (yield* nowMs) + maxAnswerMs;
+  const known = heldAfter(project, name);
+  let difference = rosterDifference(known ?? new Map());
+  let restarted = known === undefined, pages = 0, after = '';
+  let cursor = restarted ? undefined : input.cursor;
+  const first = input.knownRevision === undefined ? {} : { knownRevision: input.knownRevision };
+  if (cursor) after = cursor.afterKey.slice(PREFIX.length);
+  let answer: typeof readSquad.output.Type | undefined;
+  while (true) {
+    const result = yield* readSquadPage({ ...(cursor ? { cursor } : first), countActors: pages + 1 === limit }).pipe(Effect.result);
+    if (Result.isFailure(result)) {
+      // The pages before a commit are still good. The next request finds out.
+      if (answer) break;
+      return yield* Effect.fail(result.failure);
+    }
+    const page = result.success;
+    // Without a worker or its rows there is nothing to compare.
+    if (!answer && (page.state === 'unchanged' || (page.state !== 'ready' && !page.threads.length && !page.next))) return page;
+    if (answer && page.state !== answer.state) break;
+    const end = page.next && pages + 1 < limit ? page.next.afterKey.slice(PREFIX.length) : undefined;
+    if (!difference.add(page.threads, after, end, answer ? maxAnswerBytes - difference.bytes() : maxAnswerBytes + smallAnswerBytes)) {
+      if (answer) break;
+      // So many threads left that their names do not fit beside a page. Start over without them.
+      difference = rosterDifference(new Map());
+      restarted = true;
+      if (cursor) {
+        cursor = undefined;
+        after = '';
+        continue;
+      }
+      difference.add(page.threads, after, end, Infinity);
+    }
+    answer = page;
+    pages++;
+    if (!page.next || end === undefined || difference.bytes() > smallAnswerBytes || (yield* nowMs) >= until) break;
+    cursor = page.next;
+    after = end;
+  }
+  const { digests, threads, removed } = difference;
+  const same = known && !restarted && !threads.length && !removed.length;
+  return { ...answer, threads, held: {
+    name: same && name ? name : rememberAnswer(project, digests), removed, count: digests.size, pages, restarted,
+  } };
 }));
 
 const orchard = implementFeatureOperation(openIssues, Effect.fn('TraceDecay.orchard')(function* () {

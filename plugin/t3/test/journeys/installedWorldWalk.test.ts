@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { cpus, loadavg, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -10,6 +11,8 @@ import type { FeaturePluginIdentity } from '@t3tools/plugin-api/feature';
 import type { FeatureInvocationOptions, FeatureReadScope, FeatureResult } from '@t3tools/plugin-api/feature-client';
 import type { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
 import * as Effect from 'effect/Effect';
+import * as Schema from 'effect/Schema';
+import { projectPlaces } from '../../src/schema.ts';
 import { fixtureHost, serverImports } from '../fixtureHost.mjs';
 import { openPanel } from '../openPanel.mjs';
 import { navigationHost } from '../projectNavigationHost.mjs';
@@ -57,7 +60,7 @@ declare const window: Window & {
   mount: Mount;
 };
 
-type WalkProject = { id: string; root: string; paths?: string[] | undefined; doors?: number; lost?: number; visit?: string; plain?: boolean };
+type WalkProject = { id: string; root: string; paths?: string[] | undefined; doors?: number; lost?: number; visit?: string; definition?: string; plain?: boolean };
 type WalkRead = { operationId: string; projectId: string; input: unknown; at: number; ms?: number; ok?: boolean; code?: string };
 type WalkStart = { at: number; clock: number };
 type Pose = WalkStart & { x: number; z: number; left: number; leftClock: number };
@@ -96,7 +99,8 @@ type Renderer = {
 // of [{ id, root, doors, visit }]. They are only read. `visit` names a file of
 // the first checkout to find, step around and see from the map. `lost` drops
 // that many file lookups first, as a busy worker does. `plain` says the file
-// stands on a street with no code and is not on a side avenue.
+// stands on a street with no code and is not on a side avenue. Supply
+// `definition` (e.g. Class.method) to read its first operation and walk back out.
 const checkouts = process.env.TRACEDECAY_WALK_CHECKOUTS && (JSON.parse(process.env.TRACEDECAY_WALK_CHECKOUTS) as WalkProject[]);
 const evidence = process.env.TRACEDECAY_WALK_EVIDENCE || process.env.TRACEDECAY_TOUR_EVIDENCE;
 const installed = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE && process.env.T3_ROOT;
@@ -407,7 +411,7 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
         // The walk is disabled until its coast stands. Keys pressed before that are dropped.
         await page.locator('.td-walk:not([aria-disabled="true"])').waitFor();
         await walk.focus();
-        await page.waitForTimeout(1500);
+        await page.locator('canvas[data-view="walk"]').waitFor();
         await shot('square');
         for (let i = 0; i < 60 && !(await footpath.inputValue()).startsWith('["path"'); i++) await press('right');
         await page.evaluate(() => { Object.assign(window.walkLog, { frames: [], gaps: [], presents: [], poses: [], surfaces: [], hidden: [], rebuilt: [], lostContexts: 0 }); });
@@ -502,6 +506,45 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
             console.log('Doorstep: ' + await walk.getByRole('region', { name: 'Doorstep' }).innerText());
           }
           await shot('side-avenue-door');
+          const { definition, root, id } = projects[0]!;
+          if (definition) {
+            const button = (name: string) => walk.getByRole('button', { name, exact: true });
+            const activate = (control: ReturnType<typeof button>) => cdp ? control.tap() : control.click();
+            await activate(button('Enter building'));
+            const directory = walk.getByRole('region', { name: 'Indexed symbols' });
+            await directory.getByRole('searchbox', { name: 'Search definitions' }).fill(definition);
+            const symbol = directory.getByRole('button', { name: definition + ' ' + visit + ' · ' });
+            await activate(symbol);
+            const operation = walk.locator('.td-operation-text');
+            await operation.waitFor();
+            const selected = await operation.innerText();
+            const since = reads.length;
+            await activate(button('Open operation source'));
+            const excerpt = walk.locator('.td-source-excerpt');
+            await excerpt.waitFor();
+            const read = reads.slice(since).find(row => row.operationId === projectPlaces.localId && row.ok &&
+              (row.input as { source?: boolean }).source);
+            assert.ok(read && read.projectId === id);
+            const input = Schema.decodeUnknownSync(projectPlaces.input)(read.input);
+            assert.ok('source' in input && input.source);
+            assert.equal(input.path, visit);
+            assert.equal(here, JSON.stringify(['path', input.checkoutId, visit]));
+            assert.equal(input.head, execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, env: isolated, encoding: 'utf8' }).trim());
+            const bytes = await readFile(join(root, visit));
+            assert.equal(input.digest, createHash('sha256').update(bytes).digest('hex'));
+            const lines = bytes.toString('utf8').split(/(?<=\n)/);
+            assert.equal(await excerpt.textContent(), lines.slice(input.startLine - 1, input.endLine).join(''));
+            await shot('operation-source');
+            if (cdp) await button('Back').tap();
+            else await page.keyboard.press('Escape');
+            await operation.waitFor();
+            assert.equal(await operation.innerText(), selected);
+            assert.ok(await button('Open operation source').evaluate(node => node === document.activeElement));
+            await activate(button('Street'));
+            await page.locator('canvas[data-scene="street"]').waitFor();
+            assert.equal(await road(), here);
+            assert.deepEqual(await place(here), target);
+          }
           await hold('down', () => page.waitForTimeout(4500));
           await shot('side-avenue-street');
           await page.waitForTimeout(500);

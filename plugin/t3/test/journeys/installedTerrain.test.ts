@@ -49,7 +49,7 @@ type Mount = (
 
 declare const window: Window & {
   terrainInvoke: Invoke;
-  unmount: () => void;
+  unmount: () => Promise<void>;
   tourProjectReads: (options: {
     environmentId: string; rows: readonly NavigationRow[]; isCurrent: () => boolean; invoke: BrowserInvoke; entry: NavigationEntry;
   }) => BrowserInvoke;
@@ -284,7 +284,29 @@ test.skipIf(Boolean(skip))('the installed map stays on its ground when the panel
         sameDoors('a new mount', first, reopened, .01);
         // A closed page may keep its cleared canvas for another page for twenty seconds.
         await page.waitForFunction(old => old.getContext('webgl2')!.isContextLost(), old, { timeout: 40_000 });
+        // The same door must remain reachable on the flat map, even with no residents.
+        await canvas.dispatchEvent('webglcontextlost');
+        await page.getByRole('button', { name: 'File doors' }).click();
+        const files = page.getByRole('region', { name: 'File doors' });
+        await files.waitFor({ timeout: 30_000 });
+        await shot('flat-root');
+        await files.getByRole('button', { name: 'Folder · ridge' }).click({ timeout: 15_000 });
+        for (let i = 0; i < 3; i++) await files.getByRole('button', { name: 'Next street' }).click({ timeout: 20_000 });
+        await files.getByText(visited, { exact: true }).click({ timeout: 20_000 });
+        await files.locator('details[open]').getByText('Hillside · Elevation ' + door.gate[1].toFixed(2), { exact: true }).waitFor({ timeout: 20_000 });
+        await page.waitForFunction(() => {
+          const list = document.querySelector('.td-map-doors')!.getBoundingClientRect();
+          const detail = document.querySelector('.td-map-doors details[open] small')!.getBoundingClientRect();
+          return detail.top >= list.top && detail.bottom <= list.bottom;
+        }, undefined, { timeout: 5000 });
+        await shot('flat');
         assert.deepEqual(errors, []);
+      } catch (error) {
+        if (!page.isClosed()) {
+          await shot('failure');
+          console.error(await page.getByRole('region', { name: 'Squad map' }).allTextContents());
+        }
+        throw error;
       } finally {
         if (evidence) await writeFile(join(evidence, 'terrain.json'), JSON.stringify(report, null, 1));
         console.log(JSON.stringify(Object.fromEntries(Object.entries(report).map(([name, { doors, ...map }]) =>

@@ -129,7 +129,7 @@ export const projectSummaryFinalization = {
   domainId: projectSummaryDomain.localId, taskId: prepareProjectSummary.localId, taskVersion: prepareProjectSummary.version,
 } as const satisfies FeatureFinalizationDeclaration;
 
-/** For the settings page. It reads no conversation unless summaries were saved. */
+/** For the settings page. Only checks for deleted threads while summaries are on. */
 export const readProjectSummarySettings = defineFeatureOperation({
   localId: 'project-summary-settings', version: '1', scope: 'project', access: 'read',
   input: Schema.Record(Schema.String, Schema.Never),
@@ -196,7 +196,7 @@ export const readProjectSummary = defineFeatureOperation({
     Schema.Struct({ threadId: ThreadId.check(sourceIdLength), runId: RunId.check(sourceIdLength), ...page, id: Schema.optionalKey(Schema.Never) }),
   ]),
   output: Schema.Union([
-    Schema.Struct({ state: Schema.Literals(['not-found', 'source-changed', 'unavailable']) }),
+    Schema.Struct({ state: Schema.Literals(['off', 'not-found', 'source-changed', 'unavailable']) }),
     Schema.Struct({
       state: Schema.Literal('ready'), ...listed, model: Schema.String,
       statements: Schema.Array(Schema.Struct({ text: Schema.String, sources: Schema.Array(position.source) })),

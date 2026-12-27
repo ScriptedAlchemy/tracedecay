@@ -6,6 +6,8 @@ import { dirname, join } from 'node:path';
 import { rs, test } from '@rstest/core';
 import type { Page } from '@playwright/test';
 import * as Effect from 'effect/Effect';
+import * as Schema from 'effect/Schema';
+import { readSquad } from '../../src/schema.ts';
 import { fixtureHost, serverImports } from '../fixtureHost.mjs';
 import { openPanel } from '../openPanel.mjs';
 import { navigationHost } from '../projectNavigationHost.mjs';
@@ -91,7 +93,7 @@ function threads(root: string) {
     return { run, start: [...run.begin(), ...run.edit(join(root, pathOf('shared')), diff(pathOf('shared')), 1, 2)] };
   });
   assert.ok(testing && thinking && checking);
-  return {
+  const events = {
     crowda: [...testing.start, ...testing.run.command('pnpm test shared', 3)],
     crowdb: [...thinking.start, ...thinking.run.think(3)],
     crowdc: [...checking.start, ...checking.run.command('git status --short', 3)],
@@ -112,6 +114,7 @@ function threads(root: string) {
     packs: [...packs.begin(), ...packs.edit(join(root, pathOf('packs')), diff(pathOf('packs')), 1, 2)],
     parcel: [...parcel.begin(), ...parcel.edit(join(root, edited), diff(edited), 1, 2), ...parcel.end('completed', 5)],
   };
+  return { events, thinks };
 }
 const expected: Record<string, [prop: string, ...lines: string[]]> = {
   parcel: ['work-finished', 'Completed', 'Last edit in weigh'],
@@ -144,7 +147,7 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
   const { release } = JSON.parse(environment.T3CODE_FEATURE_PLUGINS).plugins.find((row: { release: { pluginId: string } }) => row.release.pluginId === 'tracedecay/workspace');
   const { pluginId, releaseId, hostApiVersion } = release, identity = { pluginId, releaseId, hostApiVersion };
   const projectId = 'work', host = await fixtureHost(t, projectId, release), { environmentId } = host;
-  const work = threads(root);
+  const { events: work, thinks } = threads(root);
   await host.run(Effect.gen(function* () {
     yield* host.createProjectAt(projectId, root);
     const sink = yield* host.Sink.EventSinkV2;
@@ -169,6 +172,7 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
     let reads = 0;
     // Answered reads of the edits that `packs` made.
     let proofs = 0;
+    let receivedApproval = false;
     yield* Effect.promise(async () => {
       await page.exposeFunction('workInvoke', async (
         operationId: string, operationVersion: string, input: Invocation, scope: Scope, deadlineMs?: number,
@@ -179,6 +183,11 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
           Effect.catch((error: { code?: string; retryable?: unknown }) => Effect.succeed({ ok: false, code: error.code ?? 'unavailable', retryable: !!error.retryable }))))
           .catch(() => ({ ok: false, code: 'unavailable', retryable: false }));
         if (input?.threadId === 'packs' && input.read === 'lineage') proofs++;
+        if (operationId === readSquad.localId && reply && typeof reply === 'object' && 'value' in reply && !receivedApproval) {
+          const roster = Schema.decodeUnknownSync(readSquad.output)(reply.value);
+          receivedApproval = roster.threads.some(row => row.threadId === 'thinks' &&
+            row.requests.some(request => request.owner.requestId === 'check-weight'));
+        }
         return reply;
       });
       await rs.waitFor(async () => {
@@ -312,6 +321,7 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
 
       // The proven edit puts its author at that declaration's bench and at no other.
       await visit(edited);
+      const gate = await walk.getAttribute('data-road');
       await walk.getByRole('button', { name: 'Enter building', exact: true }).click();
       const room = (name: string) => page.locator('.td-symbols').getByRole('button', { name: new RegExp('^' + name + '\\b') }).first();
       await room('weigh').click();
@@ -329,10 +339,22 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
       };
       const spot = await inside('parcel');
       const stays = async (id: string, at: number[] | undefined, when: string) => assert.ok(apart(await inside(id), at) < .001, `${id} moved when ${when}`);
-      await execute(sink.write({ events: packs.edit(join(root, edited), diff(edited), 6, 7) }));
+      const operation = walk.locator('.td-operation-text');
+      const selected = await operation.innerText();
+      const source = walk.getByRole('button', { name: 'Open operation source' });
+      await source.click();
+      const excerpt = walk.locator('.td-source-excerpt');
+      const text = await excerpt.textContent();
+      assert.ok(text?.trim() && after.includes(text));
+      await execute(sink.write({ events: [...thinks.ask('check-weight', 6), ...packs.edit(join(root, edited), diff(edited), 6, 7)] }));
       await rs.waitFor(() => assert.ok(proofs > 0), { timeout: 60_000 });
       assert.equal(await inside('packs'), undefined, 'an edit of a running turn is not proven');
       await execute(sink.write({ events: packs.end('completed', 8) }));
+      await rs.waitFor(() => assert.ok(receivedApproval), { timeout: 60_000 });
+      assert.equal(await excerpt.textContent(), text);
+      await page.keyboard.press('Escape');
+      assert.equal(await operation.innerText(), selected);
+      assert.ok(await source.evaluate(node => node === document.activeElement));
       const second = await enters('packs');
       assert.ok(apart(second, spot) > .01, 'two editors stand in one place');
       await stays('parcel', spot, 'the second editor came');
@@ -347,8 +369,17 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
       assert.ok(apart(await enters('packs'), second) < .001, 'the second editor lost its place');
       await stays('parcel', spot, 'the second editor returned');
 
-      // The file gets other bytes. Both edits still hold, so both are proven again for the building that is open now.
+      // The new request must still belong to the thinking thread after leaving the workshop.
       await page.locator('.td-symbols').getByRole('button', { name: 'Street', exact: true }).click();
+      assert.equal(await walk.getAttribute('data-road'), gate);
+      await page.getByRole('button', { name: 'Requests', exact: true }).click();
+      const attention = page.getByRole('region', { name: 'Attention' });
+      const request = attention.getByRole('listitem').filter({ hasText: 'check-weight' });
+      await request.getByText('thinks', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Close details', exact: true }).click();
+      assert.equal(await walk.getAttribute('data-road'), gate);
+
+      // The file gets other bytes. Both edits still hold, so both are proven again for the building that is open now.
       await writeFile(join(root, edited), after + '\n// Weighed by hand.\n');
       await walk.getByRole('button', { name: 'Enter building', exact: true }).click();
       await room('weigh').click();

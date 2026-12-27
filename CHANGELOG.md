@@ -5,6 +5,53 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.153](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.152...v1.0.0-beta.153) (2026-12-27)
+
+
+### Features
+
+* **t3:** include Linux ARM64 in companion releases ([8400be4](https://github.com/ScriptedAlchemy/tracedecay/commit/8400be4ea0b9096eac2388139cc70e864d47b9ec))
+* **t3:** include Linux ARM64 in companion releases ([3bc6782](https://github.com/ScriptedAlchemy/tracedecay/commit/3bc6782ce5a2cbc12d0bce71785b9df4d5d796cf))
+
+
+### Bug Fixes
+
+* **bramblewick:** open project streets while the roster loads ([#5765](https://github.com/ScriptedAlchemy/tracedecay/issues/5765)) ([86c256b](https://github.com/ScriptedAlchemy/tracedecay/commit/86c256bcdfe08d8e7076f6ebe949f0b2548b5a60))
+* **bramblewick:** verify checkout before showing shared paths ([#5758](https://github.com/ScriptedAlchemy/tracedecay/issues/5758)) ([976895d](https://github.com/ScriptedAlchemy/tracedecay/commit/976895df2c0e23b98901c3a5b0fcb5bcbe825081))
+* **release:** check npm package names before the OIDC publish job ([#5778](https://github.com/ScriptedAlchemy/tracedecay/issues/5778)) ([6fb40a4](https://github.com/ScriptedAlchemy/tracedecay/commit/6fb40a4cbe08c330515506879f0cbb7d04646ece))
+* **t3:** explain refused navigation and interrupted requests ([#5766](https://github.com/ScriptedAlchemy/tracedecay/issues/5766)) ([6b0a476](https://github.com/ScriptedAlchemy/tracedecay/commit/6b0a4765d87b82073e5f7bf1808fcda8b9f0d6c4))
+* **t3:** explain summary billing and model availability ([#5761](https://github.com/ScriptedAlchemy/tracedecay/issues/5761)) ([0499e42](https://github.com/ScriptedAlchemy/tracedecay/commit/0499e429f4ab9e89dfa46c95cfc1f2d43b647c8f))
+* **t3:** recognize the published beta.152 companion manifest ([711bd69](https://github.com/ScriptedAlchemy/tracedecay/commit/711bd6960bc3188b3b6b1cc25f715850bf9489f4))
+* **t3:** recognize the published beta.152 companion manifest ([109c3e8](https://github.com/ScriptedAlchemy/tracedecay/commit/109c3e871da2a998c94cb056e865dd2c3023ce12))
+* **t3:** share contract subpaths with the host during federation builds ([#5770](https://github.com/ScriptedAlchemy/tracedecay/issues/5770)) ([aa3b83f](https://github.com/ScriptedAlchemy/tracedecay/commit/aa3b83fecdb1c97959253f3a36dc1f92fac02d90))
+* **t3:** skip an identical summary retry after dispatch ([#5780](https://github.com/ScriptedAlchemy/tracedecay/issues/5780)) ([e11beeb](https://github.com/ScriptedAlchemy/tracedecay/commit/e11beebfcc8f5ffb267b605f68cafc951f28be6b))
+* **t3:** stop reading threads when project summaries are off ([bfa7acd](https://github.com/ScriptedAlchemy/tracedecay/commit/bfa7acdaf172ea09164d98aecb952466554b00a3))
+* **t3:** stop reading threads when project summaries are off ([025cae2](https://github.com/ScriptedAlchemy/tracedecay/commit/025cae22b217c35e3ab6439f535645dd74d5b688))
+
+
+### Performance Improvements
+
+* **t3:** send only changed threads to an open roster ([#5747](https://github.com/ScriptedAlchemy/tracedecay/issues/5747)) ([fd973c3](https://github.com/ScriptedAlchemy/tracedecay/commit/fd973c3b50a720717ed110bd6e898ad4f6002911))
+
+## [1.0.0-beta.152](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.151...v1.0.0-beta.152) (2026-12-27)
+
+
+### Features
+
+* **bramblewick:** keep surveyed doors available on the flat map ([#5745](https://github.com/ScriptedAlchemy/tracedecay/issues/5745)) ([af854b2](https://github.com/ScriptedAlchemy/tracedecay/commit/af854b25e518c520285a45cb5c4629ad3094453b))
+
+
+### Bug Fixes
+
+* **bramblewick:** identify repeated calls by source and step ([#5744](https://github.com/ScriptedAlchemy/tracedecay/issues/5744)) ([f26736d](https://github.com/ScriptedAlchemy/tracedecay/commit/f26736d1d10ea24a2f7907f8910c9bb13b1f851e))
+
+
+### Performance Improvements
+
+* **t3:** keep the language server reader and sample less for symbols ([#5735](https://github.com/ScriptedAlchemy/tracedecay/issues/5735)) ([2c8e63e](https://github.com/ScriptedAlchemy/tracedecay/commit/2c8e63e19e42b24fd8a242c5f742ea242e3dc5cb))
+* **t3:** list roster threads without reading their checkouts ([#5729](https://github.com/ScriptedAlchemy/tracedecay/issues/5729)) ([39b2682](https://github.com/ScriptedAlchemy/tracedecay/commit/39b2682fd7f3ad71f60929920cdefe38722a878b))
+* **t3:** reuse outlined files when a search follows an edit ([#5734](https://github.com/ScriptedAlchemy/tracedecay/issues/5734)) ([c6130e2](https://github.com/ScriptedAlchemy/tracedecay/commit/c6130e278b9bf1bfd5cb575412fdc58ab6ff268a))
+
 ## [1.0.0-beta.151](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.150...v1.0.0-beta.151) (2026-12-26)
 
 

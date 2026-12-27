@@ -1,13 +1,12 @@
 import { useAtomValue } from '@effect/atom-react';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useLocation } from '@tanstack/react-router';
 import { sessionGrantsScope } from '@t3tools/contracts';
-import { onSurface } from './hostSurface.mjs';
+import { createPanelRenderer, onSurface } from './hostSurface.mjs';
 import { FeatureClientProvider } from '@t3tools/plugin-api/feature-client';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import { AsyncResult, Atom } from 'effect/reactivity';
 import { createElement as h, Suspense } from 'react';
-import { createRoot } from 'react-dom/client';
 import { pluginPageLink, validatePluginPageSearch } from '~/components/plugins/pluginPageNavigation';
 import { initializeFederatedFeaturePlugins } from '~/federation/featurePlugins';
 import { loadHostRemote } from '~/federation/host';
@@ -92,15 +91,15 @@ window.startProjectNavigation = async ({ client, scope, child, release, catalog,
   const outlet = document.createElement('div');
   outlet.style.cssText = 'display:flex;flex:1;min-width:0;min-height:0';
   document.getElementById('root').append(outlet);
-  const view = createRoot(outlet);
+  const view = createPanelRenderer(outlet);
   const render = () => view.render(h(AppAtomRegistryProvider, null, h(RouterProvider, { router })));
-  window.showWorld = async () => { render(); await router.navigate(pluginPageLink(entry, scope)); };
-  window.showSavedDecision = async resultKey => { render(); await router.navigate(pluginPageLink(entry, child, resultKey)); };
+  window.showWorld = async () => { await render(); await router.navigate(pluginPageLink(entry, scope)); };
+  window.showSavedDecision = async resultKey => { await render(); await router.navigate(pluginPageLink(entry, child, resultKey)); };
   window.unmount = () => view.render(null);
   window.projectRoute = () => router.state.location.search;
   window.projectNavigationCapability = enabled => appAtomRegistry.set(capability, enabled);
   window.disposeProjectNavigation = () => {
-    view.unmount();
+    view.dispose();
     installation.dispose();
     for (const release of releaseState) release();
   };

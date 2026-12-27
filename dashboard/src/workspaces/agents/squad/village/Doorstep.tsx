@@ -36,8 +36,9 @@ export function Doorstep({
   const current = count === history.length;
   const address = file && row.home?.resolved?.get(file);
   const inspectPath = address === undefined ? file?.path : address;
+  const sameCheckout = !!file?.checkoutId && file.checkoutId === actor.checkout?.id;
   const others =
-    file && current && inspectPath
+    sameCheckout && current && inspectPath
       ? neighbors(
           actor,
           inspectPath,
@@ -121,11 +122,11 @@ export function Doorstep({
                   Now at <code>{address}</code>
                 </span>
               )}
+              {!sameCheckout && <span>The checkout for this record could not be verified.</span>}
               {visitFile &&
                 address &&
                 !stale &&
-                file.checkoutId &&
-                file.checkoutId === actor.checkout?.id && (
+                sameCheckout && (
                   <button type="button" onClick={() => visitFile(address)}>
                     Visit workshop
                   </button>
@@ -133,8 +134,7 @@ export function Doorstep({
               {inspect &&
                 inspectPath &&
                 !stale &&
-                file.checkoutId &&
-                file.checkoutId === actor.checkout?.id && (
+                sameCheckout && (
                   <button
                     ref={returnButton?.path === inspectPath ? returnButton.ref : undefined}
                     type="button"

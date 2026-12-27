@@ -332,7 +332,8 @@ export function residentHead(head: T.Group, ears: T.Group, tail: T.Group, eyes: 
       for (let i = 0; i < 3; i++) feather(fur, '#f9efd9', side * (0.46 + i * 0.03), -0.19 + i * 0.075,
         0.285, 0.13, 0.23, 0.09).rotation.z = -side * (1.55 - i * 0.15);
       const ear = group(ears, side * 0.3, 0.44, -0.04); ear.name = 'ear'; ear.rotation.z = side < 0 ? 0.17 : -0.32;
-      ball(ear, skin, 0, 0.03, 0, 0.172, 0.68, 0.145); ball(ear, '#d7a49a', 0, 0.055, 0.087, 0.112, 0.54, 0.064);
+      ball(ear, skin, 0, 0.03, 0, 0.172, 0.68, 0.145).name = side < 0 ? 'ear-shell-left' : 'ear-shell-right';
+      ball(ear, '#d7a49a', 0, 0.055, 0.087, 0.112, 0.54, 0.064);
       ball(ear, '#efc2b5', 0.013, 0.07, 0.113, 0.071, 0.465, 0.035); feather(ear, '#fff1db', 0, -0.4, 0.13, 0.15, 0.31, 0.05);
     }
     for (let i = 0; i < 7; i++) {

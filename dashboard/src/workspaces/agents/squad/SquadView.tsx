@@ -2,9 +2,10 @@ import { checkoutLabel, workName, workStatus } from './village/work.ts';
 import { Fragment, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode, RefObject } from 'react';
 import { assignSlots, mapSlots, SECTORS, slotPosition } from './layout.ts';
-import { actorLabel, actorOmissions, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type DeliveryReceipt, type Operation, type Squad, type SquadViewProps } from './model.ts';
+import { navigationNotice, actorLabel, actorOmissions, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type DeliveryReceipt, type Operation, type Squad, type SquadViewProps } from './model.ts';
 import './SquadView.css';
 import { useScopedState } from './scopedState.ts';
+import { MapDoors } from './village/MapDoors.tsx';
 import { useSurvey } from './village/useSurvey.ts';
 import { currentHomes } from './village/history.ts';
 import { Village } from './village/Village.tsx';
@@ -207,7 +208,7 @@ function RequestCard({ request, actor, blocked, onOpenRequest, onSelect, restore
   discriminators: ReadonlyMap<string, string>;
 }) {
   const [opening, setOpening] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<string>();
   const ownerId = useId();
   const attempt = useRef<object | null>(null);
   const card = useRef<HTMLLIElement>(null);
@@ -224,11 +225,11 @@ function RequestCard({ request, actor, blocked, onOpenRequest, onSelect, restore
     const token = {};
     attempt.current = token;
     setOpening(true);
-    setError(false);
+    setError(undefined);
     try {
       await onOpenRequest(request.owner);
-    } catch {
-      if (attempt.current === token) setError(true);
+    } catch (cause) {
+      if (attempt.current === token) setError(navigationNotice(cause, 'Could not open this request. Try again.'));
     } finally {
       if (attempt.current === token) {
         attempt.current = null;
@@ -270,7 +271,7 @@ function RequestCard({ request, actor, blocked, onOpenRequest, onSelect, restore
             {opening ? 'Opening…' : 'Open request'}
           </button>
         ) : <p className="td-squad-muted">Opening is unavailable in this view.</p>}
-      {error && <p role="alert">Could not open this request. It may have changed or resolved.</p>}
+      {error && <p role="alert">{error}</p>}
     </li>
   );
 }
@@ -606,8 +607,9 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const currentActorId = projectWork?.currentActorId;
   const checkout = model.actors.find(actor => actor.id === currentActorId)?.checkout;
   const readMap = model.scope === 'codex-replay' ? undefined : projectWork?.readMap;
+  const [showDoors, setShowDoors] = useScopedState(scope, () => false);
   const survey = useSurvey(
-    !villageAvailable && projectWork?.source === 'indexed' ? undefined : readMap,
+    !villageAvailable && !showDoors && projectWork?.source === 'indexed' ? undefined : readMap,
     fileKey, checkout, currentActorId,
   );
   const snapshot = survey.rootData;
@@ -762,7 +764,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
         <h2 id={headingId} className="td-squad-sr-only">Bramblewick</h2>
         {!villageAvailable && (
           <button type="button" className="td-squad-control" aria-describedby={unavailableId}
-            onClick={() => setVillageAvailable(supportsVillage())}>Retry village</button>
+            onClick={() => { setShowDoors(false); setVillageAvailable(supportsVillage()); }}>Retry village</button>
         )}
         <div className="td-squad-hud-actions">
           {!villageAvailable && drawerActions}
@@ -836,6 +838,13 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 <div className="td-squad-board-bar">
                   <h3 ref={mapHeading} tabIndex={-1}>{opened ? opened.name : 'Deployment map'}</h3>
                   <p className="td-squad-map-counts">{visible.length} visible · {agents.length - visible.length} folded · {omissions}</p>
+                  {readMap && <button type="button" className="td-squad-control" aria-expanded={showDoors}
+                    onClick={() => {
+                      const { directory, offset, branches, search, locate, filesOnly } = survey.query;
+                      if (!showDoors && (directory || offset || branches || search || locate || filesOnly))
+                        survey.go({ directory: '', offset: 0, branches: false });
+                      setShowDoors(!showDoors);
+                    }}>File doors</button>}
                   {opened && (
                     <>
                       <Paging
@@ -848,6 +857,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                     </>
                   )}
                 </div>
+                {readMap && showDoors && <MapDoors survey={survey} travel={projectTravel} inspect={projectWork?.inspectPath} />}
                 <div className="td-squad-field">
                   <div className="td-squad-terrain" aria-hidden="true" />
                   {agents.length === 0 && (

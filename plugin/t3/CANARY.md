@@ -69,7 +69,7 @@ To use the URL instead of downloading the workflow artifact, download the tarbal
 
 ## Check summary rollback
 
-Use a separate, verified installation that still reads version 1 of the summaries collection. Set `TRACEDECAY_TEST_PRIOR_SUMMARY_STORE` to its `plugin-artifacts` directory and `PREVIOUS_PIN` to the trusted manifest SHA-256 from that build. Keep `PIN` and `trial` from the current installation above. Run both tests from the TraceDecay root.
+For the pending review test, use a separate, verified earlier installation that supports stopping a queued review. Set `TRACEDECAY_TEST_PRIOR_SUMMARY_STORE` to its `plugin-artifacts` directory and `PREVIOUS_PIN` to the trusted manifest SHA-256 from that build. Keep `PIN` and `trial` from the current installation above. Run both tests from the TraceDecay root.
 
 ```sh
 T3_ROOT="${T3_ROOT:?Set the pinned T3 checkout}" TD_QUALIFY_SHA256="${PIN:?Set the current manifest pin}" \
@@ -77,8 +77,10 @@ T3_ROOT="${T3_ROOT:?Set the pinned T3 checkout}" TD_QUALIFY_SHA256="${PIN:?Set t
   T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="${trial:?Set the current trial directory}/verified/plugin-artifacts" \
   TRACEDECAY_TEST_PRIOR_SUMMARY_STORE="${TRACEDECAY_TEST_PRIOR_SUMMARY_STORE:?Set the prior reader store}" \
   pnpm exec rstest run --root plugin/t3 --pool.maxWorkers 1 \
-    --testNamePattern='installed reader downgrade|pending review can be cancelled across installed downgrade' \
+    --testNamePattern='the summary reader refuses a newer store|pending review can be cancelled across installed downgrade' \
     test/summaries/finalization.test.ts test/memory/modelReviewHost.test.ts
 ```
 
-Check that both tests pass. The older reader opens the same temporary database in a separate process. It refuses the newer summary history and can cancel a pending decision review before dispatch. Back on the current release, the tests check citations, usage, interrupted delivery and cancellation. They use controlled provider responses and check for duplicate calls. They cannot verify a provider’s bill.
+Check that both tests pass. The summary test raises the minimum reader version in a disposable database. The current release must refuse reads and settings changes, preserve the stored rows and recover the same citations when the test restores compatible metadata. Never edit a user database to lower its reader version.
+
+The review test starts the earlier release in a separate process against the same pending review, cancels it before dispatch and reopens the current release. Both tests use controlled provider responses and check for duplicate calls. They cannot verify a provider’s bill.

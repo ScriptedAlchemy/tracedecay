@@ -834,6 +834,30 @@ it.each([false, true])('updates an open issue as residents arrive (partial list 
   expect(readIssues).toHaveBeenCalledOnce();
 });
 
+it('keeps a checkpoint with unknown checkout separate from earlier edits at the same path', async () => {
+  const props = villageFixture();
+  const [row, neighbor] = props.streets[0]!;
+  const checkout = { id: 'tree', name: 'Town', branch: 'main' };
+  const edit = { ...row!.actor.files[0]!, checkoutId: checkout.id };
+  const checkpoint = { ...edit, id: 'snapshot', kind: 'checkpoint' as const, checkoutId: null, at: '2026-12-10T10:01:00Z' };
+  const actor = { ...row!.actor, checkout, files: [edit, checkpoint] };
+  const other = { ...neighbor!.actor, checkout, files: [{ ...edit, id: 'other' }] };
+  const view = (files: Actor['files']) => (
+    <Village {...props} streets={[[{ ...row!, actor: { ...actor, files } }, { ...neighbor!, actor: other }]]}
+      selectedId={actor.id} inspect={vi.fn()} />
+  );
+  const { rerender } = render(view([edit]));
+  expect(await screen.findByText('Same path in this checkout')).toBeTruthy();
+  rerender(view(actor.files));
+  const slider = screen.getByRole('slider', { name: 'House history' });
+  expect(screen.queryByText('Same path in this checkout')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Inspect current file' })).toBeNull();
+  expect(screen.getByText('The checkout for this record could not be verified.')).toBeTruthy();
+  fireEvent.change(slider, { target: { value: '1' } });
+  expect(screen.getByRole('button', { name: 'Inspect current file' })).toBeTruthy();
+  expect(screen.queryByText('The checkout for this record could not be verified.')).toBeNull();
+});
+
 it.each(['current', 'foreign'] as const)(
   'binds source return focus and camera to the %s checkout digest',
   async (origin) => {

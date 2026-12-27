@@ -4,9 +4,11 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { SquadView } from './SquadView.tsx';
+import { bandLanes, sharedRegions } from './village/worldPlan.ts';
+import { districtPlaces, surveySize } from './village/coastalDistrict.ts';
 import { mountWorld } from './village/world.ts';
 import type CoastalWalk from './village/CoastalWalk.tsx';
-import type { Actor, AttentionRequest, Operation, RepositorySurvey, Squad, SquadViewProps } from './model.ts';
+import { NavigationRefusal, type Actor, type AttentionRequest, type Operation, type RepositorySurvey, type Squad, type SquadViewProps } from './model.ts';
 
 vi.mock('./village/CoastalWalk.tsx', () => ({
   default: ({ overview, people, visit, exit, requests }: ComponentProps<typeof CoastalWalk>) => overview ? null : <>
@@ -147,6 +149,40 @@ describe('SquadView', () => {
     expect(screen.queryByRole('region', { name: 'Agent roster' })).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole('button', { name: /^(Agents|Residents)$/ }));
   });
+  it('opens the surveyed hillside door on the flat map with no residents and forgets it on withdrawal', async () => {
+    vi.stubGlobal('IntersectionObserver', undefined);
+    try {
+      const user = userEvent.setup();
+      const claim = { gate: 0, settled: 1, land: [{ band: 1, bands: 2, width: 2 }] };
+      const travel = { currentId: 'here', title: 'Here', picker: null, readLand: vi.fn(async () => claim),
+        places: [{ id: 'here', group: 'flat', label: 'Here' }] };
+      const page: RepositorySurvey = {
+        checkoutId: 'tree', branch: 'topic', head: 'rev', baseline: null, shallow: false, count: 80,
+        total: 1, partial: true, observedAt: 1, tips: [], largest: [], changes: [], hills: [[1, 2, 4]],
+        entries: [{ path: 'src/main.ts', folder: false, files: 1, changed: 0, extension: 'ts', parcel: bandLanes * surveySize }],
+      };
+      const readMap = vi.fn(async ({ directory }: { directory: string }) => directory ? page : {
+        ...page, entries: [{ path: 'src', folder: true, files: 1, changed: 0, extension: '' }],
+      });
+      const inspectPath = vi.fn();
+      const props = { model: squad(), selectedId: null, onSelect: vi.fn(), projectTravel: travel };
+      const view = render(<SquadView {...props} projectWork={{ source: 'indexed', readMap, inspectPath }} />);
+      expect(readMap).not.toHaveBeenCalled();
+      await user.click(board().getByRole('button', { name: 'File doors' }));
+      await user.click(await board().findByRole('button', { name: 'Folder · src' }));
+      await user.click(await board().findByText('src/main.ts'));
+      const [door] = districtPlaces([], page, 0, [], sharedRegions([['here', claim]]), 'here');
+      expect(door!.rise).toBe(4);
+      expect(board().getByText('Hillside · Elevation ' + door!.y.toFixed(2))).toBeTruthy();
+      expect(board().getByText(/Partial survey/)).toBeTruthy();
+      await user.click(board().getByRole('button', { name: 'Inspect file' }));
+      expect(inspectPath).toHaveBeenCalledWith('src/main.ts');
+      expect(readMap).toHaveBeenCalledTimes(2);
+      view.rerender(<SquadView {...props} />);
+      expect(board().queryByText('src/main.ts')).toBeNull();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it.each(['missing browser support', 'context creation failure'])(
     'keeps the map, selection, and requests usable after %s', async (failure) => {
       vi.stubGlobal('IntersectionObserver', failure === 'missing browser support' ? undefined : class {});
@@ -977,6 +1013,17 @@ describe('SquadView', () => {
     expect(open).toHaveBeenCalledExactlyOnceWith(owner);
     expect((await attention().findByRole('alert')).textContent).toMatch(/Could not open this request/);
     expect(attention().queryByText('host route details')).toBeNull();
+
+    const button = attention().getByRole('button', { name: 'Open request' });
+    open.mockRejectedValueOnce(new NavigationRefusal('permission-denied'));
+    await user.click(button);
+    expect((await attention().findByRole('alert')).textContent).toMatch(/do not have permission/);
+    open.mockRejectedValueOnce(new NavigationRefusal('inactive'));
+    await user.click(button);
+    expect((await attention().findByRole('alert')).textContent).toMatch(/interrupted/);
+    open.mockRejectedValueOnce(new DOMException('Cancelled', 'AbortError'));
+    await user.click(button);
+    expect(attention().queryByRole('alert')).toBeNull();
   });
 
   it('suppresses an old rejection after the request becomes stale and can open the refreshed request', async () => {

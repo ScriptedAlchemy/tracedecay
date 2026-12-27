@@ -29,7 +29,7 @@ type Log = {
   mountAt: number; reads: Read[]; opened: unknown[]; frames: number[]; failures: string[]; draws: number; lost: number;
   requestPath: (string | null)[];
   input?: string; inputAt?: number; clickAt?: number; eventAt?: number; badgeAt?: number; openAt?: number;
-  offscreen?: boolean;
+  offscreen?: boolean; presented?: { span: string; at: number };
 };
 type Fixture = { scope: Omit<Owner, 'requestId'>; threads: Thread[]; request: Request };
 type Scene = Record<string, string | undefined>;
@@ -38,8 +38,9 @@ type Result = {
   beforeMountHeapBytes?: number | undefined; mountToDrawMs?: number; scene?: Scene; individualLabel?: boolean;
   emitted?: boolean; tabsToRequests?: number; requestPath?: (string | null)[]; tabsToOpen?: number; correct?: boolean;
   eventToReadMs?: number; eventToBadgeMs?: number; eventToOpenMs?: number; inputToOpenMs?: number; clickToOpenMs?: number;
+  refreshHeapBytes?: number | undefined;
   focus?: boolean; directoryScene?: Scene & { counts: string | null }; counts?: string | null;
-  outsideDirectoryPage?: boolean; zoomInputToDrawMs?: number[]; resetLevel?: string | null;
+  filteredCounts?: string; outsideDirectoryPage?: boolean; zoomInputToDrawMs?: number[]; resetLevel?: string | null;
   idleMs?: number; idleTaskMs?: number; idleThreadCpuMs?: number; idleFrames?: number; heapBytes?: number | undefined;
   hiddenFrames?: number; resumedZoomFrameIntervalsMs?: number[]; afterDisposeHeapBytes?: number | undefined;
   opened?: unknown[]; draws?: number; lost?: number; calls?: number; fixtureBytes?: number;
@@ -50,10 +51,11 @@ declare const window: Window & typeof globalThis & {
   log: Log;
   fixtureBytes(): number;
   refresh?: () => void;
+  releaseRefresh?: () => void;
   change(pending: boolean): void;
   show(): Promise<void>;
   mount(client: unknown, props: unknown): Promise<void>;
-  unmount(): void;
+  unmount(): Promise<void>;
 };
 
 function install({ scope, threads, request }: Fixture) {
@@ -94,6 +96,10 @@ function install({ scope, threads, request }: Fixture) {
     async invoke(_: unknown, { localId }: { localId: string }, input: { knownRevision?: number }) {
       let value: { state?: string; [key: string]: unknown };
       if (localId === 'squad') {
+        // Keep a read in flight while the operator opens the still-current request.
+        if (revision === 3 && !log.openAt) {
+          await new Promise<void>(resolve => { window.releaseRefresh = resolve; });
+        }
         const same = input.knownRevision === revision;
         value = { revision, state: same ? 'unchanged' : 'ready', next: null, threads: same ? [] : threads };
       } else if (localId === 'checkout-map') {
@@ -124,7 +130,7 @@ function install({ scope, threads, request }: Fixture) {
     revision++;
     threads = [...threads.slice(0, -1), { ...last, revision: String(revision), watermark: revision,
       requests: pending ? [request] : [] }];
-    if (pending) log.eventAt = performance.now();
+    if (pending) log.eventAt ??= performance.now();
     window.refresh!();
   };
   window.show = () => window.mount(client, props);
@@ -162,7 +168,7 @@ async function sample(cdp: CDPSession) {
 async function dispose(canvas: Locator, page: Page, count: number) {
   await canvas.evaluate(node => {
     node.addEventListener('webglcontextlost', () => window.log.lost++, { once: true });
-    window.unmount();
+    return window.unmount();
   });
   await page.waitForFunction(count => window.log.lost === count && !document.querySelector('.td-squad'), count);
 }
@@ -225,6 +231,10 @@ async function exercise(page: Page, cdp: CDPSession, result: Result, native: boo
   }
   assert.deepEqual(await card.locator('dd').allTextContents(), [environmentId, projectId, threadId, requestId]);
   await card.getByRole('button', { name: 'Resident ' + size, exact: true }).waitFor();
+  result.phase = 'refresh';
+  await page.evaluate(() => window.change(true));
+  await page.waitForFunction(() => Boolean(window.releaseRefresh));
+  result.refreshHeapBytes = (await sample(cdp)).JSHeapUsedSize;
   await activate(page, cdp, open, result);
   await page.waitForFunction(() => window.log.opened.length);
   const { opened, eventAt, badgeAt, inputAt, clickAt, input, openAt, reads } = await page.evaluate(() => window.log as Required<Log>);
@@ -237,6 +247,9 @@ async function exercise(page: Page, cdp: CDPSession, result: Result, native: boo
     JSON.stringify({ eventAt, readAt, badgeAt, inputAt, clickAt, openAt }));
   Object.assign(result, { correct: true, eventToReadMs: readAt - eventAt, eventToBadgeMs: badgeAt - eventAt,
     eventToOpenMs: openAt - eventAt, inputToOpenMs: openAt - inputAt, clickToOpenMs: openAt - clickAt });
+
+  await page.evaluate(() => window.releaseRefresh!());
+  await page.waitForFunction(() => window.log.reads.some(r => r.localId === 'squad' && r.revision === 3 && r.state === 'ready'));
 
   result.phase = 'return';
   await dispose(canvas, page, 1);
@@ -274,16 +287,24 @@ async function exercise(page: Page, cdp: CDPSession, result: Result, native: boo
   result.phase = 'frames';
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await button('Resume animation').waitFor();
+  // The span changes when the camera is staged. On software WebGL the
+  // matching frame can reach the canvas several paints later.
+  await canvas.evaluate(node => {
+    new MutationObserver(() => {
+      const { span, view } = (node as HTMLCanvasElement).dataset;
+      if (span && view === 'map') window.log.presented = { span, at: performance.now() };
+    }).observe(node, { attributes: true, attributeFilter: ['data-view'] });
+  });
   result.zoomInputToDrawMs = [];
   for (const name of ['Zoom in', 'Reset view', 'Zoom in', 'Reset view']) {
     const before = await canvas.getAttribute('data-span');
     if (touch) await activate(page, cdp, button(name), result);
     else await button(name).press('Enter');
     await page.waitForFunction(before => {
-      const span = document.querySelector<HTMLElement>('.td-town canvas')?.dataset.span;
-      return span && span !== before && window.log.frames.at(-1)! >= window.log.inputAt!;
+      const { presented, inputAt } = window.log;
+      return presented && presented.span !== before && presented.at >= inputAt!;
     }, before);
-    result.zoomInputToDrawMs.push(await page.evaluate(() => window.log.frames.at(-1)! - window.log.inputAt!));
+    result.zoomInputToDrawMs.push(await page.evaluate(() => window.log.presented!.at - window.log.inputAt!));
   }
   await page.waitForFunction(() => performance.now() - window.log.frames.at(-1)! >= 200);
   // The initial camera follows the current resident. Reset frames the entire settlement.
@@ -320,6 +341,25 @@ async function exercise(page: Page, cdp: CDPSession, result: Result, native: boo
   await page.waitForFunction(n => window.log.frames.length >= n + 5, n);
   const frames = await page.evaluate(n => window.log.frames.slice(n, n + 5), n);
   result.resumedZoomFrameIntervalsMs = frames.slice(1).map((time, i) => time - frames[i]!);
+  // Search after timing the request and zoom so the roster cannot shorten either path.
+  if (size > 1) {
+    result.phase = 'roster';
+    await activate(page, cdp, button('Residents'), result);
+    const roster = page.getByRole('region', { name: 'Agent roster' });
+    const search = roster.getByRole('searchbox', { name: 'Find an agent' });
+    const rows = roster.getByRole('listitem');
+    await search.fill('Resident ' + size);
+    const counts = 'Showing 1 of 1 matching · ' + (size - 1) + ' filtered out · ' + size + ' observed · 0 omitted';
+    await roster.getByText(counts, { exact: true }).waitFor();
+    assert.equal(await rows.count(), 1);
+    assert.equal(await rows.getByRole('button').getAttribute('data-resident-id'), fixture.request.implicated.actorId);
+    result.filteredCounts = counts;
+    await search.clear();
+    await roster.getByText(new RegExp('of ' + size + ' observed · 0 omitted$')).waitFor();
+    assert.ok(await rows.count() > 1);
+    await activate(page, cdp, button('Close details'), result);
+    assert.equal((await requests.textContent())!.trim(), 'Requests ' + initial);
+  }
   await dispose(canvas, page, 2);
   result.afterDisposeHeapBytes = (await sample(cdp)).JSHeapUsedSize;
   result.phase = 'disposed';

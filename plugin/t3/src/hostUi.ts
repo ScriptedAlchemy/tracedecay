@@ -1,3 +1,4 @@
+import { NavigationRefusal } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import * as T3 from '@t3tools/plugin-api/ui';
 import type { WorkspaceActionResult, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 
@@ -15,6 +16,9 @@ const { usePluginActions } = T3 as { readonly usePluginActions?: () => HostActio
 /** Undefined on an older host, whose own props reach only the current project. */
 export const useHostActions: () => HostActions | undefined = usePluginActions ?? (() => undefined);
 
-/** T3 answers `inactive` when a later call or a closed page overtakes an open. The user moved on, so nothing failed. */
-export const overtaken = (result: { readonly status: string; readonly reason?: string }) =>
-  result.status === 'refused' && result.reason === 'inactive';
+// An inactive result can also mean the session disappeared. Only the caller knows if a later choice won.
+export function requireOpened(result: Awaited<ReturnType<OpenSource>> | WorkspaceActionResult) {
+  if (result.status === 'refused') throw new NavigationRefusal(result.reason);
+  if (result.status !== 'completed') throw new NavigationRefusal('failed');
+  return result;
+}

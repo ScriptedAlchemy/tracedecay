@@ -151,7 +151,7 @@ export const Checkpoint = Schema.Struct({
 export const identity = {
   pluginId: 'tracedecay/workspace',
   // Release Please writes the product version here. Nobody edits it by hand.
-  releaseId: 'tracedecay-v1.0.0-beta.151', // x-release-please-version
+  releaseId: 'tracedecay-v1.0.0-beta.153', // x-release-please-version
   hostApiVersion: '1',
 } as const;
 
@@ -189,6 +189,10 @@ export const readSquad = defineFeatureOperation({
     cursor: Schema.optionalKey(FeatureProjectStorageCursor),
     knownRevision: Schema.optionalKey(Schema.Int),
     countActors: Schema.optionalKey(Schema.Boolean),
+    /** The `held` of the last answer that this reader kept, or empty for none. It then gets only the differences. */
+    held: Schema.optionalKey(Schema.String),
+    /** With `held`: one answer can cover this many pages. */
+    pages: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32 }))),
   }),
   output: Schema.Struct({
     revision: Schema.Int,
@@ -196,6 +200,14 @@ export const readSquad = defineFeatureOperation({
     threads: Schema.Array(ThreadSummary),
     lastReplayGap: Schema.optionalKey(ReplayGap),
     actorCount: Schema.optionalKey(Schema.Int),
+    /** Names what the reader holds once it has kept `threads` and dropped `removed`. */
+    held: Schema.optionalKey(Schema.Struct({
+      name: Schema.String, removed: Schema.Array(Schema.String),
+      /** How many threads that is, and how many pages this answer covers. */
+      count: Schema.Int, pages: Schema.Int,
+      /** The server does not know what the reader holds. These are the first pages, for a reader that drops everything. */
+      restarted: Schema.Boolean,
+    })),
     next: Schema.NullOr(FeatureProjectStorageCursor),
   }),
   error: FeatureProjectStorageError,

@@ -8,6 +8,7 @@ import {
 import { identity } from './schema.ts';
 import './ImpactPanel.css';
 
+const offNotice = 'Summaries are off for this project. Turn them on in Settings, under Plugins and TraceDecay.';
 type Scope = WorkspacePanelProps['scope'];
 type Page = Extract<typeof searchProjectSummaries.output.Type, { state: 'ready' }>;
 type Listed = Page['summaries'][number];
@@ -43,6 +44,7 @@ function Summary({ scope, summary }: { scope: Scope; summary: Listed }) {
     if (result.state !== 'ready') {
       setOpened(undefined);
       setHidden(true);
+      if (result.state === 'off') return setNotice(offNotice);
       return setNotice('A message changed or is no longer available, so this summary is hidden.');
     }
     setNotice('');
@@ -120,6 +122,7 @@ function Details({ scope }: { scope: Scope }) {
     if (result?.state !== 'ready') return setNotice('The summaries could not be read.');
     setQuery(text);
     setPage(result);
+    if (!result.enabled) return setNotice(offNotice);
     setNotice(result.summaries.length ? '' : text ? 'No summary has all of these words.' : 'This project has no summaries yet.');
   }
   return <>

@@ -61,18 +61,31 @@ def indexed_parts(directory):
     return parts
 
 
-async def check_model(call, rabbit):
+def three_parts(directory):
+    subprocess.run(
+        ["node", str(Path(__file__).with_name("catalog.cjs")), "verify", directory.name],
+        env={**os.environ, "BRAMBLEWICK_JOBS_DIR": str(directory.parent)},
+        check=True, timeout=60,
+    )
+    report = json.loads((directory / "three.json").read_text(encoding="utf-8"))
+    parts = {part["id"]: part for part in report["parts"]}
+    assert len(parts) == len(report["parts"])
+    return parts
+
+
+async def check_model(call, rabbit, root):
     original = await call("inspect_model", job=rabbit)
     groups = await call("find_parts", job=original["job"], search="ears")
     ears = next(part for part in groups if part["name"] == "ears")
     assert ears["parent"] == "head"
-    tip = "0/1/1/0/0"
-    candidates = await call("find_parts", job=original["job"], search=tip)
-    assert any(part["parent"] == "ear" and part["part"] == tip for part in candidates)
+    shell = "ear-shell-left"
+    [candidate] = await call("find_parts", job=original["job"], search=shell)
+    assert candidate["parent"] == "ear"
+    tip = candidate["part"]
     edited = await call("edit_model", job=rabbit, edits=[
         {"part": ears["part"], "scale": [1, 1, 1.12], "degrees": [0, 4, 0]},
         {"part": ears["part"], "degrees": [0, 6, 0]},
-        {"part": tip, "color": "#e7b095", "sculpt": {
+        {"part": shell, "color": "#e7b095", "sculpt": {
             "center": [0, 0, 1], "radius": 0.8, "delta": [0.18, 0, 0.12],
         }},
     ])
@@ -107,6 +120,17 @@ async def check_model(call, rabbit):
             assert image.read(8) == b"\x89PNG\r\n\x1a\n"
     reopen_blend(directory, (tip, edited["meshes"], edited["triangles"]))
 
+    source = three_parts(root / rabbit)
+    result = three_parts(directory)
+    assert source.keys() == result.keys() == before.keys()
+    for key, part in source.items():
+        assert result[key].get("parentId") == part.get("parentId")
+        assert result[key]["triangles"] == part["triangles"]
+    assert result[tip]["color"] == "e7b095" != source[tip]["color"]
+    # Blender's local Z is the exported model's Y.
+    assert isclose(result[tip]["bounds"][1], source[tip]["bounds"][1] + 0.12, abs_tol=1e-5)
+    assert isclose(result[ears["part"]]["scale"][1], source[ears["part"]]["scale"][1] * 1.12, abs_tol=1e-5)
+
 
 async def check_mcp(root, rabbit, harbor, alias):
     config = StdioServerParameters(
@@ -128,7 +152,7 @@ async def check_mcp(root, rabbit, harbor, alias):
             return data.get("result", data)
 
         assert set(await call("list_models")) == {rabbit, harbor}
-        await check_model(call, rabbit)
+        await check_model(call, rabbit, root)
         invalid_requests = [
             ("inspect_model", {"job": "../"}, "pattern"),
             ("edit_model", {"job": rabbit, "edits": []}, "at least 1"),

@@ -6,7 +6,7 @@ import {
   type FeatureDomainSnapshot, type FeatureDomainValidationInput,
 } from '@t3tools/plugin-api/feature-domain';
 import { FeatureEvidence, type FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
-import { FeatureGeneration, FeatureGenerationError, FeatureProviderSelection } from '@t3tools/plugin-api/feature-generation';
+import { FeatureGenerationError, FeatureProviderSelection } from '@t3tools/plugin-api/feature-generation';
 import {
   FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageWriter, type FeatureProjectCollectionImplementation,
 } from '@t3tools/plugin-api/feature-project-storage';
@@ -16,9 +16,9 @@ import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import { runHostedAutomationGeneration } from '../automation/hostedGeneration.ts';
+import { providerIsAvailable, runHostedAutomationGeneration } from '../automation/hostedGeneration.ts';
 import { validateCitation } from '../citation.ts';
-import { configuredModel, sameGenerationConsent, storeModel } from '../generationModel.ts';
+import { configuredModel, storeModel } from '../generationModel.ts';
 import { Decision, decisions } from '../impact.ts';
 import { decisionKey } from '../impactHost.ts';
 import {
@@ -208,10 +208,7 @@ const reviewTask = defineFeatureTask({
       ])).digest('hex');
       if (saved && saved.binding !== fingerprint) return yield* settle(stalePlan);
       if (source === 'provider' && !saved) {
-        const { provider: connected } = yield* FeatureGeneration;
-        const choices = connected ? yield* connected.models.pipe(Effect.result) : undefined;
-        if (!provider || !choices || Result.isFailure(choices) ||
-            !choices.success.some(candidate => sameGenerationConsent(model, { ...candidate, source })))
+        if (!provider || !(yield* providerIsAvailable(provider)))
           return plan({ state: 'unavailable', binding, key, selectionUnavailable: true });
       }
       const prompt = 'Suggest one action for this decision note, which the user marked unhelpful. ' +

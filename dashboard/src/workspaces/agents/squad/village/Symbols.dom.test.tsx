@@ -31,6 +31,25 @@ function select(label: string, value: unknown) {
 }
 const button = (name: string | RegExp) => screen.getByRole('button', { name });
 
+it('opens a specific call even when the same caller repeats it on one line across pages', async () => {
+  const source = structuredClone(program);
+  const block = source.files[0]!.definitions[0]!.blocks[0]!;
+  const call = block.operations[0]!;
+  block.operations = Array.from({ length: 31 }, (_, i) => ({
+    ...call, id: 'call-' + i, text: `nested(${i})`,
+  }));
+  render(<Symbols allowLocalIndex path={file.path} revision="rev" show={vi.fn()} />);
+  fireEvent.click(button('Symbols'));
+  select('Open local index', source);
+  fireEvent.click(await screen.findByRole('button', { name: /^main src/ }));
+  fireEvent.click(button('Follow nested'));
+  fireEvent.click(screen.getByText('31 resolved call sites'));
+  expect(button('main src/shared.ts · L3 · Block 1 · Step 1')).toBeTruthy();
+  fireEvent.click(button('More callers'));
+  fireEvent.click(button('main src/shared.ts · L3 · Block 1 · Step 31'));
+  expect(screen.getByText('nested(30)')).toBeTruthy();
+});
+
 it('returns from a nested call, keeps focus at the last step, and separates a probe from an observation', async () => {
   const show = vi.fn<(view?: InteriorView) => void>();
   function room() {

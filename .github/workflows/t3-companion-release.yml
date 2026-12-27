@@ -84,7 +84,7 @@ jobs:
           # A run from before the offline jobs existed also succeeds, so its conclusion is not enough.
           # Each job tested the companion-<attempt>-<target> artifact that this job downloads.
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$attempt/jobs?per_page=100" > jobs.json
-          for target in linux-x64-glibc win32-x64; do
+          for target in linux-arm64-glibc linux-x64-glibc win32-x64; do
             jq -e --arg name "Installed T3 companion without network ($target)" \
               '[.jobs[] | select(.name == $name) | .conclusion] == ["success"]' jobs.json > /dev/null ||
               { echo "::error::attempt $attempt has no successful offline install job for $target"; exit 1; }
