@@ -133,51 +133,47 @@ declaration inside one of them.
 
 An answer needs the names of the tracked files and of those that are neither
 tracked nor ignored. Git reads the tracked ones from its index, which is quick.
-To find the others it has to look into every folder. T3 has already done that and
-watches the checkout, so the source depends on where the question is asked.
+To find the others it looks into every folder. On a checkout of 40,000 files that
+takes two seconds, and over ten on a busy disk. `listNames` in
+`src/core/checkoutListing.mjs` avoids this where it can.
 
-| | In T3 | Standalone server and CLI |
-| --- | --- | --- |
-| Untracked names | T3's file index, each confirmed by Git | Git looks through the checkout |
-| After a change | T3 sends the changed paths | Git looks again |
-| Can lack a file | Yes, and the answer says so | No |
+#### While a listing is kept
 
-`listNames` in `src/core/checkoutListing.mjs` makes this choice for every reader.
+A reader keeps the last listing of two checkouts for up to 15 minutes. It is used
+again while the index, the Git settings, every ignore file and the change time of
+every folder are the same. When up to 256 folders changed, only those are read, and
+Git is asked about each name that the listing does not have. So a new, deleted or
+replaced file needs no whole listing. A new folder, a staged file, a commit, another
+branch or a changed ignore rule does.
 
-#### In T3
+No listing is kept when a stale one could go unnoticed: on Windows, on network and
+other file systems that may not stamp folders, across mounts, with
+`core.excludesFile` or an include in the repository's settings, and beside another
+repository that is not ignored.
 
-The worker reads T3's index once in pages, then only what changed since that
-revision. When T3 lost track of changes, the worker reads all pages again. T3
-picks the checkout, so a worker cannot ask for another one. Git confirms each
-name by path. A name that is gone, ignored or tracked is never counted as
-untracked, and a file that the question names is always looked up.
+#### A whole listing
 
-T3's index leaves out files named in an `.ignore` file, symbolic links and
-nested checkouts. A submodule has no index of its own, so only its tracked files
-and a named one are read. If the index is not ready within 8 seconds, the answer
-is a timeout that can be retried. Git never looks through the checkout instead.
+The standalone server and CLI have Git list the checkout.
 
-The plugin declares the worker protocol `query-v2` for these reads. A T3 host
-without the index refuses the release, so there is no fallback for one. The Bramblewick
-survey does not use `listNames` and still has Git list the checkout.
-`test/checkout/hostedListing.test.ts` covers this source.
+In T3, Git never looks through the checkout. The worker reads the entries of every
+tracked folder, and Git judges by path only what its index lacks. This gives the
+same names as a listing by Git, also right after a change, in about a quarter of the
+time.
 
-#### Standalone
+If a slow disk does not let that finish within 5 seconds, the worker takes the names
+in T3's file index. Git confirms each one, and always looks up a file that the
+question names. A note says that new files can be missing, because T3 learns of some
+changes late and of others never. Those are edits of `.git/info/exclude`, force-added
+files and `git rm --cached`. T3 picks the checkout, so a worker cannot ask for
+another one, and a submodule has no index of its own. If T3's index is not ready
+either, the answer is a timeout that can be retried.
 
-On a checkout of 40,000 files, looking into every folder takes a second or more.
-A reader therefore keeps the last listing of two checkouts for up to 15 minutes. It
-is used again only while the index, the Git
-settings, every ignore file and the change time of every folder that Git looked
-into are the same. A changed folder is read, and Git is asked about each name
-that the listing does not have. A save that replaces a file therefore keeps the
-listing. A new, deleted or newly ignored untracked file, a staged file, a commit
-or another branch does not.
+The plugin declares the worker protocol `query-v2` for these reads. A T3 host without
+them refuses the release, so there is no fallback for one. The Bramblewick survey does
+not use `listNames` and still has Git list the checkout.
 
-Git lists the checkout for every question when a stale listing could go
-unnoticed: on Windows, on network and other file systems that may not stamp
-folders, across mounts, with `core.excludesFile` or an include in the
-repository's settings, and beside another repository that is not ignored.
-`test/checkout/checkoutListing.test.ts` compares the listing with Git after random changes.
+`test/checkout/checkoutListing.test.ts` compares both kinds of listing with Git after
+random changes. `test/checkout/hostedListing.test.ts` covers T3's index.
 
 ### What an answer does not show
 

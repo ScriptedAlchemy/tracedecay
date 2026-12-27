@@ -10,6 +10,7 @@ import { afterAll, test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import { createReader } from '../../engine.mjs';
 import { listNames } from '../../src/core/checkoutListing.mjs';
+import { HostFiles } from '../../src/core/hostFiles.mjs';
 import { nativeAddon } from '../engineResources.mjs';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 
@@ -56,13 +57,16 @@ function replace(root: string, path: string, text: string) {
   put(root, path + '.tmp', text);
   renameSync(join(root, path + '.tmp'), join(root, path));
 }
-const listed = (root: string) => Effect.runPromise(listNames(root)).then(({ cached, others }) => ({ cached: [...new Set(cached)].sort(), others: [...others].sort() }));
+/** T3's watcher misses changes, so a listing in T3 must not need its index. */
+const silentHost = (root: string) => ({ root, read: () => Effect.die('The listing asked T3') });
+const listed = (root: string, hosted = false) => Effect.runPromise(
+  Effect.provideService(listNames(root), HostFiles, hosted ? silentHost(root) : undefined)).then(({ cached, others }) => ({ cached: [...new Set(cached)].sort(), others: [...others].sort() }));
 const truth = (root: string) => {
   const read = (...which: string[]) => [...new Set(git(root, 'ls-files', '-z', ...which).split('\0').filter(Boolean))].sort();
   return { cached: read('--cached'), others: read('--others', '--exclude-standard') };
 };
 
-test('random changes never leave an old listing', async t => {
+for (const hosted of [false, true]) test(`random changes never leave an old listing ${hosted ? 'in T3' : 'standalone'}`, async t => {
   const run = async (seed: number, steps = 90) => {
     let state = seed;
     const random = (below: number) => ((state = Number((BigInt(state) * 1103515245n + 12345n) % 2147483648n)) >>> 12) % below;
@@ -114,10 +118,10 @@ test('random changes never leave an old listing', async t => {
     const history: string[] = [], config = readFileSync(join(root, '.git/config'));
     // Random changes can disable reuse for the entire run. Check a cacheable save first.
     await settle();
-    assert.deepEqual(await listed(root), truth(root));
+    assert.deepEqual(await listed(root, hosted), truth(root));
     const before = walks.get(root);
     replace(root, 'a/one.ts', 'updated');
-    assert.deepEqual(await listed(root), truth(root));
+    assert.deepEqual(await listed(root, hosted), truth(root));
     if (reuses) assert.equal(walks.get(root), before, 'saving a tracked file should reuse the listing');
     let applied = 0, refused = 0;
     for (let step = 0; step < steps; step++) {
@@ -132,9 +136,10 @@ test('random changes never leave an old listing', async t => {
       try { changes[change](); applied++; } catch { refused++; }
       // Half of the questions come right after the change.
       if (random(2)) await settle();
-      assert.deepEqual(await listed(root), truth(root), `seed ${seed}: ${history.join(', ')}`);
+      assert.deepEqual(await listed(root, hosted), truth(root), `seed ${seed}: ${history.join(', ')}`);
     }
     assert.ok(applied > refused * 5, 'most changes must apply');
+    if (hosted) assert.equal(walks.get(root), undefined, 'Git must not look through a checkout in T3');
   };
   // Two checkouts are retained at a time.
   await Promise.all((process.env.TD_LISTING_SEEDS ?? '5671,20261226').split(',').map(seed => run(Number(seed))));

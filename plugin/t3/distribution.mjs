@@ -328,8 +328,8 @@ export async function publish(output, produce) {
 const selectionFor = release => ({ format: 1, plugins: [{ enabled: true, release }] });
 
 /**
- * The engine reads T3's file index and has no other source for a checkout in T3. A host whose
- * schema lacks the protocol refuses the release anyway, but its message names only a field.
+ * In T3 the engine never has Git scan a checkout, and needs T3's file index when a disk is slow. A
+ * host whose schema lacks the protocol refuses the release anyway, but its message names only a field.
  * @param {Schema.Constraint} protocol
  */
 export function requireFileIndex(protocol = FeatureProjectWorkerResource.fields.protocol) {

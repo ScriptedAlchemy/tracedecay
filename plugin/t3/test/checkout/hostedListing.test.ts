@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import childProcess, { execFileSync } from 'node:child_process';
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import files, { mkdtemp, rm } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
-import { listNames } from '../../src/core/checkoutListing.mjs';
+import { listHinted, listNames } from '../../src/core/checkoutListing.mjs';
 import { HostFiles, hostReader } from '../../src/core/hostFiles.mjs';
 
 type Query = { cursor?: string; since?: string };
@@ -69,71 +70,126 @@ function host(root: string, names: string[]) {
   });
   return Object.assign(state, { root, read });
 }
-const list = (root: string, from: ReturnType<typeof host> | undefined, named: string[] = []) => Effect.runPromise(
-  Effect.provideService(listNames(root, named), HostFiles, from)).then(({ others, note }: { others: string[]; note?: string }) => ({ others: [...others].sort(), note }));
+type Listing = { others: string[]; note?: string };
+const run = (listing: Effect.Effect<Listing, unknown>, from: ReturnType<typeof host> | undefined) => Effect.runPromise(
+  Effect.provideService(listing, HostFiles, from)).then(({ others, note }) => ({ others: [...others].sort(), note }));
+const list = (root: string, from: ReturnType<typeof host> | undefined) => run(listNames(root), from);
+/** What a disk that is too slow to read leaves: T3's names. */
+const hinted = (root: string, from: ReturnType<typeof host>, named: string[] = []) => run(
+  listHinted(root, from, named, { cached: git(root, 'ls-files').split('\n').filter(Boolean), modules: new Set() }), from);
+const truth = (root: string) => git(root, 'ls-files', '--others', '--exclude-standard').split('\n').filter(Boolean).sort();
 
-test('T3 names more than 25,000 files, and Git confirms them without a scan', async t => {
+test('a question right after a change sees what the T3 watcher never reports', async t => {
+  const root = await checkout(t);
+  put(root, 'src/deep/b.ts', 'out/built.ts', 'plain.ts');
+  // This index was read once and hears of nothing since. That looks the same as a checkout without changes.
+  const from = host(root, ['src/a.ts', 'src/deep/b.ts', 'plain.ts']);
+  const steps: [change: string, apply: () => unknown, others: string[]][] = [
+    ['nothing', () => {}, ['plain.ts', 'src/deep/b.ts']],
+    ['a new file', () => put(root, 'src/new.ts'), ['plain.ts', 'src/deep/b.ts', 'src/new.ts']],
+    ['a deleted file', () => rmSync(join(root, 'plain.ts')), ['src/deep/b.ts', 'src/new.ts']],
+    ['a rule in .git/info/exclude', () => put(root, '.git/info/exclude'), ['src/deep/b.ts', 'src/new.ts']],
+    ['another rule there', () => writeFileSync(join(root, '.git/info/exclude'), 'new.ts\n'), ['src/deep/b.ts']],
+    ['an ignored file that is staged', () => git(root, 'add', '-f', 'out/built.ts'), ['src/deep/b.ts']],
+    ['a tracked file that is unstaged', () => git(root, 'rm', '-q', '--cached', 'src/a.ts'), ['src/a.ts', 'src/deep/b.ts']],
+    ['a .gitignore', () => writeFileSync(join(root, 'src/.gitignore'), 'deep/\n'), ['src/.gitignore', 'src/a.ts']],
+    ['a file named in .ignore', () => { writeFileSync(join(root, '.ignore'), 'soft.ts\n'); put(root, 'soft.ts'); },
+      ['.ignore', 'soft.ts', 'src/.gitignore', 'src/a.ts']],
+    ['a repository inside', () => {
+      git(root, 'init', '-q', '--template=', 'inner');
+      put(root, 'inner/secret.ts');
+      git(join(root, 'inner'), 'add', '.');
+      git(join(root, 'inner'), 'commit', '-qm', 'inner');
+    }, ['.ignore', 'inner/', 'soft.ts', 'src/.gitignore', 'src/a.ts']],
+    ['a file in that repository', () => put(root, 'inner/more.ts'), ['.ignore', 'inner/', 'soft.ts', 'src/.gitignore', 'src/a.ts']],
+  ];
+  for (const [change, apply, others] of steps) {
+    apply();
+    const found = await list(root, from);
+    assert.deepEqual(found, { others, note: undefined }, change);
+    assert.deepEqual(found.others, truth(root), change);
+  }
+  assert.equal(from.queries.length, 0, 'no answer rests on the index');
+  assert.equal(calls.get(root)!.scans, 0);
+  await list(root, undefined);
+  assert.ok(calls.get(root)!.scans > 0, 'standalone still lists by Git');
+});
+
+test('a kept listing takes one added file without reading the checkout again', async t => {
+  const root = await checkout(t), from = host(root, []);
+  put(root, ...Array.from({ length: 300 }, (_, i) => `lib/d${i}/f.ts`));
+  git(root, 'add', 'lib');
+  await sleep(150);
+  await list(root, from);
+  const count = async () => {
+    const before = calls.get(root)!.all, { others } = await list(root, from);
+    return { others, git: calls.get(root)!.all - before };
+  };
+  // Windows keeps no listing, because its folder times prove nothing.
+  if (process.platform === 'win32') return;
+  assert.deepEqual(await count(), { others: [], git: 0 });
+  put(root, 'lib/d7/new.ts');
+  // Git says whether the name is ignored, twice, and that it is untracked.
+  assert.deepEqual(await count(), { others: ['lib/d7/new.ts'], git: 3 });
+});
+
+test('a slow disk leaves the names of T3, more than 25,000, and a note', async t => {
   const root = await checkout(t);
   put(root, 'new.ts', 'src/deep/b.ts', 'trace.log', 'hidden.ts');
   const tracked = Array.from({ length: 26_000 }, (_, i) => `lib/f${i}.ts`);
   // Only the index has to hold these.
   const blob = git(root, 'rev-parse', 'HEAD:src/a.ts').trim();
-  git(root, 'read-tree', 'HEAD');
   execFileSync('git', ['update-index', '--index-info'], { cwd: root, input: tracked.map(path => `100644 ${blob}\t${path}\n`).join('') });
-  // The index still names a file that is gone, one that is ignored and a folder with tracked files.
+  // T3 still names a file that is gone, one that is ignored and a folder with tracked files.
   const from = host(root, [...tracked, 'src/a.ts', 'src', 'new.ts', 'src/deep/b.ts', 'gone.ts', 'trace.log']);
   from.starting = 1;
-  const first = await list(root, from);
+  const first = await hinted(root, from);
   assert.deepEqual(first.others, ['new.ts', 'src/deep/b.ts']);
-  assert.match(first.note!, /T3's file index/);
+  assert.match(first.note!, /could not be read in time.*can be missing/);
   assert.ok(from.queries.length > 52, 'every page is read');
-
-  // Edits outside T3: a warm read asks only for what changed.
+  from.names.push('later.ts');
   put(root, 'later.ts');
-  rmSync(join(root, 'new.ts'));
-  git(root, 'add', 'src/deep/b.ts');
-  from.names.push('later.ts', 'new.ts');
   from.queries.length = 0;
-  const before = calls.get(root)!.all;
-  assert.deepEqual((await list(root, from)).others, ['later.ts']);
-  assert.equal(from.queries.length, 1);
-  assert.equal(calls.get(root)!.all - before, 2, 'Git reads its index and confirms the names');
-
-  // T3 lost track of what changed.
+  assert.deepEqual((await hinted(root, from)).others, ['later.ts', 'new.ts', 'src/deep/b.ts']);
+  assert.equal(from.queries.length, 1, 'only what changed is read');
+  // T3 lost track, or nothing watches the checkout. Then no revision counts as unchanged.
   from.epoch++;
-  assert.deepEqual((await list(root, from)).others, ['later.ts']);
-  // T3 does not index this file, but the question names it. An ignored one stays out.
-  assert.deepEqual((await list(root, from, ['hidden.ts', 'trace.log'])).others, ['hidden.ts', 'later.ts']);
   from.gaps = ['unwatched'];
-  from.epoch++;
-  assert.match((await list(root, from)).note!, /incomplete when it was read/);
-  assert.equal(calls.get(root)!.scans, 0);
-
-  // Standalone has no host. Git still lists everything.
-  assert.deepEqual(await list(root, undefined), { others: ['hidden.ts', 'later.ts'], note: undefined });
-  assert.ok(calls.get(root)!.scans > 0);
+  assert.equal((await hinted(root, from)).others.length, 3);
+  from.queries.length = 0;
+  await hinted(root, from);
+  assert.ok(from.queries.length > 52);
+  // A file that the question names is found without T3. An ignored one stays out.
+  assert.deepEqual((await hinted(root, from, ['hidden.ts', 'trace.log'])).others, ['hidden.ts', 'later.ts', 'new.ts', 'src/deep/b.ts']);
+  assert.equal(calls.get(root)?.scans ?? 0, 0);
 });
 
-test('a checkout never takes names from the index of another', async t => {
+test('folders that cannot be read in time are not taken for unchanged ones', async t => {
+  const root = await checkout(t);
+  put(root, 'new.ts');
+  const { readdir } = files;
+  files.readdir = ((path: string, ...rest: []) => path.startsWith(root) ? new Promise(() => {}) : readdir(path, ...rest)) as typeof readdir;
+  syncBuiltinESMExports();
+  t.onTestFinished(() => { files.readdir = readdir; syncBuiltinESMExports(); });
+  const from = host(root, ['new.ts']), found = await list(root, from);
+  assert.deepEqual(found.others, ['new.ts']);
+  assert.match(found.note!, /could not be read in time/);
+  assert.equal(calls.get(root)!.scans, 0);
+});
+
+test('the names of T3 never reach another checkout, and an index that fails is a timeout', async t => {
   const root = await checkout(t), other = await checkout(t);
   put(root, 'mine.ts', 'packages/app/new.ts');
   put(other, 'mine.ts', 'theirs.ts');
   const from = host(other, ['mine.ts', 'theirs.ts']);
-  const found = await list(root, from);
-  assert.deepEqual(found.others, []);
-  assert.match(found.note!, /only the selected checkout/);
+  assert.deepEqual((await hinted(root, from)).others, []);
   assert.equal(from.queries.length, 0);
-  assert.deepEqual((await list(other, from)).others, ['mine.ts', 'theirs.ts']);
+  assert.deepEqual((await hinted(other, from)).others, ['mine.ts', 'theirs.ts']);
   // A project can be a folder inside its repository.
-  assert.deepEqual((await list(root, host(join(root, 'packages/app'), ['new.ts']))).others, ['packages/app/new.ts']);
-  assert.equal(calls.get(root)!.scans, 0);
-});
-
-test('a host that cannot read its index ends in a timeout, not a scan', async t => {
-  const root = await checkout(t);
-  const from = Object.assign(host(root, []), { read: () => Effect.succeed({ state: 'unavailable' }) });
-  await assert.rejects(list(root, from), /not ready/);
-  assert.equal(calls.get(root)!.scans, 0);
+  assert.deepEqual((await hinted(root, host(join(root, 'packages/app'), ['new.ts']))).others, ['packages/app/new.ts']);
+  const failing = Object.assign(host(root, []), { read: () => Effect.succeed({ state: 'unavailable' }) });
+  await assert.rejects(hinted(root, failing), /not ready/);
+  assert.equal(calls.get(root)?.scans ?? 0, 0);
 });
 
 test('reads go out one at a time, and none after the reply', async () => {

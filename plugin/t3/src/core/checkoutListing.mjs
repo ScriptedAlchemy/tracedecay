@@ -10,6 +10,7 @@ import { setImmediate as breathe } from 'node:timers/promises';
 import * as Clock from 'effect/Clock';
 import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
+import * as Option from 'effect/Option';
 import { physicalPath } from './checkoutRoot.ts';
 import { retainedCheckouts } from './codeEngines.mjs';
 import { git, gitLines } from './git.mjs';
@@ -131,26 +132,27 @@ const strangers = Effect.fn('TraceDecay.unlistedEntries')(function* (root, folde
   return files.every(path => ignored.has(path)) ? unknown.filter(path => !ignored.has(path)) : null;
 });
 
+/** The kept listing with what changed since, or undefined when Git's rules or index or too much else changed. */
 const stillHolds = Effect.fn('TraceDecay.listingStillHolds')(function* (root, kept) {
   const now = yield* Clock.currentTimeMillis;
   const seen = yield* observe(root, kept.folders, kept.files);
-  if (seen.rules.some((stamp, at) => stamp !== kept.rules[at])) return false;
+  if (seen.rules.some((stamp, at) => stamp !== kept.rules[at])) return undefined;
   const changed = kept.folders.keys().filter(at => seen.folders[at] !== kept.stamps[at]).toArray();
-  if (!changed.length) return true;
+  if (!changed.length) return kept;
   // A save that replaces a file changes its folder, and still lists the same names.
-  if (changed.length > mostFolders || changed.some(at => !seen.stats[at]?.isDirectory() || seen.stats[at].dev !== kept.dev)) return false;
-  const found = yield* strangers(root, changed.map(at => kept.folders[at]), kept);
-  if (!found || found.length) return false;
-  for (const at of changed) if (seen.stats[at].ctimeNs < BigInt(now - settledMs) * 1_000_000n) kept.stamps[at] = seen.folders[at];
-  return true;
+  if (changed.length > mostFolders || changed.some(at => !seen.stats[at]?.isDirectory() || seen.stats[at].dev !== kept.dev)) return undefined;
+  const folders = changed.map(at => kept.folders[at]), found = yield* strangers(root, folders, kept);
+  const next = found && !found.length ? kept : yield* mend(root, kept, folders);
+  if (!next) return undefined;
+  for (const at of changed) if (seen.stats[at].ctimeNs < BigInt(now - settledMs) * 1_000_000n) next.stamps[at] = seen.folders[at];
+  return next;
 });
 
 const keep = Effect.fn('TraceDecay.keepListing')(function* (root, started, listing, files, untracked) {
   const { cached, others } = listing;
   // Whether a folder is a repository of its own depends on files in there.
   if (!files || others.some(path => path.endsWith('/'))) return;
-  const known = new Set(['']), listed = new Set([...cached, ...others]);
-  for (const path of listed) for (let folder = parentOf(path); !known.has(folder); folder = parentOf(folder)) known.add(folder);
+  const listed = new Set([...cached, ...others]), known = foldersOf(listed);
   const kept = { ...listing, listed, known, files };
   // Git also looked into untracked folders where it found nothing to list.
   for (let level = untracked.map(path => path.slice(0, -1)); level.length;) {
@@ -184,38 +186,100 @@ export function argumentBatches(paths) {
   return batches;
 }
 
-const leftOut = "Untracked files come from T3's file index. Files that it leaves out, such as those named in an .ignore file, can be missing here.";
-const behind = ' The index was incomplete when it was read, so other new files can be missing too. Ask again to include them.';
-const elsewhere = 'T3 indexes only the selected checkout, so untracked files of this one are missing here.';
+const confirm = (root, paths) => Effect.forEach(argumentBatches(paths), batch => list(root, ['--others', '--exclude-standard'], batch), { concurrency: 2 }).pipe(
+  Effect.map(found => [...new Set(found.flat())]));
 
-/** The index, and the names T3 knows that Git confirms as untracked. Git never looks through the checkout for others. */
-const listHosted = Effect.fn('TraceDecay.listHosted')(function* (root, host, named) {
+/** What stands in `folders`, and in the tracked folders inside when `deep`, that the index does not name. */
+const unindexed = Effect.fn('TraceDecay.unindexedEntries')(function* (root, folders, { cached, modules, tracked }, deep) {
+  const files = [], unknown = [];
+  for (let level = folders; level.length;) {
+    const next = [];
+    yield* Effect.forEach(level, folder => Effect.tryPromise(() => readdir(join(root, folder), { withFileTypes: true })).pipe(
+      // Git also goes on without a folder that is gone or cannot be read.
+      Effect.orElseSucceed(() => []),
+      Effect.map(entries => {
+        // Whether another repository stands here depends on what is in its `.git`. Git decides about the whole folder.
+        if (folder && entries.some(entry => entry.name === '.git')) { unknown.push(folder); return; }
+        for (const entry of entries) {
+          const path = inside(folder, entry.name);
+          if (path === '.git' || modules.has(path)) continue;
+          if (entry.isDirectory()) (tracked.has(path) ? next : unknown).push(path);
+          else if ((entry.isFile() || entry.isSymbolicLink()) && !cached.has(path)) files.push(path);
+        }
+      })), { concurrency: 16, discard: true });
+    level = deep ? next : [];
+  }
+  const ignored = yield* ignoredOf(root, [...files, ...unknown]);
+  return { files: files.filter(path => !ignored.has(path)), folders: unknown.filter(path => !ignored.has(path)) };
+});
+
+const foldersOf = paths => {
+  const folders = new Set(['']);
+  for (const path of paths) for (let folder = parentOf(path); !folders.has(folder); folder = parentOf(folder)) folders.add(folder);
+  return folders;
+};
+
+/**
+ * The same listing without having Git look for untracked files. The entries of every tracked folder show what
+ * the index lacks, and Git judges only that, by path. So nothing that Git would list is missing.
+ */
+const listEntries = Effect.fn('TraceDecay.listEntries')(function* (root, index, started) {
+  const [found, files, reusable] = yield* Effect.all([
+    unindexed(root, [''], { ...index, cached: new Set(index.cached), tracked: foldersOf(index.cached) }, true),
+    ruleFiles(root).pipe(Effect.orElseSucceed(() => null)), stampsFolders(root)], { concurrency: 3 });
+  const listing = { ...index, others: yield* confirm(root, [...found.files, ...found.folders]) };
+  if (reusable && found.folders.length <= mostFolders)
+    yield* keep(root, started, listing, files, found.folders.map(path => path + '/')).pipe(Effect.ignore);
+  return listing;
+});
+
+/** Reading the folders of a large checkout takes about a second. T3 gives a whole code query 18. */
+const entriesMs = 5_000;
+const late = "The checkout's folders could not be read in time, so new untracked files can be missing. Ask again to include them.";
+
+/** The index, and the names T3 knows that Git confirms. T3 learns of a change late or never, so this can lack a file. */
+export const listHinted = Effect.fn('TraceDecay.listHinted')(function* (root, host, named, index) {
   const at = relative(root, yield* Effect.tryPromise(() => physicalPath(host.root))).split(sep).join('/');
   const covered = at !== '..' && !at.startsWith('../') && !/^[a-z]:/i.test(at);
-  const [index, found] = yield* Effect.all([readIndex(root), covered ? hostNames(host) : Effect.succeed({ names: [], gaps: [] })], { concurrency: 2 });
-  const settled = new Set(index.cached);
+  const { names } = covered ? yield* hostNames(host) : { names: [] };
   // T3 also reports folders. Git would look through all of one that holds tracked files.
-  for (const path of index.cached) for (let folder = parentOf(path); folder && !settled.has(folder); folder = parentOf(folder)) settled.add(folder);
-  const asked = new Set([...named.filter(Boolean), ...[...found.names].map(name => inside(at, name))].filter(path => !settled.has(path)));
-  const others = yield* Effect.forEach(argumentBatches(asked), batch => list(root, ['--others', '--exclude-standard'], batch), { concurrency: 2 });
-  return { ...index, others: [...new Set(others.flat())], note: covered ? leftOut + (found.gaps.length ? behind : '') : elsewhere };
+  const cached = new Set(index.cached), tracked = foldersOf(index.cached);
+  const asked = new Set([...named.filter(Boolean), ...[...names].map(name => inside(at, name))].filter(path => !cached.has(path) && !tracked.has(path)));
+  return { ...index, others: yield* confirm(root, asked), note: late };
+});
+
+const listHosted = Effect.fn('TraceDecay.listHosted')(function* (root, host, named) {
+  const started = yield* Clock.currentTimeMillis, index = yield* readIndex(root);
+  const listing = yield* listEntries(root, index, started).pipe(Effect.timeoutOption(entriesMs));
+  return Option.isSome(listing) ? listing.value : yield* listHinted(root, host, named, index);
+});
+
+/** Reads again only the folders that changed. Undefined when a folder is new, which only a whole listing covers. */
+const mend = Effect.fn('TraceDecay.mendListing')(function* (root, kept, changed) {
+  const found = yield* unindexed(root, changed, { ...kept, cached: new Set(kept.cached), tracked: kept.known }, false);
+  if (found.folders.length) return undefined;
+  const again = new Set(changed), confirmed = yield* confirm(root, found.files);
+  const others = [...kept.others.filter(path => !again.has(parentOf(path))), ...confirmed];
+  return { ...kept, others, listed: new Set([...kept.cached, ...others]), stamps: [...kept.stamps] };
 });
 
 /**
  * The names Git lists in a checkout. `cached` is the index, `others` what is neither tracked nor ignored.
- * In T3, `note` says why `others` can lack a file. One of the `named` files is always found.
+ * In T3 Git never looks through the checkout. If its folders cannot be read in time, `note` says that `others` can
+ * lack a file. One of the `named` files is always found.
  */
 export const listNames = Effect.fn('TraceDecay.listNames')(function* (root, named = []) {
   const host = yield* HostFiles;
-  if (host) return yield* listHosted(root, host, named);
   clearTimeout(idle);
   idle = setTimeout(() => { listings.clear(); plainOnly.clear(); }, Duration.toMillis(readerIdleTime)).unref();
   const kept = listings.get(root);
   listings.delete(root);
-  if (kept && (yield* stillHolds(root, kept).pipe(Effect.orElseSucceed(() => false)))) {
-    listings.set(root, kept);
-    return kept;
+  const held = kept && (yield* stillHolds(root, kept).pipe(Effect.orElseSucceed(() => undefined)));
+  if (held) {
+    listings.set(root, held);
+    return held;
   }
+  if (host) return yield* listHosted(root, host, named);
   const reusable = !plainOnly.has(root) && (yield* stampsFolders(root)), started = yield* Clock.currentTimeMillis;
   const plain = ['--others', '--exclude-standard'];
   // With `--directory`, Git also names untracked folders where it finds nothing to list.

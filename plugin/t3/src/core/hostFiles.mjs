@@ -1,7 +1,9 @@
-// T3 keeps a file index of each checkout and watches it. A hosted worker takes the
-// names of untracked files from there. If it had Git look for them, every question
-// about a changed checkout would scan the whole tree again, which T3 has already done
-// and which took 12 to 17 seconds on a busy Mac.
+// T3 keeps a file index of each checkout and watches it. A hosted worker reads the folders
+// of a checkout itself, which misses nothing. When a slow disk does not let it finish in time,
+// the names in T3's index still let it answer, as hints that Git confirms.
+//
+// They are never proof. On macOS the watcher reports no event for `.git/info/exclude`, a
+// force-added file or `git rm --cached`, comes late for others, and does not say when it stops.
 //
 // This needs the `query-v2` reads of our T3 fork. Keep it when either side is brought
 // in line with upstream T3. It can go once upstream gives workers a file index of its
@@ -21,7 +23,7 @@ import { retainedCheckouts } from './codeEngines.mjs';
 export const HostFiles = Context.Reference('TraceDecay.HostFiles', { defaultValue: () => undefined });
 
 /** A large checkout takes T3 several seconds to index the first time. T3 gives a whole code query 18. */
-const patienceMs = 8_000;
+const patienceMs = 4_000;
 const retryMs = 250;
 /** The names of each root at a revision. T3 then only sends what changed. */
 const kept = new Map();
