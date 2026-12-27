@@ -14,8 +14,8 @@ import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import { codeAnalysis } from '../citation.ts';
-import { citationSource, type Decision } from '../core/impact.ts';
+import { citedFiles, citedSource } from '../citation.ts';
+import { maxCitedFiles, type Decision } from '../core/impact.ts';
 import { scan } from '../decisionSearch.ts';
 import { decisions } from '../impact.ts';
 import { readMessage } from '../messageRecord.ts';
@@ -188,7 +188,6 @@ type Item = typeof MemoryItem.Type;
 type Stored = Fact['citations'][number];
 type State = Item['citations'][number]['state'];
 export const excerptCharacters = 600;
-const maxCheckedFiles = 8;
 
 const fileOf = ({ path, worktree, digest }: Pick<Decision, 'path' | 'worktree' | 'digest'>) =>
   ({ type: 'file', path, worktree, digest } as const);
@@ -214,13 +213,14 @@ const checkCitations = Effect.fn('TraceDecay.checkCitations')(function* (citatio
         Effect.map(message => !message ? 'unavailable' as const : message.text.includes(citation.quote) ? 'matching' as const : 'changed' as const),
         Effect.orElseSucceed(() => 'unavailable' as const)));
   }
-  const analysis = codeAnalysis(queryProjectWorker);
-  yield* Effect.forEach([...paths].slice(0, maxCheckedFiles), Effect.fn('TraceDecay.checkCitedFile')(function* ([path, cited]) {
-    const current = yield* analysis.read({ path });
-    for (const citation of cited)
-      states.set(JSON.stringify(citation), citationSource(citation, current.state === 'ready' ? current : null));
-  // A cold index must not cost the caller the facts themselves. T3 ends a tool read after 10 seconds.
-  }), { discard: true }).pipe(Effect.timeoutOption('5 seconds'));
+  const checked = [...paths].slice(0, maxCitedFiles);
+  if (checked.length) {
+    // The reader ends a slow check itself. If this wait ends first, T3 stops the reader and the next question starts cold.
+    // The wait still ends, because a check can queue behind another question and T3 ends a tool read after 10 seconds.
+    const files = Option.getOrNull(yield* citedFiles(queryProjectWorker, checked.map(([path]) => path)).pipe(Effect.timeoutOption('5 seconds')));
+    if (files) for (const [path, cited] of checked) for (const citation of cited)
+      states.set(JSON.stringify(citation), citedSource(citation, files.get(path)));
+  }
   return (citation: Stored): State => states.get(JSON.stringify(citation)) ?? 'unchecked';
 });
 

@@ -39,6 +39,14 @@ export const Decision = Schema.Struct({
   checkoutRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
 });
 export type Decision = typeof Decision.Type;
+export const maxCitedFiles = 8;
+export const CitedPaths = Schema.Array(path).check(Schema.isBetweenLength(1, maxCitedFiles));
+/**
+ * The current digest of each cited file that an analysis would answer for. The others are left out. An analysis gives a
+ * generated Go or Rust file the digest of its `manifest`, so saved citations can hold that one.
+ */
+const CitedFile = Schema.Struct({ path, digest: sha, manifest: Schema.optionalKey(sha) });
+export const CitedFiles = Schema.Struct({ state: Schema.Literal('cited-files'), worktree: sha, files: Schema.Array(CitedFile) });
 export const RememberInput = Schema.Struct({ ...citation, projectRevision: revision });
 export const FeedbackVerdict = Schema.Literals(['helpful', 'unhelpful', 'irrelevant']);
 export const CitationSource = Schema.Literals(['matching', 'changed', 'other-worktree', 'unavailable']);
