@@ -580,7 +580,7 @@ jobs:
           retention-days: 14
 
   installed-companion:
-    # t3-companion-release.yml requires these jobs by name.
+    # scripts/companion-publication.mjs requires these jobs by name.
     name: Installed T3 companion without network (${{ matrix.target }})
     needs: [linux-package, linux-arm64-package, windows-package]
     # Each target needs only its own artifact, so one failed target must not hide the others.
@@ -664,6 +664,7 @@ jobs:
             >> "$GITHUB_STEP_SUMMARY"
 
   companion-candidate:
+    # scripts/companion-publication.mjs requires this job by name.
     name: Assemble the qualified T3 release candidate
     if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && github.repository == 'ScriptedAlchemy/tracedecay'
     needs: [integration, linux-package, linux-arm64-package, windows-package, linux-tests, installed-companion]
@@ -733,3 +734,18 @@ jobs:
           name: tracedecay-companion-candidate-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/candidate/
           if-no-files-found: error
+
+  # The standalone release starts the same workflow. Whichever finishes last publishes.
+  publish-companion:
+    name: Start the companion release
+    needs: companion-candidate
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the companion release of this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run t3-companion-release.yml --repo "$GITHUB_REPOSITORY" --ref master -f "release_tag=$GITHUB_REF_NAME"

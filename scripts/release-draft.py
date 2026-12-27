@@ -3,12 +3,14 @@
 
 Release Please creates the tag and an empty draft. The release workflows call
 this script to read that draft, upload the finished files and publish them.
-A public release is only ever compared, never changed: once the repository
-turns on immutable releases, GitHub refuses later uploads anyway.
+A public release is only ever compared, never changed, with one exception: the
+T3 companion is published after the release, so `attach` then adds its record.
+That upload needs the repository's immutable releases setting to stay off.
 
   state    print `draft` or `published` and list the stored asset names
   upload   make the draft hold exactly the given files
   publish  check the stored files again, then make the release public
+  attach   add t3-companion.json to a public release, never replacing other bytes
 
 GitHub shows drafts only to a token with `contents: write`.
 """
@@ -28,6 +30,8 @@ from typing import Any
 
 PAGE_SIZE = 100
 TIMEOUT_SECONDS = 300
+# The one file that a public release gains later. No draft may hold it.
+COMPANION_ASSET = "t3-companion.json"
 
 
 class GitHub:
@@ -126,7 +130,8 @@ def matches(asset: dict[str, Any] | None, expected: tuple[Path, int, str]) -> bo
 def require_stored(release: dict[str, Any], files: dict[str, tuple[Path, int, str]]) -> None:
     stored = {asset["name"]: asset for asset in release["assets"]}
     wrong = sorted(name for name, expected in files.items() if not matches(stored.get(name), expected))
-    wrong += sorted(stored.keys() - files.keys())
+    later = set() if release["draft"] else {COMPANION_ASSET}
+    wrong += sorted(stored.keys() - files.keys() - later)
     if wrong:
         kind = "draft" if release["draft"] else "public"
         raise SystemExit(f"{kind} release {release['tag_name']} differs from the verified files: {', '.join(wrong)}")
@@ -151,19 +156,45 @@ def upload(github: GitHub, release: dict[str, Any], files: dict[str, tuple[Path,
         print(f"uploaded {name}")
 
 
+def attach(github: GitHub, release: dict[str, Any], files: dict[str, tuple[Path, int, str]]) -> None:
+    tag = release["tag_name"]
+    if files.keys() != {COMPANION_ASSET}:
+        raise SystemExit(f"attach adds only {COMPANION_ASSET}")
+    if release["draft"]:
+        raise SystemExit(f"{tag} is still a draft; publish it before its companion record")
+    stored = {asset["name"]: asset for asset in release["assets"]}.get(COMPANION_ASSET)
+    if stored is not None and stored["state"] == "uploaded" and not matches(stored, files[COMPANION_ASSET]):
+        raise SystemExit(f"{tag} already has a different {COMPANION_ASSET}; ship a new version")
+    # `upload` keeps an equal file and replaces only an interrupted upload.
+    upload(github, {**release, "assets": [stored] if stored else []}, files)
+    fresh = github.call("GET", f"/releases/{release['id']}")
+    if not any(matches(asset, files[COMPANION_ASSET]) for asset in fresh["assets"] if asset["name"] == COMPANION_ASSET):
+        raise SystemExit(f"GitHub stored a different {COMPANION_ASSET} for {tag}")
+
+
+def takes_latest(github: GitHub, tag: str) -> bool:
+    """A retried older stable release must not take `latest` from a newer one."""
+    latest = github.call("GET", "/releases/latest", missing=True)
+    versions = [re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", name) for name in (tag, latest["tag_name"] if latest else "")]
+    if not all(versions):
+        return True
+    ours, theirs = (tuple(map(int, version.groups())) for version in versions)
+    return ours >= theirs
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("state", "upload", "publish"))
+    parser.add_argument("command", choices=("state", "upload", "publish", "attach"))
     parser.add_argument("--repo", required=True)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--profile", choices=("stable", "beta"), required=True)
     parser.add_argument("--asset-names", type=Path, help="state: write the usable stored names here")
     parser.add_argument("--files", nargs="+", type=Path, default=[],
-                        help="upload, publish: every file the release must hold")
+                        help="upload, publish: every file the release must hold; attach: the companion record")
     args = parser.parse_args()
     if (args.asset_names is not None, bool(args.files)) != (args.command == "state", args.command != "state"):
-        parser.error("state takes --asset-names; upload and publish take --files")
+        parser.error("state takes --asset-names; the other commands take --files")
 
     github = GitHub(args.repo)
     beta = args.profile == "beta"
@@ -176,6 +207,10 @@ def main() -> None:
         names = [asset["name"] for asset in release["assets"] if asset["state"] == "uploaded"]
         args.asset_names.write_text("".join(f"{name}\n" for name in names), encoding="utf-8")
         print("draft" if release["draft"] else "published")
+        return
+
+    if args.command == "attach":
+        attach(github, release, files)
         return
 
     def reread() -> dict[str, Any]:
@@ -195,7 +230,8 @@ def main() -> None:
         return
     require_stored(release, files)
     github.call("PATCH", f"/releases/{release['id']}",
-                {"draft": False, "prerelease": beta, "make_latest": "false" if beta else "true"})
+                {"draft": False, "prerelease": beta,
+                 "make_latest": "true" if not beta and takes_latest(github, args.tag) else "false"})
     release = reread()
     if release["draft"]:
         raise SystemExit(f"GitHub did not publish {args.tag}")

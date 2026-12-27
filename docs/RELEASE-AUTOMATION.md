@@ -1,8 +1,18 @@
 # Release automation
 
-Merging a release PR creates a tag and a **draft**. The draft stays private
-until `ScriptedAlchemy` starts the matching release workflow on `master`.
-That run publishes publicly when its checks pass.
+Merging a release PR is the only manual step. It creates a tag and a draft, and
+everything else follows without a dispatch, a second PR or an approval:
+
+```text
+release PR merged
+  └─ Release Please: tag + draft
+       ├─ Release (Beta) or Release, on master: build, verify, make the release public
+       │    ├─ npm release: @tracedecay/standalone
+       │    └─ T3 companion release ─┐
+       └─ TraceDecay T3 remotes, on the tag: build and qualify every target
+            └─ T3 companion release ─┴─ the later start publishes:
+                 rehearse → npm → verify what npm serves → t3-companion.json
+```
 
 1. `Release Please` runs on pushes to `master` and proposes the next **beta
    prerelease** (`release-please-config.json`, versioning `prerelease`).
@@ -18,13 +28,23 @@ That run publishes publicly when its checks pass.
      `release-please-config-stable.json` (which also bumps the TypeScript
      SDK) and opens a `chore(release): release X.Y.Z` PR. Merging it creates
      the stable tag and a draft release.
-2. The `Release Please` run summary links to **Release (Beta)** or **Release**
-   and shows the draft tag. Sign in as `ScriptedAlchemy`, choose **Run workflow**,
-   select `master` and enter that exact tag as `release_tag`. The workflow
-   validates the tagged commit against `master`, builds and verifies the assets,
-   and publishes the draft. The ARM64 Mac build uses the restricted M1 Pro.
+   - Its `start-release` job then dispatches the matching release workflow on
+     `master` and **TraceDecay T3 remotes** on the new tag.
+2. **Release (Beta)** or **Release** validates the tagged commit against `master`,
+   builds and verifies the assets, and publishes the draft. It accepts runs that
+   the repository's own workflows or `ScriptedAlchemy` start, and no others.
 3. `npm release` runs when either release workflow has published its GitHub
    release. It publishes the application to npm from that release's files.
+4. **T3 companion release** runs when the release is public and again when the
+   remotes pass, in either order. The first run finds the other half missing and
+   stops with a notice. The second publishes the companion. See
+   [the companion's release steps](../plugin/t3/DISTRIBUTION.md#publish-a-release).
+
+GitHub runs automatic releases as `github-actions[bot]`. The runner policy gives
+the restricted M1 Pro only to runs that the owner starts, so automatic releases
+build on the hosted `macos-26` runner. A release that the owner dispatches by
+hand uses the M1 Pro. These dispatches use the job's own token with
+`actions: write`, and no other secret.
 
 Release packaging decision (owner, 2026-08-07, extended to npm 2026-12-21): the
 application ships through GitHub Release assets and npm; the TypeScript SDK
@@ -73,8 +93,8 @@ where to find the beta. No release ever moves `latest` to a prerelease.
 | `sdk` (exists) | `release.yml` | `npm-tracedecay-sdk` |
 
 1. In the repository settings, create the environments `npm-tracedecay-standalone`
-   and `t3-companion-release`. Limit them to `master` and add yourself as a
-   required reviewer to approve each publication.
+   and `t3-companion-release`, and limit them to `master`. A required
+   reviewer on either one stops every release until someone approves it.
 2. Use npm 11.15 or newer and sign in with `npm login` to an account that can
    publish to `@tracedecay` and has two-factor authentication.
 3. Create the names. **This makes empty `0.0.0` packages public for good.**
@@ -104,12 +124,17 @@ where to find the beta. No release ever moves `latest` to a prerelease.
    done
    ```
 
-5. Release a beta. Approve the `npm-tracedecay-standalone` job. **This makes the
+5. Release a beta. **This makes the
    application public on npm under `beta`.** If a connection expired first, npm
    refuses the publication. Run `npm trust list` and `npm trust revoke` for that
    name, repeat step 4 and rerun the workflow.
 6. After the first successful run, set Settings → Publishing access of each
    package to "Require two-factor authentication and disallow tokens".
+
+Three companion packages still have `latest` on `44.0.0`, from a counter they
+used before they took the application's version. `publish-npm-packages.mjs` lets
+their first stable `1.x` release replace exactly that tag. Every other move to an
+older version is refused.
 
 `@tracedecay/sdk` 0.1.0 has no provenance, so no workflow has published it yet.
 Check its trusted publisher before the next stable release and recreate it if
@@ -227,16 +252,10 @@ gate (run by SDK conformance CI) enforces this job isolation.
 2. `Release Please` opens or updates the `chore(release): release
    X.Y.Z-beta.N` PR.
 3. Review the generated version and changelog, then merge.
-4. `Release Please` tags `vX.Y.Z-beta.N` and creates a draft prerelease. Only
-   people with write access can see it.
-5. When ready, start **Release (Beta)** as `ScriptedAlchemy`. With
-   `BETA_CHANNEL_ENABLED=true`, the workflow verifies the uploaded archives
-   and checksums before publishing the prerelease. The `latest` tag stays
-   on the stable release.
-
-   ```sh
-   gh workflow run release-beta.yml --ref master -f release_tag=vX.Y.Z-beta.N
-   ```
+4. `Release Please` tags `vX.Y.Z-beta.N`, creates a draft prerelease and starts
+   the releases. With `BETA_CHANNEL_ENABLED=true`, **Release (Beta)** verifies the
+   uploaded archives and checksums before publishing the prerelease. The `latest`
+   tag stays on the stable release.
 
 A ready release PR also builds, installs and packages the application on the
 ARM64 Linux and Windows release runners. The required `Shipped CLI build` check
@@ -249,7 +268,7 @@ complete release, prereleases included:
 curl -fsSL https://raw.githubusercontent.com/ScriptedAlchemy/tracedecay/master/install.sh | TRACEDECAY_VERSION=<tag> bash
 ```
 
-## Stable release (manual)
+## Stable release
 
 Stable versions are never proposed automatically. When the current beta is
 ready to ship:
@@ -259,14 +278,9 @@ gh workflow run release-please.yml --ref master -f channel=stable -f version=X.Y
 ```
 
 `Release Please` then opens `chore(release): release X.Y.Z` from
-`release-please-config-stable.json`. Merging it creates a draft release.
-When ready, start **Release** as `ScriptedAlchemy` with the draft tag.
+`release-please-config-stable.json`. Merging it starts the release, as for a beta.
 
-```sh
-gh workflow run release.yml --ref master -f release_tag=vX.Y.Z
-```
-
-`release.yml` builds and uploads the assets, publishes the release as `latest`,
+`release.yml` builds and uploads the assets, publishes the release as `latest` unless a newer stable one is public,
 refreshes and publishes `@tracedecay/sdk` to npm. A failed SDK
 build also keeps the release a draft. The next push to `master` resumes
 proposing betas above the new stable version.
@@ -275,10 +289,22 @@ proposing betas above the new stable version.
 
 A failed build leaves the release as a draft. The public release list, the
 installer and `releases/latest` do not show it. The tag exists, so
-`Release Please` can already propose the next version. As `ScriptedAlchemy`,
-use **Re-run failed jobs** on your own run or start a fresh release workflow
-on `master` with the same tag. For a draft from an older bot run, always start
-a fresh run. GitHub preserves the original actor on a rerun.
+`Release Please` can already propose the next version. As `ScriptedAlchemy`, use
+**Re-run failed jobs**, or start the failed workflow again for the same tag.
+GitHub keeps the original actor on a rerun, so only a fresh run moves the Mac
+build to the M1 Pro. Every command is safe to repeat:
+
+```sh
+gh workflow run release-beta.yml         --ref master -f release_tag=vX.Y.Z-beta.N
+gh workflow run release.yml              --ref master -f release_tag=vX.Y.Z
+gh workflow run npm-release.yml          --ref master -f release_tag=<tag>
+gh workflow run td-remote-t3-bazel.yml   --ref <tag>
+gh workflow run t3-companion-release.yml --ref master -f release_tag=<tag>
+```
+
+If the remotes failed, use **Re-run all jobs** or a fresh run. Assembly takes
+every target from one attempt, so rerunning only the failed jobs cannot finish it.
+The release and the remotes start the workflows that depend on them.
 
 A rerun verifies the provenance of each stored file it keeps and builds the
 rest. An archive, its MCPB and its npm packages always come from one build, so
@@ -295,8 +321,9 @@ A run stops without publishing when:
 
 A public release is final. A rerun compares it with the verified files and
 changes nothing. If files are missing, as with `v1.0.0-beta.142`, ship the next
-version. This also lets the repository turn on immutable releases, which reject
-uploads after publication.
+version. One file is added later: `t3-companion.json`, once npm serves the
+verified companion. Keep the repository's immutable releases setting off, because
+it rejects uploads after publication.
 
 These workflows finish only tags whose source contains
 `plugin/t3/package-standalone.mjs`.

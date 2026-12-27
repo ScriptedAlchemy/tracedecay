@@ -98,6 +98,7 @@ jobs:
           .github/workflows/t3-companion-rehearsal.yml
           .github/workflows/release.yml
           .github/workflows/release-beta.yml
+          .github/workflows/td-remote-t3-bazel.yml
           .github/workflows/release-please.yml
           .github/workflows/release-pr-integrity.yml
           .github/workflows/runner-policy.yml

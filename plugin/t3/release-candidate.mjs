@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { boundedFile, companionManifest, companionName, maxFileBytes, maxMetadataBytes, mergeDistributions,
   pinnedVariants, publish, sha256, stagingPrefix, targetKey } from './distribution.mjs';
-import { advertisedTargets, checkedPin, matches, npmRegistry, openPackages, packPackages, pinShape, releaseTargets } from './companion-release.mjs';
+import { advertisedTargets, checkedPin, matches, npmRegistry, openPackages, packPackages, pinnedTargets, pinShape } from './companion-release.mjs';
 import { requireQualified } from './qualification.mjs';
 
 const { releaseId: releasePattern, traceDecayRevision: revisionPattern, companionSha256: shaPattern } = pinShape;
@@ -155,19 +155,21 @@ export async function assembleCandidate(t3, inputs, outputRoot, env = process.en
 // receipts for both runtimes, and every asset belongs to a pinned inventory.
 // It cannot show that the records came from that Actions run or from trusted
 // runners. That authority comes from where the candidate was downloaded.
-async function reviewedCandidate(directory, trustedPin) {
+// A new release must carry every advertised target. A published one carries the
+// targets that its pin names.
+async function reviewedCandidate(directory, trustedPin, expectedTargets = advertisedTargets) {
   const evidence = await metadata(join(directory, 'provenance.json'));
   const root = join(directory, 'assets');
   const variants = await pinnedVariants({ directory: root, pin: trustedPin });
   const { releaseId } = variants[0].release;
   if (evidence.format !== 1 || !matches(releaseId, releasePattern) || evidence.releaseId !== releaseId
-    || !same(variants.map(targetKey), releaseTargets(releaseId, trustedPin)))
+    || !same(variants.map(targetKey), expectedTargets))
     throw new Error('The reviewed candidate has an unexpected release ID or target inventory.');
   const source = checkedSource(evidence.source);
   const runtimes = checkedRuntimes(evidence.runtimes);
   const { targets } = evidence;
   if (!Array.isArray(targets) || targets.length !== variants.length)
-    throw new Error(`Expected one qualified record for each of ${releaseTargets(releaseId, trustedPin).join(', ')}.`);
+    throw new Error(`Expected one qualified record for each of ${expectedTargets.join(', ')}.`);
   variants.forEach((variant, index) => requireQualifiedTarget(variant, targets[index], source, runtimes));
   const assets = await fileInventory(root);
   const companion = assets.find(file => file.path === companionName);
@@ -207,7 +209,7 @@ export async function stageReviewedCandidate(directory, outputRoot, trustedPin) 
 }
 
 // Pack the reviewed candidate as one npm package per target and write the pin
-// that a reviewed commit must carry before those packages can be published.
+// that the rehearsal, the publisher and the GitHub release all use.
 export async function packCandidate(directory, output, trustedPin) {
   const { evidence, variants } = await reviewedCandidate(directory, trustedPin);
   const { releaseId, source: { traceDecayRevision } } = evidence;
@@ -218,12 +220,12 @@ export async function packCandidate(directory, output, trustedPin) {
   return pin;
 }
 
-// Read a pinned release from npm, or a dry run's local packages, and repeat the
+// Read a pinned release from npm, or a run's local packages, and repeat the
 // whole review on the received bytes. `output` can then be installed offline.
 export async function verifyPackages(pin, source, output) {
   await openPackages(pin, source, output);
   try {
-    const { evidence, assets } = await reviewedCandidate(output, pin.companionSha256);
+    const { evidence, assets } = await reviewedCandidate(output, pin.companionSha256, pinnedTargets(pin));
     if (evidence.releaseId !== pin.releaseId || evidence.source.traceDecayRevision !== pin.traceDecayRevision)
       throw new Error('The companion packages belong to another release or commit.');
     return { source, releaseId: evidence.releaseId, companionSha256: pin.companionSha256, assets: assets.length,

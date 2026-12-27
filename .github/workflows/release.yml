@@ -1,7 +1,8 @@
 name: Release
 
-# The owner dispatches this workflow on master with the tag of a draft
-# created by Release Please. Successful validation leads to public release.
+# Release Please dispatches this workflow on master with the tag of the draft it
+# created. Successful validation leads to public release. The owner can dispatch
+# it again to finish a failed one.
 #
 # GitHub Actions caches are scoped by the workflow run ref: a run on a
 # unique tag cannot restore the previous tag's cache, while master can reuse
@@ -31,8 +32,8 @@ jobs:
     if: >-
       github.repository == 'ScriptedAlchemy/tracedecay' &&
       github.ref == 'refs/heads/master' &&
-      github.actor_id == github.repository_owner_id &&
-      github.triggering_actor == github.repository_owner
+      contains(fromJSON('["ScriptedAlchemy", "github-actions[bot]"]'), github.actor) &&
+      contains(fromJSON('["ScriptedAlchemy", "github-actions[bot]"]'), github.triggering_actor)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -325,7 +326,7 @@ jobs:
     # what the draft lacks.
     if: >-
       always() &&
-      github.triggering_actor == github.repository_owner &&
+      contains(fromJSON('["ScriptedAlchemy", "github-actions[bot]"]'), github.triggering_actor) &&
       needs.validate-release.result == 'success' &&
       (needs.build.result == 'success' || needs.build.result == 'skipped') &&
       (needs.build-dashboard.result == 'success' || needs.validate-release.outputs.dashboard_build_required == 'false') &&
@@ -515,7 +516,7 @@ jobs:
             --files binaries/* mcpbs/* "${npm[@]}" inventories/* release-dashboard/* SHA256SUMS install.sh
 
   publish-npm:
-    name: Start the npm release
+    name: Start the npm and companion releases
     needs: [validate-release, publish-assets]
     # A tag from before the npm packages has none to publish.
     if: "!cancelled() && needs.publish-assets.result == 'success' && needs.publish-assets.outputs.npm_packages != '0'"
@@ -524,11 +525,15 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Dispatch the npm release of this tag
+      # The T3 remotes start the companion release too. Whichever finishes last publishes.
+      - name: Dispatch the npm releases of this tag
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.validate-release.outputs.tag }}
-        run: gh workflow run npm-release.yml --repo "$GITHUB_REPOSITORY" --ref master -f "release_tag=$TAG"
+        run: |
+          for workflow in npm-release.yml t3-companion-release.yml; do
+            gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref master -f "release_tag=$TAG"
+          done
 
   # --- TypeScript SDK npm publication ---
   #
