@@ -137,6 +137,22 @@ test.skipIf(process.platform === 'win32')('a code query answers when Git takes s
     assert.doesNotMatch(JSON.stringify(refused), /"name":"alpha"/);
   });
 
+test.skipIf(process.platform === 'win32')('a slow check of cited files ends before its caller stops the reader, and the next one answers', { timeout: 90_000 }, async t => {
+    const { root, held, heldLookup } = await checkout(t);
+    const reader = createReader({ projectId: 'cited', workspaceRoot: root }, nativeAddon);
+    t.onTestFinished(() => reader.close());
+    const check = () => reader.query(null, { citedFiles: ['alpha.ts'] });
+    const current = await check();
+    assert.deepEqual(current.files, [{ path: 'alpha.ts', digest }]);
+    for (const slow of [held, heldLookup]) {
+      const began = performance.now();
+      assert.deepEqual(await Effect.runPromise(slow(Effect.promise(check))), timedOut);
+      // The list of facts waits for 5 seconds.
+      assert.ok(performance.now() - began < 4_500);
+      assert.deepEqual(await check(), current);
+    }
+  });
+
 test.skipIf(process.platform === 'win32')('a slow checkout lookup is a timeout, and the same file opens again afterwards', { timeout: 90_000 }, async t => {
     const { root, heldLookup } = await checkout(t);
     const reader = createReader({ projectId: 'slow', workspaceRoot: root }, nativeAddon);

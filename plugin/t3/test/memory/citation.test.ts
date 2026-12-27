@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { codeAnalysis, validateCitation } from '../../src/citation.ts';
+import { citedFiles, citedSource, codeAnalysis, validateCitation } from '../../src/citation.ts';
 import { remember } from '../../src/impact.ts';
 
 const worktree = 'a'.repeat(64);
@@ -60,6 +60,27 @@ test('analysis the engine cannot vouch for is unavailable, never saved', async (
 test('without a project worker, impact analysis is unavailable', async () => {
   assert.deepEqual(await Effect.runPromise(codeAnalysis(undefined).read({ path: command.path })),
     { state: 'unavailable' });
+});
+
+test('cited files the reader cannot vouch for are unavailable, and a timeout or an unknown question says that nobody looked', async () => {
+  const check = (answer: Effect.Effect<Schema.Json, unknown>) => Effect.runPromise(citedFiles(() => answer, [command.path]));
+  const files = [{ path: command.path, digest }];
+  assert.deepEqual(await check(Effect.succeed({ state: 'cited-files', worktree, files })), new Map([[command.path, { worktree, digest }]]));
+  for (const answer of [Effect.fail('unavailable'), Effect.succeed({ state: 'unavailable', cause: 'missing', retryable: false })])
+    assert.deepEqual(await check(answer), new Map());
+  assert.deepEqual(await Effect.runPromise(citedFiles(undefined, [command.path])), new Map());
+  // A reader of another release answers `invalid-path` to a question it does not know.
+  for (const answer of [{ state: 'unavailable', cause: 'timeout', retryable: true }, { state: 'invalid-path' }, null,
+    { state: 'cited-files', worktree: 'A', files }]) assert.equal(await check(Effect.succeed(answer)), null);
+});
+
+test('a citation of a generated file holds while its file or the manifest that impact named holds', () => {
+  const manifest = 'd'.repeat(64), other = 'e'.repeat(64), held = { worktree, digest, manifest };
+  assert.equal(citedSource({ worktree, digest }, held), 'matching');
+  assert.equal(citedSource({ worktree, digest: manifest }, held), 'matching');
+  assert.equal(citedSource({ worktree, digest: other }, held), 'changed');
+  assert.equal(citedSource({ worktree: other, digest: manifest }, held), 'other-worktree');
+  assert.equal(citedSource({ worktree, digest }, undefined), 'unavailable');
 });
 
 test('the versioned remember receipt accepts only a committed decision revision', () => {

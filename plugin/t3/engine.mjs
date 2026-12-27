@@ -30,6 +30,7 @@ import { readFileChange, readProposal } from './src/core/fileChange.mjs';
 import { openMentions } from './src/core/mentions.mjs';
 import { capture, captureWalk, digest, extensions, impactPath, largerThanSample, logicalPath, nameScorer, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
   source, sourceStamps, stillSample, testPath, verified } from './src/core/workerSources.mjs';
+import { CitedPaths } from './src/core/impact.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
@@ -86,6 +87,9 @@ const followed = new Set(['callers', 'references', 'impact', 'tests', 'affected'
 // One round looks for at most this many names. A walk plans to finish in time
 // for the reply, which T3 awaits for 18 seconds.
 const roundNames = 400, walkMs = 11_000, mentionMs = 14_000;
+// Citations are checked while a list of facts waits for 5 seconds, which can include starting this reader.
+// The engine cannot stop inside a file, and hostile text takes it 1 second at this size and 4 at twice the size.
+const citedMs = 3000, citedParseBytes = 64 * 1024;
 function validates(schema) {
   const decode = Schema.decodeUnknownOption(schema, { onExcessProperty: 'error' });
   return input => Option.isSome(decode(input));
@@ -99,6 +103,7 @@ const validMemberInput = validates(workerMemberInput);
 const validSubmodule = validates(submoduleSteps);
 const validMapSelection = validates(workerMapSelection);
 const validProjectCodeResult = validates(ProjectCodeQueryResult);
+const validCitedPaths = validates(CitedPaths);
 const validGraph = validates(RepositoryGraph);
 const validPlaces = validates(Places);
 const validSurvey = validates(Survey);
@@ -140,6 +145,13 @@ const unavailableImpact = Effect.fn('TraceDecay.unavailableImpact')(function* (r
     '--exclude-standard', '-z', '--', path]);
   return { state: names.split('\0').includes(path) ? 'unindexed' : 'missing' };
 }, Effect.orElseSucceed(() => unreadable));
+
+/** Where the manifest of a Go or Rust file can stand, nearest first. */
+function manifestsAbove(path) {
+  const name = path.endsWith('.rs') ? 'Cargo.toml' : path.endsWith('.go') ? 'go.mod' : undefined, found = [];
+  for (let folder = path; name && folder !== '.';) found.push(posix.join(folder = posix.dirname(folder), name));
+  return found;
+}
 
 function qualifyDefinitions(path, entries, facts) {
   const declarations = Map.groupBy(facts.symbols.filter(row => row.path === path), row => row.name);
@@ -910,7 +922,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const graph = input?.worldGraph;
     if (graph !== undefined && !validWorldGraph(graph)) return invalidInput;
     land.pending = undefined;
-    const result = yield* read(worktreePath, input, editorDocuments);
+    const reading = read(worktreePath, input, editorDocuments);
+    const result = yield* input?.citedFiles === undefined ? reading :
+      Effect.timeoutOrElse(reading, { duration: citedMs, orElse: () => Effect.succeed(timedOut) });
     if (isQueryFailure(result)) return graph ? unavailableGraph(graph, result) : result;
     if (graph) return validGraph(result) ? result : unavailableGraph(graph, internalFailure('graph', 'invalid-result'));
     if (input?.worldPlaces !== undefined && result?.state === 'stale') return staleRead;
@@ -960,6 +974,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const code = input?.projectCode;
     if (input?.codeLineage !== undefined) {
       if (!validLineage(input.codeLineage)) return invalidInput;
+    } else if (input?.citedFiles !== undefined) {
+      if (Object.keys(input).length !== 1 || !validCitedPaths(input.citedFiles)) return invalidInput;
     } else if (!code && !input?.worldGraph && !places && !input?.survey && (!impactPath(input?.path) ||
         (input.symbol !== undefined && (typeof input.symbol !== 'string' || !input.symbol.trim() || input.symbol.length > 256)))) {
       return { state: 'invalid-path' };
@@ -1034,6 +1050,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     }
     const previous = yield* retainedSlot(checkout);
     const retained = previous?.current;
+    if (input.citedFiles) return yield* readCited(root, input.citedFiles, previous, own);
     if (input.worldPlaces) return yield* readPlaces(checkout, checkoutPath, input.worldPlaces, confirmSample, own);
     if (input.codeLineage) return yield* engines.temporary(root, native =>
       proveLineage(root, checkoutPath, input.codeLineage, native, confirmSample, own));
@@ -1261,6 +1278,30 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const coverage = factsCoverage(impact.coverage, moduleFacts ?? {});
     return bounded({ state: 'ready', ...impact, coverage, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0].sha,
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
+  });
+
+  // A citation is judged by the bytes of its file. Finding the callers and tests of each one, as impact does,
+  // samples and indexes the checkout once per file. The files that count are the same: listed by Git, in this
+  // checkout, readable, and accepted by the engine. A large file is not parsed to find out whether it gives up on it.
+  const readCited = Effect.fn('TraceDecay.readCitedFiles')(function* (root, cited, previous, own) {
+    const names = yield* git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
+      '--exclude-standard', '-z', '--', ...new Set(cited.flatMap(path => [path, ...manifestsAbove(path)]))]);
+    const listed = new Set(names.split('\0')), suffixes = new Set(catalog().languages.flatMap(row => row.extensions));
+    const ours = yield* own([...new Set(cited)].filter(path => listed.has(path) && source(path) && suffixes.has(placeSuffix(path)))
+      .map(path => ({ path })));
+    const open = path => readSource(root, path).pipe(Effect.orElseSucceed(() => null));
+    const files = (yield* Effect.forEach(ours, ({ path }) => Effect.gen(function* () {
+      const manifest = manifestsAbove(path).find(name => listed.has(name));
+      const file = yield* open(path);
+      return file && { ...file, manifest: manifest && (yield* open(manifest))?.sha };
+    }), { concurrency: sample.concurrency })).filter(Boolean);
+    const [large, small] = [files.filter(file => file.size > citedParseBytes), files.filter(file => file.size <= citedParseBytes)];
+    const parse = engine => engine.outline(small.map(({ path, source }) => ({ path, source })));
+    const parsed = !small.length ? [] : (yield* previous ? engines.runNative(previous, parse) :
+      engines.temporary(root, native => native(parse))).files.map(file => file.path);
+    return { state: 'cited-files', worktree: digest(root),
+      files: [...large, ...small.filter(file => parsed.includes(file.path))]
+        .map(({ path, sha, manifest }) => ({ path, digest: sha, ...(manifest && { manifest }) })) };
   });
 
   /** Where else in the checkout the names of a finished walk stand. */
