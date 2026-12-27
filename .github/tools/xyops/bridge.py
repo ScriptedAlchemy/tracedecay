@@ -48,6 +48,10 @@ REPOSITORIES = {
                     "dashboard/src/workspaces/agents/squad/village/**",
                 ),
             },
+            "tdupstreamcompat": {
+                "status": "xyOps / Bazel 10 readiness", "required": False,
+                "pr_paths": (".github/workflows/upstream-compat.yml",),
+            },
             "tdpluginvalidation": {
                 "status": "xyOps / Plugin validation", "required": False,
                 "pr_paths": (
