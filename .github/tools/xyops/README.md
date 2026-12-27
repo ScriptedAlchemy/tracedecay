@@ -85,8 +85,8 @@ fleet --on K3XJYYYX7H -- sh -c 'pnpm build && pnpm test'
 | `--allow-secrets` | Send new files that look like secrets |
 
 **Machines.** `any` tries ubuntu-main, then the MacBook Pro, which also runs CI jobs.
-`mac` tries K3XJYYYX7H, then the MacBook Pro. K3XJYYYX7H is a work laptop, and jobs
-there can read its owner's logins, so it only takes runs that ask for a Mac or name it. A machine that is
+`mac` tries K3XJYYYX7H, then the MacBook Pro. K3XJYYYX7H is a work laptop, so it only
+takes runs that ask for a Mac or name it. A machine that is
 offline or full is skipped, and the job waits up to an hour if none is free. At
 most 8 fleet jobs run and 50 wait. K3XJYYYX7H takes no CI jobs. It must not start
 headless browsers, so Playwright and Puppeteer find none there. Use `--on linux`
@@ -112,6 +112,12 @@ one job at a time each. Every run resets tracked and untracked files and keeps
 ignored ones such as `node_modules`. If a reused workspace may be the problem, use
 `--clean`. A worker keeps up to 12 workspaces, drops those idle for seven days, and
 drops more if less than 20 GiB of disk space is free.
+
+**Accounts.** Without a separate account, a Mac's jobs run as its owner and can read that
+person's keychain, SSH keys and logins. Where the root-owned program
+`/usr/local/libexec/xyops-mac-fleet` is installed, fleet uses it to run jobs as `xyops-ci`,
+which cannot. K3XJYYYX7H does not have it yet, so automatic setup skips the install scripts of
+dependencies there. `--setup` runs them.
 
 Jobs have no terminal or input. Ctrl-C, or ending the client with a timeout, stops
 the job. The client overwrites its upload after the run.
