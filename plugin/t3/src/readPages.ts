@@ -121,6 +121,19 @@ export async function readPages(options: Options): Promise<Outcome> {
       if (typeof page === 'string')
         return { status: 'failed', kind: page, attempts, retryable: page === 'transient' };
       const { state, revision, next } = page;
+      // An evicted reader gets a new first page, even when it asked for a continuation.
+      // The old pass no longer contributes rows, cursor history or freshness.
+      if (held && page.held?.restarted) {
+        forget();
+        visited.clear();
+        behind = undefined;
+        pages = 0;
+        if (input.cursor) {
+          if (next && attempts >= maxAttempts)
+            return { status: 'failed', kind: 'conflict', attempts, retryable: true };
+          attempts++;
+        }
+      }
       if (state === 'updating' || state === 'retrying') behind = behind === 'retrying' ? behind : state;
       if (state === 'unchanged') {
         if (revision !== input.knownRevision || next || page.threads.length) break;
@@ -130,10 +143,6 @@ export async function readPages(options: Options): Promise<Outcome> {
       if (next && (next.revision !== revision || visited.has(next.afterKey))) break;
       if (held && page.held) {
         const { name, removed, count, restarted } = page.held;
-        if (restarted) {
-          held.threads.clear();
-          pages = 0;
-        }
         for (const id of removed) held.threads.delete(id);
         for (const thread of page.threads) held.threads.set(thread.threadId, thread);
         held.name = name;
