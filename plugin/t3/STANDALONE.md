@@ -446,6 +446,11 @@ Start a survey at offset 0. When the response includes a `next` object, copy bot
 is null. If the reader returns `stale`, discard the earlier pages and restart at
 offset 0 without a continuation.
 
+A page holds up to 12 entries. To get more files and folders at once, add `limit`,
+up to 200. A page with long paths can hold fewer, so follow `next` in any case.
+The MCP tool asks for 200 unless the request names a `limit`. A page of branches
+always holds up to 12.
+
 Each request lists the checkout again. Adding, deleting or renaming files can
 shift pages at the same HEAD. For surveys that page by offset alone, compare
 `directoryRevision` across ordinary directory pages and restart if it changes.

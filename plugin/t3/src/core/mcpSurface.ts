@@ -22,7 +22,7 @@ import { ProjectCodeQuery } from './projectCode.ts';
 import { checkoutIdentity } from './standaloneIdentity.ts';
 import { standaloneCommand, standaloneServerInfo } from './standaloneServerInfo.ts';
 import { FrameReadError, FrameWriteError, readFrames, replyFor, writeFrames } from './stdioFrames.ts';
-import { standaloneSurveyInput } from './survey.ts';
+import { maxSurveyPage, standaloneSurveyInput } from './survey.ts';
 
 const toolkit = Toolkit.make(
   Tool.make('tracedecay_code_source', {
@@ -168,7 +168,9 @@ export function makeMcpSurface({ checkoutPath, queries }: { checkoutPath: string
     [toolkit.tools.tracedecay_code_source.name, handler(SourceLookupQuery, queries.source)],
     [toolkit.tools.tracedecay_project_code.name, handler(ProjectCodeQuery, queries.projectCode, projectInputError)],
     [toolkit.tools.tracedecay_file_impact.name, handler(ImpactQuery, queries.fileImpact)],
-    [toolkit.tools.tracedecay_survey.name, handler(standaloneSurveyInput, queries.survey)],
+    [toolkit.tools.tracedecay_survey.name, handler(standaloneSurveyInput, input =>
+      // Each page is a call for the agent and repeats the branches, so a page is as long as it can be.
+      queries.survey(input.branches ? input : { limit: maxSurveyPage, ...input }))],
   ]);
   if (queries.history) handlers.set(toolkit.tools.tracedecay_history.name, handler(conversationReadRequest, queries.history));
   if (queries.decisions) handlers.set(toolkit.tools.tracedecay_decisions.name, handler(decisionReadRequest, queries.decisions));

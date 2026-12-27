@@ -255,7 +255,24 @@ function directoryRevision(ordered, plan) {
 const memberEntrance = member => member && { folder: true, repository: true, files: 0,
   ...(member.checkoutId && { checkoutId: member.checkoutId }), ...(member.closed && { closed: member.closed }) };
 
-function directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, plan, members) {
+/** Entries on a page of the map. A standalone request can ask for more. */
+const mapPage = 12;
+// Leaves room in an answer for the branches, changes and surroundings beside its entries.
+const entryBytes = 32 * 1024;
+/** Up to `limit` rows from `offset`. A longer page than the map's stops where its entries would crowd out the rest. */
+function entryPage(rows, offset, limit, entry) {
+  const page = [];
+  let bytes = 0;
+  for (const row of rows.slice(offset, offset + limit)) {
+    const item = entry(row);
+    bytes += Buffer.byteLength(JSON.stringify(item));
+    if (page.length >= mapPage && bytes > entryBytes) break;
+    page.push(item);
+  }
+  return page;
+}
+
+function directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, plan, members, limit = mapPage) {
   if (insideMember(directory, members)) return;
   const children = new Map();
   const files = [];
@@ -301,7 +318,7 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
     const rank = path => (search ? path.toLowerCase() === search ? -2 : 0 :
       path.includes('/', prefix.length) ? 2 : 0) + Number(basename(path).startsWith('.'));
     files.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
-    const entries = files.slice(offset, offset + 12).map(path => ({
+    const entries = entryPage(files, offset, limit, path => ({
       path, folder: false, files: 1, changed: Number(changed.has(path)), extension: extname(path).toLowerCase().slice(0, 16),
       ...memberEntrance(members.get(path)),
     }));
@@ -319,7 +336,7 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
     const ordinal = ordered.findIndex(item => item.path === locate);
     if (ordinal < 0) return;
     ordered[ordinal].ordinal = ordinal;
-    offset = ordinal - ordinal % 12;
+    offset = ordinal - ordinal % Math.min(limit, mapPage);
   }
   const largest = !offset ? ordered.filter(child => child.folder)
     .sort((a, b) => b.files - a.files).slice(0, 6)
@@ -329,7 +346,7 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
     partial, count, total: ordered.length, largest, offset, directoryRevision: directoryRevision(ordered, plan),
     hills: plan.hills, ...(entrance && { entrance }),
     ...(quarter && { neighbourhood: { ...quarter, files: whole.files, changed: whole.changed, extension: commonest(whole.types) } }),
-    entries: ordered.slice(offset, offset + 12).map(entry),
+    entries: entryPage(ordered, offset, limit, entry),
   };
 }
 
@@ -588,7 +605,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
         planned = { key, home, root, chart, ...placeOn(map, current, { salt, owner, held, name, history: arrivals(current, untracked, recent) }) };
       }
     }
-    const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, planned?.survey, members);
+    const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, planned?.survey, members, standalone?.limit);
     if (!page) return invalidInput;
     partial ||= page.partial;
     ({ count, total, largest, entries, offset: pageOffset, directoryRevision: revision, entrance, neighbourhood: quarter, hills } = page);
@@ -805,7 +822,7 @@ const workspacePage = Effect.fn('TraceDecay.workspacePage')(function* ({ root, i
     planned = prior?.key === key ? { ...prior, chart }
       : { key, home, root, chart, ...placeOn(chart.map, [...paths], { salt: chart.map?.salt ?? chart.salt, history: [] }) };
   }
-  const page = directoryEntries(paths, directory, new Set(), search, offset, filesOnly, locate, planned?.survey, members);
+  const page = directoryEntries(paths, directory, new Set(), search, offset, filesOnly, locate, planned?.survey, members, standalone?.limit);
   if (!page) return invalidInput;
   yield* measureEntries(root, page.entries);
   if ((yield* present()) !== before) return standalone ? staleRead : checkoutChanged;

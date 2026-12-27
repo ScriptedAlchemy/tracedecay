@@ -101,7 +101,9 @@ test('lists four read-only tools and dispatches their distinct operations', { ti
     [projectCode, { operation: 'impact', symbol, depth: 4 }, 'projectCode'],
     [projectCode, { operation: 'tests', symbol }, 'projectCode'],
     [fileImpact, { path: 'src/a.ts', symbol: 'greet' }, 'fileImpact'],
-    [survey, { directory: '', offset: 0, branches: false }, 'survey'],
+    [survey, { directory: '', offset: 0, branches: false }, 'survey', { limit: 200, directory: '', offset: 0, branches: false }],
+    [survey, { directory: '', offset: 0, branches: false, limit: 5 }, 'survey'],
+    [survey, { directory: '', offset: 0, branches: true }, 'survey'],
   ] as const;
   mcp.send(initialize, initialized, request('catalog', 'tools/list'),
     ...requests.map(([name, args], i) => call(i + 10, name, args)));
