@@ -114,7 +114,7 @@ const workers = new Map<string, Progress>();
 
 // Older hosts ignore the checkout hint and still return the same thread IDs.
 function rosterPage(afterThreadId?: ThreadId) {
-  return { limit: 64, checkouts: false, ...(afterThreadId && { afterThreadId }) };
+  return { limit: 64, checkouts: false as const, ...(afterThreadId && { afterThreadId }) };
 }
 
 function bounded(thread: ThreadSummary) {
