@@ -670,3 +670,29 @@
     inset-inline: 0 auto;
   }
 }
+
+.td-squad-board:has(.td-map-doors) { overflow-y: auto; }
+.td-map-doors {
+  flex: none;
+  max-block-size: 40%;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: .6rem .9rem;
+  border-block-end: 1px solid var(--squad-edge);
+}
+.td-map-doors :is(button, summary) {
+  display: block;
+  min-block-size: 2.5rem;
+  padding: .5rem;
+  color: inherit;
+  cursor: pointer;
+  text-align: start;
+}
+.td-map-doors summary { display: list-item; }
+.td-map-doors button {
+  background: transparent;
+  border: 0;
+  color: var(--squad-mint);
+}
+.td-map-doors :is(summary, button):hover { background: var(--squad-edge); }
+.td-map-doors small { margin-inline-start: 1.5rem; color: var(--squad-amber); }
