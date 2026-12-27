@@ -29,7 +29,7 @@ type Log = {
   mountAt: number; reads: Read[]; opened: unknown[]; frames: number[]; failures: string[]; draws: number; lost: number;
   requestPath: (string | null)[];
   input?: string; inputAt?: number; clickAt?: number; eventAt?: number; badgeAt?: number; openAt?: number;
-  offscreen?: boolean;
+  offscreen?: boolean; presented?: { span: string; at: number };
 };
 type Fixture = { scope: Omit<Owner, 'requestId'>; threads: Thread[]; request: Request };
 type Scene = Record<string, string | undefined>;
@@ -274,16 +274,24 @@ async function exercise(page: Page, cdp: CDPSession, result: Result, native: boo
   result.phase = 'frames';
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await button('Resume animation').waitFor();
+  // The span changes when the camera is staged. On software WebGL the
+  // matching frame can reach the canvas several paints later.
+  await canvas.evaluate(node => {
+    new MutationObserver(() => {
+      const { span, view } = (node as HTMLCanvasElement).dataset;
+      if (span && view === 'map') window.log.presented = { span, at: performance.now() };
+    }).observe(node, { attributes: true, attributeFilter: ['data-view'] });
+  });
   result.zoomInputToDrawMs = [];
   for (const name of ['Zoom in', 'Reset view', 'Zoom in', 'Reset view']) {
     const before = await canvas.getAttribute('data-span');
     if (touch) await activate(page, cdp, button(name), result);
     else await button(name).press('Enter');
     await page.waitForFunction(before => {
-      const span = document.querySelector<HTMLElement>('.td-town canvas')?.dataset.span;
-      return span && span !== before && window.log.frames.at(-1)! >= window.log.inputAt!;
+      const { presented, inputAt } = window.log;
+      return presented && presented.span !== before && presented.at >= inputAt!;
     }, before);
-    result.zoomInputToDrawMs.push(await page.evaluate(() => window.log.frames.at(-1)! - window.log.inputAt!));
+    result.zoomInputToDrawMs.push(await page.evaluate(() => window.log.presented!.at - window.log.inputAt!));
   }
   await page.waitForFunction(() => performance.now() - window.log.frames.at(-1)! >= 200);
   // The initial camera follows the current resident. Reset frames the entire settlement.
