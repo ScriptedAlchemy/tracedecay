@@ -86,6 +86,10 @@ pedestrian routes, recorded execution and agent activity distinct.
 - `docs/`, architecture decisions and guides.
 - `scripts/`. CI/dev gates (commit-msg check, bundle checks, release drift).
 
+## Heavy work runs on the fleet
+
+If the `fleet` command is installed, run test suites, builds, lint and typechecks through it instead of on this machine: `fleet -- bazel test //scripts/...`. It sends your exact files, including uncommitted and new ones, to a free machine, streams the output and returns the exit status. Use `--on linux` or `--on mac` when the platform matters, `fleet -- sh -c '...'` for pipes and `&&`, and separate `fleet` commands at the same time for independent suites. Install packages inside the command if it needs them. Keep quick single-file checks, simulators, signing and anything that needs a screen local. If `fleet` itself fails, say so and run the command locally. Pass this on to every subagent.
+
 ## Build & test
 
 - Bazel is the sole workspace build, test, check, run, benchmark, and
