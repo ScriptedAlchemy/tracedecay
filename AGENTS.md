@@ -88,7 +88,7 @@ pedestrian routes, recorded execution and agent activity distinct.
 
 ## Heavy work runs on the fleet
 
-If the `fleet` command is installed, run test suites, builds, lint and typechecks through it instead of on this machine: `fleet -- bazel test //scripts/...`. It sends your exact files, including uncommitted and new ones, to a free machine, streams the output and returns the exit status. Use `--on linux` or `--on mac` when the platform matters, `fleet -- sh -c '...'` for pipes and `&&`, and separate `fleet` commands at the same time for independent suites. Install packages inside the command if it needs them. Keep quick single-file checks, simulators, signing and anything that needs a screen local. If `fleet` itself fails, say so and run the command locally. Pass this on to every subagent.
+If the `fleet` command is installed, run test suites, builds, lint and typechecks through it instead of on this machine: `fleet -- bazel test //scripts/...`. It sends your exact files, including uncommitted and new ones, to a free machine, streams the output and returns the exit status. Use `--on linux` or `--on mac` when the platform matters, `fleet -- sh -c '...'` for pipes and `&&`, and separate `fleet` commands at the same time for independent suites. Dependencies install automatically when a lockfile or manifest changes; if you changed `package.json`, install locally first. Use `--clean` if a reused workspace may be the problem. The machines have Node, npm, pnpm and Bazel, but not cargo, uv, bun or yarn. Keep quick single-file checks, simulators, signing and anything that needs a screen local. If `fleet` itself fails, say so and run the command locally. Pass this on to every subagent.
 
 ## Build & test
 
