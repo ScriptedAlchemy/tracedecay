@@ -23,6 +23,9 @@ load the skills. Kimi Code also loads the commands. Claude Code and Cursor load 
 skills, agents and commands. The [guidance check](../scripts/check-agent-guidance.mjs)
 fails when one of them names a tool or command the application does not provide.
 
+The checked-in MCP registrations set `TRACEDECAY_MCP_ANSWERS=text`, so code answers are short text
+for a model to read. A server started without it answers with the full JSON.
+
 The checked-in MCP registrations start without `--history`. To let agents read saved
 decisions and captured conversations, add `--history` and an absolute path to a private
 file outside the checkout to the server's arguments.

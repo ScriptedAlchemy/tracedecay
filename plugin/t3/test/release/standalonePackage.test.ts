@@ -44,7 +44,7 @@ async function checkMcp(command: Command, repository: string, version: string, o
   // Match each advertised read to its CLI operation through the request id.
   const calls = [
     call('source', 'tracedecay_code_source', { symbol: target }),
-    call('project-code', 'tracedecay_project_code', { operation: 'tests', symbol: target, format: 'json' }),
+    call('project-code', 'tracedecay_project_code', { operation: 'tests', symbol: target }),
     call('file-impact', 'tracedecay_file_impact', { path: target.filePath, symbol: target.name }),
     call('survey', 'tracedecay_survey', { directory: '', offset: 0, branches: false }),
   ];

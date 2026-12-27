@@ -696,7 +696,7 @@ async function main() {
       const { makeMcpSurface, serveMcpStdio } = yield* Effect.promise(() =>
         import(/* webpackMode: "eager" */ './src/core/mcpSurface.ts'));
       const read = (stage, method) => input => withQueries(stage, queries => queries[method](input));
-      const surface = makeMcpSurface({ checkoutPath, queries: {
+      const surface = makeMcpSurface({ checkoutPath, answers: process.env.TRACEDECAY_MCP_ANSWERS === 'text' ? 'text' : 'json', queries: {
         source: read('source', 'source'), projectCode: read('project-code', 'partialProjectCode'),
         survey: read('survey', 'survey'),
         fileImpact: input => withQueries('file-impact', queries =>

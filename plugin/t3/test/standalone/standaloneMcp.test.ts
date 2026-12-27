@@ -192,7 +192,7 @@ test('the MCP server advertises full schemas before first calls and keeps the ca
   assert.equal(payload(retired).reason, 'unknown-tool');
 
   mcp.send(call(3, 'tracedecay_code_source', { symbol: { name: 'greet', filePath: 'src/defs.ts' } }),
-    call(4, 'tracedecay_project_code', { operation: 'impact', symbol: { name: 'greet', filePath: 'src/defs.ts' }, format: 'json' }),
+    call(4, 'tracedecay_project_code', { operation: 'impact', symbol: { name: 'greet', filePath: 'src/defs.ts' } }),
     call(5, 'tracedecay_file_impact', { path: 'src/defs.ts', symbol: 'greet' }));
   const source = await mcp.reply(3);
   assert.equal(source.result.isError, false);
@@ -253,7 +253,7 @@ test('MCP reuses the native reader, observes a saved edit and refuses a replacem
     return payload<Answers[Name]>(frame);
   };
   const project = 'tracedecay_project_code';
-  const code = await ask(2, project, { operation: 'callers', symbol, format: 'json' });
+  const code = await ask(2, project, { operation: 'callers', symbol });
   const file = await ask(3, 'tracedecay_file_impact', { path: symbol.filePath, symbol: symbol.name });
   assert.equal(file.analysis.state, 'ready');
   assert.equal(file.analysis.reused, true);
@@ -294,11 +294,11 @@ test('a deadline interrupts one MCP call and leaves discovery available', { time
   assert.deepEqual(await mcp.exited, [0, null]);
 });
 
-test('MCP answers a code question as text a model can act on, and as the same JSON as before on request', { timeout: 60_000 }, async t => {
+test('MCP keeps answering in JSON unless its registration or a request asks for text', { timeout: 60_000 }, async t => {
   const { root, env } = await scratch(t);
   await writeFile(join(root, 'chunk.rs'), 'pub struct Chunk;\nimpl Chunk {\n  pub fn prevent_merge(&mut self) {}\n}\n');
   await writeFile(join(root, 'link.rs'), 'pub fn connect(new_chunk: &mut Chunk) { new_chunk.prevent_merge(); }\n');
-  const mcp = serve(t, root, env);
+  const mcp = serve(t, root, { ...env, TRACEDECAY_MCP_ANSWERS: 'text' });
   mcp.send(initialize, notification('notifications/initialized'));
   await mcp.reply(1);
   let id = 1;
@@ -324,6 +324,19 @@ test('MCP answers a code question as text a model can act on, and as the same JS
   for (const limitation of coverage.limitations) assert.ok(answer!.text.includes('\n- ' + limitation));
   const guessed = await ask({ operation: 'callers', symbol: { name: 'prevent_merge', filePath: 'chunk.rs' } });
   assert.match(guessed.content[0]!.text, /connect, exported: calls prevent_merge.* \(heuristic, by name only\) at 1/);
+  // A program that knows nothing of the choice starts the server as it always did.
+  const plain = serve(t, root, env);
+  plain.send(initialize, notification('notifications/initialized'), call(2, 'tracedecay_project_code', callers),
+    call(3, 'tracedecay_project_code', { ...callers, format: 'text' }));
+  const withoutTime = (result: { content: { text: string }[]; structuredContent: unknown }) => {
+    assert.deepEqual(JSON.parse(result.content[0]!.text), result.structuredContent);
+    const { index: _index, stats: _stats, ...rest } = result.structuredContent as CodeResult;
+    return rest;
+  };
+  assert.deepEqual(withoutTime((await plain.reply(2)).result), withoutTime(full));
+  assert.equal((await plain.reply(3)).result.structuredContent, undefined);
+  plain.child.stdin.end();
+  assert.deepEqual(await plain.exited, [0, null]);
   // A report on the index has nothing to shorten.
   assert.ok((await ask({ operation: 'status' })).structuredContent);
   mcp.child.stdin.end();
@@ -341,7 +354,7 @@ test('MCP separates reaching tests from imports and inferred method calls after 
   await mcp.reply(1);
   let id = 1;
   const code = async (args: object) => {
-    mcp.send(call(++id, 'tracedecay_project_code', { ...args, format: 'json' }));
+    mcp.send(call(++id, 'tracedecay_project_code', args));
     const response = await mcp.reply(id);
     assert.equal(response.result.isError, false, JSON.stringify(response));
     return payload<CodeResult>(response);

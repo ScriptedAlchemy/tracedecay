@@ -426,10 +426,13 @@ describe('standalone host launches and capture receipts survive fresh processes'
     const { root, host } = shared;
     const request = { jsonrpc: '2.0', id: 1, method: 'initialize' };
     const servers = await Promise.all(['.mcp.json', 'mcp.json', 'mcp-cursor.json'].map(async path =>
-      Object.values<{ command: string; args: string[] }>((await json(join(plugin, path))).mcpServers)[0]));
-    const [command, ...args] = (await json(join(plugin, 'opencode/opencode.registration.json'))).mcp.servers.tracedecay.command;
-    for (const server of [...servers, { command, args }]) {
+      Object.values<{ command: string; args: string[]; env: object }>((await json(join(plugin, path))).mcpServers)[0]));
+    const { command: [command, ...args], environment: env } =
+      (await json(join(plugin, 'opencode/opencode.registration.json'))).mcp.servers.tracedecay;
+    for (const server of [...servers, { command, args, env }]) {
       assert.ok(server);
+      // These start the server for a model, which pays for every hash it reads.
+      assert.deepEqual(server.env, { TRACEDECAY_MCP_ANSWERS: 'text' });
       assert.equal(server.command, 'tracedecay');
       const reply = host(server.args, JSON.stringify({ ...request, params: {
         protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fixture', version: '1' },

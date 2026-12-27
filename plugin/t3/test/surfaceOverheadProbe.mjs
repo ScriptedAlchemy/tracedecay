@@ -244,8 +244,7 @@ export async function mcpSession(standalone, scratch, checkout) {
     pid: child.pid, readyMs,
     async call(name, args) {
       const start = performance.now();
-      // The caller compares every field with the hosted answer.
-      const result = await ask('tools/call', { name, arguments: name === 'tracedecay_project_code' ? { ...args, format: 'json' } : args });
+      const result = await ask('tools/call', { name, arguments: args });
       const completedAt = performance.now();
       assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
       return { value: result.structuredContent, isError: result.isError === true, completedAt, ms: completedAt - start, load: load() };

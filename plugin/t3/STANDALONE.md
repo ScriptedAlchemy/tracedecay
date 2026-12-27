@@ -528,14 +528,19 @@ before running a query. Re-listing in the same session returns the same
 catalog. To check for saved edits since a graph query, call
 `tracedecay_project_code` with `{"operation":"freshness"}` in the same session.
 
-`tracedecay_project_code` answers questions about symbols and relations as text,
-because a model pays for every ID and digest it reads. The text has each
-declaration with its path, lines and kind, each relation with its line and whether
-it is only a name match, the unresolved references that can matter, the coverage
-and every limitation. The last line says what is not shown and how much. Add
-`"format":"json"` to any request for the full result, as `structuredContent` and as
-JSON text. `status`, `freshness`, `dead-code` and errors are always JSON. The CLI
-option `--project-code` and the API always return JSON and have no `format`.
+`tracedecay_project_code` answers with its full result as JSON, in `structuredContent`
+and as text. A model pays for every ID and digest in it. To get short text
+for questions about symbols and relations, set `TRACEDECAY_MCP_ANSWERS=text` in the
+server's environment. The registrations in this repository do. A request can choose
+for itself with `"format":"text"` or `"format":"json"`. Any other value of the variable
+means JSON.
+
+The text has each declaration with its path, lines and kind, each relation with its
+line and whether it is only a name match, the unresolved references that can matter,
+the coverage and every limitation. The last line says what is not shown and how much,
+and how to ask for the JSON. A text answer has no `structuredContent`. `status`,
+`freshness`, `dead-code` and errors are always JSON. The CLI option `--project-code`
+and the API always return JSON and have no `format`.
 
 The server never replies to a JSON-RPC notification, including
 `notifications/roots/list_changed`, unknown notifications and notifications sent

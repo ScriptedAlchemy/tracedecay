@@ -10,6 +10,7 @@ existing entries. Replace the example path with the absolute Git checkout.
     "tracedecay": {
       "command": "tracedecay",
       "args": ["/path/to/checkout", "--mcp"],
+      "env": { "TRACEDECAY_MCP_ANSWERS": "text" },
       "disabled": false
     }
   }

@@ -138,9 +138,6 @@ class Mcp:
         return result["serverInfo"]
 
     def call(self, name, arguments):
-        # The checks below follow relations by ID, which only the JSON answer has.
-        if name == "tracedecay_project_code":
-            arguments = {**arguments, "format": "json"}
         response, size, elapsed = self.request("tools/call", name=name, arguments=arguments)
         payload = response["structuredContent"]
         if json.loads(response["content"][0]["text"]) != payload:

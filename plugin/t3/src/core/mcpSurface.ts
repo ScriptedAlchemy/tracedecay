@@ -36,7 +36,7 @@ const toolkit = Toolkit.make(
   Tool.make('tracedecay_project_code', {
     description: 'Start with search (text) or symbols (filePath or name). Use callers, impact or tests with a symbol ' +
       'for static candidates. An answer without users does not show that a symbol is unused, so read its limitations before you delete it. Impact includes imports. Depth is 1–4, default 1 for callers and 3 for impact and tests. ' +
-      'Relations and symbols come as text. Add format json for every field.',
+      'Format text is short and holds every relation and symbol. Format json holds every field. The server sets the default.',
     parameters: projectCodeInput,
   }),
   Tool.make('tracedecay_file_impact', {
@@ -95,11 +95,12 @@ function toolResult(value: unknown, isError: boolean) {
   });
 }
 
+export type AnswerFormat = 'text' | 'json';
 type Present<Input> = (value: unknown, input: Input) => CallToolResult;
 const fullResult = (value: unknown) => toolResult(value, false);
 
 // Structured content would hide the text: Claude Code shows a model only the structured part when an answer has both.
-const projectCodeResult: Present<typeof projectCodeInput.Type> = (value, { format = 'text' }) => {
+const projectCodeResult = (answers: AnswerFormat): Present<typeof projectCodeInput.Type> => (value, { format = answers }) => {
   if (format === 'json' || !record(value) || !hasCodeText(value as object)) return fullResult(value);
   return new CallToolResult({ content: [{ type: 'text', text: codeText(value as Parameters<typeof codeText>[0]) }], isError: false });
 };
@@ -150,7 +151,8 @@ function projectInputError(input: unknown) {
   return 'Choose an operation listed in the tracedecay_project_code input schema.';
 }
 
-export function makeMcpSurface({ checkoutPath, queries }: { checkoutPath: string; queries: Queries }) {
+/** Programs may parse code answers, so they are JSON unless whoever registered the server for a model asks for text. */
+export function makeMcpSurface({ checkoutPath, queries, answers = 'json' }: { checkoutPath: string; queries: Queries; answers?: AnswerFormat }) {
   const errorResult = (input: unknown, reason: string, evidence?: Record<string, unknown>) => toolResult({
     ...evidence, checkoutPath, input, reason,
     recovery: recoveryFor(reason, evidence),
@@ -182,7 +184,7 @@ export function makeMcpSurface({ checkoutPath, queries }: { checkoutPath: string
   const handlers = new Map<string, (input: unknown) => Effect.Effect<CallToolResult>>([
     [toolkit.tools.tracedecay_code_source.name, handler(SourceLookupQuery, queries.source)],
     [toolkit.tools.tracedecay_project_code.name, handler(projectCodeInput, ({ format: _format, ...query }) => queries.projectCode(query),
-      projectInputError, projectCodeResult)],
+      projectInputError, projectCodeResult(answers))],
     [toolkit.tools.tracedecay_file_impact.name, handler(ImpactQuery, queries.fileImpact)],
     [toolkit.tools.tracedecay_survey.name, handler(standaloneSurveyInput, queries.survey)],
   ]);
