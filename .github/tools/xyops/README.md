@@ -56,10 +56,11 @@ To run another branch by hand, open **T3 Linux tests** in xyOps and enter its na
 
 ## MacBook Pro CI
 
-`t3mobile` runs T3 Code's mobile static analysis. The `xyOps / T3 mobile native
-checks` status is informational while Fork CI still owns the required check.
-Configure the xyOps event with the MacBook Pro's exact server target, one job
-at a time, and the `ref` and `merge` fields. Use [mac-event.sh](mac-event.sh)
+`t3mobile` runs T3 Code's mobile static analysis. Fork CI consumes its status
+for the owner's affected PRs and main. Configure the event with the MacBook
+Pro's exact server target, one job at a time, and the `ref`, `merge`, and
+`head_ref` fields. The bridge supplies `head_ref` for PRs so the launcher can
+discard a superseded revision before running tests. Use [mac-event.sh](mac-event.sh)
 as the Shell Script, inserting `set -- t3mobile` immediately after the shebang.
 
 Install [mac-job.sh](mac-job.sh) as the root-owned executable
