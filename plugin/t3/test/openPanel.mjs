@@ -16,6 +16,17 @@ export async function hostFixture(root, name) {
   return target;
 }
 
+/** The file a request names inside a served directory, or undefined if it names anything else.
+ * The directory may be unnormalized: macOS ends TMPDIR with a slash, so mktemp paths can hold `//`.
+ * @param {string} directory
+ * @param {string} path
+ */
+export function servedFile(directory, path) {
+  const root = resolve(directory);
+  const file = resolve(root, path);
+  return file.startsWith(root + sep) ? file : undefined;
+}
+
 /** Utility panels stay closed until the user chooses Tools.
  * @param {Page} page
  */
@@ -141,9 +152,8 @@ export async function openPanel(t, {
     const url = new URL(route.request().url());
     if (url.origin !== origin || url.pathname.startsWith('/.well-known/')) return route.abort();
     const isRemote = url.pathname.startsWith('/remote/');
-    const directory = isRemote ? remote : host;
-    const file = resolve(directory, url.pathname.slice(isRemote ? 8 : 1));
-    return file.startsWith(directory + sep) ? route.fulfill({ path: file }) : route.abort();
+    const file = servedFile(isRemote ? remote : host, url.pathname.slice(isRemote ? 8 : 1));
+    return file ? route.fulfill({ path: file }) : route.abort();
   });
   await serve(page);
   share?.(serve);
