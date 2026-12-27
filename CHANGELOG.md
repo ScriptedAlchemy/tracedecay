@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.154](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.153...v1.0.0-beta.154) (2026-12-27)
+
+
+### Bug Fixes
+
+* **ci:** start pull request cleanup when a PR closes ([#5801](https://github.com/ScriptedAlchemy/tracedecay/issues/5801)) ([e1c1178](https://github.com/ScriptedAlchemy/tracedecay/commit/e1c1178f2a41126bec477a951f636cf26a658a03))
+* **t3:** preserve roster and command scope types across host versions ([#5782](https://github.com/ScriptedAlchemy/tracedecay/issues/5782)) ([635367e](https://github.com/ScriptedAlchemy/tracedecay/commit/635367e1b4bcd84ca45a85fedfc4a54c2800dcc1))
+* **t3:** reject a provider listing missing the selected revision ([#5784](https://github.com/ScriptedAlchemy/tracedecay/issues/5784)) ([b20bd24](https://github.com/ScriptedAlchemy/tracedecay/commit/b20bd24ec63bf5dab1a6a6c085f23d399588115b))
+* **t3:** time out instead of answering a cold walk with no users ([180e360](https://github.com/ScriptedAlchemy/tracedecay/commit/180e3607db8ffb5a987413c49080c2809996a412))
+* **t3:** time out instead of answering a cold walk with no users ([725fd98](https://github.com/ScriptedAlchemy/tracedecay/commit/725fd989ca44f0589e7b3d5576ee52014141e795))
+
+
+### Performance Improvements
+
+* **bramblewick:** link room and first-frame shaders off the main thread ([#5775](https://github.com/ScriptedAlchemy/tracedecay/issues/5775)) ([aa4c388](https://github.com/ScriptedAlchemy/tracedecay/commit/aa4c388aa1f3318a7e4aba270a24ef03ed82e4ab))
+* **loom:** drop the unused per-event hit radius ([#5739](https://github.com/ScriptedAlchemy/tracedecay/issues/5739)) ([39711fa](https://github.com/ScriptedAlchemy/tracedecay/commit/39711fa29e2122f7ef908b997fcdf483a3eb3162))
+* **mcp:** give agents code answers without hashes and join keys ([#5789](https://github.com/ScriptedAlchemy/tracedecay/issues/5789)) ([f961952](https://github.com/ScriptedAlchemy/tracedecay/commit/f961952ef4517af155f3f5024bca857d9dcfce53))
+* **mcp:** list a folder in one call instead of one per 12 entries ([#5786](https://github.com/ScriptedAlchemy/tracedecay/issues/5786)) ([90a60cd](https://github.com/ScriptedAlchemy/tracedecay/commit/90a60cdafcc76d60edd7f260afbf13cb4d70dca0))
+* **t3:** answer an idle project memory check with one read ([#5768](https://github.com/ScriptedAlchemy/tracedecay/issues/5768)) ([60afb36](https://github.com/ScriptedAlchemy/tracedecay/commit/60afb36c7f6b6b1e6794ac740f1f3e3193988e61))
+* **t3:** check cited files without analyzing the project ([#5769](https://github.com/ScriptedAlchemy/tracedecay/issues/5769)) ([8897a9b](https://github.com/ScriptedAlchemy/tracedecay/commit/8897a9b836e52655f0806acb334c8456e519bbb9))
+* **t3:** keep the roster read across host renders ([#5788](https://github.com/ScriptedAlchemy/tracedecay/issues/5788)) ([6d12db1](https://github.com/ScriptedAlchemy/tracedecay/commit/6d12db1e92fd3527c3f05b510db437c95cb57a2e))
+* **t3:** keep unchanged threads when T3 trims its events ([#5776](https://github.com/ScriptedAlchemy/tracedecay/issues/5776)) ([122538f](https://github.com/ScriptedAlchemy/tracedecay/commit/122538f8b2547d812b46a3122a50af998eef0876))
+
 ## [1.0.0-beta.153](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.152...v1.0.0-beta.153) (2026-12-27)
 
 
