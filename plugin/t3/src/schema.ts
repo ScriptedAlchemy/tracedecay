@@ -139,6 +139,10 @@ export const Checkpoint = Schema.Struct({
   cursor: Schema.NullOr(Schema.String),
   watermark: Schema.optionalKey(sequence),
   lastReplayGap: Schema.optionalKey(ReplayGap),
+  // When the last pass that read every thread began. Absent when the next rebuild must read them all.
+  rebuiltAt: Schema.optionalKey(sequence),
+  // When the unfinished pass of `scan` began, if it reads every thread.
+  rebuildingSince: Schema.optionalKey(sequence),
   // Threads whose latest changes were not read. The cursor may be past them.
   unread: Schema.optionalKey(Schema.Array(Schema.String)),
   // Saved while `cursor` is null. Threads up to `after`, in T3's order, owe only the changes since this cursor.

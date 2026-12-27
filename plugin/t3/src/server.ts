@@ -16,6 +16,7 @@ import {
   FeatureInvocation, implementFeatureOperation, type ServerFeaturePlugin,
 } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceError, FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
+import * as Clock from 'effect/Clock';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
@@ -43,7 +44,7 @@ import type { HostReads, SelectedQuery } from './hostReads.ts';
 import { Decision, decisions } from './impact.ts';
 import { issueWork, openPullRequestWork } from './threadWork.ts';
 import { impact, inspectBoat, knowledge } from './impactHost.ts';
-import { fileOrder, linkedWorkGap, toolOrder, unreadGap, withoutAttribution } from './projection.ts';
+import { fileOrder, linkedWorkGap, threadKey, toolOrder, unreadGap, withoutAttribution } from './projection.ts';
 import { collection, landWorker, worker } from './release.ts';
 import { earlierTurns, projectSummaryReader, projectSummarySearch, projectSummarySettings } from './lcm/projectRead.ts';
 import { projectSummaries, projectSummaryStorage } from './lcm/projectSummaries.ts';
@@ -54,8 +55,8 @@ import { Checkpoint, ThreadSummary, rowFormat, generationModels, identity, openI
 import { heldAfter, rememberAnswer, rosterDifference } from './heldRosters.ts';
 import { askRoster, demandFor, nowMs, projectKey, settleWants, untilAsked } from './rosterDemand.ts';
 import {
-  askedSince, currentOutsideWindow, isUnattended, lookAgain, partialPosition, resumedWindow, savedStart,
-  threadCurrent, type Scan,
+  askedSince, currentOutsideWindow, isUnattended, lookAgain, parentHolds, partialPosition, resumedWindow,
+  revisionSequence, rowsHoldThrough, savedStart, threadCurrent, type SavedRow, type Scan,
 } from './core/scanRules.ts';
 import { activeWorkspace } from './workspaceScope.ts';
 
@@ -251,6 +252,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   let { cursor, unfinished } = savedStart(saved, rowFormat);
   let watermark = saved?.watermark;
   let lastReplayGap = saved?.lastReplayGap;
+  let { rebuiltAt, rebuildingSince } = saved ?? {};
   let revision = initial.revision;
   // Rows from this worker's cache stay readable during a rebuild. Any others are cleared first.
   let readable = saved !== undefined;
@@ -281,16 +283,23 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     readable = true;
   });
   const savedThreads = Effect.fn('TraceDecay.savedThreads')(function* () {
-    const rows: { id: ThreadId; interrupted: boolean; sequence: number }[] = [];
+    const rows: (SavedRow & { id: ThreadId; interrupted: boolean; checkout: ThreadSummary['actors'][number]['checkout'] })[] = [];
     let after: FeatureProjectStoragePage['nextCursor'];
     do {
       const page: FeatureProjectStoragePage = yield* storage.list(collection.localId, {
         prefix: PREFIX, limit: 64, ...(after && { cursor: after }),
       });
-      for (const { key, value } of page.records) rows.push({ id: key.slice(PREFIX.length) as ThreadId,
-        interrupted: JSON.stringify(value).includes(interruptedScanGap),
-        // The last part of a thread's revision is the event that changed it last.
-        sequence: Number(/\d+$/.exec(String((value as { revision?: unknown }).revision))?.[0] ?? 0) });
+      for (const { key, value } of page.records) {
+        const { revision, watermark, actors } = value as Partial<ThreadSummary>;
+        const text = JSON.stringify(value);
+        const interrupted = text.includes(interruptedScanGap);
+        const root = actors?.[0];
+        rows.push({ id: key.slice(PREFIX.length) as ThreadId, interrupted, checkout: root?.checkout,
+          // The last part of a thread's revision is the event that changed it last.
+          sequence: Number(/\d+$/.exec(String(revision))?.[0] ?? 0), through: watermark ?? -1, parent: root?.parentId ?? null,
+          // A checkout without a digest could not be verified, and no event says when it can be.
+          whole: root !== undefined && !interrupted && !text.includes(unreadGap) && (!root.checkout || 'digest' in root.checkout) });
+      }
       after = page.complete ? undefined : page.nextCursor;
     } while (after);
     return rows;
@@ -302,6 +311,8 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       ...(cursor !== null ? { rowFormat } : savedFormat !== undefined && { rowFormat: savedFormat }),
       ...(watermark !== undefined && { watermark }),
       ...(lastReplayGap && { lastReplayGap }),
+      ...(rebuiltAt !== undefined && { rebuiltAt }),
+      ...(cursor === null && rebuildingSince !== undefined && { rebuildingSince }),
       ...(unread.size > 0 && { unread: [...unread.keys()] }),
       ...(scan && { scan }),
     },
@@ -328,6 +339,8 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       const page = yield* evidence.readChanges({ limit: 100, ...(next ? { cursor: next } : {}) });
       for (const change of page.items) {
         if (change.threadId !== null) members.set(change.threadId, change.membership);
+        // A project's own change, such as another folder, reaches its rows only when a rebuild reads them all.
+        else rebuiltAt = undefined;
       }
       if (members.size || page.completeness === 'resync-required') progress.state = 'updating';
       if (page.completeness !== 'more') return { page, members };
@@ -369,6 +382,13 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     const rebuild = page.completeness === 'resync-required';
     const present: ThreadId[] = [];
     let candidates: ThreadId[] = [];
+    const started = yield* nowMs;
+    // The saved time outlives this process, so it needs the wall clock.
+    const today = yield* Clock.currentTimeMillis;
+    const holdsThrough = rebuild ? rowsHoldThrough({ readable, savedFormat, rowFormat, watermark, rebuiltAt }, page, today) : undefined;
+    if (holdsThrough !== undefined || !rebuild) rebuildingSince = undefined;
+    else if (resumed === undefined) rebuildingSince = today;
+    const savedRows = new Map<string, Effect.Success<ReturnType<typeof savedThreads>>[number]>();
     if (rebuild) {
       histories.clear();
       scans.clear();
@@ -377,8 +397,10 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
         unread.clear();
         rescans.clear();
       }
-      const savedRows = readable ? yield* savedThreads() : [];
-      if (resumed === undefined) for (const { id } of savedRows) members.set(id, 'removed');
+      for (const row of readable ? yield* savedThreads() : []) {
+        savedRows.set(threadKey(row.id), row);
+        if (resumed === undefined) members.set(row.id, 'removed');
+      }
       // A thread that departed after the first attempt began has a change event behind its cursor.
       let batch = yield* context.worktrees(rosterPage(resumed as ThreadId | undefined));
       while (true) {
@@ -388,14 +410,12 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       }
       for (const id of present) members.delete(id);
       // Threads without a row are new. Among the others, the one that changed last is the likeliest to run.
-      const sequences = new Map(savedRows.map(({ id, sequence }) => [id, sequence]));
-      const changedAt = (id: ThreadId) => sequences.get(id) ?? Infinity;
+      const changedAt = (id: ThreadId) => savedRows.get(threadKey(id))?.sequence ?? Infinity;
       candidates = present.toSorted((a, b) => changedAt(a) === changedAt(b) ? 0 : changedAt(b) - changedAt(a));
     }
     const departed = rebuild ? [...members.keys()] : [];
     for (const id of present) members.set(id, 'present');
     const changed = members.size > 0;
-    const started = yield* nowMs;
     for (const [id, { dueAt }] of unread) if (dueAt <= started && !members.has(id)) members.set(id, 'present');
     const overdue = [...rescans].filter(([id, { dueAt }]) => dueAt <= started && !members.has(id))
       .sort(([, a], [, b]) => a.dueAt - b.dueAt);
@@ -434,6 +454,32 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       for (const { threadId, at } of demand.wants)
         if (threadId !== null && !((readAt.get(threadId) ?? -Infinity) >= at)) return threadId as ThreadId;
     };
+    /** When T3 confirmed that nothing changed a thread since its saved read. A resync alone does not say. */
+    const confirmed = new Map<string, number | undefined>();
+    /** Where each checkout's path leads now. Threads share few checkouts, so a pass asks once for each. */
+    const digests = new Map<string, string>();
+    const unchangedAt = Effect.fn('TraceDecay.unchangedAt')(function* (key: string) {
+      const row = savedRows.get(key);
+      if (holdsThrough === undefined || !row?.whole) return;
+      if (!confirmed.has(key)) confirmed.set(key, yield* readTurn.withPermits(1)(Effect.gen(function* () {
+        const at = yield* nowMs;
+        const source = yield* evidence.thread(row.id);
+        const { revision, threadArchived, threadDeleted } = yield* source.readWorkspace;
+        if (threadArchived || threadDeleted || revisionSequence(revision) > holdsThrough) return;
+        const { checkout } = row;
+        if (!checkout) return at;
+        if (!digests.has(checkout.id) && source.readCheckoutIdentity)
+          digests.set(checkout.id, (yield* source.readCheckoutIdentity(revision)).digest);
+        return 'digest' in checkout && digests.get(checkout.id) === checkout.digest ? at : undefined;
+      }).pipe(Effect.timeoutOrElse({ duration: maxReadMs, orElse: () => Effect.undefined }), Effect.orElseSucceed(() => undefined))));
+      return confirmed.get(key);
+    });
+    const keptAt = Effect.fn('TraceDecay.keptAt')(function* (id: ThreadId) {
+      const row = savedRows.get(threadKey(id));
+      if (!row || row.parent !== null && !parentHolds(row, savedRows.get(row.parent))) return;
+      if (row.parent !== null && (yield* unchangedAt(row.parent)) === undefined) return;
+      return yield* unchangedAt(threadKey(id));
+    });
     // An empty window can advance past other projects' events. Persist that
     // progress so a restart does not replay the window or hit a pruned cursor.
     if (!rebuild && members.size === 0 && cursor === page.cursor) return true;
@@ -458,7 +504,14 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
         membership = 'removed';
       } else if (checked < candidates.length) {
         id = candidates[checked++]!;
-        if (readAt.has(id) || !(yield* isRunning(id))) continue;
+        if (readAt.has(id)) continue;
+        const kept = yield* keptAt(id);
+        if (kept !== undefined) {
+          readAt.set(id, kept);
+          unsaved.set(id, kept);
+          continue;
+        }
+        if (!(yield* isRunning(id))) continue;
         urgent = true;
       } else {
         const next = queue.next();
@@ -535,6 +588,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
         lastReplayGap = { afterSequence: watermark, throughSequence: page.watermark };
     }
     watermark = page.watermark;
+    rebuiltAt = rebuildingSince ?? rebuiltAt;
     // Another failed retry has nothing to add to the last publication.
     if (rebuild || changed || changes.length > 0 || cursor !== page.cursor) yield* save(checkpointChange(page.cursor));
     savedFormat = rowFormat;

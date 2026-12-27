@@ -57,6 +57,41 @@ export function partialPosition(pass: {
   return { ordered, scan: { cursor: pass.window.cursor, watermark: pass.window.watermark, rowFormat, after } };
 }
 
+/** What a saved row tells about the read that wrote it. */
+export type SavedRow = {
+  /** The last event in the thread's revision, and the last event that the read could see. */
+  readonly sequence: number; readonly through: number;
+  /** The thread that delegated this one. The row holds facts from the parent's record. */
+  readonly parent: string | null;
+  /** False when something in the row waits for another read. */
+  readonly whole: boolean;
+};
+
+/** A safety net for changes that no event and no check shows. All rows are read again this often. */
+export const rebuildEveryMs = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * The event up to which every saved row is current, or nothing when a rebuild must read every thread. A finished pass
+ * read all changes up to its watermark, and rows saved since then are newer.
+ */
+export function rowsHoldThrough(saved: {
+  readonly readable: boolean; readonly savedFormat: number | undefined; readonly rowFormat: number;
+  readonly watermark: number | undefined; readonly rebuiltAt: number | undefined;
+}, window: { readonly watermark: number }, now: number) {
+  const { readable, savedFormat, rowFormat, watermark, rebuiltAt } = saved;
+  if (!readable || savedFormat !== rowFormat || watermark === undefined || rebuiltAt === undefined) return;
+  const age = now - rebuiltAt;
+  // A lower watermark means another event history.
+  return window.watermark >= watermark && age >= 0 && age < rebuildEveryMs ? watermark : undefined;
+}
+
+/** T3 raises a revision with every event of the thread or its project. Any other form of revision proves nothing. */
+export const revisionSequence = (revision: string) => Number(/^core:\d+:(\d+)$/.exec(revision)?.[1] ?? Infinity);
+
+/** A parent that changed after the child's read can have changed the delegation. */
+export const parentHolds = (child: SavedRow, parent: SavedRow | undefined) =>
+  parent !== undefined && parent.sequence <= child.through;
+
 /** A saved read, or a finished pass, speaks for a thread unless it could not be read. `null` is the whole roster. */
 export const threadCurrent = (threadId: string | null, unread: { has(threadId: string): boolean; readonly size: number }) =>
   threadId === null ? unread.size === 0 : !unread.has(threadId);
