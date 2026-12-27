@@ -404,14 +404,17 @@ jobs:
           retention-days: 14
 
       - name: Install the pinned companion from its local source and recheck its native worker
-        if: env.RELEASE_CANDIDATE == 'true'
+        if: env.RELEASE_CANDIDATE == 'true' || matrix.target == 'linux-arm64-glibc'
         # The install reads only the local source, but the runner keeps network
         # access and T3 is not restarted. This is not an offline install test.
         run: |
           node plugin/t3/distribution.mjs install "$T3_ROOT" "$RUNNER_TEMP/offline" \
             "$COMPANION_SHA256" "$RUNNER_TEMP/verified/companion"
           node plugin/t3/qualification.mjs smoke "$RUNNER_TEMP/offline" "$COMPANION_SHA256"
-          node plugin/t3/release-candidate.mjs record "$RUNNER_TEMP/verified" "$QUALIFY_TARGET"
+
+      - name: Record the release input
+        if: env.RELEASE_CANDIDATE == 'true'
+        run: node plugin/t3/release-candidate.mjs record "$RUNNER_TEMP/verified" "$QUALIFY_TARGET"
 
       - name: Hand off the installed companion
         if: env.RELEASE_CANDIDATE == 'true'
@@ -420,6 +423,30 @@ jobs:
           name: companion-${{ github.run_attempt }}-${{ matrix.target }}
           path: ${{ runner.temp }}/verified/
           if-no-files-found: error
+
+  # Qualify on real hardware before adding ARM64 to the published inventory.
+  linux-arm64-package:
+    name: Packaged native search (${{ matrix.target }})
+    if: github.event_name == 'pull_request' && github.event.label.name == 'run-ci'
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      matrix:
+        include:
+          - target: linux-arm64-glibc
+            bazel-config: dist
+            bazel-jobs: auto
+            seed-cache: release-aarch64-unknown-linux-gnu
+            redirect-temp: "false"
+    env:
+      T3_ROOT: ${{ github.workspace }}/t3code
+      QUALIFY_TARGET: ${{ matrix.target }}
+      # Gold crashes during Cortex-A53 fixup when linking the ARM addon.
+      BAZEL_LINKOPTS: -fuse-ld=bfd
+    steps: *package-steps
 
   windows-package:
     name: Packaged native search (${{ matrix.target }})
