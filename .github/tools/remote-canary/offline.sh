@@ -31,7 +31,14 @@ if [[ $1 == --isolated ]]; then
   exec "$@"
 fi
 
-if [[ ${RUNNER_ENVIRONMENT:-} != github-hosted ]]; then
+worker=false
+if [[ $1 == --xyops ]]; then
+  shift
+  [[ ${RUNNER_OS:-} == Linux && $# -gt 0 ]] || { echo 'Pass a Linux command to run offline.' >&2; exit 2; }
+  worker=true
+fi
+
+if [[ $worker == false && ${RUNNER_ENVIRONMENT:-} != github-hosted ]]; then
   echo 'This changes network rules. Run it only on a disposable GitHub-hosted runner.' >&2
   exit 2
 fi
@@ -47,6 +54,12 @@ export OFFLINE_ADDRESS
 
 case "$RUNNER_OS" in
   Linux)
+    if [[ $worker == true ]]; then
+      # Map only the job's UID. Namespace capabilities let it bring up
+      # loopback without granting any permissions on the worker itself.
+      exec unshare --map-current-user --keep-caps --net -- bash -c \
+        'ip link set lo up && exec "$@"' offline bash "$0" --isolated "$@"
+    fi
     # Root creates the namespace. The command keeps the runner's own user.
     sudo --preserve-env env "PATH=$PATH" "HOME=$HOME" unshare --net -- bash -c \
       'ip link set lo up && exec setpriv --reuid="$1" --regid="$2" --init-groups -- "${@:3}"' \
