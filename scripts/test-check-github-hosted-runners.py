@@ -228,6 +228,9 @@ class RepositoryWorkflowPolicyTests(unittest.TestCase):
 
     def test_pr_checks_require_a_fresh_label(self) -> None:
         for path in self.workflows.glob("*.y*ml"):
+            # Cleanup runs when a PR closes.
+            if path.stem == "pr-run-cleanup":
+                continue
             workflow = self.load_workflow(path.name)
             events = workflow.get("on", workflow.get(True, {}))
             if "pull_request" not in events:
