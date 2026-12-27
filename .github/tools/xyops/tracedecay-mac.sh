@@ -105,7 +105,7 @@ feature_sdk() {
 step pack-feature-sdk feature_sdk
 step build-remotes node plugin/t3/build.mjs "$FEATURE_SDK" --engine
 step typecheck-remotes dashboard/node_modules/.bin/tsc --noEmit -p plugin/t3
-node -e 'const { resources } = require("./plugin/t3/dist/resources.json");
+node -e 'const resources = require("./plugin/t3/dist/resources.json");
   for (const id of ["engine", "addon"]) {
     if (!resources.some(r => r.localId === id && r.size > 0)) throw Error("Missing " + id);
   }'
