@@ -38,6 +38,7 @@ type Result = {
   beforeMountHeapBytes?: number | undefined; mountToDrawMs?: number; scene?: Scene; individualLabel?: boolean;
   emitted?: boolean; tabsToRequests?: number; requestPath?: (string | null)[]; tabsToOpen?: number; correct?: boolean;
   eventToReadMs?: number; eventToBadgeMs?: number; eventToOpenMs?: number; inputToOpenMs?: number; clickToOpenMs?: number;
+  refreshHeapBytes?: number | undefined;
   focus?: boolean; directoryScene?: Scene & { counts: string | null }; counts?: string | null;
   filteredCounts?: string; outsideDirectoryPage?: boolean; zoomInputToDrawMs?: number[]; resetLevel?: string | null;
   idleMs?: number; idleTaskMs?: number; idleThreadCpuMs?: number; idleFrames?: number; heapBytes?: number | undefined;
@@ -50,6 +51,7 @@ declare const window: Window & typeof globalThis & {
   log: Log;
   fixtureBytes(): number;
   refresh?: () => void;
+  releaseRefresh?: () => void;
   change(pending: boolean): void;
   show(): Promise<void>;
   mount(client: unknown, props: unknown): Promise<void>;
@@ -94,6 +96,10 @@ function install({ scope, threads, request }: Fixture) {
     async invoke(_: unknown, { localId }: { localId: string }, input: { knownRevision?: number }) {
       let value: { state?: string; [key: string]: unknown };
       if (localId === 'squad') {
+        // Keep a read in flight while the operator opens the still-current request.
+        if (revision === 3 && !log.openAt) {
+          await new Promise<void>(resolve => { window.releaseRefresh = resolve; });
+        }
         const same = input.knownRevision === revision;
         value = { revision, state: same ? 'unchanged' : 'ready', next: null, threads: same ? [] : threads };
       } else if (localId === 'checkout-map') {
@@ -124,7 +130,7 @@ function install({ scope, threads, request }: Fixture) {
     revision++;
     threads = [...threads.slice(0, -1), { ...last, revision: String(revision), watermark: revision,
       requests: pending ? [request] : [] }];
-    if (pending) log.eventAt = performance.now();
+    if (pending) log.eventAt ??= performance.now();
     window.refresh!();
   };
   window.show = () => window.mount(client, props);
@@ -225,6 +231,10 @@ async function exercise(page: Page, cdp: CDPSession, result: Result, native: boo
   }
   assert.deepEqual(await card.locator('dd').allTextContents(), [environmentId, projectId, threadId, requestId]);
   await card.getByRole('button', { name: 'Resident ' + size, exact: true }).waitFor();
+  result.phase = 'refresh';
+  await page.evaluate(() => window.change(true));
+  await page.waitForFunction(() => Boolean(window.releaseRefresh));
+  result.refreshHeapBytes = (await sample(cdp)).JSHeapUsedSize;
   await activate(page, cdp, open, result);
   await page.waitForFunction(() => window.log.opened.length);
   const { opened, eventAt, badgeAt, inputAt, clickAt, input, openAt, reads } = await page.evaluate(() => window.log as Required<Log>);
@@ -237,6 +247,9 @@ async function exercise(page: Page, cdp: CDPSession, result: Result, native: boo
     JSON.stringify({ eventAt, readAt, badgeAt, inputAt, clickAt, openAt }));
   Object.assign(result, { correct: true, eventToReadMs: readAt - eventAt, eventToBadgeMs: badgeAt - eventAt,
     eventToOpenMs: openAt - eventAt, inputToOpenMs: openAt - inputAt, clickToOpenMs: openAt - clickAt });
+
+  await page.evaluate(() => window.releaseRefresh!());
+  await page.waitForFunction(() => window.log.reads.some(r => r.localId === 'squad' && r.revision === 3 && r.state === 'ready'));
 
   result.phase = 'return';
   await dispose(canvas, page, 1);
