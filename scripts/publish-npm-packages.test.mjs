@@ -32,9 +32,13 @@ async function fixture(t, { seed = [engine, main] } = {}) {
     return join(directory, stdout.trim());
   };
   const publish = (files, command = 'publish') => run(process.execPath, [script, command, ...files], { env });
-  const refused = async (files, message) => {
+  const refused = async (files, message, command = 'publish') => {
     const writes = registry.writes.length;
-    await assert.rejects(publish(files), error => { assert.match(error.stderr, message); return true; });
+    await assert.rejects(publish(files, command), error => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, message);
+      return true;
+    });
     assert.equal(registry.writes.length, writes);
   };
   const tags = name => registry.packages.get(name).document['dist-tags'];
@@ -81,10 +85,13 @@ test('changed bytes, unknown names and older versions stop before any publish', 
   // The free engine version must stay free when the main package conflicts.
   await refused([await pack(engine, '1.0.0-beta.2'), await pack(main, '1.0.0-beta.2', 'two')],
     /app@1.0.0-beta.2 is already published with different bytes/);
-  await refused([await pack(engine, '1.0.0-beta.2'), await pack('@example/unclaimed', '1.0.0-beta.2')],
-    /npm has no package named @example\/unclaimed/);
+  const unclaimed = [await pack(engine, '1.0.0-beta.2'), await pack('@example/unclaimed', '1.0.0-beta.2')];
+  for (const command of ['check', 'publish'])
+    await refused(unclaimed, /@example\/unclaimed/, command);
   await publish([await pack(engine, '1.0.0-beta.10')]);
-  await refused([await pack(engine, '1.0.0-beta.9')], /app-linux-x64@beta is already 1.0.0-beta.10/);
+  const older = await pack(engine, '1.0.0-beta.9');
+  for (const command of ['check', 'publish'])
+    await refused([older], /app-linux-x64@beta is already 1.0.0-beta.10/, command);
   assert.equal(registry.writes.length, 2);
 });
 

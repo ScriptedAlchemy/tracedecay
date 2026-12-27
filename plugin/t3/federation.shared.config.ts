@@ -1,29 +1,32 @@
-import * as NodeURL from "node:url";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 
-import { featureShareConfig } from "@t3tools/plugin-api/feature-sharing";
+import { makeFeatureProducerShares } from "@t3tools/plugin-api/feature-sharing";
 import * as EffectModules from "effect";
 
 // Path-based IDs and unminified federation imports otherwise embed the SDK install directory.
 export const remoteOptimization = { moduleIds: "natural", chunkIds: "natural" } as const;
 
-export function producerShares(keys: ReadonlyArray<string>) {
-  const requests = new Set(keys);
-  // Federation 2.9.4 matches prefixes in the compiler, but its manifest reads
-  // singleton and requiredVersion by exact name. Include the host namespaces.
-  if (requests.has("effect/")) {
-    requests.add("effect/package.json");
-    for (const [name, value] of Object.entries(EffectModules)) {
-      if (typeof value === "object" && value !== null) requests.add(`effect/${name}`);
-    }
+const resolve = (request: string) => fileURLToPath(import.meta.resolve(request));
+type Shares = ReturnType<typeof makeFeatureProducerShares>;
+
+function contractSharing() {
+  // Earlier SDKs import only the root contract share and do not export this helper.
+  let path: string;
+  try {
+    path = resolve("@t3tools/plugin-api/contracts-sharing");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ERR_PACKAGE_PATH_NOT_EXPORTED") return;
+    throw error;
   }
-  return Object.fromEntries(
-    [...requests].flatMap((key) => {
-      const config = { ...featureShareConfig(key), shareKey: key, import: false as const };
-      if (key.endsWith("/")) return [[key, config]];
-      return [
-        [key, config],
-        [NodeURL.fileURLToPath(import.meta.resolve(key)), config],
-      ];
-    }),
-  );
+  const sdk: { shareContractSubpaths: (shares: Shares, resolve: (key: string) => string) => Shares } =
+    createRequire(import.meta.url)(path);
+  return sdk.shareContractSubpaths;
+}
+
+const shareContractSubpaths = contractSharing();
+
+export function producerShares(keys: ReadonlyArray<string>) {
+  const shares = makeFeatureProducerShares(keys, EffectModules, resolve);
+  return shareContractSubpaths ? shareContractSubpaths(shares, resolve) : shares;
 }

@@ -6,7 +6,7 @@ import {
 } from '@t3tools/plugin-api/feature-domain';
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureFinalizationInput } from '@t3tools/plugin-api/feature-finalization';
-import { FeatureGeneration, FeatureGenerationError } from '@t3tools/plugin-api/feature-generation';
+import { FeatureGenerationError } from '@t3tools/plugin-api/feature-generation';
 import {
   FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageWriter,
   type FeatureProjectCollectionImplementation, type FeatureProjectStorageCommit,
@@ -19,8 +19,8 @@ import * as Option from 'effect/Option';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import * as SchemaTransformation from 'effect/SchemaTransformation';
-import { runHostedAutomationGeneration } from '../automation/hostedGeneration.ts';
-import { sameGenerationConsent } from '../generationModel.ts';
+import { providerIsAvailable, runHostedAutomationGeneration } from '../automation/hostedGeneration.ts';
+import { sameProviderChoice } from '../generationModel.ts';
 import { digest, readRunSources, readSummaryRun, scopeKey, threadActivity, workspaceFor } from './turnEvidence.ts';
 import { halveSummarySources, promptMessage, selectSummarySources, summaryExcerpt } from './turnSelection.ts';
 import { readCited } from './projectEvidence.ts';
@@ -279,10 +279,7 @@ const writeTurn = defineFeatureTask({
         yield* commit(id, mutation('changed-'), () => ({ record: null }));
         return plan(done);
       }
-      const { provider } = yield* FeatureGeneration;
-      const wanted = { ...modelSelection, source: 'provider' as const };
-      const models = provider ? yield* provider.models.pipe(Effect.orElseSucceed(() => [])) : [];
-      if (!provider || !models.some(choice => sameGenerationConsent({ ...choice, source: 'provider' }, wanted))) {
+      if (!(yield* providerIsAvailable(modelSelection))) {
         // Just after a start, T3 may still be connecting to the provider.
         if (!lastAttempt) return yield* new FeatureGenerationError({ code: 'unavailable', retryable: true });
         return yield* stop('model-missing');
@@ -339,8 +336,12 @@ const writeTurn = defineFeatureTask({
         const unsent = !sentAt || ('notSent' in outcome && outcome.notSent === true);
         if (unsent) sentAt = 0;
         const retry = summaryRetry({ sent: unsent ? 'no' : 'yes', code, retryable: true, canReduce: true, retried: unsent ? again : record.halved });
-        if (retry === 'stop') return yield* skip('too-slow', { inRow: 'too-slow' });
         const selected = retry === 'reduce' ? halveSummarySources(sources) : sources;
+        // A short turn can already fit the reduced budget. Its citation keys include the exact ranges sent.
+        if (retry === 'stop' || (retry === 'reduce' && selected.length === keys.length &&
+          selected.every(({ citation }, index) => citation.key === keys[index]))) {
+          return yield* skip('too-slow', { inRow: 'too-slow' });
+        }
         const [first, ...others] = selected.map(({ citation }) => citation);
         const leftOut = (record.leftOut ?? 0) + sources.length - others.length - 1;
         const at = yield* Clock.currentTimeMillis;
@@ -390,8 +391,7 @@ export const projectSummaries = {
       }
       const { modelSelection, hourlyLimit } = command;
       // The same model goes on with the turns that wait. Anything else starts with new turns only.
-      const goesOn = previous?.enabled && previous.modelSelection.instanceId === modelSelection.instanceId &&
-        previous.modelSelection.model === modelSelection.model && previous.modelSelection.revision === modelSelection.revision;
+      const goesOn = previous?.enabled && sameProviderChoice(previous.modelSelection, modelSelection);
       return save({ enabled: true, modelSelection, hourlyLimit, changedAt: logicalTime,
         ...(goesOn ? { since: previous.since, optIn: previous.optIn } : { since: logicalTime, optIn: (row?.revision ?? 0) + 1 }) });
     }, undefined, { reads: () => keys(settingsKey, usageKey) }),

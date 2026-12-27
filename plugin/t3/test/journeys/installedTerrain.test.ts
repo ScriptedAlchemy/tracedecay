@@ -49,7 +49,7 @@ type Mount = (
 
 declare const window: Window & {
   terrainInvoke: Invoke;
-  unmount: () => void;
+  unmount: () => Promise<void>;
   tourProjectReads: (options: {
     environmentId: string; rows: readonly NavigationRow[]; isCurrent: () => boolean; invoke: BrowserInvoke; entry: NavigationEntry;
   }) => BrowserInvoke;

@@ -390,8 +390,11 @@ const pinOfRelease = (number: number, change: Record<string, unknown> = {}) => (
   ...change });
 
 test('the pin file accepts only complete release pins, each once', async () => {
-  const historical = (await readPins()).releases.find((pin: { releaseId: string }) => pin.releaseId === 'tracedecay-v1.0.0-beta.150');
+  const historical = (await readPins()).releases.find((pin: { releaseId: string }) => pin.releaseId === 'tracedecay-v1.0.0-beta.152');
   assert.ok(historical);
+  assert.throws(() => checkedPins({ format: 1, releases: [{ ...historical, companionSha256: 'a'.repeat(64) }] }),
+    /A companion pin needs exactly/);
+  checkedPins({ format: 1, releases: [pinOfRelease(152)] });
   assert.throws(() => checkedPins({ format: 1, releases: [{ ...historical, releaseId: 'tracedecay-v1.0.0-beta.153' }] }),
     /A companion pin needs exactly/);
   const pins = (...releases: unknown[]) => ({ format: 1, releases });

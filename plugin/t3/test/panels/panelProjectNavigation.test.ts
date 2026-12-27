@@ -275,6 +275,34 @@ test.skipIf(Boolean(skip))('controller replacement and unmount ignore late proje
     assert.deepEqual(current.calls, [['beta', pageId]]);
   }, 30000);
 
+test.skipIf(Boolean(skip))('a first visit opens the world during roster paging without exposing a partial roster', async t => {
+    Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: true });
+    t.onTestFinished(() => { Reflect.deleteProperty(globalThis, '__TRACEDECAY_HAS_ENGINE__'); });
+    let finish: ((result: object) => void) | undefined;
+    const thread = { type: 'thread', threadId: 'first', revision: 'r', watermark: 1, operations: [], requests: [], gaps: [],
+      actors: [{ id: JSON.stringify(['thread', 'first']), name: 'First resident', provider: 'codex', parentId: null,
+        link: 'root', status: 'running', startedAt: null, endedAt: null }] };
+    const read: Read = async (operation, input) => operation.localId !== 'squad' ? forbidden
+      : input.cursor ? new Promise<object>(resolve => { finish = resolve; })
+      : { ok: true, value: { revision: 1, state: 'ready', next: { revision: 1, afterKey: 'first' }, threads: [thread] } };
+    const panel = await mount(t, 'navigation.page', { scope: origin, projectNavigation: destinations().navigation }, read);
+    assert.ok(finish);
+    const board = panel.container.querySelector('.td-squad');
+    assert.ok(board, 'The first page already admits the project');
+    assert.doesNotMatch(panel.container.textContent, /First resident|0 pending requests/);
+    await panel.act(() => finish?.({ ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } }));
+    await panel.settle();
+    assert.match(panel.container.textContent, /First resident/);
+    assert.equal(panel.container.querySelector('.td-squad'), board);
+
+    const denied = await mount(t, 'navigation.page', { scope: origin, projectNavigation: destinations().navigation }, read);
+    assert.ok(denied.container.querySelector('.td-squad'));
+    await denied.act(() => finish?.(forbidden));
+    await denied.settle();
+    assert.equal(denied.container.querySelector('.td-squad'), null);
+    assert.match(denied.container.textContent, /Project evidence is unavailable for this project/);
+  }, 30000);
+
 test.skipIf(Boolean(skip))('a page kept across projects starts every reading again and ignores the last project’s late replies', async t => {
     Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: true });
     t.onTestFinished(() => { Reflect.deleteProperty(globalThis, '__TRACEDECAY_HAS_ENGINE__'); });
@@ -627,6 +655,12 @@ test.skipIf(Boolean(skip))('the project page restores the lead request once when
     assert.ok(row);
     await first.act(() => element(row, '.td-squad-link').click());
     await first.act(() => button(first.container).click());
+    await first.act(async () => focus.resolve({ status: 'refused', reason: 'permission-denied' }));
+    assert.match(element(row, '[role="alert"]').textContent ?? '', /do not have permission/);
+    assert.deepEqual(opened.splice(0), [{ kind: 'runtime-request', ...owner }]);
+    focus = Promise.withResolvers<WorkspaceActionResult>();
+    await first.act(() => button(first.container).click());
+    assert.equal(row.querySelector('[role="alert"]'), null);
     assert.deepEqual(opened, [{ kind: 'runtime-request', ...owner }]);
     await first.unmount();
     await first.act(async () => focus.resolve({ status: 'completed' }));
@@ -673,10 +707,10 @@ test.skipIf(Boolean(skip))('the project page restores the lead request once when
   }, 30000);
 
 
-test.skipIf(Boolean(skip))('an open that a later one overtakes is not a failure, and a refused one is', async t => {
+test.skipIf(Boolean(skip))('cross-project file and request actions preserve refusals, including an interrupted session', async t => {
   const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, onSurface } = await load();
   const host = destinations();
-  let reply: { status: 'refused'; reason: 'inactive' | 'unavailable' };
+  let reply: WorkspaceActionResult;
   const calls: string[][] = [];
   const actions = Object.fromEntries(['openSource', 'openRuntimeRequest'].map(name =>
     [name, async (request: { projectId: string }) => { calls.push([name, request.projectId]); return reply; }]));
@@ -695,10 +729,10 @@ test.skipIf(Boolean(skip))('an open that a later one overtakes is not a failure,
     id: JSON.stringify(['thread', 'worker']), checkout: { id: 'tree', digest: 'a'.repeat(64) },
   });
   for (const open of [() => openRequest(owner), () => openSource('beta', actor, 'src/main.ts')]) {
-    reply = { status: 'refused', reason: 'inactive' };
-    await open();
-    reply = { status: 'refused', reason: 'unavailable' };
-    await assert.rejects(open(), /T3 could not open/);
+    for (const reason of ['inactive', 'unavailable', 'permission-denied', 'scope-mismatch'] as const) {
+      reply = { status: 'refused', reason };
+      await assert.rejects(open(), { reason });
+    }
   }
   host.update([{ projectId: 'alpha', label: 'Alpha' }]);
   const before = calls.length;

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { actorLabel, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type ProjectTravel, type RepositoryEntry, type RepositorySurvey,
+import { navigationNotice, actorLabel, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type ProjectTravel, type RepositoryEntry, type RepositorySurvey,
   type Squad, type TravelPlace } from '../model.ts';
 import { gateAddress, type DistrictSite } from './coastalDistrict.ts';
 import { currentHomes } from './history.ts';
@@ -153,15 +153,21 @@ export function RegionAgents({ life, project, door, entry, walk, open, openSourc
   entry?: RepositoryEntry | undefined;
   openSource?: ProjectTravel['openSource']; openRequest?: ProjectTravel['openRequest'];
 }) {
-  const [opening, setOpening] = useState<'pending' | 'failed'>();
+  const [opening, setOpening] = useState<'pending' | { message: string }>();
   // T3 shows the file or request over this world, and gives focus back to the button it was opened from.
   const latest = useRef(0);
   async function over(show: () => Promise<void>) {
     const attempt = ++latest.current;
     setOpening('pending');
     // A later choice replaces one that is still opening. Only the last one reports.
-    const settle = (state?: 'failed') => { if (attempt === latest.current) setOpening(state); };
-    await show().then(() => settle(), () => settle('failed'));
+    try {
+      await show();
+      if (attempt === latest.current) setOpening(undefined);
+    } catch (cause) {
+      if (attempt !== latest.current) return;
+      const message = navigationNotice(cause, 'T3 could not open it. Try again.');
+      setOpening(message ? { message } : undefined);
+    }
   }
   const near = life.projects.get(project.id);
   if (!near) return;
@@ -208,7 +214,7 @@ export function RegionAgents({ life, project, door, entry, walk, open, openSourc
     {openRequest && unattributed.slice(0, rosterLimit).map(request)}
     {squad.coverage.actors !== 'complete' && <small>Partial roster</small>}
     {opening === 'pending' && <small role="status">Opening in T3…</small>}
-    {opening === 'failed' && <small role="alert">T3 could not open it. It may have changed or closed.</small>}
+    {opening && opening !== 'pending' && <small role="alert">{opening.message}</small>}
     {!openSource && <small>T3 opens this project’s source and requests from its own workspace.</small>}
     {!openSource && !atGate && open && <button type="button" onClick={() => open(project.id)}>Open workspace · {project.label}</button>}
   </div>;

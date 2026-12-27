@@ -1,6 +1,6 @@
 import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { Actor, ProjectTravel, RegionSquad, RepositorySurvey, Squad } from '../model.ts';
+import { NavigationRefusal, type Actor, type ProjectTravel, type RegionSquad, type RepositorySurvey, type Squad } from '../model.ts';
 import { gateAddress } from './coastalDistrict.ts';
 import { lifeInterval, RegionAgents, squadRoster, useRegionLife } from './RegionLife.tsx';
 import { useRegionWalk } from './RegionWalk.tsx';
@@ -245,13 +245,18 @@ it('opens another project’s file and request over the world where the host can
   await act(async () => {});
   expect(openRequest).toHaveBeenCalledWith(owner);
   expect(screen.getByRole('alert').textContent).toMatch(/could not open it/);
+  expect(screen.getByRole('alert').textContent).not.toContain('gone');
+  openRequest.mockRejectedValueOnce(new NavigationRefusal('permission-denied'));
+  fireEvent.click(screen.getByRole('button', { name: 'Open request' }));
+  await act(async () => {});
+  expect(screen.getByRole('alert').textContent).toMatch(/do not have permission/);
   // A second choice replaces one that is still opening, and the first one's late failure says nothing.
   let fail!: (error: Error) => void;
   openRequest.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; })).mockImplementationOnce(async () => {});
   fireEvent.click(screen.getByRole('button', { name: 'Open request' }));
   screen.getByText('Opening in T3…');
   fireEvent.click(screen.getByRole('button', { name: 'Open request' }));
-  await act(async () => fail(new Error('late')));
-  expect(openRequest).toHaveBeenCalledTimes(3);
+  await act(async () => fail(new NavigationRefusal('inactive')));
+  expect(openRequest).toHaveBeenCalledTimes(4);
   expect(screen.queryByRole('alert')).toBeNull();
 });

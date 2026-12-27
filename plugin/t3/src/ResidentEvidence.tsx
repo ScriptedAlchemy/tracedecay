@@ -20,6 +20,7 @@ const failureText: Record<ReadFailure, string> = {
 };
 const runText: Record<Exclude<RunExpansion['state'], 'ready'>, string> = {
   ...failureText,
+  off: 'Summaries are off for this project.',
   'not-found': 'This run has no summary. Nothing was generated.',
   'source-changed': 'A message of this run changed or is gone. The summary is hidden.',
   unverified: 'The summary did not match this thread. It is hidden.',

@@ -90,12 +90,12 @@ async function publishPackages(command, files, cli = process.env.NPM_CLI) {
   const items = await Promise.all(files.map(file => describe(resolve(file))));
   // Decide about every package before changing any of them.
   for (const item of items) Object.assign(item, await stateOf(registry, item));
-  if (command === 'check') return items;
   const unnamed = items.filter(item => item.state === 'new-name');
   if (unnamed.length)
-    throw new Error(`npm has no package named ${unnamed.map(item => item.name).join(', ')}. A maintainer creates each name `
-      + 'once by hand before trusted publishing works. See docs/RELEASE-AUTOMATION.md.');
+    throw new Error(`npm has no package named ${unnamed.map(item => item.name).join(', ')}. An npm owner must create each name `
+      + 'before checking. Connect its GitHub OIDC trusted publisher in the two days before first publication. Keep the workflow tokenless. See docs/RELEASE-AUTOMATION.md.');
   refuseSuperseded(items, semver);
+  if (command === 'check') return items;
   // One failure must not stop packages that do not need the failed one. A rerun then has less to do.
   const failures = [];
   const settle = work => work.catch(error => { failures.push(error); return false; });
