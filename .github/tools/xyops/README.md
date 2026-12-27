@@ -22,8 +22,10 @@ and whether branch protection requires it. Event IDs must be unique. The
 bridge tracks jobs separately by event and posts each status to its own
 repository. Configure branch protection on GitHub.
 
-A push stops the pull request's older jobs. So does closing it. Pull requests
-from forks and from other people never run here. GitHub's runners test those.
+A push or close cancels a pull request's older jobs by default. Events with
+`cancel_superseded: false` let each run finish before testing a newer
+revision of the same pull request. Pull requests from forks and from other
+people run on GitHub's runners.
 
 ## Security
 
@@ -44,6 +46,23 @@ tail ~/.config/xyops/bridge.log
 ```
 
 To run another branch by hand, open **T3 Linux tests** in xyOps and enter its name.
+
+## MacBook Pro CI
+
+`t3mobile` runs T3 Code's mobile static analysis. The `xyOps / T3 mobile native
+checks` status is informational while Fork CI still owns the required check.
+Configure the xyOps event with the MacBook Pro's exact server target, one job
+at a time, and the `ref` and `merge` fields. Use [mac-event.sh](mac-event.sh)
+as the Shell Script, inserting `set -- t3mobile` immediately after the shebang.
+
+Install [mac-job.sh](mac-job.sh) as the root-owned executable
+`/usr/local/libexec/xyops-mac-job`. The worker account may run that executable
+through sudo as the standard, login-disabled `xyops-ci` account. Give that
+account a private home and its own primary group. Keep credentials in the
+operator account. Install SwiftLint, ktlint, and detekt in Homebrew for the
+mobile job. The launcher uses an empty environment and an isolated job home.
+The job script comes from T3 Code's main branch, independently of the
+commit selected for testing.
 
 ## Run a local checkout on the fleet
 

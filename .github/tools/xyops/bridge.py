@@ -24,6 +24,16 @@ REPOSITORIES = {
             "t3linux": {"status": "xyOps / T3 Linux tests", "required": False},
         },
     },
+    "ScriptedAlchemy/t3code": {
+        "branch": "main",
+        "events": {
+            "t3mobile": {
+                "status": "xyOps / T3 mobile native checks",
+                "required": False,
+                "cancel_superseded": False,
+            },
+        },
+    },
 }
 XYOPS = os.environ.get("XYOPS_URL", "http://100.125.144.4:5522")
 HOME = Path(os.environ.get("XYOPS_BRIDGE_HOME", Path.home() / ".config/xyops"))
@@ -39,14 +49,16 @@ def wanted(repository: str, branch: str, pulls: list[dict], head: str) -> dict[s
     return targets
 
 
-def plan(branch: str, targets: dict[str, tuple[str, str]], jobs: dict[str, dict]) -> tuple[list[str], list[str]]:
+def plan(branch: str, targets: dict[str, tuple[str, str]], jobs: dict[str, dict],
+         cancel_superseded: bool = True) -> tuple[list[str], list[str]]:
     """Which jobs to stop, and which targets need a job.
 
     A job on the tracked branch is never replaced, so frequent merges cannot starve it.
     """
     stop = [
         key for key, job in jobs.items()
-        if not job["done"] and job["target"] != branch and targets.get(job["target"], ("",))[0] != job["sha"]
+        if cancel_superseded and not job["done"] and job["target"] != branch
+        and targets.get(job["target"], ("",))[0] != job["sha"]
     ]
     known = {(job["target"], job["sha"]) for key, job in jobs.items() if not job.get("stopped") and key not in stop}
     busy = {job["target"] for key, job in jobs.items() if not job["done"] and key not in stop}
@@ -184,12 +196,14 @@ def reconcile_repository(repository: str, config: dict, jobs: dict[str, dict], s
     branch = config["branch"]
     targets = wanted(repository, branch, open_pulls(repository), github(repository, f"commits/{branch}")["sha"])
     for event, event_config in events.items():
-        attempt(reconcile_event, repository, branch, event, event_config["status"], targets, jobs, save)
+        attempt(reconcile_event, repository, branch, event, event_config, targets, jobs, save)
 
 
-def reconcile_event(repository: str, branch: str, event: str, status: str,
+def reconcile_event(repository: str, branch: str, event: str, config: dict,
                     targets: dict[str, tuple[str, str]], jobs: dict[str, dict], save) -> None:
-    stop, start = plan(branch, targets, {key: job for key, job in jobs.items() if job["event"] == event})
+    status = config["status"]
+    stop, start = plan(branch, targets, {key: job for key, job in jobs.items() if job["event"] == event},
+                       config.get("cancel_superseded", True))
 
     def halt(job: dict) -> None:
         xyops("abort_job/v1", {"id": job["id"]})

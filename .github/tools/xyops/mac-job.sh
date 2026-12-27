@@ -1,0 +1,66 @@
+#!/bin/bash
+# A root-owned sudo target that runs as the unprivileged xyops-ci user.
+set -euo pipefail
+[[ $(id -un) == xyops-ci && $(uname -s)/$(uname -m) == Darwin/arm64 ]] || exit 2
+exec /usr/bin/env -i HOME=/Users/xyops-ci USER=xyops-ci LANG=en_US.UTF-8 CI=true \
+  PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
+  GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 CSC_IDENTITY_AUTO_DISCOVERY=false \
+  /bin/bash -s -- "$@" <<'XYOPS_MAC_JOB'
+set -euo pipefail
+[[ $# == 4 ]] || exit 2
+case $1 in
+  t3mobile) repo=t3code; branch=main; job=.github/scriptedalchemy/xyops-mobile-static.sh ;;
+  *) echo "Unknown macOS CI event" >&2; exit 2 ;;
+esac
+ref=${2:-$branch}
+merge=$3
+job_id=$4
+[[ $job_id =~ ^[a-zA-Z0-9]+$ ]] || { echo "Invalid xyOps job ID" >&2; exit 2; }
+[[ $ref == "$branch" || $ref =~ ^[0-9a-f]{40}$ ]] || { echo "Expected the default branch or a commit SHA" >&2; exit 2; }
+[[ -z $merge ]] || git check-ref-format "refs/heads/$merge"
+[[ $ref != "$branch" || -z $merge ]] || { echo "Expected a commit SHA to merge" >&2; exit 2; }
+
+umask 077
+mkdir -p "$HOME/jobs"
+work=$(mktemp -d "$HOME/jobs/$job_id.XXXXXXXX")
+trap 'cd /; chmod -R u+rwX "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
+mkdir -p "$work"/{home,tmp,xdg}
+export XYOPS_CACHE="$HOME/cache/$repo"
+mkdir -p "$XYOPS_CACHE"
+export HOME="$work/home" TMPDIR="$work/tmp" XDG_RUNTIME_DIR="$work/xdg"
+export RUNNER_TEMP="$TMPDIR" RUNNER_OS=macOS RUNNER_ARCH=ARM64
+export GITHUB_WORKSPACE="$work/src" GITHUB_RUN_ID="$job_id"
+
+git_public() {
+  git -c core.hooksPath=/dev/null -c credential.helper= "$@"
+}
+git_public init -q "$GITHUB_WORKSPACE"
+cd "$GITHUB_WORKSPACE"
+git_public remote add origin "https://github.com/ScriptedAlchemy/$repo.git"
+if [[ $ref == "$branch" ]]; then
+  git_public fetch -q --filter=blob:none --no-tags --depth=1 origin "refs/heads/$branch"
+else
+  # GitHub's pull refs may also contain code from forks.
+  git_public fetch -q --filter=blob:none --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+fi
+base="refs/remotes/origin/$branch"
+git_public show "$base:$job" > "$work/job.sh"
+if [[ $repo == t3code ]]; then
+  git_public sparse-checkout set --no-cone '/*' '!/.repos/'
+fi
+[[ $ref != "$branch" ]] || ref=$(git_public rev-parse "$base")
+if [[ -z $merge ]]; then
+  git_public merge-base --is-ancestor "$ref" "$base"
+  git_public checkout -q --detach "$ref"
+else
+  [[ -n $(git_public for-each-ref --contains "$ref" --count=1 refs/remotes/origin) ]] || {
+    echo "Commit is on no branch of ScriptedAlchemy/$repo" >&2; exit 2;
+  }
+  git_public checkout -q --detach "refs/remotes/origin/$merge"
+  git_public -c user.name=xyOps -c user.email=xyops@localhost merge -q --no-edit "$ref"
+fi
+export GITHUB_SHA
+GITHUB_SHA=$(git_public rev-parse HEAD)
+echo "ScriptedAlchemy/$repo $ref, tested at $GITHUB_SHA"
+/bin/bash "$work/job.sh" </dev/null
+XYOPS_MAC_JOB

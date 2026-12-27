@@ -73,6 +73,9 @@ class BridgeTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.state = Path(folder.name) / "state.json"
+        catalog = patch.object(bridge, "REPOSITORIES", {TRACEDECAY: bridge.REPOSITORIES[TRACEDECAY]})
+        catalog.start()
+        self.addCleanup(catalog.stop)
 
     def add_events(self):
         override = patch.object(bridge, "REPOSITORIES", {
@@ -119,6 +122,20 @@ class BridgeTests(unittest.TestCase):
         self.services.pulls = []
         self.turn()
         self.assertEqual(self.running(), ["m1"])
+
+    def test_a_non_interruptible_event_finishes_before_running_the_new_commit(self):
+        event = {"status": MAC_STATUS, "required": False, "cancel_superseded": False}
+        catalog = {T3CODE: {"branch": "main", "events": {"mac": event}}}
+        with patch.object(bridge, "REPOSITORIES", catalog):
+            self.services.t3_pulls = [pull(1, "a", repository=T3CODE, base="main")]
+            self.turn()
+            self.services.t3_pulls = [pull(1, "b", repository=T3CODE, base="main")]
+            self.turn()
+            self.assertEqual(self.running(), ["t3-main", "a"])
+            self.services.jobs["j2"].update(final=True, code=0)
+            self.turn()
+            self.assertEqual(self.running(), ["t3-main", "b"])
+            self.assertIn((T3CODE, "a", MAC_STATUS, "success"), self.services.reported)
 
     def test_merges_wait_for_the_job_on_master_and_only_the_newest_runs(self):
         self.turn()
