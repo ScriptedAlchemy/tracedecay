@@ -74,12 +74,12 @@ class FleetTests(TestCase):
     def run_fleet(self, script="true", *, argv=None, setup="auto", clean=False):
         """Run one job as the worker does, with the pack handed over directly. Return its exit code and log."""
         snapshot = self.snapshot()
-        manifest = {key: getattr(snapshot, key) for key in ("repo", "head", "base", "index", "tree", "format", "cwd")}
+        manifest = {key: getattr(snapshot, key) for key in fleet.SNAPSHOT_FIELDS}
         manifest.update(argv=argv or ["sh", "-c", script], nonce="0" * 32, setup=setup, clean=clean)
 
         def receive(_manifest, snapshots, src, env, job_dir):
             pack = Path(job_dir) / "pack"
-            pack.write_bytes(snapshot.pack(worker.known_objects(snapshots, src, env)))
+            pack.write_bytes(snapshot.pack(*worker.known_objects(snapshots, src, env)))
             self.sent.append(pack.stat().st_size)
             with pack.open("rb") as data:
                 worker.git(src, env, "index-pack", "--stdin", stdin=data, capture=True)
@@ -147,6 +147,52 @@ class FleetTests(TestCase):
         self.assertEqual(len(self.workspaces()), 2)
         self.assertGreater(self.sent[0], 100_000)
         self.assertLess(max(self.sent[1:]), 1000)
+
+    def test_commands_can_compare_with_the_base_branch(self):
+        def commit(name):
+            (self.src / name).write_text(name)
+            git(self.src, "add", name)
+            git(self.src, "commit", "-qm", name)
+
+        def same(*args):
+            self.assertEqual(git(self.src, *args), git(self.workspaces()[0], *args), args)
+
+        git(self.src, "branch", "-M", "main")
+        for name in ("old1", "old2"):
+            commit(name)
+        git(self.src, "switch", "-qc", "topic/one")
+        commit("ahead1")
+        git(self.src, "switch", "-q", "main")
+        commit("base")
+        git(self.src, "update-ref", "refs/remotes/origin/main", "main")
+        commit("newer")
+        git(self.src, "switch", "-q", "topic/one")
+        git(self.src, "merge", "-q", "--no-edit", "refs/remotes/origin/main")
+        commit("pushed")
+        git(self.src, "remote", "add", "origin", "https://user:token@example.invalid/owner/name.git")
+        git(self.src, "update-ref", "refs/remotes/origin/topic/one", "HEAD")
+        git(self.src, "branch", "-q", "--set-upstream-to", "origin/topic/one")
+        commit("ahead2")
+        git(self.src, "update-ref", "refs/remotes/origin/main", "main")  # The base has moved on.
+        (self.src / "tracked").write_text("uncommitted\n")
+        (self.src / "new").touch()
+        self.assertEqual(self.run_fleet("git branch junk; git remote add other x; git commit -qam x")[0], 0)
+        for _ in range(2):  # A reused workspace gets the same refs.
+            self.assertEqual(self.run_fleet()[0], 0)
+            same("status", "--short", "--branch")
+            same("log", "--format=%H %P", "origin/main..HEAD")
+            same("diff", "origin/main...HEAD")
+            same("diff", "--name-only", "HEAD")
+            same("merge-base", "HEAD", "origin/main")
+            same("rev-parse", "--abbrev-ref", "HEAD", "@{upstream}")
+        copy, = self.workspaces()
+        self.assertEqual(git(copy, "remote", "-v").split()[1], b"https://example.invalid/owner/name.git")
+        self.assertEqual(git(copy, "for-each-ref", "--format=%(refname)").split(),
+                         [b"refs/heads/topic/one", b"refs/remotes/origin/main", b"refs/remotes/origin/topic/one"])
+        git(copy, "fsck", "--connectivity-only")
+        with patch.object(fleet, "MAX_COMMITS", 1), redirect_stderr(StringIO()):
+            snapshot = self.snapshot()
+        self.assertEqual(list(snapshot.refs), ["refs/remotes/origin/topic/one"])
 
     def test_tree_mismatch_stops_before_the_command(self):
         original = worker.git
