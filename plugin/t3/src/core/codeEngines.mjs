@@ -23,6 +23,29 @@ export function rankedSources(files) {
   });
 }
 
+const byPath = (a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path));
+
+/**
+ * An outline of these files, in the order and with the counts of the engine. The
+ * rows of one file depend on its path and text alone, so a file that the last
+ * outline read keeps its rows.
+ */
+async function outlineFiles(engine, { files, head }, last) {
+  const digests = new Map(last?.files.map(({ path, digest }) => [path, digest]));
+  const same = files.filter(({ path, sha }) => digests.get(path) === 'sha256:' + sha);
+  // The engine refuses a list without any source it can parse, so it always gets one.
+  const again = same.reduce((least, file) => least?.size <= file.size ? least : file, undefined);
+  const kept = new Set(same.filter(file => file !== again).map(({ path }) => path));
+  const read = await engine.outline(files.filter(({ path }) => !kept.has(path)).map(({ path, source }) => ({ path, source })), head);
+  if (!kept.size) return read;
+  const merge = (before, now) => [...before.filter(({ path }) => kept.has(path)), ...now].sort(byPath);
+  const outlined = merge(last.files, read.files);
+  const symbols = Map.groupBy([...last.symbols.filter(({ path }) => kept.has(path)), ...read.symbols], row => row.path);
+  const partialPaths = merge(last.partialPaths.map(path => ({ path })), read.partialPaths.map(path => ({ path }))).map(({ path }) => path);
+  return { files: outlined, symbols: outlined.flatMap(({ path }) => symbols.get(path) ?? []), partialPaths,
+    coverage: { ...read.coverage, filesListed: files.length, filesIndexed: outlined.length, filesPartial: partialPaths.length } };
+}
+
 export function drain(work, cancel = Effect.void) {
   return Effect.callback((resume, signal) => {
     const settled = Promise.resolve().then(() => {
@@ -78,8 +101,8 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
     const clock = yield* Clock.Clock;
     const slot = yield* retain(checkout.root);
     yield* runNative(slot, async engine => {
-      const { files, symbols, coverage, partialPaths } = await engine.outline(
-        rankedSources(snapshot.files).map(({ path, source }) => ({ path, source })), snapshot.head);
+      const last = slot.current?.outline && { ...slot.current.outline, partialPaths: slot.current.indexed.partialPaths };
+      const { files, symbols, coverage, partialPaths } = await outlineFiles(engine, snapshot, last);
       const indexedAt = clock.currentTimeMillisUnsafe(), graph = graphOf(slot);
       slot.current = { ...selector, checkout, outline: { files, symbols, relations: [], imports: [], unresolved: [] },
         graph, indexed: { headCommit: snapshot.head, coverage, partialPaths },
