@@ -127,6 +127,7 @@ const latestCompaction = Effect.fn('TraceDecay.latestCompaction')(function* (
 });
 
 const maxRunPages = 4;
+const maxScanCheckouts = 1024;
 const decodeRun = Schema.decodeUnknownResult(Schema.fromJsonString(OrchestrationV2RunJson));
 const decodeSubagent = Schema.decodeUnknownResult(Schema.fromJsonString(OrchestrationV2SubagentJson));
 
@@ -299,6 +300,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   history?: ThreadHistory,
   /** Reads another thread of the same project. A native subagent's delegation is recorded on its parent. */
   siblingThread?: (id: ThreadId) => Effect.Effect<FeatureEvidence['Service'], FeatureEvidenceError>,
+  /** Digests of the checkouts that one scan of a project has already verified. */
+  checkoutDigests?: Map<string, string>,
 ) {
   const workspace = yield* source.readWorkspace;
   const { scope, revision, watermark, threadTitle, threadDeleted, projectDeleted, threadArchived } = workspace;
@@ -787,13 +790,18 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   // The display ID includes the environment and registered path. Only T3 can
   // attest to the physical checkout, including when that path is an alias.
   // Navigation needs the current identity before the first file observation.
-  const identity = checkout && source.readCheckoutIdentity
-    ? yield* source.readCheckoutIdentity(revision).pipe(
-      Effect.map(Option.some),
+  const checkoutKey = JSON.stringify([workspace.workspaceRoot, workspace.cwd]);
+  let checkoutDigest = checkoutDigests?.get(checkoutKey);
+  if (checkoutDigest === undefined && checkout && source.readCheckoutIdentity) {
+    checkoutDigest = yield* source.readCheckoutIdentity(revision).pipe(
+      Effect.map(({ digest }) => digest),
       Effect.catch(error => error.reason === 'unavailable' || error.reason === 'undeclared'
-        ? Effect.succeed(Option.none()) : Effect.fail(error)),
-    )
-    : Option.none();
+        ? Effect.undefined : Effect.fail(error)),
+    );
+    // A failure can belong to one thread or one moment, so the next thread asks again.
+    if (checkoutDigest !== undefined && checkoutDigests && checkoutDigests.size < maxScanCheckouts)
+      checkoutDigests.set(checkoutKey, checkoutDigest);
+  }
   const rootTools = toolsByActor.get(root);
   if (omittedEdits.length) {
     // An old absolute path outside today's workspace cannot interrupt a later, intact journey.
@@ -804,7 +812,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   }
   const work = thread && threadLinkedWork(thread);
   const actors: ThreadSummary['actors'][number][] = [{
-    ...(checkout && { checkout: Option.isSome(identity) ? { ...checkout, digest: identity.value.digest } : checkout }),
+    ...(checkout && { checkout: checkoutDigest === undefined ? checkout : { ...checkout, digest: checkoutDigest } }),
     ...(work?.length && { work }), ...(rootFiles && { files: rootFiles }), ...refusals(root),
     ...(rootTools && { tools: rootTools }),
     ...((incompleteHistory || incompleteActors.has(root)) && { historyIncomplete: true }),

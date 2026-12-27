@@ -436,6 +436,8 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     // An empty window can advance past other projects' events. Persist that
     // progress so a restart does not replay the window or hit a pruned cursor.
     if (!rebuild && members.size === 0 && cursor === page.cursor) return true;
+    // Threads share a few checkouts, and T3 starts Git for every answer. Other passes read few threads and always ask.
+    const checkoutDigests = rebuild ? new Map<string, string>() : undefined;
     const queue = members.entries();
     let dropped = 0, checked = 0;
     while (true) {
@@ -477,7 +479,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
         const source = yield* readTurn.withPermits(1)(Effect.gen(function* () {
           at = yield* nowMs;
           const result = yield* evidence.thread(id).pipe(
-            Effect.flatMap((thread) => readThread(thread, id, context.project, history, evidence.thread)),
+            Effect.flatMap((thread) => readThread(thread, id, context.project, history, evidence.thread, checkoutDigests)),
             // A thread that is still being written can change during its read.
             Effect.retry({ times: 2, schedule: Schedule.spaced('100 millis'),
               while: error => isEvidenceError(error) && error.reason === 'stale' }),

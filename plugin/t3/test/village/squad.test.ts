@@ -2102,7 +2102,7 @@ test('a request keeps its T3 owner when the display budget removes its implicate
   } });
 });
 
-test('rebuilds pre-attestation rosters with one checkout read per admitted thread', async () => {
+test('rebuilds pre-attestation rosters with one read of their shared checkout', async () => {
   const store = workerStore();
   const admitted = Array.from({ length: 65 }, (_, index) => 'thread-' + index);
   const ids = [...admitted, 'archived', 'foreign', 'no-checkout'];
@@ -2131,7 +2131,8 @@ test('rebuilds pre-attestation rosters with one checkout read per admitted threa
     },
   });
   assert.deepEqual(store.cursors, [undefined]);
-  assert.deepEqual(attestations.sort(), admitted.sort());
+  assert.equal(attestations.length, 1);
+  assert.ok(admitted.includes(attestations[0]!));
   for (const id of admitted) {
     const actor = store.records.get('thread/' + id)!.actors[0];
     assert.equal(actor!.checkout!.digest, digest);
@@ -2139,6 +2140,33 @@ test('rebuilds pre-attestation rosters with one checkout read per admitted threa
   }
   for (const id of ['retired', 'archived', 'foreign']) assert.equal(store.records.has('thread/' + id), false);
   assert.equal(store.records.get('thread/no-checkout')!.actors[0]!.checkout, undefined);
+});
+
+test('a scan shares verified checkouts but no failure, and a later change verifies its checkout again', async () => {
+  const store = workerStore();
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const threads = ids.map(id => appThread(id, id < 'd' ? {} : { worktreePath: '/fixtures/tree' }));
+  const asked: string[] = [];
+  let moved = false;
+  const threadSource = (id: string): Evidence => ({
+    ...sourceFor(id, { thread: threads }),
+    readCheckoutIdentity: () => Effect.suspend(() => {
+      asked.push(id);
+      if (id === 'a' || id === 'd') return Effect.fail(new FeatureEvidenceError({ reason: 'unavailable' }));
+      return Effect.succeed({ digest: (moved ? 'c' : id < 'd' ? 'a' : 'b').repeat(64), binding: 'b'.repeat(64) });
+    }),
+  });
+  const digests = () => ids.map(id => store.records.get('thread/' + id)!.actors[0]!.checkout!.digest?.[0]);
+  await store.run(ids, undefined, { threadSource });
+  assert.deepEqual(asked, ['a', 'b', 'd', 'e']);
+  assert.deepEqual(digests(), [undefined, 'a', 'a', undefined, 'b', 'b']);
+
+  moved = true;
+  asked.length = 0;
+  await store.run(ids, undefined, { threadSource, window: cursor => ({ cursor: 'checkpoint-2', completeness: 'complete',
+    items: cursor === 'checkpoint-1' ? [changed('c'), changed('f')] : [] }) });
+  assert.deepEqual(asked, ['c', 'f']);
+  assert.deepEqual(digests(), [undefined, 'a', 'c', undefined, 'b', 'c']);
 });
 
 test('a changed worker cache refreshes version 8 summaries with recorded message receipts', async () => {
