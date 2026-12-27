@@ -177,7 +177,8 @@ class FleetTests(TestCase):
         git(self.src, "update-ref", "refs/remotes/origin/main", "main")  # The base has moved on.
         (self.src / "tracked").write_text("uncommitted\n")
         (self.src / "new").touch()
-        self.assertEqual(self.run_fleet("git branch junk; git remote add other x; git commit -qam x")[0], 0)
+        commit_as = "git -c user.name=x -c user.email=x@example.invalid commit"  # CI runners have no default name.
+        self.assertEqual(self.run_fleet(f"git branch junk; git remote add other x; {commit_as} -qam x")[0], 0)
         for _ in range(2):  # A reused workspace gets the same refs.
             self.assertEqual(self.run_fleet()[0], 0)
             same("status", "--short", "--branch")
