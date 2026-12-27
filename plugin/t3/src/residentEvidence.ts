@@ -242,7 +242,7 @@ export async function attribute(
 
 export type RunExpansion =
   | { state: 'ready'; summary: RunSummary }
-  | { state: 'not-found' | 'source-changed' | 'unverified' | ReadFailure };
+  | { state: 'off' | 'not-found' | 'source-changed' | 'unverified' | ReadFailure };
 
 /** Reads the saved summary of the run that recorded an edit. This read never starts a model. */
 export async function expandRun(

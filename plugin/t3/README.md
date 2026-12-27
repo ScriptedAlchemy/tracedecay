@@ -290,7 +290,7 @@ After each finished turn, one task chooses the messages and a second one sends t
 | Three turns in a row fail | Summaries stop, and the settings show why. |
 | The model is missing, reports an error, or T3 refuses the call | Summaries stop at once. Select **Try again** when the cause is gone. |
 | T3 stops during a request | The request is never repeated, because it may have been charged. |
-| You turn summaries off or change the model | Nothing more is sent under the old choice, including earlier turns you had started. Saved summaries stay readable. |
+| You turn summaries off or change the model | Nothing more is sent under the old choice, including earlier turns you had started. Saved summaries stay in place. While summaries are off, TraceDecay skips thread checks and hides saved summaries until you turn them back on. |
 
 The settings show how many requests went out in the last hour and the median time of the last 50.
 

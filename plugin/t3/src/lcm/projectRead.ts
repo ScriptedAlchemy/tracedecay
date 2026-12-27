@@ -70,6 +70,8 @@ const verify = Effect.fn('TraceDecay.verifyProjectSummaries')(function* (scope: 
 const listing = ({ id, threadId, ordinal, completedAt }: Saved, threadTitle: string) => ({ id, threadId, threadTitle, turn: ordinal, completedAt });
 
 export const projectSummarySearch = implementFeatureOperation(searchProjectSummaries, ({ query, threadId, limit = maxListed, offset = 0 }) => Effect.gen(function* () {
+  const settings = yield* readProjectSettings();
+  if (!settings?.enabled) return { state: 'ready', enabled: false, coverage: 'complete', summaries: [], hidden: 0, next: null } as const;
   const { scope } = yield* FeatureInvocation;
   const { rows, complete } = yield* loadSummaries();
   const newest = rows.filter(isPublished).filter(row => threadId === undefined || row.threadId === threadId)
@@ -81,8 +83,7 @@ export const projectSummarySearch = implementFeatureOperation(searchProjectSumma
     : (decisionCandidates(wanted, newest.filter(({ note }) => { const words = new Set(indexTerms(note)); return wanted.every(term => words.has(term)); }), indexTerms) ?? [])
       .sort((a, b) => b.candidate.fts - a.candidate.fts).map(({ decision }) => decision);
 
-  const settings = yield* readProjectSettings();
-  const answer = { state: 'ready' as const, enabled: settings?.enabled === true, coverage: complete ? 'complete' as const : 'partial' as const };
+  const answer = { state: 'ready' as const, enabled: true, coverage: complete ? 'complete' as const : 'partial' as const };
   const page = matches.slice(offset, offset + maxChecked);
   const checked = new Map<string, { title: string; text: boolean }>();
   const summaries = [];
@@ -108,6 +109,7 @@ export const projectSummarySearch = implementFeatureOperation(searchProjectSumma
 }).pipe(Effect.catch(() => Effect.succeed(unavailable))));
 
 export const projectSummaryReader = implementFeatureOperation(readProjectSummary, ({ id: given, threadId, runId, source, offset = 0, maxChars = 8_000 }) => Effect.gen(function* () {
+  if (!(yield* readProjectSettings())?.enabled) return { state: 'off' } as const;
   const { scope } = yield* FeatureInvocation;
   const id = given ?? summaryId({ ...scope, threadId }, runId);
   const { record } = yield* (yield* FeatureProjectStorage).read(projectSummaryCollection.localId, summaryPrefix + id);
@@ -207,7 +209,7 @@ export const projectSummarySettings = implementFeatureOperation(readProjectSumma
   const published = rows.filter(isPublished);
   const project = yield* FeatureProjectEvidence;
   const gone = new Set<string>();
-  for (const threadId of new Set(published.map(row => row.threadId))) {
+  for (const threadId of new Set(settings?.enabled ? published.map(row => row.threadId) : [])) {
     const deleted = yield* project.thread(threadId).pipe(Effect.flatMap(evidence => evidence.readWorkspace),
       Effect.map(({ threadDeleted }) => threadDeleted), Effect.catch(({ reason }) => Effect.succeed(reason === 'invalid-scope' || reason === 'not-found')));
     if (deleted) gone.add(threadId);
