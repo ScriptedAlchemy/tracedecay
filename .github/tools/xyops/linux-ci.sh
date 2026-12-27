@@ -13,6 +13,8 @@ cleanup() {
   rm -rf -- "$scratch"
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 export CI=true RUNNER_TEMP=$scratch RUNNER_OS=Linux RUNNER_ARCH=X64 CARGO_BAZEL_TIMEOUT=3600
 export TMPDIR=$scratch/tmp BAZELISK_HOME=$cache/bazelisk
 export npm_config_cache=$cache/npm npm_config_store_dir=$cache/pnpm
@@ -95,8 +97,18 @@ if [[ ${1:-} != --current-worktree ]]; then
   install_tools
 fi
 command -v bazel
-command -v pnpm
+pnpm_executable=$(command -v pnpm)
 node --version
+# Bazel tests invoke pnpm through execve, which needs a shebang even when
+# an installed npm launcher works under Bash's shell-script fallback.
+mkdir -p "$scratch/bin"
+printf '#!/bin/bash\nexec %q "$@"\n' "$pnpm_executable" >"$scratch/bin/pnpm"
+chmod +x "$scratch/bin/pnpm"
+export PATH=$scratch/bin:$PATH
+
+# The canonical rbe-linux profile exposes this path to Zig's sandbox.
+mkdir -p /tmp/zig-cache
+test -w /tmp/zig-cache
 
 export BAZEL_OUTPUT_BASE=$scratch/bazel-output
 bazel_settings=(
