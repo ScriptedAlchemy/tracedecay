@@ -672,6 +672,7 @@
 }
 
 .td-squad-board:has(.td-map-doors) { overflow-y: auto; }
+.td-squad-board:has(.td-map-doors) .td-squad-board-bar { flex: none; }
 .td-map-doors {
   flex: none;
   max-block-size: 40%;
