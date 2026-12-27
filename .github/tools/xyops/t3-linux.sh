@@ -2,6 +2,29 @@
 # TraceDecay's "Linux tests" from td-remote-t3-bazel.yml, on the owner's Linux machine. See README.md.
 # Inputs: ref (a branch or full commit of ScriptedAlchemy/tracedecay), merge (the branch it merges into, to
 # test the result as GitHub does for a pull request, or empty), jobs (test files at once).
+mirror() { # Only branches and tags. A fork's pull request is never fetched.
+  local d=$C/git/$1.git; mkdir -p "$C/git"
+  ( flock 9; [[ -d $d ]] || git init -q --bare "$d"
+    git -C "$d" fetch -q --prune "https://github.com/ScriptedAlchemy/$1.git" '+refs/heads/*:refs/heads/*' ) 9> "$C/git/$1.lock"
+}
+tree() { git clone -q --no-checkout "$C/git/$1.git" "$3"; git -C "$3" checkout -q --detach "$2"; }
+fetch_node() {
+  local d=$TOOLS/node-$1 f=node-v$1-linux-x64.tar.xz; [[ -x $d/bin/node ]] && return
+  local t; t=$(mktemp -d "$W/temp/node.XXXX"); cd "$t"
+  curl -fsSLO "https://nodejs.org/dist/v$1/$f"; curl -fsSL "https://nodejs.org/dist/v$1/SHASUMS256.txt" | grep "  $f\$" | sha256sum -c -
+  mkdir x; tar -xJf "$f" -C x --strip-components=1; mv -T x "$d" 2>/dev/null || [[ -x $d/bin/node ]]
+}
+fetch_pnpm() { exec 9> "$TOOLS/lock"; flock 9; [[ -x $TOOLS/pnpm-$1/node_modules/.bin/pnpm ]] || npm install --prefix "$TOOLS/pnpm-$1" --no-audit --no-fund "pnpm@$1"; }
+fetch_bazelisk() {
+  [[ -x $TOOLS/bin/bazel ]] && return
+  curl -fsSL -o "$W/temp/bazelisk" https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-amd64
+  echo "37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1  $W/temp/bazelisk" | sha256sum -c -
+  chmod 755 "$W/temp/bazelisk"; mv "$W/temp/bazelisk" "$TOOLS/bin/bazel"
+}
+
+# Other TraceDecay jobs source these cache helpers from the trusted master revision.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+
 if [[ -z ${T3_CLEAN:-} ]]; then
   exec env -i T3_CLEAN=1 HOME="$HOME" USER="$(id -un)" LANG=C.UTF-8 CI=true PATH=/usr/local/bin:/usr/bin:/bin \
     ref="${ref:-master}" merge="${merge:-}" jobs="${jobs:-24}" JOB_ID="${JOB_ID:-manual}" bash "$0"
@@ -22,26 +45,6 @@ step() {
   set +e; (set -e; "$@") > "$W/temp/log.$n" 2>&1; code=$?; set -e
   if [[ $code == 0 ]]; then echo "$((SECONDS - s)) s  $n"; return; fi
   echo "FAILED after $((SECONDS - s)) s  $n"; tail -n 80 "$W/temp/log.$n"; exit 1
-}
-
-mirror() { # Only branches and tags. A fork's pull request is never fetched.
-  local d=$C/git/$1.git; mkdir -p "$C/git"
-  ( flock 9; [[ -d $d ]] || git init -q --bare "$d"
-    git -C "$d" fetch -q --prune "https://github.com/ScriptedAlchemy/$1.git" '+refs/heads/*:refs/heads/*' ) 9> "$C/git/$1.lock"
-}
-tree() { git clone -q --no-checkout "$C/git/$1.git" "$3"; git -C "$3" checkout -q --detach "$2"; }
-fetch_node() {
-  local d=$TOOLS/node-$1 f=node-v$1-linux-x64.tar.xz; [[ -x $d/bin/node ]] && return
-  local t; t=$(mktemp -d "$W/temp/node.XXXX"); cd "$t"
-  curl -fsSLO "https://nodejs.org/dist/v$1/$f"; curl -fsSL "https://nodejs.org/dist/v$1/SHASUMS256.txt" | grep "  $f\$" | sha256sum -c -
-  mkdir x; tar -xJf "$f" -C x --strip-components=1; mv -T x "$d" 2>/dev/null || [[ -x $d/bin/node ]]
-}
-fetch_pnpm() { exec 9> "$TOOLS/lock"; flock 9; [[ -x $TOOLS/pnpm-$1/node_modules/.bin/pnpm ]] || npm install --prefix "$TOOLS/pnpm-$1" --no-audit --no-fund "pnpm@$1"; }
-fetch_bazelisk() {
-  [[ -x $TOOLS/bin/bazel ]] && return
-  curl -fsSL -o "$W/temp/bazelisk" https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-amd64
-  echo "37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1  $W/temp/bazelisk" | sha256sum -c -
-  chmod 755 "$W/temp/bazelisk"; mv "$W/temp/bazelisk" "$TOOLS/bin/bazel"
 }
 
 mirrors() { mirror tracedecay & local a=$!; mirror t3code & local b=$!; mirror t3-plugins & local c=$!; wait $a && wait $b && wait $c; }

@@ -20,7 +20,7 @@ MAC_STATUS = "xyOps / Mac tests"
 
 
 def pull(number, sha, user=bridge.OWNER_ID, repository=TRACEDECAY, base="master"):
-    return {"number": number, "user": {"id": user}, "base": {"ref": base},
+    return {"number": number, "user": {"id": user}, "base": {"ref": base, "sha": "base-sha"},
             "head": {"sha": sha, "repo": repository and {"full_name": repository}}}
 
 
@@ -33,6 +33,7 @@ class Services:
         self.unavailable_events = set()
         self.t3_pulls = []
         self.reported = []
+        self.files = {}
 
     def github(self, repository, path, **fields):
         if repository in self.unavailable_repos:
@@ -43,6 +44,8 @@ class Services:
             self.statuses.append((path[9:], fields["state"]))
             self.reported.append((repository, path[9:], fields["context"], fields["state"]))
             return {}
+        if "/files?" in path:
+            return self.files.get(int(path.split("/")[1]), [])
         if repository == T3CODE:
             return self.t3_pulls if path.startswith("pulls") else {"sha": "t3-main"}
         return self.pulls if path.startswith("pulls") else {"sha": self.master}
@@ -65,6 +68,7 @@ class Services:
 class BridgeTests(unittest.TestCase):
     def setUp(self):
         self.services = Services()
+        bridge.pull_paths.cache_clear()
         for name, replacement in (("github", self.services.github), ("xyops", self.services.xyops),
                                   ("print", lambda *_, **__: None)):
             override = patch.object(bridge, name, replacement, create=True)
@@ -106,6 +110,17 @@ class BridgeTests(unittest.TestCase):
         ]
         self.turn()
         self.assertEqual(self.running(), ["m1", "own"])
+
+    def test_path_filtered_events_only_start_eligible_pull_requests(self):
+        self.services.pulls = [pull(1, "plugin"), pull(2, "irrelevant"), pull(3, "fork", repository="fork/tracedecay")]
+        self.services.files = {
+            1: [{"filename": "docs/note.md", "previous_filename": "plugin/old.json"}],
+            2: [{"filename": "plugins/note.md"}],
+            3: [{"filename": "plugin/new.json"}],
+        }
+        self.turn()
+        filtered = [job for job in self.services.jobs.values() if job["event"] == "tdpluginvalidation"]
+        self.assertEqual([job["params"] for job in filtered], [{"ref": "plugin", "merge": "master"}])
 
     def test_a_push_stops_the_older_job_and_starts_one(self):
         self.services.pulls = [pull(1, "a")]
