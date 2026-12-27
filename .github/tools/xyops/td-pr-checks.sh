@@ -55,15 +55,43 @@ node_tools() {
   export PATH="$TOOLS/pnpm-$pnpm_version/node_modules/.bin:$PATH"
 }
 
+# Lease a warm Bazel output base, so a job does not clone and extract every external
+# repository again. Each base serves one job at a time and starts over weekly or when
+# the disk runs low. A job that finds none free uses an empty one. Fd 8 is the lease;
+# Bazel's server must not inherit it, or a killed job would keep its base.
+warm_bazel_base() {
+  local pool=$1 size=$2 fallback=$3 bases=$HOME/cache/bazel-bases n base free
+  mkdir -p "$bases"
+  for ((n = 1; n <= size; n++)); do
+    base=$bases/$pool-$n
+    exec 8>"$base.lock"
+    if flock -n 8; then
+      free=$(df --output=avail -BG "$bases" | tail -1 | tr -dc 0-9)
+      if [[ -n $(find "$base.created" -mtime +6 2>/dev/null) ]] || ((free < 100)); then
+        chmod -R u+w "$base" 2>/dev/null || true
+        rm -rf -- "$base" "$base.created"
+      fi
+      [[ -e $base.created ]] || touch "$base.created"
+      echo "Bazel output base: $pool-$n"
+      BAZEL_BASE=$base
+      return
+    fi
+    exec 8>&-
+  done
+  echo "Bazel output base: new, every $pool base is in use"
+  BAZEL_BASE=$fallback
+}
+
 prepare_bazel() {
   fetch_bazelisk
   mkdir -p "$W/bin"
-  export TD_BAZELISK=$TOOLS/bin/bazel TD_BAZEL_CACHE=$C TD_BAZEL_OUTPUT=$W/bazel
+  warm_bazel_base "check-$mode" 1 "$W/bazel"
+  export TD_BAZELISK=$TOOLS/bin/bazel TD_BAZEL_CACHE=$C TD_BAZEL_OUTPUT=$BAZEL_BASE
   cat > "$W/bin/bazel" <<'BAZEL'
 #!/bin/bash
 exec "$TD_BAZELISK" --batch --output_user_root="$TD_BAZEL_CACHE/bazel" --output_base="$TD_BAZEL_OUTPUT" "$@" \
   --disk_cache="$TD_BAZEL_CACHE/bazel-disk" --experimental_disk_cache_gc_max_size=30G \
-  --repository_cache="$TD_BAZEL_CACHE/bazel-repo"
+  --repository_cache="$TD_BAZEL_CACHE/bazel-repo" 8>&-
 BAZEL
   chmod +x "$W/bin/bazel"
   export PATH="$W/bin:$PATH"

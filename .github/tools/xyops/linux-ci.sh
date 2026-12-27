@@ -7,7 +7,7 @@ tools=$HOME/tools
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/tdlinuxci.XXXXXXXX")
 cleanup() {
   if [[ -n ${BAZEL_OUTPUT_BASE:-} ]]; then
-    bazel --output_base="$BAZEL_OUTPUT_BASE" shutdown >/dev/null 2>&1 || true
+    bazel --output_base="$BAZEL_OUTPUT_BASE" shutdown >/dev/null 2>&1 8>&- || true
   fi
   chmod -R u+w "$scratch"
   rm -rf -- "$scratch"
@@ -110,7 +110,40 @@ export PATH=$scratch/bin:$PATH
 mkdir -p /tmp/zig-cache
 test -w /tmp/zig-cache
 
-export BAZEL_OUTPUT_BASE=$scratch/bazel-output
+# Lease a warm Bazel output base, so a job does not clone and extract every external
+# repository again. Each base serves one job at a time and starts over weekly or when
+# the disk runs low. A job that finds none free uses an empty one. Fd 8 is the lease;
+# Bazel's server must not inherit it, or a killed job would keep its base.
+warm_bazel_base() {
+  local pool=$1 size=$2 fallback=$3 bases=$HOME/cache/bazel-bases n base free
+  mkdir -p "$bases"
+  for ((n = 1; n <= size; n++)); do
+    base=$bases/$pool-$n
+    exec 8>"$base.lock"
+    if flock -n 8; then
+      free=$(df --output=avail -BG "$bases" | tail -1 | tr -dc 0-9)
+      if [[ -n $(find "$base.created" -mtime +6 2>/dev/null) ]] || ((free < 100)); then
+        chmod -R u+w "$base" 2>/dev/null || true
+        rm -rf -- "$base" "$base.created"
+      fi
+      [[ -e $base.created ]] || touch "$base.created"
+      echo "Bazel output base: $pool-$n"
+      BAZEL_BASE=$base
+      return
+    fi
+    exec 8>&-
+  done
+  echo "Bazel output base: new, every $pool base is in use"
+  BAZEL_BASE=$fallback
+}
+
+# Pull requests never share a base with master, whose jobs publish to the shared cache.
+if [[ $EVENT_NAME == pull_request ]]; then
+  warm_bazel_base ci-pull 3 "$scratch/bazel-output"
+else
+  warm_bazel_base ci-master 1 "$scratch/bazel-output"
+fi
+export BAZEL_OUTPUT_BASE=$BAZEL_BASE
 bazel_settings=(
   --config=ci --config=rbe-linux --jobs=24 --local_resources=cpu=24
   --repository_cache="$cache/bazel-repo" --remote_download_outputs=toplevel
@@ -129,7 +162,7 @@ fi
 build() {
   local command=$1
   shift
-  bazel --output_base="$BAZEL_OUTPUT_BASE" "$command" "${bazel_settings[@]}" "$@"
+  bazel --output_base="$BAZEL_OUTPUT_BASE" --max_idle_secs=60 "$command" "${bazel_settings[@]}" "$@" 8>&-
 }
 
 failed=0
