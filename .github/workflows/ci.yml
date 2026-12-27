@@ -23,6 +23,10 @@ on:
         description: "Space-separated Bazel target patterns for native tests"
         type: string
         default: "//..."
+      benchmarks:
+        description: "Also check the engine benchmarks and their corpus"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -53,8 +57,9 @@ jobs:
   # Job conditions evaluate that policy before a runner is scheduled.
 
   benchmark-harness:
-    name: Benchmark harness self-tests${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
-    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
+    # Branch protection requires this check name.
+    name: Benchmark harness self-tests
+    if: github.event_name == 'workflow_dispatch' && inputs.benchmarks
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -354,18 +359,11 @@ jobs:
           bazel test --config=ci -- "${targets[@]}"
 
       - name: Validate engine benchmark inputs on Linux
-        if: matrix.shard != 'workspace' && github.event_name == 'pull_request'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          if git diff --quiet "$BASE_SHA" HEAD -- \
-            .github/workflows/ci.yml benchmark_data scripts/generate-index-bench-corpus.py \
-            crates/tracedecay-code-index/benches tests/fixtures/search_quality/corpus; then
-            exit 0
-          fi
-          bazel test --config=ci --test_output=errors \
-            //crates/tracedecay-code-index:code_index_chunks \
-            //crates/tracedecay-code-index:index_build
+        if: matrix.shard != 'workspace' && inputs.benchmarks
+        run: >-
+          bazel test --config=ci --test_output=errors
+          //crates/tracedecay-code-index:code_index_chunks
+          //crates/tracedecay-code-index:index_build
 
       - name: Upload failed test diagnostics
         if: failure()

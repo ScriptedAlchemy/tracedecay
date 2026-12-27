@@ -355,8 +355,8 @@ a remote web client receives. The client needs no native engine.
 Each test runs on one system. The macOS job has the GPU, so it runs every test
 that draws the 3D world: `tests/graphics.txt`, project travel, the village and
 the workshop, by keyboard and touch. The **Linux tests** jobs run everything
-else, performance included. Only checks of a target's own files repeat: the
-engine contract, the package, both runtimes and an installed host. Run a Linux
+else. They measure performance only in a run started by hand with `benchmarks`
+checked. Only checks of a target's own files repeat: the engine contract, the package, both runtimes and an installed host. Run a Linux
 part locally with `linux-suite.sh <native|host|evidence|installed|overhead>...`,
 and set `TEST_JOBS` to run several files at once. Both live in
 `.github/tools/remote-canary`.

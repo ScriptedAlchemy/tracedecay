@@ -269,7 +269,12 @@ class RepositoryWorkflowPolicyTests(unittest.TestCase):
             "dashboard": "Dashboard",
             "shipped-result": "Shipped CLI build (x86_64-linux)",
         }
-        for key, name in {**conditional, "macos-test": "Test macOS", "windows-test": "Test Windows"}.items():
+        manual = {
+            "benchmark-harness": "Benchmark harness self-tests",
+            "macos-test": "Test macOS",
+            "windows-test": "Test Windows",
+        }
+        for key, name in {**conditional, **manual}.items():
             self.assertEqual(jobs[key]["name"], name)
         gate = jobs["feature-gates"]
         self.assertIn("github.event.label.name", gate["name"])

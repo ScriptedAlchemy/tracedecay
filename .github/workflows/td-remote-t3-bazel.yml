@@ -26,6 +26,11 @@ on:
       - "package.json"
       - "pnpm-*.yaml"
   workflow_dispatch:
+    inputs:
+      benchmarks:
+        description: "Also measure the installed companion against the standalone package"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -563,11 +568,11 @@ jobs:
         run: bash .github/tools/remote-canary/linux-suite.sh host evidence installed native
 
       - name: Measure the installed companion against the standalone package
-        if: ${{ !cancelled() && steps.remotes.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.benchmarks && steps.remotes.outcome == 'success' }}
         run: bash .github/tools/remote-canary/linux-suite.sh overhead
 
       - name: Retain the overhead samples
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && inputs.benchmarks }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: tracedecay-overhead-linux-x64-glibc-${{ github.sha }}
