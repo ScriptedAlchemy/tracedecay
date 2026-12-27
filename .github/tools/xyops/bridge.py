@@ -25,6 +25,7 @@ REPOSITORIES = {
     "ScriptedAlchemy/tracedecay": {
         "branch": "master",
         "status_dispatch": "tracedecay-xyops-result",
+        "relay_status": "TraceDecay CI",
         "events": {
             "t3linux": {"status": "xyOps / T3 Linux tests", "required": False},
             "tdhermeticevals": {
@@ -303,7 +304,16 @@ def xyops(call: str, body: dict | None = None) -> dict:
     return answer
 
 
-def report(repository: str, status: str, job: dict, state: str, description: str) -> None:
+def relayed(repository: str, sha: str) -> bool:
+    """Whether GitHub Actions already published a combined result for this commit."""
+    context = REPOSITORIES[repository].get("relay_status")
+    if context is None:
+        return False
+    statuses = github(repository, f"commits/{sha}/status?per_page=100")["statuses"]
+    return any(status["context"] == context for status in statuses)
+
+
+def report(repository: str, status: str, job: dict, state: str, description: str, *, relay: bool = True) -> None:
     if "scope" in job and job["target"].startswith("#"):
         status = f"{status} ({job['target']}, {job['scope']})"
     github(
@@ -312,7 +322,7 @@ def report(repository: str, status: str, job: dict, state: str, description: str
     )
     config = REPOSITORIES[repository]
     dispatch = config.get("status_dispatch")
-    if dispatch and job["target"].startswith("#") and config["events"][job["event"]]["required"]:
+    if relay and dispatch and job["target"].startswith("#") and config["events"][job["event"]]["required"]:
         github(repository, "dispatches", event_type=dispatch, **{"client_payload[sha]": job["sha"]})
 
 
@@ -326,6 +336,10 @@ def settle(repository: str, status: str, job: dict) -> None:
         if job.get("pending_reported") is False:
             report(repository, status, job, "pending", "Waiting or running on the owner's machines")
             job["pending_reported"] = True
+        return
+    if result.get("code") == "abort" and "queue is maxed out" in (result.get("description") or ""):
+        # The queue was full, so nothing ran. The commit is still waiting, and the next turn asks again.
+        job.update(done=True, stopped=True, refused=True)
         return
     minutes = f"{round((result.get('elapsed') or 0) / 60)} min"
     if result.get("code") == 0:
@@ -386,7 +400,8 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
         job.update(done=True, stopped=True)
         save()
         if job["sha"] not in {target.sha for target in targets.values()}:
-            report(repository, status, job, "error", "Stopped: a newer commit replaced this one, or the pull request closed")
+            report(repository, status, job, "error", "Stopped: a newer commit replaced this one, or the pull request closed",
+                   relay=False)
 
     def launch(target: str) -> None:
         requested = targets[target]
@@ -404,10 +419,23 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
         job = {"id": job_id, "event": event, "target": target, "sha": sha, "done": False, "pending_reported": False}
         if metadata:
             job.update(scope=requested.scope(), draft=requested.draft)
+        earlier = any(old["event"] == event and old["sha"] == sha for old in jobs.values())
+        request = ("event", "target", "sha", "scope")
+        refused = next((key for key, old in jobs.items() if old.get("refused")
+                        and all(old.get(name) == job.get(name) for name in request)), None)
+        if refused:
+            # Its pending status still stands. Repeating it every turn would reach
+            # GitHub's limit of 1000 statuses for one commit and context.
+            job["pending_reported"] = jobs.pop(refused)["pending_reported"]
         jobs[job_id] = job
         save()
         print(f"{repository} {event} {target} {sha[:10]} started {job_id}", flush=True)
-        report(repository, status, job, "pending", "Waiting or running on the owner's machines")
+        if job["pending_reported"]:
+            return
+        # A missing combined result blocks a merge as well as a pending one. Only an
+        # earlier result for this commit has to be replaced.
+        relay = event_config["required"] and (earlier or relayed(repository, sha))
+        report(repository, status, job, "pending", "Waiting or running on the owner's machines", relay=relay)
         job["pending_reported"] = True
         save()
 

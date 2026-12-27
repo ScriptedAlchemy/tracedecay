@@ -36,6 +36,7 @@ class Services:
         self.reported = []
         self.files = {}
         self.dispatched = []
+        self.combined = {}
 
     def github(self, repository, path, **fields):
         if repository in self.unavailable_repos:
@@ -49,6 +50,8 @@ class Services:
             self.statuses.append((path[9:], fields["state"]))
             self.reported.append((repository, path[9:], fields["context"], fields["state"]))
             return {}
+        if "/status?" in path:
+            return {"statuses": self.combined.get(path.split("/")[1], [])}
         if "/files?" in path:
             return self.files.get(int(path.split("/")[1]), [])
         if repository == T3CODE:
@@ -336,6 +339,70 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.services.dispatched[-1], (TRACEDECAY, {
             "event_type": "tracedecay-xyops-result", "client_payload[sha]": "a",
         }))
+
+    def use_relay(self):
+        event = {"status": "Linux", "required": True, "pull_metadata": True}
+        override = patch.object(bridge, "REPOSITORIES", {
+            TRACEDECAY: {"branch": "master", "status_dispatch": "tracedecay-xyops-result",
+                         "relay_status": "TraceDecay CI", "events": {"tdlinuxci": event}},
+        })
+        override.start()
+        self.addCleanup(override.stop)
+
+    def test_a_first_pending_status_does_not_run_the_relay_but_the_result_does(self):
+        self.use_relay()
+        self.services.pulls = [pull(1, "a")]
+        self.turn()
+        self.assertIn(("a", "pending"), self.services.statuses)
+        self.assertEqual(self.services.dispatched, [])
+        self.services.jobs["j2"].update(final=True, code=1)
+        self.turn()
+        self.assertEqual([fields["client_payload[sha]"] for _, fields in self.services.dispatched], ["a"])
+
+    def test_a_new_run_replaces_an_earlier_combined_result(self):
+        self.use_relay()
+        self.services.combined = {"a": [{"context": "TraceDecay CI", "state": "success"}]}
+        self.services.pulls = [pull(1, "a"), pull(2, "b")]
+        self.turn()
+        self.assertEqual([fields["client_payload[sha]"] for _, fields in self.services.dispatched], ["a"])
+        # The same commit now targets another branch. Its earlier job is on record.
+        self.services.jobs["j3"].update(final=True, code=0)
+        self.turn()
+        self.services.pulls = [pull(1, "a"), pull(2, "b", base="stack")]
+        self.turn()
+        self.assertEqual([fields["client_payload[sha]"] for _, fields in self.services.dispatched], ["a", "b", "b"])
+
+    def test_a_replaced_commit_does_not_run_the_relay(self):
+        self.use_relay()
+        self.services.pulls = [pull(1, "a")]
+        self.turn()
+        self.services.pulls = [pull(1, "b")]
+        self.turn()
+        self.assertIn(("a", "error"), self.services.statuses)
+        self.assertEqual(self.services.dispatched, [])
+
+    def test_a_full_queue_leaves_the_commit_pending_and_asks_again(self):
+        self.use_relay()
+        self.services.pulls = [pull(1, "a")]
+        self.turn()
+        for job in ("j2", "j3", "j4"):
+            self.services.jobs[job].update(final=True, code="abort", description=(
+                "Maximum number of concurrent jobs for event has been reached, and the queue is maxed out."))
+            self.turn()
+        self.assertEqual(self.running(), ["m1", "a"])
+        self.assertEqual([state for sha, state in self.services.statuses if sha == "a"], ["pending"])
+        self.assertEqual(len(json.loads(self.state.read_text())), 2)
+        self.services.jobs["j5"].update(final=True, code=0)
+        self.turn()
+        self.assertIn(("a", "success"), self.services.statuses)
+
+    def test_an_aborted_job_is_still_reported(self):
+        self.use_relay()
+        self.services.pulls = [pull(1, "a")]
+        self.turn()
+        self.services.jobs["j2"].update(final=True, code="abort", description="Manually aborted")
+        self.turn()
+        self.assertIn(("a", "error"), self.services.statuses)
 
 
 class GitHubTests(unittest.TestCase):
