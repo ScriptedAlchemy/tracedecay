@@ -463,3 +463,27 @@ test('an answer belongs to one project and lasts while somebody asks for it', ()
   assert.equal(heldAfter('project', kept), undefined);
   assert.equal(heldAfter('project', '')?.size, 0);
 });
+
+test('a fresh pass after eviction can revisit the same cursor without inheriting a saved status', async () => {
+  const { result, calls } = await run([
+    page({ state: 'updating', threads: [thread('old')], next: cursor(1, 'a'), ...held('a', 1) }),
+    page({ revision: 2, threads: [thread('new')], next: cursor(2, 'a'), ...held('b', 1, { restarted: true }) }),
+    page({ revision: 2, threads: [thread('last')], ...held('c', 2) }),
+  ], { held: heldRoster() });
+  assert.ok(result.status === 'complete');
+  assert.deepEqual(result.threads, [thread('last'), thread('new')]);
+  assert.deepEqual(calls.map(input => input.held), ['', 'a', 'b']);
+  assert.equal(result.pages, 2);
+});
+
+test('repeated evictions with changing first pages still end the read', async () => {
+  const { result, calls } = await run([
+    ...Array.from({ length: 12 }, (_, i) => page({
+      revision: i + 1, next: cursor(i + 1, String(i)), threads: [thread(String(i))],
+      ...held(String(i), 1, { restarted: i > 0 }),
+    })),
+    denied(),
+  ], { held: heldRoster(), maxAttempts: 3 });
+  assert.ok(result.status === 'failed' && result.kind === 'conflict' && result.retryable);
+  assert.ok(calls.length <= 4);
+});
