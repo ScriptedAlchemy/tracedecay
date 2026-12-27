@@ -161,13 +161,13 @@ async function reviewedCandidate(directory, trustedPin) {
   const variants = await pinnedVariants({ directory: root, pin: trustedPin });
   const { releaseId } = variants[0].release;
   if (evidence.format !== 1 || !matches(releaseId, releasePattern) || evidence.releaseId !== releaseId
-    || !same(variants.map(targetKey), releaseTargets(releaseId)))
+    || !same(variants.map(targetKey), releaseTargets(releaseId, trustedPin)))
     throw new Error('The reviewed candidate has an unexpected release ID or target inventory.');
   const source = checkedSource(evidence.source);
   const runtimes = checkedRuntimes(evidence.runtimes);
   const { targets } = evidence;
   if (!Array.isArray(targets) || targets.length !== variants.length)
-    throw new Error(`Expected one qualified record for each of ${releaseTargets(releaseId).join(', ')}.`);
+    throw new Error(`Expected one qualified record for each of ${releaseTargets(releaseId, trustedPin).join(', ')}.`);
   variants.forEach((variant, index) => requireQualifiedTarget(variant, targets[index], source, runtimes));
   const assets = await fileInventory(root);
   const companion = assets.find(file => file.path === companionName);
