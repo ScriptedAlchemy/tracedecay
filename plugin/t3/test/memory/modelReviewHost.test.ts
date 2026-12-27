@@ -908,8 +908,16 @@ test('pending review can be cancelled across ' + (priorStore ? 'installed downgr
     yield* (yield* EffectOutboxV2).reconcileAfterProcessLoss;
     const { read, write } = yield* client;
     assert.equal((yield* write('queue', 'decision-review', 'request-review', input)).replayed, true);
-    // Only the current release queues a storage-only settlement job with Stop.
-    assert.equal(yield* drain, priorStore ? 0 : 1);
+    // Some earlier readers already queued a storage-only job on Stop.
+    // Count what survived the restart before draining, and forbid any send.
+    const sql = yield* SqlClient;
+    const pending = yield* sql`SELECT 1 FROM orchestration_v2_effect_outbox
+      WHERE effect_type = 'plugin.task' AND status = 'pending'
+        AND json_extract(payload_json, '$.domainId') = 'decision-review'`;
+    if (!priorStore) assert.equal(pending.length, 1);
+    assert.ok(pending.length <= 1);
+    assert.equal(yield* drain, pending.length);
+    assert.equal(yield* drain, 0);
     assert.deepEqual(yield* read('model-review', binding), cancelled);
     yield* noDispatch;
   }), services);
