@@ -134,10 +134,11 @@ const decodeSettings = Schema.decodeUnknownOption(SettingsRecord);
 const maxPages = 256;
 
 /** Automatic recall is off until someone turns it on, and stays off if the record cannot be read. */
-export const readRecallSetting = Effect.fn('TraceDecay.readRecallSetting')(function* () {
-  const { record } = yield* (yield* FeatureProjectStorage).read(collectionId, settingsKey);
-  return Option.exists(decodeSettings(record?.value), ({ recall }) => recall);
+const readSettings = Effect.fn('TraceDecay.readFactSettings')(function* () {
+  const { revision, record } = yield* (yield* FeatureProjectStorage).read(collectionId, settingsKey);
+  return { revision, recall: Option.exists(decodeSettings(record?.value), ({ recall }) => recall) };
 });
+export const readRecallSetting = () => Effect.map(readSettings(), ({ recall }) => recall);
 
 /** Every fact at one collection revision, newest first. T3 refuses a page from any other revision. */
 export const loadFacts = Effect.fn('TraceDecay.loadFacts')(function* () {
@@ -225,13 +226,20 @@ const checkCitations = Effect.fn('TraceDecay.checkCitations')(function* (citatio
 });
 
 export const memorySearch = implementFeatureOperation(searchMemory, Effect.fn('TraceDecay.memorySearch')(
-  function* ({ query, id, superseded = false, offset = 0, limit = 8 }) {
+  function* ({ query, id, superseded = false, offset = 0, limit = 8, knownRevision }) {
     const { scope } = yield* FeatureInvocation;
     const service = yield* FeatureServiceInvocation;
     const evidence = yield* FeatureEvidence;
     const before = yield* evidence.readWorkspace;
     if (service.scope.type !== 'thread' || !sameScope(scope, service.scope) || !activeWorkspace(before, scope))
       return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
+
+    // An open panel asks every few seconds. One keyed read says whether there is anything new to load.
+    if (knownRevision !== undefined) {
+      const { revision, recall } = yield* readSettings();
+      if (revision === knownRevision) return { unchanged: true as const, memoryRevision: revision, recall,
+        unreadable: 0, coverage: 'partial' as const, next: null, items: [] };
+    }
 
     const memory = yield* loadFacts();
     const decided = yield* scan(undefined, undefined);

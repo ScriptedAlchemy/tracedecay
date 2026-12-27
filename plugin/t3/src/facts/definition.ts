@@ -106,8 +106,11 @@ export const searchMemory = defineFeatureOperation({
     query: Schema.optionalKey(DecisionQuery), id: Schema.optionalKey(FactId),
     superseded: Schema.optionalKey(Schema.Boolean), offset: Schema.optionalKey(count),
     limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxResults }))),
+    /** The `memoryRevision` the caller holds. While it is current, the answer is `unchanged` and nothing is searched. */
+    knownRevision: Schema.optionalKey(revision),
   }),
   output: Schema.Struct({
+    unchanged: Schema.optionalKey(Schema.Literal(true)),
     memoryRevision: revision, recall: Schema.Boolean, coverage: Schema.Literals(['complete', 'partial']),
     /** Records this release cannot read. They are left alone. */
     unreadable: count, next: Schema.NullOr(count),

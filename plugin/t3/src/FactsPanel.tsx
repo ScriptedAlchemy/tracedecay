@@ -68,7 +68,7 @@ function Details({ scope }: { scope: Scope }) {
   const follow = useEffectEvent(async () => {
     if (!answer || locked || reading.current || document.visibilityState !== 'visible') return;
     const editing = draft.fact;
-    const latest = await read(editing ? { id: editing.id } : { limit: 1 }, true);
+    const latest = await read({ knownRevision: answer.memoryRevision, ...(editing ? { id: editing.id } : { limit: 1 }) }, true);
     if (!latest || latest.memoryRevision === answer.memoryRevision) return;
     if (editing) {
       const [current] = latest.items;

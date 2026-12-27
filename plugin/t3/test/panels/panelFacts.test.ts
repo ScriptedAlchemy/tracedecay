@@ -16,13 +16,14 @@ type Memory = {
   receipts: Map<string, boolean>;
   lose: boolean;
   refuse: boolean;
+  unchanged: number;
   facts: Fact[];
 };
 
 type Client = {
   availability?: (identity: unknown, operation: Operation) => { available: boolean };
   commandAvailability?: (identity: unknown, domain: string, command: Operation) => { available: boolean };
-  invoke: (identity: unknown, operation: Operation, input: { id?: string; query?: string }, options: { scope: Scope }) => Promise<unknown>;
+  invoke: (identity: unknown, operation: Operation, input: { id?: string; query?: string; knownRevision?: number }, options: { scope: Scope }) => Promise<unknown>;
   command?: (identity: unknown, domain: string, command: Operation, input: FactCommand, options: { commandId: string; scope: Scope }) => Promise<unknown>;
 };
 declare const window: Window & {
@@ -42,7 +43,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted panel adds, finds, edits and forgets 
       const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
       const long = 'Long fact '.repeat(100).trim();
       const citation = { type: 'message', threadId: 'other', messageId: 'm', quote: 'quoted words', state: 'other-thread' };
-      const state: Memory = window.memory = { revision: 1, recall: false, commands: [], receipts: new Map(), lose: false, refuse: false,
+      const state: Memory = window.memory = { revision: 1, recall: false, commands: [], receipts: new Map(), lose: false, refuse: false, unchanged: 0,
         facts: [{ id: 'a'.repeat(20), kind: 'note', tags: ['old'], statement: long, citations: [citation], revision: 1 }] };
       const show = (fact: Fact, full: boolean) => ({ type: 'fact', id: fact.id, kind: fact.kind, tags: fact.tags, supersededBy: null,
         feedback: { helpful: 0, unhelpful: 0, irrelevant: 0 }, text: full ? fact.statement : fact.statement.slice(0, 600),
@@ -76,6 +77,10 @@ test.skipIf(!process.env.T3_ROOT)('emitted panel adds, finds, edits and forgets 
           if (operation.localId === 'squad')
             return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
           if (operation.localId !== 'memory-search') return { ok: false, code: 'unavailable', retryable: false };
+          if (input.knownRevision === state.revision) {
+            state.unchanged++;
+            return { ok: true, value: { unchanged: true, memoryRevision: state.revision, recall: state.recall, coverage: 'partial', unreadable: 0, next: null, items: [] } };
+          }
           const facts = state.facts.filter(fact => input.id ? fact.id === input.id : fact.statement.includes(input.query ?? ''));
           const decision = { type: 'decision', text: 'A file decision', truncated: false, revision: 1, threadId: 'thread',
             savedAt: '2026-12-12T00:00:00Z', citations: [{ type: 'file', path: 'src/lib.rs', worktree: 'b'.repeat(64), digest: 'c'.repeat(64), state: 'changed' }] };
@@ -167,6 +172,11 @@ test.skipIf(!process.env.T3_ROOT)('emitted panel adds, finds, edits and forgets 
     await search.click();
     await results.getByRole('button', { name: 'Edit' }).click();
     await editor.fill('Planted fact, edited');
+    // A check that finds nothing new leaves the list and the draft alone.
+    await page.evaluate(() => { window.memory.unchanged = 0; });
+    await page.waitForFunction(() => window.memory.unchanged > 0);
+    assert.equal(await results.getByText('Planted fact').count(), 1);
+    assert.equal(await editor.inputValue(), 'Planted fact, edited');
     await elsewhere();
     await page.getByText(/forgotten or superseded elsewhere/).waitFor();
     await results.getByText('Planted fact').waitFor({ state: 'detached' });
