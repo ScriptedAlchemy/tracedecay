@@ -14,6 +14,7 @@ import { installedTest } from '../installedRestart.mjs';
 import { messagesOf, model, offeredModel, readSettings, scripted, setSummaries, shown, type ScriptRequest } from '../projectSummaryFixture.mjs';
 import { reviewFixture } from '../reviewFixture.mjs';
 import { answer, exchange, question } from '../summaryExchange.mjs';
+import { taskStorage } from '../taskStorage.ts';
 
 const test = installedTest(import.meta.filename);
 
@@ -39,7 +40,8 @@ test('the summary reader refuses a newer store and recovers citations and consen
           .map(row => ({ ...row }));
       } finally { db.close(); }
     };
-    const host = await currentFixtureHost(t, projectId, root);
+    const hooks = await taskStorage('project-summaries');
+    const host = await currentFixtureHost(t, projectId, root, hooks.layer);
     const scope = { environmentId: host.environmentId, projectId, threadId: 'author' };
     const { client } = reviewFixture(host, scope);
     let requests = 0;
@@ -79,7 +81,21 @@ test('the summary reader refuses a newer store and recovers citations and consen
       const turn = exchange(scope.threadId, 1, at);
       yield* write({ events: [turn.started] });
       yield* write({ events: turn.terminal });
-      assert.equal(yield* drain, 2, 'one task chooses the messages and one sends the request');
+      // Change the collection revision after the provider replies but before its answer commits.
+      const publishing = Deferred.makeUnsafe<void>();
+      const resume = Deferred.makeUnsafe<void>();
+      hooks.beforeCommit = input => {
+        if (!input.changes.some(change => 'value' in change && change.value && typeof change.value === 'object'
+          && 'status' in change.value && change.value.status === 'published')) return;
+        hooks.beforeCommit = undefined;
+        return Deferred.succeed(publishing, undefined).pipe(Effect.andThen(Deferred.await(resume)));
+      };
+      const worker = yield* Effect.forkChild(drain);
+      yield* Deferred.await(publishing).pipe(Effect.timeout('10 seconds'));
+      yield* setSummaries(host, projectId, { enabled: true, modelSelection: yield* offeredModel(host, projectId) });
+      yield* Deferred.succeed(resume, undefined);
+      assert.equal(yield* Fiber.join(worker), 2, 'one task chooses the messages and one sends the request');
+      assert.equal(hooks.commitError, 'conflict');
       assert.equal(requests, 1);
       const { summaries: [saved] } = yield* read('project-summaries', { query: 'decisions' });
       const expanded = yield* expand(saved.id);
