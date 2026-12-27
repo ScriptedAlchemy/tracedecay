@@ -26,6 +26,7 @@ import { observeCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader, readerIdleTime } from './src/core/standaloneQuerySession.ts';
 import { physicalPath, physicalPathSync } from './src/core/checkoutRoot.ts';
 import { git } from './src/core/git.mjs';
+import { branchDistances } from './src/core/branchDistances.mjs';
 import { readFileChange, readProposal } from './src/core/fileChange.mjs';
 import { openMentions } from './src/core/mentions.mjs';
 import { capture, captureWalk, digest, extensions, impactPath, largerThanSample, logicalPath, nameScorer, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
@@ -404,9 +405,10 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   const branchOf = run('symbolic-ref', '--quiet', '--short', 'HEAD').pipe(Effect.map(s => s.trim()), noMatch);
   const refsOf = run(
     'for-each-ref',
-    '--format=%(refname)%00%(committerdate:unix)%00%(symref)' + (standalone && branches ? '%00%(objectname)' : ''),
+    '--format=%(refname)%00%(committerdate:unix)%00%(symref)%00%(objectname)',
     'refs/heads',
     'refs/remotes/origin/HEAD',
+    'refs/replace',
   );
   const treesOf = run('worktree', 'list', '--porcelain', '-z');
   const listPaths = Effect.all([
@@ -418,9 +420,12 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   ], { concurrency: sample.concurrency });
   let partial = false;
   let base = null;
-  const local = new Map();
+  let altered = shallow.trim() !== 'false';
+  const local = new Map(), commits = new Map();
   for (const line of refs.trimEnd().split('\n')) {
-    const [ref, date, target] = line.split('\0');
+    const [ref, date, target, commit] = line.split('\0');
+    commits.set(ref, commit);
+    if (ref.startsWith('refs/replace/')) altered = true;
     if (ref === 'refs/remotes/origin/HEAD' && target?.startsWith('refs/remotes/origin/')) base = target;
     if (ref.startsWith('refs/heads/')) local.set(ref.slice(11), Number(date) * 1000 || null);
   }
@@ -472,27 +477,17 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   const worktrees = visible.filter((r) => r.worktree);
   const window = branches ? visible.slice(offset, offset + 12) : worktrees.slice(0, 12);
   if (!branches && worktrees.length > window.length) partial = true;
-  const delta = new Map();
   const compare = window.flatMap((row) => (row.name && local.has(row.name) ? ['refs/heads/' + row.name] : []));
+  let distances;
   if (base && compare.length) {
-    yield* Effect.gen(function* () {
-      const oid = (yield* run('rev-parse', '--verify', base)).trim();
-      const output = yield* run('for-each-ref', '--format=%(refname)%00%(ahead-behind:' + oid + ')', ...compare);
-      for (const line of output.trimEnd().split('\n')) {
-        const [ref, distance] = line.split('\0');
-        if (!/^\d+ \d+$/.test(distance)) continue;
-        if (!compare.includes(ref)) continue;
-        const [ahead, behind] = distance.split(' ').map(Number);
-        if (ahead && behind) {
-          const common = yield* run('merge-base', oid, ref).pipe(noMatch);
-          if (!common) continue;
-        }
-        delta.set(ref.slice(11), { ahead, behind });
-      }
-    }).pipe(Effect.orElseSucceed(() => {
-      // Older Git versions lack ahead-behind. A missing comparison is not zero.
-      partial = true;
-    }));
+    // The remote's default branch is listed under the symbolic ref that names it.
+    const compared = yield* branchDistances(root, {
+      commonDirectory, altered,
+      base: commits.get(base) ?? commits.get('refs/remotes/origin/HEAD'),
+      tips: new Map(compare.map(ref => [ref, commits.get(ref)])),
+    });
+    distances = compared.distances;
+    partial ||= !compared.complete;
   }
   const tips = window.map((row) => ({
     ...row,
@@ -500,7 +495,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     primary: !!row.name && row.name === baseBranch,
     ahead: null,
     behind: null,
-    ...delta.get(row.name),
+    ...distances?.get('refs/heads/' + row.name),
   }));
   let entries = [], largest = [], revision, entrance, quarter, hills, planned;
   let pageOffset = offset;
