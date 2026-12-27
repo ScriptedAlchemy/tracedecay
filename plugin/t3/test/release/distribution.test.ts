@@ -5,11 +5,12 @@ import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'n
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test } from '@rstest/core';
+import * as Schema from 'effect/Schema';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
 import { boundedFile, buildSnapshot, companionManifest, companionName, hostTarget, installDistribution, mergeDistributions,
-  nativeTarget, pinnedVariants, publish, releaseSnapshot, selectVariant, stagingPrefix, supportedTarget, targetKey as keyForTarget } from '../../distribution.mjs';
+  nativeTarget, pinnedVariants, publish, releaseSnapshot, requireFileIndex, selectVariant, stagingPrefix, supportedTarget, targetKey as keyForTarget } from '../../distribution.mjs';
 import { packageRelease as packRelease } from '../../package.mjs';
 import { identity } from '../../src/schema.ts';
 import { elf, machO, pe, syntheticBuild } from '../syntheticTargets.mjs';
@@ -170,26 +171,27 @@ test('companion inspection checks SDK versions without activating the release', 
   await assert.rejects(inspect({ effectVersion: '9.5.4' }), /different version of T3 Code \(Effect\)/);
 });
 
-test('an installer drops only the project reads that its host does not know', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'td-companion-reads-'));
+test('a T3 host that does not share its file index refuses the release, which is never rewritten for it', async t => {
+  // T3 before the file index knew one protocol.
+  assert.throws(() => requireFileIndex(Schema.optionalKey(Schema.Literal('query-v1'))), /query-v2.*Update T3 first/);
+  requireFileIndex();
+  const directory = await mkdtemp(join(tmpdir(), 'td-companion-host-'));
   t.onTestFinished(() => rm(directory, { recursive: true, force: true }));
-  const base = traceDecayRelease('http://127.0.0.1:1/unavailable/mf-manifest.json', '/unavailable/mf-manifest.json', realResources);
-  const reads = { openPullRequests: true, projectWorktrees: true };
-  const release = { ...base, evidence: { ...base.evidence, ...reads } };
   const { napi: _, ...host } = hostTarget();
-  const bytes = canonicalArtifactJson(companionManifest([{ ...host, minNapi: 8, release, inventorySha256: 'a'.repeat(64) }]));
-  await writeFile(join(directory, companionName), bytes);
-  const input = { directory, pin: sha256(bytes) };
-  assert.ok(base.evidence);
-  const supported = 'openPullRequests' in base.evidence;
-  // Review and merge never rewrite a pinned release.
-  if (supported) assert.deepEqual((await pinnedVariants(input))[0]?.release, release);
-  else await assert.rejects(pinnedVariants(input), /openPullRequests|projectWorktrees/);
-  const [adapted] = await pinnedVariants(input, { adapt: true });
-  assert.ok(adapted);
-  assert.deepEqual(adapted.release, supported ? release : base);
-  assert.equal(adapted.inventorySha256, 'a'.repeat(64));
-  await assert.rejects(pinnedVariants({ ...input, pin: '0'.repeat(64) }, { adapt: true }), /trusted SHA-256/);
+  const shared: Pick<Resource, 'size' | 'platforms' | 'architectures' | 'maxInputBytes' | 'maxFrameBytes'> = { size: 1,
+    platforms: [host.platform as 'linux'], architectures: [host.architecture as 'x64'], maxInputBytes: 1, maxFrameBytes: 1 };
+  const read = async (protocol: string) => {
+    const release = traceDecayRelease('http://127.0.0.1:1/unavailable/mf-manifest.json', '/unavailable/mf-manifest.json', [
+      { ...shared, localId: 'engine', kind: 'node-worker', path: 'engine.mjs', sha256: '1'.repeat(64), protocol: protocol as 'query-v2' },
+      { ...shared, localId: 'addon', kind: 'data', path: 'engine.node.gz', sha256: '0'.repeat(64), gzip: { size: 1, sha256: '2'.repeat(64) } }]);
+    const bytes = canonicalArtifactJson(companionManifest([{ ...host, minNapi: 8, release, inventorySha256: 'a'.repeat(64) }]));
+    await writeFile(join(directory, companionName), bytes);
+    return { release, variants: await pinnedVariants({ directory, pin: sha256(bytes) }) };
+  };
+  const { release, variants } = await read('query-v2');
+  assert.deepEqual(variants[0]?.release, release);
+  await assert.rejects(read('query-v1'), /query-v2/);
+  await assert.rejects(read('query-v3'), /query-v2/);
 });
 
 test('a companion holds one release with distinct, explicit targets', () => {

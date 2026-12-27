@@ -8,7 +8,6 @@ import {
   projectSummaryCollection, projectSummaryDomain, projectSummaryFinalization, projectSummaryTools, readEarlierTurns, readProjectSummary,
   readProjectSummarySettings, searchProjectSummaries,
 } from './lcm/projectDefinition.ts';
-import { declaredReads } from './hostReads.ts';
 import { landCollection } from './land.ts';
 import { mapCollection } from './savedMaps.ts';
 import { comparePeerActivity, comparePeerActivityTool, readActivity, threadActivityTool } from './peerActivity.ts';
@@ -45,7 +44,7 @@ export const worker = projectWorker(typeof __TRACEDECAY_RESOURCES__ === 'undefin
 export function traceDecayRelease(nodeEntry: string, webEntry: string, resources: readonly FeatureProjectWorkerResource[] = []): FeaturePluginRelease {
   return {
     ...identity, ...featureHostCompatibility, format: 29,
-    evidence: { version: '3', openIssues: true, projectThreads: true, ...declaredReads },
+    evidence: { version: '3', openIssues: true, projectThreads: true, openPullRequests: true, projectWorktrees: true },
     projectWorkers: [projectWorker(resources), landWorker],
     projectStorage: [collection, decisions, decisionFeedbackCollection,
       decisionReviewReceiptCollection, landCollection, mapCollection, factsCollection, projectSummaryCollection],

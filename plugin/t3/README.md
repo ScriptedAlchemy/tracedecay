@@ -272,7 +272,7 @@ Use `yield* provider.models` inside a task to check eligibility before reserving
 
 Summaries are off after an installation or an update. Until you turn them on, nothing is summarized and no model is called.
 
-They need a T3 with project model lists for plugins (`FeatureServiceInvocation.generationModels`), project commands and handoff summaries. An older T3 either refuses this release and keeps the installed one, or shows that summaries need a newer T3.
+They need a T3 with project model lists for plugins (`FeatureServiceInvocation.generationModels`), project commands and handoff summaries. A T3 without them, or without the [file index](DISTRIBUTION.md#the-t3-that-a-release-needs) that TraceDecay reads, refuses this release.
 
 Open **Settings → Plugins → TraceDecay → Conversation summaries** and select one project at the top of Settings. Choose a model from T3’s list and a limit for requests per hour, then select **Turn on summaries**. Your provider settings determine whether requests use subscription quota or incur API charges. There is no default model, and no other model is used in its place. T3 also has its own switch and daily limit for a plugin’s model calls, under **Model use** on the same page. That switch must be on too. It applies to all projects: select **All projects** at the top of Settings, turn on **Background model calls**, then select your project again. T3 does not tell TraceDecay whether the switch is on, so the summary settings show only your choice for the project and, after a stop, why it stopped at that time. If summaries stopped, select **Try again** afterwards.
 

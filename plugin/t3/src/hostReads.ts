@@ -1,5 +1,4 @@
 import type { PluginOperationJson } from '@t3tools/contracts';
-import { FeatureEvidenceDeclaration } from '@t3tools/plugin-api/feature-evidence';
 import type { FeatureServiceError } from '@t3tools/plugin-api/feature-services';
 import type * as Effect from 'effect/Effect';
 
@@ -35,7 +34,3 @@ export interface HostReads {
     readonly observedAt: string | null;
   }, FeatureServiceError>;
 }
-
-/** A host refuses a whole release that declares a read it does not know, so ask its SDK first. */
-export const declaredReads = 'openPullRequests' in FeatureEvidenceDeclaration.fields
-  ? { openPullRequests: true, projectWorktrees: true } as const : {};
