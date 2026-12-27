@@ -1,0 +1,110 @@
+#!/bin/bash
+# TraceDecay's "Linux tests" from td-remote-t3-bazel.yml, on the owner's Linux machine. See README.md.
+# Inputs: ref (a branch or full commit of ScriptedAlchemy/tracedecay), merge (a branch to merge into it
+# first, as GitHub does for a pull request, or empty), jobs (test files at once).
+if [[ -z ${T3_CLEAN:-} ]]; then
+  exec env -i T3_CLEAN=1 HOME="$HOME" USER="$(id -un)" LANG=C.UTF-8 CI=true PATH=/usr/local/bin:/usr/bin:/bin \
+    ref="${ref:-master}" merge="${merge:-}" jobs="${jobs:-24}" JOB_ID="${JOB_ID:-manual}" bash "$0"
+fi
+set -euo pipefail
+[[ $ref =~ ^[A-Za-z0-9._/-]+$ && $ref != -* && $ref != *..* && $jobs =~ ^[1-9][0-9]?$ && $merge =~ ^[A-Za-z0-9._/-]*$ ]] || { echo "Bad ref or jobs"; exit 2; }
+C=$HOME/cache; TOOLS=$HOME/tools; W=$HOME/jobs/$JOB_ID
+mkdir -p "$C/engines" "$TOOLS/bin" "$W/temp"
+cleanup() { cd /; chmod -R u+w "$W" 2>/dev/null || true; rm -rf -- "$W"; }
+trap cleanup EXIT
+began=$SECONDS
+# Each step has its own shell, so its folder stays its own and its first error stops it.
+step() {
+  local n=$1 s=$SECONDS code=0; shift
+  set +e; (set -e; "$@") > "$W/temp/log.$n" 2>&1; code=$?; set -e
+  if [[ $code == 0 ]]; then echo "$((SECONDS - s)) s  $n"; return; fi
+  echo "FAILED after $((SECONDS - s)) s  $n"; tail -n 80 "$W/temp/log.$n"; exit 1
+}
+
+mirror() { # Only branches and tags. A fork's pull request is never fetched.
+  local d=$C/git/$1.git; mkdir -p "$C/git"
+  ( flock 9; [[ -d $d ]] || git init -q --bare "$d"
+    git -C "$d" fetch -q --prune "https://github.com/ScriptedAlchemy/$1.git" '+refs/heads/*:refs/heads/*' ) 9> "$C/git/$1.lock"
+}
+tree() { git clone -q --no-checkout "$C/git/$1.git" "$3"; git -C "$3" checkout -q --detach "$2"; }
+fetch_node() {
+  local d=$TOOLS/node-$1 f=node-v$1-linux-x64.tar.xz; [[ -x $d/bin/node ]] && return
+  local t; t=$(mktemp -d "$W/temp/node.XXXX"); cd "$t"
+  curl -fsSLO "https://nodejs.org/dist/v$1/$f"; curl -fsSL "https://nodejs.org/dist/v$1/SHASUMS256.txt" | grep "  $f\$" | sha256sum -c -
+  mkdir x; tar -xJf "$f" -C x --strip-components=1; mv -T x "$d" 2>/dev/null || [[ -x $d/bin/node ]]
+}
+fetch_pnpm() { [[ -x $TOOLS/pnpm-$1/node_modules/.bin/pnpm ]] || npm install --prefix "$TOOLS/pnpm-$1" --no-audit --no-fund "pnpm@$1"; }
+fetch_bazelisk() {
+  [[ -x $TOOLS/bin/bazel ]] && return
+  curl -fsSL -o "$W/temp/bazelisk" https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-amd64
+  echo "37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1  $W/temp/bazelisk" | sha256sum -c -
+  chmod 755 "$W/temp/bazelisk"; mv "$W/temp/bazelisk" "$TOOLS/bin/bazel"
+}
+
+mirrors() { mirror tracedecay & local a=$!; mirror t3code & local b=$!; mirror t3-plugins & local c=$!; wait $a && wait $b && wait $c; }
+step fetch-sources mirrors
+G=$C/git/tracedecay.git
+if [[ $ref =~ ^[0-9a-f]{40}$ ]]; then
+  sha=$ref; [[ -n $(git -C "$G" for-each-ref --contains "$sha" --count=1 refs/heads 2>/dev/null) ]] || { echo "$ref is on no branch of ScriptedAlchemy/tracedecay"; exit 2; }
+else sha=$(git -C "$G" rev-parse --verify -q "refs/heads/$ref^{commit}") || { echo "No branch $ref"; exit 2; }; fi
+export GITHUB_SHA=$sha GITHUB_WORKSPACE=$W/src RUNNER_TEMP=$W/temp RUNNER_OS=Linux RUNNER_ARCH=X64 TMPDIR=$W/temp/tmp
+mkdir -p "$TMPDIR"; echo "TraceDecay $sha ($ref), $jobs test files at once"
+step checkout tree tracedecay "$sha" "$W/src"; cd "$W/src"
+if [[ -n $merge ]]; then
+  with=$(git -C "$G" rev-parse --verify -q "refs/heads/$merge^{commit}") || { echo "No branch $merge"; exit 2; }
+  step "merge-$merge" git -c user.name=xyops -c user.email=xyops@localhost merge -q --no-edit "$with"
+  export GITHUB_SHA; GITHUB_SHA=$(git rev-parse HEAD)
+fi
+pin() { sed -n "s/^  $1: //p" .github/workflows/td-remote-t3-bazel.yml; }
+export T3_PIN_SHA; T3_PIN_SHA=$(pin T3_PIN_SHA)
+step checkout-t3 tree t3code "$T3_PIN_SHA" "$W/src/t3code"
+step checkout-plugins tree t3-plugins "$(pin T3_PLUGINS_PIN_SHA)" "$W/src/t3-plugins"
+export T3_ROOT=$W/src/t3code TRACEDECAY_ENGINE_ADDON=$W/src/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
+field() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["engines"]["node"] if sys.argv[2]=="node" else d["packageManager"].split("@")[1].split("+")[0])' "$1" "$2"; }
+node=$(field t3code/package.json node); td_pnpm=$(field package.json pnpm); t3_pnpm=$(field t3code/package.json pnpm)
+step node fetch_node "$node"; export PATH=$TOOLS/node-$node/bin:$TOOLS/bin:$PATH
+step pnpm fetch_pnpm "$td_pnpm"; step pnpm-t3 fetch_pnpm "$t3_pnpm"; step bazel fetch_bazelisk
+export npm_config_store_dir=$C/pnpm npm_config_cache=$C/npm BAZELISK_HOME=$C/bazelisk
+base=$PATH
+engine() { # Same command as build-engine. The key covers every input file.
+  local key; key=$(ImageOS=ubuntu-main node .github/actions/build-engine/key.mjs Linux-X64 ci); local f=$C/engines/$key.node
+  ( flock 9
+    if [[ ! -s $f ]]; then
+      bazel --output_user_root="$C/bazel" build --config=ci --jobs=32 --disk_cache="$C/bazel-disk" --repository_cache="$C/bazel-repo" //crates/tracedecay-engine-node:addon
+      cp -L "$(bazel --output_user_root="$C/bazel" info --config=ci bazel-bin)/crates/tracedecay-engine-node/tracedecay_engine_node.node" "$f.new"; mv "$f.new" "$f"
+      bazel --output_user_root="$C/bazel" clean --expunge
+    else echo "reused $key"; fi ) 9> "$C/engines/lock"
+  rm -rf bazel-bin bazel-out bazel-src bazel-testlogs; mkdir -p "$(dirname "$TRACEDECAY_ENGINE_ADDON")"; cp "$f" "$TRACEDECAY_ENGINE_ADDON"; chmod 555 "$TRACEDECAY_ENGINE_ADDON"
+  ls -t "$C/engines"/*.node | tail -n +6 | xargs -r rm -f
+}
+install_td() { PATH=$TOOLS/pnpm-$td_pnpm/node_modules/.bin:$base pnpm install --frozen-lockfile; }
+install_t3() { cd t3code; PATH=$TOOLS/pnpm-$t3_pnpm/node_modules/.bin:$base pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \
+  --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context... --filter @t3tools/desktop; }
+step coverage node .github/tools/remote-canary/check-test-coverage.mjs
+(step engine engine) & e=$!; (step install install_td) & a=$!; (step install-t3 install_t3) & b=$!
+ok=0; wait $e || ok=1; wait $a || ok=1; wait $b || ok=1; [[ $ok == 0 ]] || exit 1
+export PATH=$TOOLS/pnpm-$t3_pnpm/node_modules/.bin:$base
+target=linux-x64-glibc
+remotes() { node plugin/t3/build.mjs "$T3_ROOT" --engine --target $target --addon "$TRACEDECAY_ENGINE_ADDON" --addon-sha256 "$(sha256sum "$TRACEDECAY_ENGINE_ADDON" | cut -d' ' -f1)"; }
+step build-remotes remotes
+companion() {
+  mkdir "$RUNNER_TEMP/verified"; local d=$RUNNER_TEMP/verified/companion
+  node plugin/t3/package.mjs "$T3_ROOT" "$d" --target $target
+  local p; p=$(sha256sum "$d/federation-artifacts.json" | cut -d' ' -f1)
+  bash .github/tools/remote-canary/qualify.sh "$d" "$p" "$RUNNER_TEMP/verified"; printf '%s\n' "$p" > "$RUNNER_TEMP/verified/manifest.sha256"
+}
+step package-companion companion
+lens() { (cd t3code && node scripts/t3-api/build.ts --output "$RUNNER_TEMP/t3-api"); cd t3-plugins
+  pnpm install --frozen-lockfile --filter t3-plugins --filter @t3tools/plugin-pr-lens...; python3 ../.github/tools/remote-canary/build-pr-lens.py "$RUNNER_TEMP/t3-api"; test -s plugins/pr-lens/dist/web/mf-manifest.json; }
+step pr-lens lens; export T3_PR_LENS_DIST=$W/src/t3-plugins/plugins/pr-lens/dist/web
+browsers() { dashboard/node_modules/.bin/playwright install --only-shell chromium; "$T3_ROOT/apps/web/node_modules/.bin/playwright" install --only-shell chromium; }
+step chromium browsers
+echo "Ready after $((SECONDS - began)) s"
+s=$SECONDS; code=0
+TEST_JOBS=$jobs bash .github/tools/remote-canary/linux-suite.sh host evidence installed native > "$W/temp/suite.log" 2>&1 || code=$?
+sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$W/temp/suite.log" > "$W/temp/suite.txt"
+grep -E '^::error::|^ ?FAIL |^ *(Expected|AssertionError|TimeoutError|Error:)' "$W/temp/suite.txt" | awk '!s[$0]++' | head -60 || true
+grep -A 11 '^Slowest of' "$W/temp/suite.txt" || tail -40 "$W/temp/suite.txt"
+mkdir -p "$HOME/logs"; gzip -c "$W/temp/suite.txt" > "$HOME/logs/$JOB_ID.suite.gz"; ls -t "$HOME/logs"/*.gz | tail -n +21 | xargs -r rm -f
+echo "Tests: $([[ $code == 0 ]] && echo passed || echo FAILED) in $((SECONDS - s)) s. Whole job: $((SECONDS - began)) s."
+exit "$code"

@@ -159,6 +159,7 @@ jobs:
         run: |
           python3 scripts/test-prune-superseded-actions-caches.py
           bash tests/pr_run_cleanup_test.sh
+          python3 .github/tools/xyops/test-bridge.py
           python3 scripts/test-rust-cache-lineage.py
 
       # Packager unit tests. They do not need a release binary, so they run
