@@ -13,6 +13,7 @@ import { working, type Resident } from './residents.ts';
 import { distress } from './signals.ts';
 import { yard } from './workshops.ts';
 import { stepResident } from './residentTravel.ts';
+import { river } from './springRoutes.ts';
 import { residentStatus, residentThread } from './walkPeople.ts';
 import { lively, workScene } from './workScene.ts';
 import { workOf } from './workState.ts';
@@ -45,6 +46,9 @@ export function stationAt(gate: Gate, activity: RecordedActivity) {
   const { x, z } = stations[activity];
   return root.localToWorld(v(x, 0, z));
 }
+
+/** Holds a resident with its props at every bench of the yard and all along its round trip there. */
+export const beat = { center: v(0, 1.5, 5), radius: 5 };
 
 export function coastalResidents(parent: T.Group) {
   const mounted = new Map<string, Occupant>();
@@ -125,11 +129,26 @@ export function coastalResidents(parent: T.Group) {
     batch(links);
   }
 
+  const reach = new T.Sphere();
+  /**
+   * Whether the lens can show someone in this yard, or the canal can mirror them. It never asks where the body
+   * stands now: a round trip that is paused out of view would otherwise never come back into it.
+   */
+  function inView(yard: T.Object3D, lens: T.Frustum) {
+    yard.localToWorld(reach.center.copy(beat.center));
+    reach.radius = beat.radius * yard.scale.x;
+    if (lens.intersectsSphere(reach)) return true;
+    reach.center.y = 2 * river.water - reach.center.y;
+    return lens.intersectsSphere(reach);
+  }
+  /** Returns true while it needs another frame at once. Without a `lens`, every body counts as seen. */
   function draw(rows: readonly Resident[], gates: ReadonlyMap<string, Gate>, cast: ReadonlyMap<string, T.Vector3>,
-    chosen: string | null, affected: ReadonlySet<string>, dt: number, frozen: boolean) {
+    chosen: string | null, affected: ReadonlySet<string>, dt: number, frozen: boolean, lens?: T.Frustum) {
     if (!frozen) time += dt;
     post.tick(time);
     let animate = time < flyingUntil;
+    // Someone at work keeps everyone awake in motion, so a quiet neighbor in view needs the frames too.
+    let stirring = false, seen = false;
     // Suppress duplicate bodies only. Keep independent work, links and
     // request controls on their own actor IDs, even for an aliased thread.
     const occupied = new Set([...cast.keys()].map(id => threads.get(id)));
@@ -191,7 +210,7 @@ export function coastalResidents(parent: T.Group) {
       }
       const rig = resident.rig;
       rig.root.userData = { actorId: id, threadId: actor.threadId };
-      let stance: Stance;
+      let stance: Stance, awake = false;
       if (moment) {
         const replay = replays.get(id)!;
         const state = replay.pose(id, time);
@@ -226,7 +245,9 @@ export function coastalResidents(parent: T.Group) {
         const status = residentStatus(row), asleep = current === 'settled';
         const view = { still: frozen, yard: !!task, away: u < 1 || Math.abs(goal.step) > .01 };
         const pending = rig.scene.follow(asleep ? undefined : workOf(row), time * 1000, view);
-        animate ||= u < 1 || working(row) || pending || lively(rig.scene.kind);
+        animate ||= u < 1 || pending;
+        stirring ||= working(row) || lively(rig.scene.kind);
+        awake = !asleep;
         rig.pose(time, working(row), id === chosen, status === 'request' ? true : status === 'failed' ? 'failed' : false,
           asleep, view.away ? working(row) : rig.scene.kind === 'working');
         rig.scene.pose(time, view);
@@ -235,8 +256,9 @@ export function coastalResidents(parent: T.Group) {
       rig.root.rotation.y = stance.turn;
       rig.root.scale.setScalar(tasks[0] === 'settled' ? .74 : 1);
       stepResident(rig.root, stance.step);
+      seen ||= awake && (!lens || inView(root, lens));
     }
-    return !frozen && animate;
+    return !frozen && (animate || stirring && seen);
   }
   /** Where a thread's own body stood in the last live frame. A recorded pose is not a starting point. */
   function standing(id: string) {

@@ -49,6 +49,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
   let street: CameraPose | undefined, drawn: CameraPose | undefined;
   let transition: { from: CameraPose; start: number } | undefined;
   const target = v(), walker = v();
+  const frustum = new T.Frustum(), projection = new T.Matrix4();
   let width = 36, fit = 36, limit = Infinity, last = 0, previousTags = '';
   let full = false, dirty = true;
   const picks: Tag[] = [];
@@ -399,7 +400,9 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       const distance = gate.at.distanceTo(center);
       return distance < Math.max(19, radius) ? [{ row, distance }] : [];
     }).sort((a, b) => a.distance - b.distance).slice(0, 16).map(({ row }) => row);
-    if (residents?.draw(nearby, doors, cast, chosen, affected, dt, paused || stale)) wake();
+    // The next move of the camera draws a frame, which asks again.
+    frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    if (residents?.draw(nearby, doors, cast, chosen, affected, dt, paused || stale, frustum)) wake();
     if (active) {
       project(camera, path, nearby.length);
       canvas.dataset.span = span.toFixed(2);

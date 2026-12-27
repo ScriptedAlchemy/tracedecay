@@ -1,8 +1,9 @@
-import { Frustum, Group, Mesh, PerspectiveCamera, Scene, type Vector3 } from 'three';
+import { type Box3, Frustum, Group, InstancedMesh, Matrix4, Mesh, PerspectiveCamera, Scene, Sphere, type Vector3 } from 'three';
 import { expect, it } from 'vitest';
 import type { Operation } from '../model.ts';
 import { districtPlaces, districtRoute } from './coastalDistrict.ts';
-import { coastalResidents } from './coastalResidents.ts';
+import { stations } from './activity.ts';
+import { beat, coastalResidents } from './coastalResidents.ts';
 import { creature } from './creatures.ts';
 import { dispose, group, v } from './models.ts';
 import { residentPosts } from './residentTravel.ts';
@@ -69,8 +70,8 @@ function worker(id: string, active: Operation[] = [], path = paths[0]!, at = '20
     files: [{ id: 'edit-' + id, path, checkoutId: 'work', kind: 'file_change', status: 'completed', revision: 'tip', at }] } };
 }
 const tests: Operation = { id: 'run', actorId: 'a', kind: 'test', label: 'Running tests', status: 'running' };
-function view(from: Vector3, to: { x: number; y: number; z: number }) {
-  const camera = new PerspectiveCamera(50, 1.6, .1, 500);
+function view(from: Vector3, to: { x: number; y: number; z: number }, fov = 50) {
+  const camera = new PerspectiveCamera(fov, 1.6, .1, 500);
   camera.position.copy(from);
   camera.lookAt(to.x, to.y, to.z);
   camera.updateMatrixWorld();
@@ -166,4 +167,71 @@ it('shows work without a file at home, without a second bench, and stays out of 
   draw({ ...home([]), recorded: ['test'] });
   expect(parent.getObjectByName('work-interrupted')).toBeUndefined();
   dispose(parent);
+});
+
+it('asks for frames at home only while they can show somebody move', () => {
+  const parent = new Group(), residents = coastalResidents(parent);
+  const gates = new Map(['a', 'b'].map((id, i) => [id, { at: v(i * 30, 0, 0), facing: 0 }] as const));
+  const none = new Map<string, Vector3>();
+  const at = worker('a', [tests]), other = worker('b');
+  const quiet = { ...other, actor: { ...other.actor, status: null, quiet: true } };
+  const asleep = { ...other, actor: { ...other.actor, status: null, settled: true } };
+  const show = (rows: Resident[], lens: Frustum, dt = 5) => {
+    residents.update(rows, none, null, false, false);
+    return residents.draw(rows, gates, none, null, new Set(), dt, false, lens);
+  };
+  const here = view(v(0, 3, -9), v()), there = view(v(30, 3, -9), v(30, 0, 0)), away = view(v(0, 3, -9), v(0, 3, -99));
+  show([at, quiet], here);
+  expect(show([at, quiet], here)).toBe(true);
+  expect(show([at, quiet], away)).toBe(false);
+  // The quiet neighbor sways while the other one works, in view or not.
+  expect(show([at, quiet], there)).toBe(true);
+  show([at, asleep], there);
+  expect(show([at, asleep], there)).toBe(false);
+  // The canal shows a body that stands above the frame.
+  const water = view(v(-1.08, .5, -10), v(-1.08, -2.9, -.6), 10);
+  expect(water.intersectsSphere(new Sphere(v(-1.08, .48, -.57), beat.radius * .32))).toBe(false);
+  expect(show([at, asleep], water)).toBe(true);
+  // A walk to the next bench finishes out of view, and the pose goes on from there.
+  const typing = worker('a', [{ ...tests, kind: 'command' }]);
+  expect(show([typing, asleep], away, .1)).toBe(true);
+  expect(show([typing, asleep], away)).toBe(false);
+  const before = residents.standing('a')!;
+  expect(show([typing, asleep], here, .1)).toBe(true);
+  expect(residents.standing('a')!.distanceTo(before)).toBeLessThan(.05);
+  dispose(parent);
+});
+
+it('keeps every prop, gesture and round trip at home inside the space that counts as in view', () => {
+  const gates = new Map([['a', { at: v(), facing: 0 }]]), corner = v(), at = new Matrix4();
+  for (const kind of [...Object.keys(stations), 'subagent', 'thinking', 'reading', 'waiting', 'failed', 'interrupted', 'completed']) {
+    const parent = new Group(), residents = coastalResidents(parent), row = worker('a', [{ ...tests, kind }]);
+    if (['waiting', 'failed', 'interrupted', 'completed'].includes(kind)) Object.assign(row, { active: [], actor: { ...row.actor, status: kind } });
+    residents.update([row], new Map(), null, false, false);
+    let reach = 0;
+    // A round trip takes 13 seconds.
+    for (let i = 0; i < 30; i++) {
+      residents.draw([row], gates, new Map(), null, new Set(), .5, false);
+      const body = parent.getObjectByName('body')!.parent!, yard = body.parent!;
+      yard.updateMatrixWorld(true);
+      const local = yard.matrixWorld.clone().invert();
+      body.traverseVisible(part => {
+        if (!(part instanceof Mesh)) return;
+        part.geometry.computeBoundingBox();
+        const { min, max } = part.geometry.boundingBox as Box3;
+        for (let n = 0; n < (part instanceof InstancedMesh ? part.count : 1); n++) {
+          if (part instanceof InstancedMesh) part.getMatrixAt(n, at);
+          else at.identity();
+          at.premultiply(part.matrixWorld).premultiply(local);
+          for (let c = 0; c < 8; c++) {
+            corner.set(c & 1 ? min.x : max.x, c & 2 ? min.y : max.y, c & 4 ? min.z : max.z).applyMatrix4(at);
+            reach = Math.max(reach, corner.distanceTo(beat.center));
+          }
+        }
+      });
+    }
+    expect(reach, kind).toBeGreaterThan(1);
+    expect(reach, kind).toBeLessThan(beat.radius);
+    dispose(parent);
+  }
 });
