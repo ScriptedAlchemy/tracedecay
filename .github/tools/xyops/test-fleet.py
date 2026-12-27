@@ -257,13 +257,13 @@ class FleetTests(TestCase):
             self.snapshot(allow_secrets=True)
         self.assertIn("ordinary.txt", warning.getvalue())
 
-    def test_targets_prefer_the_idle_mac_and_leave_out_other_machines(self):
+    def test_targets_keep_the_work_laptop_for_mac_runs_and_leave_out_other_machines(self):
         workers = {
             "linux-id": {"hostname": "ubuntu-main", "groups": ["linux"]},
             fleet.MACBOOK: {"title": "MacBook Pro", "groups": ["mac"]},
             "windows-id": {"title": "MINI", "groups": ["windows"]},
         }
-        self.assertEqual(fleet.targets("any", workers), [fleet.K3X, "linux", fleet.MACBOOK])
+        self.assertEqual(fleet.targets("any", workers), ["linux", fleet.MACBOOK])
         self.assertEqual(fleet.targets("mac", workers), [fleet.K3X, fleet.MACBOOK])
         self.assertEqual(fleet.targets("UBUNTU-MAIN", workers), ["linux-id"])
         for selector in ("K3XJYYYX7H", "windows", "MINI", "unknown"):  # K3X is offline here.
