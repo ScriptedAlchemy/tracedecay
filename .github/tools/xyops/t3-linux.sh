@@ -125,7 +125,7 @@ offline_companion() {
   export T3_ROOT=$source/t3code GITHUB_WORKSPACE=$source
   unset TRACEDECAY_ENGINE_ADDON
   install_td
-  install_t3
+  (install_t3)
   node plugin/t3/build.mjs "$T3_ROOT" --prepare
   test ! -e plugin/t3/dist
   test ! -e bazel-bin
