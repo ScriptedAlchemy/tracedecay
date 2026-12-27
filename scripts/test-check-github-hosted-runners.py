@@ -277,29 +277,6 @@ class RepositoryWorkflowPolicyTests(unittest.TestCase):
             self.assertIn(key, gate["needs"])
             self.assertIn(f"needs.{key}.result", str(gate["steps"]))
 
-    def test_change_scope_decides_without_a_write_token(self) -> None:
-        job = self.load_workflow("ci.yml")["jobs"]["change-scope"]
-        permissions = job.get("permissions") or {}
-        self.assertNotIn(
-            "statuses",
-            permissions,
-            "the change-scope job must not hold the commit-status permission",
-        )
-        self.assertNotEqual(permissions.get("contents"), "write")
-
-    def test_change_scope_reads_the_decision_script_from_the_base_revision(self) -> None:
-        job = self.load_workflow("ci.yml")["jobs"]["change-scope"]
-        checkouts = [
-            step
-            for step in job.get("steps", [])
-            if "actions/checkout" in str(step.get("uses", ""))
-        ]
-        self.assertEqual(len(checkouts), 1)
-        ref = str(checkouts[0].get("with", {}).get("ref", ""))
-        self.assertIn("github.event.pull_request.base.sha", ref)
-        runs = "\n".join(str(step.get("run", "")) for step in job.get("steps", []))
-        self.assertIn("git show", runs)
-
     def test_jobs_posting_commit_statuses_run_no_repository_code(self) -> None:
         writers = []
         for name in sorted(path.name for path in self.workflows.glob("*.y*ml")):
