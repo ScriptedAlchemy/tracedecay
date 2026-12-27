@@ -18,7 +18,7 @@ import { ProjectSummaries } from './ProjectSummaries.tsx';
 import { overtaken } from './hostUi.ts';
 import { ProjectNavigation, useProjectsSettling, useProjectTravel } from './ProjectNavigation.tsx';
 import { sourceOwner, squadForProject, threadKey } from './projection.ts';
-import { readPages } from './readPages.ts';
+import { heldRoster, readPages } from './readPages.ts';
 import { createRepositorySelection, projectFolderLabel, repositoryLabels } from './repositorySelection.ts';
 import { boatChecks } from './impact.ts';
 import { identity, openIssues, openPullRequests, readSquad } from './schema.ts';
@@ -228,6 +228,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
     let scheduledAt = Infinity;
     let busy = false;
     let revision: number | undefined;
+    const held = heldRoster();
     let dirty = false;
     let updatingSince: number | undefined;
     // Whether this mount has read a current roster. Until then, saved threads are of unknown age.
@@ -260,7 +261,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
       const changed = 'Project evidence changed while loading. Reading the latest revision…';
       try {
         const outcome = await readPages({
-          signal: abort.signal, scope: squadScope,
+          signal: abort.signal, held,
           ...(revision !== undefined && { knownRevision: revision }),
           onRetry: ({ kind }) => {
             if (!abort.signal.aborted) setProgress(kind === 'conflict' ? changed : offline);

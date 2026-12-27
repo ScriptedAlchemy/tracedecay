@@ -88,9 +88,9 @@ test.skipIf(!process.env.T3_ROOT)('the host removes off-page senders after an of
         ...sender, id: 'move', type: 'thread.metadata-updated', payload: { ...sender.payload, projectId: 'second' },
       }] });
     }), host.infrastructure);
-    const { outcome, first } = await restart(before.first);
+    const { outcome } = await restart(before.first);
     assert.equal(outcome.status, 'complete');
-    assert.equal(first.value.restarted, true, 'the new worker cannot continue the pages of the last one');
+    assert.equal(outcome.attempts, 2);
     assert.deepEqual(outcome.threads.map((row: Row) => row.threadId), recipientIds);
     assert.ok(outcome.revision > before.outcome.revision);
     assert.doesNotMatch(JSON.stringify(outcome.threads), /z-sender|private/);

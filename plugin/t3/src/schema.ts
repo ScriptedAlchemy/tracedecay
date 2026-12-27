@@ -148,9 +148,6 @@ export const Checkpoint = Schema.Struct({
   })),
 });
 
-/** A full roster shows the threads on this many pages. */
-export const maxRosterPages = 32;
-
 export const identity = {
   pluginId: 'tracedecay/workspace',
   // Release Please writes the product version here. Nobody edits it by hand.
@@ -190,32 +187,27 @@ export const readSquad = defineFeatureOperation({
   localId: 'squad', version: '1', scope: 'project', access: 'read',
   input: Schema.Struct({
     cursor: Schema.optionalKey(FeatureProjectStorageCursor),
-    /** The current roster that the reader already shows. */
     knownRevision: Schema.optionalKey(Schema.Int),
-    /** The `log` of the pages that the reader holds. With it, a read continues over newer commits. */
-    log: Schema.optionalKey(Schema.String),
-    /** The reader holds every thread, or those up to `last`, no older than this revision. It gets only what changed. */
-    since: Schema.optionalKey(Schema.Struct({ revision: Schema.Int, last: Schema.optionalKey(Schema.String) })),
-    /** This request goes on with a pass that is still being read, so what T3 answered during it still counts. */
-    continues: Schema.optionalKey(Schema.Literal(true)),
-    /** Show only the threads that fit on this many pages. */
-    pages: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxRosterPages }))),
+    countActors: Schema.optionalKey(Schema.Boolean),
+    /** The `held` of the last answer that this reader kept, or empty for none. It then gets only the differences. */
+    held: Schema.optionalKey(Schema.String),
+    /** With `held`: one answer can cover this many pages. */
+    pages: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32 }))),
   }),
   output: Schema.Struct({
     revision: Schema.Int,
     state: Schema.Literals(['ready', 'updating', 'unchanged', 'retrying']),
-    log: Schema.optionalKey(Schema.String),
-    /** The server cannot continue from what the reader holds. This is the first page of a whole read. */
-    restarted: Schema.optionalKey(Schema.Literal(true)),
-    /** T3 has not yet said which threads it still lists. The same request, sent again, goes on from there. */
-    unconfirmed: Schema.optionalKey(Schema.Literal(true)),
     threads: Schema.Array(ThreadSummary),
-    /** Threads that the reader can hold and that left the roster. */
-    removed: Schema.optionalKey(Schema.Array(Schema.String)),
-    /** Set on the final page when later threads do not fit. The reader drops any that it holds. */
-    last: Schema.optionalKey(Schema.String),
     lastReplayGap: Schema.optionalKey(ReplayGap),
     actorCount: Schema.optionalKey(Schema.Int),
+    /** Names what the reader holds once it has kept `threads` and dropped `removed`. */
+    held: Schema.optionalKey(Schema.Struct({
+      name: Schema.String, removed: Schema.Array(Schema.String),
+      /** How many threads that is, and how many pages this answer covers. */
+      count: Schema.Int, pages: Schema.Int,
+      /** The server does not know what the reader holds. These are the first pages, for a reader that drops everything. */
+      restarted: Schema.Boolean,
+    })),
     next: Schema.NullOr(FeatureProjectStorageCursor),
   }),
   error: FeatureProjectStorageError,

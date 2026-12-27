@@ -25,7 +25,7 @@ import { squadForProject, unreadGap } from '../../src/projection.ts';
 import { stackGaps } from '../../src/stackGaps.ts';
 import { worker } from '../../src/release.ts';
 import { readSquad, ThreadSummary } from '../../src/schema.ts';
-import { readPages } from '../../src/readPages.ts';
+import { heldRoster, readPages } from '../../src/readPages.ts';
 import { askRoster, awaitRoster, demandFor, projectKey } from '../../src/rosterDemand.ts';
 import { featurePlugin, synchronize } from '../../src/server.ts';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
@@ -660,7 +660,7 @@ type RunOptions = {
   wakes?: (ErrorReason | null | undefined | false)[]; projectId?: string; unread?: boolean; records?: Records; source?: SourceOptions;
   threadSource?: (id: string, archived: boolean) => Evidence; onWindow?: (cursor: string | undefined) => Promise<unknown>;
   window?: (cursor: string | undefined) => Window; changes?: object[]; onReady?: () => Promise<unknown>;
-  worktreeMs?: () => number; awaitWake?: () => boolean; clock?: ReturnType<typeof manualClock> | undefined; idle?: () => Promise<never>;
+  awaitWake?: () => boolean; clock?: ReturnType<typeof manualClock> | undefined; idle?: () => Promise<never>;
 };
 function workerStore() {
   const records = new Map<string, Stored>();
@@ -684,9 +684,7 @@ function workerStore() {
           const rows = ids.filter(id => !live(id).deleted && (afterThreadId === undefined || id > afterThreadId)).sort();
           const items = rows.slice(0, limit).map((threadId) => ({ threadId,
             archived: live(threadId).archived ?? archived.has(threadId) }));
-          const page = { items, complete: rows.length <= limit!, nextThreadId: items.at(-1)?.threadId };
-          const ms = options.worktreeMs?.() ?? 0;
-          return ms > 0 ? Effect.promise(() => new Promise<typeof page>(resolve => { setTimeout(resolve, ms, page); })) : Effect.succeed(page);
+          return Effect.succeed({ items, complete: rows.length <= limit!, nextThreadId: items.at(-1)?.threadId });
         },
       } as unknown as FeatureProjectWorker['Service']),
       Effect.provideService(FeatureProjectStorage, {
@@ -1110,14 +1108,18 @@ test('an archived thread is removed on catch-up and on rebuild, and restored whe
   assert.deepEqual(threadKeys(store), ['thread/one', 'thread/two']);
 });
 
-async function readSquadPage(store: Store, input: typeof readSquad.input.Type = {}, readRevision: (key: string) => number = () => store.commits.length) {
+async function readSquadPage(store: Store, input: typeof readSquad.input.Type = {}, readRevision: (key: string) => number = () => store.commits.length,
+  beforeRead?: (key: string) => Promise<void>) {
   const [handler] = await Effect.runPromise(featurePlugin.activate);
   return Effect.runPromise((handler!.handle(input) as Effect.Effect<SquadPage, never, FeatureProjectStorage | FeatureServiceInvocation>).pipe(
     Effect.provideService(FeatureProjectStorage, {
-      read: (_: string, key: string) => Effect.succeed({
-        revision: readRevision(key), record: store.records.has(key) ? { key, schemaVersion: 1, value: store.records.get(key) } : null,
+      read: (_: string, key: string) => Effect.promise(async () => {
+        await beforeRead?.(key);
+        return { revision: readRevision(key), record: store.records.has(key) ? { value: store.records.get(key) } : null };
       }),
-      list: (_: string, query: Query) => Effect.sync(() => listRecords(store, query)),
+      // T3 refuses to continue a list that a commit has overtaken.
+      list: (_: string, query: Query & { cursor?: { revision?: number } }) => query.cursor?.revision !== undefined && query.cursor.revision !== store.commits.length
+        ? Effect.fail(new FeatureProjectStorageError({ reason: 'conflict' })) : Effect.sync(() => listRecords(store, query)),
     } as unknown as FeatureProjectStorage['Service']),
     Effect.provideService(FeatureServiceInvocation, {
       scope: { type: 'project', environmentId: 'environment', projectId: 'project' },
@@ -1553,6 +1555,44 @@ test('forge aliases and equivalent repository escaping identify the same saved P
   assert.deepEqual(summary.actors[0]!.work!.map(entry => entry.key), ['#12', '#13', '#14']);
 });
 
+test('one answer never calls a page current that was read before the worker caught up', { timeout: 30_000 }, async () => {
+  const store = workerStore();
+  const ids = Array.from({ length: 40 }, (_, i) => 'thread-' + (100 + i));
+  // A reader that already holds these threads can get both pages in one answer.
+  let name = '';
+  await store.run(ids, undefined, { onReady: async () => {
+    for (let next: SquadPage['next'] | undefined; next !== null;) {
+      const page = await readSquadPage(store, { held: name, pages: 32, ...(next && { cursor: next }) });
+      name = page.held!.name;
+      next = page.next;
+    }
+    assert.equal((await readSquadPage(store, { held: name, pages: 32 })).held!.pages, 2);
+  } });
+  let answer: Promise<SquadPage> | undefined, ready!: () => void;
+  const caughtUp = new Promise<void>(resolve => { ready = resolve; });
+  await store.run(ids, undefined, {
+    window: cursor => ({ cursor, completeness: 'complete', items: [] }),
+    onWindow: async () => {
+      let pages = 0;
+      const second = new Promise<void>(resolve => {
+        answer ??= readSquadPage(store, { held: name, pages: 32 }, undefined, async key => {
+          if (key !== 'checkpoint' || ++pages !== 2) return;
+          resolve();
+          await caughtUp;
+        });
+      });
+      await second;
+    },
+    onReady: async () => {
+      assert.equal((await readSquadPage(store)).state, 'ready');
+      ready();
+      const { state, next, threads, held } = await answer!;
+      assert.deepEqual([state, threads.length, held!.pages], ['updating', 0, 1]);
+      assert.ok(next, 'the reader asks for the second page itself, and learns that it is current');
+    },
+  });
+});
+
 test('a capped roster counts a shared actor once and withholds an incomplete total', async () => {
   const store = workerStore();
   const ids = Array.from({ length: 34 }, (_, i) => 'worker-' + (100 + i));
@@ -1560,14 +1600,13 @@ test('a capped roster counts a shared actor once and withholds an incomplete tot
     const last = store.records.get('thread/' + ids.at(-1));
     const first = store.records.get('thread/' + ids[0]);
     store.records.set('thread/' + ids.at(-1), { ...last!, actors: [...last!.actors, first!.actors[0]!] });
-    const page = await readSquadPage(store, { pages: 1 });
-    assert.equal(page.next, null);
-    assert.equal(page.last, page.threads.at(-1)!.threadId);
+    const page = await readSquadPage(store, { countActors: true });
+    assert.ok(page.next);
     assert.equal(page.actorCount, 34);
     const squad = squadForProject('project', page.threads, true, page.actorCount);
     assert.equal(squad.coverage.omittedActors, 34 - squad.actors.length);
     store.records.set('thread/' + ids.at(-1), { ...last!, gaps: ['Incomplete evidence'] });
-    assert.equal((await readSquadPage(store, { pages: 1 })).actorCount, undefined);
+    assert.equal((await readSquadPage(store, { countActors: true })).actorCount, undefined);
   } });
 });
 
@@ -1583,7 +1622,7 @@ function seeded(seed: number) {
 
 type Outcome = Awaited<ReturnType<typeof readPages>>;
 const decodePage = Schema.decodeUnknownSync(readSquad.output);
-for (const seed of [1, 2, 3, 4]) test(`a reader that gets only changes shows what a whole read shows, seed ${seed}`, { timeout: 60_000 }, async () => {
+for (const seed of [1, 2, 3, 4]) test(`a reader that gets only differences shows what a whole read shows, seed ${seed}`, { timeout: 60_000 }, async () => {
   const random = seeded(seed);
   const store = workerStore();
   type Member = { version: number; listed: boolean; children: string[]; senders: string[] };
@@ -1613,7 +1652,7 @@ for (const seed of [1, 2, 3, 4]) test(`a reader that gets only changes shows wha
       message: senders.map(sender => messageReceipt(`${id} from ${sender}`, id, { senderThreadId: sender })) };
   };
 
-  const seen = { changes: 0, removed: 0, restarted: 0, continued: 0, capped: 0, saved: 0, unconfirmed: 0 };
+  const seen = { differences: 0, removed: 0, restarted: 0, joined: 0, capped: 0, saved: 0, conflicts: 0 };
   let dropped = false;
   // A reader takes anything thrown for a lost connection.
   let broken: unknown;
@@ -1622,21 +1661,21 @@ for (const seed of [1, 2, 3, 4]) test(`a reader that gets only changes shows wha
     try {
       // Undeclared fields do not cross the wire.
       const value = decodePage(JSON.parse(JSON.stringify(await readSquadPage(store, input))));
-      if (input.since && !value.restarted) seen.changes++;
-      if (value.removed) seen.removed++;
-      if (value.restarted) seen.restarted++;
-      if (value.unconfirmed) seen.unconfirmed++;
-      if (input.cursor && input.cursor.revision < value.revision) seen.continued++;
+      if (input.held && value.held && !value.held.restarted) seen.differences++;
+      if (value.held?.removed.length) seen.removed++;
+      if (value.held?.restarted) seen.restarted++;
+      if ((value.held?.pages ?? 0) > 1) seen.joined++;
       return { ok: true, value };
     } catch (pluginError) {
       if (!(pluginError instanceof FeatureProjectStorageError)) broken ??= pluginError;
       assert.ok(pluginError instanceof FeatureProjectStorageError);
+      if (input.held) seen.conflicts++;
 
       return { ok: false, code: 'plugin-error', retryable: false, pluginError };
     }
   };
   const common = { signal: new AbortController().signal, wait: async () => true, maxTransientRetries: 0 };
-  const cap = (pages: number | undefined) => pages !== undefined && { pages };
+  const cap = (maxPages: number | undefined) => maxPages !== undefined && { maxPages };
   const whole = (pages: number | undefined) => readPages({ ...common, ...cap(pages), readPage });
   const roster = (outcome: Outcome) => {
     if (outcome.status !== 'complete' && outcome.status !== 'saved') return outcome;
@@ -1644,10 +1683,10 @@ for (const seed of [1, 2, 3, 4]) test(`a reader that gets only changes shows wha
     return shown;
   };
   // Panels that read at different times, with and without a page limit. Each keeps its threads between worker runs.
-  const readers = [undefined, undefined, 1, 2].map((pages, i) => ({ pages, scope: `seed ${seed} reader ${i}`, shown: undefined as Outcome | undefined }));
+  const readers = [undefined, undefined, 1, 2].map(pages => ({ pages, held: heldRoster(), shown: undefined as Outcome | undefined }));
   async function look(reader: typeof readers[number]) {
     const known = reader.shown?.status === 'complete' ? { knownRevision: reader.shown.revision } : {};
-    const outcome = await readPages({ ...common, ...cap(reader.pages), ...known, scope: reader.scope, readPage });
+    const outcome = await readPages({ ...common, ...cap(reader.pages), ...known, held: reader.held, readPage });
     if (broken) throw broken;
     if (outcome.status !== 'unchanged') reader.shown = outcome;
     assert.deepEqual(roster(reader.shown!), roster(await whole(reader.pages)));
@@ -1655,11 +1694,11 @@ for (const seed of [1, 2, 3, 4]) test(`a reader that gets only changes shows wha
     if ((outcome.status === 'saved' || outcome.status === 'complete') && outcome.truncated) seen.capped++;
   }
   // A slow link gets one page at a time while the worker goes on committing.
-  let release: (() => void) | undefined, paused: (() => void) | undefined, slow: Promise<Outcome> | undefined, spread = false;
+  let release: (() => void) | undefined, paused: (() => void) | undefined, slow: Promise<Outcome> | undefined;
+  const slowHeld = heldRoster();
   async function crawl() {
-    slow ??= readPages({ ...common, scope: `seed ${seed} slow`, readPage: async (input, signal) => {
+    slow ??= readPages({ ...common, held: slowHeld, readPage: async (input, signal) => {
       await new Promise<void>(resolve => { release = resolve; paused?.(); });
-      spread = input.continues === true;
       return readPage(input, signal);
     } });
     const stopped = new Promise<void>(resolve => { paused = resolve; });
@@ -1668,11 +1707,9 @@ for (const seed of [1, 2, 3, 4]) test(`a reader that gets only changes shows wha
     if (!outcome) return;
     slow = undefined;
     const now = await whole(undefined);
-    // Pages from before and after the worker caught up are saved activity. A thread can also leave while T3 is
-    // asked over several requests. The next read settles both.
-    if (outcome.status !== now.status) assert.ok(outcome.status === 'saved' && now.status === 'complete', `${outcome.status}, then ${now.status}`);
-    else if (!spread || now.status === 'complete') assert.deepEqual(roster(outcome), roster(now));
-    assert.deepEqual(roster(await readPages({ ...common, scope: `seed ${seed} slow`, readPage })), roster(now));
+    // Until the worker catches up, pages can disagree about a thread that leaves while they are read. The next read settles it.
+    if (outcome.status === 'complete') assert.deepEqual(roster(outcome), roster(now));
+    assert.deepEqual(roster(await readPages({ ...common, held: slowHeld, readPage })), roster(now));
   }
   async function check() {
     const outcome = await whole(undefined);
@@ -1687,11 +1724,16 @@ for (const seed of [1, 2, 3, 4]) test(`a reader that gets only changes shows wha
     }
     dropped = random(6) === 0;
     if (dropped) {
-      const outcome = await readPages({ ...common, scope: readers[0]!.scope, readPage });
+      const outcome = await readPages({ ...common, held: readers[0]!.held, readPage });
       assert.equal(outcome.status, 'failed');
     }
     dropped = false;
-    for (const reader of readers) if (random(3)) await look(reader);
+    for (const reader of readers) if (random(3)) {
+      // As after a restart of T3, which remembers no answer.
+      if (random(8) === 0) reader.held.name = 'forgotten';
+      await look(reader);
+    }
+    if (random(8) === 0) slowHeld.name = 'forgotten';
     await crawl();
   }
   for (let run = 0; run < 4; run++) {
@@ -1721,64 +1763,12 @@ for (const seed of [1, 2, 3, 4]) test(`a reader that gets only changes shows wha
           events.push({ threadId, membership: 'present' });
         }
       },
-      // Longer than one request spends on asking T3, so the reader has to ask again.
-      worktreeMs: () => random(15) ? 0 : 120,
       onReady: async () => { await check(); change(); if (random(2)) await check(); },
     });
     quiet = true;
     change();
   }
   for (const [what, count] of Object.entries(seen)) assert.ok(count > 0, `${what} was never exercised`);
-});
-
-test('a reader who begins while another waits for T3 neither misleads it nor holds it up', { timeout: 60_000 }, async () => {
-  const store = workerStore();
-  const ids = Array.from({ length: 300 }, (_, i) => 'thread-' + (100 + i));
-  await store.run(ids);
-  // T3 lists 64 threads at a time. Each list takes longer than one request spends on asking.
-  let slow = 0, checked = false;
-  const left = new Set([ids[1]!]);
-  await store.run(ids, undefined, {
-    live: id => ({ archived: left.has(id) }), worktreeMs: () => slow,
-    window: () => ({ cursor: 'checkpoint-2', completeness: 'complete', items: [] }),
-    onWindow: async () => {
-      if (checked) return;
-      checked = true;
-      slow = 110;
-      const order: string[] = [];
-      const read = (name: string, onRequest?: (count: number) => void) => {
-        let requests = 0;
-        return readPages({ signal: new AbortController().signal, scope: 'together ' + name, readPage: async input => {
-          order.push(input.continues ? name : name + ' begins');
-          const value = await readSquadPage(store, input);
-          requests++;
-          onRequest?.(requests);
-          return { ok: true, value };
-        } }).then(outcome => ({ outcome, requests }));
-      };
-      let second: ReturnType<typeof read> | undefined;
-      const first = await read('first', count => {
-        if (count !== 3) return;
-        // The first reader has already heard that this thread is listed.
-        left.add(ids[0]!);
-        second = read('second');
-      });
-      assert.ok(second);
-      const both = [first, await second];
-      const begun = order.indexOf('second begins');
-      assert.ok(order.slice(0, begun).includes('first') && order.slice(begun).includes('first'), 'the second began in the middle of the first');
-      slow = 0;
-      const whole = await readPages({ signal: new AbortController().signal, readPage: async input => ({ ok: true, value: await readSquadPage(store, input) }) });
-      assert.ok(whole.status === 'saved');
-      assert.deepEqual(whole.threads.map(row => row.threadId), ids.slice(2));
-      for (const { outcome, requests } of both) {
-        assert.deepEqual(outcome, whole);
-        // Ten pages and five lists, once for the pages and once for the check that ends them.
-        assert.ok(requests > 10 && requests <= 40, `${requests} requests`);
-      }
-    },
-  });
-  assert.ok(checked);
 });
 
 test('delegations follow off-page membership without hiding native tasks or the actual request owner', async () => {
@@ -1796,8 +1786,8 @@ test('delegations follow off-page membership without hiding native tasks or the 
       createdAt: timestamp, resolvedAt: null }],
   };
   await store.run(ids, undefined, { records, onReady: async () => {
-    const page = await readSquadPage(store, { pages: 1 });
-    assert.ok(page.last);
+    const page = await readSquadPage(store, { countActors: true });
+    assert.ok(page.next);
     assert.equal(page.threads.some(row => row.threadId === 'reviewer'), false);
     const lead = page.threads[0];
     assert.equal(lead!.actors.length, 4);

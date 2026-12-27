@@ -289,7 +289,6 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
   const readRoster = firstPage => Effect.gen(function* () {
     const runtime = yield* Runtime.FeatureRuntime;
     const execute = Effect.runPromiseWith(yield* Effect.context());
-    /** @type {{ ok: true, value: typeof import('../src/schema.ts').readSquad.output.Type } | undefined} */
     let first;
     const outcome = yield* Effect.promise(signal => readPages({
       signal,
@@ -306,7 +305,7 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
             Effect.catch(error => Effect.succeed({ ok: false, code: error.code,
               retryable: error.retryable, pluginError: error.pluginError })),
           ), { signal });
-        if (response.ok && (!input.cursor || response.value.restarted)) first = response;
+        if (!input.cursor && response.ok) first = response;
         return response;
       },
     }));

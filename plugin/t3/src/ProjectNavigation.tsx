@@ -125,7 +125,7 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
       // Agents belong to the project. Its members have none of their own.
       if (select(id).selection) return { state: 'unavailable' };
       const outcome = await readPages({
-        signal, scope: JSON.stringify([environmentId, id]), pages: regionSquadPages, ...(knownRevision !== undefined && { knownRevision }),
+        signal, maxPages: regionSquadPages, ...(knownRevision !== undefined && { knownRevision }),
         readPage: (input, signal) => read(identity, readSquad, input, {
           scope: { type: 'project', environmentId, projectId: id }, signal, deadlineMs: 20000,
         }),
