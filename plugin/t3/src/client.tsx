@@ -154,6 +154,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
   const repositoryNames = useMemo(() => repositoryLabels(repositoryChoice.offered), [repositoryChoice.offered]);
   const [sourceError, setSourceError] = useScopedState<string | null>(panel, () => null);
   const [canInspect, setCanInspect] = useScopedState(panel, () => false);
+  const [paging, setPaging] = useScopedState(panel, () => false);
   const [refused, setRefused] = useScopedState(panel, () => false);
   const [visit] = useState(() => {
     const token = workspace?.followSession;
@@ -167,7 +168,9 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
   const [selectedId, select] = useScopedState<string | null>(panel, () => panelStates.get(panel)?.selectedId ?? null);
   // The walk goes on while this project's first roster is read. An explicit return waits for its resident instead.
   const staged = useRef(false);
-  const arriving = !model && !refused && (staged.current || (!!bridge.stance && !sourceReturn && !returning && !requests.has(panel)));
+  // A project page can survey streets after the first successful page. A thread still needs its checkout.
+  const canStart = !!bridge.stance || (!workspace && paging);
+  const arriving = !model && !refused && (staged.current || (canStart && !sourceReturn && !returning && !requests.has(panel)));
   const shown = model ?? (arriving ? unreadSquad(squadScope) : undefined);
   useLayoutEffect(() => { staged.current = !!shown; });
   // The surface that this one replaces parks its scene after this first render. Look again before painting.
@@ -267,7 +270,10 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
           },
           readPage: async (input, signal) => {
             const result = await client.invoke(identity, readSquad, input, { scope, signal });
-            if (!signal.aborted && result.ok && result.value.next) setProgress(updating);
+            if (!signal.aborted && result.ok && result.value.next) {
+              setPaging(true);
+              setProgress(updating);
+            }
             return result;
           },
         });
@@ -281,6 +287,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
             repositories.revoke();
             revision = undefined;
             confirmed = false;
+            setPaging(false);
             setRefused(true);
             setSnapshot(null);
             setLoomOpen(false);
