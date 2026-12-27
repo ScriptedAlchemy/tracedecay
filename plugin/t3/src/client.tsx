@@ -224,6 +224,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
     }
   }, [returning, model, panel, selectedId, sourceReturn]);
 
+  const noticeActivity = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
     const scope = { type: 'project' as const, environmentId, projectId };
     const abort = new AbortController();
@@ -336,7 +337,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
         schedule(dirty ? 250 : 5000);
       }
     }
-    const unsubscribe = activity?.subscribe(() => schedule(250));
+    noticeActivity.current = () => schedule(250);
     const visibility = () => {
       // Nobody reads while hidden, so that time does not count against an update.
       updatingSince = undefined;
@@ -347,10 +348,12 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
     return () => {
       abort.abort();
       clearTimeout(timer);
-      unsubscribe?.();
+      noticeActivity.current = undefined;
       document.removeEventListener('visibilitychange', visibility);
     };
-  }, [activity, client, environmentId, projectId, panel, threadId, repositories]);
+  }, [client, environmentId, projectId, panel, threadId, repositories]);
+  // T3 can wrap the same activity in a new object on every render. That must not restart the read above.
+  useEffect(() => activity?.subscribe(() => noticeActivity.current?.()), [activity]);
 
   const sourceAction = (workspace?.actions ?? pageActions)?.openSource;
   const selected = model?.actors.find(actor => actor.id === selectedId);
