@@ -97,11 +97,8 @@ jobs:
           # Releases ship this engine, so a dispatched run builds it optimized.
           profile: ${{ github.event_name == 'workflow_dispatch' && 'dist' || 'ci' }}
           setup-bazel-key: td-remote-t3-engine-macos
-
-      - name: Test the Rust code that only macOS compiles
-        # A reused engine was compiled from these sources after this test passed.
-        if: steps.engine.outputs.reused != 'true'
-        run: bazel test --config=ci --test_output=errors //crates/tracedecay-process-resources:unit_test
+          # Only macOS compiles some of this crate.
+          test: //crates/tracedecay-process-resources:unit_test
 
       - name: Verify the native engine contract
         env:

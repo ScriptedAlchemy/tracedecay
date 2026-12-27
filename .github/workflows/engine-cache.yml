@@ -1,0 +1,87 @@
+name: Engine cache
+
+# A pull request can restore only what it or master saved. Each entry below must
+# match its job in td-remote-t3-bazel.yml. The key does not cover link options.
+on:
+  push:
+    branches: [master]
+    # The inputs of .github/actions/build-engine/key.mjs.
+    paths:
+      - .github/actions/build-engine/**
+      - crates/**
+      - patches/**
+      - scripts/bazel/**
+      - scripts/BUILD.bazel
+      - BUILD.bazel
+      - MODULE.bazel
+      - MODULE.bazel.lock
+      - .bazelrc
+      - .bazelversion
+      - .cargo/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/engine-cache.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Engine (${{ matrix.target }})
+    if: github.ref == 'refs/heads/master'
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    timeout-minutes: 240
+    concurrency:
+      group: engine-cache-${{ github.ref }}-${{ matrix.target }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64-glibc
+            runner: '"ubuntu-22.04"'
+            profile: ci
+            bazel-key: td-remote-t3-search-linux-x64-glibc
+            seed-cache: ci-linux-test-v2
+          - target: linux-arm64-glibc
+            runner: '"ubuntu-22.04-arm"'
+            profile: dist
+            bazel-key: td-remote-t3-search-linux-arm64-glibc
+            seed-cache: release-aarch64-unknown-linux-gnu
+            linkopts: -fuse-ld=bfd
+          - target: win32-x64
+            runner: '"windows-latest"'
+            profile: ci-windows
+            bazel-jobs: "2"
+            bazel-key: td-remote-t3-search-win32-x64
+            seed-cache: ci-windows-test-v2
+            redirect-temp: "true"
+          - target: darwin-arm64
+            runner: '"macos-26"'
+            profile: ci
+            bazel-key: td-remote-t3-engine-macos
+            test: //crates/tracedecay-process-resources:unit_test
+    steps:
+      # An empty BAZEL_LINKOPTS would replace the default link options.
+      - if: matrix.linkopts
+        shell: bash
+        env:
+          LINKOPTS: ${{ matrix.linkopts }}
+        run: echo "BAZEL_LINKOPTS=$LINKOPTS" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - uses: ./.github/actions/build-engine
+        with:
+          profile: ${{ matrix.profile }}
+          test: ${{ matrix.test }}
+          jobs: ${{ matrix.bazel-jobs || 'auto' }}
+          setup-bazel-key: ${{ matrix.bazel-key }}
+          setup-bazel-restore-keys: ${{ matrix.seed-cache }}
+          windows-redirect-temp: ${{ matrix.redirect-temp || 'false' }}
+          release-download-token: ${{ github.token }}

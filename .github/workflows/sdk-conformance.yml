@@ -88,19 +88,7 @@ jobs:
           test "$actual" = "$expected"
           tar xzf "$archive" actionlint
       - name: actionlint
-        run: >-
-          ./actionlint
-          .github/workflows/ci.yml
-          .github/workflows/sdk-conformance.yml
-          .github/workflows/npm-release.yml
-          .github/workflows/plugin-validation.yml
-          .github/workflows/t3-companion-release.yml
-          .github/workflows/t3-companion-rehearsal.yml
-          .github/workflows/release.yml
-          .github/workflows/release-beta.yml
-          .github/workflows/release-please.yml
-          .github/workflows/release-pr-integrity.yml
-          .github/workflows/runner-policy.yml
+        run: ./actionlint
 
   package-installation:
     name: Installed SDK, CLI, and dashboard${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
