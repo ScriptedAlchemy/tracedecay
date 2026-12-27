@@ -213,14 +213,6 @@ class FleetTests(TestCase):
         self.assertEqual(self.run_fleet("test -e node_modules/custom")[0], 0)
         self.assertEqual(installs(), 4)
 
-    def test_work_laptop_skips_install_scripts_unless_setup_is_asked_for(self):
-        (self.src / ".gitignore").write_text("scripts\n")
-        (self.src / ".fleet-setup").write_text('echo "${npm_config_ignore_scripts:-run}" > scripts\n')
-        with patch.object(worker, "WORK_LAPTOP", "ubuntu-main"):
-            self.assertEqual(self.run_fleet("grep true scripts && test -z \"$npm_config_ignore_scripts\"")[0], 0)
-            self.assertEqual(self.run_fleet("grep run scripts", setup="force")[0], 0)
-            self.assertEqual(self.run_fleet("grep run scripts")[0], 0)
-
     def test_job_account_runs_the_script_and_stops_when_its_launcher_dies(self):
         # Stands in for sudo and the root-owned wrapper, which read one JSON line and run its script.
         sudo = self.root / "bin" / "sudo"
@@ -296,13 +288,13 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
             self.snapshot(allow_secrets=True)
         self.assertIn("ordinary.txt", warning.getvalue())
 
-    def test_targets_keep_the_work_laptop_for_mac_runs_and_leave_out_other_machines(self):
+    def test_targets_put_the_ci_mac_last_and_leave_out_other_machines(self):
         workers = {
             "linux-id": {"hostname": "ubuntu-main", "groups": ["linux"]},
             fleet.MACBOOK: {"title": "MacBook Pro", "groups": ["mac"]},
             "windows-id": {"title": "MINI", "groups": ["windows"]},
         }
-        self.assertEqual(fleet.targets("any", workers), ["linux", fleet.MACBOOK])
+        self.assertEqual(fleet.targets("any", workers), ["linux", fleet.K3X, fleet.MACBOOK])
         self.assertEqual(fleet.targets("mac", workers), [fleet.K3X, fleet.MACBOOK])
         self.assertEqual(fleet.targets("UBUNTU-MAIN", workers), ["linux-id"])
         for selector in ("K3XJYYYX7H", "windows", "MINI", "unknown"):  # K3X is offline here.

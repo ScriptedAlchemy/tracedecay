@@ -23,10 +23,10 @@ from pathlib import Path
 
 EVENT = "fleetrun"
 STOP_SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}  # Ctrl-C, a caller's timeout, a closed terminal
-K3X = "smy6eptos9ttbpr9"  # K3XJYYYX7H: a work laptop. Only for Mac fleet runs, no browsers, at home only
+K3X = "smy6eptos9ttbpr9"  # K3XJYYYX7H: 18 cores, only fleet runs, no browsers, at home only
 MACBOOK = "smy69j4d5ozw958h"  # MacBook Pro, which also runs the Mac CI jobs
 TARGETS = {  # In order of preference. xyOps skips a machine that is offline or full.
-    "any": ["linux", MACBOOK],
+    "any": ["linux", K3X, MACBOOK],
     "linux": ["linux"],
     "mac": [K3X, MACBOOK],
 }
