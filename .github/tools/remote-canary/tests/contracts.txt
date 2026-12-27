@@ -18,7 +18,6 @@ plugin/t3/test/history/historyImport.test.ts
 plugin/t3/test/workers/invocationDeadline.test.ts
 plugin/t3/test/checkout/linkedWorktreeIdentity.test.ts
 plugin/t3/test/village/loom.test.ts
-plugin/t3/test/memory/memory.test.ts
 plugin/t3/test/memory/memoryPolicy.test.ts
 plugin/t3/test/workers/readPages.test.ts
 plugin/t3/test/checkout/readPolicy.test.ts

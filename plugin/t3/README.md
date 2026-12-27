@@ -302,7 +302,7 @@ When a thread moves to another provider and its history does not fit, T3 asks fo
 
 Disabling the release stops its worker, removes its tools and withdraws its context contributor. Project storage retains decisions and derived checkpoints. Re-enabling a compatible release lets the worker catch up. Without the native reader, decision listing still works. Source inspection and native ranking report unavailability.
 
-The remote exports Effect services for memory policy, fact search scoring, summary planning and summary retrieval. T3 runs the completion task and owns generation and project storage. Automated fact curation is separate from this loop. The federation host does not load that fork's intelligence services or provide a fallback engine.
+The remote provides no services to other plugins or to T3. T3 runs the completion task and owns generation and project storage. Automated fact curation is separate from this loop. The federation host does not load that fork's intelligence services or provide a fallback engine.
 
 ## Storage ownership
 

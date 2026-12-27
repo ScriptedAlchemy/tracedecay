@@ -62,8 +62,8 @@ export function planTextSummaries(input: TextSummaryPlanInput): SummaryPlan | un
   });
 }
 
-// The hosted planner receives redacted source sizes. Use the LCM byte bound when
-// exact tokenizer input is unavailable. Keep small open tails for the next pass.
+// Sources are bounded in UTF-8 bytes because no exact tokenizer is available.
+// Keep small open tails for the next pass.
 export function planSummaries({ ranges, rootDepths, maxBytes, maxSources, fanIn, closed = false }: SummaryPlanInput): SummaryPlan | undefined {
   const leaves: SummaryPlanLeaf[] = [];
   let start = 0;
