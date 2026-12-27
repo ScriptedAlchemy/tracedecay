@@ -243,6 +243,7 @@ nothing enforces, enforce it in the same change instead of adding prose.
 
 | Rule | Enforced by |
 | --- | --- |
+| The T3 companion dry run rejects unregistered npm names. The npm owner connects the trusted publisher shortly before the first publication. | `scripts/publish-npm-packages.mjs` shares preflight between check and publish. `scripts/check-sdk-publish-workflow.py` enforces tokenless publication. |
 | Committed Bazel BUILD files match a fresh build of master. | `.github/workflows/regenerate-generated-outputs.yml` opens an auto-merging regeneration PR after any push to master that leaves them stale; the Repository gates check fails a PR that commits stale ones. |
 | A name-filtered libtest run executes the test it names. | `scripts/require-exact-test.sh` fails when the filter matches no test. |
 
