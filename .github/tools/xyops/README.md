@@ -89,8 +89,11 @@ conformance use weight two and the shared capacity key `ubuntu-heavy`.
 ## Route TraceDecay Linux CI
 
 Provision `tdlinuxci` as a manually triggered Shell Script event targeting
-ubuntu-main. Use `ci-event.sh` verbatim. It accepts `ref`, `merge`, `base_sha`,
-`head_ref`, `draft`, and `benchmarks`. Use the shared `ubuntu-heavy` cap of
+ubuntu-main. Use `ci-event.sh` verbatim and declare six text fields in the
+event's user-defined fields. xyOps exports the bridge's arguments only for
+declared fields. Leave `ref`, `merge`, and `base_sha` empty by default. Set
+`head_ref` to `master` and `draft` and `benchmarks` to `false`. Use the shared
+`ubuntu-heavy` cap of
 three concurrent jobs with weight two. At the worker's weighted limit of ten,
 that leaves four slots for small checks and interactive fleet requests.
 Core jobs share a Bazel server within a checkout and read from the NativeLink
