@@ -28,6 +28,7 @@ jobs:
       statuses: write
     env:
       GH_TOKEN: ${{ github.token }}
+      ROUTE_OWNER_CI: ${{ vars.TD_XYOPS_LINUX == 'true' || vars.TD_XYOPS_LINUX == 'shadow' }}
     steps:
       - name: Verify the result and publish the required status
         shell: bash
@@ -60,7 +61,8 @@ jobs:
 
           def uses_xyops(pr):
               head = pr["head"]
-              return (pr["user"]["id"] == owner_id and (head["repo"] or {}).get("full_name") == repository
+              return (os.environ["ROUTE_OWNER_CI"] == "true" and pr["user"]["id"] == owner_id
+                      and (head["repo"] or {}).get("full_name") == repository
                       and not head["ref"].startswith("release-please--"))
 
           # A SHA can be shared by several PRs. The status must satisfy every route.
@@ -75,16 +77,26 @@ jobs:
                                  and (status["creator"] or {}).get("id") == owner_id), None)
                   conclusions.append(result["state"] if result and not pr["draft"] else "pending")
           if False in sources:
+              required = {"Repository gates", "Build debug CLI", "Test Linux", "Clippy",
+                          "Feature gates", "Dashboard", "Claude Code + OpenCode integration (stock)"}
               runs = json.loads(github(f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={sha}&per_page=100"))
               for pr in (pr for pr in pulls if not uses_xyops(pr)):
                   head = pr["head"]
                   matching_runs = [item for item in runs["workflow_runs"]
                                    if item["head_branch"] == head["ref"]
-                                   and (item["head_repository"] or {}).get("id") == (head["repo"] or {}).get("id")]
+                                   and (item["head_repository"] or {}).get("id") == (head["repo"] or {}).get("id")
+                                   and (not item["pull_requests"]
+                                        or any(pull["number"] == pr["number"] for pull in item["pull_requests"]))]
                   if pr["draft"] or not matching_runs or matching_runs[0]["status"] != "completed":
                       conclusions.append("pending")
                   else:
-                      conclusions.append("success" if matching_runs[0]["conclusion"] == "success" else "failure")
+                      latest = matching_runs[0]
+                      path = f"actions/runs/{latest['id']}/attempts/{latest['run_attempt']}/jobs?per_page=100"
+                      jobs = json.loads(github(path))["jobs"]
+                      matching_jobs = [job for job in jobs if job["name"] in required]
+                      passed = ({job["name"] for job in matching_jobs} == required
+                                and all(job["conclusion"] == "success" for job in matching_jobs))
+                      conclusions.append("success" if passed else "failure")
           state = ("failure" if any(value in {"error", "failure"} for value in conclusions)
                    else "success" if all(value == "success" for value in conclusions) else "pending")
           description = {"failure": "A required CI job failed", "success": "Required CI jobs passed",
