@@ -218,6 +218,7 @@ export function coastalScene(
   const streets = coastalStreets(scene, seed, paving, available => {
     foot.invalidate();
     missing = !available;
+    if (available) surface.rebuilt();
     streetReady(available);
     redraw();
   }, kit);
@@ -326,6 +327,7 @@ export function coastalScene(
       return;
     }
     if (interior) dispose(interior.group);
+    surface.furnished(!!view && !!anchor);
     inspection = undefined;
     interior = undefined;
     restorePlayer?.();

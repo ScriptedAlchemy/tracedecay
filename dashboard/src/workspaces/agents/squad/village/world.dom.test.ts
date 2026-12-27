@@ -1207,6 +1207,48 @@ it('links the programs of the mirrored canal and of late paint before the first 
   expect(renderer.compile).toHaveBeenCalledTimes(2 * passes);
 });
 
+it('keeps the last picture while a room links, and draws at once when it is left or the walk departs', () => {
+  parallel = true;
+  const { scene: world } = mount();
+  const view = new T.Scene(), camera = new T.PerspectiveCamera(), shown = vi.fn();
+  const render = () => surface.submit(view, camera, shown);
+  const surface = world.streets(render);
+  const { renderer } = surface;
+  const linked = vi.mocked((renderer.getContext() as WebGL2RenderingContext).getProgramParameter);
+  linked.mockReturnValue(false);
+  firstFrame();
+  step(3);
+  // Nothing is drawn yet, so a departure has nothing to clear.
+  expect(shown).not.toHaveBeenCalled();
+  expect(surface.neutralFrame).toBe(true);
+  linked.mockReturnValue(true);
+  step(2);
+  expect(shown).toHaveBeenCalledOnce();
+  expect(surface.neutralFrame).toBe(false);
+
+  const enter = () => {
+    linked.mockReturnValue(false);
+    surface.furnished(true);
+    surface.wake();
+    step(4);
+  };
+  enter();
+  expect(shown).toHaveBeenCalledOnce();
+  linked.mockReturnValue(true);
+  step(2);
+  expect(shown).toHaveBeenCalledTimes(2);
+
+  enter();
+  surface.furnished(false);
+  surface.wake();
+  step(2);
+  expect(shown).toHaveBeenCalledTimes(3);
+
+  enter();
+  render();
+  expect(shown).toHaveBeenCalledTimes(4);
+});
+
 it('abandons stale shader polls and GPU fences when the WebGL context is lost', () => {
   parallel = true;
   const { scene: world, canvas } = mount();
