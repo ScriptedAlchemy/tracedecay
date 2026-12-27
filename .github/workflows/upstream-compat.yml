@@ -3,6 +3,7 @@ name: Upstream compatibility lanes
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    # Keep these PR paths in sync with tdupstreamcompat in the xyOps bridge.
     paths:
       - .github/workflows/upstream-compat.yml
   schedule:
