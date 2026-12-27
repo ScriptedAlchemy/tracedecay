@@ -71,7 +71,7 @@ declare const window: Window & typeof globalThis & {
   showProject: (next?: ReadScope) => Promise<void>;
   showTravel: (kind: string, authorized: boolean) => Promise<void>;
   mount: (client: Client, props: Props, kind?: string) => Promise<void>;
-  unmount: () => void;
+  unmount: () => Promise<void>;
   refresh: () => void;
   finish?: Record<string, Settle>;
   settle: (requestId: string, outcome: Outcome) => void;
@@ -492,7 +492,7 @@ test.skipIf(!process.env.T3_ROOT)('a remembered selection is released when proje
     await page.evaluate(() => {
       window.roster = window.roster.filter(actor => actor.name !== 'Grandchild');
       window.requests = [];
-      window.unmount();
+      return window.unmount();
     });
     await page.evaluate(() => window.show());
     await page.getByRole('heading', { name: 'Selected agent unavailable' }).waitFor();

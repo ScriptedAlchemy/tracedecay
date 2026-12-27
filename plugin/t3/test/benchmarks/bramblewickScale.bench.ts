@@ -55,7 +55,7 @@ declare const window: Window & typeof globalThis & {
   change(pending: boolean): void;
   show(): Promise<void>;
   mount(client: unknown, props: unknown): Promise<void>;
-  unmount(): void;
+  unmount(): Promise<void>;
 };
 
 function install({ scope, threads, request }: Fixture) {
@@ -168,7 +168,7 @@ async function sample(cdp: CDPSession) {
 async function dispose(canvas: Locator, page: Page, count: number) {
   await canvas.evaluate(node => {
     node.addEventListener('webglcontextlost', () => window.log.lost++, { once: true });
-    window.unmount();
+    return window.unmount();
   });
   await page.waitForFunction(count => window.log.lost === count && !document.querySelector('.td-squad'), count);
 }

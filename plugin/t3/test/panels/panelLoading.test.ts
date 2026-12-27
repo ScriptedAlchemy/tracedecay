@@ -7,7 +7,7 @@ import { openPanel } from '../openPanel.mjs';
 type Client = { invoke: () => Promise<{ ok: false; code: 'unavailable'; retryable: true }> };
 declare const window: Window & {
   mount: (client: Client, props: object, kind?: string) => Promise<void>;
-  unmount: () => void;
+  unmount: () => Promise<void>;
 };
 type Manifest = { exposes: { path: string; assets: Record<'js' | 'css', { sync: string[] }> }[] };
 
