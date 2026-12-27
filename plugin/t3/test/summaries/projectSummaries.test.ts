@@ -521,6 +521,19 @@ hostTest('a provider failure or a refusal by T3 stops everything until the user 
   }));
 });
 
+hostTest('a dispatched timeout never repeats a prompt that is already short', options, async t => {
+  const app = await projectSummaryHost(t, 'project-short-timeout', { answer: failing('deadline') });
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a');
+    yield* app.on();
+    yield* app.say('a', 1, { question: 'Where is the note?', answer: 'In the ledger.' });
+    yield* app.settle;
+    assert.equal(app.requests.length, 1);
+    assert.equal(ready(yield* app.settings).calls, 1);
+    assert.equal(recordField(present(record(app, 'a-1')), 'reason'), 'too-slow');
+  }));
+});
+
 hostTest('a slow request is tried once more with half the text, then skipped, and three in a row stop everything', options, async t => {
   const app = await projectSummaryHost(t, 'project-slow', { answer: failing('deadline') });
   await app.run(Effect.gen(function* () {
