@@ -146,7 +146,6 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
         threadId: child.threadId, status: 'completed', countsForRun: false, providerThreadId: null, providerTurnId: null,
         nativeItemRef: null, runtimeRequestId: null, checkpointScopeId: null, startedAt: at, completedAt: at }),
       item('child-edit', 1, { type: 'file_change', nodeId: 'edit-tool', fileName: path, changes: [{ operation: 'update', path }] }),
-      ...requests,
     ] });
   }), host.infrastructure);
 
@@ -160,6 +159,7 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
     const runtime = yield* (host.Runtime.FeatureRuntime as Effect.Effect<Runtime>);
     const projection = yield* (host.Projection.ProjectionStoreV2 as Effect.Effect<Projection>);
     const projectStore = yield* (projects.ProjectStoreV2 as Effect.Effect<ProjectStore>);
+    const sink = yield* host.Sink.EventSinkV2;
     const commands = yield* (host.Domain.DomainCommit as Effect.Effect<Commands>);
     const fs = yield* (files.WorkspaceFileSystem as Effect.Effect<SourceFiles>);
     // The worktree is authorized. Its parent is not, even when it addresses the same file.
@@ -329,8 +329,27 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
         await button('Loom').click({ trial: true });
         await button('Requests').click({ trial: true });
       }
+      // Let both requests arrive while the returned project is on screen.
+      await execute(sink.write({ events: requests }));
       await showAttention();
       const target = attention.getByRole('listitem').filter({ hasText: 'precise-approval' });
+      await target.waitFor();
+      await page.getByRole('complementary', { name: 'Requests' }).getByRole('button', { name: 'Close details' }).click();
+      const canvas = await page.locator('canvas').elementHandle();
+      if (await button('Map overview').isVisible()) await button('Map overview').click();
+      await button('Replay').click();
+      const slider = page.getByRole('slider', { name: 'Replay position' });
+      await slider.waitFor();
+      await slider.press('End');
+      assert.equal(await slider.inputValue(), await slider.getAttribute('max'));
+      assert.equal(await button('Open request').count(), 0);
+      if (process.env.TD_MAP_SHOTS) await page.screenshot({ path: join(process.env.TD_MAP_SHOTS, 'replay.png') });
+      await button('Back to live').click();
+      await slider.waitFor({ state: 'detached' });
+      assert.equal(await canvas.evaluate(node => node === document.querySelector('canvas')), true);
+      assert.deepEqual(approvals, []);
+      assert.equal(opened.length, 0);
+      await showAttention();
       await target.getByRole('button', { name: 'World Child', exact: true }).click();
       await selected.getByText('World Child', { exact: true }).waitFor();
       const exact = target.getByRole('button', { name: 'Open request' });
