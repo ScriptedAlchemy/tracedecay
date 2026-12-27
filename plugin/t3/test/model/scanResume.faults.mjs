@@ -19,4 +19,8 @@ export default [
   { name: 'a scan of an old format is resumed', file,
     find: 'saved?.scan?.rowFormat === rowFormat ? saved.scan : undefined', replace: 'saved?.scan',
     breaks: 'nothingIsSkipped' },
+  { name: 'a row is kept through events that no pass has read', file,
+    find: '? watermark : undefined', replace: '? window.watermark : undefined', breaks: 'savedProgressIsTrue' },
+  { name: 'a row of an old format is kept', file,
+    find: '!readable || savedFormat !== rowFormat ||', replace: '!readable ||', breaks: 'savedProgressIsTrue' },
 ];

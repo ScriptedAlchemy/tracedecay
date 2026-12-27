@@ -747,7 +747,7 @@ const countingReads = (reads: string[], projectId = 'project') => (id: string): 
 };
 type Store = ReturnType<typeof workerStore>;
 type Checkpoint = {
-  type: string; cache: string; rowFormat: number; cursor: string | null; watermark: number;
+  type: string; cache: string; rowFormat: number; cursor: string | null; watermark: number; rebuiltAt?: number;
   scan: { after: string | null; cursor: string };
 };
 const checkpointOf = (store: Store) => store.records.get('checkpoint') as (Stored & Checkpoint) | undefined;
@@ -857,9 +857,10 @@ test('rows saved by version 42 stay, and only what changed since is read again',
   const store = workerStore();
   await store.run(ids);
   // Version 42 saved these fields and no scan position.
-  const { type, cache, rowFormat: format, cursor, watermark } = checkpointOf(store)!;
+  const { type, cache, rowFormat: format, cursor, watermark, rebuiltAt } = checkpointOf(store)!;
   const v42 = { type, cache, rowFormat: format, cursor, watermark };
-  assert.deepEqual(checkpointOf(store), v42, 'a finished checkpoint has not changed its shape');
+  assert.deepEqual(checkpointOf(store), { ...v42, rebuiltAt }, 'a finished checkpoint adds only when it was rebuilt');
+  store.records.set('checkpoint', v42 as unknown as Stored);
   const reads: string[] = [], window = (at: string | undefined) => ({ cursor: 'checkpoint-2', completeness: 'complete', items: at === 'checkpoint-1' ? [changed(ids[3]!)] : [] });
   await store.run(ids, undefined, { threadSource: countingReads(reads), window });
   assert.deepEqual(reads, [ids[3]]);
@@ -2438,11 +2439,13 @@ test('an attribution upgrade keeps the replay boundary', async () => {
     const store = workerStore();
     const window = (through: number) => (): Window => ({ cursor: 'checkpoint-' + through, watermark: through, completeness: 'resync-required', items: [] });
     await store.run(['one'], undefined, { window: window(9) });
-    const { rowFormat, ...checkpoint } = checkpointOf(store)!;
+    const { rowFormat, rebuiltAt: _before, ...checkpoint } = checkpointOf(store)!;
     store.records.set('checkpoint', { ...checkpoint, lastReplayGap: gap });
     await store.run(['one'], undefined, { window: window(watermark) });
     assert.equal(store.cursors.at(-1), undefined);
-    assert.deepEqual(checkpointOf(store), { ...checkpoint, rowFormat, cursor: 'checkpoint-' + watermark, watermark, lastReplayGap: expected });
+    const { rebuiltAt, ...rebuilt } = checkpointOf(store)!;
+    assert.deepEqual(rebuilt, { ...checkpoint, rowFormat, cursor: 'checkpoint-' + watermark, watermark, lastReplayGap: expected });
+    assert.equal(typeof rebuiltAt, 'number');
   }
 });
 
@@ -2476,14 +2479,16 @@ test('an interrupted attribution upgrade starts over instead of trusting its old
   const store = workerStore();
   const ids = Array.from({ length: 130 }, (_, i) => 'thread-' + i);
   await store.run(ids);
-  const { rowFormat, ...checkpoint } = checkpointOf(store)!;
+  const { rowFormat, rebuiltAt: _before, ...checkpoint } = checkpointOf(store)!;
   store.records.set('checkpoint', checkpoint);
   await store.run(ids, store.commits.length + 1);
   assert.equal(checkpointOf(store)!.cursor, null);
   assert.equal(checkpointOf(store)!.rowFormat, undefined);
   assert.equal(checkpointOf(store)!.watermark, checkpoint.watermark);
   await store.run(ids);
-  assert.deepEqual(checkpointOf(store), { ...checkpoint, rowFormat });
+  const { rebuiltAt, ...rebuilt } = checkpointOf(store)!;
+  assert.deepEqual(rebuilt, { ...checkpoint, rowFormat });
+  assert.equal(typeof rebuiltAt, 'number');
 });
 
 test('turn-item replay deduplicates page overlap and reports a missing continuation', async () => {
@@ -3537,4 +3542,277 @@ test('a batch from another revision or with the wrong records fails the thread',
   const swapped = await read((batch: Batch) => ({ ...batch, records: [{ ...first(batch), id: 'edit-b' }, { ...second(batch), id: 'edit-a' }] }));
   assert.equal(swapped.actors[0]!.files, undefined);
   assert.ok(swapped.gaps.includes('Some file history records did not match their source identity.'));
+});
+
+/**
+ * A T3 host with one event sequence. Every change of a thread or the project is an event and raises revisions, and a
+ * trim raises them all. A child's thread does not record a change of its delegation, and nothing records that a
+ * checkout's path leads elsewhere.
+ */
+function trimmingHost() {
+  type Thread = { changed: number; title: string; parent: string | null; account: string; archived: boolean; gone: boolean };
+  const threads = new Map<string, Thread>(), clock = manualClock();
+  // The worker sees a thread that arrives while it runs.
+  const ids: string[] = [], reads: string[] = [];
+  let log: { sequence: number; threadId: string | null }[] = [];
+  let resyncs = 0, identities = 0;
+  let sequence = 0, floor = 0, projectChanged = 0, folder = workspaceRoot, target = 'a';
+  let failing: (id: string) => boolean = () => false, during = () => {};
+  const event = (threadId: string | null) => {
+    log.push({ sequence: ++sequence, threadId });
+    if (threadId === null) projectChanged = sequence;
+    else threads.get(threadId)!.changed = sequence;
+  };
+  const revision = (id: string) => 'core:2:' + Math.max(threads.get(id)!.changed, projectChanged, floor);
+  const recordsOf = (id: string): Records => {
+    const { title, parent } = threads.get(id)!, own = { threadId: id, runId: null };
+    return {
+      thread: [appThread(id, { title, ...(parent !== null && { forkedFrom: { type: 'node', nodeId: 'task-' + id },
+        lineage: { parentThreadId: parent, relationshipToParent: 'subagent', rootThreadId: parent } }) })],
+      node: [{ ...executionNode('root-' + id, 'root_turn', null), ...own, rootNodeId: 'root-' + id }],
+      'turn-item': [fileItem('edit-' + id, 'root-' + id, own)],
+      subagent: [...threads].filter(([, child]) => child.parent === id).map(([child, { account }]) => ({
+        ...subagentRecord(0, 'completed', child), id: 'task-' + child, threadId: id, providerInstanceId: account })),
+      ...(id === 'busy' && { run: [{ id: 'run', threadId: id, status: 'running' }] }),
+    };
+  };
+  const threadSource = (id: string): Evidence => {
+    const refuse = (reason: ErrorReason) => Effect.fail(new FeatureEvidenceError({ reason }));
+    const at = <Q extends { revision?: string | undefined }, A extends { revision: string }>(ask: (query: Q) => Effect.Effect<A, FeatureEvidenceError>) =>
+      (query: Q) => Effect.suspend(() => {
+        during();
+        if (query.revision !== undefined && query.revision !== revision(id)) return refuse('stale');
+        const answered = revision(id);
+        return ask({ ...query, ...(query.revision !== undefined && { revision: 'core:2:1' }) }).pipe(Effect.map(page => ({ ...page, revision: answered })));
+      });
+    const inner = sourceFor(id, recordsOf(id));
+    return { ...inner,
+      readWorkspace: Effect.suspend(() => threads.get(id)!.gone ? refuse('invalid-scope') : failing(id) ? refuse('unavailable')
+        : Effect.map(sourceFor(id, recordsOf(id), threads.get(id)!.archived).readWorkspace, workspace => ({ ...workspace,
+          revision: revision(id), watermark: sequence, workspaceRoot: folder, cwd: folder }))),
+      query: at((query: Parameters<Evidence['query']>[0]) => {
+        if (query.kind === 'thread') reads.push(id);
+        return sourceFor(id, recordsOf(id)).query(query);
+      }),
+      readRecord: at((query: Parameters<Evidence['readRecord']>[0]) => sourceFor(id, recordsOf(id)).readRecord(query)),
+      // No event of the past is left, so no read depends on when it happens.
+      readChanges: ({ afterSequence, throughSequence = sequence }) => Effect.succeed({ items: [], nextSequence: afterSequence, throughSequence,
+        prunedThroughSequence: throughSequence, completeness: 'resync-required' }),
+      readCheckoutIdentity: asked => Effect.suspend(() => {
+        identities++;
+        if (asked !== revision(id)) return refuse('stale');
+        return target === '' ? refuse('unavailable')
+          : Effect.succeed({ digest: createHash('sha256').update(target).digest('hex'), binding: 'b'.repeat(64) });
+      }),
+    };
+  };
+  const window = (cursor: string | undefined): Window => {
+    const [after = -1, seen = -1, pinned] = cursor?.split('/').map(Number) ?? [];
+    const through = pinned ?? sequence;
+    const items = after < floor ? [] : log.filter(row => row.sequence > after && row.sequence <= through);
+    if (after < floor || (seen !== floor && items.length === 0)) {
+      resyncs++;
+      return { cursor: sequence + '/' + floor, watermark: sequence, completeness: 'resync-required', items: [] };
+    }
+    const more = items.length > 2, page = items.slice(0, 2);
+    return { cursor: more ? [page[1]!.sequence, seen, through].join('/') : through + '/' + seen, watermark: through,
+      completeness: more ? 'more' : 'complete', items: page.map(({ threadId }) => ({ threadId,
+        membership: threadId !== null && threads.get(threadId)!.gone ? 'removed' : 'present' })) };
+  };
+  const live = (id: string): Live => ({ archived: threads.get(id)!.archived, deleted: threads.get(id)!.gone });
+  const run = async (store: Store, options: RunOptions & { failAt?: number } = {}) => {
+    reads.length = identities = 0;
+    await store.run(ids, options.failAt, { threadSource, window, live, clock, ...options });
+    return [...new Set(reads)].sort();
+  };
+  return {
+    threads, clock, run, event,
+    add(id: string, parent: string | null = null) {
+      threads.set(id, { changed: 0, title: id, parent, account: 'codex', archived: false, gone: false });
+      ids.push(id);
+      event(id);
+      if (parent !== null) event(parent);
+    },
+    edit(id: string) { threads.get(id)!.title += '+'; event(id); },
+    /** Another account resumes the subagent. Only the parent records that. */
+    resume(id: string) { const child = threads.get(id)!; child.account += '_x'; event(child.parent); },
+    set(id: string, state: Partial<Pick<Thread, 'archived' | 'gone'>>) { Object.assign(threads.get(id)!, state); event(id); },
+    move() { folder += '-moved'; event(null); },
+    /** The same path leads to another checkout, which no event says. */
+    retarget(to = target + '+') { target = to; },
+    get identities() { return identities; },
+    trim(through = sequence) { floor = Math.max(floor, through); log = log.filter(row => row.sequence > floor); },
+    get sequence() { return sequence; },
+    /** The worker sees an event of another project, and then T3 trims up to it. Returns the threads that this reads again. */
+    async day(store: Store) {
+      sequence++;
+      await run(store);
+      this.trim();
+      const before = resyncs, again = await run(store);
+      assert.ok(resyncs > before);
+      return again;
+    },
+    fail(which: typeof failing) { failing = which; },
+    meanwhile(change: () => void) { during = change; },
+    /** The saved rows without how far each read could see, and those of a worker that starts from nothing. */
+    async compare(store: Store) {
+      const rows = (from: Store) => threadKeys(from).map(key => { const { revision: _r, watermark: _w, ...row } = from.records.get(key)!; return [key, row]; });
+      const whole = workerStore();
+      await run(whole);
+      assert.deepEqual(rows(store), rows(whole));
+    },
+  };
+}
+
+test('after T3 trims its events, only threads that may have changed are read again', async () => {
+  const host = trimmingHost(), store = workerStore();
+  for (const id of ['lead', 'other', 'plain']) host.add(id);
+  for (const id of ['child', 'sister']) host.add(id, 'lead');
+  const all = [...host.threads.keys()].sort();
+  assert.deepEqual(await host.run(store), all, 'a first install reads every thread');
+  assert.deepEqual(await host.day(store), []);
+  await host.compare(store);
+
+  host.edit('other');
+  assert.deepEqual(await host.run(store), ['other'], 'an event reads its own thread');
+  assert.deepEqual(await host.day(store), []);
+  // The trim also removes the event, so nothing shows which thread it was.
+  host.edit('other');
+  host.trim();
+  assert.deepEqual(await host.run(store), all);
+
+  host.resume('child');
+  assert.deepEqual(await host.run(store), ['lead']);
+  assert.deepEqual(await host.day(store), ['child', 'sister'], 'a delegation is on the parent, whose event did not name the child');
+  assert.deepEqual(await host.day(store), []);
+  await host.compare(store);
+
+  // T3 can also refuse the cursor while the parent's event is still unread.
+  host.resume('child');
+  store.records.set('checkpoint', { ...checkpointOf(store)!, cursor: 'broken' } as unknown as Stored);
+  assert.deepEqual(await host.run(store), ['child', 'lead', 'sister']);
+  await host.compare(store);
+
+  host.move();
+  assert.deepEqual(await host.run(store), [], 'an event of the project names no thread');
+  assert.deepEqual(await host.day(store), all);
+  assert.deepEqual(await host.day(store), []);
+  await host.compare(store);
+
+  host.set('other', { archived: true });
+  await host.run(store);
+  host.set('other', { archived: false });
+  assert.deepEqual(await host.run(store), ['other']);
+  assert.deepEqual(await host.day(store), []);
+
+  host.edit('plain');
+  host.fail(id => id === 'plain');
+  await host.run(store);
+  host.trim();
+  await host.run(store);
+  host.fail(() => false);
+  // A restart reads it at once, so take away the list that says so. Its row still does.
+  const { unread: _unread, ...checkpoint } = checkpointOf(store) as Stored & Checkpoint & { unread: unknown };
+  store.records.set('checkpoint', checkpoint as unknown as Stored);
+  assert.deepEqual(await host.day(store), ['plain'], 'a thread that could not be read');
+  await host.compare(store);
+
+  assert.equal((await host.day(store)).length, 0);
+  assert.equal(host.identities, 1, 'threads of one checkout share its check');
+  host.retarget();
+  assert.deepEqual(await host.run(store), [], 'no event says that a path leads to another checkout');
+  assert.deepEqual(await host.day(store), all);
+  assert.deepEqual(await host.day(store), []);
+  await host.compare(store);
+  host.retarget('');
+  assert.deepEqual(await host.day(store), all, 'nor that it cannot be verified');
+  assert.deepEqual(await host.day(store), all, 'which stays so');
+  host.retarget('a');
+  assert.deepEqual(await host.day(store), all);
+
+  // Whatever no check shows is read once a week.
+  const days = [];
+  for (let i = 0; i < 14; i++) {
+    host.clock.advance(24 * 60 * 60 * 1000);
+    days.push((await host.day(store)).length);
+  }
+  assert.deepEqual(days, [0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 5]);
+  await host.compare(store);
+});
+
+test('a new row format, a new cache or a checkpoint without a rebuild time reads every thread', async () => {
+  const host = trimmingHost(), store = workerStore();
+  for (const id of ['one', 'two', 'three']) host.add(id);
+  const all = [...host.threads.keys()].sort();
+  await host.run(store);
+  for (const old of [{ rowFormat: undefined }, { rowFormat: 1 }, { cache: 'older-worker' }, { rebuiltAt: undefined }, { watermark: undefined }]) {
+    const checkpoint = { ...checkpointOf(store)!, ...old };
+    for (const key of Object.keys(old) as (keyof typeof old)[]) if (checkpoint[key] === undefined) delete checkpoint[key];
+    store.records.set('checkpoint', checkpoint as unknown as Stored);
+    checkpoint.cursor = 'broken';
+    assert.deepEqual(await host.run(store), all, Object.keys(old)[0]);
+    assert.deepEqual(await host.day(store), [], 'and then it is current');
+  }
+});
+
+test('a full rebuild counts as one, however often it was interrupted', async () => {
+  const host = trimmingHost(), store = workerStore();
+  for (let i = 0; i < 200; i++) host.add('thread-' + i);
+  for (const commits of [1, 2]) await host.run(store, { failAt: commits });
+  assert.equal(checkpointOf(store)!.cursor, null);
+  const rest = await host.run(store);
+  assert.ok(rest.length > 0 && rest.length < 200, `${rest.length} threads were left`);
+  assert.deepEqual(await host.day(store), []);
+  await host.compare(store);
+  // An interrupted pass that keeps rows goes on keeping them.
+  for (const id of host.threads.keys()) if (!id.endsWith('7')) host.edit(id);
+  store.records.set('checkpoint', { ...checkpointOf(store)!, cursor: 'broken' } as unknown as Stored);
+  await host.run(store, { failAt: store.commits.length + 1 });
+  assert.equal((await host.run(store)).some(id => id.endsWith('7')), false);
+  await host.compare(store);
+});
+
+test('rows that a trim leaves in place equal those of a full rebuild', { timeout: 120_000 }, async () => {
+  let kept = 0;
+  for (let seed = 1; seed <= 40; seed++) {
+    let state = seed * 7919;
+    const random = (below: number) => (state = (state * 48271) % 2147483647) % below;
+    const host = trimmingHost(), store = workerStore();
+    host.add('busy');
+    for (let i = 0; i < 8; i++) host.add('t' + i, i > 4 ? 't' + (i - 5) : null);
+    const change = () => {
+      const ids = [...host.threads.keys()].filter(id => id !== 'busy'), id = ids[random(ids.length)]!, thread = host.threads.get(id)!;
+      const kind = random(12);
+      if (kind < 4) host.edit(id);
+      else if (kind < 6 && thread.parent !== null) host.resume(id);
+      else if (kind < 8) host.set(id, { archived: !thread.archived });
+      else if (kind === 8) host.set(id, { gone: !thread.gone });
+      else if (kind === 9) host.add('new' + ids.length, random(2) ? id : null);
+      else if (kind === 10 && random(3) === 0) host.move();
+      else if (kind === 10 && random(2)) host.retarget();
+      else host.trim(random(host.sequence + 1));
+    };
+    await host.run(store);
+    for (let step = 0; step < 6; step++) {
+      for (let i = random(4); i > 0; i--) change();
+      // Changes also land between two pages and in the middle of a read.
+      let budget = random(3);
+      host.meanwhile(() => { if (budget > 0 && random(25) === 0) { budget--; change(); } });
+      host.fail(random(3) === 0 ? id => id === 't1' : () => false);
+      if (random(3) === 0) {
+        host.trim();
+        host.edit('busy');
+        host.trim();
+        await host.run(store, { failAt: store.commits.length + random(2) });
+      }
+      const wakes = Array.from({ length: random(3) }, () => null);
+      await host.run(store, { wakes, onReady: async () => { if (random(2)) change(); } });
+      host.meanwhile(() => {});
+      host.fail(() => false);
+      const reread = await host.day(store);
+      kept += threadKeys(store).length - reread.length;
+      await host.compare(store);
+    }
+  }
+  assert.ok(kept > 500, `${kept} rows were kept`);
 });

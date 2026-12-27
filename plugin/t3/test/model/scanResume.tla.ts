@@ -4,7 +4,7 @@
 // pruned events and a new row format. The worker or T3 can stop anywhere. Where a restart goes on and what each save claims are the real
 // functions of scanRules.ts; the actions stand for follow() in server.ts around them. Rows and progress commit together.
 // Unread threads and retries inside one read are outside this model.
-import { partialPosition, resumedWindow, savedStart, type Scan } from '../../src/core/scanRules.ts';
+import { partialPosition, resumedWindow, rowsHoldThrough, savedStart, type Scan } from '../../src/core/scanRules.ts';
 
 type Id = 'a' | 'b';
 const ids: readonly Id[] = ['a', 'b'];
@@ -28,7 +28,9 @@ let t3: { head: Seq; kept: Seq; changed: { a: Seq; b: Seq }; here: { a: boolean;
 let disk: {
   checkpoint: { cursor: string | null; rowFormat?: number; scan?: Scan } | null;
   rows: { a: Row | null; b: Row | null };
-} = { checkpoint: null, rows: { a: null, b: null } };
+  /** The last pass that finished. A partial save carries it on. */
+  finished: { watermark: Seq; format: 1 | 2 } | null;
+} = { checkpoint: null, rows: { a: null, b: null }, finished: null };
 let worker: { phase: 'down' | 'follow' | 'pass'; cursor: string | null; pass: Pass | null } =
   { phase: 'down', cursor: null, pass: null };
 /**
@@ -120,6 +122,17 @@ export const read = (id: Id) => {
   pass.done[id] = true;
 };
 
+/** A rebuild leaves a row as it is when T3 confirms that nothing changed its thread. A prune can hide which event was last. */
+export const keep = (id: Id) => {
+  const pass = worker.pass;
+  if (!pass || !pass.rebuild || pass.done[id] || !pass.present[id] || !t3.here[id] || !disk.rows[id] || !disk.finished) return;
+  const through = rowsHoldThrough({ readable: true, savedFormat: disk.finished.format, rowFormat: t3.format,
+    watermark: disk.finished.watermark, rebuiltAt: 0 }, pass.window, 0);
+  if (through === undefined || Math.max(t3.changed[id], t3.kept) > through) return;
+  pass.done[id] = true;
+  pass.kept[id] = true;
+};
+
 const commit = (checkpoint: NonNullable<typeof disk.checkpoint>) => {
   const pass = worker.pass!;
   for (const id of ids) {
@@ -137,7 +150,7 @@ const commit = (checkpoint: NonNullable<typeof disk.checkpoint>) => {
 
 export const save = () => {
   const pass = worker.pass;
-  if (!pass || ids.every(id => pass.unsaved[id] === 'none')) return;
+  if (!pass || listed(pass.done).length === 0) return;
   const claim = partialPosition({
     rebuild: pass.rebuild, cursor: pass.cursor, window: pass.window, watermark: undefined, rowFormat: t3.format,
     present: listed(pass.present), departed: listed(pass.departed), done: new Set(listed(pass.done)), ordered: pass.ordered, after: pass.after,
@@ -151,6 +164,7 @@ export const finish = () => {
   if (!pass || ids.some(id => !pass.done[id] && (pass.present[id] || pass.departed[id]))) return;
   commit({ cursor: pass.window.cursor, rowFormat: t3.format });
   const { window, resumed } = pass;
+  disk.finished = { watermark: window.watermark as Seq, format: t3.format };
   worker = { phase: 'follow', cursor: window.cursor, pass: null };
   // A resumed scan still owes the changes since it first began.
   if (resumed) readWindow(window.cursor);

@@ -203,6 +203,17 @@ The worker reads threads for the squad and delegation reads, and only until abou
 panel refreshes a changing thread at most every five seconds. The workers of all
 projects take turns for each thread. A first scan also rests after each thread.
 
+T3 trims its change events about once a day and then asks every project to
+resynchronize. The worker keeps a saved row if T3's revision shows that neither the
+thread nor its project changed since the last complete pass, if the thread's path
+still leads to the same checkout, and if a delegated thread's parent did not change
+since the row was read. It reads all other threads again, including those that are
+new, unreadable, partly scanned or without a verified checkout. In case a change has
+no event, the worker still reads every thread once a week. It also does so after a
+project change, an upgrade of the row format, or when it has no usable checkpoint. A
+kept row can name the checkout and provider of earlier work whose events T3 has
+deleted since. A full read can no longer verify those.
+
 A delegation query waits up to seven seconds for the threads it needs. Otherwise its
 `roster` is `rebuilding` and it is not `complete`. The [models](test/model) cover a
 resumed scan and the answers to readers.
