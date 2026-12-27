@@ -221,8 +221,9 @@ impl<'s> Finder<'s> {
                 let text = self.text(node);
                 if is_text(node.kind()) {
                     // `#[serde(default = "name")]` calls the function it names.
-                    if ancestors(node).any(|above| above.kind().contains("attribute_item"))
-                        && let Some(name) = self.names.keys().find(|name| ends_path(text, name))
+                    // Each step up searches down from the root, so test the text first.
+                    if let Some(name) = self.names.keys().find(|name| ends_path(text, name))
+                        && ancestors(node).any(|above| above.kind().contains("attribute_item"))
                     {
                         nodes.push((node, name.clone(), Some(NameRole::Value)));
                     }
@@ -673,6 +674,27 @@ mod tests {
         let paths =
             "#[error(\"no it here\")]\n#[with(\"a::it\")]\nuse it::{a, b};\nuse a::it::b;\n";
         assert_eq!(roles("a.rs", paths, "it"), ["2:Value", "3:Path", "4:Path"]);
+    }
+
+    #[test]
+    fn only_a_text_inside_a_rust_attribute_names_a_declaration() {
+        let source = "//! it\n\
+            // \"it\"\n\
+            /* it */\n\
+            /// it\n\
+            #[doc = \"it\"]\n\
+            #[doc = \"about it\"]\n\
+            #[cfg_attr(test, serde(with = \"a::it\"))]\n\
+            struct S;\n\
+            const T: &[&str] = &[\"it\", \"a::it\"];\n\
+            fn f() { g(\"it\", 'i'); /* \"it\" */ }\n\
+            mod m {\n#![doc = \"it\"]\n#[with(\"it::a\")]\n#[with(\"it\")]\nfn h() {}\n}\n";
+        assert_eq!(
+            roles("a.rs", source, "it"),
+            ["5:Value", "7:Value", "12:Value", "14:Value"]
+        );
+        let script = "// it\n/** it */\nconst a = ['it', \"it\", `it`];\n@with('it')\nclass C {}\n";
+        assert_eq!(roles("a.ts", script, "it"), Vec::<String>::new());
     }
 
     #[test]
