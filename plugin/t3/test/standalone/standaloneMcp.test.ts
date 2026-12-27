@@ -192,7 +192,7 @@ test('the MCP server advertises full schemas before first calls and keeps the ca
   assert.equal(payload(retired).reason, 'unknown-tool');
 
   mcp.send(call(3, 'tracedecay_code_source', { symbol: { name: 'greet', filePath: 'src/defs.ts' } }),
-    call(4, 'tracedecay_project_code', { operation: 'impact', symbol: { name: 'greet', filePath: 'src/defs.ts' } }),
+    call(4, 'tracedecay_project_code', { operation: 'impact', symbol: { name: 'greet', filePath: 'src/defs.ts' }, format: 'json' }),
     call(5, 'tracedecay_file_impact', { path: 'src/defs.ts', symbol: 'greet' }));
   const source = await mcp.reply(3);
   assert.equal(source.result.isError, false);
@@ -253,7 +253,7 @@ test('MCP reuses the native reader, observes a saved edit and refuses a replacem
     return payload<Answers[Name]>(frame);
   };
   const project = 'tracedecay_project_code';
-  const code = await ask(2, project, { operation: 'callers', symbol });
+  const code = await ask(2, project, { operation: 'callers', symbol, format: 'json' });
   const file = await ask(3, 'tracedecay_file_impact', { path: symbol.filePath, symbol: symbol.name });
   assert.equal(file.analysis.state, 'ready');
   assert.equal(file.analysis.reused, true);
@@ -294,6 +294,42 @@ test('a deadline interrupts one MCP call and leaves discovery available', { time
   assert.deepEqual(await mcp.exited, [0, null]);
 });
 
+test('MCP answers a code question as text a model can act on, and as the same JSON as before on request', { timeout: 60_000 }, async t => {
+  const { root, env } = await scratch(t);
+  await writeFile(join(root, 'chunk.rs'), 'pub struct Chunk;\nimpl Chunk {\n  pub fn prevent_merge(&mut self) {}\n}\n');
+  await writeFile(join(root, 'link.rs'), 'pub fn connect(new_chunk: &mut Chunk) { new_chunk.prevent_merge(); }\n');
+  const mcp = serve(t, root, env);
+  mcp.send(initialize, notification('notifications/initialized'));
+  await mcp.reply(1);
+  let id = 1;
+  const ask = async (args: object) => {
+    mcp.send(call(++id, 'tracedecay_project_code', args));
+    const { result } = await mcp.reply(id);
+    assert.equal(result.isError, false, JSON.stringify(result));
+    assert.equal(result.content.length, 1);
+    return result;
+  };
+  const callers = { operation: 'callers', symbol: { name: 'greet', filePath: 'src/defs.ts' } };
+  const text = await ask(callers);
+  // Claude Code shows a model the structured part of an answer in place of its text.
+  assert.equal(text.structuredContent, undefined);
+  const [answer] = text.content;
+  assert.match(answer!.text, /^callers, selection matched\nsrc\/defs\.ts:1-1 function greet, exported/);
+  assert.match(answer!.text, /\nsrc\/use\.ts\n  \d+-\d+ function start, exported: calls greet at \d+\n/);
+  assert.doesNotMatch(answer!.text, /[0-9a-f]{40}/);
+  const full = await ask({ ...callers, format: 'json' });
+  assert.deepEqual(JSON.parse(full.content[0]!.text), full.structuredContent);
+  const { coverage, edges, nodes } = JSON.parse(full.content[0]!.text) as CodeResult;
+  assert.ok(edges.length && nodes.every(node => /[0-9a-f]{64}/.test(node.id)));
+  for (const limitation of coverage.limitations) assert.ok(answer!.text.includes('\n- ' + limitation));
+  const guessed = await ask({ operation: 'callers', symbol: { name: 'prevent_merge', filePath: 'chunk.rs' } });
+  assert.match(guessed.content[0]!.text, /connect, exported: calls prevent_merge.* \(heuristic, by name only\) at 1/);
+  // A report on the index has nothing to shorten.
+  assert.ok((await ask({ operation: 'status' })).structuredContent);
+  mcp.child.stdin.end();
+  assert.deepEqual(await mcp.exited, [0, null]);
+});
+
 test('MCP separates reaching tests from imports and inferred method calls after edits', { timeout: 60_000 }, async t => {
   const { root, env } = await scratch(t);
   await writeFile(join(root, 'src/reach.test.ts'), 'import { start } from "./use";\nexport function reaches() { start(); }\n');
@@ -305,7 +341,7 @@ test('MCP separates reaching tests from imports and inferred method calls after 
   await mcp.reply(1);
   let id = 1;
   const code = async (args: object) => {
-    mcp.send(call(++id, 'tracedecay_project_code', args));
+    mcp.send(call(++id, 'tracedecay_project_code', { ...args, format: 'json' }));
     const response = await mcp.reply(id);
     assert.equal(response.result.isError, false, JSON.stringify(response));
     return payload<CodeResult>(response);

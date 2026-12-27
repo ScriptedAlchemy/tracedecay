@@ -54,6 +54,8 @@ returned evidence status, refusals, and request latency. A scripted retry
 repairs a missing required argument.
 
 Caller checks resolve the selected declaration and follow call edges by ID.
+The replay therefore asks `tracedecay_project_code` for `"format": "json"`. An agent
+gets shorter text by default, so these wire bytes are not what it reads.
 Source checks use the requested declaration and distinguish code from comments.
 
 For the dead-code prompt, the script supplies the known path `src/pricing.rs`

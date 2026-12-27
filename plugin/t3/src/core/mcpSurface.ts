@@ -18,11 +18,15 @@ import { decisionReadRequest } from '../standaloneDecisions.ts';
 import { SourceLookupQuery } from './codeSource.ts';
 import { deadlineState } from './deadline.ts';
 import { ImpactQuery } from './impact.ts';
-import { ProjectCodeQuery } from './projectCode.ts';
+import { codeText, hasCodeText } from './codeText.ts';
+import { ProjectCodeQuery, projectCodeQuerySchema } from './projectCode.ts';
 import { checkoutIdentity } from './standaloneIdentity.ts';
 import { standaloneCommand, standaloneServerInfo } from './standaloneServerInfo.ts';
 import { FrameReadError, FrameWriteError, readFrames, replyFor, writeFrames } from './stdioFrames.ts';
 import { standaloneSurveyInput } from './survey.ts';
+
+// The answer's form belongs to this surface. The query that the reader gets has no such field.
+const projectCodeInput = projectCodeQuerySchema({ format: Schema.optionalKey(Schema.Literals(['text', 'json'])) });
 
 const toolkit = Toolkit.make(
   Tool.make('tracedecay_code_source', {
@@ -31,8 +35,9 @@ const toolkit = Toolkit.make(
   }),
   Tool.make('tracedecay_project_code', {
     description: 'Start with search (text) or symbols (filePath or name). Use callers, impact or tests with a symbol ' +
-      'for static candidates. An answer without users does not show that a symbol is unused, so read its limitations before you delete it. Impact includes imports. Depth is 1–4, default 1 for callers and 3 for impact and tests.',
-    parameters: ProjectCodeQuery,
+      'for static candidates. An answer without users does not show that a symbol is unused, so read its limitations before you delete it. Impact includes imports. Depth is 1–4, default 1 for callers and 3 for impact and tests. ' +
+      'Relations and symbols come as text. Add format json for every field.',
+    parameters: projectCodeInput,
   }),
   Tool.make('tracedecay_file_impact', {
     description: 'Read a file’s symbols, direct callers and reaching tests, optionally for one symbol. ' +
@@ -90,6 +95,15 @@ function toolResult(value: unknown, isError: boolean) {
   });
 }
 
+type Present<Input> = (value: unknown, input: Input) => CallToolResult;
+const fullResult = (value: unknown) => toolResult(value, false);
+
+// Structured content would hide the text: Claude Code shows a model only the structured part when an answer has both.
+const projectCodeResult: Present<typeof projectCodeInput.Type> = (value, { format = 'text' }) => {
+  if (format === 'json' || !record(value) || !hasCodeText(value as object)) return fullResult(value);
+  return new CallToolResult({ content: [{ type: 'text', text: codeText(value as Parameters<typeof codeText>[0]) }], isError: false });
+};
+
 function refusalReason(value: unknown) {
   const answer = record(value);
   const state = answer?.state;
@@ -126,7 +140,7 @@ function projectInputError(input: unknown) {
   const args = record(input);
   if (args?.operation === 'symbols' && args.name === undefined && args.filePath === undefined)
     return 'The symbols operation requires name or filePath.';
-  for (const branch of ProjectCodeQuery.members) {
+  for (const branch of projectCodeInput.members) {
     if (!Schema.is(branch.fields.operation)(args?.operation)) continue;
     if (args?.operation === 'symbols' && args.name === undefined && 'filePath' in branch.fields &&
         isOptional(branch.fields.filePath.ast)) continue;
@@ -142,7 +156,8 @@ export function makeMcpSurface({ checkoutPath, queries }: { checkoutPath: string
     recovery: recoveryFor(reason, evidence),
   }, true);
 
-  const handler = <Input>(schema: Schema.Decoder<Input>, query: Query<Input>, explain?: (input: unknown) => string) => (input: unknown) => Effect.gen(function* () {
+  const handler = <Input>(schema: Schema.Decoder<Input>, query: Query<Input>, explain?: (input: unknown) => string,
+    present: Present<Input> = fullResult) => (input: unknown) => Effect.gen(function* () {
     const decoded = yield* Effect.result(Schema.decodeUnknownEffect(schema, strict)(input));
     if (Result.isFailure(decoded)) return errorResult(input, 'invalid-input', { detail: explain?.(input) ?? decoded.failure.message });
     const checkout = yield* Effect.result(checkoutIdentity(checkoutPath));
@@ -151,7 +166,7 @@ export function makeMcpSurface({ checkoutPath, queries }: { checkoutPath: string
     });
     const value = yield* query(decoded.success);
     const reason = refusalReason(value);
-    return reason ? errorResult(input, reason, record(value)) : toolResult(value, false);
+    return reason ? errorResult(input, reason, record(value)) : present(value, decoded.success);
   }).pipe(
     Effect.catch(error => {
       const deadline = deadlineState(error);
@@ -166,7 +181,8 @@ export function makeMcpSurface({ checkoutPath, queries }: { checkoutPath: string
 
   const handlers = new Map<string, (input: unknown) => Effect.Effect<CallToolResult>>([
     [toolkit.tools.tracedecay_code_source.name, handler(SourceLookupQuery, queries.source)],
-    [toolkit.tools.tracedecay_project_code.name, handler(ProjectCodeQuery, queries.projectCode, projectInputError)],
+    [toolkit.tools.tracedecay_project_code.name, handler(projectCodeInput, ({ format: _format, ...query }) => queries.projectCode(query),
+      projectInputError, projectCodeResult)],
     [toolkit.tools.tracedecay_file_impact.name, handler(ImpactQuery, queries.fileImpact)],
     [toolkit.tools.tracedecay_survey.name, handler(standaloneSurveyInput, queries.survey)],
   ]);

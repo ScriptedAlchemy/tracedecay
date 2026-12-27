@@ -44,7 +44,7 @@ async function checkMcp(command: Command, repository: string, version: string, o
   // Match each advertised read to its CLI operation through the request id.
   const calls = [
     call('source', 'tracedecay_code_source', { symbol: target }),
-    call('project-code', 'tracedecay_project_code', { operation: 'tests', symbol: target }),
+    call('project-code', 'tracedecay_project_code', { operation: 'tests', symbol: target, format: 'json' }),
     call('file-impact', 'tracedecay_file_impact', { path: target.filePath, symbol: target.name }),
     call('survey', 'tracedecay_survey', { directory: '', offset: 0, branches: false }),
   ];
@@ -80,7 +80,10 @@ async function checkMcp(command: Command, repository: string, version: string, o
     assert.equal(tool.annotations.readOnlyHint, true);
     const { $schema, ...input } = operation.inputSchema;
     assert.equal($schema, 'https://json-schema.org/draft/2020-12/schema');
-    assert.deepEqual(tool.inputSchema, { type: 'object', ...input });
+    // Only the MCP tool offers a choice between text and JSON.
+    const shared = JSON.parse(JSON.stringify(tool.inputSchema, (key, value) => key === 'format' ? undefined : value));
+    assert.equal(JSON.stringify(tool.inputSchema).includes('"format"'), id === 'project-code');
+    assert.deepEqual(shared, { type: 'object', ...input });
     const answer = result<ToolResult>(id);
     assert.equal(answer.isError, false, JSON.stringify(answer.structuredContent));
     assert.deepEqual(JSON.parse(answer.content[0].text), answer.structuredContent);
