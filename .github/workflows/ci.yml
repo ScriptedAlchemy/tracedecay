@@ -5,7 +5,7 @@ run-name: >-
 
 on:
   pull_request:
-    types: [labeled]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [master, feature/holographic-memory]
   workflow_dispatch:
@@ -36,21 +36,16 @@ permissions:
 # one. On master, the active run finishes even when merges are faster than the
 # checks, so it still reports a result. GitHub keeps only the newest pending run.
 # Shorter shards reduce that run's wait. Shards are configured separately.
-# Other labels get their own group, so they cannot cancel a requested run.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && format('os-{0}-{1}', inputs.run_os, inputs.native_platform) || 'default' }}${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && format('-ignored-{0}', github.run_id) || '' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && format('os-{0}-{1}', inputs.run_os, inputs.native_platform) || 'default' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # A pull request runs CI only when the `run-ci` label is added. Remove and add
-  # it again after new commits or after leaving draft. Runs for other labels skip
-  # every job. GitHub leaves expressions in skipped job names unevaluated.
+  # GitHub leaves expressions in skipped job names unevaluated.
   # Keep fixed names where branch protection expects intentional skips.
-  # The Feature gates job checks the results on requested runs, so unrelated
-  # labels cannot satisfy the full set of required checks.
   #
   # Drafts run repository and frontend checks. Ready PRs and pushes also run
   # the Linux Bazel suites. Dispatch can request native OS testing.
@@ -78,8 +73,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    name: Repository gates${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
-    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
+    name: Repository gates
     runs-on: ubuntu-latest
     # Dependency resolution may clone the workspace's git-pinned crates on
     # a cold hosted runner before the formatting and repository gates run.
@@ -307,8 +301,7 @@ jobs:
       id-token: write
     name: Test Linux (${{ matrix.shard }})
     if: >-
-      ${{ (github.event_name != 'pull_request' || github.event.label.name == 'run-ci')
-      && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+      ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 240
     env:
@@ -394,10 +387,10 @@ jobs:
 
   # Preserves the "Test Linux" check name for branch protection.
   linux-test-result:
-    name: Test Linux${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    name: Test Linux
     needs: linux-test
     if: >-
-      ${{ always() && !cancelled() && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci')
+      ${{ always() && !cancelled()
       && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -532,8 +525,7 @@ jobs:
       id-token: write
     name: Clippy
     if: >-
-      ${{ (github.event_name != 'pull_request' || github.event.label.name == 'run-ci')
-      && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+      ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     # Use the Test Linux image so Clippy can reuse that job's cached Rust
     # actions when its own cache prefix misses. These include proc-macros,
     # build scripts, grammar C compilation, and matching rlibs. Clippy could
@@ -564,10 +556,10 @@ jobs:
   # The generator test runs in Repository gates. Also verify that checks
   # with fixed names ran or skipped exactly as the base policy requires.
   feature-gates:
-    name: Feature gates${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    name: Feature gates
     needs: [gates, clippy, debug-cli, host-stock-integration, dashboard, shipped-result]
     if: >-
-      ${{ always() && !cancelled() && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci')
+      ${{ always() && !cancelled()
       && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -596,8 +588,7 @@ jobs:
   debug-cli:
     name: Build debug CLI
     if: >-
-      ${{ (github.event_name != 'pull_request' || github.event.label.name == 'run-ci')
-      && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+      ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     permissions:
       contents: read
       id-token: write
@@ -669,10 +660,10 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    name: Shipped package (x86_64-linux)${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    name: Shipped package (x86_64-linux)
     if: >-
       ${{ github.event_name != 'pull_request' ||
-      (github.event.label.name == 'run-ci' && startsWith(github.head_ref, 'release-please--') && !github.event.pull_request.draft) }}
+      (startsWith(github.head_ref, 'release-please--') && !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -720,7 +711,7 @@ jobs:
       id-token: write
     name: Shipped package (${{ matrix.platform }})
     if: >-
-      ${{ github.event_name == 'pull_request' && github.event.label.name == 'run-ci' &&
+      ${{ github.event_name == 'pull_request' &&
       startsWith(github.head_ref, 'release-please--') && !github.event.pull_request.draft }}
     runs-on: ${{ matrix.platform == 'x86_64-windows' && 'windows-latest' || 'ubuntu-22.04-arm' }}
     timeout-minutes: 180
@@ -785,7 +776,7 @@ jobs:
     needs: [shipped-cli, shipped-native]
     if: >-
       ${{ always() && !cancelled() && (github.event_name != 'pull_request' ||
-      (github.event.label.name == 'run-ci' && startsWith(github.head_ref, 'release-please--') && !github.event.pull_request.draft)) }}
+      (startsWith(github.head_ref, 'release-please--') && !github.event.pull_request.draft)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -802,7 +793,6 @@ jobs:
   # Do not serialize them behind repository-wide Rust formatting and gates.
   dashboard:
     name: Dashboard
-    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
