@@ -3,6 +3,7 @@
 
 import importlib.util
 import json
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -17,6 +18,7 @@ TRACEDECAY = "ScriptedAlchemy/tracedecay"
 T3CODE = "ScriptedAlchemy/t3code"
 LINUX_STATUS = "xyOps / T3 Linux tests"
 MAC_STATUS = "xyOps / Mac tests"
+T3_MOBILE = bridge.REPOSITORIES[T3CODE]["events"]["t3mobile"]
 
 
 def pull(number, sha, user=bridge.OWNER_ID, repository=TRACEDECAY, base="master"):
@@ -82,9 +84,7 @@ class BridgeTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.state = Path(folder.name) / "state.json"
         config = bridge.REPOSITORIES[TRACEDECAY]
-        existing_events = {
-            name: event for name, event in config["events"].items() if name not in {"tdlinuxci", "tdmac"}
-        }
+        existing_events = {name: event for name, event in config["events"].items() if name != "tdlinuxci"}
         catalog = patch.object(bridge, "REPOSITORIES", {TRACEDECAY: {**config, "events": existing_events}})
         catalog.start()
         self.addCleanup(catalog.stop)
@@ -143,6 +143,22 @@ class BridgeTests(unittest.TestCase):
             self.turn()
             self.assertEqual(self.running(), ["own"])
 
+    def test_sdk_file_globs_match_only_the_configured_directory(self):
+        patterns = (".github/tools/remote-canary/package*.json",)
+        self.assertTrue(bridge.matches_paths((".github/tools/remote-canary/package-lock.json",), patterns))
+        self.assertFalse(bridge.matches_paths((".github/tools/remote-canary/package/lock.json",), patterns))
+
+    def test_sdk_conformance_waits_until_a_pull_request_is_ready(self):
+        draft = pull(8, "sdk")
+        draft["draft"] = True
+        self.services.pulls = [draft]
+        self.services.files = {8: [{"filename": "sdks/typescript/package.json"}]}
+        self.turn()
+        self.assertFalse(any(job["event"] == "tdsdkconformance" for job in self.services.jobs.values()))
+        draft["draft"] = False
+        self.turn()
+        self.assertTrue(any(job["event"] == "tdsdkconformance" for job in self.services.jobs.values()))
+
     def test_a_push_stops_the_older_job_and_starts_one(self):
         self.services.pulls = [pull(1, "a")]
         self.turn()
@@ -172,6 +188,45 @@ class BridgeTests(unittest.TestCase):
             self.turn()
             self.assertEqual(self.running(), ["t3-main", "b"])
             self.assertIn((T3CODE, "a", MAC_STATUS, "success"), self.services.reported)
+
+    def test_mobile_native_runs_main_and_only_affected_owner_pull_requests(self):
+        affected = pull(1, "swift", repository=T3CODE, base="main")
+        affected["head"]["ref"] = "add-swift"
+        self.services.t3_pulls = [
+            affected,
+            pull(2, "docs", repository=T3CODE, base="main"),
+            pull(3, "fork", repository="fork/t3code", base="main"),
+        ]
+        self.services.files = {
+            1: [{"filename": "apps/mobile/modules/t3-native-controls/ios/Module.swift"}],
+            2: [{"filename": "apps/mobile/README.md"}],
+            3: [{"filename": "apps/mobile/modules/t3-native-controls/ios/Module.swift"}],
+        }
+        config = {T3CODE: {"branch": "main", "events": {"t3mobile": T3_MOBILE}}}
+        with patch.object(bridge, "REPOSITORIES", config):
+            self.turn()
+        self.assertEqual([job["params"] for job in self.services.jobs.values()], [
+            {"ref": "t3-main", "merge": ""},
+            {"ref": "swift", "merge": "main", "head_ref": "add-swift"},
+        ])
+
+    def test_the_mac_canary_runs_for_the_same_paths_as_its_workflow(self):
+        workflow = Path(__file__).parents[2] / "workflows/td-remote-t3-bazel.yml"
+        trigger = workflow.read_text().split("  workflow_dispatch:")[0]
+        patterns = bridge.REPOSITORIES[TRACEDECAY]["events"]["tdmac"]["pr_paths"]
+        self.assertEqual(re.findall(r'^      - "(.+)"$', trigger, re.M), list(patterns))
+        for path in ("dashboard/scripts/bramblewick-index/a/b.mjs", "MODULE.bazel.lock", "pnpm-lock.yaml"):
+            self.assertTrue(bridge.matches_paths((path,), patterns), path)
+        for path in ("dashboard/scripts/bramblewick-index.mjs", "dashboard/scripts/other/a.mjs", "docs/Cargo.toml"):
+            self.assertFalse(bridge.matches_paths((path,), patterns), path)
+
+    def test_mobile_native_paths_match_the_forks_rules(self):
+        for path in ("apps/mobile/App.swift", "apps/mobile/modules/a/ios/A.swift", "apps/mobile/android/b.gradle.kts",
+                     "apps/mobile/.swiftlint.yml", ".github/workflows/fork-ci.yml", ".github/actions/ci-changes/action.yml"):
+            self.assertTrue(bridge.matches_paths((path,), T3_MOBILE["pr_paths"]), path)
+        for path in ("apps/mobile/src/App.tsx", "apps/mobile/package.json", "apps/mobile-old/App.swift",
+                     "apps/mobile/ios/Brewfile", ".github/workflows/release.yml"):
+            self.assertFalse(bridge.matches_paths((path,), T3_MOBILE["pr_paths"]), path)
 
     def test_merges_wait_for_the_job_on_master_and_only_the_newest_runs(self):
         self.turn()

@@ -53,9 +53,17 @@ jobs:
           def github(path, *args):
               return subprocess.check_output(["gh", "api", f"repos/{repository}/{path}", *args], text=True)
 
-          pulls = json.loads(github(f"commits/{sha}/pulls?per_page=100"))
-          pulls = [pr for pr in pulls if pr["state"] == "open" and pr["head"]["sha"] == sha
-                   and pr["base"]["repo"]["full_name"] == repository]
+          # Commit associations can omit fork PRs. The base repository's open
+          # PR list supplies every head this commit status will apply to.
+          pulls = []
+          page = 1
+          while True:
+              candidates = json.loads(github(f"pulls?state=open&per_page=100&page={page}"))
+              pulls.extend(pr for pr in candidates if pr["head"]["sha"] == sha
+                           and pr["base"]["repo"]["full_name"] == repository)
+              if len(candidates) < 100:
+                  break
+              page += 1
           if not pulls:
               raise SystemExit(0)
 

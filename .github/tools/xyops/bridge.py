@@ -15,8 +15,9 @@ import subprocess
 import sys
 import time
 import urllib.request
+from fnmatch import fnmatchcase
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 OWNER_ID = 25274700
@@ -30,6 +31,32 @@ REPOSITORIES = {
                 "status": "xyOps / TraceDecay macOS",
                 "required": False,
                 "cancel_superseded": False,
+                "verify_head_ref": True,
+                # Same paths as td-remote-t3-bazel.yml.
+                "pr_paths": (
+                    ".github/workflows/td-remote-t3-bazel.yml",
+                    ".github/tools/remote-canary/**",
+                    ".github/actions/package-t3-companion/**",
+                    ".github/actions/test-installed-t3-companion/**",
+                    ".release-please-manifest.json",
+                    ".github/actions/setup-bazel/**",
+                    ".github/actions/setup-pnpm/**",
+                    "crates/tracedecay-engine-node/**",
+                    "crates/tracedecay-memory-ranking/**",
+                    "crates/tracedecay-process-resources/**",
+                    "crates/tracedecay-code-index/**",
+                    "crates/tracedecay-code-extraction/**",
+                    "dashboard/src/workspaces/agents/**",
+                    "dashboard/scripts/bramblewick-*/**",
+                    "dashboard/package.json",
+                    "plugin/t3/**",
+                    "MODULE.bazel*",
+                    "Cargo.*",
+                    ".bazel*",
+                    "rust-toolchain.toml",
+                    "package.json",
+                    "pnpm-*.yaml",
+                ),
             },
             "tdhermeticevals": {
                 "status": "xyOps / Hermetic evaluation regressions", "required": False,
@@ -56,6 +83,48 @@ REPOSITORIES = {
             "tdupstreamcompat": {
                 "status": "xyOps / Bazel 10 readiness", "required": False,
                 "pr_paths": (".github/workflows/upstream-compat.yml",),
+            },
+            "tdsdkconformance": {
+                "status": "xyOps / Installed SDK, CLI, and dashboard", "required": False,
+                "skip_drafts": True,
+                "pr_paths": (
+                    ".github/actions/**",
+                    ".github/tools/remote-canary/package*.json",
+                    ".github/workflows/**",
+                    ".github/release-targets.json",
+                    ".bazelignore",
+                    ".bazelrc",
+                    ".bazelversion",
+                    ".cargo/**",
+                    ".release-please-manifest.json",
+                    "BUILD.bazel",
+                    "MODULE.bazel",
+                    "MODULE.bazel.lock",
+                    "Cargo.toml",
+                    "Cargo.lock",
+                    "rust-toolchain.toml",
+                    "crates/**",
+                    "dashboard/**",
+                    "plugin/t3/**",
+                    "sdks/typescript/**",
+                    "patches/**",
+                    "scripts/bazel/**",
+                    "scripts/bench-installed-ingestion.py",
+                    ".github/tools/remote-canary/node-test.sh",
+                    "scripts/check-sdk-publish-workflow.py",
+                    "scripts/test-check-sdk-publish-workflow.py",
+                    "scripts/extract-npm-pack-filename.py",
+                    "scripts/check-github-hosted-runners.py",
+                    "scripts/test-check-github-hosted-runners.py",
+                    "scripts/test-release-bazel-setup.py",
+                    "scripts/package-dashboard.py",
+                    "scripts/publish-npm-packages*.mjs",
+                    "scripts/npm-registry-fixture.mjs",
+                    "package.json",
+                    "pnpm-lock.yaml",
+                    "pnpm-workspace.yaml",
+                    "version.txt",
+                ),
             },
             "tdpluginvalidation": {
                 "status": "xyOps / Plugin validation", "required": False,
@@ -84,6 +153,17 @@ REPOSITORIES = {
                 "status": "xyOps / T3 mobile native checks",
                 "required": False,
                 "cancel_superseded": False,
+                "verify_head_ref": True,
+                "check_default_branch": True,
+                # Same inputs as MOBILE_NATIVE in the fork's ci-changes.cjs.
+                "pr_paths": (
+                    "apps/mobile/**/*.swift", "apps/mobile/**/*.kt", "apps/mobile/**/*.kts",
+                    "apps/mobile/.swiftlint.yml", "apps/mobile/detekt.yml",
+                    "apps/mobile/.editorconfig", "apps/mobile/Brewfile",
+                    "scripts/mobile-native-static-check.ts", "package.json",
+                    ".github/workflows/ci.yml", ".github/workflows/fork-ci.yml",
+                    ".github/scripts/ci-changes.cjs", ".github/actions/ci-changes/**",
+                ),
             },
         },
     },
@@ -222,10 +302,21 @@ def pull_paths(repository: str, number: int, head: str, base: str) -> tuple[str,
 
 
 def matches_paths(paths: tuple[str, ...], patterns: tuple[str, ...]) -> bool:
-    return any(
-        path.startswith(pattern[:-2]) if pattern.endswith("/**") else path == pattern
-        for path in paths for pattern in patterns
-    )
+    for pattern in patterns:
+        if pattern.endswith("/**"):
+            if any(fnmatchcase(path, pattern[:-1]) for path in paths):
+                return True
+            continue
+        folder, recursive, name = pattern.partition("/**/")
+        if recursive:
+            if any(path.startswith(f"{folder}/") and fnmatchcase(PurePosixPath(path).name, name) for path in paths):
+                return True
+            continue
+        glob = PurePosixPath(pattern)
+        for path in map(PurePosixPath, paths):
+            if path.parent == glob.parent and fnmatchcase(path.name, glob.name):
+                return True
+    return False
 
 
 def xyops(call: str, body: dict | None = None) -> dict:
@@ -315,7 +406,7 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
     status = event_config["status"]
     metadata = event_config.get("pull_metadata", False)
     patterns = event_config.get("pr_paths")
-    if patterns or event_config.get("pull_requests_only"):
+    if event_config.get("pull_requests_only") or (patterns and not event_config.get("check_default_branch")):
         targets = {name: target for name, target in targets.items() if name.startswith("#")}
     event_jobs = {key: job for key, job in jobs.items() if job["event"] == event}
     stop, start = plan(branch, targets, event_jobs, metadata=metadata,
@@ -330,13 +421,15 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
 
     def launch(target: str) -> None:
         requested = targets[target]
-        if patterns:
+        if patterns and target.startswith("#"):
             if event_config.get("skip_drafts") and requested.draft:
                 return
             paths = pull_paths(repository, int(target[1:]), requested.sha, requested.base_sha)
             if paths is not None and not matches_paths(paths, patterns):
                 return
         params = requested.params(metadata)
+        if event_config.get("verify_head_ref") and requested.base:
+            params["head_ref"] = requested.head_ref
         sha = requested.sha
         job_id = xyops("run_event/v1", {"id": event, "params": params})["id"]
         job = {"id": job_id, "event": event, "target": target, "sha": sha, "done": False, "pending_reported": False}

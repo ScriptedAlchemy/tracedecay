@@ -23,8 +23,8 @@ shared runner slots. The dashboard is on the tailnet only.
 Add a repository and its main branch to `REPOSITORIES` in `bridge.py`. Add
 each event under that repository with its xyOps event ID, GitHub status name
 and whether branch protection requires it. Setting `pr_paths` limits an event
-to matching PR changes. Use exact paths or a directory followed by `/**`,
-and keep those entries in sync with the hosted workflow. Event IDs must be
+to matching PR changes. Use exact paths, a directory followed by `/**`, or a wildcard in the filename.
+Keep those entries in sync with the hosted workflow. Event IDs must be
 unique. The
 bridge tracks jobs separately by event and posts each status to its own
 repository. Configure branch protection on GitHub.
@@ -56,10 +56,11 @@ To run another branch by hand, open **T3 Linux tests** in xyOps and enter its na
 
 ## MacBook Pro CI
 
-`t3mobile` runs T3 Code's mobile static analysis. The `xyOps / T3 mobile native
-checks` status is informational while Fork CI still owns the required check.
-Configure the xyOps event with the MacBook Pro's exact server target, one job
-at a time, and the `ref` and `merge` fields. Use [mac-event.sh](mac-event.sh)
+`t3mobile` runs T3 Code's mobile static analysis. Fork CI consumes its status
+for the owner's affected PRs and main. Configure the event with the MacBook
+Pro's exact server target, one job at a time, and the `ref`, `merge`, and
+`head_ref` fields. The bridge supplies `head_ref` for PRs so the launcher can
+discard a superseded revision before running tests. Use [mac-event.sh](mac-event.sh)
 as the Shell Script, inserting `set -- t3mobile` immediately after the shebang.
 
 Install [mac-job.sh](mac-job.sh) as the root-owned executable
@@ -71,8 +72,9 @@ mobile job. The launcher uses an empty environment and an isolated job home.
 The job script comes from T3 Code's main branch, independently of the
 commit selected for testing.
 
-`tdmac` runs the native-engine and packaged-T3 canary from TraceDecay's
-master. Use the same MacBook target and Shell Script with `set -- tdmac`. Set
+`tdmac` runs the native-engine and packaged-T3 canary for the owner's pull
+requests that change the paths in `td-remote-t3-bazel.yml`. Use the same MacBook
+target, fields and Shell Script with `set -- tdmac`. Set
 the job limit to one with the shared capacity key `macbookproheavy`, queue
 depth 50, six hours of queue wait, and three hours of execution time. Keep
 the GitHub release and publication paths available for their artifacts.
@@ -96,15 +98,18 @@ requires the `ubuntu-main` hostname. Keep log annotation off. The terrain check 
 its captures and report to the job.
 
 Set a queue limit of 20 with a one-hour wait and a time limit for each event.
-Plugin validation and hermetic evaluation use weight one. The Bazel
-compatibility build, both browser checks and installed SDK conformance use
-job amount two, weight two, and the shared capacity key `ubuntu-heavy`.
+Plugin validation, hermetic evaluation, Bramblewick terrain, and the Blender
+round trip use weight one. The Bazel compatibility build and installed SDK
+conformance use weight two and the shared capacity key `ubuntu-heavy`.
 
 ## Route TraceDecay Linux CI
 
 Provision `tdlinuxci` as a manually triggered Shell Script event targeting
-ubuntu-main. Use `ci-event.sh` verbatim. It accepts `ref`, `merge`, `base_sha`,
-`head_ref`, `draft`, and `benchmarks`. Use the shared `ubuntu-heavy` cap of
+ubuntu-main. Use `ci-event.sh` verbatim and declare six text fields in the
+event's user-defined fields. xyOps exports the bridge's arguments only for
+declared fields. Leave `ref`, `merge`, and `base_sha` empty by default. Set
+`head_ref` to `master` and `draft` and `benchmarks` to `false`. Use the shared
+`ubuntu-heavy` cap of
 three concurrent jobs with weight two. At the worker's weighted limit of ten,
 that leaves four slots for small checks and interactive fleet requests.
 Core jobs share a Bazel server within a checkout and read from the NativeLink
