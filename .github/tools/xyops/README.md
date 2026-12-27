@@ -89,10 +89,11 @@ job amount two, weight two, and the shared capacity key `ubuntu-heavy`.
 
 Provision `tdlinuxci` as a manually triggered Shell Script event targeting
 ubuntu-main. Use `ci-event.sh` verbatim. It accepts `ref`, `merge`, `base_sha`,
-`head_ref`, and `draft`. Use one concurrent job with weight three so browser
-jobs and interactive fleet requests can share the worker. Core jobs share a
-Bazel server within a checkout and use the local NativeLink action cache across
-checkouts.
+`head_ref`, and `draft`. Use the shared `ubuntu-heavy` cap of two concurrent
+jobs with weight two. At the worker's weighted limit of eight, that leaves
+four slots for small checks and interactive fleet requests. Core jobs share a
+Bazel server within a checkout and use the local NativeLink action cache
+across checkouts.
 
 The bridge posts a separate source status per pull request and branch pair.
 Drafts leave that status pending, and the transition to ready starts the full
