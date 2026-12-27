@@ -13,7 +13,7 @@ type Settings = Omit<EnabledSettings, 'enabled'> & {
   since: string;
   changedAt: string;
   optIn: number;
-  stopped?: { reason: 'too-slow'; at: string };
+  stopped?: { reason: 'too-slow' | 'model-use-off'; at: string };
 };
 type ReadyReport = {
   state: 'ready';
@@ -110,7 +110,13 @@ test.skipIf(!process.env.T3_ROOT)('the settings page turns summaries on only wit
   await page.getByLabel('Model').selectOption({ label: 'local / small' });
   await page.getByLabel('Requests per hour, at most').fill('0');
   assert.equal(await on.isDisabled(), true);
+  const limitError = page.getByRole('alert').filter({ hasText: 'Requests per hour must be a whole number from 1 to 50.' });
+  await limitError.waitFor();
   await page.getByLabel('Requests per hour, at most').fill('5');
+  assert.equal(await limitError.count(), 0);
+
+  // T3 does not say whether it allows model calls, so the page reports the choice and never that summaries work.
+  const configured = page.getByText(/You turned on summaries for this project, using local \/ small\. They run only while Background model calls is on\s+in T3 too/);
 
   // An unconfirmed change is repeated under its own ID.
   await page.evaluate(() => { window.summaries.lose = true; });
@@ -118,7 +124,7 @@ test.skipIf(!process.env.T3_ROOT)('the settings page turns summaries on only wit
   await page.getByText(/T3 has not confirmed the change/).waitFor();
   assert.equal(await on.isDisabled(), true);
   await page.getByRole('button', { name: 'Retry the same change' }).click();
-  await page.getByText('Summaries are on for this project, written by local / small.').waitFor();
+  await configured.waitFor();
   const [first, second, ...others] = await commands();
   assert.deepEqual([first, others], [second, []]);
   assert.ok(first);
@@ -139,7 +145,18 @@ test.skipIf(!process.env.T3_ROOT)('the settings page turns summaries on only wit
   await page.getByText(/belongs to deleted threads/).waitFor({ state: 'detached' });
   assert.deepEqual((await commands()).at(-1)?.input, { ids: [id] });
   await page.getByRole('button', { name: 'Try again' }).click();
-  await page.getByText('Summaries are on for this project, written by local / small.').waitFor();
+  await configured.waitFor();
+
+  // A stop for T3's switch says what was true then and how to go on. The switch may be on by now.
+  await report({ settings: { ...settings, stopped: { reason: 'model-use-off', at: '2026-12-26T01:00:00.000Z' } } });
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await page.getByText(/At that time, T3 did not let TraceDecay call models\./).waitFor();
+  await page.getByText(/choose All projects .* turn it on\..*choose this project again and select Try again/).waitFor();
+  assert.equal(await configured.count(), 0);
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await configured.waitFor();
+  const notOffered = page.getByText(/T3 does not offer local \/ small right now/);
+  assert.equal(await notOffered.count(), 0);
 
   // A changed account gives the model a new revision. The page asks again and picks nothing by itself.
   const beforeRefresh = await commands();
@@ -148,6 +165,7 @@ test.skipIf(!process.env.T3_ROOT)('the settings page turns summaries on only wit
   await page.getByLabel('Model').locator('option', { hasText: 'cloud' }).waitFor({ state: 'detached' });
   assert.equal(await page.getByLabel('Model').inputValue(), '');
   assert.equal(await page.getByRole('button', { name: 'Save changes' }).isDisabled(), true);
+  await notOffered.waitFor();
   const off = page.getByRole('button', { name: 'Turn off summaries' });
   await report({ models: [] });
   await page.getByRole('button', { name: 'Refresh' }).click();

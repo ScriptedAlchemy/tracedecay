@@ -1,7 +1,7 @@
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { FeatureDomainCommandDefinition } from '@t3tools/plugin-api/feature-domain';
 import type { PluginPageProps } from '@t3tools/plugin-api/ui';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
   defaultHourlyLimit, deleteProjectSummaries, maxHourlyLimit, projectSummaryDomain, readProjectSummarySettings, setProjectSummaries,
   type StopReason,
@@ -14,23 +14,33 @@ type Report = typeof readProjectSummarySettings.output.Type;
 type Ready = Extract<Report, { state: 'ready' }>;
 type Send = <Input, Output, Error>(command: FeatureDomainCommandDefinition<Input, Output, Error>, input: Input) => void;
 
+/** Why summaries stopped at that time. T3 does not tell plugins whether it allows model calls now. */
 const stops: Record<typeof StopReason.Type, string> = {
-  'model-missing': 'T3 does not offer the chosen model any more, or its account or settings changed. Choose a model again.',
+  'model-missing': 'T3 did not offer the chosen model, or its account or settings had changed.',
   'model-failed': 'The model reported an error. It may be offline or out of quota.',
-  'model-use-off': 'T3 does not let TraceDecay call models. Turn on Background model calls under Model use on this page, then try again.',
-  'daily-limit': 'TraceDecay reached the daily limit under Model use on this page. The count starts again at midnight on the T3 server.',
+  'model-use-off': 'At that time, T3 did not let TraceDecay call models.',
+  'daily-limit': 'TraceDecay had reached T3’s daily limit.',
   'too-slow': 'The model took too long three times in a row, even with half the text. T3 allows a request about 28 seconds.',
   'bad-answers': 'The model gave three unusable answers in a row. Try another model.',
+};
+const nextSteps: Partial<typeof stops> = {
+  'model-use-off': 'Model use on this page shows whether T3 allows it now. If Background model calls is off, choose All projects at the top of Settings and turn it on. If it is paused for all plugins, end the pause under Limits for all plugins. Then choose this project again and select Try again.',
+  'daily-limit': 'Model use on this page shows the limit and today’s count, which starts again at midnight on the T3 server. Then select Try again.',
 };
 const count = (value: number, one: string, many = one + 's') => `${value} ${value === 1 ? one : many}`;
 const nameOf = ({ instanceId, model }: { readonly instanceId: string; readonly model: string }) => `${instanceId} / ${model}`;
 
 function Status({ report }: { report: Ready }) {
-  const { settings } = report;
+  const { settings, models } = report;
+  const next = settings?.enabled && settings.stopped && nextSteps[settings.stopped.reason];
   return <div role="status">
     {!settings?.enabled ? <p>Summaries are off for this project. Nothing runs and no model is called.</p>
       : settings.stopped ? <p>Summaries stopped on {new Date(settings.stopped.at).toLocaleString()}. {stops[settings.stopped.reason]} No other model is used instead.</p>
-      : <p>Summaries are on for this project, written by {nameOf(settings.modelSelection)}.</p>}
+      : <p>You turned on summaries for this project, using {nameOf(settings.modelSelection)}. They run only while Background model calls is on
+        in T3 too. TraceDecay cannot read that switch. Model use on this page shows it.{report.calls === 0 && ' No model request has finished yet.'}</p>}
+    {next && <p>{next}</p>}
+    {settings?.enabled && !!models?.length && !models.some(choice => sameProviderChoice(choice, settings.modelSelection)) &&
+      <p>T3 does not offer {nameOf(settings.modelSelection)} right now, or its account or settings changed. If this stays after a refresh, choose a model again.</p>}
     {settings && <p>{count(report.saved, 'summary', 'summaries')} saved. {count(report.sentLastHour, 'request')} in the last hour.
       {report.medianMs !== null && ` Half of the last ${count(report.calls, 'request')} took ${(report.medianMs / 1000).toFixed(1)} seconds or less.`}
       {report.skipped > 0 && ` ${count(report.skipped, 'turn was', 'turns were')} skipped because the request failed or was too slow.`}</p>}
@@ -44,13 +54,14 @@ function Controls({ report, disabled, send }: { report: Ready; disabled: boolean
   const [limit, setLimit] = useState(String(settings?.hourlyLimit ?? defaultHourlyLimit));
   const modelSelection = chosen === '' ? undefined : models?.[Number(chosen)];
   const hourlyLimit = Number(limit);
-  const valid = modelSelection && Number.isInteger(hourlyLimit) && hourlyLimit >= 1 && hourlyLimit <= maxHourlyLimit;
+  const limitValid = Number.isInteger(hourlyLimit) && hourlyLimit >= 1 && hourlyLimit <= maxHourlyLimit;
+  const limitError = useId();
   return <>
     {models === null ? <p>T3 could not list its models. Refresh to try again.</p>
       : models.length === 0 ? <p>T3 has no models available for plugin requests in this project. A model you use for chat may be unavailable here.</p>
       : <form onSubmit={event => {
         event.preventDefault();
-        if (valid) send(setProjectSummaries, { enabled: true, modelSelection, hourlyLimit });
+        if (modelSelection && limitValid) send(setProjectSummaries, { enabled: true, modelSelection, hourlyLimit });
       }}>
         <fieldset disabled={disabled}>
           <label>Model<select required value={chosen} onChange={event => setChosen(event.target.value)}>
@@ -58,9 +69,11 @@ function Controls({ report, disabled, send }: { report: Ready; disabled: boolean
             {models.map((choice, index) => <option key={index} value={index}>{nameOf(choice)}</option>)}
           </select></label>
           <label>Requests per hour, at most<input type="number" required min={1} max={maxHourlyLimit} step={1} value={limit}
+            aria-invalid={!limitValid} aria-describedby={limitValid ? undefined : limitError}
             onChange={event => setLimit(event.target.value)} /></label>
-          <button type="submit" disabled={!valid}>{!settings?.enabled ? 'Turn on summaries' : settings.stopped ? 'Try again' : 'Save changes'}</button>
+          <button type="submit" disabled={!modelSelection || !limitValid}>{!settings?.enabled ? 'Turn on summaries' : settings.stopped ? 'Try again' : 'Save changes'}</button>
         </fieldset>
+        {!limitValid && <p id={limitError} role="alert">Requests per hour must be a whole number from 1 to {maxHourlyLimit}.</p>}
       </form>}
     {settings?.enabled && <button type="button" disabled={disabled} onClick={() => send(setProjectSummaries, { enabled: false })}>Turn off summaries</button>}
     {report.orphans[0] && <p>{count(report.orphans.length, 'saved summary belongs', 'saved summaries belong')} to deleted threads.{' '}
@@ -117,8 +130,9 @@ function ProjectSettings({ environmentId, projectId }: { environmentId: string; 
       thread of this project. When a thread moves to another provider, they stand in for messages that no longer fit.</p>
     <p><strong>Your provider settings determine whether requests use subscription quota or incur API charges.</strong> Each turn is one request, or two if the first is too slow.
       Only turns that start after you turn summaries on are included. For earlier ones, open Tools in a thread’s TraceDecay panel.</p>
-    <p>TraceDecay sends one request at a time and keeps to the hourly limit in this project. T3 also has its own switch and a daily limit
-      for all projects together, 50 requests unless you change it. Both are under Model use on this page, and that switch must be on too.</p>
+    <p>TraceDecay sends one request at a time and keeps to the hourly limit in this project. T3 also has its own switch, Background model calls,
+      and a daily limit of 50 requests unless you change it. Both are under Model use on this page and apply to all projects. To change them, choose
+      All projects at the top of Settings.</p>
     {!writable && <p>This connection cannot change the settings.</p>}
     <Controls key={JSON.stringify([report.settings, report.models])} report={report} disabled={!writable || busy || !!pending} send={send} />
   </>;
