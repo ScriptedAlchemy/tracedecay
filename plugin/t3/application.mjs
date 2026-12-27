@@ -127,7 +127,7 @@ const unansweredAt = root => (request, why) => new StandaloneError({ reason: 'un
 const surveyReader = (root, query) => input => Effect.gen(function* () {
   const unanswered = unansweredAt(root);
   const survey = yield* decodeSurveyInput(input).pipe(Effect.mapError(invalidInput));
-  const { continuation, ...request } = survey;
+  const { continuation, limit, ...request } = survey;
   const refused = reason => new StandaloneError({ reason, diagnostic: {
     checkoutPath: root, query: survey,
     recovery: 'Restart the survey at offset 0 without a continuation. Copy next from the new page to continue.',
@@ -135,7 +135,7 @@ const surveyReader = (root, query) => input => Effect.gen(function* () {
   if ((request.offset > 0) !== (continuation !== undefined)) return yield* refused('invalid-input');
   const unverified = error => request.offset > 0 && !failed(error) ? refused('unavailable') : unanswered(survey, failed(error));
   const value = yield* query({ survey: {
-    ...request, environmentId: 'standalone', standalone: { continuation: continuation ?? null },
+    ...request, environmentId: 'standalone', standalone: { continuation: continuation ?? null, ...(limit !== undefined && { limit }) },
   } }).pipe(Effect.mapError(unverified));
   if (isQueryFailure(value)) {
     // The next page of a list that changed is gone. The same request cannot succeed later.

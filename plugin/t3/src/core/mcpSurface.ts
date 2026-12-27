@@ -23,7 +23,7 @@ import { ProjectCodeQuery, projectCodeQuerySchema } from './projectCode.ts';
 import { checkoutIdentity } from './standaloneIdentity.ts';
 import { standaloneCommand, standaloneServerInfo } from './standaloneServerInfo.ts';
 import { FrameReadError, FrameWriteError, readFrames, replyFor, writeFrames } from './stdioFrames.ts';
-import { standaloneSurveyInput } from './survey.ts';
+import { maxSurveyPage, standaloneSurveyInput } from './survey.ts';
 
 // The answer's form belongs to this surface. The query that the reader gets has no such field.
 const projectCodeInput = projectCodeQuerySchema({ format: Schema.optionalKey(Schema.Literals(['text', 'json'])) });
@@ -186,7 +186,9 @@ export function makeMcpSurface({ checkoutPath, queries, answers = 'json' }: { ch
     [toolkit.tools.tracedecay_project_code.name, handler(projectCodeInput, ({ format: _format, ...query }) => queries.projectCode(query),
       projectInputError, projectCodeResult(answers))],
     [toolkit.tools.tracedecay_file_impact.name, handler(ImpactQuery, queries.fileImpact)],
-    [toolkit.tools.tracedecay_survey.name, handler(standaloneSurveyInput, queries.survey)],
+    [toolkit.tools.tracedecay_survey.name, handler(standaloneSurveyInput, input =>
+      // Each page is a call for the agent and repeats the branches, so a page is as long as it can be.
+      queries.survey(input.branches ? input : { limit: maxSurveyPage, ...input }))],
   ]);
   if (queries.history) handlers.set(toolkit.tools.tracedecay_history.name, handler(conversationReadRequest, queries.history));
   if (queries.decisions) handlers.set(toolkit.tools.tracedecay_decisions.name, handler(decisionReadRequest, queries.decisions));

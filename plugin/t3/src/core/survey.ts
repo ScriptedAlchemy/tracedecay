@@ -16,8 +16,13 @@ const locateMode = Schema.makeFilter<typeof surveyFields.Type>(({ locate, search
   locate === undefined || (!search && !branches && !filesOnly && offset === 0) ||
   'Locating a file requires an ordinary directory census with offset zero.');
 export const surveyInput = surveyFields.check(locateMode);
+export const maxSurveyPage = 200;
+const pageLimit = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxSurveyPage }));
 export const standaloneSurveyInput = surveyFields.mapFields(fields => ({
   ...fields,
+  limit: Schema.optionalKey(pageLimit.annotate({
+    description: 'The most files and folders on this page. A page of long paths can hold fewer. A page of branches always has up to 12.',
+  })),
   continuation: Schema.optionalKey(checkoutId.annotate({
     description: 'Required with a positive offset. Copy offset and continuation from the previous page’s next field.',
   })),
@@ -75,6 +80,7 @@ export const Survey = Schema.Struct({
 
 export const StandaloneSurvey = Survey.mapFields(fields => ({
   ...fields,
+  entries: Schema.Array(repositoryEntry).check(Schema.isMaxLength(maxSurveyPage)),
   generation: checkoutId,
   next: Schema.NullOr(Schema.Struct({
     offset: nonnegative.check(Schema.isGreaterThan(0)),
@@ -193,7 +199,7 @@ export const workerSurveyInput = surveyFields
   .mapFields(fields => ({
     ...fields,
     environmentId: Schema.String,
-    standalone: Schema.optionalKey(Schema.Struct({ continuation: Schema.NullOr(checkoutId) })),
+    standalone: Schema.optionalKey(Schema.Struct({ continuation: Schema.NullOr(checkoutId), limit: Schema.optionalKey(pageLimit) })),
   }))
   .check(locateMode);
 /** What the host tells a reader about the saved maps of a project. */

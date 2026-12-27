@@ -78,6 +78,39 @@ async function fixture(t: TestContext) {
   return { root, linked, home, scratch, caller, git, run, read };
 }
 
+test('a survey page holds up to its limit, and long paths make a page shorter instead of failing it', async t => {
+  const { root } = await fixture(t);
+  if (process.platform === 'win32') execFileSync('git', ['-C', root, 'config', 'core.longpaths', 'true']);
+  // A survey accepts paths up to 360 bytes. Windows refuses to create the longest ones without its own setting.
+  const length = process.platform === 'win32' ? 60 : 170;
+  const folder = 'src/' + 'x'.repeat(length) + '/';
+  const names = Array.from({ length: 190 }, (_, index) => folder + 'y'.repeat(length) + (index + 100));
+  await mkdir(join(root, folder));
+  await Promise.all(names.map(name => writeFile(join(root, name), '')));
+  const sdk = await createClient({ root });
+  for (const extra of [{}, { filesOnly: true }]) {
+    const query = { directory: folder.slice(0, -1), offset: 0, branches: false, ...extra };
+    assert.equal((await sdk.survey(query)).entries.length, 12);
+    assert.equal((await sdk.survey({ ...query, limit: 5 })).entries.length, 5);
+    const listed: string[] = [];
+    const sizes: number[] = [];
+    let after: SurveyResult['next'] | undefined;
+    while (after !== null) {
+      const page: SurveyResult = await sdk.survey({ ...query, limit: 200, ...after });
+      listed.push(...page.entries.map(row => row.path));
+      sizes.push(page.entries.length);
+      after = page.next;
+    }
+    assert.deepEqual(listed.sort(), names);
+    if (process.platform !== 'win32') assert.ok(sizes.length > 1 && sizes[0]! > 12, String(sizes));
+  }
+  for (const limit of [1, 200]) for (const locate of names.slice(10, 12)) {
+    const { entries } = await sdk.survey({ directory: folder.slice(0, -1), offset: 0, branches: false, locate, limit });
+    assert.ok(entries.some(row => row.path === locate && row.ordinal !== undefined), `${limit} holds the located file`);
+  }
+  for (const limit of [0, 201, 1.5]) await assert.rejects(sdk.survey({ directory: '', offset: 0, branches: false, limit }));
+});
+
 test('standalone survey continuations reject changed listings and mismatched scope at the same HEAD', async t => {
   const { root, linked, git, read, run } = await fixture(t);
   const paths = Array.from({ length: 15 }, (_, index) => `src/entry-${index + 10}.ts`);

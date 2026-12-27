@@ -270,6 +270,7 @@ export type SurveyInput = {
     continuation?: string | undefined;
     directory: "" | string;
     filesOnly?: boolean | undefined;
+    limit?: number | undefined;
     locate?: string | undefined;
     offset: number;
     search?: string | undefined;

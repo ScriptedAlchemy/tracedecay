@@ -95,7 +95,11 @@ test('MCP returns the next survey page or a typed refusal after a working tree c
     mcp.send(call(id, 'tracedecay_survey', input));
     return (await mcp.reply(id)).result;
   };
-  const first = await survey(2, request);
+  const whole = await survey(6, request);
+  assert.equal(whole.isError, false);
+  assert.equal(whole.structuredContent.entries?.length, 14, 'one call lists more than a map page');
+  assert.equal(whole.structuredContent.next, null);
+  const first = await survey(2, { ...request, limit: 12 });
   assert.equal(first.isError, false);
   assert.equal(first.structuredContent.next?.offset, 12);
   const input = { ...request, ...first.structuredContent.next };
