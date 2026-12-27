@@ -356,7 +356,7 @@ test('ambiguous and missing selectors abstain, invalid paths and unrelated repos
   await assert.rejects(pending, { name: 'AbortError' });
 });
 
-test('dense results fit a query-v1 frame without orphaning evidence', async t => {
+test('dense results fit a query-v2 frame without orphaning evidence', async t => {
   const { run, root } = await fixture(t);
   await writeFile(join(root, 'dense.rs'), 'pub fn dense_target() {}\n' + Array.from({ length: 220 }, (_, i) =>
     'pub fn candidate_' + i + '() { dense_target(); }').join('\n'));

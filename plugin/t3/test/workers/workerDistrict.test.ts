@@ -93,7 +93,7 @@ test('a new project worker restores only live parcels from project storage', asy
     await writeFile(arrival, 'private contents ' + i);
     commit();
   }
-  // Every restart runs an independent copy of the staged query-v1 process.
+  // Every restart runs an independent copy of the staged query-v2 process.
   const unbound = await restart(null);
   assert.notEqual(unbound.lots.get('0-earlier'), grown.lots.get('0-earlier'));
   assert.deepEqual(await restart(), grown);

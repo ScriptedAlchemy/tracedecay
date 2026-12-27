@@ -129,11 +129,44 @@ walk, whatever its operation. If time ran short, it reads more of the files that
 the kind or visibility of a followed declaration changed, it looks for the users of that one again. Vendored folders are searched only for a
 declaration inside one of them.
 
-### When Git lists the checkout again
+### Where the file names come from
 
-Git looks into every folder to find untracked files. On a checkout of 40,000
-files that takes a second or more, so a reader keeps the last listing of two
-checkouts for up to 15 minutes. It is used again only while the index, the Git
+An answer needs the names of the tracked files and of those that are neither
+tracked nor ignored. Git reads the tracked ones from its index, which is quick.
+To find the others it has to look into every folder. T3 has already done that and
+watches the checkout, so the source depends on where the question is asked.
+
+| | In T3 | Standalone server and CLI |
+| --- | --- | --- |
+| Untracked names | T3's file index, each confirmed by Git | Git looks through the checkout |
+| After a change | T3 sends the changed paths | Git looks again |
+| Can lack a file | Yes, and the answer says so | No |
+
+`listNames` in `src/core/checkoutListing.mjs` makes this choice for every reader.
+
+#### In T3
+
+The worker reads T3's index once in pages, then only what changed since that
+revision. When T3 lost track of changes, the worker reads all pages again. T3
+picks the checkout, so a worker cannot ask for another one. Git confirms each
+name by path. A name that is gone, ignored or tracked is never counted as
+untracked, and a file that the question names is always looked up.
+
+T3's index leaves out files named in an `.ignore` file, symbolic links and
+nested checkouts. A submodule has no index of its own, so only its tracked files
+and a named one are read. If the index is not ready within 8 seconds, the answer
+is a timeout that can be retried. Git never looks through the checkout instead.
+
+The plugin declares the worker protocol `query-v2` for these reads. A T3 host
+without the index refuses the release, so there is no fallback for one. The Bramblewick
+survey does not use `listNames` and still has Git list the checkout.
+`test/checkout/hostedListing.test.ts` covers this source.
+
+#### Standalone
+
+On a checkout of 40,000 files, looking into every folder takes a second or more.
+A reader therefore keeps the last listing of two checkouts for up to 15 minutes. It
+is used again only while the index, the Git
 settings, every ignore file and the change time of every folder that Git looked
 into are the same. A changed folder is read, and Git is asked about each name
 that the listing does not have. A save that replaces a file therefore keeps the
@@ -145,17 +178,6 @@ unnoticed: on Windows, on network and other file systems that may not stamp
 folders, across mounts, with `core.excludesFile` or an include in the
 repository's settings, and beside another repository that is not ignored.
 `test/checkout/checkoutListing.test.ts` compares the listing with Git after random changes.
-
-This is how the standalone server and CLI list a checkout. In T3, a code question
-never has Git look for untracked files. The worker reads the names from the file
-index that T3 keeps of the same checkout, then only what changed since. Git reads
-its own index and confirms each of T3's names by path, so a file that is gone,
-ignored or tracked is never counted as untracked. A file that the question names is
-always looked up. T3's index can leave files out, such as those in an `.ignore`
-file, and a note on the answer says so. A submodule has no such index, so only its
-tracked files and a named one are read. The plugin declares `query-v2` for this. A
-T3 host without the index refuses the release.
-`test/checkout/hostedListing.test.ts` covers it.
 
 ### What an answer does not show
 
