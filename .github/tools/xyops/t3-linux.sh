@@ -1,15 +1,18 @@
 #!/bin/bash
 # TraceDecay's "Linux tests" from td-remote-t3-bazel.yml, on the owner's Linux machine. See README.md.
-# Inputs: ref (a branch or full commit of ScriptedAlchemy/tracedecay), merge (a branch to merge into it
-# first, as GitHub does for a pull request, or empty), jobs (test files at once).
+# Inputs: ref (a branch or full commit of ScriptedAlchemy/tracedecay), merge (the branch it merges into, to
+# test the result as GitHub does for a pull request, or empty), jobs (test files at once).
 if [[ -z ${T3_CLEAN:-} ]]; then
   exec env -i T3_CLEAN=1 HOME="$HOME" USER="$(id -un)" LANG=C.UTF-8 CI=true PATH=/usr/local/bin:/usr/bin:/bin \
     ref="${ref:-master}" merge="${merge:-}" jobs="${jobs:-24}" JOB_ID="${JOB_ID:-manual}" bash "$0"
 fi
 set -euo pipefail
 [[ $ref =~ ^[A-Za-z0-9._/-]+$ && $ref != -* && $ref != *..* && $jobs =~ ^[1-9][0-9]?$ && $merge =~ ^[A-Za-z0-9._/-]*$ ]] || { echo "Bad ref or jobs"; exit 2; }
-C=$HOME/cache; TOOLS=$HOME/tools; W=$HOME/jobs/$JOB_ID
-mkdir -p "$C/engines" "$TOOLS/bin" "$W/temp"
+C=$HOME/cache; TOOLS=$HOME/tools
+mkdir -p "$C/engines" "$TOOLS/bin" "$HOME/jobs"
+# A job that was killed cannot clean up after itself. None runs longer than an hour.
+find "$HOME/jobs" -mindepth 1 -maxdepth 1 -mmin +180 -exec chmod -R u+w {} + -exec rm -rf {} + 2>/dev/null || true
+W=$(mktemp -d "$HOME/jobs/$JOB_ID.XXXX"); mkdir "$W/temp"
 cleanup() { cd /; chmod -R u+w "$W" 2>/dev/null || true; rm -rf -- "$W"; }
 trap cleanup EXIT
 began=$SECONDS
@@ -33,7 +36,7 @@ fetch_node() {
   curl -fsSLO "https://nodejs.org/dist/v$1/$f"; curl -fsSL "https://nodejs.org/dist/v$1/SHASUMS256.txt" | grep "  $f\$" | sha256sum -c -
   mkdir x; tar -xJf "$f" -C x --strip-components=1; mv -T x "$d" 2>/dev/null || [[ -x $d/bin/node ]]
 }
-fetch_pnpm() { [[ -x $TOOLS/pnpm-$1/node_modules/.bin/pnpm ]] || npm install --prefix "$TOOLS/pnpm-$1" --no-audit --no-fund "pnpm@$1"; }
+fetch_pnpm() { exec 9> "$TOOLS/lock"; flock 9; [[ -x $TOOLS/pnpm-$1/node_modules/.bin/pnpm ]] || npm install --prefix "$TOOLS/pnpm-$1" --no-audit --no-fund "pnpm@$1"; }
 fetch_bazelisk() {
   [[ -x $TOOLS/bin/bazel ]] && return
   curl -fsSL -o "$W/temp/bazelisk" https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-amd64
@@ -52,7 +55,8 @@ mkdir -p "$TMPDIR"; echo "TraceDecay $sha ($ref), $jobs test files at once"
 step checkout tree tracedecay "$sha" "$W/src"; cd "$W/src"
 if [[ -n $merge ]]; then
   with=$(git -C "$G" rev-parse --verify -q "refs/heads/$merge^{commit}") || { echo "No branch $merge"; exit 2; }
-  step "merge-$merge" git -c user.name=xyops -c user.email=xyops@localhost merge -q --no-edit "$with"
+  git checkout -q --detach "$with" # GitHub makes the base the first parent.
+  step "merge-into-$merge" git -c user.name=xyops -c user.email=xyops@localhost merge -q --no-edit "$sha"
   export GITHUB_SHA; GITHUB_SHA=$(git rev-parse HEAD)
 fi
 pin() { sed -n "s/^  $1: //p" .github/workflows/td-remote-t3-bazel.yml; }
@@ -68,14 +72,17 @@ export npm_config_store_dir=$C/pnpm npm_config_cache=$C/npm BAZELISK_HOME=$C/baz
 base=$PATH
 engine() { # Same command as build-engine. The key covers every input file.
   local key; key=$(ImageOS=ubuntu-main node .github/actions/build-engine/key.mjs Linux-X64 ci); local f=$C/engines/$key.node
+  local bazel=(bazel --output_base="$C/bazel-out")
+  rm -rf bazel-bin bazel-out bazel-src bazel-testlogs; mkdir -p "$(dirname "$TRACEDECAY_ENGINE_ADDON")"
   ( flock 9
     if [[ ! -s $f ]]; then
-      bazel --output_user_root="$C/bazel" build --config=ci --jobs=32 --disk_cache="$C/bazel-disk" --repository_cache="$C/bazel-repo" //crates/tracedecay-engine-node:addon
-      cp -L "$(bazel --output_user_root="$C/bazel" info --config=ci bazel-bin)/crates/tracedecay-engine-node/tracedecay_engine_node.node" "$f.new"; mv "$f.new" "$f"
-      bazel --output_user_root="$C/bazel" clean --expunge
-    else echo "reused $key"; fi ) 9> "$C/engines/lock"
-  rm -rf bazel-bin bazel-out bazel-src bazel-testlogs; mkdir -p "$(dirname "$TRACEDECAY_ENGINE_ADDON")"; cp "$f" "$TRACEDECAY_ENGINE_ADDON"; chmod 555 "$TRACEDECAY_ENGINE_ADDON"
-  ls -t "$C/engines"/*.node | tail -n +6 | xargs -r rm -f
+      "${bazel[@]}" build --config=ci --jobs=32 --symlink_prefix=/ --disk_cache="$C/bazel-disk" --experimental_disk_cache_gc_max_size=30G --repository_cache="$C/bazel-repo" //crates/tracedecay-engine-node:addon
+      cp -L "$("${bazel[@]}" info --config=ci bazel-bin)/crates/tracedecay-engine-node/tracedecay_engine_node.node" "$f.new"; mv "$f.new" "$f"
+      "${bazel[@]}" clean --expunge
+    else echo "reused $key"; touch "$f"; fi
+    cp "$f" "$TRACEDECAY_ENGINE_ADDON"
+    ls -t "$C/engines"/*.node | tail -n +6 | xargs -r rm -f ) 9> "$C/engines/lock"
+  chmod 555 "$TRACEDECAY_ENGINE_ADDON"
 }
 install_td() { PATH=$TOOLS/pnpm-$td_pnpm/node_modules/.bin:$base pnpm install --frozen-lockfile; }
 install_t3() { cd t3code; PATH=$TOOLS/pnpm-$t3_pnpm/node_modules/.bin:$base pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \

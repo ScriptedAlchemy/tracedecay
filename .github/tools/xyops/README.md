@@ -11,7 +11,8 @@ shared runner slots. The dashboard is on the tailnet only.
 
 ## What runs
 
-- Each new commit of the owner's own ready pull requests, merged with master.
+- Each new commit of the owner's own pull requests, merged into its base branch.
+  Drafts run too.
 - The newest commit on master. A running master job always finishes.
 
 A push stops the pull request's older job. So does closing it. Pull requests

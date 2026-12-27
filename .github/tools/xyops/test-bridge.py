@@ -12,8 +12,8 @@ bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
 
 
-def pull(number, sha, user=bridge.OWNER_ID, repository=bridge.REPOSITORY, draft=False):
-    return {"number": number, "draft": draft, "user": {"id": user},
+def pull(number, sha, user=bridge.OWNER_ID, repository=bridge.REPOSITORY, base="master"):
+    return {"number": number, "user": {"id": user}, "base": {"ref": base},
             "head": {"sha": sha, "repo": repository and {"full_name": repository}}}
 
 
@@ -23,13 +23,13 @@ class Services:
     def __init__(self):
         self.pulls, self.master, self.jobs, self.statuses, self.fail = [], "m1", {}, [], False
 
-    def github(self, path, **fields):
+    def github(self, path, *_, **fields):
         if path.startswith("statuses/"):
             if self.fail:
                 raise RuntimeError("GitHub is down")
             self.statuses.append((path[9:], fields["state"]))
             return {}
-        return self.pulls if path.startswith("pulls") else {"sha": self.master}
+        return [self.pulls] if path.startswith("pulls") else {"sha": self.master}
 
     def xyops(self, call, body=None):
         if call.startswith("run_event"):
@@ -39,6 +39,8 @@ class Services:
         if call.startswith("abort_job"):
             self.jobs[body["id"]].update(final=True, code="abort")
             return {}
+        if call.split("=")[1] not in self.jobs:
+            raise bridge.Missing(call)
         return {"job": self.jobs[call.split("=")[1]]}
 
 
@@ -57,10 +59,10 @@ class BridgeTests(unittest.TestCase):
     def running(self):
         return [job["params"]["ref"] for job in self.services.jobs.values() if not job["final"]]
 
-    def test_only_the_owners_own_ready_branches_run(self):
+    def test_only_the_owners_own_branches_run(self):
         self.services.pulls = [
             pull(1, "own"), pull(2, "fork", repository="someone/tracedecay"), pull(3, "deleted", repository=None),
-            pull(4, "other", user=7), pull(5, "draft", draft=True),
+            pull(4, "other", user=7),
         ]
         self.turn()
         self.assertEqual(self.running(), ["m1", "own"])
@@ -94,17 +96,40 @@ class BridgeTests(unittest.TestCase):
         self.turn()
         self.services.jobs["j1"].update(final=True, code=1)
         self.services.fail = True
-        with self.assertRaises(RuntimeError):
-            self.turn()
+        self.turn()
         self.services.fail = False
         self.turn()
         self.turn()
         self.assertEqual([s for s in self.services.statuses if s[1] == "failure"], [("m1", "failure")])
 
-    def test_a_pull_request_is_tested_merged_with_master(self):
+    def test_a_pull_request_is_tested_merged_into_its_own_base(self):
+        self.services.pulls = [pull(1, "a"), pull(2, "b", base="stack")]
+        self.turn()
+        self.assertEqual([job["params"]["merge"] for job in self.services.jobs.values()], ["", "master", "stack"])
+
+    def test_reopening_at_the_same_commit_runs_it_again(self):
         self.services.pulls = [pull(1, "a")]
         self.turn()
-        self.assertEqual([job["params"]["merge"] for job in self.services.jobs.values()], ["", "master"])
+        self.services.pulls = []
+        self.turn()
+        self.services.pulls = [pull(1, "a")]
+        self.turn()
+        self.assertEqual(self.running(), ["m1", "a"])
+
+    def test_a_job_that_xyops_lost_does_not_block_the_others(self):
+        self.turn()
+        self.services.jobs["lost"] = self.services.jobs.pop("j1")
+        self.services.pulls = [pull(1, "a")]
+        self.turn()
+        self.assertIn(("m1", "error"), self.services.statuses)
+        self.assertIn("a", self.running())
+
+    def test_closing_one_of_two_pull_requests_keeps_the_status_of_their_shared_commit(self):
+        self.services.pulls = [pull(1, "a"), pull(2, "a")]
+        self.turn()
+        self.services.pulls = [pull(2, "a")]
+        self.turn()
+        self.assertNotIn(("a", "error"), self.services.statuses)
 
     def test_a_restart_does_not_start_the_same_commit_again(self):
         self.turn()
