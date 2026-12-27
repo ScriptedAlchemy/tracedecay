@@ -118,6 +118,25 @@ REPOSITORIES = {
                 "required": True,
                 "pull_requests_only": True,
             },
+            "t3nativebundles": {
+                "status": "xyOps / T3 native federation bundles",
+                "required": False,
+                "skip_drafts": True,
+                # Same inputs as the fork's native-federation-build.yml.
+                "pr_paths": (
+                    ".github/workflows/native-federation-build.yml",
+                    ".github/actions/setup-ci-deps/**", ".github/actions/drop-checkout-credentials/**",
+                    "apps/mobile/**", "apps/server/**",
+                    "packages/plugin-api/**", "packages/contracts/**",
+                    "packages/client-runtime/**", "packages/shared/**",
+                    "examples/plugin-thread-context/**",
+                    "scripts/feature-plugin-smoke-selection.ts", "scripts/fixtures/native-federation/**",
+                    "scripts/check-native-federation-device.ts", "scripts/mobile-native-client.ts",
+                    "scripts/mobile-behavior/**", "scripts/lib/third-party-licenses.ts",
+                    "third-party-licenses.config.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
+                    "package.json", "patches/**",
+                ),
+            },
             "t3mobile": {
                 "status": "xyOps / T3 mobile native checks",
                 "required": False,
