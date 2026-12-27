@@ -24,7 +24,7 @@ type ReadyReport = {
   skipped: number;
   saved: number;
   orphans: string[];
-  models: Model[];
+  models: Model[] | null;
 };
 type SettingsState = {
   commands: { domain: string; command: string; input: SettingsInput; commandId: string; scope: RequestScope }[];
@@ -102,7 +102,7 @@ test.skipIf(!process.env.T3_ROOT)('the settings page turns summaries on only wit
   await page.getByText(/Choose one project at the top of Settings/).waitFor();
   await mount({ environmentId: 'env', projectId: 'project' });
   await page.getByText('Summaries are off for this project. Nothing runs and no model is called.').waitFor();
-  await page.getByText('This uses the quota of the model you choose.').waitFor();
+  await page.getByText('Your provider settings determine whether requests use subscription quota or incur API charges.').waitFor();
   const on = page.getByRole('button', { name: 'Turn on summaries' });
   assert.equal(await on.isDisabled(), true, 'no model is preselected');
   assert.equal(await page.getByLabel('Requests per hour, at most').inputValue(), '20');
@@ -142,12 +142,24 @@ test.skipIf(!process.env.T3_ROOT)('the settings page turns summaries on only wit
   await page.getByText('Summaries are on for this project, written by local / small.').waitFor();
 
   // A changed account gives the model a new revision. The page asks again and picks nothing by itself.
+  const beforeRefresh = await commands();
   await report({ models: [{ instanceId: 'local', model: 'small', revision: 'r9' }] });
   await page.getByRole('button', { name: 'Refresh' }).click();
   await page.getByLabel('Model').locator('option', { hasText: 'cloud' }).waitFor({ state: 'detached' });
   assert.equal(await page.getByLabel('Model').inputValue(), '');
   assert.equal(await page.getByRole('button', { name: 'Save changes' }).isDisabled(), true);
-  await page.getByRole('button', { name: 'Turn off summaries' }).click();
+  const off = page.getByRole('button', { name: 'Turn off summaries' });
+  await report({ models: [] });
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await page.getByText(/A model you use for chat may be unavailable here/).waitFor();
+  assert.equal(await page.getByLabel('Model').count(), 0);
+  assert.equal(await off.isEnabled(), true);
+  await report({ models: null });
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await page.getByText(/T3 could not list its models/).waitFor();
+  assert.equal(await page.getByLabel('Model').count(), 0);
+  assert.deepEqual(await commands(), beforeRefresh);
+  await off.click();
   await page.getByText(/Summaries are off for this project/).waitFor();
   assert.deepEqual((await commands()).at(-1)?.input, { enabled: false });
 
