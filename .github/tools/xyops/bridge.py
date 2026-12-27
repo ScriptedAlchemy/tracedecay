@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
@@ -79,6 +80,17 @@ REPOSITORIES = {
                 "status": "xyOps / T3 mobile native checks",
                 "required": False,
                 "cancel_superseded": False,
+                "verify_head_ref": True,
+                "check_default_branch": True,
+                # Same inputs as MOBILE_NATIVE in the fork's ci-changes.cjs.
+                "pr_paths": (
+                    "apps/mobile/*.swift", "apps/mobile/*.kt", "apps/mobile/*.kts",
+                    "apps/mobile/.swiftlint.yml", "apps/mobile/detekt.yml",
+                    "apps/mobile/.editorconfig", "apps/mobile/Brewfile",
+                    "scripts/mobile-native-static-check.ts", "package.json",
+                    ".github/workflows/ci.yml", ".github/workflows/fork-ci.yml",
+                    ".github/scripts/ci-changes.cjs", ".github/actions/ci-changes/**",
+                ),
             },
         },
     },
@@ -217,10 +229,7 @@ def pull_paths(repository: str, number: int, head: str, base: str) -> tuple[str,
 
 
 def matches_paths(paths: tuple[str, ...], patterns: tuple[str, ...]) -> bool:
-    return any(
-        path.startswith(pattern[:-2]) if pattern.endswith("/**") else path == pattern
-        for path in paths for pattern in patterns
-    )
+    return any(fnmatchcase(path, pattern) for path in paths for pattern in patterns)
 
 
 def xyops(call: str, body: dict | None = None) -> dict:
@@ -310,7 +319,7 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
     status = event_config["status"]
     metadata = event_config.get("pull_metadata", False)
     patterns = event_config.get("pr_paths")
-    if patterns or event_config.get("pull_requests_only"):
+    if event_config.get("pull_requests_only") or (patterns and not event_config.get("check_default_branch")):
         targets = {name: target for name, target in targets.items() if name.startswith("#")}
     event_jobs = {key: job for key, job in jobs.items() if job["event"] == event}
     stop, start = plan(branch, targets, event_jobs, metadata=metadata,
@@ -325,13 +334,15 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
 
     def launch(target: str) -> None:
         requested = targets[target]
-        if patterns:
+        if patterns and target.startswith("#"):
             if event_config.get("skip_drafts") and requested.draft:
                 return
             paths = pull_paths(repository, int(target[1:]), requested.sha, requested.base_sha)
             if paths is not None and not matches_paths(paths, patterns):
                 return
         params = requested.params(metadata)
+        if event_config.get("verify_head_ref") and requested.base:
+            params["head_ref"] = requested.head_ref
         sha = requested.sha
         job_id = xyops("run_event/v1", {"id": event, "params": params})["id"]
         job = {"id": job_id, "event": event, "target": target, "sha": sha, "done": False, "pending_reported": False}

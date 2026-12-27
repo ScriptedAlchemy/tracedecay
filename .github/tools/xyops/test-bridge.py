@@ -17,6 +17,7 @@ TRACEDECAY = "ScriptedAlchemy/tracedecay"
 T3CODE = "ScriptedAlchemy/t3code"
 LINUX_STATUS = "xyOps / T3 Linux tests"
 MAC_STATUS = "xyOps / Mac tests"
+T3_MOBILE = bridge.REPOSITORIES[T3CODE]["events"]["t3mobile"]
 
 
 def pull(number, sha, user=bridge.OWNER_ID, repository=TRACEDECAY, base="master"):
@@ -170,6 +171,27 @@ class BridgeTests(unittest.TestCase):
             self.turn()
             self.assertEqual(self.running(), ["t3-main", "b"])
             self.assertIn((T3CODE, "a", MAC_STATUS, "success"), self.services.reported)
+
+    def test_mobile_native_runs_main_and_only_affected_owner_pull_requests(self):
+        affected = pull(1, "swift", repository=T3CODE, base="main")
+        affected["head"]["ref"] = "add-swift"
+        self.services.t3_pulls = [
+            affected,
+            pull(2, "docs", repository=T3CODE, base="main"),
+            pull(3, "fork", repository="fork/t3code", base="main"),
+        ]
+        self.services.files = {
+            1: [{"filename": "apps/mobile/modules/t3-native-controls/ios/Module.swift"}],
+            2: [{"filename": "apps/mobile/README.md"}],
+            3: [{"filename": "apps/mobile/modules/t3-native-controls/ios/Module.swift"}],
+        }
+        config = {T3CODE: {"branch": "main", "events": {"t3mobile": T3_MOBILE}}}
+        with patch.object(bridge, "REPOSITORIES", config):
+            self.turn()
+        self.assertEqual([job["params"] for job in self.services.jobs.values()], [
+            {"ref": "t3-main", "merge": ""},
+            {"ref": "swift", "merge": "main", "head_ref": "add-swift"},
+        ])
 
     def test_merges_wait_for_the_job_on_master_and_only_the_newest_runs(self):
         self.turn()

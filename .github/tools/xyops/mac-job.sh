@@ -7,7 +7,7 @@ exec /usr/bin/env -i HOME=/Users/xyops-ci USER=xyops-ci LANG=en_US.UTF-8 CI=true
   GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 CSC_IDENTITY_AUTO_DISCOVERY=false \
   /bin/bash -s -- "$@" <<'XYOPS_MAC_JOB'
 set -euo pipefail
-[[ $# == 4 ]] || exit 2
+[[ $# == 4 || $# == 5 ]] || exit 2
 case $1 in
   t3mobile) repo=t3code; branch=main; job=.github/scriptedalchemy/xyops-mobile-static.sh ;;
   *) echo "Unknown macOS CI event" >&2; exit 2 ;;
@@ -15,6 +15,7 @@ esac
 ref=${2:-$branch}
 merge=$3
 job_id=$4
+head_ref=${5:-}
 [[ $job_id =~ ^[a-zA-Z0-9]+$ ]] || { echo "Invalid xyOps job ID" >&2; exit 2; }
 [[ $ref == "$branch" || $ref =~ ^[0-9a-f]{40}$ ]] || { echo "Expected the default branch or a commit SHA" >&2; exit 2; }
 [[ -z $merge ]] || git check-ref-format "refs/heads/$merge"
@@ -37,6 +38,13 @@ git_public() {
 git_public init -q "$GITHUB_WORKSPACE"
 cd "$GITHUB_WORKSPACE"
 git_public remote add origin "https://github.com/ScriptedAlchemy/$repo.git"
+if [[ -n $head_ref ]]; then
+  git check-ref-format "refs/heads/$head_ref"
+  remote_head=$(git_public ls-remote origin "refs/heads/$head_ref")
+  [[ ${remote_head%%$'\t'*} == "$ref" ]] || {
+    echo "The queued commit is no longer the pull request branch head" >&2; exit 2;
+  }
+fi
 if [[ $ref == "$branch" ]]; then
   git_public fetch -q --filter=blob:none --no-tags --depth=1 origin "refs/heads/$branch"
 else
