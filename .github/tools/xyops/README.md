@@ -23,8 +23,8 @@ shared runner slots. The dashboard is on the tailnet only.
 Add a repository and its main branch to `REPOSITORIES` in `bridge.py`. Add
 each event under that repository with its xyOps event ID, GitHub status name
 and whether branch protection requires it. Setting `pr_paths` limits an event
-to matching PR changes. Use exact paths or a directory followed by `/**`,
-and keep those entries in sync with the hosted workflow. Event IDs must be
+to matching PR changes. Use exact paths, a directory followed by `/**`, or a wildcard in the filename.
+Keep those entries in sync with the hosted workflow. Event IDs must be
 unique. The
 bridge tracks jobs separately by event and posts each status to its own
 repository. Configure branch protection on GitHub.
@@ -82,9 +82,9 @@ requires the `ubuntu-main` hostname. Keep log annotation off. The terrain check 
 its captures and report to the job.
 
 Set a queue limit of 20 with a one-hour wait and a time limit for each event.
-Plugin validation and hermetic evaluation use weight one. The Bazel
-compatibility build, both browser checks and installed SDK conformance use
-job amount two, weight two, and the shared capacity key `ubuntu-heavy`.
+Plugin validation, hermetic evaluation, Bramblewick terrain, and the Blender
+round trip use weight one. The Bazel compatibility build and installed SDK
+conformance use weight two and the shared capacity key `ubuntu-heavy`.
 
 ## Route TraceDecay Linux CI
 

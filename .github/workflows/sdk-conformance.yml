@@ -88,9 +88,13 @@ jobs:
 
   package-installation:
     name: Installed SDK, CLI, and dashboard
+    # The hosted job still supplies the tested packages for pkg.pr.new.
     if: >-
       github.event_name != 'pull_request' ||
-      !github.event.pull_request.draft
+      (!github.event.pull_request.draft &&
+       (vars.TD_PKG_PR_NEW == 'true' ||
+        github.event.pull_request.user.id != 25274700 ||
+        github.event.pull_request.head.repo.full_name != github.repository))
     permissions:
       contents: read
       id-token: write

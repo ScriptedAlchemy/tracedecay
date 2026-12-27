@@ -142,6 +142,22 @@ class BridgeTests(unittest.TestCase):
             self.turn()
             self.assertEqual(self.running(), ["own"])
 
+    def test_sdk_file_globs_match_only_the_configured_directory(self):
+        patterns = (".github/tools/remote-canary/package*.json",)
+        self.assertTrue(bridge.matches_paths((".github/tools/remote-canary/package-lock.json",), patterns))
+        self.assertFalse(bridge.matches_paths((".github/tools/remote-canary/package/lock.json",), patterns))
+
+    def test_sdk_conformance_waits_until_a_pull_request_is_ready(self):
+        draft = pull(8, "sdk")
+        draft["draft"] = True
+        self.services.pulls = [draft]
+        self.services.files = {8: [{"filename": "sdks/typescript/package.json"}]}
+        self.turn()
+        self.assertFalse(any(job["event"] == "tdsdkconformance" for job in self.services.jobs.values()))
+        draft["draft"] = False
+        self.turn()
+        self.assertTrue(any(job["event"] == "tdsdkconformance" for job in self.services.jobs.values()))
+
     def test_a_push_stops_the_older_job_and_starts_one(self):
         self.services.pulls = [pull(1, "a")]
         self.turn()
@@ -192,6 +208,14 @@ class BridgeTests(unittest.TestCase):
             {"ref": "t3-main", "merge": ""},
             {"ref": "swift", "merge": "main", "head_ref": "add-swift"},
         ])
+
+    def test_mobile_native_paths_match_the_forks_rules(self):
+        for path in ("apps/mobile/App.swift", "apps/mobile/modules/a/ios/A.swift", "apps/mobile/android/b.gradle.kts",
+                     "apps/mobile/.swiftlint.yml", ".github/workflows/fork-ci.yml", ".github/actions/ci-changes/action.yml"):
+            self.assertTrue(bridge.matches_paths((path,), T3_MOBILE["pr_paths"]), path)
+        for path in ("apps/mobile/src/App.tsx", "apps/mobile/package.json", "apps/mobile-old/App.swift",
+                     "apps/mobile/ios/Brewfile", ".github/workflows/release.yml"):
+            self.assertFalse(bridge.matches_paths((path,), T3_MOBILE["pr_paths"]), path)
 
     def test_merges_wait_for_the_job_on_master_and_only_the_newest_runs(self):
         self.turn()

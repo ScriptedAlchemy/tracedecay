@@ -17,7 +17,7 @@ import time
 import urllib.request
 from fnmatch import fnmatchcase
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 OWNER_ID = 25274700
@@ -53,6 +53,48 @@ REPOSITORIES = {
                 "status": "xyOps / Bazel 10 readiness", "required": False,
                 "pr_paths": (".github/workflows/upstream-compat.yml",),
             },
+            "tdsdkconformance": {
+                "status": "xyOps / Installed SDK, CLI, and dashboard", "required": False,
+                "skip_drafts": True,
+                "pr_paths": (
+                    ".github/actions/**",
+                    ".github/tools/remote-canary/package*.json",
+                    ".github/workflows/**",
+                    ".github/release-targets.json",
+                    ".bazelignore",
+                    ".bazelrc",
+                    ".bazelversion",
+                    ".cargo/**",
+                    ".release-please-manifest.json",
+                    "BUILD.bazel",
+                    "MODULE.bazel",
+                    "MODULE.bazel.lock",
+                    "Cargo.toml",
+                    "Cargo.lock",
+                    "rust-toolchain.toml",
+                    "crates/**",
+                    "dashboard/**",
+                    "plugin/t3/**",
+                    "sdks/typescript/**",
+                    "patches/**",
+                    "scripts/bazel/**",
+                    "scripts/bench-installed-ingestion.py",
+                    ".github/tools/remote-canary/node-test.sh",
+                    "scripts/check-sdk-publish-workflow.py",
+                    "scripts/test-check-sdk-publish-workflow.py",
+                    "scripts/extract-npm-pack-filename.py",
+                    "scripts/check-github-hosted-runners.py",
+                    "scripts/test-check-github-hosted-runners.py",
+                    "scripts/test-release-bazel-setup.py",
+                    "scripts/package-dashboard.py",
+                    "scripts/publish-npm-packages*.mjs",
+                    "scripts/npm-registry-fixture.mjs",
+                    "package.json",
+                    "pnpm-lock.yaml",
+                    "pnpm-workspace.yaml",
+                    "version.txt",
+                ),
+            },
             "tdpluginvalidation": {
                 "status": "xyOps / Plugin validation", "required": False,
                 "pr_paths": (
@@ -84,7 +126,7 @@ REPOSITORIES = {
                 "check_default_branch": True,
                 # Same inputs as MOBILE_NATIVE in the fork's ci-changes.cjs.
                 "pr_paths": (
-                    "apps/mobile/*.swift", "apps/mobile/*.kt", "apps/mobile/*.kts",
+                    "apps/mobile/**/*.swift", "apps/mobile/**/*.kt", "apps/mobile/**/*.kts",
                     "apps/mobile/.swiftlint.yml", "apps/mobile/detekt.yml",
                     "apps/mobile/.editorconfig", "apps/mobile/Brewfile",
                     "scripts/mobile-native-static-check.ts", "package.json",
@@ -229,7 +271,21 @@ def pull_paths(repository: str, number: int, head: str, base: str) -> tuple[str,
 
 
 def matches_paths(paths: tuple[str, ...], patterns: tuple[str, ...]) -> bool:
-    return any(fnmatchcase(path, pattern) for path in paths for pattern in patterns)
+    for pattern in patterns:
+        if pattern.endswith("/**"):
+            if any(path.startswith(pattern[:-2]) for path in paths):
+                return True
+            continue
+        folder, recursive, name = pattern.partition("/**/")
+        if recursive:
+            if any(path.startswith(f"{folder}/") and fnmatchcase(PurePosixPath(path).name, name) for path in paths):
+                return True
+            continue
+        glob = PurePosixPath(pattern)
+        for path in map(PurePosixPath, paths):
+            if path.parent == glob.parent and fnmatchcase(path.name, glob.name):
+                return True
+    return False
 
 
 def xyops(call: str, body: dict | None = None) -> dict:
