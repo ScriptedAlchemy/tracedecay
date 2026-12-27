@@ -30,6 +30,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@types/three": "0.188.0",
+    "fflate": "0.8.4",
     "jsdom": "^31.0.0",
     "pixelmatch": "^8.0.0",
     "pngjs": "^7.0.0",

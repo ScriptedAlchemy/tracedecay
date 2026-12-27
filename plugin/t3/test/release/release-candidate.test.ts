@@ -538,7 +538,11 @@ test('the worker bundle does not depend on where the T3 packages were unpacked',
     const link = join(copy, 'plugin/t3/node_modules/effect');
     await rm(link, { force: true });
     await symlink(join(packages, 'effect'), link, 'junction');
-    digests.push(sha256(await bundleWorker()));
+    const worker = await bundleWorker();
+    digests.push(sha256(worker));
+    // Every reader would parse and retain the compiler's own source. Its license stays readable.
+    assert.ok(!worker.includes('function createSourceFile('));
+    assert.ok(worker.includes('Copyright (c) Microsoft Corporation.'));
   }
   assert.equal(digests[0], digests[1]);
 });

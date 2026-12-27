@@ -1618,6 +1618,10 @@ function serve() {
       Effect.succeed(failedRead(frame.input, error))));
     const reply = { id: frame.id, value };
     yield* write(Buffer.byteLength(JSON.stringify(reply)) <= frameBytes ? reply : { id: frame.id, value: tooLarge });
+    // The buildings of a street are asked for next. Those of a script need the compiler, which
+    // takes a while to load, so that starts while T3 checks both requests. The graph reports a failure.
+    if (frame.input?.survey && value.entries?.some(entry => !entry.folder && scriptPath.test(entry.path)))
+      setImmediate(() => { loadStructure().catch(() => {}); });
   });
   const frames = Stream.runForEach(readFrameLines(process.stdin, frameBytes), dispatch);
   return Effect.runPromise(Effect.scoped(Effect.raceFirst(frames, stopped)));
@@ -2110,6 +2114,9 @@ function nativeStructure(path, file, nodes, edges) {
   };
 }
 
+const scriptPath = /\.[cm]?[jt]sx?$/i;
+const loadStructure = () => import('../../dashboard/scripts/bramblewick-index/structure.mjs');
+
 // Only exact file doors need individual profiles. A folder's verified native
 // declarations are projected by the world using its visible ownership tree.
 async function streetBuildings(paths, sources, indexed, nodes, edges) {
@@ -2117,13 +2124,13 @@ async function streetBuildings(paths, sources, indexed, nodes, edges) {
   for (const path of new Set(paths)) {
     if (!indexed.has(path)) continue;
     const file = sources.get(path);
-    if (!/\.[cm]?[jt]sx?$/i.test(path)) {
+    if (!scriptPath.test(path)) {
       buildings.push(nativeStructure(path, file, nodes, edges));
       continue;
     }
     const text = file.source.toString('utf8');
     if (text.includes('\0')) continue;
-    const { sourceStructure } = await import('../../dashboard/scripts/bramblewick-index/structure.mjs');
+    const { sourceStructure } = await loadStructure();
     const profile = sourceStructure(path, text);
     if (profile) buildings.push({ path, ...profile });
   }

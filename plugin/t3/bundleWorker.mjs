@@ -25,6 +25,9 @@ export async function bundleWorker({ externalEffect = false, resources } = {}) {
         module: {
           parser: { javascript: { importMeta: false, url: false, dynamicImportMode: "eager" } },
           rules: [{
+            test: /[\\/]typescript-compiler[\\/]lib[\\/]typescript\.js$/,
+            loader: path.join(dashboard, "scripts/bramblewick-index/packCompiler.mjs"),
+          }, {
             test: /\.ts$/,
             loader: "builtin:swc-loader",
             options: { jsc: { parser: { syntax: "typescript" }, target: "es2024" } },
