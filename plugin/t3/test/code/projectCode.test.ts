@@ -1465,6 +1465,54 @@ test('a question with time reads the files that a slow one before it left out', 
   assert.equal(tops(next), 4);
 });
 
+test('a walk whose word index is late times out instead of naming no users, and the next one answers', async t => {
+  const { run, reader } = await monorepo(t, {
+    'lib/lone.ts': 'export function lone() {}\n',
+    'lib/near.ts': 'export function near() {}\nexport function beside() { near(); }\n',
+    'use/far.ts': "import { lone } from '../lib/lone';\nimport { near } from '../lib/near';\nexport function far() { lone(); near(); }\n",
+  });
+  const { now } = Date, { refresh } = WordIndex.prototype;
+  t.onTestFinished(() => { Date.now = now; WordIndex.prototype.refresh = refresh; });
+  let late = 0, slow: 'reading' | 'finished' | undefined;
+  Date.now = () => now() + late;
+  WordIndex.prototype.refresh = async function (this: Words, root, paths, ticket, buffers, budget) {
+    if (!slow) return refresh.call(this, root, paths, ticket, buffers, budget);
+    // A read without a limit takes longer than T3 waits. One with a limit ends there, before it has every file.
+    const cut = slow === 'reading' && budget !== undefined;
+    const view = await refresh.call(this, root, paths, ticket, buffers, cut ? 0 : budget);
+    late += cut ? Number(budget) : slow === 'reading' ? 20_000 : 12_000;
+    slow = undefined;
+    return view;
+  };
+  const timedOut = { state: 'unavailable', cause: 'timeout', retryable: true };
+  const of = (name: string, operation = 'callers') => ({ operation, symbol: { name, filePath: `lib/${name}.ts` } });
+  for (const state of ['reading', 'finished'] as const) for (const operation of ['callers', 'references', 'impact', 'tests']) {
+    // Another declaration in between, so that each walk starts anew.
+    await run(of('near'));
+    const began = Date.now();
+    slow = state;
+    assert.deepEqual(await reader.query(null, { projectCode: of('lone', operation) }), timedOut, `${operation} ${state}`);
+    assert.ok(Date.now() - began < 18_000, `${operation} ${state}`);
+    assert.ok(names(await run(of('lone', operation))).includes(operation === 'tests' ? 'lone' : 'far'), `${operation} ${state}`);
+  }
+
+  // A caller that the first file holds is worth an answer, which says that it is not complete.
+  for (const state of ['reading', 'finished'] as const) {
+    await run(of('lone'));
+    slow = state;
+    const partial = await run(of('near'));
+    assert.deepEqual(names(partial).sort(), ['beside', 'near']);
+    assert.match(partial.coverage.limitations[0] ?? '', /^Time ran out .* Callers or tests may be missing\.$/);
+    assert.deepEqual(names(await run(of('near'))).sort(), ['beside', 'far', 'near']);
+  }
+
+  // A name without its file is looked up in the same index first.
+  slow = 'reading';
+  const bare = { operation: 'callers', symbol: { name: 'lone' } };
+  assert.deepEqual(await reader.query(null, { projectCode: bare }), timedOut);
+  assert.deepEqual(names(await run(bare)).sort(), ['far', 'lone']);
+});
+
 test('a declaration that becomes public is followed outside its module by the same question', async t => {
   const { root, run } = await monorepo(t, {
     'Cargo.toml': '[package]\nname = "demo"\n', 'src/lib.rs': 'mod a;\nmod b;\n',
