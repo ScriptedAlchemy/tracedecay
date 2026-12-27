@@ -32,6 +32,15 @@ gh() {
 ]}
 JSON
       ;;
+    *"/actions/workflows/td-remote-t3-bazel.yml/runs "*"event=pull_request "*)
+      cat <<'JSON'
+{"workflow_runs":[
+  {"id":6,"display_title":"TraceDecay T3 remotes for PR #53","created_at":"2026-12-17T00:00:00Z"},
+  {"id":8,"display_title":"TraceDecay T3 remotes for PR #534","created_at":"2026-12-17T00:00:00Z"},
+  {"id":9,"display_title":"TraceDecay T3 remotes for v1.0.0-beta.53","created_at":"2026-12-17T00:00:00Z"}
+]}
+JSON
+      ;;
     "api repos/$REPO/actions/runs/3") echo '{"status":"in_progress","run_attempt":2,"run_started_at":"2026-12-17T00:30:00Z"}' ;;
     "api repos/$REPO/actions/runs/5") echo '{"status":"in_progress","run_attempt":2,"run_started_at":"2026-12-17T01:30:00Z"}' ;;
     "api repos/$REPO/actions/runs/"*) echo '{"run_attempt":1,"status":"queued"}' ;;
@@ -53,7 +62,7 @@ for reopen in no yes; do
   (source "$GATE_SCRATCH/cleanup.sh")
   expected=$'cancel 1\nwatch 1'
   if [[ $reopen == no ]]; then
-    expected+=$'\ncancel 3\nwatch 3\ndelete 7'
+    expected+=$'\ncancel 3\nwatch 3\ncancel 6\nwatch 6\ndelete 7'
   fi
   [[ $(cat "$log") == "$expected" ]] || gate_fail "unexpected cleanup (reopen=$reopen): $(cat "$log")"
 done
