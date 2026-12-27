@@ -286,6 +286,8 @@ exec(compile(job["script"], "fleet-worker", "exec"), {{"__name__": "__main__"}})
         source = Path(worker.__file__).read_text().replace('"/usr/local/libexec/xyops-mac-fleet"', repr(str(sudo)))
         script.write_text(source.replace("def execute():", f"""def execute():
     print(os.environ["data_fleet"], os.getpid(), flush=True)
+    if os.environ["data_fleet"] == "quick":
+        return 7
     try:
         time.sleep(30)
     finally:
@@ -294,6 +296,9 @@ exec(compile(job["script"], "fleet-worker", "exec"), {{"__name__": "__main__"}})
 
 def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.environ"))
         env = {**os.environ, "PATH": f"{sudo.parent}:{os.environ['PATH']}", "data_fleet": "payload", "JOB_BASE_URL": "x"}
+        quick = subprocess.run([sys.executable, str(script)], env={**env, "data_fleet": "quick"},
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.assertEqual((quick.returncode, quick.stderr), (7, b""))
         launcher = subprocess.Popen([sys.executable, str(script)], env=env, stdout=subprocess.PIPE)
         self.addCleanup(launcher.stdout.close)
         self.assertEqual(launcher.stdout.readline().split()[0], b"payload")
