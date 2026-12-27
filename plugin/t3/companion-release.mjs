@@ -15,7 +15,11 @@ const downloadTimeoutMs = 10 * 60_000;
 export const npmCli = process.env.TD_NPM_CLI ?? join(dirname(process.execPath), process.platform === 'win32'
   ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
 
-export const advertisedTargets = ['darwin-arm64', 'linux-x64-glibc', 'win32-x64'];
+export const advertisedTargets = ['darwin-arm64', 'linux-arm64-glibc', 'linux-x64-glibc', 'win32-x64'];
+// Published manifests are immutable. Only these releases predate the Linux ARM64 package.
+const priorReleases = new Set(['tracedecay-v1.0.0-beta.147', 'tracedecay-v1.0.0-beta.149', 'tracedecay-v1.0.0-beta.150']);
+export const releaseTargets = releaseId => priorReleases.has(releaseId)
+  ? advertisedTargets.filter(target => target !== 'linux-arm64-glibc') : advertisedTargets;
 const manifestName = 'federation-artifacts.json';
 const installed = 'plugin-artifacts/installed';
 
@@ -40,7 +44,7 @@ export const matches = (value, pattern) => typeof value === 'string' && pattern.
 export function checkedPin(pin) {
   if (fieldsOf(pin) !== [...Object.keys(pinShape), 'packages'].sort().join()
     || Object.entries(pinShape).some(([field, pattern]) => !matches(pin[field], pattern))
-    || fieldsOf(pin.packages) !== advertisedTargets.join()
+    || fieldsOf(pin.packages) !== releaseTargets(pin.releaseId).join()
     || Object.values(pin.packages).some(integrity => !matches(integrity, integrityShape)))
     throw new Error('A companion pin needs exactly a release ID, commit, companion SHA-256 and one npm integrity for each target.');
   return pin;
@@ -71,7 +75,7 @@ export function requirePinned(pins, built) {
   if (!pin) throw new Error(`No reviewed pin names ${built.releaseId}. Commit its pin before publishing.`);
   for (const field of Object.keys(pinShape))
     if (pin[field] !== built[field]) throw new Error(`The reviewed pin for ${built.releaseId} names a different ${field}.`);
-  for (const target of advertisedTargets)
+  for (const target of releaseTargets(built.releaseId))
     if (pin.packages[target] !== built.packages[target])
       throw new Error(`The reviewed pin for ${built.releaseId} names a different ${target} package.`);
   return pin;
@@ -134,7 +138,7 @@ export async function openPackages(pin, source, output) {
   try {
     const content = join(stage, 'content');
     await mkdir(join(content, 'assets', installed), { recursive: true });
-    for (const target of advertisedTargets) {
+    for (const target of releaseTargets(pin.releaseId)) {
       const bytes = registry ? await download(packageUrl(registry, pin.releaseId, target))
         : await readFile(join(source, packageFile(pin.releaseId, target)));
       if (integrityOf(bytes) !== pin.packages[target])
@@ -164,13 +168,13 @@ if (import.meta.main) {
   if (command !== 'compare' || !directory || rest.length)
     throw new Error('Usage: companion-release.mjs compare <pin.json> <packages-directory>');
   const built = checkedPin(JSON.parse(await readFile(file, 'utf8')));
-  for (const target of advertisedTargets)
+  for (const target of releaseTargets(built.releaseId))
     if (integrityOf(await readFile(join(directory, packageFile(built.releaseId, target)))) !== built.packages[target])
       throw new Error(`The ${target} package differs from its pin.`);
   const pins = await readPins();
   const { pin, previous } = selectPin(pins, built.releaseId);
   if (pin) requirePinned(pins, built);
   const report = { pinned: pin !== undefined, pin: JSON.stringify(built), previous: previous ? JSON.stringify(previous) : '',
-    packages: advertisedTargets.map(target => packageFile(built.releaseId, target)).join(' ') };
+    packages: releaseTargets(built.releaseId).map(target => packageFile(built.releaseId, target)).join(' ') };
   process.stdout.write(Object.entries(report).map(([key, value]) => `${key}=${value}\n`).join(''));
 }

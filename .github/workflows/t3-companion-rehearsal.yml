@@ -51,12 +51,14 @@ jobs:
       matrix:
         include:
           - { target: darwin-arm64, runner: '"macos-26"' }
+          - { target: linux-arm64-glibc, runner: '"ubuntu-22.04-arm"' }
           - { target: linux-x64-glibc, runner: '"ubuntu-22.04"' }
           - { target: win32-x64, runner: '"windows-latest"' }
     env:
       T3_ROOT: ${{ github.workspace }}/t3code
       PIN: ${{ inputs.pin }}
-      PREVIOUS: ${{ inputs.previous }}
+      # A newly added platform has no previous package to install or roll back to.
+      PREVIOUS: ${{ inputs.previous != '' && fromJSON(inputs.previous).packages[matrix.target] && inputs.previous || '' }}
       PUBLISHED: ${{ inputs.published }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
