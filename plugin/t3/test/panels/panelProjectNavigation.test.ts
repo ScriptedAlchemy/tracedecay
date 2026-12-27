@@ -275,6 +275,34 @@ test.skipIf(Boolean(skip))('controller replacement and unmount ignore late proje
     assert.deepEqual(current.calls, [['beta', pageId]]);
   }, 30000);
 
+test.skipIf(Boolean(skip))('a first visit opens the world during roster paging without exposing a partial roster', async t => {
+    Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: true });
+    t.onTestFinished(() => { Reflect.deleteProperty(globalThis, '__TRACEDECAY_HAS_ENGINE__'); });
+    let finish: ((result: object) => void) | undefined;
+    const thread = { type: 'thread', threadId: 'first', revision: 'r', watermark: 1, operations: [], requests: [], gaps: [],
+      actors: [{ id: JSON.stringify(['thread', 'first']), name: 'First resident', provider: 'codex', parentId: null,
+        link: 'root', status: 'running', startedAt: null, endedAt: null }] };
+    const read: Read = async (operation, input) => operation.localId !== 'squad' ? forbidden
+      : input.cursor ? new Promise<object>(resolve => { finish = resolve; })
+      : { ok: true, value: { revision: 1, state: 'ready', next: { revision: 1, afterKey: 'first' }, threads: [thread] } };
+    const panel = await mount(t, 'navigation.page', { scope: origin, projectNavigation: destinations().navigation }, read);
+    assert.ok(finish);
+    const board = panel.container.querySelector('.td-squad');
+    assert.ok(board, 'The first page already admits the project');
+    assert.doesNotMatch(panel.container.textContent, /First resident|0 pending requests/);
+    await panel.act(() => finish?.({ ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } }));
+    await panel.settle();
+    assert.match(panel.container.textContent, /First resident/);
+    assert.equal(panel.container.querySelector('.td-squad'), board);
+
+    const denied = await mount(t, 'navigation.page', { scope: origin, projectNavigation: destinations().navigation }, read);
+    assert.ok(denied.container.querySelector('.td-squad'));
+    await denied.act(() => finish?.(forbidden));
+    await denied.settle();
+    assert.equal(denied.container.querySelector('.td-squad'), null);
+    assert.match(denied.container.textContent, /Project evidence is unavailable for this project/);
+  }, 30000);
+
 test.skipIf(Boolean(skip))('a page kept across projects starts every reading again and ignores the last project’s late replies', async t => {
     Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: true });
     t.onTestFinished(() => { Reflect.deleteProperty(globalThis, '__TRACEDECAY_HAS_ENGINE__'); });
