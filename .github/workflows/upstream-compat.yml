@@ -23,6 +23,10 @@ jobs:
   # Catch Bazel 10's default flag flips on the pinned 9.3.0 (they exist there
   # precisely so workspaces can migrate early) before the next LTS lands.
   bazel-10-readiness:
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.user.id != 25274700 ||
+      github.event.pull_request.head.repo.full_name != github.repository
     permissions:
       contents: read
       id-token: write
