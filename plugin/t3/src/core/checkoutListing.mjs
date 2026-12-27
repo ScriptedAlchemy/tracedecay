@@ -5,13 +5,15 @@
 // Whatever this cannot prove, Git lists again.
 import { lstatSync } from 'node:fs';
 import { readdir, statfs } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { setImmediate as breathe } from 'node:timers/promises';
 import * as Clock from 'effect/Clock';
 import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
+import { physicalPath } from './checkoutRoot.ts';
 import { retainedCheckouts } from './codeEngines.mjs';
 import { git, gitLines } from './git.mjs';
+import { HostFiles, hostNames } from './hostFiles.mjs';
 import { readerIdleTime } from './standaloneQuerySession.ts';
 
 /** Listing a large checkout on a busy machine can take over 5 seconds. T3 gives a whole code query 18. */
@@ -168,8 +170,44 @@ const keep = Effect.fn('TraceDecay.keepListing')(function* (root, started, listi
   for (const oldest of listings.keys()) if (listings.size > retainedCheckouts) listings.delete(oldest);
 });
 
-/** The names Git lists in a checkout. `cached` is the index, `others` what is neither tracked nor ignored. */
-export const listNames = Effect.fn('TraceDecay.listNames')(function* (root) {
+/** Bytes of names in one command line. Windows allows 32,767 characters. */
+const mostArguments = process.platform === 'win32' ? 24_000 : 100_000;
+export function argumentBatches(paths) {
+  const batches = [];
+  let room = 0;
+  for (const path of paths) {
+    const size = Buffer.byteLength(path) + 1;
+    if (size > room) { batches.push([]); room = mostArguments; }
+    batches.at(-1).push(path);
+    room -= size;
+  }
+  return batches;
+}
+
+const leftOut = "Untracked files come from T3's file index. Files that it leaves out, such as those named in an .ignore file, can be missing here.";
+const behind = ' The index was incomplete when it was read, so other new files can be missing too. Ask again to include them.';
+const elsewhere = 'T3 indexes only the selected checkout, so untracked files of this one are missing here.';
+
+/** The index, and the names T3 knows that Git confirms as untracked. Git never looks through the checkout for others. */
+const listHosted = Effect.fn('TraceDecay.listHosted')(function* (root, host, named) {
+  const at = relative(root, yield* Effect.tryPromise(() => physicalPath(host.root))).split(sep).join('/');
+  const covered = at !== '..' && !at.startsWith('../') && !/^[a-z]:/i.test(at);
+  const [index, found] = yield* Effect.all([readIndex(root), covered ? hostNames(host) : Effect.succeed({ names: [], gaps: [] })], { concurrency: 2 });
+  const settled = new Set(index.cached);
+  // T3 also reports folders. Git would look through all of one that holds tracked files.
+  for (const path of index.cached) for (let folder = parentOf(path); folder && !settled.has(folder); folder = parentOf(folder)) settled.add(folder);
+  const asked = new Set([...named.filter(Boolean), ...[...found.names].map(name => inside(at, name))].filter(path => !settled.has(path)));
+  const others = yield* Effect.forEach(argumentBatches(asked), batch => list(root, ['--others', '--exclude-standard'], batch), { concurrency: 2 });
+  return { ...index, others: [...new Set(others.flat())], note: covered ? leftOut + (found.gaps.length ? behind : '') : elsewhere };
+});
+
+/**
+ * The names Git lists in a checkout. `cached` is the index, `others` what is neither tracked nor ignored.
+ * In T3, `note` says why `others` can lack a file. One of the `named` files is always found.
+ */
+export const listNames = Effect.fn('TraceDecay.listNames')(function* (root, named = []) {
+  const host = yield* HostFiles;
+  if (host) return yield* listHosted(root, host, named);
   clearTimeout(idle);
   idle = setTimeout(() => { listings.clear(); plainOnly.clear(); }, Duration.toMillis(readerIdleTime)).unref();
   const kept = listings.get(root);

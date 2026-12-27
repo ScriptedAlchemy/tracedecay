@@ -146,6 +146,17 @@ folders, across mounts, with `core.excludesFile` or an include in the
 repository's settings, and beside another repository that is not ignored.
 `test/checkout/checkoutListing.test.ts` compares the listing with Git after random changes.
 
+This is how the standalone server and CLI list a checkout. In T3, a code question
+never has Git look for untracked files. The worker reads the names from the file
+index that T3 keeps of the same checkout, then only what changed since. Git reads
+its own index and confirms each of T3's names by path, so a file that is gone,
+ignored or tracked is never counted as untracked. A file that the question names is
+always looked up. T3's index can leave files out, such as those in an `.ignore`
+file, and a note on the answer says so. A submodule has no such index, so only its
+tracked files and a named one are read. The plugin declares `query-v2` for this. A
+T3 host without the index refuses the release.
+`test/checkout/hostedListing.test.ts` covers it.
+
 ### What an answer does not show
 
 No answer about uses is `complete`. `coverage.state` is always `partial`, because

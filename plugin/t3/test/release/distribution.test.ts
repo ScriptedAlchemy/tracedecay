@@ -194,7 +194,7 @@ test('an installer drops only the project reads that its host does not know', as
 
 test('a companion holds one release with distinct, explicit targets', () => {
   const resource = (platform: 'linux' | 'darwin' | 'win32', architecture: 'x64' | 'arm64'): [MutableResource, MutableResource] => [{ localId: 'engine', kind: 'node-worker', path: 'engine.mjs',
-    protocol: 'query-v1', size: 1, sha256: '1'.repeat(64), platforms: [platform], architectures: [architecture],
+    protocol: 'query-v2', size: 1, sha256: '1'.repeat(64), platforms: [platform], architectures: [architecture],
     maxInputBytes: 1, maxFrameBytes: 1 }, { localId: 'addon', kind: 'data', path: 'engine.node.gz', size: 1,
     sha256: '0'.repeat(64), platforms: [platform], architectures: [architecture], maxInputBytes: 1, maxFrameBytes: 1,
     gzip: { size: 1, sha256: '2'.repeat(64) } }];
@@ -400,7 +400,7 @@ test.skipIf(!t3 || !realResources.length)('the package carries a pinned server-o
       await changed((_, variant) => { variant.release.tools[0].title = 'Changed'; }, /different releases/);
       await changed((_, variant) => { variant.libc = 'musl'; }, /companion target/);
       await changed((_, variant) => { variant.minNapi = 7; }, /Node-API/);
-      await changed((_, variant) => { variant.release.projectWorkers[0].resources[0].protocol = 'other'; }, /query-v1/);
+      await changed((_, variant) => { variant.release.projectWorkers[0].resources[0].protocol = 'other'; }, /query-v2/);
       const helper = join(other, 'plugin-artifacts/installed', otherDigest, 'files/resources', resourceDirectory, 'engine.mjs');
       await rm(helper);
       await writeFile(helper, 'throw new Error("unexpected execution");', { mode: 0o444 });

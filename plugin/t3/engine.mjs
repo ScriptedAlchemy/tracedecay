@@ -11,6 +11,7 @@ import * as Duration from 'effect/Duration';
 import * as Stream from 'effect/Stream';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
+import * as Queue from 'effect/Queue';
 import * as Schema from 'effect/Schema';
 import { staticAuthorities } from '../../dashboard/scripts/bramblewick-index/callLink.mjs';
 import { inStreetOrder, neighbourhood } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
@@ -19,6 +20,8 @@ import { homeOf, MapAsk, mapDesk } from './src/core/mapDesk.mjs';
 import { folderMark, holdsCommit, isLinked, isShallow, markCommits, memberKey } from './src/core/repositoryMark.mjs';
 import { seekCheckout } from './src/core/seekCheckout.mjs';
 import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
+import { argumentBatches, listNames } from './src/core/checkoutListing.mjs';
+import { HostFiles, hostReader } from './src/core/hostFiles.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { DeadlineExceeded } from './src/core/deadline.ts';
 import { workerReads } from './src/core/readLimits.ts';
@@ -1095,11 +1098,11 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const walkKey = code && JSON.stringify([code.filePath, code.lineRanges, code.symbol, code.from, code.to]);
     let walk = walks ? (inspect ? retained.walk : alone ? { starts: [path] } : retained?.walk?.key === walkKey ? resumed(retained.walk) :
       { key: walkKey, starts: [...new Set([path, other].filter(Boolean))], rounds: [] }) : undefined;
-    const memo = new Map(), mentions = mentionsIn(root, editorDocuments);
+    const memo = new Map([['named', [focus, path, other]]]), mentions = mentionsIn(root, editorDocuments);
     // Nobody has asked about this checkout yet. Counting its declarations would mean parsing all of it.
     if (inspect && !retained?.agent && (yield* largerThanSample(root, memo))) {
-      const { head, cached, others } = memo.get('listing');
-      return projectReport(checkoutPath, code.operation, languages, { listed: cached.length + others.length, failed: 0, head });
+      const { head, cached, others, note } = memo.get('listing');
+      return projectReport(checkoutPath, code.operation, languages, { listed: cached.length + others.length, failed: 0, head, note });
     }
     const wordsBy = asked + wordMs;
     const sampleWalk = walk => captureWalk(root, walk, { retained, editorDocuments, own, memo, api, wordsBy });
@@ -1667,21 +1670,35 @@ function serve() {
     process.on('SIGTERM', shutdown);
     process.on('SIGINT', shutdown);
   });
-  let worker;
-  const dispatch = Effect.fn('TraceDecay.workerFrame')(function* (line) {
-    if (typeof line !== 'string') return yield* Effect.fail(new Error('Invalid worker frame'));
-    const frame = yield* Effect.try(() => JSON.parse(line));
+  let worker, project;
+  const host = hostReader(write);
+  const dispatch = Effect.fn('TraceDecay.workerFrame')(function* (frame) {
     if (!worker) {
       if (frame.format !== 1 || !frame.project?.projectId) return yield* Effect.fail(new Error('Expected a worker envelope'));
       worker = yield* acquireReader(Effect.try(() => createWorker(frame.project, loadStagedEngine(), frame.cache, workerReads)));
+      project = frame.project;
       return;
     }
-    const value = yield* worker.readWithin(frame).pipe(Effect.catch(error =>
+    const root = frame.repositoryRoot ?? frame.worktreePath ?? project.workspaceRoot;
+    const value = yield* host.during(frame.id, root, worker.readWithin(frame)).pipe(Effect.catch(error =>
       Effect.succeed(failedRead(frame.input, error))));
     const reply = { id: frame.id, value };
     yield* write(Buffer.byteLength(JSON.stringify(reply)) <= frameBytes ? reply : { id: frame.id, value: tooLarge });
   });
-  const frames = Stream.runForEach(readFrameLines(process.stdin, frameBytes), dispatch);
+  // T3 answers a read of its file index while the request that needs it still runs.
+  const frames = Effect.gen(function* () {
+    const requests = yield* Queue.unbounded();
+    const receive = Stream.runForEach(readFrameLines(process.stdin, frameBytes), Effect.fnUntraced(function* (line) {
+      if (typeof line !== 'string') return yield* Effect.fail(new Error('Invalid worker frame'));
+      const frame = yield* Effect.try(() => JSON.parse(line));
+      if (frame.read === undefined) yield* Queue.offer(requests, frame);
+      else host.receive(frame);
+    })).pipe(Effect.ensuring(Effect.suspend(() => {
+      host.end();
+      return Queue.end(requests);
+    })));
+    yield* Effect.all([receive, Stream.runForEach(Stream.fromQueue(requests), dispatch)], { concurrency: 2, discard: true });
+  });
   return Effect.runPromise(Effect.scoped(Effect.raceFirst(frames, stopped)));
 }
 
@@ -1978,6 +1995,7 @@ function projectReport(checkoutPath, operation, languages, snapshot, current, de
     'Unresolved sites belong to the returned declarations. They do not establish edges to the selection.',
     'Declaration spans use TraceDecay symbol anchors. Export flags reflect extractor public visibility.',
   ];
+  if (snapshot.note) limitations.push(snapshot.note);
   if (stale) limitations.push('The checkout differs from the retained generation.');
   if (coverage?.filesPartial) limitations.push(partialExtraction(coverage.filesPartial, indexed.partialPaths, current));
   if (coverage?.edgeAbstentions) limitations.push(coverage.edgeAbstentions + ' parser relations could not be bound.');
@@ -2597,9 +2615,16 @@ const unusedFunctions = Effect.fn('TraceDecay.unusedFunctions')(function* (root,
   const batch = candidates.slice(0, 200);
   const counts = new Map(batch.map(row => [row.name, 0]));
   if (counts.size) {
-    const output = yield* git(root, ['grep', '--no-textconv', '--untracked', '--exclude-standard',
-      '--threads=4', '--no-color', '-I', '-h', '-o', '-w', '-F', '-f', '-', '--'], { patterns: [...counts.keys()] });
-    for (const name of output.split('\n')) if (counts.has(name)) counts.set(name, counts.get(name) + 1);
+    const count = (options, paths = []) => git(root, ['--literal-pathspecs', 'grep', '--no-textconv', ...options,
+      '--threads=4', '--no-color', '-I', '-h', '-o', '-w', '-F', '-f', '-', '--', ...paths], { patterns: [...counts.keys()] }).pipe(
+      Effect.map(output => { for (const name of output.split('\n')) if (counts.has(name)) counts.set(name, counts.get(name) + 1); }),
+      Effect.catchIf(error => error.code === 1, () => Effect.void));
+    const untracked = ['--untracked', '--exclude-standard'];
+    if (yield* HostFiles) {
+      const { others } = yield* listNames(root, paths);
+      yield* count([]);
+      yield* Effect.forEach(argumentBatches(others), batch => count(untracked, batch), { discard: true });
+    } else yield* count(untracked);
   }
   return { ids: new Set(batch.filter(row => counts.get(row.name) === 1).map(row => row.id)),
     limited: eligible.size < paths.length || candidates.length > batch.length };

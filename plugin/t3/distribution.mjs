@@ -187,9 +187,9 @@ export function workerResources(release) {
   const resources = release.projectWorkers.flatMap(worker => worker.resources ?? []);
   const engine = resources.find(resource => resource.localId === 'engine');
   const addon = resources.find(resource => resource.localId === 'addon');
-  if (resources.length !== 2 || engine?.kind !== 'node-worker' || engine.protocol !== 'query-v1'
+  if (resources.length !== 2 || engine?.kind !== 'node-worker' || engine.protocol !== 'query-v2'
     || engine.path !== 'engine.mjs' || addon?.kind !== 'data' || addon.path !== 'engine.node.gz')
-    throw new Error('Expected the query-v1 engine and its compressed addon.');
+    throw new Error('Expected the query-v2 engine and its compressed addon.');
   if (!addon.gzip) throw new Error('The expanded addon size and SHA-256 pin are required.');
   return [engine, addon];
 }

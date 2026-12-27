@@ -313,7 +313,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   const include = placeExtensions ? name => name === path || placeExtensions.has(placeSuffix(name)) : source;
   // HEAD comes first, so a branch that changes during the listing shows up in the last check.
   const head = yield* readHead(root);
-  const { cached, others } = yield* listNames(root);
+  const { cached, others, note } = yield* listNames(root, [path, other]);
   const listed = new Set([...cached, ...others]);
   for (const [name, document] of editorDocuments ?? []) {
     if (document) listed.add(name);
@@ -524,7 +524,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   // The index can still name files of a folder that became another checkout.
   if (own) files = yield* own(files);
   if (own && !compare && [path, other].some(name => name && !files.some(file => file.path === name))) return null;
-  return { files, head, fingerprint: fingerprint(root, head, files), declarations, limited,
+  return { files, head, fingerprint: fingerprint(root, head, files), declarations, limited, note,
     omitted: paths.size - files.length, listed: listed.size, candidates: candidates.length, failed,
     tier, relevant: { matched, omitted: relevantOmitted, generated: omittedTiers[1], vendored: omittedTiers[2],
       full: Boolean(needed), named: Boolean(hints.bound) && !unread, seems: doubtful.some(name => uses.has(name)), timedOut },
@@ -533,25 +533,25 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
 
 // Every question proves its listing. One that still holds is the same object, so its names are sorted out once.
 const sorted = new WeakMap();
-function sortNames({ cached, others }) {
+function sortNames({ cached, others, note }) {
   const plain = names => names.filter(name => logicalPath(name));
-  const names = { cached: plain(cached), others: plain(others),
+  const names = { note, cached: plain(cached), others: plain(others),
     // Git lists another repository in this folder as one name.
     nested: others.filter(name => name.endsWith('/')),
     odd: [...cached, ...others].filter(name => !name.endsWith('/') && !logicalPath(name)) };
   return { ...names, sources: [names.cached, names.others].reduce((total, list) => total + list.filter(source).length, 0) };
 }
 
-const listCheckout = Effect.fn('TraceDecay.listCheckout')(function* (root) {
+const listCheckout = Effect.fn('TraceDecay.listCheckout')(function* (root, named) {
   // Read before the files are listed and indexed, so the last check of HEAD covers both.
-  const head = yield* readHead(root), listing = yield* listNames(root);
+  const head = yield* readHead(root), listing = yield* listNames(root, named);
   if (!sorted.has(listing)) sorted.set(listing, sortNames(listing));
   return { head, ...sorted.get(listing) };
 });
 
 /** Whether a checkout holds more sources than one sample reads. */
 export const largerThanSample = Effect.fn('TraceDecay.largerThanSample')(function* (root, memo) {
-  const listing = memo.get('listing') ?? (yield* listCheckout(root));
+  const listing = memo.get('listing') ?? (yield* listCheckout(root, memo.get('named')));
   memo.set('listing', listing);
   return listing.sources > sample.context.files;
 });
@@ -562,7 +562,7 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
     if (!memo.has(key)) memo.set(key, yield* read());
     return memo.get(key);
   });
-  const { head, cached, others, nested, odd } = yield* once('listing', () => listCheckout(root));
+  const { head, cached, others, nested, odd, note } = yield* once('listing', () => listCheckout(root, memo.get('named') ?? starts));
   const listed = new Set([...cached, ...others]);
   for (const [name, document] of editorDocuments ?? []) document ? listed.add(name) : listed.delete(name);
   const roots = starts.map(path => copiedPackage(path, listed)).filter(Boolean);
@@ -584,7 +584,7 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
   const sourceWords = () => once('words', () => completeWords(api, root, [...listed].filter(keep), editorDocuments, wordsBy));
   // A name in a page, a script or a setting is no use that the engine sees, but it can be one.
   const everyWord = budget => once('every word', () => openWords(api, root, [...listed, ...odd], editorDocuments, budget));
-  return { head, once, memo, listed, nested, sourceWords, everyWord, keep, read, load, tier, roots };
+  return { head, note, once, memo, listed, nested, sourceWords, everyWord, keep, read, load, tier, roots };
 });
 
 /**
@@ -595,7 +595,7 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
 export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
   root, { starts, rounds, bytes = Infinity }, { retained, editorDocuments, own, api, wordsBy, memo = new Map() },
 ) {
-  const { head, once, listed, sourceWords, keep: project, load, tier, roots, read } = yield* openUses(root, starts, { editorDocuments, api, wordsBy, memo });
+  const { head, note, once, listed, sourceWords, keep: project, load, tier, roots, read } = yield* openUses(root, starts, { editorDocuments, api, wordsBy, memo });
   if (starts.some(path => !listed.has(path))) return null;
   const words = rounds?.length ? yield* sourceWords() : undefined;
   const copies = roots.length || !rounds ? false : [...listed].some(path => copiedPackage(path, listed));
@@ -657,7 +657,7 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
   }
   if (own) files = yield* own(files);
   if (starts.some(path => !files.some(file => file.path === path))) return null;
-  return { files, head, fingerprint: fingerprint(root, head, files), declarations: retained?.declarations, limited: false, tier,
+  return { files, head, fingerprint: fingerprint(root, head, files), declarations: retained?.declarations, limited: false, note, tier,
     omitted: listed.size - files.length, listed: listed.size, candidates: order.size, failed,
     // Before the first round nobody knows whether another file declares the same name.
     ...(rounds ? { leftOut: words?.leftOut.length, rustDeclarations: words?.rustDeclarations ?? (() => Infinity),

@@ -297,7 +297,7 @@ and the addon header against the target. It then starts the shipped `engine.mjs`
 with a temporary home and no global Git configuration. POSIX runs use
 `PATH=/usr/bin:/bin`. Windows uses the Git executable's directory from the
 runner's PATH. The smoke submits symbol and search queries to two
-synthetic Git repositories concurrently over `query-v1`. The workers
+synthetic Git repositories concurrently over `query-v2`. The workers
 share a read-only stage and use separate homes. The receipt records the
 inventory, descriptor, companion pin, runtime versions and both verified source
 digests. In the checkout fixture, an impact query for `total` must also find

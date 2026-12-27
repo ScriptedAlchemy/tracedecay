@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { access, chmod, constants, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { windowsGit } from './src/core/git.mjs';
@@ -65,7 +66,7 @@ async function syntheticRepository(directory, { path, source }) {
   for (const args of [['init', '-q'], ['add', '.'], ['commit', '-qm', 'fixture']]) await run('git', args, { cwd: directory, env });
 }
 
-// Drive the shipped helper over query-v1 exactly as a T3 worker host would.
+// Drive the shipped helper over query-v2 exactly as a T3 worker host would.
 async function workerQuery(runtime, electron, resources, repository, home, timeoutMs, name) {
   const queries = [{ operation: 'symbols', name }, { operation: 'search', text: name, limit: 20 }];
   if (name === expectedQuery.name) queries.push({ operation: 'impact', symbol: { name: expectedImpact.name, filePath: expectedImpact.path } });
@@ -77,14 +78,20 @@ async function workerQuery(runtime, electron, resources, repository, home, timeo
   const frames = [{ format: 1, project: { projectId: 'qualification', workspaceRoot: repository } },
     ...queries.map((projectCode, index) => ({ id: index + 1, worktreePath: null, input: { projectCode } }))];
   pending.child.stdin.on('error', () => pending.child.kill());
-  // A reply can span several chunks. Stop the cold-query timer at its frame delimiter.
   let firstReplyMs;
-  pending.child.stdout.on('data', chunk => {
-    if (firstReplyMs === undefined && chunk.includes('\n')) firstReplyMs = Math.round(performance.now() - started);
+  const replies = [];
+  const send = frame => pending.child.stdin.write(JSON.stringify(frame) + '\n');
+  createInterface({ input: pending.child.stdout }).on('line', line => {
+    let frame;
+    try { frame = JSON.parse(line); } catch { return pending.child.kill(); }
+    // Git tracks every file of the fixture, so T3's file index has nothing to add.
+    if (frame.read) return send({ id: frame.id, read: { state: 'ready', kind: 'snapshot', files: [], more: false, gaps: [], observedAt: new Date().toISOString() } });
+    firstReplyMs ??= Math.round(performance.now() - started);
+    replies.push(frame);
+    if (replies.length === queries.length) pending.child.stdin.end();
   });
-  pending.child.stdin.end(frames.map(frame => JSON.stringify(frame)).join('\n') + '\n');
-  const { stdout } = await pending;
-  const replies = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  frames.forEach(send);
+  await pending;
   if (firstReplyMs === undefined || replies.length !== queries.length || replies.some((reply, index) => reply.id !== index + 1))
     throw new Error('The worker did not return one reply per request.');
   return { value: replies[0].value, search: replies[1].value, impact: replies[2]?.value, firstReplyMs,

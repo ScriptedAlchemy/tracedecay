@@ -12,7 +12,7 @@ import { traceDecayRelease } from '../../src/release.ts';
 
 const sha256 = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 const resources = (platform: 'darwin' | 'linux' | 'win32', architecture: 'arm64' | 'x64'): Parameters<typeof traceDecayRelease>[2] => [{ localId: 'engine', kind: 'node-worker', path: 'engine.mjs',
-  protocol: 'query-v1', size: 1, sha256: '1'.repeat(64), platforms: [platform], architectures: [architecture],
+  protocol: 'query-v2', size: 1, sha256: '1'.repeat(64), platforms: [platform], architectures: [architecture],
   maxInputBytes: 1, maxFrameBytes: 1 }, { localId: 'addon', kind: 'data', path: 'engine.node.gz', size: 1,
   sha256: '0'.repeat(64), platforms: [platform], architectures: [architecture], maxInputBytes: 1, maxFrameBytes: 1,
   gzip: { size: 1, sha256: '2'.repeat(64) } }];
