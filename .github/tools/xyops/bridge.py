@@ -23,6 +23,12 @@ REPOSITORIES = {
         "branch": "master",
         "events": {
             "t3linux": {"status": "xyOps / T3 Linux tests", "required": False},
+            "tdhermeticevals": {
+                "status": "xyOps / Hermetic evaluation regressions", "required": False,
+                "pr_paths": (
+                    "evals/agent_adoption/**", "scripts/lib/portable_process.py", ".github/workflows/hermetic-evals.yml",
+                ),
+            },
             "tdpluginvalidation": {
                 "status": "xyOps / Plugin validation", "required": False,
                 "pr_paths": (
