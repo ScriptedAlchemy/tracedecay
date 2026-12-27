@@ -22,8 +22,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-// The registry can serve a cached package document for five minutes.
-const visibleWithinMs = Number(process.env.NPM_VISIBLE_WITHIN_MS ?? 10 * 60_000);
+// npm processes an accepted package before it shows it. That has taken 11 minutes.
+// A main package waits for its platform packages and then for itself, so a job
+// needs time for two waits. check-sdk-publish-workflow.py compares the limits.
+const visibleWithinMs = Number(process.env.NPM_VISIBLE_WITHIN_MS ?? 30 * 60_000);
 const pollMs = Math.min(5_000, visibleWithinMs / 10);
 
 export const integrityOf = bytes => 'sha512-' + createHash('sha512').update(bytes).digest('base64');
@@ -48,8 +50,9 @@ export async function registryDocument(registry, name) {
 
 // `new-name`: npm has no such package. `absent`: the version is free.
 // `published`: the registry holds these bytes.
-async function stateOf(registry, item) {
-  const document = await registryDocument(registry, item.name);
+const stateOf = async (registry, item) => stateIn(await registryDocument(registry, item.name), item);
+
+function stateIn(document, item) {
   if (!document) return { state: 'new-name' };
   const published = document.versions[item.version]?.dist.integrity;
   if (published === undefined) return { state: 'absent', tagged: document['dist-tags'][item.tag] };
@@ -60,18 +63,27 @@ async function stateOf(registry, item) {
 
 async function waitUntilPublished(registry, item) {
   const deadline = Date.now() + visibleWithinMs;
-  while ((await stateOf(registry, item)).state !== 'published') {
-    if (Date.now() > deadline) throw new Error(`npm accepted ${item.id}, but the registry does not show it yet. Rerun this job.`);
+  for (;;) {
+    // One failed read must not end a long wait. Different bytes still do.
+    let unread = '';
+    const document = await registryDocument(registry, item.name).catch(error => { unread = ` ${error.message}`; });
+    if (stateIn(document, item).state === 'published') return;
+    if (Date.now() > deadline)
+      throw new Error(`npm accepted ${item.id}, but the registry does not show it yet.${unread} Rerun this job.`);
     await sleep(pollMs);
   }
 }
 
 async function upload(cli, registry, item) {
   const child = spawn(process.execPath, [cli, 'publish', item.file, '--access', 'public', '--tag', item.tag],
-    { stdio: ['ignore', 'inherit', 'inherit'] });
+    { stdio: ['ignore', 'inherit', 'pipe'] });
+  let errors = '';
+  child.stderr.setEncoding('utf8').on('data', text => { errors += text; process.stderr.write(text); });
   const [code] = await once(child, 'close');
-  // A cached document can hide a version that an earlier run published.
-  if (code !== 0 && (await stateOf(registry, item)).state !== 'published')
+  // npm refuses a version that an earlier run published before the registry shows
+  // it. The caller then waits for that version and compares its bytes.
+  if (code !== 0 && !/cannot publish over (the )?previously published version/i.test(errors)
+    && (await stateOf(registry, item)).state !== 'published')
     throw new Error(`npm did not publish ${item.id}. Check its trusted publisher: ${process.env.TRUSTED_PUBLISHER
       ?? 'see docs/RELEASE-AUTOMATION.md'}. An unused trusted publisher expires after two days.`);
 }

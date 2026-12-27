@@ -221,7 +221,7 @@ jobs:
     name: Publish to npm
     needs: [candidate, rehearse]
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     # npm trusts this workflow file in this environment, which allows only master.
     environment: t3-companion-release
     # This job installs no dependencies. It runs two scripts from master and

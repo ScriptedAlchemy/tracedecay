@@ -651,7 +651,7 @@ jobs:
       needs.build-typescript.result == 'success' &&
       needs.publish-assets.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 75
     environment: npm-tracedecay-sdk
     permissions:
       contents: read

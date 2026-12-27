@@ -155,6 +155,10 @@ class SdkPublishBoundaryTests(unittest.TestCase):
             changed[file]["jobs"][name]["environment"] = "unprotected"
             with self.assertRaisesRegex(ValueError, f"protected {environment} environment"):
                 CHECKER.check_sole_publishers(changed)
+            changed = copy.deepcopy(workflows)
+            changed[file]["jobs"][name]["timeout-minutes"] = CHECKER.required_minutes() - 1
+            with self.assertRaisesRegex(ValueError, "npm can take long to show a package"):
+                CHECKER.check_sole_publishers(changed)
         rogue = copy.deepcopy(workflows)
         rogue["ci.yml"]["jobs"]["gates"]["steps"].append({"uses": CHECKER.PUBLISH_ACTION})
         with self.assertRaisesRegex(ValueError, "ci.yml job gates may not publish to npm"):

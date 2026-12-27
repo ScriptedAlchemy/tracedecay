@@ -28,7 +28,7 @@ export async function runNpm(args, options) {
 }
 
 export async function startRegistry() {
-  const registry = { packages: new Map(), requests: [], writes: [], fail: undefined, stale: new Map() };
+  const registry = { packages: new Map(), requests: [], writes: [], fail: undefined, stale: new Map(), read: undefined };
   const server = createServer(async (request, response) => {
     const reply = (status, body) => response.writeHead(status, { 'content-type': 'application/json' })
       .end(Buffer.isBuffer(body) ? body : JSON.stringify(body));
@@ -37,6 +37,7 @@ export async function startRegistry() {
     const [name, file] = path.split('/-/');
     const found = registry.packages.get(name);
     if (request.method === 'GET') {
+      if (registry.read?.(name) === false) return reply(503, { error: 'Unavailable in the test' });
       if (!found) return reply(404, { error: 'Not found' });
       if (!file) return reply(200, registry.stale.get(name) ?? found.document);
       const tarball = found.tarballs.get(file);
