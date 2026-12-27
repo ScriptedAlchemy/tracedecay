@@ -58,6 +58,11 @@ REPOSITORIES = {
     "ScriptedAlchemy/t3code": {
         "branch": "main",
         "events": {
+            "t3forklinux": {
+                "status": "xyOps / T3 Code Linux CI",
+                "required": True,
+                "pull_requests_only": True,
+            },
             "t3mobile": {
                 "status": "xyOps / T3 mobile native checks",
                 "required": False,
@@ -260,7 +265,7 @@ def reconcile_event(repository: str, branch: str, event: str, config: dict,
                     jobs: dict[str, dict], save) -> None:
     status = config["status"]
     patterns = config.get("pr_paths")
-    if patterns:
+    if patterns or config.get("pull_requests_only"):
         targets = {target: commit for target, commit in targets.items() if target in pulls}
     stop, start = plan(branch, targets, {key: job for key, job in jobs.items() if job["event"] == event},
                        config.get("cancel_superseded", True))
