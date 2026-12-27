@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire, registerHooks } from 'node:module';
 import { join, resolve } from 'node:path';
-import { test, type TestContext } from '@rstest/core';
+import { rs, test, type TestContext } from '@rstest/core';
 import type { FeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { PluginProjectDestination, PluginProjectNavigation, WorkspaceActionResult }
   from '@t3tools/plugin-api/ui';
@@ -495,6 +495,60 @@ test.skipIf(Boolean(skip))('a destination replaced under the same ID and title w
     await visit();
     assert.equal(doors(), 1);
     assert.deepEqual(reads.at(-2), ['project-map', 'beta']);
+  }, 30000);
+
+test.skipIf(Boolean(skip))('a project that answers in part is asked again by itself, each time later', async t => {
+    const { act, createElement, createRoot, ProjectNavigation, onSurface } = await load();
+    Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: true });
+    t.onTestFinished(() => { Reflect.deleteProperty(globalThis, '__TRACEDECAY_HAS_ENGINE__'); });
+    rs.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    t.onTestFinished(() => { rs.useRealTimers(); });
+    const names = ['alpha', 'folder', 'starting', 'steady'];
+    const host = destinations(names.map(projectId => ({ projectId, label: projectId })));
+    // T3 never opens the plain folder. The other worker only needs a moment.
+    const partly = new Set(['folder', 'starting']);
+    let reads: string[] = [];
+    host.navigation.readProject = partial<NonNullable<Navigation['readProject']>>(
+      async (_identity: unknown, operation: { localId: string }, _input: unknown, { scope }: { scope: ReadScope }) => {
+        if (operation.localId !== 'project-members') return forbidden;
+        reads.push(scope.projectId);
+        return { ok: true, value: { members: [], partial: partly.has(scope.projectId) } };
+      });
+    const view = createRoot(document.createElement('div'));
+    t.onTestFinished(() => act(() => view.unmount()));
+    await act(() => view.render(createElement(onSurface(ProjectNavigation), {
+      environmentId: origin.environmentId, projectId: origin.projectId, navigation: host.navigation, children: null,
+    })));
+    const after = async (seconds: number) => {
+      reads = [];
+      await act(() => rs.advanceTimersByTimeAsync(seconds * 1000));
+      return reads;
+    };
+    assert.deepEqual(reads, names, 'The open project is read first');
+    assert.deepEqual(await after(5), ['folder', 'starting']);
+    partly.delete('starting');
+    assert.deepEqual(await after(10), ['folder', 'starting'], 'A worker that was starting answers within 15 seconds');
+    assert.deepEqual(await after(20), ['folder']);
+    // The others are due 60 seconds after their own last answer: 60 and 75.
+    assert.deepEqual(await after(24), []);
+    assert.deepEqual(await after(1), ['alpha', 'steady']);
+    assert.deepEqual(await after(15), ['folder', 'starting']);
+    const settled = await after(600);
+    for (const name of names) assert.equal(settled.filter(id => id === name).length, 10, name + ' is read once a minute');
+
+    const show = async (hidden: boolean) => {
+      Object.defineProperty(document, 'hidden', { value: hidden, configurable: true });
+      await act(() => document.dispatchEvent(new Event('visibilitychange')));
+    };
+    t.onTestFinished(() => { Reflect.deleteProperty(document, 'hidden'); });
+    await show(true);
+    await after(60);
+    assert.deepEqual(await after(600), [], 'A hidden tab stops reading');
+    await show(false);
+    assert.deepEqual(await after(0), names, 'A tab that is shown again reads every project at once');
+    assert.deepEqual(await after(5), ['folder'], 'and retries soon');
+    await act(() => view.unmount());
+    assert.deepEqual(await after(600), []);
   }, 30000);
 
 test.skipIf(Boolean(skip))('another project’s agents are read in its own scope, bounded, and refused as a denial', async t => {
