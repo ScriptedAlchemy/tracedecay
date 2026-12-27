@@ -13,9 +13,16 @@ shared runner slots. The dashboard is on the tailnet only.
 
 - Each new commit of the owner's own pull requests, merged into its base branch.
   Drafts run too.
-- The newest commit on master. A running master job always finishes.
+- The newest commit on each configured main branch. A running main-branch job
+  always finishes.
 
-A push stops the pull request's older job. So does closing it. Pull requests
+Add a repository and its main branch to `REPOSITORIES` in `bridge.py`. Add
+each event under that repository with its xyOps event ID, GitHub status name
+and whether branch protection requires it. Event IDs must be unique. The
+bridge tracks jobs separately by event and posts each status to its own
+repository. Configure branch protection on GitHub.
+
+A push stops the pull request's older jobs. So does closing it. Pull requests
 from forks and from other people never run here. GitHub's runners test those.
 
 ## Security
