@@ -8,11 +8,12 @@ import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Schema from 'effect/Schema';
 import {
-  runHostedAutomationGeneration, type HostedDispatchAdmission, type HostedGenerationReceipt,
+  providerIsAvailable, runHostedAutomationGeneration, type HostedDispatchAdmission, type HostedGenerationReceipt,
 } from '../../src/automation/hostedGeneration.ts';
 import { refusal } from '../generationFixture.mjs';
 
-const selection = Schema.decodeUnknownSync(FeatureProviderSelection)({ instanceId: 'fake', model: 'fake', revision: 'consented-revision' });
+const providerChoice = Schema.decodeUnknownSync(FeatureProviderSelection);
+const selection = providerChoice({ instanceId: 'fake', model: 'fake', revision: 'consented-revision' });
 const request = { modelSelection: selection, prompt: 'synthetic cited source', output: Schema.String };
 const unavailable = () => new FeatureGenerationError({ code: 'unavailable', retryable: true });
 
@@ -71,6 +72,21 @@ function hostedTask<E = never>({ reserved = false, onReserve = Effect.void, onCh
   return { adapter, effect, run, stale: () => { binding = 'stale'; }, restore: () => { binding = 'current'; },
     sends: () => sends, saved: () => saved };
 }
+
+test('a provider listing must match the selected instance, model and account revision', async () => {
+  const adapter = hostedTask().adapter();
+  const available = (listed: FeatureProviderSelection) => {
+    adapter.provider.models = Effect.succeed([listed]);
+    return Effect.runPromise(providerIsAvailable(selection).pipe(Effect.provideService(FeatureGeneration, adapter)));
+  };
+  const incomplete = { ...selection };
+  Reflect.deleteProperty(incomplete, 'revision');
+  assert.equal(await available(incomplete), false);
+  assert.equal(await available({ ...selection, revision: 'other-account' }), false);
+  assert.equal(await available({ ...selection, model: 'other-model' }), false);
+  assert.equal(await available(providerChoice({ ...selection, instanceId: 'other' })), false);
+  assert.equal(await available(selection), true);
+});
 
 test('host transport rechecks the exact consent and citation binding after preparation', async () => {
   const h = hostedTask();
