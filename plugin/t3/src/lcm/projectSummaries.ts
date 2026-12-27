@@ -339,8 +339,12 @@ const writeTurn = defineFeatureTask({
         const unsent = !sentAt || ('notSent' in outcome && outcome.notSent === true);
         if (unsent) sentAt = 0;
         const retry = summaryRetry({ sent: unsent ? 'no' : 'yes', code, retryable: true, canReduce: true, retried: unsent ? again : record.halved });
-        if (retry === 'stop') return yield* skip('too-slow', { inRow: 'too-slow' });
         const selected = retry === 'reduce' ? halveSummarySources(sources) : sources;
+        // A short turn can already fit the reduced budget. Its citation keys include the exact ranges sent.
+        if (retry === 'stop' || (retry === 'reduce' && selected.length === keys.length &&
+          selected.every(({ citation }, index) => citation.key === keys[index]))) {
+          return yield* skip('too-slow', { inRow: 'too-slow' });
+        }
         const [first, ...others] = selected.map(({ citation }) => citation);
         const leftOut = (record.leftOut ?? 0) + sources.length - others.length - 1;
         const at = yield* Clock.currentTimeMillis;
