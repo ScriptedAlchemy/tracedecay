@@ -849,7 +849,7 @@ villageTest('the installed project page restores the resident and zoom when the 
     const moved = file + '.renamed';
     await rename(file, moved);
     await activate(inspect);
-    await page.getByText(/could not open this file .*unavailable/).waitFor();
+    await page.getByText('This item is no longer available.', { exact: true }).waitFor();
     assert.equal(page.url(), origin);
     assert.equal(await page.getByRole('dialog').count(), 0);
     await rename(moved, file);
@@ -873,7 +873,7 @@ villageTest('the installed project page restores the resident and zoom when the 
     await zoomed();
     moveOwner();
     await activate(inspect);
-    await page.getByText('T3 could not open this file (scope-mismatch).', { exact: true }).waitFor();
+    await page.getByText('This item belongs to a different workspace.', { exact: true }).waitFor();
     assert.equal((await host.readProjection()).thread.worktreePath, host.otherRoot);
     assert.equal(page.url(), origin);
     // The periodic roster refresh can remove the old checkout's button before this assertion.

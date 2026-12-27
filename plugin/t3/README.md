@@ -240,7 +240,7 @@ Stopping cannot recall a request already sent. If T3 cannot confirm the outcome 
 
 **Connected T3 provider** is the default for new requests. Choose the provider instance and model in the panel. T3 uses that instance's existing sign-in and settings. TraceDecay needs no separate API key or server. A subscription can cover a request when the provider supports it. Quotas, configured API credentials and provider billing still apply. An instance configured to use an API key can bill that key.
 
-T3 supports single requests through Codex, Claude Code, Cursor, Muse, Pi and OpenCode where the installed driver exposes generation. The list reflects project settings, availability and known usage limits. Both forms omit model IDs longer than 256 characters, the command input limit. T3 checks the selected provider account and settings again at dispatch. A change, a pre-v6 selection or a restart with an unidentified account requires fresh consent. T3 can only detect account changes the driver reports. To choose again, reopen the review form or disable and re-enable summaries. T3 never substitutes a configured HTTP generator. To use a separate endpoint, choose **Configured HTTP text generator** and enter its T3 instance ID and model. Earlier HTTP summary opt-ins keep their original route. Disable summaries and opt in again to change it.
+Use the model picker to see which providers support plugin requests for this project. A provider can support chat alone. For example, the OpenCode driver in the pinned T3 host supports chat but does not offer plugin generation. The list reflects project settings, availability and known usage limits. Both forms omit model IDs longer than 256 characters, the command input limit. T3 checks the selected provider account and settings again at dispatch. A change, a pre-v6 selection or a restart with an unidentified account requires fresh consent. T3 can only detect account changes the driver reports. To choose again, reopen the review form or disable and re-enable summaries. T3 never substitutes a configured HTTP generator. To use a separate endpoint, choose **Configured HTTP text generator** and enter its T3 instance ID and model. Earlier HTTP summary opt-ins keep their original route. Disable summaries and opt in again to change it.
 
 T3 runs the model in a temporary directory without supplying T3 tools, conversation history or workspace files. The provider's own instructions, built-in tools, sandbox and output limits vary. For example, Claude can load user settings. Codex and Muse cannot guarantee every native tool is disabled. Review the note or messages before sending them.
 
@@ -274,7 +274,7 @@ Summaries are off after an installation or an update. Until you turn them on, no
 
 They need a T3 with project model lists for plugins (`FeatureServiceInvocation.generationModels`), project commands and handoff summaries. An older T3 either refuses this release and keeps the installed one, or shows that summaries need a newer T3.
 
-Open **Settings → Plugins → TraceDecay → Conversation summaries** and select one project at the top of Settings. Choose a model from T3’s list and a limit for requests per hour, then select **Turn on summaries**. This uses the quota of the model you choose. There is no default model, and no other model is used in its place. T3 also has its own switch and daily limit for a plugin’s model calls, under **Model use** on the same page. That switch must be on too.
+Open **Settings → Plugins → TraceDecay → Conversation summaries** and select one project at the top of Settings. Choose a model from T3’s list and a limit for requests per hour, then select **Turn on summaries**. Your provider settings determine whether requests use subscription quota or incur API charges. There is no default model, and no other model is used in its place. T3 also has its own switch and daily limit for a plugin’s model calls, under **Model use** on the same page. That switch must be on too.
 
 A choice is tied to the provider’s account and settings. If they change, T3 no longer accepts the saved choice, and the settings ask you to choose again. For a Claude instance with a custom endpoint, set `T3CODE_CLAUDE_PIN_ROUTE=1` in its environment next to the endpoint and token. Without it, T3 cannot recognize the instance after a restart, and you have to choose the model again each time.
 
@@ -290,7 +290,7 @@ After each finished turn, one task chooses the messages and a second one sends t
 | Three turns in a row fail | Summaries stop, and the settings show why. |
 | The model is missing, reports an error, or T3 refuses the call | Summaries stop at once. Select **Try again** when the cause is gone. |
 | T3 stops during a request | The request is never repeated, because it may have been charged. |
-| You turn summaries off or change the model | Nothing more is sent under the old choice, including earlier turns you had started. Saved summaries stay readable. |
+| You turn summaries off or change the model | Nothing more is sent under the old choice, including earlier turns you had started. Saved summaries stay in place. While summaries are off, TraceDecay skips thread checks and hides saved summaries until you turn them back on. |
 
 The settings show how many requests went out in the last hour and the median time of the last 50.
 

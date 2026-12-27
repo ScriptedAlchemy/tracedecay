@@ -110,14 +110,15 @@ function syntheticVariant(platform: 'darwin' | 'linux' | 'win32', architecture: 
     files: { [`${prefix}/inventory.json`]: inventory, [`${prefix}/files/${path}`]: payload } };
 }
 
-// A reviewable candidate built from three synthetic producer handoffs. The
+// A reviewable candidate built from four synthetic producer handoffs. The
 // T3 artifact store cannot acquire these inventories, so this candidate skips
 // the merge. The assembly test below runs the real merge.
 async function candidate(root: string) {
-  const built = [syntheticVariant('darwin', 'arm64', undefined, 'a'), syntheticVariant('linux', 'x64', 'glibc', 'b'),
+  const built = [syntheticVariant('darwin', 'arm64', undefined, 'a'), syntheticVariant('linux', 'arm64', 'glibc', 'd'),
+    syntheticVariant('linux', 'x64', 'glibc', 'b'),
     syntheticVariant('win32', 'x64', undefined, 'c')];
-  const [mac, linux, windows] = built;
-  const variants = [mac!.variant, linux!.variant, windows!.variant] as const;
+  const [mac, arm, linux, windows] = built;
+  const variants = [mac!.variant, arm!.variant, linux!.variant, windows!.variant] as const;
   const payloads: Record<string, string> = { [companionName]: canonicalArtifactJson(companionManifest(variants)),
     ...Object.assign({}, ...built.map(item => item.files)) };
   const pin = sha256(payloads[companionName]!);
@@ -279,18 +280,18 @@ test('staging refuses missing, rewritten or unqualified provenance even under th
   await refused(record => ({ ...record, runtimes: { ...runtimes, electron: [runtimes.electron] } }), runtimeError);
   await refused(record => ({ ...record, companionSha256: '0'.repeat(64) }), /trusted pin or recorded assets/);
   await refused(record => ({ ...record, reviewed: true }), /trusted pin or recorded assets/);
-  await refused(record => ({ ...record, targets: [record.targets[1], record.targets[0], record.targets[2]] }),
+  await refused(record => ({ ...record, targets: [record.targets[1], record.targets[0], ...record.targets.slice(2)] }),
     /darwin-arm64 record differs from the pinned inventory/);
-  await refused(target(2, item => ({ ...item, inventorySha256: 'f'.repeat(64) })), /win32-x64 record differs/);
-  await refused(target(1, item => ({ ...item, note: 'extra' })), /linux-x64-glibc record differs/);
+  await refused(target(3, item => ({ ...item, inventorySha256: 'f'.repeat(64) })), /win32-x64 record differs/);
+  await refused(target(1, item => ({ ...item, note: 'extra' })), /linux-arm64-glibc record differs/);
   // Every per-target pin must be the variant's own single-target companion.
   const forged = 'f'.repeat(64);
   await refused(target(0, item => ({ ...item, build: { ...item.build, companionSha256: forged },
     receipts: { node: { ...item.receipts.node, companionSha256: forged },
       electron: { ...item.receipts.electron, companionSha256: forged } } })), /Build provenance differs for darwin-arm64/);
-  await refused(target(1, item => ({ ...item, build: { ...item.build, companionSha256: pinOf(variants[2]) } })),
-    /Build provenance differs for linux-x64-glibc/);
-  await refused(target(2, item => ({ ...item, receipts: { ...item.receipts,
+  await refused(target(1, item => ({ ...item, build: { ...item.build, companionSha256: pinOf(variants[3]) } })),
+    /Build provenance differs for linux-arm64-glibc/);
+  await refused(target(3, item => ({ ...item, receipts: { ...item.receipts,
     node: { ...item.receipts.node, companionSha256: pinOf(variants[0]) } } })), /Expected node .* win32-x64/);
   await refused(target(1, item => ({ ...item, build: { ...item.build, runId: '8' } })), /Build provenance differs/);
   await refused(target(1, item => ({ ...item, build: { ...item.build, sdkArchiveSha256 } })), /Build provenance differs/);
@@ -304,15 +305,15 @@ test('staging refuses missing, rewritten or unqualified provenance even under th
     /Expected exactly the node and electron receipts/);
   await refused(target(1, item => ({ ...item, receipts: { ...item.receipts, browser: item.receipts.node } })),
     /Expected exactly the node and electron receipts/);
-  await refused(target(2, item => ({ ...item, receipts: { ...item.receipts,
-    electron: receiptFor(variants[2], 'electron', { ...runtimes, electron: '43.0.0' }) } })), /Expected electron 44.12.2/);
+  await refused(target(3, item => ({ ...item, receipts: { ...item.receipts,
+    electron: receiptFor(variants[3], 'electron', { ...runtimes, electron: '43.0.0' }) } })), /Expected electron 44.12.2/);
   await refused(target(0, item => ({ ...item, receipts: { ...item.receipts,
     electron: { ...item.receipts.electron, result: 'fail' } } })), /Unqualified targets: darwin-arm64/);
   await refused(target(0, item => ({ ...item, receipts: { ...item.receipts, electron: { ...item.receipts.electron,
     checks: item.receipts.electron!.checks.filter(check => check !== isolationCheck) } } })), /Unqualified targets: darwin-arm64/);
   // A receipt from the right runtime for another target cannot stand in.
   await refused(target(1, item => ({ ...item, receipts: { ...item.receipts,
-    node: { ...receiptFor(variants[0], 'node'), companionSha256: pinOf(variants[1]) } } })), /Unqualified targets: linux-x64-glibc/);
+    node: { ...receiptFor(variants[0], 'node'), companionSha256: pinOf(variants[1]) } } })), /Unqualified targets: linux-arm64-glibc/);
   assert.deepEqual(await readdir(staging), [built.releaseId]);
 });
 
@@ -389,7 +390,13 @@ const pinOfRelease = (number: number, change: Record<string, unknown> = {}) => (
   ...change });
 
 test('the pin file accepts only complete release pins, each once', async () => {
-  assert.ok(await readPins());
+  const historical = (await readPins()).releases.find((pin: { releaseId: string }) => pin.releaseId === 'tracedecay-v1.0.0-beta.152');
+  assert.ok(historical);
+  assert.throws(() => checkedPins({ format: 1, releases: [{ ...historical, companionSha256: 'a'.repeat(64) }] }),
+    /A companion pin needs exactly/);
+  checkedPins({ format: 1, releases: [pinOfRelease(152)] });
+  assert.throws(() => checkedPins({ format: 1, releases: [{ ...historical, releaseId: 'tracedecay-v1.0.0-beta.153' }] }),
+    /A companion pin needs exactly/);
   const pins = (...releases: unknown[]) => ({ format: 1, releases });
   const both = checkedPins(pins(pinOfRelease(40), pinOfRelease(41)));
   assert.equal(selectPin(both, 'tracedecay-v1.0.0-beta.41').previous.releaseId, 'tracedecay-v1.0.0-beta.40');
@@ -547,6 +554,7 @@ test.skipIf(!t3 || !nativeBuild)('assembly merges qualified handoffs, and a new 
       electron: JSON.parse(await readFile(join(t3, 'apps/desktop/package.json'), 'utf8')).dependencies.electron };
     assert.equal(process.versions.node, t3Runtimes.node, 'Run assembly under the Node version T3 declares.');
     const addons: Record<string, [string, string, Buffer]> = { 'darwin-arm64': ['darwin', 'arm64', machO(0x0100000c)],
+      'linux-arm64-glibc': ['linux', 'arm64', elf(0xb7, { needed: ['libc.so.6'] })],
       'linux-x64-glibc': ['linux', 'x64', elf(0x3e, { needed: ['libc.so.6'] })], 'win32-x64': ['win32', 'x64', pe()] };
     const inputs = (attempt: number) => join(root, `inputs-${attempt}`);
     const pins: Record<string, string> = {};

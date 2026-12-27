@@ -39,7 +39,7 @@ type Result = {
   emitted?: boolean; tabsToRequests?: number; requestPath?: (string | null)[]; tabsToOpen?: number; correct?: boolean;
   eventToReadMs?: number; eventToBadgeMs?: number; eventToOpenMs?: number; inputToOpenMs?: number; clickToOpenMs?: number;
   focus?: boolean; directoryScene?: Scene & { counts: string | null }; counts?: string | null;
-  outsideDirectoryPage?: boolean; zoomInputToDrawMs?: number[]; resetLevel?: string | null;
+  filteredCounts?: string; outsideDirectoryPage?: boolean; zoomInputToDrawMs?: number[]; resetLevel?: string | null;
   idleMs?: number; idleTaskMs?: number; idleThreadCpuMs?: number; idleFrames?: number; heapBytes?: number | undefined;
   hiddenFrames?: number; resumedZoomFrameIntervalsMs?: number[]; afterDisposeHeapBytes?: number | undefined;
   opened?: unknown[]; draws?: number; lost?: number; calls?: number; fixtureBytes?: number;
@@ -328,6 +328,25 @@ async function exercise(page: Page, cdp: CDPSession, result: Result, native: boo
   await page.waitForFunction(n => window.log.frames.length >= n + 5, n);
   const frames = await page.evaluate(n => window.log.frames.slice(n, n + 5), n);
   result.resumedZoomFrameIntervalsMs = frames.slice(1).map((time, i) => time - frames[i]!);
+  // Search after timing the request and zoom so the roster cannot shorten either path.
+  if (size > 1) {
+    result.phase = 'roster';
+    await activate(page, cdp, button('Residents'), result);
+    const roster = page.getByRole('region', { name: 'Agent roster' });
+    const search = roster.getByRole('searchbox', { name: 'Find an agent' });
+    const rows = roster.getByRole('listitem');
+    await search.fill('Resident ' + size);
+    const counts = 'Showing 1 of 1 matching · ' + (size - 1) + ' filtered out · ' + size + ' observed · 0 omitted';
+    await roster.getByText(counts, { exact: true }).waitFor();
+    assert.equal(await rows.count(), 1);
+    assert.equal(await rows.getByRole('button').getAttribute('data-resident-id'), fixture.request.implicated.actorId);
+    result.filteredCounts = counts;
+    await search.clear();
+    await roster.getByText(new RegExp('of ' + size + ' observed · 0 omitted$')).waitFor();
+    assert.ok(await rows.count() > 1);
+    await activate(page, cdp, button('Close details'), result);
+    assert.equal((await requests.textContent())!.trim(), 'Requests ' + initial);
+  }
   await dispose(canvas, page, 2);
   result.afterDisposeHeapBytes = (await sample(cdp)).JSHeapUsedSize;
   result.phase = 'disposed';
