@@ -22,7 +22,7 @@ entry point to its tests.
 
 Rust builds the [Node-API addon](../../crates/tracedecay-engine-node).
 Both hosts use an Effect scope per reader. The scope admits one read at a
-time and retains at most two physical checkout generations. Git has a bounded
+time and retains at most four physical checkout generations. Git has a bounded
 subprocess timeout and retries a failed spawn once on resource exhaustion.
 [One module](src/core/readLimits.ts) sets how long a read may run and how many
 may wait. Each host supplies its own values. The hosted worker allows 120

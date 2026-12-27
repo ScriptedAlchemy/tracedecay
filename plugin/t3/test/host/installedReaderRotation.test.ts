@@ -13,11 +13,11 @@ type Event = { kind: string; path: string; pid: number; engine?: number; ms: num
 type Checkout = { name: string; directory: string; owner: { threadId: string }; engine?: number | undefined };
 type Sample = { label: string; ms: number; opens: number; indexMs: number | undefined; rss: number | undefined; parsed: number };
 
-// Three physical checkouts of one project share a worker that retains two.
+// Five physical checkouts of one project share a worker that retains four.
 // Counts of source reads and parsed files are asserted. Timings are reported
 // and never asserted, because a shared runner cannot hold a latency limit.
 const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
-const rounds = 6;
+const rounds = 4;
 const definitionPath = symbol.filePath;
 const callerPath = 'src/use.ts';
 const callers = { operation: 'callers', symbol, depth: 4 };
@@ -61,7 +61,7 @@ async function observeWorker(t: TestContext) {
   return async () => (await readFile(log, 'utf8')).split('\n').filter(Boolean).map((line): Event => JSON.parse(line));
 }
 
-test.skipIf(!store || !process.env.T3_ROOT)('installed reads of three checkouts reparse only saved files and recover exactly after eviction', {
+test.skipIf(!store || !process.env.T3_ROOT)('installed reads of five checkouts reparse only saved files and recover exactly after eviction', {
   timeout: 180_000,
 }, async t => {
   // T3 captures the worker executable when it first builds the project layer.
@@ -73,16 +73,16 @@ test.skipIf(!store || !process.env.T3_ROOT)('installed reads of three checkouts 
   const head = git(workspaceRoot, 'rev-parse', 'HEAD');
   const main: Checkout = { name: 'main', directory: workspaceRoot, owner: scope };
   const linked: Checkout[] = [];
-  for (const name of ['left', 'right']) {
+  for (const name of ['left', 'right', 'fourth', 'fifth']) {
     const directory = join(scratch, name);
     const owner = { ...scope, threadId: name };
     git(workspaceRoot, 'worktree', 'add', '--quiet', '-b', name, directory);
     await host.run(createThread(owner, { worktreePath: directory, branch: name }), host.infrastructure);
     linked.push({ name, directory, owner });
   }
-  const [left, right] = linked;
-  assert.ok(left && right);
-  const checkouts = [main, left, right];
+  const [left, right, fourth, fifth] = linked;
+  assert.ok(left && right && fourth && fifth);
+  const checkouts = [main, ...linked];
 
   // Every save keeps the size and modification time, so neither can reveal it.
   const savedTime = 1_700_000_000;
@@ -170,9 +170,17 @@ test.skipIf(!store || !process.env.T3_ROOT)('installed reads of three checkouts 
     const cold = yield* rebuild('cold', main);
     const { generation: workerGeneration } = yield* workerRunning;
     const leftCold = yield* rebuild('cold', left);
-    const rightCold = yield* rebuild('cold', right, { evicts: main });
+    const rightCold = yield* rebuild('cold', right);
 
-    // Alternating between the two retained checkouts and changing the query
+    // Three agents that take turns each find their own generation again.
+    const inTurn: [Checkout, ProjectCodeAnswer][] = [[main, cold], [left, leftCold], [right, rightCold]];
+    for (const [checkout, first] of [...inTurn, ...inTurn]) {
+      assert.deepEqual(yield* reuse('warm', checkout, first.index.generation, callers), first);
+    }
+    const fourthCold = yield* rebuild('cold', fourth);
+    const fifthCold = yield* rebuild('cold', fifth, { evicts: main });
+
+    // Alternating between two retained checkouts and changing the query
     // verifies current bytes without parsing any of them again.
     for (const [checkout, first] of [[left, leftCold], [right, rightCold]] as const) {
       const { generation } = first.index;
@@ -199,7 +207,7 @@ test.skipIf(!store || !process.env.T3_ROOT)('installed reads of three checkouts 
     assert.deepEqual(leftCut.edges, []);
     yield* cut(main);
     assert.equal((yield* read('freshness', main, freshness)).value.index.state, 'unindexed');
-    const mainCut = yield* rebuild('evicted-edit', main, { evicts: right, expected: ['greet'] });
+    const mainCut = yield* rebuild('evicted-edit', main, { evicts: fourth, expected: ['greet'] });
     assert.deepEqual(mainCut.edges, []);
     yield* restore(left);
     const leftBack = yield* refresh('retained-edit', left, callerPath);
@@ -210,8 +218,8 @@ test.skipIf(!store || !process.env.T3_ROOT)('installed reads of three checkouts 
 
     // Visit the evicted checkout each time, so every visit evicts the next.
     // Without an edit while away, the rebuild must equal the last incremental answer.
-    const latest = new Map([[main, mainBack], [left, leftBack], [right, rightCold]]);
-    const order = [right, left, main];
+    const latest = new Map([[main, mainBack], [left, leftBack], [right, rightCold], [fourth, fourthCold], [fifth, fifthCold]]);
+    const order = [fourth, fifth, right, left, main];
     for (let visit = 0; visit < rounds * order.length; visit++) {
       const checkout = order[visit % order.length]!;
       const evicts = order[(visit + 1) % order.length]!;
@@ -234,7 +242,7 @@ test.skipIf(!store || !process.env.T3_ROOT)('installed reads of three checkouts 
   for (const { kind, engine } of rows) {
     if (kind === 'index') live.add(engine);
     if (kind === 'close') assert.equal(live.delete(engine), true, 'An engine closes once');
-    assert.ok(live.size <= 2, 'The worker retains at most two checkouts');
+    assert.ok(live.size <= 4, 'The worker retains at most four checkouts');
   }
   assert.equal(live.size, 0, 'Shutdown closes the retained engines');
   assert.ok(widest <= queryResultBytes);

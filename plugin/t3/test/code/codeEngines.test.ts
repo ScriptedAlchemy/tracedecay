@@ -65,16 +65,16 @@ function sample(name: string, functions = 1) {
 }
 const indexCheckout = (pool: Pool, root: string) => Effect.runPromise(pool.index({ root }, sample('fixture')));
 
-test('the owner retains two checkouts and evicts the least recently used before opening another', async t => {
+test('the owner retains four checkouts and evicts the least recently used before opening another', async t => {
   const { engines: pool, run, log, alive } = engines(t);
   const a = await indexCheckout(pool, '/a');
-  await indexCheckout(pool, '/b');
+  for (const root of ['/b', '/c', '/d']) await indexCheckout(pool, root);
   assert.equal(run(pool.peek('/a')), a);
   assert.equal(await indexCheckout(pool, '/a'), a);
-  await indexCheckout(pool, '/c');
-  assert.deepEqual(log, [['open', '/a'], ['open', '/b'], ['cancel', '/b'], ['close', '/b'], ['open', '/c']]);
+  await indexCheckout(pool, '/e');
+  assert.deepEqual(log, [['open', '/a'], ['open', '/b'], ['open', '/c'], ['open', '/d'], ['cancel', '/b'], ['close', '/b'], ['open', '/e']]);
   assert.equal(run(pool.peek('/b')), undefined);
-  assert.equal(alive.size, 2);
+  assert.equal(alive.size, 4);
 });
 
 test('an outline after an edit parses only what changed and equals one from scratch', async t => {

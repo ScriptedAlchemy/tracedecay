@@ -8,7 +8,8 @@ import * as Scope from 'effect/Scope';
 import * as ScopedCache from 'effect/ScopedCache';
 import { makeReads, workerReads } from './readLimits.ts';
 
-export const retainedCheckouts = 2;
+/** Agents often take turns in three worktrees. With fewer places than checkouts, each question evicts the one asked next. */
+export const retainedCheckouts = 4;
 
 export function roster(snapshot) {
   return new Map(snapshot.files.map(file => [file.path, file.sha]));

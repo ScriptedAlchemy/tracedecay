@@ -147,9 +147,25 @@ test('external tracked and untracked edits change graph, search and tests only i
   assert.deepEqual(names(await run(linked, search)), ['reaches']);
 });
 
-test('a third checkout closes the least recently used engine before it starts indexing', async t => {
+test('three checkouts asked in turn keep their engines', async t => {
+  const { root, linked, checkout, run } = await fixture(t);
+  const checkouts = [root, linked, await checkout('third')];
+  const build = rs.spyOn(CodeEngine.prototype, 'index'), update = rs.spyOn(CodeEngine.prototype, 'indexRetained');
+  const close = rs.spyOn(CodeEngine.prototype, 'close');
+  const first = new Map<string, ProjectCodeAnswer>();
+  for (let turn = 0; turn < 3; turn++) for (const path of checkouts) {
+    const answer = await run(path);
+    if (turn) assert.deepEqual(answer, first.get(path));
+    else first.set(path, answer);
+  }
+  assert.equal(build.mock.calls.length, 3);
+  assert.equal(update.mock.calls.length, 0);
+  assert.equal(close.mock.calls.length, 0);
+});
+
+test('a fifth checkout closes the least recently used engine before it starts indexing', async t => {
   const { linked, checkout, run, reader } = await fixture(t);
-  const third = await checkout('third');
+  const third = await checkout('third'), fourth = await checkout('fourth'), fifth = await checkout('fifth');
   const events: [method: string, engine: Engine][] = [];
   for (const method of ['index', 'close'] as const) {
     const original = CodeEngine.prototype[method];
@@ -160,13 +176,15 @@ test('a third checkout closes the least recently used engine before it starts in
   }
   const main = await run(null);
   const other = await run(linked);
+  await run(third);
+  await run(fourth);
   assert.deepEqual(await run(null), main);
-  assert.equal((await run(third, freshness)).index.state, 'unindexed');
-  assert.deepEqual(await reader.query(third, { path: 'absent.ts' }), { state: 'missing' });
-  assert.deepEqual(events.map(([method]) => method), ['index', 'index']);
-  const added = await run(third);
-  assert.deepEqual(events.map(([method]) => method), ['index', 'index', 'close', 'index']);
-  assert.equal(events[2]?.[1], events[1]?.[1]);
+  assert.equal((await run(fifth, freshness)).index.state, 'unindexed');
+  assert.deepEqual(await reader.query(fifth, { path: 'absent.ts' }), { state: 'missing' });
+  assert.deepEqual(events.map(([method]) => method), ['index', 'index', 'index', 'index']);
+  const added = await run(fifth);
+  assert.deepEqual(events.map(([method]) => method), ['index', 'index', 'index', 'index', 'close', 'index']);
+  assert.equal(events[4]?.[1], events[1]?.[1]);
   assert.deepEqual((await run(null, freshness)).index, main.index);
   assert.equal((await run(linked, freshness)).index.state, 'unindexed');
   const rebuilt = await run(linked);
@@ -176,25 +194,27 @@ test('a third checkout closes the least recently used engine before it starts in
   await reader.close();
   const indexed = events.filter(([method]) => method === 'index').map(([, engine]) => engine);
   const closed = events.filter(([method]) => method === 'close').map(([, engine]) => engine);
-  assert.equal(indexed.length, 4);
-  assert.equal(new Set(indexed).size, 4);
-  assert.equal(closed.length, 4);
+  assert.equal(indexed.length, 6);
+  assert.equal(new Set(indexed).size, 6);
+  assert.equal(closed.length, 6);
   for (const engine of indexed) assert.ok(closed.includes(engine));
 });
 
-test('a temporary lineage proof on a third checkout leaves both navigation generations intact', async t => {
+test('a temporary lineage proof on a fifth checkout leaves every navigation generation intact', async t => {
   const { linked, checkout, reader, run } = await fixture(t);
-  const third = await checkout('third');
+  const third = await checkout('third'), fourth = await checkout('fourth'), fifth = await checkout('fifth');
   const main = await run(null);
   const other = await run(linked);
+  const others = [await run(third), await run(fourth)];
   const index = rs.spyOn(CodeEngine.prototype, 'index');
   const close = rs.spyOn(CodeEngine.prototype, 'close');
-  const proof: { state: string; symbols: { name: string }[] } = await reader.query(third, { codeLineage: { filePath: 'use.ts', postimages: [] } });
+  const proof: { state: string; symbols: { name: string }[] } = await reader.query(fifth, { codeLineage: { filePath: 'use.ts', postimages: [] } });
   assert.equal(proof.state, 'verified');
-  assert.deepEqual(proof.symbols.map(row => row.name), ['third']);
-  assert.equal((await run(third, freshness)).index.state, 'unindexed');
+  assert.deepEqual(proof.symbols.map(row => row.name), ['fifth']);
+  assert.equal((await run(fifth, freshness)).index.state, 'unindexed');
   assert.deepEqual(await run(null), main);
   assert.deepEqual(await run(linked), other);
+  assert.deepEqual([await run(third), await run(fourth)], others);
   assert.equal(index.mock.calls.length, 1);
   assert.equal(close.mock.calls.length, 1);
   assert.equal(close.mock.contexts[0], index.mock.contexts[0]);

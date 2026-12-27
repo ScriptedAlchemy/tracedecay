@@ -82,7 +82,7 @@ async function fixture(t: TestContext) {
 test('worktree aliases share an owner and eviction closes the least recently used checkout', async t => {
   const { directory, api, reader, linked } = await fixture(t);
   const second = linked('second');
-  const third = linked('third');
+  const third = linked('third'), fourth = linked('fourth'), fifth = linked('fifth');
   const first = await reader.query(null, input);
   assert.equal(first.state, 'ready');
   assert.equal(first.reused, false);
@@ -96,15 +96,18 @@ test('worktree aliases share an owner and eviction closes the least recently use
   assert.equal(api.owners.length, 2);
   assert.equal((await reader.query(null, input)).reused, true);
   assert.equal((await reader.query(third, input)).reused, false);
+  const thirdOwner = api.owners.at(-1);
+  assert.ok(thirdOwner);
+  assert.equal((await reader.query(fourth, input)).reused, false);
+  assert.equal(secondOwner.closed, 0);
+  assert.equal((await reader.query(fifth, input)).reused, false);
   assert.equal(secondOwner.closed, 1);
   assert.equal(secondOwner.cancelled, 1);
   assert.equal(mainOwner.closed, 0);
   assert.equal((await reader.query(null, input)).reused, true);
-  const thirdOwner = api.owners.at(-1);
-  assert.ok(thirdOwner);
   assert.equal((await reader.query(second, input)).reused, false);
   assert.equal(thirdOwner.closed, 1);
-  assert.equal(api.owners.filter(owner => !owner.closed).length, 2);
+  assert.equal(api.owners.filter(owner => !owner.closed).length, 4);
   await reader.close();
   await reader.close();
   assert.ok(api.owners.every(owner => owner.closed === 1 && owner.cancelled === 1));

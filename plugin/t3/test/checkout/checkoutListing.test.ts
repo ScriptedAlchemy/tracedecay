@@ -62,6 +62,19 @@ const truth = (root: string) => {
   return { cached: read('--cached'), others: read('--others', '--exclude-standard') };
 };
 
+test('three worktrees asked in turn are each listed once', async t => {
+  const root = await checkout(t, { 'a.ts': '' }), roots = [root];
+  for (const name of ['left', 'right']) {
+    const linked = join(dirname(root), name);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    put(linked, name + '.ts', '');
+    roots.push(linked);
+  }
+  await settle();
+  for (let turn = 0; turn < 3; turn++) for (const at of roots) assert.deepEqual(await listed(at), truth(at));
+  if (reuses) assert.deepEqual(roots.map(at => walks.get(at)), [1, 1, 1]);
+});
+
 test('random changes never leave an old listing', async t => {
   const run = async (seed: number, steps = 90) => {
     let state = seed;
@@ -136,7 +149,7 @@ test('random changes never leave an old listing', async t => {
     }
     assert.ok(applied > refused * 5, 'most changes must apply');
   };
-  // Two checkouts are retained at a time.
+  // Each seed needs a retained place of its own.
   await Promise.all((process.env.TD_LISTING_SEEDS ?? '5671,20261226').split(',').map(seed => run(Number(seed))));
 }, 300_000);
 

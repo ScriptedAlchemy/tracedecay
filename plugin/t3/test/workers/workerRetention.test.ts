@@ -79,38 +79,41 @@ async function fixture(t: TestContext) {
   return { directory, git, registered, repository, api, worker, ask };
 }
 
-test('registered and selected repositories share two retained engines across the worker', async t => {
+test('registered and selected repositories share four retained engines across the worker', async t => {
   const { directory, git, registered, repository, api, worker, ask } = await fixture(t);
   const linked = join(directory, 'linked');
   git('-C', registered, 'worktree', 'add', '-q', '--detach', linked);
   const alpha = await repository('alpha');
   const beta = await repository('beta');
+  const gamma = await repository('gamma');
   assert.equal((await ask({})).reused, false);
   assert.equal((await ask({ worktreePath: linked })).reused, false);
   assert.equal((await ask({ repositoryRoot: alpha })).reused, false);
   assert.equal((await ask({ repositoryRoot: beta })).reused, false);
+  assert.equal((await ask({ repositoryRoot: gamma })).reused, false);
   assert.equal((await ask({ repositoryRoot: alpha })).reused, true);
+  assert.equal((await ask({ worktreePath: linked })).reused, true);
   assert.equal((await ask({})).reused, false);
-  assert.equal(api.owners.length, 5);
-  assert.equal(api.peak, 2);
-  assert.equal(api.live, 2);
-  assert.deepEqual(api.owners.filter(owner => !owner.closed).map(owner => owner.indexed), [1, 1]);
+  assert.equal(api.owners.length, 6);
+  assert.equal(api.peak, 4);
+  assert.equal(api.live, 4);
+  assert.deepEqual(api.owners.filter(owner => !owner.closed).map(owner => owner.indexed), [1, 1, 1, 1]);
   assert.ok(api.owners.filter(owner => owner.closed).every(owner => owner.closed === 1 && owner.cancelled === 1));
 
   api.pause = true;
   const started = new Promise<void>(resolve => { api.started = resolve; });
   const pending = ask({ repositoryRoot: beta });
   await started;
-  assert.equal(api.owners.length, 6);
-  assert.equal(api.live, 2);
+  assert.equal(api.owners.length, 7);
+  assert.equal(api.live, 4);
   worker.close();
   await assert.rejects(pending, { name: 'AbortError' });
   assert.equal(api.live, 0);
-  assert.equal(api.peak, 2);
+  assert.equal(api.peak, 4);
   assert.ok(api.owners.every(owner => owner.closed === 1 && owner.cancelled === 1));
   await assert.rejects(ask({}), { name: 'AbortError' });
   assert.deepEqual(await ask({ repositoryRoot: alpha }), { state: 'unavailable', cause: 'internal', retryable: false });
-  assert.equal(api.owners.length, 6);
+  assert.equal(api.owners.length, 7);
 });
 
 test('a selected repository reuses the engine the registered reader retained for the same checkout', async t => {

@@ -26,7 +26,7 @@ or returning a summary. Withhold it when the evidence changes.
 ## Index lifetime
 
 Each [reader](../plugin/t3/OWNERSHIP.md#application-boundaries) admits one read
-at a time and retains at most two checkout generations. An interrupted request
+at a time and retains at most four checkout generations. An interrupted request
 holds its turn until native work settles. A failed rebuild leaves the previous
 generation available. A successful rebuild publishes the successor together
 with its matching file roster and query selector.

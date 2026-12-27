@@ -328,10 +328,10 @@ node plugin/t3/test/searchSpeed.mjs /path/to/large/checkout \
   master=/path/to/master/plugin/t3=/path/to/master/addon.node
 ```
 
-### Rotate three installed checkouts
+### Rotate five installed checkouts
 
 [installedReaderRotation.test.ts](test/host/installedReaderRotation.test.ts) reads
-three worktrees through T3 and the installed worker, which retains two. It runs
+five worktrees through T3 and the installed worker, which retains four. It runs
 in the packaged macOS check. Each checkout has 60 TypeScript files. Saves keep
 the file size and modification time, and HEAD does not move.
 
