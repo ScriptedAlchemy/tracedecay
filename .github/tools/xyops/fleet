@@ -98,8 +98,10 @@ class Snapshot:
         else:
             raise FleetError("the checkout keeps changing, so no exact copy could be made")
         self.branch = self.optional("symbolic-ref", "-q", "--short", "HEAD")
+        # A partial clone can list a URL as a remote's name, which `git remote add` refuses.
         self.remotes = {name: re.sub(r"//[^/@]*@", "//", self.text("remote", "get-url", name))
-                        for name in self.text("remote").splitlines()}
+                        for name in self.text("remote").splitlines()
+                        if self.optional("check-ref-format", "--normalize", f"refs/remotes/{name}/main")}
         self.collect_history()
         secrets = sorted(self.secrets())
         if secrets:
@@ -197,12 +199,19 @@ class Snapshot:
                 found.add(os.fsdecode(path))
         return found
 
+    def present(self, oids):
+        """Leave out objects that are not here. A partial clone would ask GitHub for each of them."""
+        found = git("cat-file", "--batch-check=%(objectname)", cwd=self.root,
+                    env={**self.env, "GIT_NO_LAZY_FETCH": "1"}, data="".join(oid + "\n" for oid in oids).encode())
+        return [line for line in found.decode().splitlines() if not line.endswith(" missing")]
+
     def pack(self, known_commits=(), known_objects=()):
         """Pack the snapshot without what the worker has. A known commit or tree includes its files."""
         commits = sorted(self.commits.difference(known_commits))
         wanted = [self.index, self.tree, *(f"{commit}^{{tree}}" for commit in commits),
-                  *(f"^{commit}^{{tree}}" for commit in known_commits), *(f"^{oid}" for oid in known_objects)]
-        objects = self.git("rev-list", "--objects", "--no-object-names", "--ignore-missing", "--stdin",
+                  *(f"^{commit}^{{tree}}" for commit in self.present(known_commits)),
+                  *(f"^{oid}" for oid in self.present(known_objects))]
+        objects = self.git("rev-list", "--objects", "--no-object-names", "--stdin",
                            data="".join(line + "\n" for line in wanted).encode())
         pack = self.git("pack-objects", "--stdout", "--delta-base-offset", "-q",
                         data="".join(commit + "\n" for commit in commits).encode() + objects)
