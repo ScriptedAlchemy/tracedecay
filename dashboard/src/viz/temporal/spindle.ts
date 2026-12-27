@@ -82,23 +82,7 @@ function placeGlyphs(nodes: readonly SceneNode[], dense: boolean): SceneNode[] {
     const bucket = occupied.get(key) ?? [];
     bucket.push(node); occupied.set(key, bucket);
   }
-  const hitCell = 44;
-  const hitBuckets = new Map<string, SceneNode[]>();
-  for (const node of nodes) {
-    const key = `${Math.floor(node.x / hitCell)}:${Math.floor(node.y / hitCell)}`;
-    const bucket = hitBuckets.get(key) ?? [];
-    bucket.push(node); hitBuckets.set(key, bucket);
-  }
-  return nodes.map((node) => {
-    const ix = Math.floor(node.x / hitCell), iy = Math.floor(node.y / hitCell);
-    let nearest = 44;
-    for (let dx = -1; dx <= 1; dx += 1) for (let dy = -1; dy <= 1; dy += 1) {
-      for (const other of hitBuckets.get(`${ix + dx}:${iy + dy}`) ?? []) {
-        if (node.id !== other.id) nearest = Math.min(nearest, Math.hypot(other.x - node.x, other.y - node.y));
-      }
-    }
-    return { ...node, glyphVisible: visible.has(node.id), hitRadius: nearest === 0 ? .25 : Math.min(22, nearest / 2) };
-  });
+  return nodes.map((node) => ({ ...node, glyphVisible: visible.has(node.id) }));
 }
 
 export function layoutSpindle(projection: JourneyProjection, base: TemporalSceneModel, options: SpindleOptions): TemporalSceneModel {
