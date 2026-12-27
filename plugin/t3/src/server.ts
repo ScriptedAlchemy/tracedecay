@@ -1,8 +1,4 @@
 import { isQueryFailure, queryFailure } from './core/queryFailure.ts';
-import { summaryReader } from './summaryRead.ts';
-import { memoryPlanner } from './memoryPlan.ts';
-import { memorySearcher } from './memorySearch.ts';
-import { summaryPlanner } from './summaryPlan.ts';
 import type { PluginOperationJson, ThreadId } from '@t3tools/contracts';
 import { FeatureEvidence, FeatureEvidenceError, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
 import {
@@ -1084,7 +1080,6 @@ const modelChoices = implementFeatureOperation(generationModels, Effect.fn('Trac
 
 export const featurePlugin = {
   ...identity, target: 'node',
-  providedServices: [summaryPlanner, summaryReader, memoryPlanner, memorySearcher],
   domains: [knowledge, decisionCuration, decisionReview, facts, projectSummaries], contexts: [decisionContext],
   projectStorage: [
     { declaration: collection, schema: Schema.Union([Checkpoint, ThreadSummary]), migrations: [] },

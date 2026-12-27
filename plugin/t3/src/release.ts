@@ -19,7 +19,6 @@ import { readDelegation } from './delegation/expand.ts';
 import { readDecisions } from './decisionSearchDefinition.ts';
 import { boatChecks, decisionDomain, decisions, readImpact } from './impact.ts';
 import { generationModels, identity, openIssues, openPullRequests, readSquad, projectRepositories, projectWorktrees, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces } from './schema.ts';
-import { memoryPlanToken, memorySearchToken, summaryPlanToken, summaryReadToken } from './services.ts';
 
 export const recall = {
   localId: 'recall', version: 4, order: 30, policy: 'optional', maxTokens: 1024,
@@ -52,12 +51,6 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       decisionReviewReceiptCollection, landCollection, mapCollection, factsCollection, projectSummaryCollection],
     domains: [decisionDomain, decisionCurationDomain, decisionReviewDomain, factsDomain, projectSummaryDomain], contexts: [recall],
     finalizations: [projectSummaryFinalization],
-    providedServices: [
-      { localId: 'summary-plan', token: summaryPlanToken },
-      { localId: 'summary-read', token: summaryReadToken },
-      { localId: 'memory-plan', token: memoryPlanToken },
-      { localId: 'memory-search', token: memorySearchToken },
-    ],
     tools: [{
       localId: 'impact', access: 'read', operationId: readImpact.localId,
       title: 'Inspect code impact',

@@ -207,6 +207,11 @@ published release to get them. `merge` and the release review never rewrite a ma
 A URL or catalog entry needs a T3 that knows both reads. Keep the previous companion
 listed for older hosts.
 
+T3 nightly 463 and earlier nightlies can select TraceDecay for T3's own project memory and
+conversation summaries. Releases after beta.153 no longer provide those services, and
+these nightlies have no fallback while TraceDecay is selected. Update T3 first, stay on
+beta.153, or clear both choices in T3's plugin settings before you update TraceDecay.
+
 For a hosted source, use the [verified release process](#stage-a-verified-hosted-release).
 Give T3 the credential-free HTTPS manifest URL and the separately trusted pin.
 Choose the target T3 profile with `--base-dir`. Staging verifies the bytes without

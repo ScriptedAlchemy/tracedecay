@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from '@rstest/core';
-import { FeatureServiceError } from '@t3tools/plugin-api/feature-services';
-import * as Context from 'effect/Context';
-import * as Effect from 'effect/Effect';
 import {
   SUMMARY_SOURCE_FRAME_BYTES,
+  planSummaries,
   planTextSummaries,
   summarySourceByteLength,
 } from '../../src/lcm/plan.ts';
-import { planSummaries, summaryPlanner } from '../../src/summaryPlan.ts';
 import { prepareExchange, summaryRetry, validSummary } from '../../src/automation/summaryPolicy.ts';
 
 test('a complete exchange fits exactly at the UTF-8 prompt limit or is withheld in full', () => {
@@ -43,8 +40,6 @@ test('uncertain sends take precedence over deadline retries', () => {
   assert.equal(summaryRetry({ ...deadline, sent: 'yes' }), 'reduce');
   assert.equal(summaryRetry({ ...deadline, sent: 'yes', retried: true }), 'stop');
 });
-
-const run = Effect.runPromiseWith(Context.makeUnsafe<unknown>(new Map()));
 
 const range = { bytes: 10, covered: false, endsReply: false, fragment: false };
 const plan = { ranges: [], maxSources: 24, maxBytes: 32_000, fanIn: 4, rootDepths: [] };
@@ -111,14 +106,9 @@ test('a long source finishes even when only its short fragment suffix remains', 
     [{ start: 2, end: 3 }]);
 });
 
-test('oversized ranges return a typed service rejection', async () => {
+test('a range over the byte limit refuses the whole plan', () => {
   const oversized = textRange('界'.repeat(6_000));
-  const failure = await run(Effect.scoped(Effect.gen(function* () {
-    const invoke = yield* summaryPlanner.acquire;
-    return yield* Effect.flip(invoke({ ...plan, maxBytes: 18_000, ranges: [range, oversized] }));
-  })));
-  assert.ok(failure instanceof FeatureServiceError);
-  assert.equal(failure.reason, 'invalid-input');
+  assert.equal(planSummaries({ ...plan, maxBytes: 18_000, ranges: [range, oversized] }), undefined);
 });
 
 test('standalone text planning uses exact UTF-8 sizes and 128-byte framing at boundaries', () => {
@@ -146,7 +136,7 @@ test('standalone text planning uses exact UTF-8 sizes and 128-byte framing at bo
   );
 });
 
-test('standalone text and hosted range inputs produce identical mixed-depth plans', async () => {
+test('text and range inputs produce identical mixed-depth plans', () => {
   const sources = [
     { text: 'opening', endsReply: true },
     { text: '界'.repeat(100), endsReply: true },
@@ -167,10 +157,4 @@ test('standalone text and hosted range inputs produce identical mixed-depth plan
 
   assert.deepEqual(planTextSummaries({ sources, rootDepths, ...limits }), expected);
   assert.deepEqual(planSummaries({ ranges, rootDepths, ...limits }), expected);
-
-  const hosted = await run(Effect.scoped(Effect.gen(function* () {
-    const invoke = yield* summaryPlanner.acquire;
-    return yield* invoke({ ranges, rootDepths, ...limits });
-  })));
-  assert.deepEqual(hosted, expected);
 });
