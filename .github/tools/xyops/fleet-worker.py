@@ -18,17 +18,33 @@ import sys
 import tempfile
 import time
 import urllib.request
-import zlib
 from pathlib import Path
 
 ROOT = Path.home() / ".cache" / "xyops-fleet"
 WORKSPACES = ROOT / "workspaces"
-MAX_WORKSPACES = 8
-MAX_PER_REPO = 4
+MAX_WORKSPACES = 12
 MAX_AGE = 7 * 86400
-MIN_FREE = 5 * 2**30
+MIN_FREE = 20 * 2**30
 MAX_PACK = 256 * 2**20
-MAX_OBJECTS = 22000  # A SHA-256 inventory must fit in a 1 MiB log tail.
+MAX_KNOWN = 15000  # The list of known objects must fit in a 1 MiB log tail.
+KEPT_SNAPSHOTS = 20
+MACS = {"zacks-m1-pro-4", "k3xjyyyx7h"}
+NO_BROWSER = {"k3xjyyyx7h"}
+SETUP_FILE = ".fleet-setup"
+JS_SETUPS = {
+    "pnpm-lock.yaml": "pnpm install --frozen-lockfile",
+    "package-lock.json": "npm ci",
+    "npm-shrinkwrap.json": "npm ci",
+    "yarn.lock": "if grep -q ^__metadata: yarn.lock; then yarn install --immutable; "
+                 "else yarn install --frozen-lockfile; fi",
+    "bun.lock": "bun install --frozen-lockfile",
+    "bun.lockb": "bun install --frozen-lockfile",
+}
+SETUP_INPUTS = re.compile(
+    rb"(^|/)(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.pnpmfile\.\w+|\.npmrc|"
+    rb"package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|\.yarnrc(\.yml)?|bun\.lockb?|bunfig\.toml|"
+    rb"pyproject\.toml|uv\.lock|uv\.toml|\.python-version|Cargo\.lock|rust-toolchain(\.toml)?|"
+    rb"\.node-version|\.nvmrc|\.fleet-setup)$|(^|/)(patches|\.yarn)/")
 DEFAULT_NODE = "26.15.1"
 BAZELISK = "1.31.0"
 BAZELISK_DIGEST = {
@@ -77,7 +93,7 @@ def run(args, env, *, cwd=None, stdin=None, capture=False, nonce=None):
 
 def relay(stream, nonce):
     prefix = f"fleet-output {nonce} ".encode()
-    marker = f"fleet-ready {nonce} ".encode()
+    marker = f"fleet-ready {nonce}".encode()
     for block in iter(lambda: stream.read1(8192), b""):
         *lines, partial = block.split(b"\n")
         for line in lines:
@@ -104,63 +120,67 @@ def git(src, env, *args, **kwargs):
     return checked(["git", "-C", str(src), *args], env, **kwargs)
 
 
-@contextlib.contextmanager
-def lock(path, blocking=True):
-    with path.open("a") as file:
-        try:
-            fcntl.flock(file, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-        except BlockingIOError:
-            yield False
-        else:
-            yield True
+def lock(path, wait=True):
+    """Return the locked file, which releases the lock when closed, or None if it is taken."""
+    file = path.open("a")
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+    except BlockingIOError:
+        file.close()
+        return None
+    return file
+
+
+def discard(path):
+    # Bazel and other tools leave read-only folders, which rmtree cannot empty.
+    subprocess.run(["chmod", "-R", "u+rwX", str(path)], stderr=subprocess.DEVNULL)
+    shutil.rmtree(path)
+
+
+def low_space():
+    return shutil.disk_usage(WORKSPACES).free < MIN_FREE
 
 
 @contextlib.contextmanager
-def workspace(repo):
+def workspace(repo, clean):
     WORKSPACES.mkdir(parents=True, exist_ok=True)
-    with contextlib.ExitStack() as lease:
-        with lock(ROOT / "workspace.lock"):
-            slots = sorted(WORKSPACES.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
-            chosen = None
-            for slot in slots:
-                if not slot.name.startswith(repo + "-"):
-                    continue
-                attempt = lock(slot / "lock", blocking=False)
-                if attempt.__enter__():
-                    lease.callback(attempt.__exit__, None, None, None)
-                    chosen = slot
+    with lock(ROOT / "workspace.lock"):
+        slots = sorted(WORKSPACES.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
+        lease = None
+        for slot in slots:
+            if slot.name.startswith(repo + "-"):
+                lease = lock(slot / "lock", wait=False)
+                if lease:
                     break
-                attempt.__exit__(None, None, None)
-            for slot in reversed(slots):
-                if slot == chosen:
-                    continue
-                expired = time.time() - slot.stat().st_mtime > MAX_AGE
-                full = chosen is None and len(slots) >= MAX_WORKSPACES
-                low_space = shutil.disk_usage(WORKSPACES).free < MIN_FREE
-                if expired or full or low_space:
-                    with lock(slot / "lock", blocking=False) as idle:
-                        if idle:
-                            shutil.rmtree(slot)
-                            slots.remove(slot)
-            if shutil.disk_usage(WORKSPACES).free < MIN_FREE:
-                raise WorkerError("worker has less than 5 GiB free")
-            if chosen is None:
-                if len(slots) >= MAX_WORKSPACES:
-                    raise WorkerError("all fleet workspaces are in use")
-                for number in range(MAX_PER_REPO):
-                    slot = WORKSPACES / f"{repo}-{number}"
-                    if not slot.exists():
-                        slot.mkdir(mode=0o700)
-                        lease.enter_context(lock(slot / "lock"))
-                        chosen = slot
-                        break
-                if chosen is None:
-                    raise WorkerError("all workspaces for this repository are in use")
-            os.utime(chosen)
+        for old in reversed(slots):
+            if lease and old == slot:
+                continue
+            expired = time.time() - old.stat().st_mtime > MAX_AGE
+            if expired or low_space() or (not lease and len(slots) >= MAX_WORKSPACES):
+                idle = lock(old / "lock", wait=False)
+                if idle:
+                    with idle:
+                        discard(old)
+                    slots.remove(old)
+        if low_space():
+            raise WorkerError(f"worker has less than {MIN_FREE // 2**30} GiB free")
+        if not lease:
+            if len(slots) >= MAX_WORKSPACES:
+                raise WorkerError("all fleet workspaces are in use")
+            slot = Path(tempfile.mkdtemp(prefix=repo + "-", dir=WORKSPACES))
+            lease = lock(slot / "lock")
+    with lease:
+        os.utime(slot)
+        if clean:
+            for path in slot.iterdir():
+                if path.is_dir():
+                    discard(path)
+                elif path.name != "lock":
+                    path.unlink()
         try:
-            yield chosen
+            yield slot
         finally:
-            os.utime(chosen)
+            os.utime(slot)
 
 
 def download(url, dest, *, maximum=None):
@@ -181,22 +201,18 @@ def digest(file, algorithm):
     return checksum
 
 
+def upward(src, cwd):
+    folders = [cwd, *cwd.parents]
+    return folders[:folders.index(src) + 1]
+
+
 def toolchain(src, cwd, env, system, arch):
-    manifests = [folder / "package.json" for folder in [cwd, *cwd.parents] if folder == src or src in folder.parents]
-    packages = [json.loads(path.read_text()) for path in manifests if path.is_file()]
-    node = None
-    for folder in [cwd, *cwd.parents]:
-        if folder != src and src not in folder.parents:
-            break
-        for name in (".node-version", ".nvmrc"):
-            file = folder / name
-            if file.is_file():
-                value = file.read_text().strip().removeprefix("v")
-                if re.fullmatch(VERSION, value):
-                    node = value
-                    break
-        if node:
-            break
+    folders = upward(src, cwd)
+    packages = [json.loads((folder / "package.json").read_text())
+                for folder in folders if (folder / "package.json").is_file()]
+    pins = [(folder / name).read_text().strip().removeprefix("v")
+            for folder in folders for name in (".node-version", ".nvmrc") if (folder / name).is_file()]
+    node = next((pin for pin in pins if re.fullmatch(VERSION, pin)), None)
     if not node:
         node = next((p["engines"]["node"].removeprefix("v") for p in packages
                      if re.fullmatch("v?" + VERSION, p.get("engines", {}).get("node", ""))),
@@ -266,13 +282,11 @@ def toolchain(src, cwd, env, system, arch):
 def load_manifest():
     system = platform.system().lower()
     host = platform.node().lower().split(".", 1)[0]
-    if system != "linux" and (system != "darwin" or host != "zacks-m1-pro-4"):
+    if system != "linux" and host not in MACS:
         raise WorkerError("this host is unavailable for fleet")
     manifest = json.loads(base64.b64decode(os.environ["data_fleet"], validate=True))
-    fmt = manifest["format"]
-    width = {"sha1": 40, "sha256": 64}.get(fmt)
-    if not width or not all(len(manifest[key]) == width and re.fullmatch(r"[0-9a-f]+", manifest[key])
-                            for key in ("head", "base", "tree", "index")):
+    if not all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", manifest[key])
+               for key in ("head", "base", "tree", "index")):
         raise WorkerError("invalid Git object ID")
     if not re.fullmatch(r"[0-9a-f]{64}", manifest["repo"]):
         raise WorkerError("invalid repository identity")
@@ -281,21 +295,37 @@ def load_manifest():
         rf"/files/user/[\w.-]+/fleet-{nonce}\.pack", manifest["upload"]
     ):
         raise WorkerError("invalid upload location")
-    argv = manifest["argv"]
-    if not isinstance(argv, list) or not argv or not all(isinstance(arg, str) and "\0" not in arg for arg in argv):
-        raise WorkerError("invalid command arguments")
     arch = {"x86_64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine())
     if (system, arch) not in BAZELISK_DIGEST:
         raise WorkerError("worker architecture is unavailable")
-    return manifest, system, arch
+    return manifest, system, arch, host
 
 
-def receive_pack(manifest, src, env, job_dir):
-    objects = git(src, env, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)",
-                  capture=True).splitlines()
-    cache = b"".join(bytes.fromhex(oid.decode()) for oid in objects[:MAX_OBJECTS])
-    inventory = base64.b64encode(zlib.compress(cache)).decode()
-    print(f"fleet-ready {manifest['nonce']} {inventory}", flush=True)
+def known_objects(snapshots, src, env):
+    """List recent snapshots' objects. A tree stands for everything in it."""
+    if not snapshots.is_file():
+        return []
+    recent = [line.split() for line in snapshots.read_text().splitlines()[-KEPT_SNAPSHOTS:]]
+    bases = sorted({base for base, _, _ in recent})
+    trees = sorted({tree for _, *dirty in recent for tree in dirty} - set(bases))
+    changed = git(src, env, "rev-list", "--objects", "--no-object-names", *trees, "--not", *bases,
+                  capture=True).decode().split() if trees else []
+    return (bases + changed)[:MAX_KNOWN]
+
+
+def share_packs(repo, snapshots, src):
+    """Link the Git packs of this repository's newest workspace, so they are not sent again."""
+    with contextlib.suppress(FileNotFoundError):  # Its job may be clearing it.
+        siblings = sorted(WORKSPACES.glob(repo + "-*/snapshots"), key=lambda p: p.stat().st_mtime)
+        if siblings:
+            listed = siblings[-1].read_text()
+            for pack in siblings[-1].parent.glob("src/.git/objects/pack/pack-*"):
+                os.link(pack, src / ".git" / "objects" / "pack" / pack.name)
+            snapshots.write_text(listed)
+
+
+def receive_pack(manifest, snapshots, src, env, job_dir):
+    print(f"fleet-ready {manifest['nonce']} {','.join(known_objects(snapshots, src, env))}", flush=True)
     url = os.environ["JOB_BASE_URL"].rstrip("/") + manifest["upload"]
     pack = job_dir / "fleet.pack"
     deadline = time.monotonic() + 240
@@ -310,13 +340,77 @@ def receive_pack(manifest, src, env, job_dir):
     raise WorkerError("the client did not upload its Git pack within four minutes")
 
 
+def tree_env(src, env):
+    # Fleet's own index remembers file times, so a reset rewrites only the files that
+    # differ, and commands that change the checkout's index cannot mislead it.
+    return {**env, "GIT_INDEX_FILE": str(src / ".git" / "fleet-index")}
+
+
+def verify(src, env, tree, problem):
+    env = tree_env(src, env)
+    git(src, env, "add", "-A")
+    actual = git(src, env, "write-tree", capture=True).decode().strip()
+    if actual != tree:
+        names = git(src, env, "diff-tree", "-r", "--name-only", tree, actual, capture=True)
+        raise WorkerError(f"{problem}: {', '.join(names.decode().splitlines()[:5])}")
+
+
+def checkout(manifest, src, env):
+    dot_git = src / ".git"
+    for stale in dot_git.glob("*.lock"):  # A stopped job can leave these behind.
+        stale.unlink()
+    (dot_git / "shallow").write_text(manifest["head"] + "\n")
+    git(src, env, "update-ref", "--no-deref", "HEAD", manifest["head"])
+    git(src, tree_env(src, env), "read-tree", "--reset", "-u", manifest["tree"])
+    git(src, tree_env(src, env), "clean", "-ffdq")
+    verify(src, env, manifest["tree"], "the workspace differs from your checkout")
+    shutil.copyfile(dot_git / "fleet-index", dot_git / "index")
+    git(src, env, "read-tree", "--reset", manifest["index"])
+
+
+def setup_command(src, cwd):
+    if (src / SETUP_FILE).is_file():
+        return src, f"sh -e {SETUP_FILE}"
+    for folder in upward(src, cwd):
+        commands = [command for name, command in JS_SETUPS.items() if (folder / name).is_file()][:1]
+        if (folder / "uv.lock").is_file():
+            commands.append("uv sync --locked")
+        if commands:
+            return folder, " && ".join(commands)
+    return src, None
+
+
+def setup(manifest, stamp, src, cwd, env):
+    """Install dependencies if their inputs changed since the last success here."""
+    folder, command = setup_command(src, cwd)
+    if manifest["setup"] == "skip" or not command:
+        return False
+    entries = git(src, env, "ls-tree", "-r", "-z", manifest["tree"], capture=True).split(b"\0")
+    inputs = [entry for entry in entries if SETUP_INPUTS.search(entry.partition(b"\t")[2])]
+    # PATH names the Node and pnpm versions.
+    key = [str(folder).encode(), command.encode(), env["PATH"].encode(), *inputs]
+    fingerprint = hashlib.sha256(b"\0".join(key)).hexdigest()
+    if manifest["setup"] != "force" and stamp.is_file() and stamp.read_text() == fingerprint:
+        return False
+    stamp.unlink(missing_ok=True)
+    print(f"fleet worker: setup: {command}", flush=True)
+    code, _ = run(["sh", "-c", command], env, cwd=folder, nonce=manifest["nonce"])
+    if code:
+        raise WorkerError(f"setup failed with exit code {code}. If a manifest such as package.json changed, "
+                          "install locally first so that its lockfile matches. --no-setup skips this step")
+    verify(src, env, manifest["tree"], "setup changed files that Git does not ignore")
+    stamp.write_text(fingerprint)
+    return True
+
+
 def execute():
-    manifest, system, arch = load_manifest()
+    manifest, system, arch, host = load_manifest()
     os.umask(0o077)
     job_dir = Path.cwd()
-    with workspace(manifest["repo"]) as slot:
+    with workspace(manifest["repo"], manifest["clean"]) as slot:
         src = slot / "src"
         home = slot / "home"
+        snapshots = slot / "snapshots"
         home.mkdir(exist_ok=True)
         env = {
             "HOME": str(home), "PATH": BASE_PATH, "CI": "true",
@@ -326,31 +420,32 @@ def execute():
             "npm_config_store_dir": str(home / "pnpm-store"),
             "PYTHONUNBUFFERED": "1",
         }
-        if not (src / ".git").is_dir():
-            checked(["git", "init", "-q", "--object-format=" + manifest["format"], str(src)], env)
-            git(src, env, "config", "core.hooksPath", os.devnull)
-            git(src, env, "config", "gc.auto", "0")
-        receive_pack(manifest, src, env, job_dir)
-        head = src / ".git" / "HEAD"
-        if not head.read_text().startswith("ref:"):
-            git(src, env, "reset", "-q", "--hard")
-        git(src, env, "clean", "-ffdq")
-        (src / ".git" / "shallow").write_text(manifest["head"] + "\n")
-        git(src, env, "update-ref", "--no-deref", "HEAD", manifest["head"])
-        git(src, env, "read-tree", "--reset", "-u", manifest["tree"])
-        git(src, env, "read-tree", manifest["index"])
-        cwd = (src / manifest["cwd"]).resolve()
-        if (cwd != src and src not in cwd.parents) or not cwd.is_dir():
-            raise WorkerError("working directory is outside the snapshot or missing")
-        toolchain(src, cwd, env, system, arch)
+        if host in NO_BROWSER:
+            env.update(PLAYWRIGHT_BROWSERS_PATH="/var/empty", PUPPETEER_SKIP_DOWNLOAD="1",
+                       PUPPETEER_EXECUTABLE_PATH="/usr/bin/false", CHROME_PATH="/usr/bin/false")
+        reused = (src / ".git").is_dir()
         try:
-            code, _ = run(manifest["argv"], env, cwd=cwd, nonce=manifest["nonce"])
-        except FileNotFoundError:
-            print(f"fleet worker: command not found: {manifest['argv'][0]}", file=sys.stderr)
-            return 127
-        except PermissionError:
-            print(f"fleet worker: command is not executable: {manifest['argv'][0]}", file=sys.stderr)
-            return 126
+            if not reused:
+                checked(["git", "init", "-q", "--object-format=" + manifest["format"], str(src)], env)
+                git(src, env, "config", "core.hooksPath", os.devnull)
+                git(src, env, "config", "gc.auto", "0")
+                share_packs(manifest["repo"], snapshots, src)
+            receive_pack(manifest, snapshots, src, env, job_dir)
+            checkout(manifest, src, env)
+            with snapshots.open("a") as file:
+                print(manifest["base"], manifest["index"], manifest["tree"], file=file)
+            cwd = (src / manifest["cwd"]).resolve()
+            if (cwd != src and src not in cwd.parents) or not cwd.is_dir():
+                raise WorkerError("working directory is outside the snapshot or missing")
+            toolchain(src, cwd, env, system, arch)
+            installed = setup(manifest, slot / "setup", src, cwd, env)
+        except WorkerError as error:
+            raise WorkerError(f"{error}. --clean uses an empty workspace") if reused else error
+        # Like a terminal, a shell also starts scripts without a #! line, such as pnpm's.
+        code, _ = run(["sh", "-c", 'exec "$@"', "fleet", *manifest["argv"]], env, cwd=cwd, nonce=manifest["nonce"])
+        if code and reused and not installed:
+            print("fleet worker: the command failed in a reused workspace and setup was skipped. "
+                  "--clean uses an empty workspace", flush=True)
         return code if code >= 0 else 128 - code
 
 

@@ -47,66 +47,65 @@ To run another branch by hand, open **T3 Linux tests** in xyOps and enter its na
 
 ## Run a local checkout on the fleet
 
-Install the client on the Mac Studio with Python 3.9 or later. It uses the same
-run-and-stop key as the bridge.
+`fleet` runs a command from any Git checkout on a free machine, with your
+uncommitted and new files. It streams the output and returns the exit status.
 
 ```sh
-mkdir -p ~/.local/bin
-install -m 755 .github/tools/xyops/fleet ~/.local/bin/fleet
-cd /path/to/checkout
 fleet -- pnpm test
 fleet --on linux --timeout 20 -- bazel test //scripts:unused_tool_context_measure_test
-fleet --on 'MacBook Pro' -- sh -c 'pnpm install --frozen-lockfile && pnpm test'
+fleet --on K3XJYYYX7H -- sh -c 'pnpm build && pnpm test'
 ```
 
-`--on any` is the default. xyOps picks an available Linux worker or the
-MacBook Pro and queues the job when all eligible slots are busy. `--on mac`
-selects the MacBook Pro. You can also use a worker's xyOps name or hostname.
-The MacBook Pro shares its one slot with CI. Windows, K3XJYYYX7H and the
-Mac Studio are excluded. The execution limit defaults to 60 minutes and can
-be shortened with `--timeout`. The queue holds up to 20 jobs for up to an hour.
+| Option | Effect |
+| --- | --- |
+| `--on` | `any` (default), `linux`, `mac` or a worker's name |
+| `--timeout` | Minutes the job may run, 60 at most and by default |
+| `--setup` | Install dependencies even if nothing changed |
+| `--no-setup` | Do not install dependencies |
+| `--clean` | Use an empty workspace |
+| `--allow-secrets` | Send new files that look like secrets |
 
-Fleet keeps the command's argument boundaries and starting directory, streams
-combined stdout and stderr to the terminal, and returns the remote command's exit
-status. Ctrl-C requests an abort and returns 130. Use an explicit `sh -c`
-for shell operators. Jobs run without a terminal or interactive stdin, and
-receive the worker's environment and toolchains.
+**Machines.** `any` tries K3XJYYYX7H, then ubuntu-main, then the MacBook Pro. `mac`
+tries K3XJYYYX7H, then the MacBook Pro, which also runs CI jobs. A machine that is
+offline or full is skipped, and the job waits up to an hour if none is free. At
+most 8 fleet jobs run and 50 wait. K3XJYYYX7H takes no CI jobs. It must not start
+headless browsers, so Playwright and Puppeteer find none there. Use `--on linux`
+for browser tests. Windows and the Mac Studio take no fleet jobs.
 
-The client snapshots HEAD, the staged tree and the current files with a
-temporary Git index and object directory. The worker advertises its cached Git
-objects and receives a pack containing the snapshot objects absent from that
-inventory. The inventory reports up to 22,000 object IDs. A private
-or unpublished HEAD works without GitHub access from the workers. The remote
-checkout has a detached, shallow HEAD with the original commit ID. Git history,
-submodule checkouts, and Git LFS content require separate handling.
+**Files.** The worker gets HEAD, the staged tree and the files as they are when you
+start the command. It checks that the Git tree IDs match before the command
+starts. Ignored files never travel, even if they were staged by force. New files
+that look like secrets are refused. Only objects that the worker lacks are sent,
+256 MiB at most. The checkout has a detached, shallow HEAD. Submodules, Git LFS
+content and older history are not included.
 
-Fleet skips untracked ignored files and newly force-staged ignored files. It
-refuses likely secrets among new files unless you pass `--allow-secrets`. The
-check uses filenames and common key and token formats in the first 64 KiB.
-A snapshot can contain private source and tracked credentials, so use the
-trusted tailnet conductor and workers. The client overwrites the randomly
-named xyOps pack upload after the run. xyOps's file expiration covers uploads
-left behind by a disconnected client. Worker checkouts keep their contents
-until reused or evicted. The pack upload limit is 256 MiB.
+**Setup.** Fleet runs `pnpm install --frozen-lockfile`, or the matching command for
+npm, yarn, bun or uv, from the nearest folder with a lockfile. It runs again only
+when lockfiles, manifests, patches or pinned versions change. Setup never edits a
+lockfile: if you changed `package.json`, install locally first. To replace the
+detected command, commit a shell script named `.fleet-setup` in the repository
+root. An empty one turns setup off. Workers provide the pinned Node and pnpm,
+npm and Bazelisk. Other tools must come from the setup.
 
-Each job leases one warm workspace under `~/.cache/xyops-fleet` on its worker.
-Git removes old untracked worktree files while preserving ignored caches like
-`node_modules`. Fleet keeps up to four workspaces per repository and eight per
-worker. It evicts idle workspaces after seven days or under slot or disk
-pressure, and reserves 5 GiB of free disk space at admission. A command can run
-`pnpm install` explicitly when it needs dependencies. Tool downloads use
-checksums. Fleet reads exact Node versions from `.node-version`, `.nvmrc` or
-`engines.node`, with Node 26.15.1 as the default, and reads the pnpm version
-from `packageManager`. Bazelisk is available as `bazel` and `bazelisk`.
+**Workspaces.** Clones and worktrees with the same `origin` share warm workspaces,
+one job at a time each. Every run resets tracked and untracked files and keeps
+ignored ones such as `node_modules`. If a reused workspace may be the problem, use
+`--clean`. A worker keeps up to 12 workspaces, drops those idle for seven days, and
+drops more if less than 20 GiB of disk space is free.
 
-### Provision the event
+Jobs have no terminal or input. Ctrl-C, or ending the client with a timeout, stops
+the job. The client overwrites its upload after the run.
 
-Create or update the manually triggered Shell Script event `fleetrun` in the
-General category. Use [fleet-worker.py](fleet-worker.py) verbatim as the
-script source and turn off log timestamps. Set the targets to the Linux
-builders group and the MacBook Pro server, with the `fewest_jobs` selection
-algorithm. Set the job limit to five with weight one, the queue limit to
-20 with a one-hour wait, and the execution limit to one hour. The existing
-server and group limits govern admission alongside CI. The worker script
-also checks the Mac hostname before creating a workspace or executing a
-command. Run the client tests with `python3 .github/tools/xyops/test-fleet.py`.
+### Install and update
+
+The client needs Python 3.9 or later and the bridge's run-and-stop key. The client
+and the event's script depend on each other, so update both together:
+
+1. `install -m 755 .github/tools/xyops/fleet ~/.local/bin/fleet`
+2. Paste [fleet-worker.py](fleet-worker.py) into the script of the xyOps event
+   `fleetrun`, a manual Shell Script event with log timestamps off.
+
+The event targets K3XJYYYX7H, the Linux builders group and the MacBook Pro, with
+the algorithm `prefer_first_natural`. Its limits match those in `fleet`. The worker
+script also refuses Macs that it does not know. Run the tests with
+`python3 .github/tools/xyops/test-fleet.py`.

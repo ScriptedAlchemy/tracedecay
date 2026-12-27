@@ -1,28 +1,37 @@
 #!/usr/bin/env python3
-"""Focused fleet tests with local Git repositories and a fake xyOps conductor."""
+"""Fleet tests: the real client and worker code, local Git repositories and a fake xyOps conductor."""
 
+from argparse import Namespace
 from contextlib import chdir, redirect_stderr
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, main
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import base64
+import importlib.machinery
+import importlib.util
 import json
 import os
-import runpy
 import subprocess
-
-FLEET = runpy.run_path(str(Path(__file__).with_name("fleet")))
-Snapshot = FLEET["Snapshot"]
-FleetError = FLEET["FleetError"]
-MAC = FLEET["MAC"]
+import sys
 
 
-def git(cwd, *args, stdin=None):
-    return subprocess.run(
-        ["git", "-C", str(cwd), *args], stdin=stdin, check=True, stdout=subprocess.PIPE,
-    ).stdout
+def load(name, file):
+    loader = importlib.machinery.SourceFileLoader(name, str(Path(__file__).with_name(file)))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
+
+
+sys.dont_write_bytecode = True
+fleet = load("fleet", "fleet")
+worker = load("fleet_worker", "fleet-worker.py")
+OPTIONS = Namespace(timeout=60, setup="auto", clean=False)
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, stdout=subprocess.PIPE).stdout
 
 
 class FleetTests(TestCase):
@@ -41,87 +50,235 @@ class FleetTests(TestCase):
         (self.src / "deleted").write_text("remove me\n")
         git(self.src, "add", ".")
         git(self.src, "commit", "-qm", "unpublished fixture")
-        self.scratch = self.root / "scratch"
-        self.scratch.mkdir()
 
-    def test_pack_transfers_the_checkout_and_reuses_objects(self):
+        # The worker's own folders, an install that only counts, and no toolchain downloads.
+        self.installs = self.root / "installs"
+        self.installs.touch()
+        for name, value in {
+            "ROOT": self.root / "fleet", "WORKSPACES": self.root / "fleet" / "workspaces", "MIN_FREE": 0,
+            "toolchain": lambda *_: None,
+            "JS_SETUPS": {"pnpm-lock.yaml": f"echo run >> {self.installs}; test ! -e fail && "
+                                            "mkdir -p node_modules && cp pnpm-lock.yaml node_modules/lock"},
+        }.items():
+            patcher = patch.object(worker, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.sent = []
+
+    def snapshot(self, allow_secrets=False):
+        scratch = TemporaryDirectory(dir=self.root)
+        self.addCleanup(scratch.cleanup)
+        with chdir(self.src):
+            return fleet.Snapshot(scratch.name, allow_secrets)
+
+    def run_fleet(self, script="true", *, argv=None, setup="auto", clean=False):
+        """Run one job as the worker does, with the pack handed over directly. Return its exit code and log."""
+        snapshot = self.snapshot()
+        manifest = {key: getattr(snapshot, key) for key in ("repo", "head", "base", "index", "tree", "format", "cwd")}
+        manifest.update(argv=argv or ["sh", "-c", script], nonce="0" * 32, setup=setup, clean=clean)
+
+        def receive(_manifest, snapshots, src, env, job_dir):
+            pack = Path(job_dir) / "pack"
+            pack.write_bytes(snapshot.pack(worker.known_objects(snapshots, src, env)))
+            self.sent.append(pack.stat().st_size)
+            with pack.open("rb") as data:
+                worker.git(src, env, "index-pack", "--stdin", stdin=data, capture=True)
+
+        log = self.root / "log"
+        job = TemporaryDirectory(dir=self.root)
+        self.addCleanup(job.cleanup)
+        with log.open("w") as output, chdir(job.name), patch.object(sys, "stdout", output), \
+                patch.object(worker, "receive_pack", receive), \
+                patch.object(worker, "load_manifest", lambda: (manifest, "linux", "x64", "ubuntu-main")):
+            code = worker.execute()
+        return code, log.read_text()
+
+    def workspaces(self):
+        return [path / "src" for path in sorted(worker.WORKSPACES.iterdir())]
+
+    def test_worker_gets_the_exact_checkout(self):
         (self.src / "tracked").write_text("staged\n")
         git(self.src, "add", "tracked")
         (self.src / "tracked").write_text("working\n")
-        (self.src / "deleted").unlink()
+        (self.src / "deleted").rename(self.src / "renamed")
+        (self.src / "renamed").chmod(0o755)
         (self.src / "untracked ' file").write_text("untracked\n")
         (self.src / ".env").write_text("ignored\n")
         git(self.src, "add", "-f", ".env")
         (self.src / "node_modules").mkdir()
         (self.src / "node_modules" / "cache").write_text("ignored\n")
         os.symlink("tracked", self.src / "link")
-        before = (self.src / ".git" / "index").read_bytes()
-        with chdir(self.src):
-            snapshot = Snapshot(self.scratch, False)
-        self.assertEqual(before, (self.src / ".git" / "index").read_bytes())
-        pack = self.root / "initial.pack"
-        cold = snapshot.pack(pack, set())
-        remote = self.root / "worker"
-        remote.mkdir()
-        git(remote, "init", "-q")
-        with pack.open("rb") as stream:
-            git(remote, "index-pack", "--stdin", stdin=stream)
-        self.assertEqual(git(remote, "show", snapshot.head + ":tracked"), b"committed\n")
-        self.assertEqual(git(remote, "show", snapshot.index + ":tracked"), b"staged\n")
-        self.assertEqual(git(remote, "show", snapshot.tree + ":tracked"), b"working\n")
-        self.assertEqual(git(remote, "show", snapshot.tree + ":untracked ' file"), b"untracked\n")
-        self.assertEqual(git(remote, "show", snapshot.tree + ":link"), b"tracked")
-        self.assertEqual(git(remote, "ls-tree", "--name-only", snapshot.tree).splitlines(),
-                         [b".gitignore", b"link", b"tracked", b"untracked ' file"])
+        index = (self.src / ".git" / "index").read_bytes()
+        self.assertEqual(self.run_fleet()[0], 0)
+        self.assertEqual(index, (self.src / ".git" / "index").read_bytes())
+        copy, = self.workspaces()
+        self.assertEqual({path.name for path in copy.iterdir()},
+                         {".git", ".gitignore", "tracked", "renamed", "untracked ' file", "link"})
+        self.assertEqual((copy / "tracked").read_text(), "working\n")
+        self.assertTrue(os.access(copy / "renamed", os.X_OK))
+        self.assertEqual(os.readlink(copy / "link"), "tracked")
+        self.assertEqual(git(copy, "rev-parse", "HEAD"), git(self.src, "rev-parse", "HEAD"))
+        self.assertEqual(git(copy, "show", ":tracked"), b"staged\n")
+        self.assertNotIn(b".env", git(copy, "status", "--short"))
 
-        cached = set(git(remote, "cat-file", "--batch-all-objects",
-                         "--batch-check=%(objectname)").splitlines())
-        self.assertEqual(snapshot.pack(self.root / "warm.pack", cached), 32)
-        self.assertGreater(cold, 32)
-        with pack.open("rb") as stream:
-            self.assertNotIn(b"ignored", stream.read())
+    def test_reused_workspace_drops_stale_files_and_keeps_ignored_and_unchanged_ones(self):
+        self.run_fleet("mkdir node_modules; touch node_modules/warm stale; echo broken > tracked; "
+                       "rm deleted; git add -A; git checkout -qb other; touch .git/index.lock")
+        copy, = self.workspaces()
+        os.utime(copy / ".gitignore", (1, 1))
+        self.run_fleet()  # Adopts the changed time.
+        before = (copy / ".gitignore").stat().st_mtime_ns
+        (self.src / "deleted").unlink()
+        (self.src / "new").touch()
+        self.assertEqual(self.run_fleet()[0], 0)
+        self.assertEqual({path.name for path in copy.iterdir()},
+                         {".git", ".gitignore", "tracked", "new", "node_modules"})
+        self.assertTrue((copy / "node_modules" / "warm").exists())
+        self.assertEqual((copy / "tracked").read_text(), "committed\n")
+        self.assertEqual((copy / ".gitignore").stat().st_mtime_ns, before)
 
-    def test_refuses_suspicious_untracked_names_and_key_material(self):
+    def test_only_missing_objects_travel_and_new_workspaces_share_packs(self):
+        (self.src / "large").write_bytes(os.urandom(100_000))
+        self.run_fleet()
+        self.run_fleet()
+        repo = self.snapshot().repo
+        with worker.workspace(repo, False):  # Another job holds the first workspace.
+            self.run_fleet()
+        self.assertEqual(len(self.workspaces()), 2)
+        self.assertGreater(self.sent[0], 100_000)
+        self.assertLess(max(self.sent[1:]), 1000)
+
+    def test_tree_mismatch_stops_before_the_command(self):
+        original = worker.git
+
+        def tampering(src, env, *args, **kwargs):
+            result = original(src, env, *args, **kwargs)
+            if args[0] == "clean":
+                (src / "tracked").write_text("tampered\n")
+            return result
+
+        with patch.object(worker, "git", tampering), self.assertRaisesRegex(worker.WorkerError, "differs.*tracked"):
+            self.run_fleet(f"touch {self.root}/ran")
+        self.assertFalse((self.root / "ran").exists())
+
+    def test_checkout_that_keeps_changing_is_refused_and_one_change_is_retried(self):
+        original = fleet.Snapshot.capture
+        changes = []
+
+        def changing(limit):
+            def capture(snapshot):
+                original(snapshot)
+                if len(changes) < limit:
+                    changes.append(1)
+                    (self.src / "tracked").write_text(f"change {len(changes)}\n")
+            return capture
+
+        with patch.object(fleet.Snapshot, "capture", changing(1)):
+            snapshot = self.snapshot()
+        self.assertEqual(snapshot.git("show", snapshot.tree + ":tracked"), b"change 1\n")
+        with patch.object(fleet.Snapshot, "capture", changing(9)), \
+                self.assertRaisesRegex(fleet.FleetError, "keeps changing"):
+            self.snapshot()
+
+    def test_command_starts_as_in_a_terminal(self):
+        (self.src / "no-shebang").write_text('printf "%s|" "$@"\n')
+        (self.src / "no-shebang").chmod(0o755)
+        self.assertEqual(self.run_fleet(argv=["./no-shebang", "a b", "$HOME"])[0], 0)
+        self.assertEqual(self.run_fleet(argv=["missing-command"])[0], 127)
+        self.assertEqual(self.run_fleet(argv=["./tracked"])[0], 126)
+        self.assertEqual(self.run_fleet("kill -TERM $$")[0], 143)
+
+    def test_setup_runs_only_when_its_inputs_change(self):
+        def installs():
+            return len(self.installs.read_text().splitlines())
+
+        (self.src / "pnpm-lock.yaml").write_text("one\n")
+        code, log = self.run_fleet("exit 3")
+        self.assertEqual((code, installs()), (3, 1))
+        self.assertNotIn("--clean", log)
+        (self.src / "tracked").write_text("source change\n")
+        code, log = self.run_fleet("exit 3")
+        self.assertEqual((code, installs()), (3, 1))
+        self.assertIn("--clean", log)
+        (self.src / "pnpm-lock.yaml").write_text("two\n")
+        self.run_fleet(setup="skip")
+        self.assertEqual(installs(), 1)
+        self.assertEqual(self.run_fleet("grep two node_modules/lock")[0], 0)
+        self.assertEqual(installs(), 2)
+        self.run_fleet(setup="force")
+        self.assertEqual(installs(), 3)
+        self.run_fleet("test -e node_modules/lock", clean=True)
+        self.assertEqual((installs(), len(self.workspaces())), (4, 1))
+        (self.src / ".fleet-setup").write_text("touch node_modules/custom\n")
+        self.assertEqual(self.run_fleet("test -e node_modules/custom")[0], 0)
+        self.assertEqual(installs(), 4)
+
+    def test_failed_or_interrupted_setup_runs_again(self):
+        (self.src / "pnpm-lock.yaml").write_text("one\n")
+        (self.src / "fail").touch()
+        with self.assertRaisesRegex(worker.WorkerError, "install locally first"):
+            self.run_fleet(f"touch {self.root}/ran")
+        (self.src / "fail").unlink()
+        original = worker.run
+
+        def interrupted(args, env, **kwargs):
+            if args[0] == "sh":
+                raise worker.Stopped
+            return original(args, env, **kwargs)
+
+        with patch.object(worker, "run", interrupted), self.assertRaises(worker.Stopped):
+            self.run_fleet()
+        self.assertFalse((self.root / "ran").exists())
+        self.assertEqual(self.run_fleet("test -e node_modules/lock")[0], 0)
+
+    def test_setup_must_not_edit_the_checkout(self):
+        (self.src / ".fleet-setup").write_text("echo changed >> tracked\n")
+        with self.assertRaisesRegex(worker.WorkerError, "setup changed files.*tracked"):
+            self.run_fleet(f"touch {self.root}/ran")
+        self.assertFalse((self.root / "ran").exists())
+
+    def test_clones_share_workspaces(self):
+        names = set()
+        for url in ("https://github.com/Owner/Name.git", "git@github.com:owner/name", "https://github.com/other/name"):
+            git(self.src, "remote", "add", "origin", url)
+            names.add(fleet.repository(self.src))
+            git(self.src, "remote", "remove", "origin")
+        self.assertEqual(len(names), 2)
+
+    def test_refuses_suspicious_new_names_and_key_material(self):
         (self.src / "credentials.json").write_text("{}")
         (self.src / "ordinary.txt").write_text("-----BEGIN OPENSSH PRIVATE KEY-----")
         (self.src / "staged.txt").write_text("-----BEGIN OPENSSH PRIVATE KEY-----")
         git(self.src, "add", "staged.txt")
         (self.src / "staged.txt").write_text("innocuous working copy")
-        with chdir(self.src), self.assertRaisesRegex(FleetError, "credentials.json.*ordinary.txt.*staged.txt"):
-            Snapshot(self.scratch, False)
-        approved = self.root / "approved"
-        approved.mkdir()
-        with chdir(self.src), redirect_stderr(StringIO()) as warning:
-            Snapshot(approved, True)
+        with self.assertRaisesRegex(fleet.FleetError, "credentials.json.*ordinary.txt.*staged.txt"):
+            self.snapshot()
+        with redirect_stderr(StringIO()) as warning:
+            self.snapshot(allow_secrets=True)
         self.assertIn("ordinary.txt", warning.getvalue())
 
-    def test_targets_restrict_macs_and_send_all_eligible_groups_to_scheduler(self):
+    def test_targets_prefer_the_idle_mac_and_leave_out_other_machines(self):
         workers = {
             "linux-id": {"hostname": "ubuntu-main", "groups": ["linux"]},
-            MAC: {"title": "MacBook Pro", "groups": ["mac"]},
-            "protected": {"title": "K3XJYYYX7H", "groups": ["mac"]},
+            fleet.MACBOOK: {"title": "MacBook Pro", "groups": ["mac"]},
             "windows-id": {"title": "MINI", "groups": ["windows"]},
         }
-        targets = FLEET["targets"]
-        self.assertEqual(targets("any", workers), ["linux", MAC])
-        self.assertEqual(targets("linux", workers), ["linux"])
-        self.assertEqual(targets("mac", workers), [MAC])
-        self.assertEqual(targets("UBUNTU-MAIN", workers), ["linux-id"])
-        self.assertEqual(targets("MacBook Pro", workers), [MAC])
-        for selector in ("K3XJYYYX7H", "windows", "MINI", "unknown"):
-            with self.assertRaises(FleetError):
-                targets(selector, workers)
+        self.assertEqual(fleet.targets("any", workers), [fleet.K3X, "linux", fleet.MACBOOK])
+        self.assertEqual(fleet.targets("mac", workers), [fleet.K3X, fleet.MACBOOK])
+        self.assertEqual(fleet.targets("UBUNTU-MAIN", workers), ["linux-id"])
+        for selector in ("K3XJYYYX7H", "windows", "MINI", "unknown"):  # K3X is offline here.
+            with self.assertRaises(fleet.FleetError):
+                fleet.targets(selector, workers)
+        workers[fleet.K3X] = {"title": "K3XJYYYX7H", "groups": ["mac"]}
+        self.assertEqual(fleet.targets("k3xjyyyx7h", workers), [fleet.K3X])
 
     def test_stream_interrupt_aborts_only_its_job(self):
-        with chdir(self.src):
-            snapshot = Snapshot(self.scratch, False)
         api = Mock()
         api.upload.side_effect = lambda name: f"/files/user/key/{name}"
         api.call.return_value = {"id": "job1"}
         api.events.side_effect = KeyboardInterrupt
         with redirect_stderr(StringIO()):
-            result = FLEET["remote_run"](api, ["linux"], {}, snapshot, ["echo", "$(pwd)"],
-                                         self.scratch, 60)
+            result = fleet.remote_run(api, ["linux"], {}, self.snapshot(), ["echo", "$(pwd)"], OPTIONS)
         self.assertEqual(result, 130)
         start = api.call.call_args_list[0].args
         self.assertEqual(start[0], "run_event")
