@@ -65,8 +65,9 @@ fleet --on K3XJYYYX7H -- sh -c 'pnpm build && pnpm test'
 | `--clean` | Use an empty workspace |
 | `--allow-secrets` | Send new files that look like secrets |
 
-**Machines.** `any` tries K3XJYYYX7H, then ubuntu-main, then the MacBook Pro. `mac`
-tries K3XJYYYX7H, then the MacBook Pro, which also runs CI jobs. A machine that is
+**Machines.** `any` tries ubuntu-main, then the MacBook Pro, which also runs CI jobs.
+`mac` tries K3XJYYYX7H, then the MacBook Pro. K3XJYYYX7H is a work laptop, and jobs
+there can read its owner's logins, so it only takes runs that ask for a Mac or name it. A machine that is
 offline or full is skipped, and the job waits up to an hour if none is free. At
 most 8 fleet jobs run and 50 wait. K3XJYYYX7H takes no CI jobs. It must not start
 headless browsers, so Playwright and Puppeteer find none there. Use `--on linux`
