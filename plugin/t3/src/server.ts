@@ -111,6 +111,11 @@ type Progress = {
 };
 const workers = new Map<string, Progress>();
 
+// Older hosts ignore the checkout hint and still return the same thread IDs.
+function rosterPage(afterThreadId?: ThreadId) {
+  return { limit: 64, checkouts: false, ...(afterThreadId && { afterThreadId }) };
+}
+
 function bounded(thread: ThreadSummary) {
   const actors = [...thread.actors];
   const operations = [...thread.operations];
@@ -374,11 +379,11 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       const savedRows = readable ? yield* savedThreads() : [];
       if (resumed === undefined) for (const { id } of savedRows) members.set(id, 'removed');
       // A thread that departed after the first attempt began has a change event behind its cursor.
-      let batch = yield* context.worktrees({ limit: 64, checkouts: false, ...(resumed && { afterThreadId: resumed as ThreadId }) });
+      let batch = yield* context.worktrees(rosterPage(resumed as ThreadId | undefined));
       while (true) {
         for (const row of batch.items) if (!row.archived) present.push(row.threadId);
         if (batch.complete) break;
-        batch = yield* context.worktrees({ limit: 64, checkouts: false, afterThreadId: batch.nextThreadId! });
+        batch = yield* context.worktrees(rosterPage(batch.nextThreadId));
       }
       for (const id of present) members.delete(id);
       // Threads without a row are new. Among the others, the one that changed last is the likeliest to run.
@@ -669,7 +674,7 @@ const confirmThreads = Effect.fn('TraceDecay.confirmThreads')(function* (
   const last = ids.reduce((a, b) => a > b ? a : b, '');
   let afterThreadId = after as ThreadId | undefined;
   while (sought.size > 0) {
-    const page = yield* worktrees({ limit: 64, checkouts: false, ...(afterThreadId && { afterThreadId }) }).pipe(
+    const page = yield* worktrees(rosterPage(afterThreadId)).pipe(
       Effect.mapError(() => new FeatureProjectStorageError({ reason: 'unavailable' })));
     for (const { threadId, archived } of page.items) if (sought.delete(threadId) && !archived) present.add(threadId);
     if (page.complete || page.nextThreadId === undefined || page.nextThreadId >= last) break;

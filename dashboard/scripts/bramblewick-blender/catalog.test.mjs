@@ -156,7 +156,7 @@ test('export and verify editable rabbit parts, including a nested mesh isolated 
   assert.equal(visible.parts.some(part => part.id === signal.id), false);
   const ears = visible.parts.find(part => part.name === 'ears');
   assert.equal(ears.parent, 'head');
-  const tip = visible.parts.find(part => part.id === '0/1/1/0/0');
+  const tip = visible.parts.find(part => part.name === 'ear-shell-left');
   assert.equal(tip.parent, 'ear');
   assert.match(tip.color, /^[a-f0-9]{6}$/);
 
