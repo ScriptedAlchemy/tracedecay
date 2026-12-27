@@ -512,6 +512,32 @@ export interface Operation {
   readonly target?: { readonly path: string; readonly checkoutId: string; readonly at: string };
 }
 
+const navigationNotices = {
+  'failed': 'T3 could not open this item. Try again.',
+  'permission-denied': 'You do not have permission to open this item.',
+  'scope-mismatch': 'This item belongs to a different workspace.',
+  'source-changed': 'The file has changed. Refresh the source and try again.',
+  'stale-observation': 'This information is out of date. Refresh it and try again.',
+  'unavailable': 'This item is no longer available.',
+  'inactive': 'Navigation was interrupted. Check your connection and try again.',
+} as const;
+
+export class NavigationRefusal extends Error {
+  readonly reason: keyof typeof navigationNotices;
+
+  constructor(reason: keyof typeof navigationNotices) {
+    super(navigationNotices[reason]);
+    this.reason = reason;
+  }
+}
+
+/** Only known refusals are safe to show. Host exceptions can name private files and threads. */
+export function navigationNotice(error: unknown, fallback: string) {
+  if (error instanceof DOMException && error.name === 'AbortError') return undefined;
+  return error instanceof NavigationRefusal && Object.hasOwn(navigationNotices, error.reason)
+    ? navigationNotices[error.reason] : fallback;
+}
+
 export interface RequestOwner {
   readonly environmentId: string;
   readonly projectId: string;
