@@ -211,7 +211,11 @@ and the T3 companion. It compares all versions before publishing any, skips a
 version that already has the same bytes, and stops if one has other bytes, if a
 package name does not exist yet, or if a newer version already holds the tag. It
 checks each tag again right before publishing, because another release can finish
-meanwhile. If npm fails part way, repeat the workflow:
+meanwhile. npm can accept a package and show it more than ten minutes later. The
+script waits up to 30 minutes for each package and publishes the main package
+only once the registry shows the exact bytes of every platform package. A rerun
+that starts earlier waits for the accepted version instead of failing.
+If npm fails part way, repeat the workflow:
 
 ```sh
 gh workflow run npm-release.yml --ref master -f release_tag=vX.Y.Z-beta.N
