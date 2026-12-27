@@ -3,7 +3,7 @@
 
 The server keeps the rules that matter here: the lookup by tag and anonymous
 readers never see drafts, an interrupted upload leaves a `starter` asset that
-holds its name, and a public release is immutable.
+holds its name, and a public release is immutable unless a test turns that off.
 """
 
 from __future__ import annotations
@@ -66,6 +66,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if match := re.fullmatch(r"/git/tags/(.+)", path):
             return self.reply(200, {"object": {"type": "commit", "sha": github.annotated[match[1]]}})
         visible = [release for release in github.releases if writer or not release["draft"]]
+        if path == "/releases/latest":
+            return self.reply(200, {"tag_name": github.latest}) if github.latest else self.reply(404)
         if path == "/releases":
             size, page = int(query["per_page"]), int(query["page"])
             return self.reply(200, visible[(page - 1) * size:page * size])
@@ -73,7 +75,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for release in github.releases:
                 for asset in release["assets"]:
                     if asset["id"] == int(match[1]):
-                        if not release["draft"]:
+                        if github.immutable and not release["draft"]:
                             return self.reply(422, {"message": "Cannot delete asset from an immutable release"})
                         release["assets"].remove(asset)
                         return self.reply(204)
@@ -86,7 +88,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.upload(release, query["name"], body)
         if self.command == "PATCH":
             changes = json.loads(body)
-            github.latest = TAG if changes.pop("make_latest") == "true" else github.latest
+            github.latest = release["tag_name"] if changes.pop("make_latest") == "true" else github.latest
             release.update(changes, immutable=not changes["draft"])
         return self.reply(200, release)
 
@@ -94,7 +96,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def upload(self, release: dict[str, Any], name: str, body: bytes) -> None:
         github = self.server
-        if not release["draft"]:
+        if github.immutable and not release["draft"]:
             return self.reply(422, {"message": "Cannot upload assets to an immutable release"})
         if any(asset["name"] == name for asset in release["assets"]):
             return self.reply(422, {"errors": [{"code": "already_exists"}]})
@@ -118,6 +120,7 @@ class FakeGitHub(http.server.ThreadingHTTPServer):
         self.annotated: dict[str, str] = {}
         self.writes: list[str] = []
         self.latest: str | None = None
+        self.immutable = True
         self.uploads = 0
         self.interrupt_upload = 0
         self.corrupt: str | None = None
@@ -343,6 +346,56 @@ class ReleaseDraftTests(unittest.TestCase):
             result = self.script(command, "--files", *files, profile="stable")
             self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.github.latest, TAG)
+
+    def test_older_stable_retry_leaves_latest_alone(self) -> None:
+        for latest, expected in (("v9.10.0", "v9.10.0"), ("v9.8.6", "v9.8.7")):
+            with self.subTest(latest=latest):
+                self.github.releases.clear()
+                self.github.latest = latest
+                self.github.create_release("v9.8.7", prerelease=False)
+                files = self.assemble(latest)
+                for command in ("upload", "publish"):
+                    result = self.script(command, "--tag", "v9.8.7", "--files", *files, profile="stable")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.github.latest, expected)
+
+    def test_companion_record_is_added_once_after_publication(self) -> None:
+        self.github.create_release()
+        files = self.assemble("first")
+        record = self.root / "t3-companion.json"
+        record.write_text("first record")
+        attach = lambda path=record: self.script("attach", "--files", str(path))
+        self.assert_refused(attach(), "still a draft")
+        self.finish(files)
+        self.github.immutable = False
+        self.assert_refused(attach(Path(files[0])), "attach adds only t3-companion.json")
+        self.assert_public(files)
+
+        self.github.interrupt_upload = self.github.uploads + 1
+        self.assert_refused(attach(), "(502)")
+        self.assertEqual(attach().returncode, 0)
+        self.assert_public([*files, str(record)])
+        self.github.writes.clear()
+        self.assertEqual(attach().returncode, 0)
+        # A repeated standalone release accepts the record but still no other file.
+        self.assertEqual(self.plan()[0], [])
+        self.finish(files)
+        record.write_text("other record")
+        self.assert_refused(attach(), "already has a different t3-companion.json")
+        self.assertEqual(self.github.writes, [])
+        self.github.releases[0]["assets"].append(
+            {"id": 5, "name": "other.zip", "size": 1, "state": "uploaded", "digest": "sha256:0"})
+        self.assert_refused(self.script("publish", "--files", *files), "differs from the verified files: other.zip")
+        with self.assertRaisesRegex(RuntimeError, "unexpected existing release assets: other.zip"):
+            self.plan()
+
+    def test_companion_record_in_a_draft_is_unexpected(self) -> None:
+        release = self.github.create_release()
+        release["assets"].append(
+            {"id": 5, "name": "t3-companion.json", "size": 1, "state": "uploaded", "digest": "sha256:0"})
+        with self.assertRaisesRegex(RuntimeError, "unexpected existing release assets: t3-companion.json"):
+            self.plan()
+        self.assert_refused(self.script("upload", "--files", *self.assemble("first")), "unexpected files: t3-companion.json")
 
 
 if __name__ == "__main__":

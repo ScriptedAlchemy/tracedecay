@@ -38,7 +38,7 @@ async function describe(file) {
   return { file, name, needs, version, id: `${name}@${version}`, tag: distTag(version), integrity: integrityOf(await readFile(file)) };
 }
 
-async function registryDocument(registry, name) {
+export async function registryDocument(registry, name) {
   const response = await fetch(new URL(name.replace('/', '%2f'), registry),
     { headers: { accept: 'application/json', 'cache-control': 'no-cache' }, signal: AbortSignal.timeout(60_000) });
   if (response.status === 404) return undefined;
@@ -76,8 +76,16 @@ async function upload(cli, registry, item) {
       ?? 'see docs/RELEASE-AUTOMATION.md'}. An unused trusted publisher expires after two days.`);
 }
 
+// These packages counted 42 to 44 before they took the application's version.
+// Their first stable 1.x release replaces that `latest`, which ends the exception.
+const oldCounter = { tagged: '44.0.0', names: new Set(['darwin-arm64', 'linux-x64-glibc', 'win32-x64']
+  .map(target => `@tracedecay/t3-companion-${target}`)) };
+const replacesOldCounter = ({ name, tag, tagged, version }) => tag === 'latest' && tagged === oldCounter.tagged
+  && oldCounter.names.has(name) && /^1\.\d+\.\d+$/.test(version);
+
 function refuseSuperseded(items, semver) {
-  const superseded = items.find(item => item.state === 'absent' && item.tagged && semver.gt(item.tagged, item.version));
+  const superseded = items.find(item => item.state === 'absent' && item.tagged && semver.gt(item.tagged, item.version)
+    && !replacesOldCounter(item));
   if (superseded)
     throw new Error(`${superseded.name}@${superseded.tag} is already ${superseded.tagged}. `
       + `Publishing ${superseded.version} would move it back.`);

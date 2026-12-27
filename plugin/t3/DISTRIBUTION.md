@@ -386,8 +386,8 @@ apart. This runtime host is not the full T3 server. The jobs do not start that
 server, connect a client to it or start a Desktop app. They read no published
 package and upgrade no earlier release.
 
-**T3 companion release** reads the jobs of the chosen run's latest attempt and
-refuses the candidate unless all three offline jobs succeeded there. A successful run
+**T3 companion release** uses the newest attempt that still has all four packages
+and refuses it unless assembly and all three offline jobs succeeded there. A run
 from before those jobs existed is refused. `stage` and `verify-hosted` cannot
 see Actions jobs, so check them yourself before staging a candidate by hand:
 
@@ -457,15 +457,25 @@ approving the release. Track coverage separately for each advertised desktop
 and browser environment.
 
 After verification, record the exact manifest URL beside the reviewed SHA-256
-in the host's own pin configuration. Take the SHA-256 from the reviewed pin
-file below, never from the origin that serves the assets.
+in the host's own pin configuration. Take the SHA-256 from the release's
+`t3-companion.json` below, never from the origin that serves the assets.
 
 ## Publish a release
 
-[`companion-pins.json`](companion-pins.json) lists every release, oldest first.
-Each entry names the release ID, the TraceDecay commit, the companion SHA-256
-and the npm integrity of each package. An entry on `master` authorizes those
-bytes and no others. The registry is not a source of pins.
+Merging the release PR publishes the companion. Nobody records hashes or starts a
+workflow. Each GitHub release whose companion is on npm has a
+`t3-companion.json`, which names the release ID, the TraceDecay commit, the
+companion SHA-256 and the npm integrity of each package:
+
+```sh
+gh release download v1.0.0-beta.N --repo ScriptedAlchemy/tracedecay --pattern t3-companion.json
+```
+
+The file is added last, after the packages passed the rehearsal from npm, and is
+never replaced. T3's plugin catalog reads it from public releases. Releases up to
+`v1.0.0-beta.152` have none. For those, and to find the release that an upgrade
+starts from, `node scripts/companion-publication.mjs previous <next-tag>` rebuilds
+the same record from npm and verifies who published every package.
 
 The companion has the same version as the standalone app. Release Please sets
 it, also in `releaseId` in `src/schema.ts`, so nobody edits it by hand. Release
@@ -484,42 +494,48 @@ only its own target's files. npm never lets a published version change and
 records which workflow run built it. Packing the same candidate again with the
 same npm gives the same bytes. If they differ, publication stops.
 
-1. Merge the release PR. Release Please creates the tag.
-2. Dispatch **TraceDecay T3 remotes** on that tag. Wait for all four
-   producers, the Linux tests, three offline installs and the assembly. This
-   uploads Actions artifacts, which anyone signed in to GitHub can download.
-   A run reuses an engine that an earlier run compiled from the same inputs.
-   `provenance.json` names the commit that compiled it as `engineRevision`.
-3. Dispatch **T3 companion release** with the tagged commit, the run ID and
-   `mode: dry-run`. It requires all three offline jobs in that run, merges the four
-   targets, checks every Node and Electron receipt, packs the npm packages and
-   rehearses them on each target. It publishes nothing. The run summary shows
-   the pin entry.
-4. Commit that entry to the end of `companion-pins.json` on `master` through a
-   reviewed pull request. It cannot be part of the tagged commit, because it
-   holds the hashes of what that commit builds. The file is public from then on.
-5. Dispatch the workflow again with the same commit and run ID and
-   `mode: publish`. It repeats the dry run, then publishes the packages and
-   their provenance. Both are permanent. The last job repeats the rehearsal
-   from the registry and verifies the provenance.
+1. Release Please tags the merged release PR. It starts the standalone release and
+   **TraceDecay T3 remotes** on that tag.
+2. The remotes run builds and qualifies all four targets, runs the Linux tests and
+   three offline installs, and assembles the result. It uploads Actions artifacts,
+   which anyone signed in to GitHub can download. A run reuses an engine that an
+   earlier run compiled from the same inputs. `provenance.json` names the commit
+   that compiled it as `engineRevision`.
+3. The standalone release and the remotes each start **T3 companion release** when
+   they finish. It stops with a notice until the GitHub release is public and a
+   remotes run of the tagged commit has qualified, so the later one continues.
+4. It merges the four targets, checks every Node and Electron receipt and packs the
+   npm packages. It compares them with npm, then rehearses installation, upgrade
+   from the previous published companion, offline restart and rollback on each
+   target.
+5. It publishes those same files through npm trusted publishing, which adds their
+   provenance. Both are permanent.
+6. It downloads the packages from npm, verifies their provenance and repeats the
+   rehearsal. Then it adds `t3-companion.json` to the GitHub release.
 
-Before step 3, have an npm owner [register each missing package name](../../docs/RELEASE-AUTOMATION.md#first-npm-publication-owner).
-The dry run checks that the names exist. It cannot verify the trusted publisher.
-Connect each new package to GitHub OIDC in the two days before step 5, since
-an unused trusted publisher expires. Add required reviewers to the
-`t3-companion-release` environment, which GitHub otherwise creates without protection.
+An npm owner must [register each package name](../../docs/RELEASE-AUTOMATION.md#first-npm-publication-owner)
+before its first release and connect it to GitHub OIDC in the two days before,
+since an unused trusted publisher expires. Step 4 stops if a name is missing. It
+cannot verify the trusted publisher.
 
-A rerun is safe. It publishes the packages that are missing and skips those that
-already have these bytes. It stops before publishing anything if one version
-holds other bytes. Only the commit that the version's tag names can be packed,
-so changed bytes always need a new release. The Actions
-artifacts expire, so publish before the producing run's artifacts do.
+A failed step is safe to repeat with **Re-run failed jobs** or with:
+
+```sh
+gh workflow run t3-companion-release.yml --ref master -f release_tag=vX.Y.Z-beta.N
+```
+
+It publishes the packages that are missing and skips those that already have these
+bytes. The packages name the remotes run they came from, so a partial publication
+is always finished from that run. It stops before publishing anything if one
+version holds other bytes, or if npm already tags a newer version. Only the commit
+that the version's tag names can be packed, so changed bytes always need a new
+release. If the run's artifacts expired in between, ship the next version.
 
 ## Install a published release in T3
 
 T3 installs a companion from a directory or an HTTPS address, always under the
 manifest SHA-256 that you give it. Take `PIN` from `companionSha256` in the
-reviewed entry. Both forms below work with current T3.
+release's `t3-companion.json`. Both forms below work with current T3.
 
 Unpack the package for the T3 server's platform and pass the directory:
 
@@ -549,8 +565,8 @@ to the existing `acquireCompanionArtifact`. The pin already covers every byte.
 
 ## Verify a published release
 
-From a TraceDecay checkout prepared for the matching T3 host, save the reviewed
-entry as `pin.json`.
+From a TraceDecay checkout prepared for the matching T3 host, download the
+release's `t3-companion.json` as `pin.json`.
 
 ```sh
 node plugin/t3/release-candidate.mjs verify-packages pin.json "$OUT/candidate"
@@ -558,8 +574,8 @@ node plugin/t3/distribution.mjs install "$T3_ROOT" "$OUT/installed" "$PIN" "$OUT
 ```
 
 The first command downloads all packages in the pin, checks each against its pin
-before unpacking it, joins them and repeats the candidate review. To check a dry
-run, add the folder that holds its packages. `$OUT/candidate/assets` is also a
+before unpacking it, joins them and repeats the candidate review. To check
+unpublished packages, add the folder that holds them. `$OUT/candidate/assets` is also a
 directory that `t3 plugins feature stage` and T3's CLI archive builder accept.
 
 npm records who built each package. The release workflow checks it with

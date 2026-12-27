@@ -8,7 +8,6 @@ import { promisify } from 'node:util';
 import { integrityOf } from '../../scripts/publish-npm-packages.mjs';
 
 const run = promisify(execFile);
-const pinsFile = join(import.meta.dirname, 'companion-pins.json');
 export const npmRegistry = 'https://registry.npmjs.org/';
 const maxPackageBytes = 256 * 1024 * 1024;
 const downloadTimeoutMs = 10 * 60_000;
@@ -16,18 +15,7 @@ export const npmCli = process.env.TD_NPM_CLI ?? join(dirname(process.execPath), 
   ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
 
 export const advertisedTargets = ['darwin-arm64', 'linux-arm64-glibc', 'linux-x64-glibc', 'win32-x64'];
-// A development build may still have the last published version until Release Please bumps it.
-// Only these immutable manifests predate Linux ARM64.
-const priorReleases = new Map([
-  ['tracedecay-v1.0.0-beta.147', 'e08657f39d9a299c416c7c1c74cc8edd4677d071c5ad57c4fec9ea2f9680df15'],
-  ['tracedecay-v1.0.0-beta.149', '603f943736d5d3df9822e016c792ecb47ebeb0253660f0d837c35da2ce981533'],
-  ['tracedecay-v1.0.0-beta.150', 'd3ad89e86905a3eb5b3416d43fa66005642b0987af5973f03e82843b393c2bb1'],
-  ['tracedecay-v1.0.0-beta.152', '69a632885b0212272557936e1a8cdd36c76addfcdd8c57a1f04ca0044b581d17'],
-]);
-export const releaseTargets = (releaseId, companionSha256) =>
-  priorReleases.has(releaseId) && priorReleases.get(releaseId) === companionSha256
-    ? advertisedTargets.filter(target => target !== 'linux-arm64-glibc') : advertisedTargets;
-const manifestName = 'federation-artifacts.json';
+export const manifestName = 'federation-artifacts.json';
 const installed = 'plugin-artifacts/installed';
 
 // Release Please sets one version for the standalone app and the companion.
@@ -48,43 +36,17 @@ const integrityShape = /^sha512-[A-Za-z0-9+/]{86}==$/;
 const fieldsOf = value => Object.keys(value ?? {}).sort().join();
 export const matches = (value, pattern) => typeof value === 'string' && pattern.test(value);
 
+// A release may predate a target, so its own packages say which targets it has.
+export const pinnedTargets = pin => Object.keys(pin.packages ?? {}).sort();
+
+// The public identity of one release. The release workflow derives it from the
+// packages it tested and attaches it to the GitHub release as t3-companion.json.
 export function checkedPin(pin) {
   if (fieldsOf(pin) !== [...Object.keys(pinShape), 'packages'].sort().join()
     || Object.entries(pinShape).some(([field, pattern]) => !matches(pin[field], pattern))
-    || fieldsOf(pin.packages) !== releaseTargets(pin.releaseId, pin.companionSha256).join()
+    || !pinnedTargets(pin).length || pinnedTargets(pin).some(target => !advertisedTargets.includes(target))
     || Object.values(pin.packages).some(integrity => !matches(integrity, integrityShape)))
-    throw new Error('A companion pin needs exactly a release ID, commit, companion SHA-256 and one npm integrity for each target.');
-  return pin;
-}
-
-// Releases are listed oldest first. The entry before a release is the one its
-// upgrade starts from.
-export function checkedPins(pins) {
-  if (fieldsOf(pins) !== 'format,releases' || pins.format !== 1 || !Array.isArray(pins.releases))
-    throw new Error('Invalid companion pin file.');
-  const seen = new Set();
-  for (const { releaseId } of pins.releases.map(checkedPin)) {
-    if (seen.has(releaseId)) throw new Error(`Companion release IDs must never repeat: ${releaseId}.`);
-    seen.add(releaseId);
-  }
-  return pins;
-}
-
-export const readPins = async () => checkedPins(JSON.parse(await readFile(pinsFile, 'utf8')));
-
-export function selectPin({ releases }, releaseId) {
-  const index = releases.findIndex(pin => pin.releaseId === releaseId);
-  return { pin: releases[index], previous: index < 0 ? releases.at(-1) : releases[index - 1] };
-}
-
-export function requirePinned(pins, built) {
-  const { pin } = selectPin(pins, built.releaseId);
-  if (!pin) throw new Error(`No reviewed pin names ${built.releaseId}. Commit its pin before publishing.`);
-  for (const field of Object.keys(pinShape))
-    if (pin[field] !== built[field]) throw new Error(`The reviewed pin for ${built.releaseId} names a different ${field}.`);
-  for (const target of releaseTargets(built.releaseId, built.companionSha256))
-    if (pin.packages[target] !== built.packages[target])
-      throw new Error(`The reviewed pin for ${built.releaseId} names a different ${target} package.`);
+    throw new Error('A companion pin needs exactly a release ID, commit, companion SHA-256 and one npm integrity for each published target.');
   return pin;
 }
 
@@ -119,7 +81,8 @@ export async function packPackages(directory, output, { releaseId, variants }) {
   return packages;
 }
 
-async function download(url) {
+export async function downloadPackage(registry, releaseId, target) {
+  const url = packageUrl(registry, releaseId, target);
   if (url.protocol !== 'https:' || url.username || url.password)
     throw new Error('Read companion packages from an HTTPS registry without credentials.');
   const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(downloadTimeoutMs) });
@@ -142,11 +105,12 @@ export async function openPackages(pin, source, output) {
   const registry = /^[a-z][a-z0-9+.-]+:\/\//i.test(source) ? source : undefined;
   if (await lstat(output).catch(() => undefined)) throw new Error(`Choose a new directory: ${output}`);
   const stage = await mkdtemp(join(dirname(resolve(output)), '.companion-'));
+  const targets = pinnedTargets(pin);
   try {
     const content = join(stage, 'content');
     await mkdir(join(content, 'assets', installed), { recursive: true });
-    for (const target of releaseTargets(pin.releaseId, pin.companionSha256)) {
-      const bytes = registry ? await download(packageUrl(registry, pin.releaseId, target))
+    for (const target of targets) {
+      const bytes = registry ? await downloadPackage(registry, pin.releaseId, target)
         : await readFile(join(source, packageFile(pin.releaseId, target)));
       if (integrityOf(bytes) !== pin.packages[target])
         throw new Error(`The ${target} companion package differs from its pinned integrity.`);
@@ -157,7 +121,7 @@ export async function openPackages(pin, source, output) {
       await run('tar', ['-xzf', 'package.tgz'], { cwd: directory });
       for (const [name, place] of [[manifestName, 'assets/' + manifestName], ['provenance.json', 'provenance.json']]) {
         const shared = await readFile(join(directory, 'package', name));
-        if (target === advertisedTargets[0]) await writeFile(join(content, place), shared);
+        if (target === targets[0]) await writeFile(join(content, place), shared);
         else if (!shared.equals(await readFile(join(content, place))))
           throw new Error(`The companion packages carry different copies of ${name}.`);
       }
@@ -172,16 +136,14 @@ export async function openPackages(pin, source, output) {
 
 if (import.meta.main) {
   const [command, file, directory, ...rest] = process.argv.slice(2);
-  if (command !== 'compare' || !directory || rest.length)
-    throw new Error('Usage: companion-release.mjs compare <pin.json> <packages-directory>');
-  const built = checkedPin(JSON.parse(await readFile(file, 'utf8')));
-  for (const target of releaseTargets(built.releaseId, built.companionSha256))
-    if (integrityOf(await readFile(join(directory, packageFile(built.releaseId, target)))) !== built.packages[target])
+  if (command !== 'check' || !directory || rest.length)
+    throw new Error('Usage: companion-release.mjs check <pin.json> <packages-directory>');
+  const pin = checkedPin(JSON.parse(await readFile(file, 'utf8')));
+  if (pinnedTargets(pin).join() !== advertisedTargets.join())
+    throw new Error(`A new release needs a package for each of ${advertisedTargets.join(', ')}.`);
+  for (const target of advertisedTargets)
+    if (integrityOf(await readFile(join(directory, packageFile(pin.releaseId, target)))) !== pin.packages[target])
       throw new Error(`The ${target} package differs from its pin.`);
-  const pins = await readPins();
-  const { pin, previous } = selectPin(pins, built.releaseId);
-  if (pin) requirePinned(pins, built);
-  const report = { pinned: pin !== undefined, pin: JSON.stringify(built), previous: previous ? JSON.stringify(previous) : '',
-    packages: releaseTargets(built.releaseId, built.companionSha256).map(target => packageFile(built.releaseId, target)).join(' ') };
-  process.stdout.write(Object.entries(report).map(([key, value]) => `${key}=${value}\n`).join(''));
+  console.log(`pin=${JSON.stringify(pin)}`);
+  console.log(`packages=${advertisedTargets.map(target => packageFile(pin.releaseId, target)).join(' ')}`);
 }

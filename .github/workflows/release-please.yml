@@ -1,6 +1,6 @@
 # Pushes to master propose betas. Dispatch with channel=stable and an exact
-# version to propose a stable release. Both channels stop at a tagged draft.
-# The owner starts publication separately so the Mac build runs as the owner.
+# version to propose a stable release. Merging either release PR creates a tag
+# and a draft, and this workflow then starts everything that publishes them.
 
 name: Release Please
 
@@ -37,6 +37,9 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
       - name: Resolve the release channel
         id: channel
@@ -92,19 +95,6 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
           RELEASE_PR_JSON: ${{ steps.release.outputs.pr }}
         run: scripts/neutralize-release-pr-closing-keywords.sh
-
-      - name: Show how to publish the draft
-        if: steps.release.outputs.release_created == 'true'
-        env:
-          RELEASE_TAG: ${{ steps.release.outputs.tag_name }}
-        run: |
-          workflow=release.yml
-          if [[ "$RELEASE_TAG" == *-* ]]; then workflow=release-beta.yml; fi
-          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/$workflow"
-          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
-          Draft **$RELEASE_TAG** is ready. To publish, sign in as **$GITHUB_REPOSITORY_OWNER**
-          and [run $workflow]($url) on **master** with **release_tag=$RELEASE_TAG**.
-          EOF
 
       - name: Checkout release PR
         if: steps.release.outputs.prs_created == 'true'
@@ -174,3 +164,31 @@ jobs:
         timeout-minutes: 2
         shell: bash
         run: bash .github/actions/setup-bazel/report_disk.sh
+
+  # A later step of the first job may fail after the tag exists, so only its
+  # outputs count. "Re-run failed jobs" repeats this job for the same tag.
+  start-release:
+    name: Start the release of the new tag
+    needs: release-please
+    if: "!cancelled() && needs.release-please.outputs.release_created == 'true'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # The release workflows run on master, where the build caches and the npm
+      # trust are. The remotes run on the tag, so they build its commit.
+      # GitHub starts these runs as github-actions[bot], and their Mac jobs use a
+      # hosted runner. Only runs that the owner starts can use the owner's Mac.
+      - name: Dispatch the standalone release and the T3 remotes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]]
+          workflow=release.yml
+          if [[ "$RELEASE_TAG" == *-* ]]; then workflow=release-beta.yml; fi
+          gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref master -f "release_tag=$RELEASE_TAG"
+          gh workflow run td-remote-t3-bazel.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_TAG"
+          echo "Started $workflow and the T3 remotes for **$RELEASE_TAG**." >> "$GITHUB_STEP_SUMMARY"
