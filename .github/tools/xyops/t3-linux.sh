@@ -27,9 +27,12 @@ fetch_bazelisk() {
 
 if [[ -z ${T3_CLEAN:-} ]]; then
   exec env -i T3_CLEAN=1 HOME="$HOME" USER="$(id -un)" LANG=C.UTF-8 CI=true PATH=/usr/local/bin:/usr/bin:/bin \
-    ref="${ref:-master}" merge="${merge:-}" jobs="${jobs:-24}" JOB_ID="${JOB_ID:-manual}" bash "$0"
+    ref="${ref:-master}" merge="${merge:-}" jobs="${jobs:-24}" JOB_ID="${JOB_ID:-manual}" bash "$0" "$@"
 fi
 set -euo pipefail
+if (($#)); then
+  [[ $# == 2 && $1 == --qualify-only && -r $2 ]] || { echo "Invalid qualification arguments" >&2; exit 2; }
+fi
 [[ $ref =~ ^[A-Za-z0-9._/-]+$ && $ref != -* && $ref != *..* && $jobs =~ ^[1-9][0-9]?$ && $merge =~ ^[A-Za-z0-9._/-]*$ ]] || { echo "Bad ref or jobs"; exit 2; }
 C=$HOME/cache; TOOLS=$HOME/tools
 mkdir -p "$C/engines" "$TOOLS/bin" "$HOME/jobs"
@@ -104,6 +107,42 @@ companion() {
   bash .github/tools/remote-canary/qualify.sh "$d" "$p" "$RUNNER_TEMP/verified"; printf '%s\n' "$p" > "$RUNNER_TEMP/verified/manifest.sha256"
 }
 step package-companion companion
+offline_companion() {
+  local source=$W/offline-source
+  local launcher=${1:-$RUNNER_TEMP/offline.sh}
+  local companion=$RUNNER_TEMP/verified/companion
+  local installed=$RUNNER_TEMP/offline-installed
+  local pin
+  pin=$(tr -d '\r\n' < "$RUNNER_TEMP/verified/manifest.sha256")
+  if [[ -z ${1:-} ]]; then
+    git -C "$G" show refs/heads/master:.github/tools/remote-canary/offline.sh >"$launcher"
+  fi
+
+  # Keep built remotes and the development add-on out of the installation checkout.
+  git worktree add -q --detach "$source" "$GITHUB_SHA"
+  tree t3code "$T3_PIN_SHA" "$source/t3code"
+  cd "$source"
+  export T3_ROOT=$source/t3code GITHUB_WORKSPACE=$source
+  unset TRACEDECAY_ENGINE_ADDON
+  install_td
+  install_t3
+  node plugin/t3/build.mjs "$T3_ROOT" --prepare
+  test ! -e plugin/t3/dist
+  test ! -e bazel-bin
+
+  bash "$launcher" --xyops node plugin/t3/distribution.mjs install "$T3_ROOT" "$installed" "$pin" "$companion"
+  bash "$launcher" --xyops node plugin/t3/qualification.mjs smoke "$installed" "$pin"
+  export TD_CANDIDATE_DISTRIBUTION=$companion TD_CANDIDATE_SHA256=$pin TD_QUALIFY_SHA256=$pin
+  export T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE=$installed/plugin-artifacts
+  xargs bash "$launcher" --xyops bash .github/tools/remote-canary/node-test.sh \
+    < .github/tools/remote-canary/tests/installed-offline.txt
+}
+
+step native-engine-contract bash .github/tools/remote-canary/node-test.sh crates/tracedecay-engine-node/tests/*.cjs
+step install-companion-offline offline_companion "${2:-}"
+if [[ ${1:-} == --qualify-only ]]; then
+  exit 0
+fi
 lens() { (cd t3code && node scripts/t3-api/build.ts --output "$RUNNER_TEMP/t3-api"); cd t3-plugins
   pnpm install --frozen-lockfile --filter t3-plugins --filter @t3tools/plugin-pr-lens...; python3 ../.github/tools/remote-canary/build-pr-lens.py "$RUNNER_TEMP/t3-api"; test -s plugins/pr-lens/dist/web/mf-manifest.json; }
 step pr-lens lens; export T3_PR_LENS_DIST=$W/src/t3-plugins/plugins/pr-lens/dist/web

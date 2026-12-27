@@ -463,8 +463,6 @@ jobs:
         include:
           - target: linux-arm64-glibc
             runner: '"ubuntu-22.04-arm"'
-          - target: linux-x64-glibc
-            runner: '"ubuntu-22.04"'
     env:
       T3_ROOT: ${{ github.workspace }}/t3code
       QUALIFY_TARGET: ${{ matrix.target }}
@@ -476,6 +474,21 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/test-installed-t3-companion
+
+  installed-companion-linux-x64:
+    name: Installed T3 companion without network (linux-x64-glibc)
+    needs: linux-package
+    if: >-
+      ${{ !cancelled() && !(vars.TD_XYOPS_T3_OFFLINE == 'true' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.user.id == github.repository_owner_id &&
+      github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      T3_ROOT: ${{ github.workspace }}/t3code
+      QUALIFY_TARGET: linux-x64-glibc
+    steps: *installed-steps
 
   installed-companion-windows:
     # Preserve the exact check name that release publication verifies.
@@ -492,7 +505,7 @@ jobs:
     # scripts/companion-publication.mjs requires this job by name.
     name: Assemble the qualified T3 release candidate
     if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && github.repository == 'ScriptedAlchemy/tracedecay'
-    needs: [integration, linux-package, linux-arm64-package, windows-package, linux-tests, installed-companion, installed-companion-windows]
+    needs: [integration, linux-package, linux-arm64-package, windows-package, linux-tests, installed-companion, installed-companion-linux-x64, installed-companion-windows]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
