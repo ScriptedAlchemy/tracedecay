@@ -140,6 +140,27 @@ test('random changes never leave an old listing', async t => {
   await Promise.all((process.env.TD_LISTING_SEEDS ?? '5671,20261226').split(',').map(seed => run(Number(seed))));
 }, 300_000);
 
+test('a cancelled question keeps the listing, and the next one still sees every change', async t => {
+  const root = await checkout(t, { 'a/one.ts': '1', 'b/two.ts': '2' });
+  const cancelled = async () => {
+    const stop = new AbortController(), question = Effect.runPromise(listNames(root), { signal: stop.signal });
+    stop.abort();
+    await assert.rejects(question, /interrupt/i);
+  };
+  const count = () => walks.get(root) ?? 0;
+  await settle();
+  await listed(root);
+  const before = count();
+  await cancelled();
+  assert.deepEqual(await listed(root), truth(root));
+  if (reuses) assert.equal(count(), before, 'an unchanged checkout must not be listed again');
+  put(root, 'b/new.ts', '3');
+  await cancelled();
+  rmSync(join(root, 'a/one.ts'));
+  git(root, 'add', '-A');
+  assert.deepEqual(await listed(root), { cached: ['b/new.ts', 'b/two.ts'], others: [] });
+});
+
 test('a question sees each change to the checkout, and an unchanged one is not listed again', async t => {
   const declare = (name: string) => `export function ${name}() { return 1; }\n`;
   // More files than one sample reads, so a question depends on the listing and the word index.

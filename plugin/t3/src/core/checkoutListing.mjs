@@ -173,8 +173,10 @@ export const listNames = Effect.fn('TraceDecay.listNames')(function* (root) {
   clearTimeout(idle);
   idle = setTimeout(() => { listings.clear(); plainOnly.clear(); }, Duration.toMillis(readerIdleTime)).unref();
   const kept = listings.get(root);
+  const holds = kept && (yield* stillHolds(root, kept).pipe(Effect.orElseSucceed(() => false)));
+  // A check that was interrupted disproved nothing, so only its result moves or drops the listing.
   listings.delete(root);
-  if (kept && (yield* stillHolds(root, kept).pipe(Effect.orElseSucceed(() => false)))) {
+  if (holds) {
     listings.set(root, kept);
     return kept;
   }
