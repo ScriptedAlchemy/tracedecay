@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import fcntl
+import getpass
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -28,8 +30,13 @@ MIN_FREE = 20 * 2**30
 MAX_PACK = 256 * 2**20
 MAX_KNOWN = 15000  # The list of known objects must fit in a 1 MiB log tail.
 KEPT_SNAPSHOTS = 20
-MACS = {"zacks-m1-pro-4", "k3xjyyyx7h"}
-NO_BROWSER = {"k3xjyyyx7h"}
+WORK_LAPTOP = "k3xjyyyx7h"  # No headless browsers there.
+MACS = {"zacks-m1-pro-4", WORK_LAPTOP}
+# On a Mac with this account, jobs run as it and cannot read the owner's keys and logins.
+JOB_ACCOUNT = "xyops-ci"
+SWITCH_ACCOUNT = "/usr/local/libexec/xyops-mac-fleet"
+# Elsewhere on the work laptop, automatic setup skips the install scripts of dependencies.
+NO_SCRIPTS = {"npm_config_ignore_scripts": "true", "pnpm_config_ignore_scripts": "true", "YARN_ENABLE_SCRIPTS": "false"}
 SETUP_FILE = ".fleet-setup"
 JS_SETUPS = {
     "pnpm-lock.yaml": "pnpm install --frozen-lockfile",
@@ -183,6 +190,19 @@ def workspace(repo, clean):
             os.utime(slot)
 
 
+@contextlib.contextmanager
+def temporary_folder(slot):
+    path = ROOT / "tmp" / slot.name[-8:]  # Short, because socket paths have a limit.
+    if path.exists():  # A killed job left it.
+        discard(path)
+    path.mkdir(parents=True)
+    try:
+        yield path
+    finally:
+        with contextlib.suppress(OSError):
+            discard(path)
+
+
 def download(url, dest, *, maximum=None):
     with urllib.request.urlopen(url, timeout=30) as response, dest.open("wb") as file:
         count = 0
@@ -277,6 +297,25 @@ def toolchain(src, cwd, env, system, arch):
         if not bazelisk.exists():
             bazelisk.symlink_to("bazel")
         env["PATH"] = f"{bazel_dir}:{env['PATH']}"
+
+
+def run_as_job_account():
+    """Run this script in the job account. That job stops when its input closes, even if we are killed."""
+    job = {"script": Path(__file__).read_text(),
+           "env": {name: os.environ[name] for name in ("data_fleet", "JOB_BASE_URL")}}
+    with subprocess.Popen(["sudo", "-n", "-H", "-u", JOB_ACCOUNT, SWITCH_ACCOUNT],
+                          stdin=subprocess.PIPE) as process:
+        process.stdin.write(json.dumps(job).encode() + b"\n")
+        process.stdin.flush()
+        return process.wait()
+
+
+def stop_when_input_closes():
+    def watch():
+        sys.stdin.buffer.read()
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    threading.Thread(target=watch, daemon=True).start()
 
 
 def load_manifest():
@@ -380,7 +419,7 @@ def setup_command(src, cwd):
     return src, None
 
 
-def setup(manifest, stamp, src, cwd, env):
+def setup(manifest, stamp, src, cwd, env, skip_scripts):
     """Install dependencies if their inputs changed since the last success here."""
     folder, command = setup_command(src, cwd)
     if manifest["setup"] == "skip" or not command:
@@ -394,6 +433,10 @@ def setup(manifest, stamp, src, cwd, env):
         return False
     stamp.unlink(missing_ok=True)
     print(f"fleet worker: setup: {command}", flush=True)
+    if skip_scripts and manifest["setup"] != "force":
+        print("fleet worker: skipping the install scripts of dependencies on this machine. "
+              "--setup runs them", flush=True)
+        env = {**env, **NO_SCRIPTS}
     code, _ = run(["sh", "-c", command], env, cwd=folder, nonce=manifest["nonce"])
     if code:
         raise WorkerError(f"setup failed with exit code {code}. If a manifest such as package.json changed, "
@@ -406,8 +449,7 @@ def setup(manifest, stamp, src, cwd, env):
 def execute():
     manifest, system, arch, host = load_manifest()
     os.umask(0o077)
-    job_dir = Path.cwd()
-    with workspace(manifest["repo"], manifest["clean"]) as slot:
+    with workspace(manifest["repo"], manifest["clean"]) as slot, temporary_folder(slot) as job_dir:
         src = slot / "src"
         home = slot / "home"
         snapshots = slot / "snapshots"
@@ -420,7 +462,7 @@ def execute():
             "npm_config_store_dir": str(home / "pnpm-store"),
             "PYTHONUNBUFFERED": "1",
         }
-        if host in NO_BROWSER:
+        if host == WORK_LAPTOP:
             env.update(PLAYWRIGHT_BROWSERS_PATH="/var/empty", PUPPETEER_SKIP_DOWNLOAD="1",
                        PUPPETEER_EXECUTABLE_PATH="/usr/bin/false", CHROME_PATH="/usr/bin/false")
         reused = (src / ".git").is_dir()
@@ -438,7 +480,8 @@ def execute():
             if (cwd != src and src not in cwd.parents) or not cwd.is_dir():
                 raise WorkerError("working directory is outside the snapshot or missing")
             toolchain(src, cwd, env, system, arch)
-            installed = setup(manifest, slot / "setup", src, cwd, env)
+            installed = setup(manifest, slot / "setup", src, cwd, env,
+                              host == WORK_LAPTOP and getpass.getuser() != JOB_ACCOUNT)
         except WorkerError as error:
             raise WorkerError(f"{error}. --clean uses an empty workspace") if reused else error
         # Like a terminal, a shell also starts scripts without a #! line, such as pnpm's.
@@ -453,6 +496,10 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:
+        if getpass.getuser() == JOB_ACCOUNT:
+            stop_when_input_closes()
+        elif os.path.exists(SWITCH_ACCOUNT):
+            sys.exit(run_as_job_account())
         sys.exit(execute())
     except Stopped:
         sys.exit(130)

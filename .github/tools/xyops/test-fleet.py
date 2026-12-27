@@ -213,6 +213,45 @@ class FleetTests(TestCase):
         self.assertEqual(self.run_fleet("test -e node_modules/custom")[0], 0)
         self.assertEqual(installs(), 4)
 
+    def test_work_laptop_skips_install_scripts_unless_setup_is_asked_for(self):
+        (self.src / ".gitignore").write_text("scripts\n")
+        (self.src / ".fleet-setup").write_text('echo "${npm_config_ignore_scripts:-run}" > scripts\n')
+        with patch.object(worker, "WORK_LAPTOP", "ubuntu-main"):
+            self.assertEqual(self.run_fleet("grep true scripts && test -z \"$npm_config_ignore_scripts\"")[0], 0)
+            self.assertEqual(self.run_fleet("grep run scripts", setup="force")[0], 0)
+            self.assertEqual(self.run_fleet("grep run scripts")[0], 0)
+
+    def test_job_account_runs_the_script_and_stops_when_its_launcher_dies(self):
+        # Stands in for sudo and the root-owned wrapper, which read one JSON line and run its script.
+        sudo = self.root / "bin" / "sudo"
+        sudo.parent.mkdir()
+        sudo.write_text(f"""#!{sys.executable}
+import json, os, sys
+job = json.loads(sys.stdin.buffer.readline())
+os.environ.update(job["env"], INNER="1")
+exec(compile(job["script"], "fleet-worker", "exec"), {{"__name__": "__main__"}})
+""")
+        sudo.chmod(0o755)
+        script = self.root / "job.py"
+        source = Path(worker.__file__).read_text().replace('"/usr/local/libexec/xyops-mac-fleet"', repr(str(sudo)))
+        script.write_text(source.replace("def execute():", f"""def execute():
+    print(os.environ["data_fleet"], os.getpid(), flush=True)
+    try:
+        time.sleep(30)
+    finally:
+        Path({str(self.root / "stopped")!r}).touch()
+
+
+def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.environ"))
+        env = {**os.environ, "PATH": f"{sudo.parent}:{os.environ['PATH']}", "data_fleet": "payload", "JOB_BASE_URL": "x"}
+        launcher = subprocess.Popen([sys.executable, str(script)], env=env, stdout=subprocess.PIPE)
+        self.addCleanup(launcher.stdout.close)
+        self.assertEqual(launcher.stdout.readline().split()[0], b"payload")
+        launcher.kill()
+        launcher.wait()
+        self.assertEqual(launcher.stdout.read(), b"")  # The job has closed its output, so it has ended.
+        self.assertTrue((self.root / "stopped").exists())
+
     def test_failed_or_interrupted_setup_runs_again(self):
         (self.src / "pnpm-lock.yaml").write_text("one\n")
         (self.src / "fail").touch()
