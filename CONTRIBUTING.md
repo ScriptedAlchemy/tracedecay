@@ -114,11 +114,9 @@ behavior.
 
 ## Pull requests
 
-Apply the `run-ci` label when a PR is ready to test. Opening, reopening or
-pushing to the PR leaves validation idle. Remove and reapply the label after
-a push or when moving out of draft. Set any review labels first. Required
-checks can remain pending until you request a run. Existing branch, path
-and draft filters still apply.
+Every PR runs CI when you open, reopen or push to it, and when it leaves draft.
+A push cancels the PR's earlier runs. Drafts skip the Linux Bazel suites. The
+path filters in each workflow still apply.
 
 - Target `master` for bug fixes and stable features.
 - Confirm the target branch with the maintainer for release-channel work; do not

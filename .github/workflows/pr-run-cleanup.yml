@@ -14,6 +14,7 @@ jobs:
     strategy:
       matrix:
         group:
+          - Bramblewick Blender round trip-${{ github.event.pull_request.number }}
           - Bramblewick terrain in WebGL-${{ github.event.pull_request.number }}
           - ci-${{ github.event.pull_request.number }}-default
           - hermetic-evals-${{ github.event.pull_request.number }}
