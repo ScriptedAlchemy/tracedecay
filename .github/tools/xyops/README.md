@@ -114,8 +114,13 @@ for browser tests. Windows and the Mac Studio take no fleet jobs.
 start the command. It checks that the Git tree IDs match before the command
 starts. Ignored files never travel, even if they were staged by force. New files
 that look like secrets are refused. Only objects that the worker lacks are sent,
-256 MiB at most. The checkout has a detached, shallow HEAD. Submodules, Git LFS
-content and older history are not included.
+256 MiB at most. Submodules and Git LFS content are not
+included.
+
+**History.** The worker gets the branch, its upstream, the remotes, and the commits since HEAD
+left each remote's `main` or `master`. Those refs point at the merge base there, so
+`git diff origin/main...HEAD` works, but newer commits on the base branch are missing. A ref
+more than 500 commits back is left out.
 
 **Setup.** Fleet runs `pnpm install --frozen-lockfile`, or the matching command for
 npm, yarn, bun or uv, from the nearest folder with a lockfile. It runs again only
@@ -123,7 +128,8 @@ when lockfiles, manifests, patches or pinned versions change. Setup never edits 
 lockfile: if you changed `package.json`, install locally first. To replace the
 detected command, commit a shell script named `.fleet-setup` in the repository
 root. An empty one turns setup off. Workers provide the pinned Node and pnpm,
-npm and Bazelisk. Other tools must come from the setup.
+npm and Bazelisk. Programs in `node_modules/.bin`
+also work by name. Other tools must come from the setup.
 
 **Workspaces.** Clones and worktrees with the same `origin` share warm workspaces,
 one job at a time each. Every run resets tracked and untracked files and keeps

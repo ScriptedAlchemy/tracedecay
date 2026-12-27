@@ -323,7 +323,7 @@ def load_manifest():
         raise WorkerError("this host is unavailable for fleet")
     manifest = json.loads(base64.b64decode(os.environ["data_fleet"], validate=True))
     if not all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", manifest[key])
-               for key in ("head", "base", "tree", "index")):
+               for key in ("head", "tree", "index")):
         raise WorkerError("invalid Git object ID")
     if not re.fullmatch(r"[0-9a-f]{64}", manifest["repo"]):
         raise WorkerError("invalid repository identity")
@@ -339,15 +339,17 @@ def load_manifest():
 
 
 def known_objects(snapshots, src, env):
-    """List recent snapshots' objects. A tree stands for everything in it."""
-    if not snapshots.is_file():
-        return []
-    recent = [line.split() for line in snapshots.read_text().splitlines()[-KEPT_SNAPSHOTS:]]
-    bases = sorted({base for base, _, _ in recent})
-    trees = sorted({tree for _, *dirty in recent for tree in dirty} - set(bases))
-    changed = git(src, env, "rev-list", "--objects", "--no-object-names", *trees, "--not", *bases,
-                  capture=True).decode().split() if trees else []
-    return (bases + changed)[:MAX_KNOWN]
+    """List the commits here, and what recent uncommitted trees add to them."""
+    objects = git(src, env, "cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)",
+                  capture=True).decode().splitlines()
+    commits = [line[7:] for line in objects if line.startswith("commit ")][:MAX_KNOWN // 2]
+    added = []
+    if snapshots.is_file():
+        recent = [line.split() for line in snapshots.read_text().splitlines()[-KEPT_SNAPSHOTS:]]
+        trees = {tree for _, *dirty in recent for tree in dirty}
+        added = git(src, env, "rev-list", "--objects", "--no-object-names", *trees, "--not",
+                    *{head + "^{tree}" for head, _, _ in recent}, capture=True).decode().split()
+    return commits, added[:MAX_KNOWN // 2]
 
 
 def share_packs(repo, snapshots, src):
@@ -362,7 +364,8 @@ def share_packs(repo, snapshots, src):
 
 
 def receive_pack(manifest, snapshots, src, env, job_dir):
-    print(f"fleet-ready {manifest['nonce']} {','.join(known_objects(snapshots, src, env))}", flush=True)
+    commits, added = known_objects(snapshots, src, env)
+    print(f"fleet-ready {manifest['nonce']} {' '.join(commits)};{' '.join(added)}", flush=True)
     url = os.environ["JOB_BASE_URL"].rstrip("/") + manifest["upload"]
     pack = job_dir / "fleet.pack"
     deadline = time.monotonic() + 240
@@ -392,12 +395,31 @@ def verify(src, env, tree, problem):
         raise WorkerError(f"{problem}: {', '.join(names.decode().splitlines()[:5])}")
 
 
+def restore_refs(manifest, src, env):
+    """Give the workspace the checkout's branch, remotes and main branches, and no others."""
+    (src / ".git" / "shallow").write_text("".join(commit + "\n" for commit in manifest["shallow"]))
+    git(src, env, "update-ref", "--no-deref", "HEAD", manifest["head"])
+    for remote in git(src, env, "remote", capture=True).decode().split():
+        git(src, env, "remote", "remove", remote)
+    for ref in git(src, env, "for-each-ref", "--format=%(refname)", capture=True).decode().split():
+        git(src, env, "update-ref", "--no-deref", "-d", ref)
+    for remote, url in manifest["remotes"].items():
+        git(src, env, "remote", "add", remote, url)
+    for ref, commit in manifest["refs"].items():
+        git(src, env, "update-ref", ref, commit)
+    branch = manifest["branch"]
+    if branch:
+        git(src, env, "update-ref", f"refs/heads/{branch}", manifest["head"])
+        git(src, env, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
+        if manifest["upstream"] in manifest["refs"]:
+            git(src, env, "branch", "-q", "--set-upstream-to", manifest["upstream"])
+
+
 def checkout(manifest, src, env):
     dot_git = src / ".git"
     for stale in dot_git.glob("*.lock"):  # A stopped job can leave these behind.
         stale.unlink()
-    (dot_git / "shallow").write_text(manifest["head"] + "\n")
-    git(src, env, "update-ref", "--no-deref", "HEAD", manifest["head"])
+    restore_refs(manifest, src, env)
     git(src, tree_env(src, env), "read-tree", "--reset", "-u", manifest["tree"])
     git(src, tree_env(src, env), "clean", "-ffdq")
     verify(src, env, manifest["tree"], "the workspace differs from your checkout")
@@ -469,7 +491,7 @@ def execute():
             receive_pack(manifest, snapshots, src, env, job_dir)
             checkout(manifest, src, env)
             with snapshots.open("a") as file:
-                print(manifest["base"], manifest["index"], manifest["tree"], file=file)
+                print(manifest["head"], manifest["index"], manifest["tree"], file=file)
             cwd = (src / manifest["cwd"]).resolve()
             if (cwd != src and src not in cwd.parents) or not cwd.is_dir():
                 raise WorkerError("working directory is outside the snapshot or missing")
@@ -477,6 +499,7 @@ def execute():
             installed = setup(manifest, slot / "setup", src, cwd, env)
         except WorkerError as error:
             raise WorkerError(f"{error}. --clean uses an empty workspace") if reused else error
+        env["PATH"] += "".join(f":{folder}/node_modules/.bin" for folder in upward(src, cwd))
         # Like a terminal, a shell also starts scripts without a #! line, such as pnpm's.
         code, _ = run(["sh", "-c", 'exec "$@"', "fleet", *manifest["argv"]], env, cwd=cwd, nonce=manifest["nonce"])
         if code and reused and not installed:

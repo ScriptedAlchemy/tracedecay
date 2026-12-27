@@ -33,6 +33,8 @@ TARGETS = {  # In order of preference. xyOps skips a machine that is offline or 
 MAX_RUNNING = 8
 MAX_QUEUED = 50
 MAX_PACK = 256 * 1024 * 1024
+MAX_COMMITS = 500
+SNAPSHOT_FIELDS = ("repo", "format", "cwd", "head", "index", "tree", "shallow", "refs", "remotes", "branch", "upstream")
 SECRET_NAME = re.compile(
     r"(^|/)(\.env(?:\.[^/]*)?|\.npmrc|\.netrc|\.pypirc|\.git-credentials|"
     r"id_(?:rsa|ecdsa|ed25519|dsa)|(?:credentials|secrets)(?:\.[^/]*)?)$"
@@ -95,6 +97,10 @@ class Snapshot:
                 break
         else:
             raise FleetError("the checkout keeps changing, so no exact copy could be made")
+        self.branch = self.optional("symbolic-ref", "-q", "--short", "HEAD")
+        self.remotes = {name: re.sub(r"//[^/@]*@", "//", self.text("remote", "get-url", name))
+                        for name in self.text("remote").splitlines()}
+        self.collect_history()
         secrets = sorted(self.secrets())
         if secrets:
             found = "potential secrets in " + ", ".join(map(repr, secrets))
@@ -107,6 +113,48 @@ class Snapshot:
 
     def text(self, *args):
         return text(self.git(*args))
+
+    def optional(self, *args):
+        try:
+            return self.text(*args)
+        except FleetError:
+            return ""
+
+    def collect_history(self):
+        """Find the commits since HEAD left each remote's main branch and its own upstream.
+
+        The worker's copies of those refs point at the merge bases, so the newer commits
+        of the other side need not travel.
+        """
+        self.upstream = self.optional("rev-parse", "--symbolic-full-name", "@{upstream}")
+        names = [f"refs/remotes/{remote}/{branch}" for remote in self.remotes for branch in ("main", "master")]
+        found = {name: base for name in dict.fromkeys([*names, self.upstream])
+                 if name.startswith("refs/remotes/") and (base := self.optional("merge-base", "HEAD", name))}
+        self.refs = {}
+        self.commits, inner = {self.head}, set()
+        for name, base in found.items():
+            since = self.commits_since(base)
+            if since is None:
+                continue
+            if len(since[1]) > 1:  # HEAD has merged the base branch. Go back to where they first split.
+                since = self.commits_since(self.text("merge-base", "--octopus", *since[1])) or since
+            self.refs[name] = base
+            inner |= since[0]
+            self.commits |= {base} | since[0] | since[1]
+        if found and not self.refs:
+            print(f"fleet: HEAD is over {MAX_COMMITS} commits past {', '.join(found)}, so the worker gets "
+                  "no history to compare with", file=sys.stderr, flush=True)
+        shallow = Path(self.git_path("shallow"))
+        if shallow.exists():
+            inner -= set(shallow.read_text().split())
+        self.shallow = sorted(self.commits - inner)
+
+    def commits_since(self, base):
+        """Return the commits from base to HEAD and the commits at their edge, or None if there are too many."""
+        listed = self.text("rev-list", "--boundary", f"--max-count={MAX_COMMITS + 1}", f"{base}..HEAD").split()
+        edge = {commit[1:] for commit in listed if commit.startswith("-")}
+        inner = {commit for commit in listed if not commit.startswith("-")}
+        return (inner, edge) if len(inner) <= MAX_COMMITS else None
 
     def git_path(self, name):
         return text(git("rev-parse", "--path-format=absolute", "--git-path", name, cwd=self.root))
@@ -149,13 +197,15 @@ class Snapshot:
                 found.add(os.fsdecode(path))
         return found
 
-    def pack(self, known):
-        """Pack the snapshot without the trees and files that the worker has."""
-        wanted = [self.base, self.index, self.tree, *("^" + oid for oid in known)]
+    def pack(self, known_commits=(), known_objects=()):
+        """Pack the snapshot without what the worker has. A known commit or tree includes its files."""
+        commits = sorted(self.commits.difference(known_commits))
+        wanted = [self.index, self.tree, *(f"{commit}^{{tree}}" for commit in commits),
+                  *(f"^{commit}^{{tree}}" for commit in known_commits), *(f"^{oid}" for oid in known_objects)]
         objects = self.git("rev-list", "--objects", "--no-object-names", "--ignore-missing", "--stdin",
-                           data="".join(oid + "\n" for oid in wanted).encode())
+                           data="".join(line + "\n" for line in wanted).encode())
         pack = self.git("pack-objects", "--stdout", "--delta-base-offset", "-q",
-                        data=self.head.encode() + b"\n" + objects)
+                        data="".join(commit + "\n" for commit in commits).encode() + objects)
         if len(pack) > MAX_PACK:
             raise FleetError(f"Git pack exceeds the {MAX_PACK // 2**20} MiB upload limit")
         return pack
@@ -257,9 +307,8 @@ def remote_run(xy, selected, servers, snapshot, command, options):
     if not re.fullmatch(r"/files/user/[\w.-]+/" + re.escape(filename), upload):
         raise FleetError("xyOps returned an unexpected upload location")
     manifest = {
-        "repo": snapshot.repo, "head": snapshot.head, "base": snapshot.base,
-        "index": snapshot.index, "tree": snapshot.tree, "format": snapshot.format,
-        "cwd": snapshot.cwd, "argv": command, "upload": upload, "nonce": nonce,
+        **{key: getattr(snapshot, key) for key in SNAPSHOT_FIELDS},
+        "argv": command, "upload": upload, "nonce": nonce,
         "setup": options.setup, "clean": options.clean,
     }
     job = None
@@ -288,8 +337,7 @@ def remote_run(xy, selected, servers, snapshot, command, options):
             if not line.startswith(marker):
                 return False
             if not uploaded:
-                known = line[len(marker):].strip()
-                pack = snapshot.pack(known.split(",") if known else [])
+                pack = snapshot.pack(*(part.split() for part in line[len(marker):].split(";")))
                 uploaded = True
                 if xy.upload(filename, pack) != upload:
                     raise FleetError("xyOps changed the upload location")
