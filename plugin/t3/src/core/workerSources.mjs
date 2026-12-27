@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { basename, dirname, extname, join, posix } from 'node:path';
+import * as Cause from 'effect/Cause';
 import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
@@ -66,6 +67,15 @@ const readTiers = Effect.fn('TraceDecay.readTiers')(function* (root, paths, home
     if (root ? !roots.includes(root) : vendored.has(name)) return 2;
     return Number(generated.has(name) || generatedName.test(name));
   };
+});
+
+/**
+ * The words of all these files. An index without some of them would hide users,
+ * so past `wordsBy` this is a timeout. The next question reads the rest.
+ */
+const completeWords = Effect.fn('TraceDecay.completeWords')(function* (api, root, paths, documents, wordsBy) {
+  const words = yield* openWords(api, root, paths, documents, wordsBy && Math.max(0, wordsBy - (yield* Clock.currentTimeMillis)));
+  return words.pending ? yield* Effect.fail(new Cause.TimeoutError('The word index is not complete')) : words;
 });
 
 const maxSearchTerms = 8;
@@ -297,7 +307,7 @@ const exceeds = Effect.fn(function* (root, paths, limit, editorDocuments, known)
 
 export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   root, path, { other, compare = false, partial = false, terms, retained, visiblePaths, placeExtensions, editorDocuments,
-    withParser, own, unfinished, api },
+    withParser, own, unfinished, api, wordsBy },
 ) {
   const asked = yield* Clock.currentTimeMillis;
   const include = placeExtensions ? name => name === path || placeExtensions.has(placeSuffix(name)) : source;
@@ -332,7 +342,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   const scan = (candidates, enough, phase) => parse =>
     discover(root, candidates, retained?.declarations, editorDocuments, parse, parse && unfinished, enough, phase, own);
   const words = terms?.literals?.length && !visiblePaths && paths.size > sample.context.files
-    ? yield* openWords(api, root, paths, editorDocuments) : undefined;
+    ? yield* completeWords(api, root, paths, editorDocuments, wordsBy) : undefined;
   const hints = words ? findFiles(words, terms, Boolean(placeExtensions)) : {};
   const tier = yield* readTiers(root, hints.mentions, [path, other], listed, words);
   const directory = path ? dirname(path).split('/') : [];
@@ -547,7 +557,7 @@ export const largerThanSample = Effect.fn('TraceDecay.largerThanSample')(functio
 });
 
 /** The checkout as a question about uses sees it. `memo` keeps what one query has read. */
-export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts, { editorDocuments, api, memo = new Map() }) {
+export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts, { editorDocuments, api, wordsBy, memo = new Map() }) {
   const once = Effect.fn(function* (key, read) {
     if (!memo.has(key)) memo.set(key, yield* read());
     return memo.get(key);
@@ -571,7 +581,7 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
   });
   const read = path => load(path).pipe(Effect.map(file => file?.source));
   const keep = path => source(path) && listed.has(path) && tier(path) < 2;
-  const sourceWords = () => once('words', () => openWords(api, root, [...listed].filter(keep), editorDocuments));
+  const sourceWords = () => once('words', () => completeWords(api, root, [...listed].filter(keep), editorDocuments, wordsBy));
   // A name in a page, a script or a setting is no use that the engine sees, but it can be one.
   const everyWord = budget => once('every word', () => openWords(api, root, [...listed, ...odd], editorDocuments, budget));
   return { head, once, memo, listed, nested, sourceWords, everyWord, keep, read, load, tier, roots };
@@ -583,11 +593,11 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
  * for the rest of one query. Without `rounds` it needs no more than its start.
  */
 export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
-  root, { starts, rounds, bytes = Infinity }, { retained, editorDocuments, own, api, memo = new Map() },
+  root, { starts, rounds, bytes = Infinity }, { retained, editorDocuments, own, api, wordsBy, memo = new Map() },
 ) {
-  const { head, once, listed, sourceWords, keep: project, load, tier, roots, read } = yield* openUses(root, starts, { editorDocuments, api, memo });
+  const { head, once, listed, sourceWords, keep: project, load, tier, roots, read } = yield* openUses(root, starts, { editorDocuments, api, wordsBy, memo });
   if (starts.some(path => !listed.has(path))) return null;
-  const words = rounds && (yield* sourceWords());
+  const words = rounds?.length ? yield* sourceWords() : undefined;
   const copies = roots.length || !rounds ? false : [...listed].some(path => copiedPackage(path, listed));
   const context = { listed, words, keep: project, read };
   // Later hops and tighter byte allowances replay earlier rounds in the same order.
@@ -649,6 +659,7 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
   if (starts.some(path => !files.some(file => file.path === path))) return null;
   return { files, head, fingerprint: fingerprint(root, head, files), declarations: retained?.declarations, limited: false, tier,
     omitted: listed.size - files.length, listed: listed.size, candidates: order.size, failed,
-    ...(words ? { leftOut: words.leftOut.length, rustDeclarations: words.rustDeclarations, relevant: { rounds: tally, vendoredFolders: copies } } :
-      { relevant: { alone: true } }) };
+    // Before the first round nobody knows whether another file declares the same name.
+    ...(rounds ? { leftOut: words?.leftOut.length, rustDeclarations: words?.rustDeclarations ?? (() => Infinity),
+      relevant: { rounds: tally, vendoredFolders: copies } } : { relevant: { alone: true } }) };
 });

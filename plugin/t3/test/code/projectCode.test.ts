@@ -1421,13 +1421,13 @@ test('a branch that changes during a question never gives an answer without its 
   inside('commit', '-qam', 'two');
   inside('branch', 'two');
   inside('checkout', '-q', 'one');
-  const { refresh } = WordIndex.prototype;
-  t.onTestFinished(() => { WordIndex.prototype.refresh = refresh; });
-  WordIndex.prototype.refresh = async function (this: Words, ...args) {
-    WordIndex.prototype.refresh = refresh;
-    const view = await refresh.apply(this, args);
+  const { index } = CodeEngine.prototype;
+  t.onTestFinished(() => { CodeEngine.prototype.index = index; });
+  CodeEngine.prototype.index = async function (this: Engine, ...args) {
+    CodeEngine.prototype.index = index;
+    const built = await index.apply(this, args);
     inside('checkout', '-q', 'two');
-    return view;
+    return built;
   };
   const question = { operation: 'callers', symbol: { name: 'after', filePath: 'lib/s.ts' } };
   assert.deepEqual(await reader.query(null, { projectCode: question }), { state: 'unavailable', cause: 'stale', retryable: true });
