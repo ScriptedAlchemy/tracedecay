@@ -2,6 +2,7 @@ name: Bramblewick terrain in WebGL
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    # Keep these PR paths in sync with tdbramblewickterrain in the xyOps bridge.
     paths:
       - '.github/workflows/bramblewick-terrain.yml'
       - 'dashboard/e2e/terrain/**'
@@ -17,6 +18,10 @@ concurrency:
 
 jobs:
   terrain:
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.user.id != 25274700 ||
+      github.event.pull_request.head.repo.full_name != github.repository
     name: Terrain, shoreline and map in Chromium
     runs-on: ubuntu-24.04
     timeout-minutes: 30

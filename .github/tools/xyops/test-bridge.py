@@ -5,6 +5,7 @@ import importlib.util
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("bridge", Path(__file__).with_name("bridge.py"))
@@ -12,8 +13,15 @@ bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
 
 
-def pull(number, sha, user=bridge.OWNER_ID, repository=bridge.REPOSITORY, base="master"):
-    return {"number": number, "user": {"id": user}, "base": {"ref": base},
+TRACEDECAY = "ScriptedAlchemy/tracedecay"
+T3CODE = "ScriptedAlchemy/t3code"
+LINUX_STATUS = "xyOps / T3 Linux tests"
+MAC_STATUS = "xyOps / Mac tests"
+T3_MOBILE = bridge.REPOSITORIES[T3CODE]["events"]["t3mobile"]
+
+
+def pull(number, sha, user=bridge.OWNER_ID, repository=TRACEDECAY, base="master"):
+    return {"number": number, "user": {"id": user}, "base": {"ref": base, "sha": "base-sha"},
             "head": {"sha": sha, "repo": repository and {"full_name": repository}}}
 
 
@@ -22,19 +30,37 @@ class Services:
 
     def __init__(self):
         self.pulls, self.master, self.jobs, self.statuses, self.fail = [], "m1", {}, [], False
+        self.unavailable_repos = set()
+        self.unavailable_events = set()
+        self.t3_pulls = []
+        self.reported = []
+        self.files = {}
+        self.dispatched = []
 
-    def github(self, path, *_, **fields):
+    def github(self, repository, path, **fields):
+        if repository in self.unavailable_repos:
+            raise RuntimeError("Repository is down")
+        if path == "dispatches":
+            self.dispatched.append((repository, fields))
+            return None
         if path.startswith("statuses/"):
             if self.fail:
                 raise RuntimeError("GitHub is down")
             self.statuses.append((path[9:], fields["state"]))
+            self.reported.append((repository, path[9:], fields["context"], fields["state"]))
             return {}
-        return [self.pulls] if path.startswith("pulls") else {"sha": self.master}
+        if "/files?" in path:
+            return self.files.get(int(path.split("/")[1]), [])
+        if repository == T3CODE:
+            return self.t3_pulls if path.startswith("pulls") else {"sha": "t3-main"}
+        return self.pulls if path.startswith("pulls") else {"sha": self.master}
 
     def xyops(self, call, body=None):
         if call.startswith("run_event"):
+            if body["id"] in self.unavailable_events:
+                raise RuntimeError("Event unavailable")
             key = f"j{len(self.jobs) + 1}"
-            self.jobs[key] = {"final": False, "params": body["params"]}
+            self.jobs[key] = {"final": False, "params": body["params"], "event": body["id"]}
             return {"id": key}
         if call.startswith("abort_job"):
             self.jobs[body["id"]].update(final=True, code="abort")
@@ -47,11 +73,36 @@ class Services:
 class BridgeTests(unittest.TestCase):
     def setUp(self):
         self.services = Services()
-        bridge.github, bridge.xyops = self.services.github, self.services.xyops
-        bridge.print = lambda *_, **__: None
+        bridge.pull_paths.cache_clear()
+        for name, replacement in (("github", self.services.github), ("xyops", self.services.xyops),
+                                  ("print", lambda *_, **__: None)):
+            override = patch.object(bridge, name, replacement, create=True)
+            override.start()
+            self.addCleanup(override.stop)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.state = Path(folder.name) / "state.json"
+        config = bridge.REPOSITORIES[TRACEDECAY]
+        existing_events = {name: event for name, event in config["events"].items() if name != "tdlinuxci"}
+        catalog = patch.object(bridge, "REPOSITORIES", {TRACEDECAY: {**config, "events": existing_events}})
+        catalog.start()
+        self.addCleanup(catalog.stop)
+
+    def add_events(self):
+        override = patch.object(bridge, "REPOSITORIES", {
+            TRACEDECAY: {
+                "branch": "master",
+                "events": {
+                    "t3linux": {"status": LINUX_STATUS, "required": False},
+                    "mac": {"status": MAC_STATUS, "required": True},
+                },
+            },
+            T3CODE: {
+                "branch": "main", "events": {"t3-ci": {"status": "T3 CI", "required": True}},
+            },
+        })
+        override.start()
+        self.addCleanup(override.stop)
 
     def turn(self):
         bridge.turn(self.state)
@@ -66,6 +117,46 @@ class BridgeTests(unittest.TestCase):
         ]
         self.turn()
         self.assertEqual(self.running(), ["m1", "own"])
+
+    def test_path_filtered_events_only_start_eligible_pull_requests(self):
+        self.services.pulls = [pull(1, "plugin"), pull(2, "irrelevant"), pull(3, "fork", repository="fork/tracedecay")]
+        self.services.files = {
+            1: [{"filename": "docs/note.md", "previous_filename": "plugin/old.json"}],
+            2: [{"filename": "plugins/note.md"}],
+            3: [{"filename": "plugin/new.json"}],
+        }
+        self.turn()
+        filtered = [job for job in self.services.jobs.values() if job["event"] == "tdpluginvalidation"]
+        self.assertEqual([job["params"] for job in filtered], [{"ref": "plugin", "merge": "master"}])
+
+    def test_t3_linux_runs_only_the_owners_pull_requests(self):
+        config = {"status": "T3 Code CI", "required": True, "pull_requests_only": True}
+        with patch.object(bridge, "REPOSITORIES", {
+            T3CODE: {"branch": "main", "events": {"t3forklinux": config}},
+        }):
+            self.services.t3_pulls = [
+                pull(1, "own", repository=T3CODE, base="main"),
+                pull(2, "fork", repository="someone/t3code", base="main"),
+                pull(3, "other", user=7, repository=T3CODE, base="main"),
+            ]
+            self.turn()
+            self.assertEqual(self.running(), ["own"])
+
+    def test_sdk_file_globs_match_only_the_configured_directory(self):
+        patterns = (".github/tools/remote-canary/package*.json",)
+        self.assertTrue(bridge.matches_paths((".github/tools/remote-canary/package-lock.json",), patterns))
+        self.assertFalse(bridge.matches_paths((".github/tools/remote-canary/package/lock.json",), patterns))
+
+    def test_sdk_conformance_waits_until_a_pull_request_is_ready(self):
+        draft = pull(8, "sdk")
+        draft["draft"] = True
+        self.services.pulls = [draft]
+        self.services.files = {8: [{"filename": "sdks/typescript/package.json"}]}
+        self.turn()
+        self.assertFalse(any(job["event"] == "tdsdkconformance" for job in self.services.jobs.values()))
+        draft["draft"] = False
+        self.turn()
+        self.assertTrue(any(job["event"] == "tdsdkconformance" for job in self.services.jobs.values()))
 
     def test_a_push_stops_the_older_job_and_starts_one(self):
         self.services.pulls = [pull(1, "a")]
@@ -82,6 +173,49 @@ class BridgeTests(unittest.TestCase):
         self.services.pulls = []
         self.turn()
         self.assertEqual(self.running(), ["m1"])
+
+    def test_a_non_interruptible_event_finishes_before_running_the_new_commit(self):
+        event = {"status": MAC_STATUS, "required": False, "cancel_superseded": False}
+        catalog = {T3CODE: {"branch": "main", "events": {"mac": event}}}
+        with patch.object(bridge, "REPOSITORIES", catalog):
+            self.services.t3_pulls = [pull(1, "a", repository=T3CODE, base="main")]
+            self.turn()
+            self.services.t3_pulls = [pull(1, "b", repository=T3CODE, base="main")]
+            self.turn()
+            self.assertEqual(self.running(), ["t3-main", "a"])
+            self.services.jobs["j2"].update(final=True, code=0)
+            self.turn()
+            self.assertEqual(self.running(), ["t3-main", "b"])
+            self.assertIn((T3CODE, "a", MAC_STATUS, "success"), self.services.reported)
+
+    def test_mobile_native_runs_main_and_only_affected_owner_pull_requests(self):
+        affected = pull(1, "swift", repository=T3CODE, base="main")
+        affected["head"]["ref"] = "add-swift"
+        self.services.t3_pulls = [
+            affected,
+            pull(2, "docs", repository=T3CODE, base="main"),
+            pull(3, "fork", repository="fork/t3code", base="main"),
+        ]
+        self.services.files = {
+            1: [{"filename": "apps/mobile/modules/t3-native-controls/ios/Module.swift"}],
+            2: [{"filename": "apps/mobile/README.md"}],
+            3: [{"filename": "apps/mobile/modules/t3-native-controls/ios/Module.swift"}],
+        }
+        config = {T3CODE: {"branch": "main", "events": {"t3mobile": T3_MOBILE}}}
+        with patch.object(bridge, "REPOSITORIES", config):
+            self.turn()
+        self.assertEqual([job["params"] for job in self.services.jobs.values()], [
+            {"ref": "t3-main", "merge": ""},
+            {"ref": "swift", "merge": "main", "head_ref": "add-swift"},
+        ])
+
+    def test_mobile_native_paths_match_the_forks_rules(self):
+        for path in ("apps/mobile/App.swift", "apps/mobile/modules/a/ios/A.swift", "apps/mobile/android/b.gradle.kts",
+                     "apps/mobile/.swiftlint.yml", ".github/workflows/fork-ci.yml", ".github/actions/ci-changes/action.yml"):
+            self.assertTrue(bridge.matches_paths((path,), T3_MOBILE["pr_paths"]), path)
+        for path in ("apps/mobile/src/App.tsx", "apps/mobile/package.json", "apps/mobile-old/App.swift",
+                     "apps/mobile/ios/Brewfile", ".github/workflows/release.yml"):
+            self.assertFalse(bridge.matches_paths((path,), T3_MOBILE["pr_paths"]), path)
 
     def test_merges_wait_for_the_job_on_master_and_only_the_newest_runs(self):
         self.turn()
@@ -136,6 +270,83 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(len(json.loads(self.state.read_text())), 1)
         self.turn()
         self.assertEqual(len(self.services.jobs), 1)
+
+
+    def test_unavailable_event_retries_without_blocking_or_relaunching_peers(self):
+        self.add_events()
+        self.services.pulls = [pull(1, "td-pr")]
+        self.services.unavailable_events.add("t3linux")
+        self.turn()
+        self.assertEqual(self.running(), ["m1", "td-pr", "t3-main"])
+        self.services.unavailable_events.clear()
+        self.turn()
+        self.turn()
+        self.assertEqual(self.running(), ["m1", "td-pr", "t3-main", "m1", "td-pr"])
+        self.services.jobs["j2"].update(final=True, code=0)
+        self.turn()
+        self.assertIn((TRACEDECAY, "td-pr", MAC_STATUS, "success"), self.services.reported)
+
+    def test_unavailable_repository_does_not_block_the_next_repository(self):
+        self.add_events()
+        self.services.unavailable_repos.add(TRACEDECAY)
+        self.services.t3_pulls = [pull(1, "t3-pr", repository=T3CODE, base="main"),
+                                  pull(2, "td-pr", repository=TRACEDECAY)]
+        self.turn()
+        self.assertEqual(self.running(), ["t3-main", "t3-pr"])
+        self.services.jobs["j2"].update(final=True, code=1)
+        self.turn()
+        self.assertIn((T3CODE, "t3-pr", "T3 CI", "failure"), self.services.reported)
+
+    def test_pending_status_is_retried_for_a_running_job(self):
+        self.services.fail = True
+        self.turn()
+        self.services.fail = False
+        self.turn()
+        self.turn()
+        self.assertEqual(self.services.statuses, [("m1", "pending")])
+        self.assertEqual(len(self.services.jobs), 1)
+
+
+    def test_ready_transition_replaces_draft_admission_at_the_same_sha(self):
+        override = patch.object(bridge, "REPOSITORIES", {
+            TRACEDECAY: {"branch": "master", "status_dispatch": "tracedecay-xyops-result",
+                         "events": {"tdlinuxci": {"status": "Linux", "required": True, "pull_metadata": True}}},
+        })
+        override.start()
+        self.addCleanup(override.stop)
+        request = pull(1, "a")
+        request["draft"] = True
+        request["head"]["ref"] = "topic"
+        request["base"]["sha"] = "b"
+        self.services.pulls = [request]
+        self.turn()
+        self.assertEqual(self.services.jobs["j2"]["params"],
+                         {"ref": "a", "merge": "master", "base_sha": "b", "head_ref": "topic", "draft": "true"})
+        self.services.jobs["j2"].update(final=True, code=0)
+        self.turn()
+        self.assertNotIn(("a", "success"), self.services.statuses)
+        request["draft"] = False
+        self.turn()
+        self.assertEqual(self.services.jobs["j3"]["params"]["draft"], "false")
+        self.services.jobs["j3"].update(final=True, code=0)
+        self.turn()
+        self.assertIn(("a", "success"), self.services.statuses)
+        scope = bridge.Target("a", "master", "topic").scope()
+        self.assertIn((TRACEDECAY, "a", f"Linux (#1, {scope})", "success"), self.services.reported)
+        self.assertEqual(self.services.dispatched[-1], (TRACEDECAY, {
+            "event_type": "tracedecay-xyops-result", "client_payload[sha]": "a",
+        }))
+
+
+class GitHubTests(unittest.TestCase):
+    def test_unchanged_response_reuses_cached_result(self):
+        endpoint = f"repos/{TRACEDECAY}/commits/master"
+        first = bridge.subprocess.CompletedProcess([], 0, 'HTTP/2.0 200 OK\nETag: W/"a"\n\n{"sha": "m1"}', "")
+        second = bridge.subprocess.CompletedProcess([], 1, "HTTP/2.0 304 Not Modified\n\n", "gh: HTTP 304")
+        with patch.object(bridge, "github_cache", {}), patch.object(bridge.subprocess, "run", side_effect=[first, second]) as run:
+            self.assertEqual(bridge.github(TRACEDECAY, "commits/master"), {"sha": "m1"})
+            self.assertEqual(bridge.github(TRACEDECAY, "commits/master"), {"sha": "m1"})
+        self.assertEqual(run.call_args.args[0], ["gh", "api", "--include", endpoint, "-H", 'If-None-Match: W/"a"'])
 
 
 if __name__ == "__main__":

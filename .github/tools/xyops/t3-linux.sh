@@ -2,28 +2,6 @@
 # TraceDecay's "Linux tests" from td-remote-t3-bazel.yml, on the owner's Linux machine. See README.md.
 # Inputs: ref (a branch or full commit of ScriptedAlchemy/tracedecay), merge (the branch it merges into, to
 # test the result as GitHub does for a pull request, or empty), jobs (test files at once).
-if [[ -z ${T3_CLEAN:-} ]]; then
-  exec env -i T3_CLEAN=1 HOME="$HOME" USER="$(id -un)" LANG=C.UTF-8 CI=true PATH=/usr/local/bin:/usr/bin:/bin \
-    ref="${ref:-master}" merge="${merge:-}" jobs="${jobs:-24}" JOB_ID="${JOB_ID:-manual}" bash "$0"
-fi
-set -euo pipefail
-[[ $ref =~ ^[A-Za-z0-9._/-]+$ && $ref != -* && $ref != *..* && $jobs =~ ^[1-9][0-9]?$ && $merge =~ ^[A-Za-z0-9._/-]*$ ]] || { echo "Bad ref or jobs"; exit 2; }
-C=$HOME/cache; TOOLS=$HOME/tools
-mkdir -p "$C/engines" "$TOOLS/bin" "$HOME/jobs"
-# A job that was killed cannot clean up after itself. None runs longer than an hour.
-find "$HOME/jobs" -mindepth 1 -maxdepth 1 -mmin +180 -exec chmod -R u+w {} + -exec rm -rf {} + 2>/dev/null || true
-W=$(mktemp -d "$HOME/jobs/$JOB_ID.XXXX"); mkdir "$W/temp"
-cleanup() { cd /; chmod -R u+w "$W" 2>/dev/null || true; rm -rf -- "$W"; }
-trap cleanup EXIT
-began=$SECONDS
-# Each step has its own shell, so its folder stays its own and its first error stops it.
-step() {
-  local n=$1 s=$SECONDS code=0; shift
-  set +e; (set -e; "$@") > "$W/temp/log.$n" 2>&1; code=$?; set -e
-  if [[ $code == 0 ]]; then echo "$((SECONDS - s)) s  $n"; return; fi
-  echo "FAILED after $((SECONDS - s)) s  $n"; tail -n 80 "$W/temp/log.$n"; exit 1
-}
-
 mirror() { # Only branches and tags. A fork's pull request is never fetched.
   local d=$C/git/$1.git; mkdir -p "$C/git"
   ( flock 9; [[ -d $d ]] || git init -q --bare "$d"
@@ -42,6 +20,34 @@ fetch_bazelisk() {
   curl -fsSL -o "$W/temp/bazelisk" https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-amd64
   echo "37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1  $W/temp/bazelisk" | sha256sum -c -
   chmod 755 "$W/temp/bazelisk"; mv "$W/temp/bazelisk" "$TOOLS/bin/bazel"
+}
+
+# Other TraceDecay jobs source these cache helpers from the trusted master revision.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+
+if [[ -z ${T3_CLEAN:-} ]]; then
+  exec env -i T3_CLEAN=1 HOME="$HOME" USER="$(id -un)" LANG=C.UTF-8 CI=true PATH=/usr/local/bin:/usr/bin:/bin \
+    ref="${ref:-master}" merge="${merge:-}" jobs="${jobs:-24}" JOB_ID="${JOB_ID:-manual}" bash "$0" "$@"
+fi
+set -euo pipefail
+if (($#)); then
+  [[ $# == 2 && $1 == --qualify-only && -r $2 ]] || { echo "Invalid qualification arguments" >&2; exit 2; }
+fi
+[[ $ref =~ ^[A-Za-z0-9._/-]+$ && $ref != -* && $ref != *..* && $jobs =~ ^[1-9][0-9]?$ && $merge =~ ^[A-Za-z0-9._/-]*$ ]] || { echo "Bad ref or jobs"; exit 2; }
+C=$HOME/cache; TOOLS=$HOME/tools
+mkdir -p "$C/engines" "$TOOLS/bin" "$HOME/jobs"
+# A job that was killed cannot clean up after itself. None runs longer than an hour.
+find "$HOME/jobs" -mindepth 1 -maxdepth 1 -mmin +180 -exec chmod -R u+w {} + -exec rm -rf {} + 2>/dev/null || true
+W=$(mktemp -d "$HOME/jobs/$JOB_ID.XXXX"); mkdir "$W/temp"
+cleanup() { cd /; chmod -R u+w "$W" 2>/dev/null || true; rm -rf -- "$W"; }
+trap cleanup EXIT
+began=$SECONDS
+# Each step has its own shell, so its folder stays its own and its first error stops it.
+step() {
+  local n=$1 s=$SECONDS code=0; shift
+  set +e; (set -e; "$@") > "$W/temp/log.$n" 2>&1; code=$?; set -e
+  if [[ $code == 0 ]]; then echo "$((SECONDS - s)) s  $n"; return; fi
+  echo "FAILED after $((SECONDS - s)) s  $n"; tail -n 80 "$W/temp/log.$n"; exit 1
 }
 
 mirrors() { mirror tracedecay & local a=$!; mirror t3code & local b=$!; mirror t3-plugins & local c=$!; wait $a && wait $b && wait $c; }
@@ -101,6 +107,42 @@ companion() {
   bash .github/tools/remote-canary/qualify.sh "$d" "$p" "$RUNNER_TEMP/verified"; printf '%s\n' "$p" > "$RUNNER_TEMP/verified/manifest.sha256"
 }
 step package-companion companion
+offline_companion() {
+  local source=$W/offline-source
+  local launcher=${1:-$RUNNER_TEMP/offline.sh}
+  local companion=$RUNNER_TEMP/verified/companion
+  local installed=$RUNNER_TEMP/offline-installed
+  local pin
+  pin=$(tr -d '\r\n' < "$RUNNER_TEMP/verified/manifest.sha256")
+  if [[ -z ${1:-} ]]; then
+    git -C "$G" show refs/heads/master:.github/tools/remote-canary/offline.sh >"$launcher"
+  fi
+
+  # Keep built remotes and the development add-on out of the installation checkout.
+  git worktree add -q --detach "$source" "$GITHUB_SHA"
+  tree t3code "$T3_PIN_SHA" "$source/t3code"
+  cd "$source"
+  export T3_ROOT=$source/t3code GITHUB_WORKSPACE=$source
+  unset TRACEDECAY_ENGINE_ADDON
+  install_td
+  (install_t3)
+  node plugin/t3/build.mjs "$T3_ROOT" --prepare
+  test ! -e plugin/t3/dist
+  test ! -e bazel-bin
+
+  bash "$launcher" --xyops node plugin/t3/distribution.mjs install "$T3_ROOT" "$installed" "$pin" "$companion"
+  bash "$launcher" --xyops node plugin/t3/qualification.mjs smoke "$installed" "$pin"
+  export TD_CANDIDATE_DISTRIBUTION=$companion TD_CANDIDATE_SHA256=$pin TD_QUALIFY_SHA256=$pin
+  export T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE=$installed/plugin-artifacts
+  xargs bash "$launcher" --xyops bash .github/tools/remote-canary/node-test.sh \
+    < .github/tools/remote-canary/tests/installed-offline.txt
+}
+
+step native-engine-contract bash .github/tools/remote-canary/node-test.sh crates/tracedecay-engine-node/tests/*.cjs
+step install-companion-offline offline_companion "${2:-}"
+if [[ ${1:-} == --qualify-only ]]; then
+  exit 0
+fi
 lens() { (cd t3code && node scripts/t3-api/build.ts --output "$RUNNER_TEMP/t3-api"); cd t3-plugins
   pnpm install --frozen-lockfile --filter t3-plugins --filter @t3tools/plugin-pr-lens...; python3 ../.github/tools/remote-canary/build-pr-lens.py "$RUNNER_TEMP/t3-api"; test -s plugins/pr-lens/dist/web/mf-manifest.json; }
 step pr-lens lens; export T3_PR_LENS_DIST=$W/src/t3-plugins/plugins/pr-lens/dist/web

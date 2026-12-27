@@ -1,0 +1,109 @@
+name: TraceDecay T3 remotes on Windows
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    # Include shared files that carry Windows-specific branches or build settings.
+    paths:
+      - "**/*.ps1"
+      - "**/*.cmd"
+      - "**/*.bat"
+      - "**/*windows*"
+      - "**/windows/**"
+      - "**/*win32*"
+      - "**/win32/**"
+      - ".github/workflows/td-remote-t3-bazel.yml"
+      - ".github/workflows/td-remote-t3-windows.yml"
+      - ".github/actions/build-engine/**"
+      - ".github/actions/package-t3-companion/**"
+      - ".github/actions/setup-bazel/**"
+      - ".github/actions/test-installed-t3-companion/**"
+      - ".github/tools/remote-canary/offline.sh"
+      - ".github/tools/remote-canary/qualify.sh"
+      - ".github/tools/remote-canary/tests/installed-offline.txt"
+      - ".bazel*"
+      - ".cargo/**"
+      - ".gitattributes"
+      - "Cargo.*"
+      - "MODULE.bazel*"
+      - "rust-toolchain.toml"
+      - "crates/tracedecay-engine-node/tests/conformance.cjs"
+      - "crates/tracedecay-process-resources/Cargo.toml"
+      - "crates/tracedecay-process-resources/src/resident_memory.rs"
+      - "plugin/t3/build.mjs"
+      - "plugin/t3/companion-release.mjs"
+      - "plugin/t3/distribution.mjs"
+      - "plugin/t3/npm/launcher.mjs"
+      - "plugin/t3/package-npm.mjs"
+      - "plugin/t3/qualification.mjs"
+      - "plugin/t3/src/core/dashboardLand.ts"
+      - "plugin/t3/src/core/git.mjs"
+      - "plugin/t3/src/historyFile.ts"
+      - "plugin/t3/test/portableParityCancellation.mjs"
+      - "plugin/t3/test/release/portableCancellation.test.ts"
+      - "plugin/t3/test/release/qualification.test.ts"
+      - "scripts/bazel/gen_builds.py"
+      - "scripts/bazel/platforms/BUILD.bazel"
+      - "scripts/bazel/rust_*.bzl"
+      - "scripts/bazel/rust_test_environment_probe.rs"
+  schedule:
+    - cron: '23 7 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: td-remote-t3-windows-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  T3_ROOT: ${{ github.workspace }}/t3code
+  QUALIFY_TARGET: win32-x64
+  RELEASE_CANDIDATE: "false"
+
+jobs:
+  windows-package:
+    name: Build and qualify the Windows companion
+    # Release PRs run Windows in the main remotes workflow.
+    if: >-
+      (github.event_name == 'schedule' && github.ref == 'refs/heads/master') ||
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      !startsWith(github.head_ref, 'release-please--'))
+    runs-on: windows-latest
+    timeout-minutes: 240
+    outputs:
+      t3-pin: ${{ steps.pin.outputs.sha }}
+    steps:
+      - name: Check out the TraceDecay revision under review
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Read the pinned T3 revision from the remotes workflow
+        id: pin
+        shell: bash
+        run: |
+          sha=$(sed -n 's/^  T3_PIN_SHA: //p' .github/workflows/td-remote-t3-bazel.yml | tr -d '\r')
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/package-t3-companion
+        env:
+          T3_PIN_SHA: ${{ steps.pin.outputs.sha }}
+
+  installed-companion:
+    name: Install the Windows companion offline
+    needs: windows-package
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      T3_PIN_SHA: ${{ needs.windows-package.outputs.t3-pin }}
+    steps:
+      - name: Check out the TraceDecay revision under review
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/test-installed-t3-companion

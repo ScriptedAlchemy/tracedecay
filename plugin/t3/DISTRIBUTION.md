@@ -360,6 +360,16 @@ part locally with `linux-suite.sh <native|host|evidence|installed|overhead>...`,
 and set `TEST_JOBS` to run several files at once. Both live in
 `.github/tools/remote-canary`.
 
+Ready PRs that change Windows-specific paths run **TraceDecay T3 remotes on
+Windows**. Its [path filter](../../.github/workflows/td-remote-t3-windows.yml)
+covers Windows scripts, MSVC and Bazel settings, and the companion's Windows
+qualification, cancellation and installation code. The workflow also packages
+and installs the companion daily on `master` at 07:23 UTC. A failure appears in
+that workflow's Actions history.
+
+Release PRs and manual **TraceDecay T3 remotes** runs keep Windows alongside
+macOS and Linux. Only eligible manual runs can assemble release candidates.
+
 The **Installed T3 companion without network** jobs cover offline installation
 and restart on Linux arm64 and x64 glibc, and Windows x64. Each starts on a new runner and
 has no engine build of its own. In a release run it downloads the same artifact

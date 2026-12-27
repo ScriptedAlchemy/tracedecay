@@ -1,0 +1,156 @@
+name: Package and qualify the T3 companion
+description: Package and qualify the T3 companion
+
+# The Windows callers share these settings. Linux supplies its target's overrides.
+inputs:
+  bazel-config:
+    description: Bazel config for non-dispatch runs
+    default: ci-windows
+  bazel-jobs:
+    description: Bazel job limit
+    default: "2"
+  seed-cache:
+    description: Bazel cache to seed from
+    default: ci-windows-test-v2
+  redirect-temp:
+    description: Redirect temporary directories on Windows
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Check out the pinned T3 host
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: ScriptedAlchemy/t3code
+        ref: ${{ env.T3_PIN_SHA }}
+        path: t3code
+        persist-credentials: false
+
+    - name: Verify both inputs
+      shell: bash
+      run: |
+        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+        test "$(git -C "$T3_ROOT" rev-parse HEAD)" = "$T3_PIN_SHA"
+        test -f plugin/t3/build.mjs
+        test -f crates/tracedecay-engine-node/BUILD.bazel
+        echo "TraceDecay $GITHUB_SHA and T3 $T3_PIN_SHA on $QUALIFY_TARGET"
+
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version-file: t3code/package.json
+        package-manager-cache: false
+
+    - name: Build or reuse the native engine
+      id: engine
+      uses: ./.github/actions/build-engine
+      with:
+        profile: ${{ github.event_name == 'workflow_dispatch' && 'dist' || inputs.bazel-config }}
+        jobs: ${{ inputs.bazel-jobs }}
+        setup-bazel-key: td-remote-t3-search-${{ env.QUALIFY_TARGET }}
+        setup-bazel-restore-keys: ${{ inputs.seed-cache }}
+        windows-redirect-temp: ${{ inputs.redirect-temp }}
+        release-download-token: ${{ github.token }}
+
+    - name: Point later steps at the engine
+      env:
+        ADDON: ${{ steps.engine.outputs.path }}
+        SHA: ${{ steps.engine.outputs.sha256 }}
+        REVISION: ${{ steps.engine.outputs.revision }}
+      shell: bash
+      run: |
+        printf 'TRACEDECAY_ENGINE_ADDON=%s\nENGINE_ADDON_SHA256=%s\nENGINE_REVISION=%s\n' \
+          "$ADDON" "$SHA" "$REVISION" >> "$GITHUB_ENV"
+
+    - name: Verify the native engine contract
+      shell: bash
+      run: bash .github/tools/remote-canary/node-test.sh crates/tracedecay-engine-node/tests/*.cjs
+
+    - uses: ./.github/actions/setup-pnpm
+
+    - name: Select the package manager from the T3 checkout
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      with:
+        package_json_file: t3code/package.json
+        dest: ${{ runner.temp }}/t3-pnpm
+
+    - name: Install the host dependencies used by the remotes
+      working-directory: t3code
+      shell: bash
+      run: |
+        test "pnpm@$(pnpm --version)" = "$(node -p 'require("./package.json").packageManager')"
+        test "$(node -p 'process.versions.node')" = "$(node -p 'require("./package.json").engines.node')"
+        pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \
+          --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context... \
+          --filter @t3tools/desktop
+
+    - name: Build the remotes around the pinned engine
+      shell: bash
+      run: |
+        node plugin/t3/build.mjs "$T3_ROOT" --engine --target "$QUALIFY_TARGET" \
+          --addon "$TRACEDECAY_ENGINE_ADDON" --addon-sha256 "$ENGINE_ADDON_SHA256"
+
+    # Each list holds one test file per line, so concurrent PRs can add files.
+    - name: Package the companion and pin its bytes
+      shell: bash
+      run: |
+        mkdir "$RUNNER_TEMP/verified"
+        node plugin/t3/package.mjs "$T3_ROOT" "$RUNNER_TEMP/verified/companion" --target "$QUALIFY_TARGET" \
+          > "$RUNNER_TEMP/package-output.json"
+        manifest="$RUNNER_TEMP/verified/companion/federation-artifacts.json"
+        pin=$(node -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1])).digest("hex"))' "$manifest")
+        reported=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8").trim().split("\n").at(-1)).sha256' "$RUNNER_TEMP/package-output.json")
+        test "$pin" = "$reported"
+        echo "COMPANION_SHA256=$pin" >> "$GITHUB_ENV"
+
+    - name: Search the packaged companion under Node and Electron
+      shell: bash
+      run: |
+        companion="$RUNNER_TEMP/verified/companion"
+        bash .github/tools/remote-canary/qualify.sh "$companion" "$COMPANION_SHA256" "$RUNNER_TEMP/verified"
+        printf '%s\n' "$COMPANION_SHA256" > "$RUNNER_TEMP/verified/manifest.sha256"
+        {
+          echo "TraceDecay $GITHUB_SHA with T3 $T3_PIN_SHA on $QUALIFY_TARGET"
+          echo
+          echo "Companion SHA-256 $COMPANION_SHA256"
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Hand the engine to the Linux tests
+      if: runner.os == 'Linux'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: tracedecay-engine-${{ env.QUALIFY_TARGET }}-${{ github.sha }}
+        path: ${{ env.TRACEDECAY_ENGINE_ADDON }}
+        if-no-files-found: error
+        retention-days: 3
+
+    - name: Retain the qualified companion and both runtime receipts
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: tracedecay-t3-${{ env.QUALIFY_TARGET }}-${{ github.sha }}
+        path: ${{ runner.temp }}/verified/
+        if-no-files-found: error
+        retention-days: 14
+
+    - name: Install the pinned companion from its local source and recheck its native worker
+      if: env.RELEASE_CANDIDATE == 'true' || env.QUALIFY_TARGET == 'linux-arm64-glibc'
+      # The install reads only the local source, but the runner keeps network
+      # access and T3 is not restarted. This is not an offline install test.
+      shell: bash
+      run: |
+        node plugin/t3/distribution.mjs install "$T3_ROOT" "$RUNNER_TEMP/offline" \
+          "$COMPANION_SHA256" "$RUNNER_TEMP/verified/companion"
+        node plugin/t3/qualification.mjs smoke "$RUNNER_TEMP/offline" "$COMPANION_SHA256"
+
+    - name: Record the release input
+      if: env.RELEASE_CANDIDATE == 'true'
+      shell: bash
+      run: node plugin/t3/release-candidate.mjs record "$RUNNER_TEMP/verified" "$QUALIFY_TARGET"
+
+    - name: Hand off the installed companion
+      if: env.RELEASE_CANDIDATE == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: companion-${{ github.run_attempt }}-${{ env.QUALIFY_TARGET }}
+        path: ${{ runner.temp }}/verified/
+        if-no-files-found: error

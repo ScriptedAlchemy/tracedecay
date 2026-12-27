@@ -1,50 +1,193 @@
 #!/usr/bin/env python3
-"""Run TraceDecay's xyOps jobs for the owner's pull requests and for master.
+"""Run xyOps jobs for the owner's pull requests and for tracked default branches.
 
 xyOps is only on the tailnet, so GitHub cannot call it. This program asks GitHub
-through `gh`, starts one job per new commit, stops jobs that a newer commit
-replaced, and posts each result as a commit status. See README.md.
+through `gh`, starts each configured job for new commits, stops superseded
+jobs, and posts each result as a commit status. See README.md.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import time
 import urllib.request
-from pathlib import Path
+from fnmatch import fnmatchcase
+from functools import lru_cache
+from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
-REPOSITORY = "ScriptedAlchemy/tracedecay"
 OWNER_ID = 25274700
-EVENTS = {"t3linux": "xyOps / T3 Linux tests"}
+REPOSITORIES = {
+    "ScriptedAlchemy/tracedecay": {
+        "branch": "master",
+        "status_dispatch": "tracedecay-xyops-result",
+        "events": {
+            "t3linux": {"status": "xyOps / T3 Linux tests", "required": False},
+            "tdhermeticevals": {
+                "status": "xyOps / Hermetic evaluation regressions", "required": False,
+                "pr_paths": (
+                    "evals/agent_adoption/**", "scripts/lib/portable_process.py", ".github/workflows/hermetic-evals.yml",
+                ),
+            },
+            "tdbramblewickterrain": {
+                "status": "xyOps / Terrain, shoreline and map in Chromium", "required": False,
+                "pr_paths": (
+                    ".github/workflows/bramblewick-terrain.yml",
+                    "dashboard/e2e/terrain/**",
+                    "dashboard/src/workspaces/agents/squad/village/**",
+                ),
+            },
+            "tdbramblewickblender": {
+                "status": "xyOps / Bramblewick Blender round trip", "required": False,
+                "pr_paths": (
+                    ".github/workflows/bramblewick-blender.yml",
+                    "dashboard/scripts/bramblewick-blender/**",
+                    "dashboard/src/workspaces/agents/squad/village/**",
+                ),
+            },
+            "tdupstreamcompat": {
+                "status": "xyOps / Bazel 10 readiness", "required": False,
+                "pr_paths": (".github/workflows/upstream-compat.yml",),
+            },
+            "tdsdkconformance": {
+                "status": "xyOps / Installed SDK, CLI, and dashboard", "required": False,
+                "skip_drafts": True,
+                "pr_paths": (
+                    ".github/actions/**",
+                    ".github/tools/remote-canary/package*.json",
+                    ".github/workflows/**",
+                    ".github/release-targets.json",
+                    ".bazelignore",
+                    ".bazelrc",
+                    ".bazelversion",
+                    ".cargo/**",
+                    ".release-please-manifest.json",
+                    "BUILD.bazel",
+                    "MODULE.bazel",
+                    "MODULE.bazel.lock",
+                    "Cargo.toml",
+                    "Cargo.lock",
+                    "rust-toolchain.toml",
+                    "crates/**",
+                    "dashboard/**",
+                    "plugin/t3/**",
+                    "sdks/typescript/**",
+                    "patches/**",
+                    "scripts/bazel/**",
+                    "scripts/bench-installed-ingestion.py",
+                    ".github/tools/remote-canary/node-test.sh",
+                    "scripts/check-sdk-publish-workflow.py",
+                    "scripts/test-check-sdk-publish-workflow.py",
+                    "scripts/extract-npm-pack-filename.py",
+                    "scripts/check-github-hosted-runners.py",
+                    "scripts/test-check-github-hosted-runners.py",
+                    "scripts/test-release-bazel-setup.py",
+                    "scripts/package-dashboard.py",
+                    "scripts/publish-npm-packages*.mjs",
+                    "scripts/npm-registry-fixture.mjs",
+                    "package.json",
+                    "pnpm-lock.yaml",
+                    "pnpm-workspace.yaml",
+                    "version.txt",
+                ),
+            },
+            "tdpluginvalidation": {
+                "status": "xyOps / Plugin validation", "required": False,
+                "pr_paths": (
+                    "plugin/**", "tests/fixtures/cursor-schemas/**", "scripts/check-agent-guidance.mjs",
+                    "tests/agent_guidance_check_test.mjs", "package.json", "pnpm-lock.yaml",
+                    ".github/workflows/plugin-validation.yml",
+                ),
+            },
+            "tdlinuxci": {
+                "status": "xyOps / TraceDecay Linux CI",
+                "required": True,
+                "pull_metadata": True,
+            },
+        },
+    },
+    "ScriptedAlchemy/t3code": {
+        "branch": "main",
+        "events": {
+            "t3forklinux": {
+                "status": "xyOps / T3 Code Linux CI",
+                "required": True,
+                "pull_requests_only": True,
+            },
+            "t3mobile": {
+                "status": "xyOps / T3 mobile native checks",
+                "required": False,
+                "cancel_superseded": False,
+                "verify_head_ref": True,
+                "check_default_branch": True,
+                # Same inputs as MOBILE_NATIVE in the fork's ci-changes.cjs.
+                "pr_paths": (
+                    "apps/mobile/**/*.swift", "apps/mobile/**/*.kt", "apps/mobile/**/*.kts",
+                    "apps/mobile/.swiftlint.yml", "apps/mobile/detekt.yml",
+                    "apps/mobile/.editorconfig", "apps/mobile/Brewfile",
+                    "scripts/mobile-native-static-check.ts", "package.json",
+                    ".github/workflows/ci.yml", ".github/workflows/fork-ci.yml",
+                    ".github/scripts/ci-changes.cjs", ".github/actions/ci-changes/**",
+                ),
+            },
+        },
+    },
+}
 XYOPS = os.environ.get("XYOPS_URL", "http://100.125.144.4:5522")
 HOME = Path(os.environ.get("XYOPS_BRIDGE_HOME", Path.home() / ".config/xyops"))
 
 
-def wanted(pulls: list[dict], master: str) -> dict[str, tuple[str, str]]:
+class Target(NamedTuple):
+    sha: str
+    base: str
+    head_ref: str
+    base_sha: str = ""
+    draft: bool = False
+
+    def scope(self) -> str:
+        return hashlib.sha256(f"{self.head_ref}\0{self.base}".encode()).hexdigest()[:16]
+
+    def params(self, metadata: bool) -> dict:
+        params = {"ref": self.sha, "merge": self.base}
+        if metadata:
+            params.update(head_ref=self.head_ref, base_sha=self.base_sha, draft="true" if self.draft else "false")
+        return params
+
+
+def wanted(repository: str, branch: str, pulls: list[dict], head: str) -> dict[str, Target]:
     """The commit to test for each target, and the branch it merges into. A fork's code never runs here."""
-    targets = {"master": (master, "")}
+    targets = {branch: Target(head, "", branch)}
     for pull in pulls:
-        repository = pull["head"]["repo"] or {}
-        if pull["user"]["id"] == OWNER_ID and repository.get("full_name") == REPOSITORY:
-            targets[f"#{pull['number']}"] = (pull["head"]["sha"], pull["base"]["ref"])
+        source = pull["head"]["repo"] or {}
+        if pull["user"]["id"] == OWNER_ID and source.get("full_name") == repository:
+            targets[f"#{pull['number']}"] = Target(
+                pull["head"]["sha"], pull["base"]["ref"], pull["head"].get("ref", ""),
+                pull["base"].get("sha", ""), pull.get("draft", False),
+            )
     return targets
 
 
-def plan(targets: dict[str, tuple[str, str]], jobs: dict[str, dict]) -> tuple[list[str], list[str]]:
-    """Which jobs to stop, and which targets need a job.
+def plan(branch: str, targets: dict[str, Target], jobs: dict[str, dict],
+         *, metadata: bool = False, cancel_superseded: bool = True) -> tuple[list[str], list[str]]:
+    """A running default-branch job finishes, even when the branch advances."""
+    def request(target: Target) -> tuple:
+        return (target.sha, target.scope(), target.draft) if metadata else (target.sha,)
 
-    A job on master is never replaced, so frequent merges cannot starve it.
-    """
+    def recorded(job: dict) -> tuple:
+        return (job["sha"], job["scope"], job["draft"]) if metadata else (job["sha"],)
+
     stop = [
         key for key, job in jobs.items()
-        if not job["done"] and job["target"] != "master" and targets.get(job["target"], ("",))[0] != job["sha"]
+        if cancel_superseded and not job["done"] and job["target"] != branch
+        and (job["target"] not in targets or request(targets[job["target"]]) != recorded(job))
     ]
-    known = {(job["target"], job["sha"]) for key, job in jobs.items() if not job.get("stopped") and key not in stop}
+    known = {(job["target"], recorded(job)) for key, job in jobs.items() if not job.get("stopped") and key not in stop}
     busy = {job["target"] for key, job in jobs.items() if not job["done"] and key not in stop}
-    start = [name for name, (sha, _) in targets.items() if (name, sha) not in known and name not in busy]
+    start = [name for name, target in targets.items() if (name, request(target)) not in known and name not in busy]
     return stop, start
 
 
@@ -60,14 +203,89 @@ def attempt(action, *arguments) -> None:
         print(f"{time.strftime('%F %T')} {type(error).__name__}: {error}", file=sys.stderr, flush=True)
 
 
-def github(path: str, *flags: str, **fields: str) -> object:
-    command = ["gh", "api", f"repos/{REPOSITORY}/{path}", *flags]
+github_cache: dict[str, tuple[str, object]] = {}
+github_retry_at = 0.0
+
+
+def github(repository: str, path: str, **fields: str) -> object:
+    global github_retry_at
+    if time.time() < github_retry_at:
+        raise RuntimeError(f"GitHub API rate limited until {time.ctime(github_retry_at)}")
+
+    endpoint = f"repos/{repository}/{path}"
+    command = ["gh", "api", "--include", endpoint]
+    cacheable = not fields and "/files?" not in path
+    cached = github_cache.get(endpoint) if cacheable else None
+    if cached:
+        command += ["-H", f"If-None-Match: {cached[0]}"]
     for name, value in fields.items():
         command += ["-f", f"{name}={value}"]
-    done = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    done = subprocess.run(command, capture_output=True, text=True, timeout=15)
+
+    header, _, body = done.stdout.partition("\n\n")
+    status, *lines = header.splitlines() or [""]
+    headers = {}
+    for line in lines:
+        name, _, value = line.partition(":")
+        headers[name.lower()] = value.strip()
+    if headers.get("x-ratelimit-remaining") == "0":
+        github_retry_at = float(headers["x-ratelimit-reset"])
+    if "retry-after" in headers:
+        github_retry_at = max(github_retry_at, time.time() + int(headers["retry-after"]))
+    if status.split()[1:2] == ["304"] and cached:
+        return cached[1]
     if done.returncode:
-        raise RuntimeError(f"gh api {path}: {done.stderr.strip()[:200]}")
-    return json.loads(done.stdout)
+        if "secondary rate limit" in done.stderr.lower() and github_retry_at <= time.time():
+            github_retry_at = time.time() + 60
+        raise RuntimeError(f"gh api {endpoint}: {done.stderr.strip()[:200]}")
+    result = json.loads(body) if body else None
+    if cacheable and "etag" in headers:
+        github_cache[endpoint] = (headers["etag"], result)
+    return result
+
+
+def open_pulls(repository: str) -> list[dict]:
+    pulls = []
+    page = 1
+    while True:
+        batch = github(repository, f"pulls?state=open&per_page=100&page={page}")
+        pulls.extend(batch)
+        if len(batch) < 100:
+            return pulls
+        page += 1
+
+
+@lru_cache(maxsize=512)
+def pull_paths(repository: str, number: int, head: str, base: str) -> tuple[str, ...] | None:
+    """Cache the three-dot changed files for this head/base pair. None means the API capped the list."""
+    paths = []
+    for page in range(1, 31):
+        files = github(repository, f"pulls/{number}/files?per_page=100&page={page}")
+        for file in files:
+            paths.append(file["filename"])
+            if "previous_filename" in file:
+                paths.append(file["previous_filename"])
+        if len(files) < 100:
+            return tuple(paths)
+    return None
+
+
+def matches_paths(paths: tuple[str, ...], patterns: tuple[str, ...]) -> bool:
+    for pattern in patterns:
+        if pattern.endswith("/**"):
+            if any(path.startswith(pattern[:-2]) for path in paths):
+                return True
+            continue
+        folder, recursive, name = pattern.partition("/**/")
+        if recursive:
+            if any(path.startswith(f"{folder}/") and fnmatchcase(PurePosixPath(path).name, name) for path in paths):
+                return True
+            continue
+        glob = PurePosixPath(pattern)
+        for path in map(PurePosixPath, paths):
+            if path.parent == glob.parent and fnmatchcase(path.name, glob.name):
+                return True
+    return False
 
 
 def xyops(call: str, body: dict | None = None) -> dict:
@@ -85,29 +303,41 @@ def xyops(call: str, body: dict | None = None) -> dict:
     return answer
 
 
-def report(job: dict, state: str, description: str) -> None:
+def report(repository: str, status: str, job: dict, state: str, description: str) -> None:
+    if "scope" in job and job["target"].startswith("#"):
+        status = f"{status} ({job['target']}, {job['scope']})"
     github(
-        f"statuses/{job['sha']}", state=state, context=EVENTS[job["event"]],
+        repository, f"statuses/{job['sha']}", state=state, context=status,
         description=description[:140], target_url=f"{XYOPS}/#Job?id={job['id']}",
     )
+    config = REPOSITORIES[repository]
+    dispatch = config.get("status_dispatch")
+    if dispatch and job["target"].startswith("#") and config["events"][job["event"]]["required"]:
+        github(repository, "dispatches", event_type=dispatch, **{"client_payload[sha]": job["sha"]})
 
 
-def settle(job: dict) -> None:
+def settle(repository: str, status: str, job: dict) -> None:
     """Report a finished job once. GitHub is told before the job is marked done, so a crash repeats the report."""
     try:
         result = xyops(f"get_job/v1?id={job['id']}")["job"]
     except Missing:
         result = {"final": True, "code": "abort", "description": "xyOps no longer has this job"}
     if not result.get("final"):
+        if job.get("pending_reported") is False:
+            report(repository, status, job, "pending", "Waiting or running on the owner's machines")
+            job["pending_reported"] = True
         return
     minutes = f"{round((result.get('elapsed') or 0) / 60)} min"
     if result.get("code") == 0:
-        report(job, "success", f"Passed in {minutes}")
+        if job.get("draft"):
+            report(repository, status, job, "pending", "Draft checks passed. Ready checks still required.")
+        else:
+            report(repository, status, job, "success", f"Passed in {minutes}")
     elif result.get("code") == "abort":
-        report(job, "error", f"Stopped: {result.get('description') or 'aborted'}")
+        report(repository, status, job, "error", f"Stopped: {result.get('description') or 'aborted'}")
         job["stopped"] = True
     else:
-        report(job, "failure", f"Failed after {minutes}. Open the log on the tailnet.")
+        report(repository, status, job, "failure", f"Failed after {minutes}. Open the log on the tailnet.")
     job["done"] = True
 
 
@@ -121,30 +351,65 @@ def turn(state: Path) -> None:
         temporary.write_text(json.dumps(kept))
         temporary.replace(state)
 
-    for job in [job for job in jobs.values() if not job["done"]]:
-        attempt(settle, job)
-        save()
-    pages = github("pulls?state=open&per_page=100", "--paginate", "--slurp")
-    targets = wanted([pull for page in pages for pull in page], github("commits/master")["sha"])
-    stop, start = plan(targets, jobs)
+    for repository, config in REPOSITORIES.items():
+        attempt(reconcile_repository, repository, config, jobs, save)
+
+
+def reconcile_repository(repository: str, config: dict, jobs: dict[str, dict], save) -> None:
+    events = config["events"]
+    for job in jobs.values():
+        if not job["done"] and job["event"] in events:
+            attempt(settle, repository, events[job["event"]]["status"], job)
+            save()
+    branch = config["branch"]
+    pulls = open_pulls(repository)
+    targets = wanted(repository, branch, pulls, github(repository, f"commits/{branch}")["sha"])
+    for event, event_config in events.items():
+        event_targets = {name: target for name, target in targets.items()
+                         if not event_config.get("pull_metadata") or not target.head_ref.startswith("release-please--")}
+        attempt(reconcile_event, repository, branch, event, event_config, event_targets, jobs, save)
+
+
+def reconcile_event(repository: str, branch: str, event: str, event_config: dict,
+                    targets: dict[str, Target], jobs: dict[str, dict], save) -> None:
+    status = event_config["status"]
+    metadata = event_config.get("pull_metadata", False)
+    patterns = event_config.get("pr_paths")
+    if event_config.get("pull_requests_only") or (patterns and not event_config.get("check_default_branch")):
+        targets = {name: target for name, target in targets.items() if name.startswith("#")}
+    event_jobs = {key: job for key, job in jobs.items() if job["event"] == event}
+    stop, start = plan(branch, targets, event_jobs, metadata=metadata,
+                       cancel_superseded=event_config.get("cancel_superseded", True))
 
     def halt(job: dict) -> None:
         xyops("abort_job/v1", {"id": job["id"]})
         job.update(done=True, stopped=True)
         save()
-        if job["sha"] not in {sha for sha, _ in targets.values()}:
-            report(job, "error", "Stopped: a newer commit replaced this one, or the pull request closed")
+        if job["sha"] not in {target.sha for target in targets.values()}:
+            report(repository, status, job, "error", "Stopped: a newer commit replaced this one, or the pull request closed")
 
     def launch(target: str) -> None:
-        sha, base = targets[target]
-        for event in EVENTS:
-            params = {"ref": sha, "merge": base}
-            job = {"event": event, "target": target, "sha": sha, "done": False}
-            job["id"] = xyops("run_event/v1", {"id": event, "params": params})["id"]
-            jobs[job["id"]] = job
-            save()
-            print(f"{target} {sha[:10]} started {job['id']}", flush=True)
-            report(job, "pending", "Waiting or running on the owner's machines")
+        requested = targets[target]
+        if patterns and target.startswith("#"):
+            if event_config.get("skip_drafts") and requested.draft:
+                return
+            paths = pull_paths(repository, int(target[1:]), requested.sha, requested.base_sha)
+            if paths is not None and not matches_paths(paths, patterns):
+                return
+        params = requested.params(metadata)
+        if event_config.get("verify_head_ref") and requested.base:
+            params["head_ref"] = requested.head_ref
+        sha = requested.sha
+        job_id = xyops("run_event/v1", {"id": event, "params": params})["id"]
+        job = {"id": job_id, "event": event, "target": target, "sha": sha, "done": False, "pending_reported": False}
+        if metadata:
+            job.update(scope=requested.scope(), draft=requested.draft)
+        jobs[job_id] = job
+        save()
+        print(f"{repository} {event} {target} {sha[:10]} started {job_id}", flush=True)
+        report(repository, status, job, "pending", "Waiting or running on the owner's machines")
+        job["pending_reported"] = True
+        save()
 
     for key in stop:
         attempt(halt, jobs[key])
@@ -153,6 +418,9 @@ def turn(state: Path) -> None:
 
 
 def main() -> None:
+    event_ids = [event for config in REPOSITORIES.values() for event in config["events"]]
+    if len(event_ids) != len(set(event_ids)):
+        raise ValueError("xyOps event IDs must be unique across repositories")
     HOME.mkdir(parents=True, exist_ok=True)
     while True:
         try:

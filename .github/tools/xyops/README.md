@@ -7,23 +7,39 @@ shared runner slots. The dashboard is on the tailnet only.
 | --- | --- | --- |
 | `bridge.py` | Mac Studio | Starts and stops jobs, and posts results on GitHub |
 | `event.sh` | ubuntu-main | The script of the xyOps event `t3linux` |
-| `t3-linux.sh` | ubuntu-main | The **Linux tests** of `td-remote-t3-bazel.yml` |
+| `t3-linux.sh` | ubuntu-main | The **Linux tests** of `td-remote-t3-bazel.yml` and shared cache helpers |
+| `pr-event.sh` | ubuntu-main | Event source for each path-filtered TraceDecay PR check |
+| `td-pr-checks.sh` | ubuntu-main | The test commands for those checks |
+| `ci-event.sh` | ubuntu-main | The protected-branch loader for the event `tdlinuxci` |
+| `linux-ci.sh` | ubuntu-main | Repository gates, Linux tests, Clippy, Dashboard, and package qualification |
 
 ## What runs
 
 - Each new commit of the owner's own pull requests, merged into its base branch.
   Drafts run too.
-- The newest commit on master. A running master job always finishes.
+- The newest commit on each configured main branch. A running main-branch job
+  always finishes.
 
-A push stops the pull request's older job. So does closing it. Pull requests
-from forks and from other people never run here. GitHub's runners test those.
+Add a repository and its main branch to `REPOSITORIES` in `bridge.py`. Add
+each event under that repository with its xyOps event ID, GitHub status name
+and whether branch protection requires it. Setting `pr_paths` limits an event
+to matching PR changes. Use exact paths, a directory followed by `/**`, or a wildcard in the filename.
+Keep those entries in sync with the hosted workflow. Event IDs must be
+unique. The
+bridge tracks jobs separately by event and posts each status to its own
+repository. Configure branch protection on GitHub.
+
+A push or close cancels a pull request's older jobs by default. Events with
+`cancel_superseded: false` let each run finish before testing a newer
+revision of the same pull request. Pull requests from forks and from other
+people run on GitHub's runners.
 
 ## Security
 
 `bridge.py` uses the owner's `gh` login on the Mac Studio. That login never
 reaches the machines that run tests. The bridge's xyOps key can only run and stop
-jobs. Test jobs use an account without administrator rights. They run master's
-copy of `t3-linux.sh`, so a pull request cannot change its own test script.
+jobs. Test jobs use an account without administrator rights. The event gets the
+job script and its helpers from master before it checks out the PR.
 
 ## Operate it
 
@@ -37,3 +53,152 @@ tail ~/.config/xyops/bridge.log
 ```
 
 To run another branch by hand, open **T3 Linux tests** in xyOps and enter its name.
+
+## MacBook Pro CI
+
+`t3mobile` runs T3 Code's mobile static analysis. Fork CI consumes its status
+for the owner's affected PRs and main. Configure the event with the MacBook
+Pro's exact server target, one job at a time, and the `ref`, `merge`, and
+`head_ref` fields. The bridge supplies `head_ref` for PRs so the launcher can
+discard a superseded revision before running tests. Use [mac-event.sh](mac-event.sh)
+as the Shell Script, inserting `set -- t3mobile` immediately after the shebang.
+
+Install [mac-job.sh](mac-job.sh) as the root-owned executable
+`/usr/local/libexec/xyops-mac-job`. The worker account may run that executable
+through sudo as the standard, login-disabled `xyops-ci` account. Give that
+account a private home and its own primary group. Keep credentials in the
+operator account. Install SwiftLint, ktlint, and detekt in Homebrew for the
+mobile job. The launcher uses an empty environment and an isolated job home.
+The job script comes from T3 Code's main branch, independently of the
+commit selected for testing.
+
+## Provision a TraceDecay PR check
+
+Create a manually triggered Shell Script event in the General category. Use
+`pr-event.sh` as its source with `MODE=<check>` set immediately after the
+shebang. Declare the `ref` and `merge` text fields with defaults `master` and
+an empty string. Target the `linux` group with `fewest_jobs`. The script
+requires the `ubuntu-main` hostname. Keep log annotation off. The terrain check attaches
+its captures and report to the job.
+
+Set a queue limit of 20 with a one-hour wait and a time limit for each event.
+Plugin validation, hermetic evaluation, Bramblewick terrain, and the Blender
+round trip use weight one. The Bazel compatibility build and installed SDK
+conformance use weight two and the shared capacity key `ubuntu-heavy`.
+
+## Route TraceDecay Linux CI
+
+Provision `tdlinuxci` as a manually triggered Shell Script event targeting
+ubuntu-main. Use `ci-event.sh` verbatim and declare six text fields in the
+event's user-defined fields. xyOps exports the bridge's arguments only for
+declared fields. Leave `ref`, `merge`, and `base_sha` empty by default. Set
+`head_ref` to `master` and `draft` and `benchmarks` to `false`. Use the shared
+`ubuntu-heavy` cap of
+three concurrent jobs with weight two. At the worker's weighted limit of ten,
+that leaves four slots for small checks and interactive fleet requests.
+Core jobs share a Bazel server within a checkout and read from the NativeLink
+action cache. The master job also uploads compiled outputs. Set
+`benchmarks=true` on a manual event to exercise the engine benchmark inputs.
+
+The bridge posts a separate source status per pull request and branch pair.
+Drafts leave that status pending, and the transition to ready starts the full
+suite even if the head SHA stayed the same. GitHub Actions reads the source
+status only if the repository owner's account created it, verifies the hosted
+job results for other pull requests, and publishes `TraceDecay CI` without
+running pull request code.
+
+Set `TD_XYOPS_LINUX=shadow` to verify the relay while the hosted jobs still
+run. After GitHub Actions has reported a pass and a failure on real PRs, add
+`TraceDecay CI` to branch protection with GitHub Actions as its source. Enable
+the new route with `TD_XYOPS_LINUX=true` and remove the required contexts it
+replaces. Release PRs and manual qualification use their hosted jobs.
+Clearing the variable restores the hosted jobs and makes the relay use the
+hosted results for future runs.
+
+## Run a local checkout on the fleet
+
+`fleet` runs a command from any Git checkout on a free machine, with your
+uncommitted and new files. It streams the output and returns the exit status.
+
+```sh
+fleet -- pnpm test
+fleet --on linux --timeout 20 -- bazel test //scripts:unused_tool_context_measure_test
+fleet --on K3XJYYYX7H -- sh -c 'pnpm build && pnpm test'
+```
+
+| Option | Effect |
+| --- | --- |
+| `--on` | `any` (default), `linux`, `mac` or a worker's name |
+| `--timeout` | Minutes the job may run, 60 at most and by default |
+| `--setup` | Install dependencies even if nothing changed |
+| `--no-setup` | Do not install dependencies |
+| `--clean` | Use an empty workspace |
+| `--allow-secrets` | Send new files that look like secrets |
+
+**Machines.** `any` tries ubuntu-main, then K3XJYYYX7H, then the MacBook Pro. `mac`
+tries K3XJYYYX7H, then the MacBook Pro, which also runs CI jobs. A machine that is
+offline, full or under heavy load is skipped, and the job waits up to an hour if none is
+free. At most 8 fleet jobs run and 50 wait. K3XJYYYX7H takes no CI jobs. It must not start
+headless browsers, so Playwright and Puppeteer find none there. Use `--on linux`
+for browser tests. Windows and the Mac Studio take no fleet jobs.
+
+**Files.** The worker gets HEAD, the staged tree and the files as they are when you
+start the command. It checks that the Git tree IDs match before the command
+starts. Ignored files never travel, even if they were staged by force. New files
+that look like secrets are refused. Only objects that the worker lacks are sent,
+256 MiB at most. Submodules and Git LFS content are not
+included.
+
+**History.** The worker gets the branch, its upstream, the remotes, and the commits since HEAD
+left each remote's `main` or `master`. Those refs point at the merge base there, so
+`git diff origin/main...HEAD` works, but newer commits on the base branch are missing. A ref
+more than 500 commits back is left out.
+
+**Setup.** Fleet runs `pnpm install --frozen-lockfile`, or the matching command for
+npm, yarn, bun or uv, from the nearest folder with a lockfile. It runs again only
+when lockfiles, manifests, patches or pinned versions change. Setup never edits a
+lockfile: if you changed `package.json`, install locally first. To replace the
+detected command, commit a shell script named `.fleet-setup` in the repository
+root. An empty one turns setup off. Workers provide the pinned Node and pnpm,
+npm and Bazelisk. Programs in `node_modules/.bin`
+also work by name. Other tools must come from the setup.
+
+**Workspaces.** Clones and worktrees with the same `origin` share warm workspaces,
+one job at a time each. Every run resets tracked and untracked files and keeps
+ignored ones such as `node_modules`. If a reused workspace may be the problem, use
+`--clean`. A worker keeps up to 12 workspaces, drops those idle for seven days, and
+drops more if less than 20 GiB of disk space is free.
+
+**Accounts.** On a Mac, jobs run as its owner and can read that person's keychain, SSH
+keys and logins. If the root-owned program `/usr/local/libexec/xyops-mac-fleet` is
+installed, fleet uses it to run jobs as `xyops-ci`, which cannot.
+
+To install it on a Mac that has the `xyops-ci` account, copy
+[xyops-mac-fleet](xyops-mac-fleet) there and run this as an administrator. Replace
+`Apple` with the account of the xyOps worker:
+
+```sh
+sudo install -d -o root -g wheel -m 755 /usr/local/libexec
+echo 'Apple ALL=(xyops-ci) NOPASSWD: /usr/local/libexec/xyops-mac-fleet ""' > xyops_fleet
+visudo -cf xyops_fleet && sudo install -o root -g wheel -m 440 xyops_fleet /etc/sudoers.d/xyops_fleet
+sudo install -o root -g wheel -m 755 xyops-mac-fleet /usr/local/libexec/xyops-mac-fleet
+```
+
+Install the program last, because fleet switches accounts as soon as it exists.
+
+Jobs have no terminal or input. Ctrl-C, or ending the client with a timeout, stops
+the job. The client overwrites its upload after the run.
+
+### Install and update
+
+The client needs Python 3.9 or later and the bridge's run-and-stop key. The client
+and the event's script depend on each other, so update both together:
+
+1. `install -m 755 .github/tools/xyops/fleet ~/.local/bin/fleet`
+2. Paste [fleet-worker.py](fleet-worker.py) into the script of the xyOps event
+   `fleetrun`, a manual Shell Script event with log timestamps off.
+
+The event targets K3XJYYYX7H, the Linux builders group and the MacBook Pro, with
+the algorithm `prefer_first_natural`. Its limits match those in `fleet`. The worker
+script also refuses Macs that it does not know. Run the tests with
+`python3 .github/tools/xyops/test-fleet.py`.

@@ -8,6 +8,9 @@ on:
     paths:
       - ".github/workflows/td-remote-t3-bazel.yml"
       - ".github/tools/remote-canary/**"
+      - ".github/actions/package-t3-companion/**"
+      - ".github/actions/test-installed-t3-companion/**"
+      - ".release-please-manifest.json"
       - ".github/actions/setup-bazel/**"
       - ".github/actions/setup-pnpm/**"
       - "crates/tracedecay-engine-node/**"
@@ -269,9 +272,6 @@ jobs:
     name: Packaged native search (${{ matrix.target }})
     runs-on: ${{ fromJSON(matrix.runner) }}
     timeout-minutes: ${{ matrix.timeout }}
-    defaults:
-      run:
-        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -286,147 +286,24 @@ jobs:
     env:
       T3_ROOT: ${{ github.workspace }}/t3code
       QUALIFY_TARGET: ${{ matrix.target }}
-    steps: &package-steps
+    steps: &linux-package-steps
       - name: Check out the TraceDecay revision under review
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Check out the pinned T3 host
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: ./.github/actions/package-t3-companion
         with:
-          repository: ScriptedAlchemy/t3code
-          ref: ${{ env.T3_PIN_SHA }}
-          path: t3code
-          persist-credentials: false
-
-      - name: Verify both inputs
-        run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C "$T3_ROOT" rev-parse HEAD)" = "$T3_PIN_SHA"
-          test -f plugin/t3/build.mjs
-          test -f crates/tracedecay-engine-node/BUILD.bazel
-          echo "TraceDecay $GITHUB_SHA and T3 $T3_PIN_SHA on $QUALIFY_TARGET"
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: t3code/package.json
-          package-manager-cache: false
-
-      - name: Build or reuse the native engine
-        id: engine
-        uses: ./.github/actions/build-engine
-        with:
-          profile: ${{ github.event_name == 'workflow_dispatch' && 'dist' || matrix.bazel-config }}
-          jobs: ${{ matrix.bazel-jobs }}
-          setup-bazel-key: td-remote-t3-search-${{ matrix.target }}
-          setup-bazel-restore-keys: ${{ matrix.seed-cache }}
-          windows-redirect-temp: ${{ matrix.redirect-temp }}
-          release-download-token: ${{ github.token }}
-
-      - name: Point later steps at the engine
-        env:
-          ADDON: ${{ steps.engine.outputs.path }}
-          SHA: ${{ steps.engine.outputs.sha256 }}
-          REVISION: ${{ steps.engine.outputs.revision }}
-        run: |
-          printf 'TRACEDECAY_ENGINE_ADDON=%s\nENGINE_ADDON_SHA256=%s\nENGINE_REVISION=%s\n' \
-            "$ADDON" "$SHA" "$REVISION" >> "$GITHUB_ENV"
-
-      - name: Verify the native engine contract
-        run: bash .github/tools/remote-canary/node-test.sh crates/tracedecay-engine-node/tests/*.cjs
-
-      - uses: ./.github/actions/setup-pnpm
-
-      - name: Select the package manager from the T3 checkout
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-        with:
-          package_json_file: t3code/package.json
-          dest: ${{ runner.temp }}/t3-pnpm
-
-      - name: Install the host dependencies used by the remotes
-        working-directory: t3code
-        run: |
-          test "pnpm@$(pnpm --version)" = "$(node -p 'require("./package.json").packageManager')"
-          test "$(node -p 'process.versions.node')" = "$(node -p 'require("./package.json").engines.node')"
-          pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \
-            --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context... \
-            --filter @t3tools/desktop
-
-      - name: Build the remotes around the pinned engine
-        run: |
-          node plugin/t3/build.mjs "$T3_ROOT" --engine --target "$QUALIFY_TARGET" \
-            --addon "$TRACEDECAY_ENGINE_ADDON" --addon-sha256 "$ENGINE_ADDON_SHA256"
-
-      # Each list holds one test file per line, so concurrent PRs can add files.
-      - name: Package the companion and pin its bytes
-        run: |
-          mkdir "$RUNNER_TEMP/verified"
-          node plugin/t3/package.mjs "$T3_ROOT" "$RUNNER_TEMP/verified/companion" --target "$QUALIFY_TARGET" \
-            > "$RUNNER_TEMP/package-output.json"
-          manifest="$RUNNER_TEMP/verified/companion/federation-artifacts.json"
-          pin=$(node -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1])).digest("hex"))' "$manifest")
-          reported=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8").trim().split("\n").at(-1)).sha256' "$RUNNER_TEMP/package-output.json")
-          test "$pin" = "$reported"
-          echo "COMPANION_SHA256=$pin" >> "$GITHUB_ENV"
-
-      - name: Search the packaged companion under Node and Electron
-        run: |
-          companion="$RUNNER_TEMP/verified/companion"
-          bash .github/tools/remote-canary/qualify.sh "$companion" "$COMPANION_SHA256" "$RUNNER_TEMP/verified"
-          printf '%s\n' "$COMPANION_SHA256" > "$RUNNER_TEMP/verified/manifest.sha256"
-          {
-            echo "TraceDecay $GITHUB_SHA with T3 $T3_PIN_SHA on $QUALIFY_TARGET"
-            echo
-            echo "Companion SHA-256 $COMPANION_SHA256"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Hand the engine to the Linux tests
-        if: runner.os == 'Linux'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: tracedecay-engine-${{ matrix.target }}-${{ github.sha }}
-          path: ${{ env.TRACEDECAY_ENGINE_ADDON }}
-          if-no-files-found: error
-          retention-days: 3
-
-      - name: Retain the qualified companion and both runtime receipts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: tracedecay-t3-${{ matrix.target }}-${{ github.sha }}
-          path: ${{ runner.temp }}/verified/
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Install the pinned companion from its local source and recheck its native worker
-        if: env.RELEASE_CANDIDATE == 'true' || matrix.target == 'linux-arm64-glibc'
-        # The install reads only the local source, but the runner keeps network
-        # access and T3 is not restarted. This is not an offline install test.
-        run: |
-          node plugin/t3/distribution.mjs install "$T3_ROOT" "$RUNNER_TEMP/offline" \
-            "$COMPANION_SHA256" "$RUNNER_TEMP/verified/companion"
-          node plugin/t3/qualification.mjs smoke "$RUNNER_TEMP/offline" "$COMPANION_SHA256"
-
-      - name: Record the release input
-        if: env.RELEASE_CANDIDATE == 'true'
-        run: node plugin/t3/release-candidate.mjs record "$RUNNER_TEMP/verified" "$QUALIFY_TARGET"
-
-      - name: Hand off the installed companion
-        if: env.RELEASE_CANDIDATE == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: companion-${{ github.run_attempt }}-${{ matrix.target }}
-          path: ${{ runner.temp }}/verified/
-          if-no-files-found: error
+          bazel-config: ${{ matrix.bazel-config }}
+          bazel-jobs: ${{ matrix.bazel-jobs }}
+          seed-cache: ${{ matrix.seed-cache }}
+          redirect-temp: ${{ matrix.redirect-temp }}
 
   linux-arm64-package:
     name: Packaged native search (${{ matrix.target }})
     runs-on: ubuntu-22.04-arm
     timeout-minutes: 180
-    defaults:
-      run:
-        shell: bash
     strategy:
       matrix:
         include:
@@ -440,30 +317,24 @@ jobs:
       QUALIFY_TARGET: ${{ matrix.target }}
       # Gold crashes during Cortex-A53 fixup when linking the ARM addon.
       BAZEL_LINKOPTS: -fuse-ld=bfd
-    steps: *package-steps
+    steps: *linux-package-steps
 
   windows-package:
-    name: Packaged native search (${{ matrix.target }})
-    runs-on: ${{ fromJSON(matrix.runner) }}
-    timeout-minutes: ${{ matrix.timeout }}
-    defaults:
-      run:
-        shell: bash
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: win32-x64
-            runner: '"windows-latest"'
-            bazel-config: ci-windows
-            bazel-jobs: "2"
-            seed-cache: ci-windows-test-v2
-            redirect-temp: "true"
-            timeout: 240
+    name: Packaged native search (win32-x64)
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release-please--')
+    runs-on: windows-latest
+    timeout-minutes: 240
     env:
       T3_ROOT: ${{ github.workspace }}/t3code
-      QUALIFY_TARGET: ${{ matrix.target }}
-    steps: *package-steps
+      QUALIFY_TARGET: win32-x64
+    steps:
+      - name: Check out the TraceDecay revision under review
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/package-t3-companion
 
   linux-tests:
     # One runner for all parts. Setting up five took longer than it saved.
@@ -581,92 +452,61 @@ jobs:
   installed-companion:
     # scripts/companion-publication.mjs requires these jobs by name.
     name: Installed T3 companion without network (${{ matrix.target }})
-    needs: [linux-package, linux-arm64-package, windows-package]
+    needs: [linux-package, linux-arm64-package]
     # Each target needs only its own artifact, so one failed target must not hide the others.
     if: ${{ !cancelled() }}
     runs-on: ${{ fromJSON(matrix.runner) }}
     timeout-minutes: 60
-    defaults:
-      run:
-        shell: bash
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: linux-arm64-glibc
             runner: '"ubuntu-22.04-arm"'
-          - target: linux-x64-glibc
-            runner: '"ubuntu-22.04"'
-          - target: win32-x64
-            runner: '"windows-latest"'
     env:
       T3_ROOT: ${{ github.workspace }}/t3code
-    steps:
+      QUALIFY_TARGET: ${{ matrix.target }}
+    steps: &installed-steps
       - name: Check out the TraceDecay revision under review
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Check out the pinned T3 host
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ScriptedAlchemy/t3code
-          ref: ${{ env.T3_PIN_SHA }}
-          path: t3code
-          persist-credentials: false
+      - uses: ./.github/actions/test-installed-t3-companion
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: t3code/package.json
-          package-manager-cache: false
+  installed-companion-linux-x64:
+    name: Installed T3 companion without network (linux-x64-glibc)
+    needs: linux-package
+    if: >-
+      ${{ !cancelled() && !(vars.TD_XYOPS_T3_OFFLINE == 'true' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.user.id == github.repository_owner_id &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !startsWith(github.head_ref, 'release-please--')) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      T3_ROOT: ${{ github.workspace }}/t3code
+      QUALIFY_TARGET: linux-x64-glibc
+    steps: *installed-steps
 
-      - uses: ./.github/actions/setup-pnpm
-
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-        with:
-          package_json_file: t3code/package.json
-          dest: ${{ runner.temp }}/t3-pnpm
-
-      - name: Prepare the T3 host without building the engine or remotes
-        working-directory: t3code
-        run: |
-          pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \
-            --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context...
-          node ../plugin/t3/build.mjs "$T3_ROOT" --prepare
-          test ! -e ../plugin/t3/dist
-          test ! -e ../bazel-bin
-
-      - name: Download the companion this run built and qualified
-        # A release run tests the same attempt's artifact that assembly consumes.
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: ${{ env.RELEASE_CANDIDATE == 'true' && format('companion-{0}-{1}', github.run_attempt, matrix.target) || format('tracedecay-t3-{0}-{1}', matrix.target, github.sha) }}
-          path: ${{ runner.temp }}/verified
-
-      - name: Install the companion, restart its T3 runtime host and isolate projects offline
-        # offline.sh blocks every process on Linux, but only Node on Windows.
-        run: |
-          companion="$RUNNER_TEMP/verified/companion"
-          installed="$RUNNER_TEMP/installed"
-          pin=$(tr -d '\r\n' < "$RUNNER_TEMP/verified/manifest.sha256")
-          offline=.github/tools/remote-canary/offline.sh
-          bash "$offline" node plugin/t3/distribution.mjs install "$T3_ROOT" "$installed" "$pin" "$companion"
-          bash "$offline" node plugin/t3/qualification.mjs smoke "$installed" "$pin"
-          export TD_CANDIDATE_DISTRIBUTION="$companion" TD_CANDIDATE_SHA256="$pin" TD_QUALIFY_SHA256="$pin"
-          export T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$installed/plugin-artifacts"
-          xargs bash "$offline" bash .github/tools/remote-canary/node-test.sh \
-            < .github/tools/remote-canary/tests/installed-offline.txt
-          scope='any process'
-          if [[ "$RUNNER_OS" == Windows ]]; then scope='Node only'; fi
-          echo "Companion $pin installed, restarted in the T3 runtime host and queried. Outside network blocked for: $scope" \
-            >> "$GITHUB_STEP_SUMMARY"
+  installed-companion-windows:
+    # Preserve the exact check name that release publication verifies.
+    name: Installed T3 companion without network (win32-x64)
+    needs: windows-package
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      T3_ROOT: ${{ github.workspace }}/t3code
+      QUALIFY_TARGET: win32-x64
+    steps: *installed-steps
 
   companion-candidate:
     # scripts/companion-publication.mjs requires this job by name.
     name: Assemble the qualified T3 release candidate
     if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && github.repository == 'ScriptedAlchemy/tracedecay'
-    needs: [integration, linux-package, linux-arm64-package, windows-package, linux-tests, installed-companion]
+    needs: [integration, linux-package, linux-arm64-package, windows-package, linux-tests, installed-companion, installed-companion-linux-x64, installed-companion-windows]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
