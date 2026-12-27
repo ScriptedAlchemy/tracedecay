@@ -12,6 +12,7 @@ import type { WorkspaceSourceLocation } from '@t3tools/plugin-api/ui';
 import type { readCode } from '../../src/codeQueryDefinition.ts';
 import type { readImpact, remember as rememberCommand } from '../../src/impact.ts';
 import type { projectPlaces, projectSurvey } from '../../src/schema.ts';
+import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import { decisionResultKey } from '../../src/decisionSearchSource.ts';
 import { identity as expectedIdentity } from '../../src/schema.ts';
@@ -115,21 +116,31 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
     worktreePath: checkout,
     lineage: { parentThreadId: root.threadId, relationshipToParent: 'subagent', rootThreadId: root.threadId } });
   const at = childEvent.occurredAt;
+  const later = DateTime.add(at, { seconds: 1 });
   const runId = 'world-run';
   const nodeId = 'world-node';
-  const event = (id: string, type: string, payload: object) => ({ id, type, payload, threadId: child.threadId, runId, occurredAt: at });
-  const item = (id: string, ordinal: number, fields: object) => event('event-' + id, 'turn-item.updated', {
+  const event = (id: string, type: string, payload: object, occurredAt = at) => ({ id, type, payload, threadId: child.threadId, runId, occurredAt });
+  const item = (id: string, ordinal: number, fields: object, time: typeof at) => event('event-' + id, 'turn-item.updated', {
     id, ordinal, threadId: child.threadId, runId, nodeId, providerThreadId: null,
     providerTurnId: null, nativeItemRef: null, parentItemId: null, title: null,
-    startedAt: at, completedAt: at, updatedAt: at, status: 'completed', ...fields,
-  });
+    startedAt: time, completedAt: time, updatedAt: time, status: 'completed', ...fields,
+  }, time);
+  const edit = (ordinal: number, time: typeof at) => {
+    const tool = 'edit-tool-' + ordinal;
+    return [
+      event('event-' + tool, 'node.updated', { id: tool, kind: 'tool_call', parentNodeId: nodeId, rootNodeId: nodeId, runId,
+        threadId: child.threadId, status: 'completed', countsForRun: false, providerThreadId: null, providerTurnId: null,
+        nativeItemRef: null, runtimeRequestId: null, checkpointScopeId: null, startedAt: time, completedAt: time }, time),
+      item('child-edit-' + ordinal, ordinal, { type: 'file_change', nodeId: tool, fileName: path, changes: [{ operation: 'update', path }] }, time),
+    ];
+  };
   const requests = ['decoy-approval', 'precise-approval'].flatMap((id, index) => [
     event('event-' + id, 'runtime-request.updated', {
       id, nodeId, providerTurnId: null, nativeRequestRef: null, kind: 'command', status: 'pending',
-      responseCapability: { type: 'not_resumable', reason: 'Fixture provider stopped' }, createdAt: at, resolvedAt: null,
-    }),
-    item('item-' + id, index + 2, { type: 'approval_request', requestKind: 'command', requestId: id,
-      prompt: id, reason: id, status: 'waiting', completedAt: null }),
+      responseCapability: { type: 'not_resumable', reason: 'Fixture provider stopped' }, createdAt: later, resolvedAt: null,
+    }, later),
+    item('item-' + id, index + 3, { type: 'approval_request', requestKind: 'command', requestId: id,
+      prompt: id, reason: id, status: 'waiting', completedAt: null }, later),
   ]);
   await host.run(Effect.gen(function* () {
     const sink = yield* host.Sink.EventSinkV2;
@@ -142,10 +153,7 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       event('node-create', 'node.updated', { id: nodeId, kind: 'root_turn', parentNodeId: null, rootNodeId: nodeId, runId,
         threadId: child.threadId, status: 'running', countsForRun: true, providerThreadId: null, providerTurnId: null,
         nativeItemRef: null, runtimeRequestId: null, checkpointScopeId: null, startedAt: at, completedAt: null }),
-      event('tool-create', 'node.updated', { id: 'edit-tool', kind: 'tool_call', parentNodeId: nodeId, rootNodeId: nodeId, runId,
-        threadId: child.threadId, status: 'completed', countsForRun: false, providerThreadId: null, providerTurnId: null,
-        nativeItemRef: null, runtimeRequestId: null, checkpointScopeId: null, startedAt: at, completedAt: at }),
-      item('child-edit', 1, { type: 'file_change', nodeId: 'edit-tool', fileName: path, changes: [{ operation: 'update', path }] }),
+      ...edit(1, at),
     ] });
   }), host.infrastructure);
 
@@ -329,8 +337,8 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
         await button('Loom').click({ trial: true });
         await button('Requests').click({ trial: true });
       }
-      // Let both requests arrive while the returned project is on screen.
-      await execute(sink.write({ events: requests }));
+      // A second edit of the same file and two requests arrive after the return.
+      await execute(sink.write({ events: [...edit(2, later), ...requests] }));
       await showAttention();
       const target = attention.getByRole('listitem').filter({ hasText: 'precise-approval' });
       await target.waitFor();
@@ -340,8 +348,11 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       await button('Replay').click();
       const slider = page.getByRole('slider', { name: 'Replay position' });
       await slider.waitFor();
+      assert.equal(await slider.getAttribute('max'), '1');
+      assert.equal(await slider.inputValue(), '0');
       await slider.press('End');
-      assert.equal(await slider.inputValue(), await slider.getAttribute('max'));
+      assert.equal(await slider.inputValue(), '1');
+      assert.equal(await button('Inspect current file').count(), 0);
       assert.equal(await button('Open request').count(), 0);
       if (process.env.TD_MAP_SHOTS) await page.screenshot({ path: join(process.env.TD_MAP_SHOTS, 'replay.png') });
       await button('Back to live').click();
