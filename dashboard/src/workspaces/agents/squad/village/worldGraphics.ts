@@ -1,12 +1,40 @@
 import * as T from 'three';
+import { Reflector } from 'three/addons/objects/Reflector.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type { PublicCoast } from './coastalScene.ts';
 import { isMaterialTemplate } from './models.ts';
 import type { StreetKit } from './streetKit.ts';
 
-type Renderable = T.Mesh | T.Sprite;
 type Resource = T.BufferGeometry | T.Material | T.Texture;
+type Renderable = T.Mesh | T.Sprite;
 type DrawCopy = { copy: Resource; frame: number; maps?: DrawCopy[] };
+
+// The last picture stays up while new programs link. Past this, draw and wait for the rest.
+const linkLimit = 3000;
+const shadowSides = { [T.FrontSide]: T.BackSide, [T.BackSide]: T.FrontSide, [T.DoubleSide]: T.DoubleSide };
+
+/** The same part with another material, for compiling only. */
+function standIn(part: T.Object3D, material: T.Material): T.Object3D {
+  return Object.create(part, { material: { value: material }, children: { value: [] } });
+}
+
+/** What a program depends on besides the material and the lights. */
+function shape(part: Renderable) {
+  const { attributes } = part.geometry;
+  return ` ${part instanceof T.InstancedMesh ? part.instanceColor ? 2 : 1 : 0} ${!!attributes.normal} ${attributes.color?.itemSize}`;
+}
+
+function inView(view: T.Frustum, part: Renderable) {
+  return part instanceof T.Sprite ? view.intersectsSprite(part) : view.intersectsObject(part);
+}
+
+function collection(parts: Iterable<T.Object3D>) {
+  const all = new T.Group();
+  all.traverse = visit => { for (const part of parts) visit(part); };
+  // The lights come from the scene the parts are compiled for.
+  all.traverseVisible = () => {};
+  return all;
+}
 
 // Three attaches a context listener to the identities it draws. Keep the
 // authored templates out of that registry and retain copies while parked.
@@ -28,6 +56,9 @@ class DrawResources {
   private fence: WebGLSync | null = null;
   private staging?: { target: T.WebGLRenderTarget; output: OutputPass };
   private staged: (() => void) | undefined;
+  private readonly met = new Set<string>();
+  /** Hold the programs of shadows and sky, whose own materials Three keeps to itself. */
+  private readonly standIns = new Map<string, T.Material>();
   private firstFrameMaterials: Map<T.Material, T.MeshLambertMaterial> | undefined;
   private readonly renderer: T.WebGLRenderer;
   readonly gl: WebGL2RenderingContext;
@@ -121,21 +152,158 @@ class DrawResources {
     this.draw(scene, camera, true, mirror);
     mirror.dispose();
     this.preparedScene = scene.id;
+    this.waitForLinks();
+  }
+
+  private waitForLinks(limit = Infinity) {
     // compileAsync polls material properties from an uncancellable timer.
     // A released street can dispose those materials between polls. Use the
     // world's frame loop and only the programs that still own GL handles.
     const { gl } = this;
     const parallel = gl.getExtension('KHR_parallel_shader_compile');
     if (!parallel) return;
-    const pending = this.info.programs?.slice() ?? [];
+    // A program that this page linked before comes back at once. Drawing need not wait for it.
+    const pending = this.info.programs?.filter(({ cacheKey }) => !this.met.has(cacheKey)) ?? [];
+    const until = performance.now() + limit;
     this.linking = () => {
       while (pending.length) {
-        const { program } = pending[pending.length - 1]!;
+        if (performance.now() > until) return true;
+        const { program, cacheKey } = pending[pending.length - 1]!;
         if (program && !gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR)) return false;
+        if (cacheKey) this.met.add(cacheKey);
         pending.pop();
       }
       return true;
     };
+  }
+
+  /**
+   * Links what the coming frame draws and `prepare` has not seen: a street built since, or a room, whose lamps
+   * change every lit program. Returns whether to keep the last picture until `linked`.
+   */
+  prelink(scene: T.Scene, camera: T.Camera, room: boolean) {
+    if (!this.gl.getExtension('KHR_parallel_shader_compile')) return false;
+    try {
+      this.bound(scene, () => this.compileFrame(scene, camera, room));
+      this.waitForLinks(linkLimit);
+    } catch (error) {
+      // Drawing links whatever is missing.
+      console.warn('Shaders could not be linked ahead of the frame.', error);
+      this.linking = undefined;
+    }
+    return !this.linked();
+  }
+
+  /** The room was left before it was drawn. Compiling again turns what is in view back to the street's own programs. */
+  stopWaiting(scene: T.Scene, camera: T.Camera) {
+    this.linking = undefined;
+    try {
+      this.bound(scene, () => this.compileFrame(scene, camera, true));
+    } catch { /* Drawing links whatever is missing. */ }
+  }
+
+  private compileFrame(scene: T.Scene, camera: T.Camera, room: boolean) {
+    const { renderer } = this;
+    const direct = new Map<string, Renderable>(), mirrored = new Map<string, Renderable>();
+    // Elsewhere in the street nothing new is needed until the walker turns or leaves.
+    const view = new T.Frustum();
+    if (room) {
+      scene.updateMatrixWorld();
+      camera.updateMatrixWorld();
+      view.setFromProjectionMatrix(new T.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    }
+    let mirror = !room;
+    scene[room ? 'traverseVisible' : 'traverse'](part => {
+      if (!(part instanceof T.Mesh || part instanceof T.Sprite)) return;
+      const materials: T.Material[] = Array.isArray(part.material) ? part.material : [part.material];
+      const key = materials.map(material => material.id) + shape(part);
+      mirrored.set(key, part);
+      if (room && part.frustumCulled && !direct.has(key) && !inView(view, part)) return;
+      direct.set(key, part);
+      mirror ||= part instanceof Reflector;
+    });
+    renderer.compile(collection(direct.values()), camera, scene);
+    this.compileSky(scene, camera);
+    this.offscreen(() => {
+      if (mirror) {
+        renderer.compile(collection(mirrored.values()), camera, scene);
+        this.compileSky(scene, camera);
+      }
+      this.compileShadows(scene, camera);
+    });
+  }
+
+  private offscreen(compile: () => void) {
+    const { renderer } = this;
+    const target = new T.WebGLRenderTarget(1, 1);
+    renderer.setRenderTarget(target);
+    try {
+      compile();
+    } finally {
+      renderer.setRenderTarget(null);
+      target.dispose();
+    }
+  }
+
+  private standInMaterial(key: string, create: () => T.Material) {
+    let material = this.standIns.get(key);
+    if (!material) this.standIns.set(key, material = create());
+    return material;
+  }
+
+  /** Three draws shadows with depth materials of its own. A program is shared by equal settings, so equal ones link it. */
+  private compileShadows(scene: T.Scene, camera: T.Camera) {
+    const casters = new Map<string, T.Object3D>();
+    scene.traverseVisible(part => {
+      if (!(part instanceof T.Mesh) || !part.castShadow) return;
+      for (const material of (Array.isArray(part.material) ? part.material : [part.material]) as T.MeshStandardMaterial[]) {
+        const side = material.shadowSide ?? shadowSides[material.side], cutout = material.alphaTest > 0;
+        const key = `shadow ${side} ${!!material.map} ${cutout}`, caster = key + shape(part);
+        if (!casters.has(caster)) casters.set(caster, standIn(part, this.standInMaterial(key, () => new T.MeshDepthMaterial({
+          side, map: material.map ? new T.Texture() : null, alphaTest: cutout ? .5 : 0,
+        }))));
+      }
+    });
+    if (!casters.size) return;
+    const { fog } = scene;
+    scene.fog = null;
+    try {
+      this.renderer.compile(collection(casters.values()), camera, scene);
+    } finally {
+      scene.fog = fog;
+    }
+  }
+
+  /** The painted sky is one wide picture. Three turns it into a cube at the first draw and shows that. */
+  private compileSky(scene: T.Scene, camera: T.Camera) {
+    const { renderer } = this, sky = scene.background;
+    if (!(sky instanceof T.Texture) || sky.mapping !== T.EquirectangularReflectionMapping) return;
+    const { vertexShader, fragmentShader, uniforms } = T.ShaderLib.backgroundCube!;
+    const box = new T.BoxGeometry();
+    box.deleteAttribute('normal');
+    box.deleteAttribute('uv');
+    const material = this.standInMaterial('sky', () => Object.assign(new T.ShaderMaterial({
+      name: 'BackgroundCubeMaterial', vertexShader, fragmentShader, uniforms: T.UniformsUtils.clone(uniforms),
+      side: T.BackSide, fog: false, toneMapped: sky.colorSpace !== T.SRGBColorSpace,
+    }), { envMap: new T.CubeTexture() }));
+    renderer.compile(collection([new T.Mesh(box, material)]), camera, scene);
+    if (this.standIns.has('sky cube')) return;
+    // Asks Three for the conversion, and compiles its material instead of drawing with it.
+    const cube = new T.WebGLCubeRenderTarget(1);
+    cube.fromEquirectangularTexture(Object.create(renderer, {
+      setRenderTarget: { value() {} },
+      render: { value: (part: T.Mesh<T.BufferGeometry, T.ShaderMaterial>) => {
+        if (this.standIns.has('sky cube')) return;
+        const conversion = this.standInMaterial('sky cube', () => {
+          const copy = part.material.clone();
+          // Keep the program, not the picture.
+          for (const uniform of Object.values(copy.uniforms)) uniform.value = null;
+          return copy;
+        });
+        this.offscreen(() => renderer.compile(standIn(part, conversion), camera));
+      } },
+    }), sky);
+    cube.dispose();
   }
 
   linked() {
@@ -243,14 +411,24 @@ class DrawResources {
 
   draw(scene: T.Scene, camera: T.Camera, compile = false, target?: T.WebGLRenderTarget) {
     const { renderer } = this;
+    this.bound(scene, () => {
+      if (target) renderer.setRenderTarget(target);
+      try {
+        if (compile) renderer.compile(scene, camera);
+        else renderer.render(scene, camera);
+      } finally {
+        if (target) renderer.setRenderTarget(null);
+      }
+    });
+  }
+
+  /** Runs with this renderer's copies of the shared geometry and materials in the scene. */
+  private bound(scene: T.Scene, submit: () => void) {
     this.frame++;
     try {
       scene.traverse(this.bind);
-      if (target) renderer.setRenderTarget(target);
-      if (compile) renderer.compile(scene, camera);
-      else renderer.render(scene, camera);
+      submit();
     } finally {
-      if (target) renderer.setRenderTarget(null);
       for (let i = 0; i < this.boundGeometries; i++) {
         this.geometryOwners[i]!.geometry = this.geometries[i]!;
         this.geometryOwners[i] = this.geometries[i] = undefined;
@@ -272,6 +450,8 @@ class DrawResources {
     this.staging?.output.dispose();
     for (const entry of this.resources.values()) entry.copy.dispose();
     this.resources.clear();
+    for (const material of this.standIns.values()) material.dispose();
+    this.standIns.clear();
   }
 }
 

@@ -71,6 +71,9 @@ export function mountWorld(
   let streetView: (() => void) | undefined;
   let prepare: ((repainted?: boolean) => void) | undefined;
   let paintReady: (() => boolean) | undefined;
+  // Programs to link before the next frame, and what the loop waits for.
+  let unlinked: 'street' | 'room' | undefined, awaited: typeof unlinked;
+  let drawing = false, held = false, left = false;
   // Paint controls first. Queue links on the second paint, then leave a
   // paint boundary before first use even on drivers without parallel status.
   // The overview starts the full coastal scene even before the user opens the map.
@@ -125,7 +128,7 @@ export function mountWorld(
       // Before submission the frame timestamp measures page age, not work.
       yieldForInput(now, 0);
     }
-    if (now < yieldUntil || !graphics.linked()) {
+    if (now < yieldUntil || (!left && !graphics.linked())) {
       schedule();
       return;
     }
@@ -140,6 +143,8 @@ export function mountWorld(
         return;
       }
     }
+    const before = { neutral, displayed };
+    awaited = undefined;
     if (!software) {
       neutral = false;
       displayed = true;
@@ -147,7 +152,18 @@ export function mountWorld(
     suspended = false;
     last = now;
     changed = false;
-    streetView();
+    held = false;
+    drawing = true;
+    try {
+      streetView();
+    } finally {
+      drawing = false;
+    }
+    if (held) {
+      ({ neutral, displayed } = before);
+      wake();
+      return;
+    }
     // Check completion promptly so time spent idle isn't counted as GPU work.
     if (graphics.trackSubmission(software)) schedule();
   }
@@ -200,6 +216,8 @@ export function mountWorld(
     displayed = false;
     suspend();
     graphics.contextLost();
+    left = false;
+    awaited = undefined;
     clearFrameIdentity();
   }
   function contextRestored() {
@@ -245,6 +263,9 @@ export function mountWorld(
       coast = undefined;
       streetView = redraw;
       warmup = initialPaints;
+      unlinked = 'street';
+      awaited = undefined;
+      left = false;
       renderer.shadowMap.enabled = !software;
       wake();
       return {
@@ -252,11 +273,35 @@ export function mountWorld(
         prepare(scene: T.Scene, camera: T.Camera) {
           if (!software) prepare = repainted => graphics.prepare(scene, camera, repainted);
         },
+        /** New models stand in the street. Link their programs before the next frame draws them. */
+        rebuilt() { unlinked = 'street'; },
+        /** A room's lamps ask for new programs. Leaving it needs none, so stop waiting for them. */
+        furnished(open: boolean) {
+          if (open) unlinked ??= 'room';
+          else {
+            if (unlinked === 'room') unlinked = undefined;
+            if (awaited === 'room') left = true;
+          }
+        },
         submit(scene: T.Scene, camera: T.Camera, presented: () => void) {
           if (software) {
             const firstFrame = graphics.stage(scene, camera, presented);
             if (firstFrame) changed = true;
           } else {
+            if (left) {
+              left = false;
+              graphics.stopWaiting(scene, camera);
+            }
+            // A departure clears the last picture, so it never waits.
+            if (drawing && unlinked) {
+              const next = unlinked;
+              unlinked = undefined;
+              held = graphics.prelink(scene, camera, next === 'room');
+              if (held) {
+                awaited = next;
+                return;
+              }
+            }
             graphics.draw(scene, camera);
             canvas.style.removeProperty('visibility');
             presented();
