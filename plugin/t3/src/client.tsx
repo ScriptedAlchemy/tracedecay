@@ -264,7 +264,6 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
       try {
         const outcome = await readPages({
           signal: abort.signal,
-          firstPageOnConflict: !workspace && !confirmed,
           ...(revision !== undefined && { knownRevision: revision }),
           onRetry: ({ kind }) => {
             if (!abort.signal.aborted) setProgress(kind === 'conflict' ? changed : offline);
@@ -325,7 +324,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
           return;
         }
         confirmed = true;
-        revision = outcome.status === 'complete' && outcome.retryFull ? undefined : outcome.revision;
+        revision = outcome.revision;
         updatingSince = undefined;
         setWarning(null);
       } catch {
