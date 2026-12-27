@@ -2,7 +2,7 @@ name: Upstream compatibility lanes
 
 on:
   pull_request:
-    types: [labeled]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/upstream-compat.yml
   schedule:
@@ -14,9 +14,8 @@ permissions:
 
 # PR smoke runs stay informational; a fresh upstream breakage should not
 # red-light an unrelated PR. Scheduled and dispatched probes fail for real.
-# Other labels get their own group, so they cannot cancel a requested run.
 concurrency:
-  group: upstream-compat-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'upstream' }}${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && format('-ignored-{0}', github.run_id) || '' }}
+  group: upstream-compat-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'upstream' }}
   cancel-in-progress: true
 
 jobs:
@@ -26,10 +25,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    # A skipped job satisfies a required check of the same name, so runs
-    # started by other labels report under a different name.
-    name: Bazel 10 readiness (flipped-flag build on 9.3.0)${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
-    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
+    name: Bazel 10 readiness (flipped-flag build on 9.3.0)
     runs-on: ubuntu-latest
     timeout-minutes: 240
     continue-on-error: ${{ github.event_name == 'pull_request' }}

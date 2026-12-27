@@ -183,12 +183,11 @@ class GitHubHostedRunnerPolicyTests(unittest.TestCase):
         )
 
 
-def run_ci_group(workflow: dict) -> str:
-    """The concurrency group of a workflow when PR 53 gets the run-ci label."""
+def pull_request_group(workflow: dict) -> str:
+    """The concurrency group of a workflow for PR 53."""
     context = {
         "github.workflow": workflow["name"],
         "github.event_name": "pull_request",
-        "github.event.label.name": "run-ci",
         "github.event.pull_request.number": "53",
     }
 
@@ -226,7 +225,7 @@ class RepositoryWorkflowPolicyTests(unittest.TestCase):
     def test_workflows_satisfy_the_runner_policy(self) -> None:
         self.policy.validate_repository(REPOSITORY_ROOT)
 
-    def test_pr_checks_require_a_fresh_label(self) -> None:
+    def test_every_push_to_a_pull_request_replaces_its_runs(self) -> None:
         for path in self.workflows.glob("*.y*ml"):
             # Cleanup runs when a PR closes.
             if path.stem == "pr-run-cleanup":
@@ -236,27 +235,19 @@ class RepositoryWorkflowPolicyTests(unittest.TestCase):
             if "pull_request" not in events:
                 continue
             with self.subTest(workflow=path.name):
-                self.assertEqual(events["pull_request"]["types"], ["labeled"])
-                group = workflow.get("concurrency", {}).get("group")
-                if group:
-                    self.assertIn("github.event.label.name", group)
-                    self.assertIn("github.run_id", group)
-                for name, job in workflow["jobs"].items():
-                    guard = job.get("if", "")
-                    if "needs" in job and not any(
-                        check in guard for check in ("always(", "cancelled(", "failure(")
-                    ):
-                        continue
-                    if "github.event_name == 'workflow_dispatch'" in guard and "pull_request" not in guard:
-                        continue
-                    self.assertIn("github.event.label.name == 'run-ci'", guard, name)
+                self.assertEqual(
+                    events["pull_request"]["types"],
+                    ["opened", "synchronize", "reopened", "ready_for_review"],
+                )
+                self.assertRegex(pull_request_group(workflow), r"-53(-default)?$")
+                self.assertNotIn(workflow["concurrency"]["cancel-in-progress"], (False, None))
 
     def test_closing_a_pull_request_cancels_every_group(self) -> None:
         workflows = [self.load_workflow(path.name) for path in self.workflows.glob("*.y*ml")]
         groups = {
-            run_ci_group(workflow)
+            pull_request_group(workflow)
             for workflow in workflows
-            if "pull_request" in workflow.get(True, {}) and "concurrency" in workflow
+            if "pull_request" in workflow.get(True, {}) and workflow["name"] != "Pull request run hygiene"
         }
         cancel = self.load_workflow("pr-run-cleanup.yml")["jobs"]["cancel"]
         number = "${{ github.event.pull_request.number }}"
@@ -280,7 +271,6 @@ class RepositoryWorkflowPolicyTests(unittest.TestCase):
         for key, name in {**conditional, **manual}.items():
             self.assertEqual(jobs[key]["name"], name)
         gate = jobs["feature-gates"]
-        self.assertIn("github.event.label.name", gate["name"])
         for key in conditional:
             self.assertIn(key, gate["needs"])
             self.assertIn(f"needs.{key}.result", str(gate["steps"]))

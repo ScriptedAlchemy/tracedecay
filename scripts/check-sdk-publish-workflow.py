@@ -19,6 +19,7 @@ import yaml
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = REPOSITORY_ROOT / ".github/workflows/release.yml"
 PUBLISH_ACTION = "./.github/actions/publish-npm"
+PUBLISHER_PATH = REPOSITORY_ROOT / "scripts/publish-npm-packages.mjs"
 # workflow file: (publishing job, protected environment, job that built its artifact)
 PUBLISHERS = {
     "release.yml": ("publish-typescript", "npm-tracedecay-sdk", "build-typescript"),
@@ -78,6 +79,14 @@ def reviewed_steps(job_steps: list[dict[str, Any]], parents: tuple[str, ...] = (
     return result
 
 
+def required_minutes() -> int:
+    """The publisher can wait twice for npm to show a package. Ten minutes cover the rest."""
+    window = re.search(r"NPM_VISIBLE_WITHIN_MS \?\? (\d+) \* 60_000\)", PUBLISHER_PATH.read_text(encoding="utf-8"))
+    if not window:
+        fail("the shared publisher must state how many minutes it waits for npm")
+    return 2 * int(window[1]) + 10
+
+
 def check_publisher(name: str, publish: dict[str, Any], environment: str, build: str) -> None:
     """A publisher runs reviewed code on one build's artifact, and nothing else."""
     if publish.get("environment") != environment:
@@ -86,6 +95,8 @@ def check_publisher(name: str, publish: dict[str, Any], environment: str, build:
         fail(f"{name} must grant only contents: read and id-token: write")
     if any(token in str(publish) for token in ("secrets.", "NPM_TOKEN", "NODE_AUTH_TOKEN", "_authToken", ".npmrc")):
         fail(f"{name} must remain tokenless for OIDC trusted publishing")
+    if publish.get("timeout-minutes", 360) < required_minutes():
+        fail(f"{name} must allow {required_minutes()} minutes, because npm can take long to show a package")
     publish_steps = steps(publish)
     for step in publish_steps:
         uses = step.get("uses", "")

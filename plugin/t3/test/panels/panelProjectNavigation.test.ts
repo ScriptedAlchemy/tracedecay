@@ -614,6 +614,7 @@ test.skipIf(Boolean(skip))('the project page restores the lead request once when
     const tester = actor('Tester', lead);
     const reviewer = actor('Reviewer', tester);
     const id = 'a'.repeat(64) + '.' + 'f'.repeat(64);
+    let catchingUp = false;
     const read: Read = async operation => {
       if (operation.localId === 'project-map') return { ok: true, value: {
         source: 'workspace', checkoutId: '0'.repeat(64), branch: null, head: null, baseline: null, shallow: false,
@@ -621,7 +622,7 @@ test.skipIf(Boolean(skip))('the project page restores the lead request once when
       } };
       if (operation.localId === 'project-repositories') return { ok: true, value: { repositories: [{ id, name: 'api' }] } };
       return operation.localId === 'squad' ? { ok: true, value: {
-        revision: 1, state: 'ready', next: null, threads: [{
+        revision: 1, state: catchingUp ? 'updating' : 'ready', next: null, threads: [{
           type: 'thread', threadId: 'lead', revision: '1', watermark: 1, gaps: [],
           actors: [lead, tester, reviewer], operations: [], requests: [{
             owner: { ...owner, requestId: 'build' }, kind: 'command', reason: 'Check the build',
@@ -669,7 +670,23 @@ test.skipIf(Boolean(skip))('the project page restores the lead request once when
     assert.equal(document.activeElement?.tagName, 'BUTTON');
     assert.equal(document.activeElement?.textContent, 'Open request');
     assert.equal(document.activeElement, button(back.container));
+    // T3 can answer the returning page with saved activity first. Its request opens only once T3 has caught up.
+    focus = Promise.withResolvers<WorkspaceActionResult>();
+    await back.act(() => button(back.container).click());
     await back.unmount();
+    await back.act(async () => focus.resolve({ status: 'completed' }));
+    catchingUp = true;
+    const early = await visit();
+    assert.match(early.container.textContent ?? '', /Showing saved activity while T3 catches up/);
+    assert.equal(card(early.container)?.querySelector('button[aria-describedby]'), null);
+    assert.equal(document.activeElement?.textContent, 'Attention');
+    catchingUp = false;
+    await early.act(() => document.dispatchEvent(new window.Event('visibilitychange')));
+    await early.settle();
+    assert.ok(document.activeElement === button(early.container), 'The saved page returns to its request');
+    assert.equal(opened.length, 2);
+    opened.pop();
+    await early.unmount();
     const again = await visit();
     assert.notEqual(document.activeElement, button(again.container));
     assert.equal(opened.length, 1);

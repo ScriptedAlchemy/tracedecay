@@ -97,7 +97,7 @@ jobs:
     name: Publish @tracedecay/standalone to npm
     needs: packages
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     # Add required reviewers to this environment to gate the job.
     environment: npm-tracedecay-standalone
     permissions:

@@ -1,7 +1,7 @@
 name: Bramblewick Blender round trip
 on:
   pull_request:
-    types: [labeled]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/bramblewick-blender.yml'
       - 'dashboard/scripts/bramblewick-blender/**'
@@ -11,9 +11,12 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   round-trip:
-    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'run-ci'
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     steps:

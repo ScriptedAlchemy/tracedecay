@@ -139,6 +139,36 @@ test('a stale registry answer neither republishes a version nor releases its dep
   assert.deepEqual(registry.writes, [`${engine}@1.0.0-beta.2`, `${main}@1.0.0-beta.2`]);
 });
 
+test('a rerun waits for a version that npm accepted but does not show yet', async t => {
+  const { registry, pack, publish } = await fixture(t);
+  const files = [await pack(engine, '1.0.0-beta.2'), await pack(main, '1.0.0-beta.2')];
+  const hide = () => registry.stale.set(engine, structuredClone(registry.packages.get(engine).document));
+  hide();
+  await assert.rejects(publish(files), /the registry does not show it yet/);
+  // The registry refuses the duplicate, stays stale, fails one read and then shows the version.
+  let refused = false, reads = 0;
+  registry.fail = name => { refused ||= name === engine; return false; };
+  registry.read = name => {
+    if (!refused || name !== engine) return true;
+    reads += 1;
+    if (reads === 3) registry.stale.clear();
+    return reads !== 2;
+  };
+  await publish(files);
+  assert.ok(reads >= 3);
+  assert.deepEqual(registry.writes, [`${engine}@1.0.0-beta.2`, `${main}@1.0.0-beta.2`]);
+});
+
+test('a hidden version with other bytes never releases its dependents', async t => {
+  const { registry, pack, publish } = await fixture(t);
+  registry.stale.set(engine, structuredClone(registry.packages.get(engine).document));
+  registry.add({ name: engine, version: '1.0.0-beta.2' }, Buffer.from('other'), ['beta']);
+  registry.fail = name => { if (name === engine) registry.stale.clear(); return false; };
+  await assert.rejects(publish([await pack(engine, '1.0.0-beta.2'), await pack(main, '1.0.0-beta.2')]),
+    /app-linux-x64@1.0.0-beta.2 is already published with different bytes/);
+  assert.deepEqual(registry.writes, []);
+});
+
 test('packages that do not need each other are all uploaded before npm shows any of them', async t => {
   const other = '@example/app-win32-x64';
   const { registry, pack, publish } = await fixture(t, { seed: [engine, other, main] });
