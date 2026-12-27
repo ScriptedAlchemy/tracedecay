@@ -93,7 +93,7 @@ async function publishPackages(command, files, cli = process.env.NPM_CLI) {
   const unnamed = items.filter(item => item.state === 'new-name');
   if (unnamed.length)
     throw new Error(`npm has no package named ${unnamed.map(item => item.name).join(', ')}. An npm owner must create each name `
-      + 'and connect its trusted publisher for GitHub OIDC. Keep the workflow tokenless. See docs/RELEASE-AUTOMATION.md.');
+      + 'before checking. Connect its GitHub OIDC trusted publisher in the two days before first publication. Keep the workflow tokenless. See docs/RELEASE-AUTOMATION.md.');
   refuseSuperseded(items, semver);
   if (command === 'check') return items;
   // One failure must not stop packages that do not need the failed one. A rerun then has less to do.
