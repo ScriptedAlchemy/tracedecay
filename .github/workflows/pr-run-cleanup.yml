@@ -1,9 +1,9 @@
 name: Pull request run hygiene
 
-# pull_request_target needs no approval on fork PRs and holds a write token.
-# Never check out the pull request or put its text into a script here.
+# GitHub blocks pull_request_target on public repositories by default. A closed
+# fork PR waits for approval here, so its runs are not cancelled.
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
 
 permissions: {}
@@ -31,8 +31,8 @@ jobs:
   cache-cleanup:
     name: Delete closed PR caches
     needs: cancel
-    # The cancel jobs always report skipped.
-    if: ${{ !cancelled() }}
+    # The cancel jobs always report skipped. A fork's token cannot delete caches.
+    if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
