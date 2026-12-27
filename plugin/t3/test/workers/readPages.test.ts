@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from '@rstest/core';
 import { FeatureProjectStorageCursor, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
-import { readPages } from '../../src/readPages.ts';
+import { heldAfter, rememberAnswer } from '../../src/heldRosters.ts';
+import { heldRoster, readPages } from '../../src/readPages.ts';
 import type { ThreadSummary } from '../../src/schema.ts';
 
 type Options = Parameters<typeof readPages>[0];
@@ -393,4 +394,72 @@ test('an interruption retries the same cursor without leaking thrown details', a
   assert.deepEqual(result.threads, [thread('a'), thread('b')]);
   assert.deepEqual(at(calls, 1), at(calls, 2));
   assert.doesNotMatch(JSON.stringify({ result, retries }), /private/);
+});
+
+const held = (name: string, count: number, { removed = [], pages = 1, restarted = false }: Partial<NonNullable<Page['held']>> = {}) =>
+  ({ held: { name, count, removed, pages, restarted } });
+
+test('a commit during a load keeps the threads that arrived, however often it happens', async () => {
+  const next = (revision: number, id: string) => ({ revision, next: cursor(revision, id) });
+  const { result, calls } = await run([
+    page({ ...next(1, '1'), threads: [thread('1')], ...held('a', 1) }), pluginConflict(),
+    page({ ...next(2, '2'), threads: [thread('2')], ...held('b', 2, { pages: 2 }) }), pluginConflict(),
+    page({ ...next(3, '3'), threads: [thread('3')], ...held('c', 3, { pages: 3 }) }), pluginConflict(),
+    page({ revision: 4, threads: [{ ...thread('4'), revision: 'newer' }], ...held('d', 3, { pages: 4, removed: ['2'] }) }),
+  ], { held: heldRoster(), maxAttempts: 2 });
+  assert.deepEqual(calls.map(call => [call.held, call.cursor?.afterKey, call.pages]), [
+    ['', undefined, 32], ['a', '1', 31], ['a', undefined, 32], ['b', '2', 30], ['b', undefined, 32], ['c', '3', 29], ['c', undefined, 32]]);
+  assert.ok(result.status === 'complete');
+  assert.deepEqual(result.threads.map(row => row.threadId), ['1', '3', '4']);
+});
+
+test('conflicts that bring nothing new still end a read', async () => {
+  const { result, calls } = await run([pluginConflict()], { held: heldRoster(), maxAttempts: 3 });
+  assert.ok(result.status === 'failed' && result.kind === 'conflict');
+  assert.equal(calls.length, 3);
+});
+
+test('a reader whose threads do not add up starts over', async () => {
+  const roster = heldRoster();
+  await run([page({ threads: [thread('1'), thread('2')], ...held('a', 2) })], { held: roster });
+  const { result, calls } = await run([
+    page({ revision: 2, threads: [thread('3')], ...held('b', 2) }),
+    page({ revision: 2, threads: [thread('1'), thread('3')], ...held('c', 2) }),
+  ], { held: roster });
+  assert.deepEqual(calls.map(call => call.held), ['a', '']);
+  assert.ok(result.status === 'complete');
+  assert.deepEqual(result.threads, [thread('1'), thread('3')]);
+});
+
+test('a refusal, a server that forgot and ten minutes each drop what is held', async () => {
+  const roster = heldRoster();
+  const load = () => run([page({ threads: [thread('1')], ...held('a', 1) })], { held: roster });
+  await load();
+  const again = await run([page({ threads: [thread('2')], ...held('b', 1, { restarted: true }) })], { held: roster });
+  assert.ok(again.result.status === 'complete');
+  assert.deepEqual(again.result.threads, [thread('2')]);
+  await run([denied()], { held: roster });
+  assert.deepEqual([roster.name, roster.threads.size], ['', 0]);
+  await load();
+  roster.since -= 11 * 60_000;
+  assert.equal(at((await load()).calls, 0).held, '');
+});
+
+test('a worker with nothing to serve yet leaves what is held alone', async () => {
+  const roster = heldRoster();
+  await run([page({ threads: [thread('1')], ...held('a', 1) })], { held: roster });
+  assert.deepEqual((await run([page({ state: 'updating' })], { held: roster })).result, { status: 'busy', state: 'updating' });
+  assert.deepEqual([roster.name, roster.threads.size], ['a', 1]);
+});
+
+test('an answer belongs to one project and lasts while somebody asks for it', () => {
+  const kept = rememberAnswer('project', new Map([['1', 'digest']]));
+  assert.equal(heldAfter('other', kept), undefined);
+  for (let i = 0; i < 100; i++) {
+    rememberAnswer('project', new Map());
+    assert.equal(heldAfter('project', kept)?.size, 1);
+  }
+  for (let i = 0; i < 100; i++) rememberAnswer('project', new Map());
+  assert.equal(heldAfter('project', kept), undefined);
+  assert.equal(heldAfter('project', '')?.size, 0);
 });
