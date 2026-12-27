@@ -47,6 +47,4 @@ export const storeModel = ({ instanceId, model, source, revision }: Selection) =
 export const configuredModel = (stored: ReturnType<typeof storeModel>): Selection =>
   stored.providerSelection ?? stored.modelSelection;
 
-export const sameGenerationConsent = (left: Selection, right: Selection) =>
-  left.source === right.source && left.instanceId === right.instanceId && left.model === right.model &&
-  left.revision === right.revision;
+export const sameProviderChoice = Schema.toEquivalence(FeatureProviderSelection);
