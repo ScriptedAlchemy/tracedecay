@@ -24,7 +24,7 @@ type Runtime = {
 };
 type Commands = {
   execute: (request: Omit<PluginCommandInput, 'scope' | 'input' | 'commandId'> &
-    { scope: FeatureReadScope; input: unknown; commandId: string }, principal: Principal) =>
+    { scope: FeatureCommandOptions['scope']; input: unknown; commandId: string }, principal: Principal) =>
     Effect.Effect<PluginCommandResult, unknown>;
 };
 type SourceFiles = {
@@ -36,7 +36,7 @@ type DecisionSearchResult = { decisions: { revision: number; digest: string; thr
 type InvokeFeature = (plugin: FeaturePluginIdentity, operation: string, version: string, input: unknown,
   scope: FeatureReadScope, deadlineMs?: number) => Promise<unknown>;
 type CommitFeature = (plugin: FeaturePluginIdentity, domainId: string, commandName: string, commandVersion: string,
-  input: unknown, scope: FeatureReadScope, commandId: string) => Promise<unknown>;
+  input: unknown, scope: FeatureCommandOptions['scope'], commandId: string) => Promise<unknown>;
 type InspectSource = (location: SourceLocation) => Promise<{ status: 'completed' } | { status: 'refused'; reason: 'source-changed' }>;
 type BrowserClient = {
   availability: () => { available: boolean };
