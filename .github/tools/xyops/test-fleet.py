@@ -170,6 +170,7 @@ class FleetTests(TestCase):
         git(self.src, "merge", "-q", "--no-edit", "refs/remotes/origin/main")
         commit("pushed")
         git(self.src, "remote", "add", "origin", "https://user:token@example.invalid/owner/name.git")
+        git(self.src, "config", "remote.https://example.invalid/old/name.git.promisor", "true")
         git(self.src, "update-ref", "refs/remotes/origin/topic/one", "HEAD")
         git(self.src, "branch", "-q", "--set-upstream-to", "origin/topic/one")
         commit("ahead2")
@@ -193,6 +194,17 @@ class FleetTests(TestCase):
         with patch.object(fleet, "MAX_COMMITS", 1), redirect_stderr(StringIO()):
             snapshot = self.snapshot()
         self.assertEqual(list(snapshot.refs), ["refs/remotes/origin/topic/one"])
+
+    def test_partial_clone_does_not_look_up_objects_that_only_the_worker_has(self):
+        asked = self.root / "asked"
+        git(self.src, "config", "remote.origin.url", f"ext::touch {asked}")
+        git(self.src, "config", "remote.origin.promisor", "true")
+        git(self.src, "config", "extensions.partialClone", "origin")
+        git(self.src, "config", "protocol.ext.allow", "always")
+        snapshot = self.snapshot()
+        self.assertGreater(len(snapshot.pack(["1" * 40], ["2" * 40])), 100)
+        self.assertEqual(len(snapshot.pack([snapshot.head, "1" * 40], ["2" * 40])), 32)
+        self.assertFalse(asked.exists())
 
     def test_tree_mismatch_stops_before_the_command(self):
         original = worker.git
