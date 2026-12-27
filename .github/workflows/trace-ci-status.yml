@@ -1,0 +1,107 @@
+name: TraceDecay CI status
+
+on:
+  repository_dispatch:
+    types: [tracedecay-xyops-result]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: trace-ci-status-${{ github.event.client_payload.sha || github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Report CI result
+    if: >-
+      github.repository == 'ScriptedAlchemy/tracedecay' &&
+      ((github.event_name == 'repository_dispatch' && github.actor_id == github.repository_owner_id) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: read
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ROUTE_OWNER_CI: ${{ vars.TD_XYOPS_LINUX == 'true' || vars.TD_XYOPS_LINUX == 'shadow' }}
+    steps:
+      - name: Verify the result and publish the required status
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          repository = os.environ["GITHUB_REPOSITORY"]
+          owner_id = 25274700
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          dispatch = os.environ["GITHUB_EVENT_NAME"] == "repository_dispatch"
+          run = event.get("workflow_run")
+          sha = event["client_payload"]["sha"] if dispatch else run["head_sha"]
+          if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+              raise SystemExit("Invalid commit SHA")
+
+          def github(path, *args):
+              return subprocess.check_output(["gh", "api", f"repos/{repository}/{path}", *args], text=True)
+
+          pulls = json.loads(github(f"commits/{sha}/pulls?per_page=100"))
+          pulls = [pr for pr in pulls if pr["state"] == "open" and pr["head"]["sha"] == sha
+                   and pr["base"]["repo"]["full_name"] == repository]
+          if not pulls:
+              raise SystemExit(0)
+
+          def uses_xyops(pr):
+              head = pr["head"]
+              return (os.environ["ROUTE_OWNER_CI"] == "true" and pr["user"]["id"] == owner_id
+                      and (head["repo"] or {}).get("full_name") == repository
+                      and not head["ref"].startswith("release-please--"))
+
+          # A SHA can be shared by several PRs. The status must satisfy every route.
+          sources = set(uses_xyops(pr) for pr in pulls)
+          conclusions = []
+          if True in sources:
+              statuses = json.loads(github(f"commits/{sha}/statuses?per_page=100"))
+              for pr in (pr for pr in pulls if uses_xyops(pr)):
+                  scope = hashlib.sha256(f"{pr['head']['ref']}\0{pr['base']['ref']}".encode()).hexdigest()[:16]
+                  context = f"xyOps / TraceDecay Linux CI (#{pr['number']}, {scope})"
+                  result = next((status for status in statuses if status["context"] == context
+                                 and (status["creator"] or {}).get("id") == owner_id), None)
+                  conclusions.append(result["state"] if result and not pr["draft"] else "pending")
+          if False in sources:
+              required = {"Repository gates", "Build debug CLI", "Test Linux", "Clippy",
+                          "Feature gates", "Dashboard", "Claude Code + OpenCode integration (stock)"}
+              runs = json.loads(github(f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={sha}&per_page=100"))
+              for pr in (pr for pr in pulls if not uses_xyops(pr)):
+                  head = pr["head"]
+                  matching_runs = [item for item in runs["workflow_runs"]
+                                   if item["head_branch"] == head["ref"]
+                                   and (item["head_repository"] or {}).get("id") == (head["repo"] or {}).get("id")
+                                   and (not item["pull_requests"]
+                                        or any(pull["number"] == pr["number"] for pull in item["pull_requests"]))]
+                  if pr["draft"] or not matching_runs or matching_runs[0]["status"] != "completed":
+                      conclusions.append("pending")
+                  else:
+                      latest = matching_runs[0]
+                      path = f"actions/runs/{latest['id']}/attempts/{latest['run_attempt']}/jobs?per_page=100"
+                      jobs = json.loads(github(path))["jobs"]
+                      matching_jobs = [job for job in jobs if job["name"] in required]
+                      passed = ({job["name"] for job in matching_jobs} == required
+                                and all(job["conclusion"] == "success" for job in matching_jobs))
+                      conclusions.append("success" if passed else "failure")
+          state = ("failure" if any(value in {"error", "failure"} for value in conclusions)
+                   else "success" if all(value == "success" for value in conclusions) else "pending")
+          description = {"failure": "A required CI job failed", "success": "Required CI jobs passed",
+                         "pending": "Waiting for required CI jobs"}[state]
+          url = f"{os.environ['GITHUB_SERVER_URL']}/{repository}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+          github(f"statuses/{sha}", "-f", "context=TraceDecay CI", "-f", f"state={state}",
+                 "-f", f"description={description}", "-f", f"target_url={url}")
+          PY

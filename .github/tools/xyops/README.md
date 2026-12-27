@@ -10,6 +10,8 @@ shared runner slots. The dashboard is on the tailnet only.
 | `t3-linux.sh` | ubuntu-main | The **Linux tests** of `td-remote-t3-bazel.yml` and shared cache helpers |
 | `pr-event.sh` | ubuntu-main | Event source for each path-filtered TraceDecay PR check |
 | `td-pr-checks.sh` | ubuntu-main | The test commands for those checks |
+| `ci-event.sh` | ubuntu-main | The protected-branch loader for the event `tdlinuxci` |
+| `linux-ci.sh` | ubuntu-main | Repository gates, Linux tests, Clippy, Dashboard, and package qualification |
 
 ## What runs
 
@@ -82,6 +84,32 @@ Set a queue limit of 20 with a one-hour wait and a time limit for each event.
 Plugin validation and hermetic evaluation use weight one. The Bazel
 compatibility build, both browser checks and installed SDK conformance use
 job amount two, weight two, and the shared capacity key `ubuntu-heavy`.
+
+## Route TraceDecay Linux CI
+
+Provision `tdlinuxci` as a manually triggered Shell Script event targeting
+ubuntu-main. Use `ci-event.sh` verbatim. It accepts `ref`, `merge`, `base_sha`,
+`head_ref`, `draft`, and `benchmarks`. Use the shared `ubuntu-heavy` cap of
+three concurrent jobs with weight two. At the worker's weighted limit of ten,
+that leaves four slots for small checks and interactive fleet requests.
+Core jobs share a Bazel server within a checkout and read from the NativeLink
+action cache. The master job also uploads compiled outputs. Set
+`benchmarks=true` on a manual event to exercise the engine benchmark inputs.
+
+The bridge posts a separate source status per pull request and branch pair.
+Drafts leave that status pending, and the transition to ready starts the full
+suite even if the head SHA stayed the same. GitHub Actions reads the source
+status only if the repository owner's account created it, verifies the hosted
+job results for other pull requests, and publishes `TraceDecay CI` without
+running pull request code.
+
+Set `TD_XYOPS_LINUX=shadow` to verify the relay while the hosted jobs still
+run. After GitHub Actions has reported a pass and a failure on real PRs, add
+`TraceDecay CI` to branch protection with GitHub Actions as its source. Enable
+the new route with `TD_XYOPS_LINUX=true` and remove the required contexts it
+replaces. Release PRs and manual qualification use their hosted jobs.
+Clearing the variable restores the hosted jobs and makes the relay use the
+hosted results for future runs.
 
 ## Run a local checkout on the fleet
 
