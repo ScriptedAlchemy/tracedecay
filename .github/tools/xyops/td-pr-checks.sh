@@ -24,7 +24,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 export RUNNER_TEMP=$W/temp TMPDIR=$W/temp/tmp RUNNER_OS=Linux RUNNER_ARCH=X64
-export npm_config_store_dir=$C/pnpm npm_config_cache=$C/npm BAZELISK_HOME=$C/bazelisk
+export npm_config_cache=$C/npm BAZELISK_HOME=$C/bazelisk
 export PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright
 mkdir -p "$TMPDIR"
 # The event refreshes this mirror and resolves both scripts from one master commit.
@@ -55,10 +55,18 @@ node_tools() {
   export PATH="$TOOLS/pnpm-$pnpm_version/node_modules/.bin:$PATH"
 }
 
-bazel() {
-  "$TOOLS/bin/bazel" --batch --output_user_root="$C/bazel" --output_base="$W/bazel" "$@" \
-    --disk_cache="$C/bazel-disk" --experimental_disk_cache_gc_max_size=30G \
-    --repository_cache="$C/bazel-repo"
+prepare_bazel() {
+  fetch_bazelisk
+  mkdir -p "$W/bin"
+  export TD_BAZELISK=$TOOLS/bin/bazel TD_BAZEL_CACHE=$C TD_BAZEL_OUTPUT=$W/bazel
+  cat > "$W/bin/bazel" <<'BAZEL'
+#!/bin/bash
+exec "$TD_BAZELISK" --batch --output_user_root="$TD_BAZEL_CACHE/bazel" --output_base="$TD_BAZEL_OUTPUT" "$@" \
+  --disk_cache="$TD_BAZEL_CACHE/bazel-disk" --experimental_disk_cache_gc_max_size=30G \
+  --repository_cache="$TD_BAZEL_CACHE/bazel-repo"
+BAZEL
+  chmod +x "$W/bin/bazel"
+  export PATH="$W/bin:$PATH"
 }
 
 plugin_validation() {
@@ -99,13 +107,13 @@ PYTHON
 hermetic_evals() {
   python3 evals/agent_adoption/run.py --host claude --list
   python3 evals/agent_adoption/run.py --host codex --list
-  fetch_bazelisk
+  prepare_bazel
   bazel test --jobs=12 --test_output=errors //evals/agent_adoption:selftest
   python3 evals/agent_adoption/stock_check_selftest.py
 }
 
 upstream_compat() {
-  fetch_bazelisk
+  prepare_bazel
   bazel build --config=ci --jobs=32 \
     --experimental_fetch_all_coverage_outputs \
     --experimental_split_coverage_postprocessing \
@@ -163,7 +171,7 @@ terrain() {
   install_dashboard
   cd dashboard
   pnpm exec playwright install chromium
-  pnpm exec tsx e2e/terrain/run.ts || code=$?
+  pnpm exec tsx e2e/terrain/run.ts | sed 's/^/terrain: /' || code=$?
   if [[ -d $TERRAIN_OUT ]]; then
     tar -czf "$JOB_TEMP/bramblewick-terrain.tar.gz" -C "$TERRAIN_OUT" .
     echo '{"xy":1,"files":[{"path":"bramblewick-terrain.tar.gz","delete":true}]}'
@@ -173,7 +181,7 @@ terrain() {
 
 sdk_conformance() {
   install_dashboard
-  fetch_bazelisk
+  prepare_bazel
   bazel build --config=dist --config=ci --jobs=32 //crates/tracedecay-engine-node:addon
   local addon=$PWD/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
   local standalone_dir=$RUNNER_TEMP/standalone

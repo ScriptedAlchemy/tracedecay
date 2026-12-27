@@ -7,11 +7,13 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 g=$HOME/cache/git/tracedecay.git
 mkdir -p "$HOME/cache/git"
 master=$(
+  set -e
+  exec 9> "$HOME/cache/git/tracedecay.lock"
   flock 9
   [[ -d $g ]] || git init -q --bare "$g"
   git -C "$g" fetch -q --prune https://github.com/ScriptedAlchemy/tracedecay.git '+refs/heads/*:refs/heads/*'
   git -C "$g" rev-parse refs/heads/master
-) 9> "$HOME/cache/git/tracedecay.lock"
+)
 scripts=$(mktemp -d)
 trap 'rm -rf -- "$scripts"' EXIT
 for file in td-pr-checks.sh t3-linux.sh; do
