@@ -1,7 +1,6 @@
 import { OrchestrationV2RunJson, PLUGIN_OPERATION_MAX_BYTES, type ThreadId } from '@t3tools/contracts';
 import { FeatureEvidence, FeatureEvidenceError, FeatureProjectEvidence, type FeatureEvidencePage } from '@t3tools/plugin-api/feature-evidence';
 import type { FeatureContextHandoffRequest, FeatureContextHandoffSummary } from '@t3tools/plugin-api/feature-context';
-import type { FeatureProviderSelection } from '@t3tools/plugin-api/feature-generation';
 import { FeatureProjectStorage, FeatureProjectStorageError, type FeatureProjectStoragePage } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
@@ -197,9 +196,7 @@ export const earlierTurns = implementFeatureOperation(readEarlierTurns, () => Ef
 const listed = Schema.is(ProviderChoice);
 const median = (values: readonly number[]) => values.length ? [...values].sort((a, b) => a - b)[Math.floor((values.length - 1) / 2)]! : null;
 export const projectSummarySettings = implementFeatureOperation(readProjectSummarySettings, () => Effect.gen(function* () {
-  const invocation = yield* FeatureServiceInvocation;
-  // The pinned contract may predate this member, and so may the T3 that runs this.
-  const { generationModels } = invocation as typeof invocation & { readonly generationModels?: Effect.Effect<readonly FeatureProviderSelection[], unknown> };
+  const { generationModels } = yield* FeatureServiceInvocation;
   if (!generationModels) return { state: 'unsupported' } as const;
   // One unusual model ID must not hide the other choices.
   const models = yield* generationModels.pipe(Effect.map(choices => choices.filter(listed)), Effect.orElseSucceed(() => null));

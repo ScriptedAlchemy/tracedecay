@@ -6,6 +6,7 @@ import {
   defaultHourlyLimit, deleteProjectSummaries, maxHourlyLimit, projectSummaryDomain, readProjectSummarySettings, setProjectSummaries,
   type StopReason,
 } from './lcm/projectDefinition.ts';
+import { sameProviderChoice } from './generationModel.ts';
 import { identity } from './schema.ts';
 import './ImpactPanel.css';
 
@@ -38,9 +39,7 @@ function Status({ report }: { report: Ready }) {
 
 function Controls({ report, disabled, send }: { report: Ready; disabled: boolean; send: Send }) {
   const { settings, models } = report;
-  // The exact choice, with T3's revision for its account. A listed model with another revision needs a new choice.
-  const current = models?.findIndex(({ instanceId, model, revision }) => settings?.modelSelection.revision === revision &&
-    settings.modelSelection.instanceId === instanceId && settings.modelSelection.model === model) ?? -1;
+  const current = models?.findIndex(choice => !!settings && sameProviderChoice(choice, settings.modelSelection)) ?? -1;
   const [chosen, setChosen] = useState(current < 0 ? '' : String(current));
   const [limit, setLimit] = useState(String(settings?.hourlyLimit ?? defaultHourlyLimit));
   const modelSelection = chosen === '' ? undefined : models?.[Number(chosen)];

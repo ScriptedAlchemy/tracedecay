@@ -1,10 +1,19 @@
 import {
-  FeatureGeneration, FeatureGenerationError, type FeatureGenerationRequest, type FeatureProviderRequest,
+  FeatureGeneration, FeatureGenerationError, type FeatureGenerationRequest, type FeatureProviderRequest, type FeatureProviderSelection,
 } from '@t3tools/plugin-api/feature-generation';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
-import type { GenerationRefusal } from '../generationModel.ts';
+import { sameProviderChoice, type GenerationRefusal } from '../generationModel.ts';
 import { assertGenerationBinding, checkpointGeneration } from './generationAdmission.ts';
+
+export const providerIsAvailable = Effect.fn('TraceDecay.providerIsAvailable')(function* (choice: FeatureProviderSelection) {
+  const { provider } = yield* FeatureGeneration;
+  if (!provider) return false;
+  return yield* provider.models.pipe(
+    Effect.map(models => models.some(model => sameProviderChoice(model, choice))),
+    Effect.orElseSucceed(() => false),
+  );
+});
 
 /** T3 installs this on its task-scoped generation service when adapters can
  * run an evidence fence at the actual provider transport boundary. */
