@@ -86,7 +86,9 @@ def plan(
     } | dashboard_assets
     # Every run regenerates these two, so a draft's copies are never kept.
     metadata = {"SHA256SUMS", "install.sh"}
-    unexpected = sorted(existing - expected - metadata)
+    # release-draft.py adds the companion record after publication.
+    later = {"t3-companion.json"} if release_state == "published" else set()
+    unexpected = sorted(existing - expected - metadata - later)
     if unexpected:
         raise SystemExit(
             "unexpected existing release assets: " + ", ".join(unexpected)

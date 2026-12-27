@@ -1,29 +1,29 @@
-# Publish one qualified T3 companion to npm, one package per target.
+# Publish the T3 companion of one release tag to npm, one package per target.
 #
-# The input is a finished "TraceDecay T3 remotes" run, dispatched on a release
-# tag, that built and qualified every target from that commit. A dry run does all of
-# the work except the publication, and prints the pin entry to commit. npm
-# never lets a published version change. Publishing accepts only the bytes that plugin/t3/companion-pins.json
-# on master already names. See plugin/t3/DISTRIBUTION.md.
+# Nobody has to start this. The standalone release (release.yml or
+# release-beta.yml) and the "TraceDecay T3 remotes" run of the tag each start it
+# when they finish. The first one finds the other missing and stops. The second
+# one packs the exact files that the remotes run built and qualified, rehearses
+# them on every target, publishes them, checks what npm serves and adds
+# t3-companion.json to the GitHub release.
+#
+# npm never lets a published version change. Every run is safe to repeat:
+#   gh workflow run t3-companion-release.yml --ref master -f release_tag=vX.Y.Z
+# See plugin/t3/DISTRIBUTION.md.
 name: T3 companion release
+run-name: T3 companion release ${{ inputs.release_tag }}
 
 on:
   workflow_dispatch:
     inputs:
-      commit:
-        description: Full TraceDecay commit SHA the companion was built from
+      release_tag:
+        description: Release tag whose companion to publish (vX.Y.Z or vX.Y.Z-beta.N)
         required: true
         type: string
       run_id:
-        description: ID of the successful TraceDecay T3 remotes run for that commit
-        required: true
+        description: TraceDecay T3 remotes run to publish. Leave empty for the newest one that qualified the tag.
         type: string
-      mode:
-        description: publish makes the packages public and permanent
-        required: true
-        type: choice
-        options: [dry-run, publish]
-        default: dry-run
+        default: ""
 
 permissions: {}
 
@@ -32,72 +32,80 @@ defaults:
   run:
     shell: bash
 
+# GitHub drops all but one queued run of a group, so each tag has its own. The
+# publisher refuses to move a dist-tag back to an older version.
 concurrency:
-  group: t3-companion-release
+  group: t3-companion-release-${{ inputs.release_tag }}
   cancel-in-progress: false
 
+env:
+  RELEASE_TAG: ${{ inputs.release_tag }}
+
 jobs:
+  resolve:
+    name: Find the qualified companion of the tag
+    if: github.repository == 'ScriptedAlchemy/tracedecay' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      state: ${{ steps.resolve.outputs.state }}
+      commit: ${{ steps.resolve.outputs.commit }}
+      run_id: ${{ steps.resolve.outputs.run_id }}
+      attempt: ${{ steps.resolve.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            plugin/t3/companion-release.mjs
+            scripts/companion-publication.mjs
+            scripts/publish-npm-packages.mjs
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.15.1"
+          package-manager-cache: false
+
+      - name: Require a public release and a qualified run of its commit
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: node scripts/companion-publication.mjs resolve "$RELEASE_TAG" "$RUN_ID" | tee -a "$GITHUB_OUTPUT"
+
   candidate:
     name: Merge and check the qualified targets
-    if: github.repository == 'ScriptedAlchemy/tracedecay'
+    needs: resolve
+    if: needs.resolve.outputs.state == 'ready'
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
       actions: read
       contents: read
     env:
-      COMMIT: ${{ inputs.commit }}
-      RUN_ID: ${{ inputs.run_id }}
-      MODE: ${{ inputs.mode }}
+      COMMIT: ${{ needs.resolve.outputs.commit }}
+      RUN_ID: ${{ needs.resolve.outputs.run_id }}
+      ATTEMPT: ${{ needs.resolve.outputs.attempt }}
       T3_ROOT: ${{ github.workspace }}/t3code
     outputs:
       t3_revision: ${{ steps.source.outputs.t3_revision }}
       pin: ${{ steps.state.outputs.pin }}
-      previous: ${{ steps.state.outputs.previous }}
+      previous: ${{ steps.previous.outputs.previous }}
       packages: ${{ steps.state.outputs.packages }}
       artifact_id: ${{ steps.artifact.outputs.artifact-id }}
     steps:
-      - name: Require one commit and its own successful master run
-        id: run
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::commit must be a full lowercase SHA'; exit 1; }
-          [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo '::error::run_id must be a number'; exit 1; }
-          if [[ "$MODE" == publish && "$GITHUB_REF" != refs/heads/master ]]; then
-            echo '::error::publish runs only from master, where the reviewed pins live'
-            exit 1
-          fi
-          gh api "repos/$GITHUB_REPOSITORY/compare/$COMMIT...master" --jq .status > ancestry
-          grep -Eqx 'ahead|identical' ancestry || { echo '::error::the commit is not on master'; exit 1; }
-          # Only the commit that a release tag names may ship, so an ordinary commit cannot reuse its version.
-          version=$(gh api "repos/$GITHUB_REPOSITORY/contents/version.txt?ref=$COMMIT" --jq .content | base64 -d | tr -d '[:space:]')
-          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/v$version" --jq .sha)
-          [[ "$tagged" == "$COMMIT" ]] || { echo "::error::the commit is not the one that tag v$version names"; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > run.json
-          jq -e --arg commit "$COMMIT" --arg repository "$GITHUB_REPOSITORY" --arg tag "v$version" '
-            .path == ".github/workflows/td-remote-t3-bazel.yml" and .event == "workflow_dispatch"
-            and (.head_branch == $tag or .head_branch == "master") and .head_repository.full_name == $repository
-            and .head_sha == $commit and .conclusion == "success"' run.json > /dev/null ||
-            { echo '::error::run_id is not a successful dispatched companion run for this commit'; exit 1; }
-          attempt=$(jq -r .run_attempt run.json)
-          # A run from before the offline jobs existed also succeeds, so its conclusion is not enough.
-          # Each job tested the companion-<attempt>-<target> artifact that this job downloads.
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$attempt/jobs?per_page=100" > jobs.json
-          for target in linux-arm64-glibc linux-x64-glibc win32-x64; do
-            jq -e --arg name "Installed T3 companion without network ($target)" \
-              '[.jobs[] | select(.name == $name) | .conclusion] == ["success"]' jobs.json > /dev/null ||
-              { echo "::error::attempt $attempt has no successful offline install job for $target"; exit 1; }
-          done
-          echo "attempt=$attempt" >> "$GITHUB_OUTPUT"
-
       - name: Check out the built commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ needs.resolve.outputs.commit }}
           persist-credentials: false
 
-      - name: Check out the reviewed pins
+      - name: Check out the release scripts of this workflow revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
@@ -105,8 +113,8 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            plugin/t3/companion-pins.json
             plugin/t3/companion-release.mjs
+            scripts/companion-publication.mjs
             scripts/publish-npm-packages.mjs
 
       - name: Read the T3 revision that commit was built with
@@ -143,14 +151,13 @@ jobs:
       - name: Download each target with its Node and Electron receipts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: companion-${{ steps.run.outputs.attempt }}-*
+          pattern: companion-${{ needs.resolve.outputs.attempt }}-*
           path: ${{ runner.temp }}/handoffs
-          run-id: ${{ inputs.run_id }}
+          run-id: ${{ needs.resolve.outputs.run_id }}
           github-token: ${{ github.token }}
 
       - name: Merge the targets, check every receipt and pack the npm packages
         env:
-          ATTEMPT: ${{ steps.run.outputs.attempt }}
           T3_REVISION: ${{ steps.source.outputs.t3_revision }}
         run: |
           mkdir "$RUNNER_TEMP/inputs" "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/release"
@@ -166,26 +173,29 @@ jobs:
           node plugin/t3/release-candidate.mjs pack "$(jq -er .directory "$RUNNER_TEMP/assembled.json")" \
             "$RUNNER_TEMP/release" "$(jq -er .companionSha256 "$RUNNER_TEMP/assembled.json")"
 
-      - name: Compare with the reviewed pin and the registry
+      - name: Check the packages and compare them with the registry
         id: state
         run: |
           release="$RUNNER_TEMP/release"
-          node .release-automation/plugin/t3/companion-release.mjs compare "$release/pin.json" "$release" | tee state
+          node .release-automation/plugin/t3/companion-release.mjs check "$release/pin.json" "$release" | tee state
           cat state >> "$GITHUB_OUTPUT"
           {
-            echo "Mode $MODE. Pin entry for plugin/t3/companion-pins.json:"
+            echo "Companion of $RELEASE_TAG from run $RUN_ID, attempt $ATTEMPT:"
             echo
             sed 's/^/    /' "$release/pin.json"
-            echo
           } >> "$GITHUB_STEP_SUMMARY"
-          # Fails when npm already has one of these versions with other bytes.
+          # Fails when npm lacks a package name, already has one of these versions with
+          # other bytes, or tags a newer version.
           read -ra packages <<< "$(sed -n 's/^packages=//p' state)"
           NPM_CLI=$(npm root --global)/npm/bin/npm-cli.js \
             node .release-automation/scripts/publish-npm-packages.mjs check "${packages[@]/#/$release/}"
-          if [[ "$MODE" == publish ]] && ! grep -qx 'pinned=true' state; then
-            echo '::error::master has no reviewed pin for this release; commit the entry in the summary first'
-            exit 1
-          fi
+
+      # npm's attestations say who published the release that the rehearsal upgrades from.
+      - name: Find the previous published companion
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .release-automation/scripts/companion-publication.mjs previous "$RELEASE_TAG" | tee -a "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: artifact
@@ -197,12 +207,12 @@ jobs:
 
   rehearse:
     name: Rehearse the packed companion
-    needs: candidate
+    needs: [resolve, candidate]
     permissions:
       contents: read
     uses: ./.github/workflows/t3-companion-rehearsal.yml
     with:
-      commit: ${{ inputs.commit }}
+      commit: ${{ needs.resolve.outputs.commit }}
       t3_revision: ${{ needs.candidate.outputs.t3_revision }}
       pin: ${{ needs.candidate.outputs.pin }}
       previous: ${{ needs.candidate.outputs.previous }}
@@ -210,13 +220,12 @@ jobs:
   publish:
     name: Publish to npm
     needs: [candidate, rehearse]
-    if: inputs.mode == 'publish' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # Add required reviewers to this environment to gate the job.
+    # npm trusts this workflow file in this environment, which allows only master.
     environment: t3-companion-release
     # This job installs no dependencies. It runs two scripts from master and
-    # publishes only the packages that the reviewed pin names.
+    # publishes only the packages that were rehearsed.
     permissions:
       contents: read
       id-token: write
@@ -228,7 +237,6 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             .github/actions/publish-npm
-            plugin/t3/companion-pins.json
             plugin/t3/companion-release.mjs
             scripts/publish-npm-packages.mjs
 
@@ -243,10 +251,12 @@ jobs:
           node-version: "26.15.1"
           package-manager-cache: false
 
-      - name: Recheck the reviewed pin
+      - name: Require the rehearsed bytes
+        env:
+          PIN: ${{ needs.candidate.outputs.pin }}
         run: |
-          node plugin/t3/companion-release.mjs compare "$RUNNER_TEMP/release/pin.json" "$RUNNER_TEMP/release" | tee state
-          grep -qx 'pinned=true' state
+          printf '%s' "$PIN" > "$RUNNER_TEMP/pin.json"
+          node plugin/t3/companion-release.mjs check "$RUNNER_TEMP/pin.json" "$RUNNER_TEMP/release"
 
       - uses: ./.github/actions/publish-npm
         with:
@@ -256,13 +266,41 @@ jobs:
 
   verify-published:
     name: Verify the published bytes
-    needs: [candidate, publish]
+    needs: [resolve, candidate, publish]
     permissions:
       contents: read
     uses: ./.github/workflows/t3-companion-rehearsal.yml
     with:
-      commit: ${{ inputs.commit }}
+      commit: ${{ needs.resolve.outputs.commit }}
       t3_revision: ${{ needs.candidate.outputs.t3_revision }}
       pin: ${{ needs.candidate.outputs.pin }}
       previous: ${{ needs.candidate.outputs.previous }}
       published: true
+
+  # t3-plugins reads this file from public releases to update its catalog.
+  record:
+    name: Add t3-companion.json to the GitHub release
+    needs: [resolve, candidate, verify-published]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: scripts/release-draft.py
+
+      - name: Attach the verified identity once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+          PIN: ${{ needs.candidate.outputs.pin }}
+        run: |
+          profile=stable
+          if [[ "$RELEASE_TAG" == *-* ]]; then profile=beta; fi
+          jq . <<< "$PIN" > "$RUNNER_TEMP/t3-companion.json"
+          python3 scripts/release-draft.py attach --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" \
+            --source-sha "$COMMIT" --profile "$profile" --files "$RUNNER_TEMP/t3-companion.json"

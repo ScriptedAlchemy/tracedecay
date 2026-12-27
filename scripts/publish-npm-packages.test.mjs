@@ -95,6 +95,26 @@ test('changed bytes, unknown names and older versions stop before any publish', 
   assert.equal(registry.writes.length, 2);
 });
 
+test('only a stable 1.x companion may replace the latest tag of the old counter', async t => {
+  const [mac, linux, windows, arm] = ['darwin-arm64', 'linux-x64-glibc', 'win32-x64', 'linux-arm64-glibc']
+    .map(target => `@tracedecay/t3-companion-${target}`);
+  const { registry, pack, publish, refused, tags } = await fixture(t, { seed: [] });
+  const counted = (name, version) => registry.add({ name, version }, Buffer.from(version), ['latest']);
+  for (const name of [mac, linux, windows, arm, main]) counted(name, '44.0.0');
+  // Another package, another major version and another old tag keep the guard.
+  for (const name of [arm, main]) await refused([await pack(name, '1.0.0')], /@latest is already 44\.0\.0/);
+  for (const version of ['0.9.0', '2.0.0']) await refused([await pack(mac, version)], /@latest is already 44\.0\.0/);
+  counted(windows, '44.0.1');
+  await refused([await pack(windows, '1.0.0')], /@latest is already 44\.0\.1/);
+  await publish([await pack(mac, '1.0.0-beta.200')]);
+  assert.deepEqual(tags(mac), { latest: '44.0.0', beta: '1.0.0-beta.200' });
+
+  await publish([await pack(mac, '1.2.0'), await pack(linux, '1.2.0')]);
+  assert.deepEqual([tags(mac).latest, tags(linux).latest], ['1.2.0', '1.2.0']);
+  // The exception ended with that release.
+  await refused([await pack(mac, '1.1.0')], /@latest is already 1\.2\.0/);
+});
+
 test('a newer release that finishes meanwhile keeps its tag', async t => {
   const { registry, pack, publish, tags } = await fixture(t);
   const files = [await pack(engine, '1.0.0-beta.2'), await pack(main, '1.0.0-beta.2')];
