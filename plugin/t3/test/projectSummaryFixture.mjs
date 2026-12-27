@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureEvidence, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
@@ -80,7 +80,7 @@ export const setSummaries = (host, projectId, input) => Effect.gen(function* () 
 
 /**
  * T3's own stores, outbox, task fences, provider route and handoff coordinator. Only the provider's answer is
- * scripted, and this fixture counts what the plugin's tasks read from threads. `modelLists: false` stands for an
+ * scripted, and this fixture counts what the plugin reads from threads. `modelLists: false` stands for an
  * older T3, which gives project operations no model list.
  * @param {import('@rstest/core').TestContext} t
  * @param {string} projectId
@@ -105,18 +105,27 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
     ...Object.fromEntries(['query', 'readRecord', 'readRecords', 'readChanges'].map(name =>
       [name, input => { reads.push(name); return evidence[name](input); }])),
   });
+  const countProject = Effect.updateService(FeatureProjectEvidence, project => ({
+    ...project,
+    thread: id => { reads.push('thread'); return project.thread(id); },
+  }));
   const plugin = {
     ...source,
     domains: source.domains.map(domain => ({ ...domain, tasks: domain.tasks.map(task => ({ ...task,
       run: payload => Effect.flatMap(FeatureEvidence, evidence => task.run(payload).pipe(Effect.provideService(FeatureEvidence, counted(evidence)))) })) })),
     // A busy machine: each handoff answer first waits this long for its evidence.
     contexts: source.contexts.map(context => ({ ...context, summarizeHandoff: request => Effect.flatMap(FeatureEvidence, evidence =>
-      context.summarizeHandoff(request).pipe(Effect.provideService(FeatureEvidence,
-        { ...evidence, readWorkspace: Effect.suspend(() => Effect.delay(evidence.readWorkspace, script.handoffReadMs)) }))) })),
-    ...(!modelLists && { activate: source.activate.pipe(Effect.map(handlers => handlers.map(handler => handler.definition.localId !== readProjectSummarySettings.localId ? handler : {
-      ...handler, handle: input => Effect.flatMap(FeatureServiceInvocation, ({ generationModels: _absent, ...invocation }) =>
-        handler.handle(input).pipe(Effect.provideService(FeatureServiceInvocation, invocation))),
-    }))) }),
+      context.summarizeHandoff(request).pipe(countProject, Effect.provideService(FeatureEvidence, counted(
+        { ...evidence, readWorkspace: Effect.suspend(() => Effect.delay(evidence.readWorkspace, script.handoffReadMs)) })))) })),
+    activate: source.activate.pipe(Effect.map(handlers => handlers.map(handler => {
+      const id = handler.definition.localId;
+      if (id === readProjectSummarySettings.localId) return {
+        ...handler, handle: input => Effect.flatMap(FeatureServiceInvocation, ({ generationModels, ...invocation }) =>
+          handler.handle(input).pipe(countProject, Effect.provideService(FeatureServiceInvocation, modelLists ? { ...invocation, generationModels } : invocation))),
+      };
+      if (![readEarlierTurns, readProjectSummary, searchProjectSummaries].some(operation => operation.localId === id)) return handler;
+      return { ...handler, handle: input => handler.handle(input).pipe(countProject, Effect.updateService(FeatureEvidence, counted)) };
+    }))),
   };
   const stores = await providerLayer(host.infrastructure, model, request => { requests.push(request); return script.answer(request); }, [], root && join(root, 'provider-home'));
   const services = host.Domain.layer.pipe(Layer.provideMerge(host.Runtime.layerFromSelection(

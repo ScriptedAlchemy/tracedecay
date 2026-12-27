@@ -33,7 +33,7 @@ type SettingsState = {
   report: ReadyReport | { state: 'unsupported' };
 };
 type SearchInput = { query?: string; source?: number; offset?: number };
-type SearchAnswer = null | { state: 'source-changed' | 'unavailable' | 'not-found' };
+type SearchAnswer = null | { state: 'off' | 'source-changed' | 'unavailable' | 'not-found' };
 type EarlierTurnsInput = { optIn: number; turns: { runId: string; completedAt: string }[] };
 type SearchState = {
   commands: { command: string; input: EarlierTurnsInput; threadId: string | undefined }[];
@@ -202,8 +202,9 @@ test.skipIf(!process.env.T3_ROOT)('the panel searches summaries, opens the origi
   const answer = (value: SearchAnswer | undefined) =>
     page.evaluate(value => { window.summarySearch.answer = value; }, value);
   const failed = page.getByText('The messages could not be checked. Try again.');
+  const off = page.getByText(/Summaries are off for this project/);
   const gone = page.getByText('A message changed or is no longer available, so this summary is hidden.');
-  for (const [value, notice, shown] of [[null, failed, 1], [{ state: 'source-changed' }, gone, 0], [{ state: 'unavailable' }, failed, 0], [{ state: 'not-found' }, gone, 0]] as const) {
+  for (const [value, notice, shown] of [[null, failed, 1], [{ state: 'off' }, off, 0], [{ state: 'source-changed' }, gone, 0], [{ state: 'unavailable' }, failed, 0], [{ state: 'not-found' }, gone, 0]] as const) {
     await answer(value);
     await show.click();
     await notice.waitFor();
