@@ -29,7 +29,7 @@ Every answer describes the checkout the server was started in. To read another
 branch, start a server in a worktree of that branch.
 
 The index is a bounded sample, so `coverage.state` is `partial` even for a good
-answer. Check `filesSkipped`, `filesUnsupported` and `limitations` before saying
+answer. Check the skipped and unsupported files and the limitations before saying
 something does not exist. A `stale` result means a file was saved after indexing.
 Run the request again.
 

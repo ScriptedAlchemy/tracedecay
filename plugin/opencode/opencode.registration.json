@@ -3,7 +3,8 @@
     "servers": {
       "tracedecay": {
         "type": "local",
-        "command": ["tracedecay", ".", "--mcp"]
+        "command": ["tracedecay", ".", "--mcp"],
+        "environment": { "TRACEDECAY_MCP_ANSWERS": "text" }
       }
     }
   }

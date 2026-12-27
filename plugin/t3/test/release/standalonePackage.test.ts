@@ -80,7 +80,10 @@ async function checkMcp(command: Command, repository: string, version: string, o
     assert.equal(tool.annotations.readOnlyHint, true);
     const { $schema, ...input } = operation.inputSchema;
     assert.equal($schema, 'https://json-schema.org/draft/2020-12/schema');
-    assert.deepEqual(tool.inputSchema, { type: 'object', ...input });
+    // Only the MCP tool offers a choice between text and JSON.
+    const shared = JSON.parse(JSON.stringify(tool.inputSchema, (key, value) => key === 'format' ? undefined : value));
+    assert.equal(JSON.stringify(tool.inputSchema).includes('"format"'), id === 'project-code');
+    assert.deepEqual(shared, { type: 'object', ...input });
     const answer = result<ToolResult>(id);
     assert.equal(answer.isError, false, JSON.stringify(answer.structuredContent));
     assert.deepEqual(JSON.parse(answer.content[0].text), answer.structuredContent);

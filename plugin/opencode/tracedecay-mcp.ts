@@ -7,6 +7,7 @@ export const TraceDecayMcpPlugin: Plugin.Plugin = {
       editor.set("tracedecay", {
         type: "local",
         command: ["tracedecay", ctx.location.directory, "--mcp"],
+        environment: { TRACEDECAY_MCP_ANSWERS: "text" },
       })
     })
   },

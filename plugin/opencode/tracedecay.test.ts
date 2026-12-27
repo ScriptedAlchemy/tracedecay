@@ -24,7 +24,7 @@ test("each installed module's setup registers its OpenCode surface", async () =>
     },
   } as never)
   assert.deepEqual(servers, {
-    tracedecay: { type: "local", command: ["tracedecay", HERE, "--mcp"] },
+    tracedecay: { type: "local", command: ["tracedecay", HERE, "--mcp"], environment: { TRACEDECAY_MCP_ANSWERS: "text" } },
   })
 
   const hooks: string[] = []

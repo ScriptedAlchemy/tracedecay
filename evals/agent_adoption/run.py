@@ -82,7 +82,8 @@ def fixture(project, name):
 
 
 def host_command(args, scenario, condition, app, root, workspace):
-    mcp = {"command": str(app), "args": [str(root), "--mcp"]}
+    # The same answers that the shipped registrations ask for.
+    mcp = {"command": str(app), "args": [str(root), "--mcp"], "env": {"TRACEDECAY_MCP_ANSWERS": "text"}}
     if args.host == "claude":
         config = workspace / "mcp.json"
         servers = {"tracedecay": mcp} if condition == "bare" else {}

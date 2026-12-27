@@ -55,7 +55,7 @@ def manifest(version: str, platform: str) -> dict[str, object]:
                     "${user_config.checkout}",
                     "--mcp",
                 ],
-                "env": {},
+                "env": {"TRACEDECAY_MCP_ANSWERS": "text"},
             },
         },
         "user_config": {

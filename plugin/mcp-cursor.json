@@ -6,7 +6,8 @@
       "args": [
         ".",
         "--mcp"
-      ]
+      ],
+      "env": { "TRACEDECAY_MCP_ANSWERS": "text" }
     }
   }
 }

@@ -49,6 +49,7 @@ def main() -> None:
             assert server["mcp_config"]["args"] == [
                 "${__dirname}/server/" + release_package.ENTRY, "${user_config.checkout}", "--mcp",
             ]
+            assert server["mcp_config"]["env"] == {"TRACEDECAY_MCP_ANSWERS": "text"}
             assert manifest["user_config"]["checkout"]["type"] == "directory"
             assert manifest["user_config"]["checkout"]["required"] is True
             assert manifest["compatibility"] == {
