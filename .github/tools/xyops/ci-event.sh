@@ -15,5 +15,5 @@ trap 'rm -f "$script"' EXIT
 git -C "$mirror" show refs/heads/master:.github/tools/xyops/linux-ci.sh >"$script"
 env -i HOME="$HOME" USER="$(id -un)" LANG=C.UTF-8 CI=true PATH=/usr/local/bin:/usr/bin:/bin \
   ref="${ref:?}" merge="${merge:-}" base_sha="${base_sha:-}" head_ref="${head_ref:-master}" \
-  draft="${draft:-false}" JOB_ID="${JOB_ID:-manual}" \
+  draft="${draft:-false}" benchmarks="${benchmarks:-false}" JOB_ID="${JOB_ID:-manual}" \
   XYOPS_BAZEL_CACHE=grpc://100.125.144.4:50051 bash "$script"

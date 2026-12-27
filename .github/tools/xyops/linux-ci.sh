@@ -23,7 +23,7 @@ mkdir -p "$TMPDIR" "$cache/bazel-repo"
 checkout() {
   [[ $ref =~ ^[0-9a-f]{40}$ && ${merge:-} =~ ^[A-Za-z0-9._/-]*$ &&
      ( -z ${base_sha:-} || $base_sha =~ ^[0-9a-f]{40}$ ) &&
-     ${draft:-false} =~ ^(true|false)$ ]] || { echo "Invalid CI revision or pull request metadata" >&2; return 2; }
+     ${draft:-false} =~ ^(true|false)$ && ${benchmarks:-false} =~ ^(true|false)$ ]] || { echo "Invalid CI revision or pull request metadata" >&2; return 2; }
   local mirror=$cache/git/tracedecay.git
   local base_tip
   [[ -n $(git -C "$mirror" for-each-ref --contains "$ref" --count=1 refs/heads) ]] ||
@@ -120,6 +120,9 @@ if [[ -n ${XYOPS_BAZEL_CACHE:-} ]]; then
     --remote_cache="$XYOPS_BAZEL_CACHE" --remote_instance_name=main --remote_cache_compression
     --remote_timeout=30 --remote_retries=3
   )
+  if [[ $EVENT_NAME == pull_request ]]; then
+    bazel_settings+=(--noremote_upload_local_results)
+  fi
 else
   bazel_settings+=(--disk_cache="$cache/bazel-disk")
 fi
@@ -157,6 +160,7 @@ repository_scripts() {
   done
   bash tests/pr_run_cleanup_test.sh
   python3 .github/tools/xyops/test-bridge.py
+  python3 .github/tools/xyops/test-fleet.py
   node --test scripts/publish-npm-packages.test.mjs scripts/companion-publication.test.mjs
   if [[ $EVENT_NAME == pull_request ]]; then
     for test in release_drift_check release_safety install_script release_pr_integrity dashboard_bundle_check; do
@@ -248,6 +252,10 @@ step "Repository gates (Bazel)" repository_bazel
 step Dashboard dashboard
 if [[ ${draft:-false} != true ]]; then
   step "Test Linux" linux_tests
+  if [[ ${benchmarks:-false} == true ]]; then
+    step "Validate engine benchmark inputs" build test \
+      //crates/tracedecay-code-index:code_index_chunks //crates/tracedecay-code-index:index_build
+  fi
   step Clippy build build --config=clippy //...
   step "Build debug CLI" standalone fastbuild
   step "Claude Code + OpenCode integration (stock)" stock_hosts
