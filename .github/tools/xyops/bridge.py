@@ -37,6 +37,14 @@ REPOSITORIES = {
                     "dashboard/src/workspaces/agents/squad/village/**",
                 ),
             },
+            "tdbramblewickblender": {
+                "status": "xyOps / Bramblewick Blender round trip", "required": False,
+                "pr_paths": (
+                    ".github/workflows/bramblewick-blender.yml",
+                    "dashboard/scripts/bramblewick-blender/**",
+                    "dashboard/src/workspaces/agents/squad/village/**",
+                ),
+            },
             "tdpluginvalidation": {
                 "status": "xyOps / Plugin validation", "required": False,
                 "pr_paths": (
