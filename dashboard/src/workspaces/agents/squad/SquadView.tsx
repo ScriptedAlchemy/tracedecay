@@ -569,8 +569,9 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   useLayoutEffect(() => {
     if (!requestTarget || drawer !== 'requests') return;
     (returnButton.current ?? attentionHeading.current)?.focus();
-    setRequestTarget(undefined);
-  }, [requestTarget, drawer]);
+    // A stale roster cannot open its requests. The heading keeps the return until a current roster arrives or focus leaves.
+    if (returnButton.current || !model.coverage.stale) setRequestTarget(undefined);
+  }, [requestTarget, drawer, model.coverage.stale]);
   const [drilldown, setDrilldown] = useScopedState<{ sector: number; page: number } | null>(scope, () => null);
   const [villageAvailable, setVillageAvailable] = useState(supportsVillage);
   const [press] = useState(pressGuard);
@@ -588,6 +589,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   }
 
   function closeDrawer() {
+    setRequestTarget(undefined);
     if (drawer === 'agent' && rosterOrigin !== null) {
       setDrawer('agents');
       return;
@@ -968,7 +970,10 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
             </details>
           )}
           {(drawer === 'requests' || drawer === 'agent' && shownRequests.length > 0) && <section className="td-squad-card td-squad-attention" aria-label="Attention">
-            <h3 ref={attentionHeading} tabIndex={-1}>Attention</h3>
+            <h3 ref={attentionHeading} tabIndex={-1} onBlur={({ currentTarget }) => {
+              // Switching windows also blurs the heading, but leaves it the active element.
+              if (currentTarget !== currentTarget.ownerDocument.activeElement) setRequestTarget(undefined);
+            }}>Attention</h3>
             {shownRequests.length === 0 ? (
               <p className="td-squad-muted">
                 {coverage.requests === 'unavailable' ? 'Request observations are unavailable.' : 'No requests observed.'}

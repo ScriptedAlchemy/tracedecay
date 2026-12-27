@@ -573,6 +573,46 @@ describe('SquadView', () => {
     expect(document.activeElement).toBe(attention().getByRole('heading', { name: 'Attention' }));
   });
 
+  it('returns focus from a saved roster once its request can be opened again, unless the user moved on', () => {
+    const onOpenRequest = vi.fn();
+    const props = { selectedId: null, onSelect: vi.fn(), returnToRequest: owner };
+    const current = squad({ requests: [approval] });
+    const saved = { ...current, coverage: { ...current.coverage, stale: true } };
+    const heading = () => attention().getByRole('heading', { name: 'Attention' });
+
+    const waited = render(<SquadView {...props} model={{ ...saved, requests: [] }} />);
+    expect(document.activeElement).toBe(heading());
+    waited.rerender(<SquadView {...props} returnToRequest={undefined} model={saved} />);
+    fireEvent.blur(heading());
+    expect(document.activeElement).toBe(heading());
+    expect(attention().queryByRole('button', { name: 'Open request' })).toBeNull();
+    waited.rerender(<SquadView {...props} returnToRequest={undefined} model={current} onOpenRequest={onOpenRequest} />);
+    expect(document.activeElement).toBe(attention().getByRole('button', { name: 'Open request' }));
+    waited.unmount();
+
+    const moved = render(<SquadView {...props} model={saved} />);
+    const requests = screen.getByRole('button', { name: 'Requests' });
+    act(() => requests.focus());
+    act(() => heading().focus());
+    moved.rerender(<SquadView {...props} model={current} onOpenRequest={onOpenRequest} />);
+    expect(document.activeElement).toBe(heading());
+    moved.unmount();
+
+    const closed = render(<SquadView {...props} model={saved} />);
+    fireEvent.keyDown(heading(), { key: 'Escape' });
+    expect(screen.queryByRole('region', { name: 'Attention' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Requests' }), { detail: 1 });
+    closed.rerender(<SquadView {...props} model={current} onOpenRequest={onOpenRequest} />);
+    expect(document.activeElement).not.toBe(attention().getByRole('button', { name: 'Open request' }));
+    closed.unmount();
+
+    const settled = render(<SquadView {...props} model={saved} />);
+    settled.rerender(<SquadView {...props} model={{ ...current, requests: [] }} onOpenRequest={onOpenRequest} />);
+    settled.rerender(<SquadView {...props} model={current} onOpenRequest={onOpenRequest} />);
+    expect(document.activeElement).toBe(heading());
+    expect(onOpenRequest).not.toHaveBeenCalled();
+  });
+
   it('deduplicates identical request records repeated by overlapping pages', () => {
     const request = { ...approval };
     render(<ControlledSquad
