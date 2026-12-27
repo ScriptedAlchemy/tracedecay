@@ -8,6 +8,7 @@ jobs, and posts each result as a commit status. See README.md.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -16,11 +17,13 @@ import time
 import urllib.request
 from functools import lru_cache
 from pathlib import Path
+from typing import NamedTuple
 
 OWNER_ID = 25274700
 REPOSITORIES = {
     "ScriptedAlchemy/tracedecay": {
         "branch": "master",
+        "status_dispatch": "tracedecay-xyops-result",
         "events": {
             "t3linux": {"status": "xyOps / T3 Linux tests", "required": False},
             "tdpluginvalidation": {
@@ -30,6 +33,11 @@ REPOSITORIES = {
                     "tests/agent_guidance_check_test.mjs", "package.json", "pnpm-lock.yaml",
                     ".github/workflows/plugin-validation.yml",
                 ),
+            },
+            "tdlinuxci": {
+                "status": "xyOps / TraceDecay Linux CI",
+                "required": True,
+                "pull_metadata": True,
             },
         },
     },
@@ -48,30 +56,53 @@ XYOPS = os.environ.get("XYOPS_URL", "http://100.125.144.4:5522")
 HOME = Path(os.environ.get("XYOPS_BRIDGE_HOME", Path.home() / ".config/xyops"))
 
 
-def wanted(repository: str, branch: str, pulls: list[dict], head: str) -> dict[str, tuple[str, str]]:
+class Target(NamedTuple):
+    sha: str
+    base: str
+    head_ref: str
+    base_sha: str = ""
+    draft: bool = False
+
+    def scope(self) -> str:
+        return hashlib.sha256(f"{self.head_ref}\0{self.base}".encode()).hexdigest()[:16]
+
+    def params(self, metadata: bool) -> dict:
+        params = {"ref": self.sha, "merge": self.base}
+        if metadata:
+            params.update(head_ref=self.head_ref, base_sha=self.base_sha, draft="true" if self.draft else "false")
+        return params
+
+
+def wanted(repository: str, branch: str, pulls: list[dict], head: str) -> dict[str, Target]:
     """The commit to test for each target, and the branch it merges into. A fork's code never runs here."""
-    targets = {branch: (head, "")}
+    targets = {branch: Target(head, "", branch)}
     for pull in pulls:
         source = pull["head"]["repo"] or {}
         if pull["user"]["id"] == OWNER_ID and source.get("full_name") == repository:
-            targets[f"#{pull['number']}"] = (pull["head"]["sha"], pull["base"]["ref"])
+            targets[f"#{pull['number']}"] = Target(
+                pull["head"]["sha"], pull["base"]["ref"], pull["head"].get("ref", ""),
+                pull["base"].get("sha", ""), pull.get("draft", False),
+            )
     return targets
 
 
-def plan(branch: str, targets: dict[str, tuple[str, str]], jobs: dict[str, dict],
-         cancel_superseded: bool = True) -> tuple[list[str], list[str]]:
-    """Which jobs to stop, and which targets need a job.
+def plan(branch: str, targets: dict[str, Target], jobs: dict[str, dict],
+         *, metadata: bool = False, cancel_superseded: bool = True) -> tuple[list[str], list[str]]:
+    """A running default-branch job finishes, even when the branch advances."""
+    def request(target: Target) -> tuple:
+        return (target.sha, target.scope(), target.draft) if metadata else (target.sha,)
 
-    A job on the tracked branch is never replaced, so frequent merges cannot starve it.
-    """
+    def recorded(job: dict) -> tuple:
+        return (job["sha"], job["scope"], job["draft"]) if metadata else (job["sha"],)
+
     stop = [
         key for key, job in jobs.items()
         if cancel_superseded and not job["done"] and job["target"] != branch
-        and targets.get(job["target"], ("",))[0] != job["sha"]
+        and (job["target"] not in targets or request(targets[job["target"]]) != recorded(job))
     ]
-    known = {(job["target"], job["sha"]) for key, job in jobs.items() if not job.get("stopped") and key not in stop}
+    known = {(job["target"], recorded(job)) for key, job in jobs.items() if not job.get("stopped") and key not in stop}
     busy = {job["target"] for key, job in jobs.items() if not job["done"] and key not in stop}
-    start = [name for name, (sha, _) in targets.items() if (name, sha) not in known and name not in busy]
+    start = [name for name, target in targets.items() if (name, request(target)) not in known and name not in busy]
     return stop, start
 
 
@@ -122,7 +153,7 @@ def github(repository: str, path: str, **fields: str) -> object:
         if "secondary rate limit" in done.stderr.lower() and github_retry_at <= time.time():
             github_retry_at = time.time() + 60
         raise RuntimeError(f"gh api {endpoint}: {done.stderr.strip()[:200]}")
-    result = json.loads(body)
+    result = json.loads(body) if body else None
     if cacheable and "etag" in headers:
         github_cache[endpoint] = (headers["etag"], result)
     return result
@@ -177,10 +208,16 @@ def xyops(call: str, body: dict | None = None) -> dict:
 
 
 def report(repository: str, status: str, job: dict, state: str, description: str) -> None:
+    if "scope" in job and job["target"].startswith("#"):
+        status = f"{status} ({job['target']}, {job['scope']})"
     github(
         repository, f"statuses/{job['sha']}", state=state, context=status,
         description=description[:140], target_url=f"{XYOPS}/#Job?id={job['id']}",
     )
+    config = REPOSITORIES[repository]
+    dispatch = config.get("status_dispatch")
+    if dispatch and job["target"].startswith("#") and config["events"][job["event"]]["required"]:
+        github(repository, "dispatches", event_type=dispatch, **{"client_payload[sha]": job["sha"]})
 
 
 def settle(repository: str, status: str, job: dict) -> None:
@@ -196,7 +233,10 @@ def settle(repository: str, status: str, job: dict) -> None:
         return
     minutes = f"{round((result.get('elapsed') or 0) / 60)} min"
     if result.get("code") == 0:
-        report(repository, status, job, "success", f"Passed in {minutes}")
+        if job.get("draft"):
+            report(repository, status, job, "pending", "Draft checks passed. Ready checks still required.")
+        else:
+            report(repository, status, job, "success", f"Passed in {minutes}")
     elif result.get("code") == "abort":
         report(repository, status, job, "error", f"Stopped: {result.get('description') or 'aborted'}")
         job["stopped"] = True
@@ -228,40 +268,44 @@ def reconcile_repository(repository: str, config: dict, jobs: dict[str, dict], s
     branch = config["branch"]
     pulls = open_pulls(repository)
     targets = wanted(repository, branch, pulls, github(repository, f"commits/{branch}")["sha"])
-    eligible_pulls = {f"#{pull['number']}": pull for pull in pulls if f"#{pull['number']}" in targets}
     for event, event_config in events.items():
-        attempt(reconcile_event, repository, branch, event, event_config, targets, eligible_pulls, jobs, save)
+        event_targets = {name: target for name, target in targets.items()
+                         if not event_config.get("pull_metadata") or not target.head_ref.startswith("release-please--")}
+        attempt(reconcile_event, repository, branch, event, event_config, event_targets, jobs, save)
 
 
-def reconcile_event(repository: str, branch: str, event: str, config: dict,
-                    targets: dict[str, tuple[str, str]], pulls: dict[str, dict],
-                    jobs: dict[str, dict], save) -> None:
-    status = config["status"]
-    patterns = config.get("pr_paths")
+def reconcile_event(repository: str, branch: str, event: str, event_config: dict,
+                    targets: dict[str, Target], jobs: dict[str, dict], save) -> None:
+    status = event_config["status"]
+    metadata = event_config.get("pull_metadata", False)
+    patterns = event_config.get("pr_paths")
     if patterns:
-        targets = {target: commit for target, commit in targets.items() if target in pulls}
-    stop, start = plan(branch, targets, {key: job for key, job in jobs.items() if job["event"] == event},
-                       config.get("cancel_superseded", True))
+        targets = {name: target for name, target in targets.items() if name.startswith("#")}
+    event_jobs = {key: job for key, job in jobs.items() if job["event"] == event}
+    stop, start = plan(branch, targets, event_jobs, metadata=metadata,
+                       cancel_superseded=event_config.get("cancel_superseded", True))
 
     def halt(job: dict) -> None:
         xyops("abort_job/v1", {"id": job["id"]})
         job.update(done=True, stopped=True)
         save()
-        if job["sha"] not in {sha for sha, _ in targets.values()}:
+        if job["sha"] not in {target.sha for target in targets.values()}:
             report(repository, status, job, "error", "Stopped: a newer commit replaced this one, or the pull request closed")
 
     def launch(target: str) -> None:
-        sha, base = targets[target]
+        requested = targets[target]
         if patterns:
-            pull = pulls[target]
-            if config.get("skip_drafts") and pull.get("draft"):
+            if event_config.get("skip_drafts") and requested.draft:
                 return
-            paths = pull_paths(repository, pull["number"], sha, pull["base"]["sha"])
+            paths = pull_paths(repository, int(target[1:]), requested.sha, requested.base_sha)
             if paths is not None and not matches_paths(paths, patterns):
                 return
-        params = {"ref": sha, "merge": base}
+        params = requested.params(metadata)
+        sha = requested.sha
         job_id = xyops("run_event/v1", {"id": event, "params": params})["id"]
         job = {"id": job_id, "event": event, "target": target, "sha": sha, "done": False, "pending_reported": False}
+        if metadata:
+            job.update(scope=requested.scope(), draft=requested.draft)
         jobs[job_id] = job
         save()
         print(f"{repository} {event} {target} {sha[:10]} started {job_id}", flush=True)

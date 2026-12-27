@@ -34,10 +34,14 @@ class Services:
         self.t3_pulls = []
         self.reported = []
         self.files = {}
+        self.dispatched = []
 
     def github(self, repository, path, **fields):
         if repository in self.unavailable_repos:
             raise RuntimeError("Repository is down")
+        if path == "dispatches":
+            self.dispatched.append((repository, fields))
+            return None
         if path.startswith("statuses/"):
             if self.fail:
                 raise RuntimeError("GitHub is down")
@@ -77,7 +81,9 @@ class BridgeTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.state = Path(folder.name) / "state.json"
-        catalog = patch.object(bridge, "REPOSITORIES", {TRACEDECAY: bridge.REPOSITORIES[TRACEDECAY]})
+        config = bridge.REPOSITORIES[TRACEDECAY]
+        existing_events = {name: event for name, event in config["events"].items() if name != "tdlinuxci"}
+        catalog = patch.object(bridge, "REPOSITORIES", {TRACEDECAY: {**config, "events": existing_events}})
         catalog.start()
         self.addCleanup(catalog.stop)
 
@@ -240,6 +246,37 @@ class BridgeTests(unittest.TestCase):
         self.turn()
         self.assertEqual(self.services.statuses, [("m1", "pending")])
         self.assertEqual(len(self.services.jobs), 1)
+
+
+    def test_ready_transition_replaces_draft_admission_at_the_same_sha(self):
+        override = patch.object(bridge, "REPOSITORIES", {
+            TRACEDECAY: {"branch": "master", "status_dispatch": "tracedecay-xyops-result",
+                         "events": {"tdlinuxci": {"status": "Linux", "required": True, "pull_metadata": True}}},
+        })
+        override.start()
+        self.addCleanup(override.stop)
+        request = pull(1, "a")
+        request["draft"] = True
+        request["head"]["ref"] = "topic"
+        request["base"]["sha"] = "b"
+        self.services.pulls = [request]
+        self.turn()
+        self.assertEqual(self.services.jobs["j2"]["params"],
+                         {"ref": "a", "merge": "master", "base_sha": "b", "head_ref": "topic", "draft": "true"})
+        self.services.jobs["j2"].update(final=True, code=0)
+        self.turn()
+        self.assertNotIn(("a", "success"), self.services.statuses)
+        request["draft"] = False
+        self.turn()
+        self.assertEqual(self.services.jobs["j3"]["params"]["draft"], "false")
+        self.services.jobs["j3"].update(final=True, code=0)
+        self.turn()
+        self.assertIn(("a", "success"), self.services.statuses)
+        scope = bridge.Target("a", "master", "topic").scope()
+        self.assertIn((TRACEDECAY, "a", f"Linux (#1, {scope})", "success"), self.services.reported)
+        self.assertEqual(self.services.dispatched[-1], (TRACEDECAY, {
+            "event_type": "tracedecay-xyops-result", "client_payload[sha]": "a",
+        }))
 
 
 class GitHubTests(unittest.TestCase):
