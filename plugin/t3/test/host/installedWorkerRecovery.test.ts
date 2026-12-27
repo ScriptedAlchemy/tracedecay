@@ -94,6 +94,8 @@ function json(value: unknown): unknown {
   return JSON.parse(value);
 }
 
+/** T3's revision of a thread whose last event, or the floor above it, is `sequence`. */
+const revisionAt = (sequence: number) => 'core:2:' + sequence;
 const scope = (host: Host, projectId: string, threadId: string) => ({ environmentId: host.environmentId, projectId, threadId });
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, {
   cwd, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
@@ -841,6 +843,7 @@ if (process.env.TD_WORKER_RECOVERY_CHILD === '1') {
     assert.deepEqual(readDurable(root, b), durable);
     verifyErasure(root);
 
+    const beforeFloor = projectIds.map(projectId => readRecords(root, projectId));
     const abandoned = await readdir(stage);
     assert.equal(abandoned.length, 1);
     const watermark = checked(Cursor, json(interrupted.cursor)).afterSequence;
@@ -866,6 +869,15 @@ if (process.env.TD_WORKER_RECOVERY_CHILD === '1') {
       return rows;
     };
     const roster = [readRosterRows(a), readRosterRows(b), readRosterRows(c)] as const;
+    // The floor raises every revision that T3 reports, but it changes no thread. The two finished projects keep their
+    // rows exactly as saved. The floor is past the last finished pass of the killed one, so all its threads are read again.
+    for (const index of [0, 2] as const) {
+      const { checkpoint, ...rows } = requireValue(beforeFloor[index]);
+      assert.ok(checked(Checkpoint, checkpoint).cursor);
+      assert.deepEqual(roster[index], rows);
+    }
+    assert.notEqual(roster[0]['thread/' + stable]?.revision, revisionAt(watermark));
+    for (const [key, row] of Object.entries(roster[1])) assert.equal(row.revision, revisionAt(watermark), key);
     assert.equal(roster[0]['thread/' + moved], undefined);
     assert.equal(roster[1]['thread/' + moved], undefined);
     assert.ok(roster[2]['thread/' + moved]);
@@ -903,7 +915,10 @@ if (process.env.TD_WORKER_RECOVERY_CHILD === '1') {
       for (const [index, projectId] of projectIds.entries()) {
         const { checkpoint, ...rows } = readRecords(root, projectId);
         assert.ok(checked(Checkpoint, checkpoint).cursor);
-        assert.deepEqual(rows, roster[index]);
+        // A kept row has the revision of its own read. This rebuild read every thread at the floor. All else is equal.
+        const expected = Object.entries(requireValue(roster[index]))
+          .map(([key, row]) => [key, { ...row, revision: revisionAt(watermark) }]);
+        assert.deepEqual(rows, Object.fromEntries(expected));
       }
 
       await checkRecoveryPanel(t, host, release, null);

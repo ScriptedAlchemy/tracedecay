@@ -212,7 +212,8 @@ new, unreadable, partly scanned or without a verified checkout. In case a change
 no event, the worker still reads every thread once a week. It also does so after a
 project change, an upgrade of the row format, or when it has no usable checkpoint. A
 kept row can name the checkout and provider of earlier work whose events T3 has
-deleted since. A full read can no longer verify those.
+deleted since. A full read can no longer verify those. It also keeps the revision of
+its own read, although a trim raises the revision that T3 reports.
 
 A delegation query waits up to seven seconds for the threads it needs. Otherwise its
 `roster` is `rebuilding` and it is not `complete`. The [models](test/model) cover a
