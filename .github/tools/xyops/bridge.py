@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from functools import lru_cache
 from pathlib import Path
 
 OWNER_ID = 25274700
@@ -22,6 +23,14 @@ REPOSITORIES = {
         "branch": "master",
         "events": {
             "t3linux": {"status": "xyOps / T3 Linux tests", "required": False},
+            "tdpluginvalidation": {
+                "status": "xyOps / Plugin validation", "required": False,
+                "pr_paths": (
+                    "plugin/**", "tests/fixtures/cursor-schemas/**", "scripts/check-agent-guidance.mjs",
+                    "tests/agent_guidance_check_test.mjs", "package.json", "pnpm-lock.yaml",
+                    ".github/workflows/plugin-validation.yml",
+                ),
+            },
         },
     },
     "ScriptedAlchemy/t3code": {
@@ -89,7 +98,8 @@ def github(repository: str, path: str, **fields: str) -> object:
 
     endpoint = f"repos/{repository}/{path}"
     command = ["gh", "api", "--include", endpoint]
-    cached = github_cache.get(endpoint) if not fields else None
+    cacheable = not fields and "/files?" not in path
+    cached = github_cache.get(endpoint) if cacheable else None
     if cached:
         command += ["-H", f"If-None-Match: {cached[0]}"]
     for name, value in fields.items():
@@ -113,7 +123,7 @@ def github(repository: str, path: str, **fields: str) -> object:
             github_retry_at = time.time() + 60
         raise RuntimeError(f"gh api {endpoint}: {done.stderr.strip()[:200]}")
     result = json.loads(body)
-    if not fields and "etag" in headers:
+    if cacheable and "etag" in headers:
         github_cache[endpoint] = (headers["etag"], result)
     return result
 
@@ -127,6 +137,28 @@ def open_pulls(repository: str) -> list[dict]:
         if len(batch) < 100:
             return pulls
         page += 1
+
+
+@lru_cache(maxsize=512)
+def pull_paths(repository: str, number: int, head: str, base: str) -> tuple[str, ...] | None:
+    """Cache the three-dot changed files for this head/base pair. None means the API capped the list."""
+    paths = []
+    for page in range(1, 31):
+        files = github(repository, f"pulls/{number}/files?per_page=100&page={page}")
+        for file in files:
+            paths.append(file["filename"])
+            if "previous_filename" in file:
+                paths.append(file["previous_filename"])
+        if len(files) < 100:
+            return tuple(paths)
+    return None
+
+
+def matches_paths(paths: tuple[str, ...], patterns: tuple[str, ...]) -> bool:
+    return any(
+        path.startswith(pattern[:-2]) if pattern.endswith("/**") else path == pattern
+        for path in paths for pattern in patterns
+    )
 
 
 def xyops(call: str, body: dict | None = None) -> dict:
@@ -194,14 +226,20 @@ def reconcile_repository(repository: str, config: dict, jobs: dict[str, dict], s
             attempt(settle, repository, events[job["event"]]["status"], job)
             save()
     branch = config["branch"]
-    targets = wanted(repository, branch, open_pulls(repository), github(repository, f"commits/{branch}")["sha"])
+    pulls = open_pulls(repository)
+    targets = wanted(repository, branch, pulls, github(repository, f"commits/{branch}")["sha"])
+    eligible_pulls = {f"#{pull['number']}": pull for pull in pulls if f"#{pull['number']}" in targets}
     for event, event_config in events.items():
-        attempt(reconcile_event, repository, branch, event, event_config, targets, jobs, save)
+        attempt(reconcile_event, repository, branch, event, event_config, targets, eligible_pulls, jobs, save)
 
 
 def reconcile_event(repository: str, branch: str, event: str, config: dict,
-                    targets: dict[str, tuple[str, str]], jobs: dict[str, dict], save) -> None:
+                    targets: dict[str, tuple[str, str]], pulls: dict[str, dict],
+                    jobs: dict[str, dict], save) -> None:
     status = config["status"]
+    patterns = config.get("pr_paths")
+    if patterns:
+        targets = {target: commit for target, commit in targets.items() if target in pulls}
     stop, start = plan(branch, targets, {key: job for key, job in jobs.items() if job["event"] == event},
                        config.get("cancel_superseded", True))
 
@@ -214,6 +252,13 @@ def reconcile_event(repository: str, branch: str, event: str, config: dict,
 
     def launch(target: str) -> None:
         sha, base = targets[target]
+        if patterns:
+            pull = pulls[target]
+            if config.get("skip_drafts") and pull.get("draft"):
+                return
+            paths = pull_paths(repository, pull["number"], sha, pull["base"]["sha"])
+            if paths is not None and not matches_paths(paths, patterns):
+                return
         params = {"ref": sha, "merge": base}
         job_id = xyops("run_event/v1", {"id": event, "params": params})["id"]
         job = {"id": job_id, "event": event, "target": target, "sha": sha, "done": False, "pending_reported": False}

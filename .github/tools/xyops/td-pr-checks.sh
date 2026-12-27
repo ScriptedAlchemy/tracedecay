@@ -1,0 +1,239 @@
+#!/bin/bash
+# Run a TraceDecay PR check using the job driver and cache helpers from master.
+set -euo pipefail
+if [[ -z ${TD_CLEAN:-} ]]; then
+  exec env -i TD_CLEAN=1 HOME="$HOME" LANG=C.UTF-8 CI=true PATH=/usr/local/bin:/usr/bin:/bin \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+    ref="${ref:-master}" merge="${merge:-}" JOB_ID="${JOB_ID:-manual}" bash "$0" "$@"
+fi
+
+mode=$1
+JOB_TEMP=$PWD
+[[ $(hostname -s) == ubuntu-main ]] || { echo 'Expected ubuntu-main'; exit 2; }
+[[ $JOB_ID =~ ^[A-Za-z0-9_-]+$ ]] || { echo 'Invalid job ID'; exit 2; }
+[[ $ref == master || $ref =~ ^[a-f0-9]{40}$ ]] || { echo 'Expected a full commit SHA'; exit 2; }
+[[ -z $merge ]] || git check-ref-format "refs/heads/$merge"
+[[ $ref != master || -z $merge ]] || { echo 'Expected a PR SHA to merge'; exit 2; }
+
+C=$HOME/cache TOOLS=$HOME/tools
+G=$C/git/tracedecay.git
+mkdir -p "$HOME/pr-checks" "$TOOLS/bin"
+W=$(mktemp -d "$HOME/pr-checks/$JOB_ID.XXXXXX")
+cleanup() { cd /; chmod -R u+w "$W" 2>/dev/null || true; rm -rf -- "$W"; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+export RUNNER_TEMP=$W/temp TMPDIR=$W/temp/tmp RUNNER_OS=Linux RUNNER_ARCH=X64
+export npm_config_cache=$C/npm BAZELISK_HOME=$C/bazelisk
+export PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright
+mkdir -p "$TMPDIR"
+# The event refreshes this mirror and resolves both scripts from one master commit.
+source "$2"
+if [[ $ref == master ]]; then
+  ref=$(git -C "$G" rev-parse 'refs/heads/master^{commit}')
+else
+  [[ -n $(git -C "$G" for-each-ref --contains "$ref" --count=1 refs/heads 2>/dev/null) ]] || {
+    echo "$ref is on no branch of ScriptedAlchemy/tracedecay"; exit 2;
+  }
+fi
+echo "Testing $mode at $ref${merge:+ merged into $merge}"
+tree tracedecay "$ref" "$W/src"
+cd "$W/src"
+if [[ -n $merge ]]; then
+  git checkout -q --detach "refs/remotes/origin/$merge"
+  git -c user.name=xyops -c user.email=xyops@localhost merge -q --no-edit "$ref"
+fi
+export GITHUB_SHA GITHUB_WORKSPACE=$PWD
+GITHUB_SHA=$(git rev-parse HEAD)
+
+node_tools() {
+  local node=26.15.1 pnpm_version
+  (fetch_node "$node")
+  export PATH="$TOOLS/node-$node/bin:$TOOLS/bin:$PATH"
+  pnpm_version=$(node -p 'require("./package.json").packageManager.split("@")[1].split("+")[0]')
+  (fetch_pnpm "$pnpm_version")
+  export PATH="$TOOLS/pnpm-$pnpm_version/node_modules/.bin:$PATH"
+}
+
+prepare_bazel() {
+  fetch_bazelisk
+  mkdir -p "$W/bin"
+  export TD_BAZELISK=$TOOLS/bin/bazel TD_BAZEL_CACHE=$C TD_BAZEL_OUTPUT=$W/bazel
+  cat > "$W/bin/bazel" <<'BAZEL'
+#!/bin/bash
+exec "$TD_BAZELISK" --batch --output_user_root="$TD_BAZEL_CACHE/bazel" --output_base="$TD_BAZEL_OUTPUT" "$@" \
+  --disk_cache="$TD_BAZEL_CACHE/bazel-disk" --experimental_disk_cache_gc_max_size=30G \
+  --repository_cache="$TD_BAZEL_CACHE/bazel-repo"
+BAZEL
+  chmod +x "$W/bin/bazel"
+  export PATH="$W/bin:$PATH"
+}
+
+plugin_validation() {
+  node_tools
+  local schema=$RUNNER_TEMP/schema
+  npm install --prefix "$schema" --no-save --no-audit --no-fund ajv-cli@5.0.0 ajv-formats@2.1.1
+  export PATH="$schema/node_modules/.bin:$PATH"
+  ajv compile --spec=draft7 -c ajv-formats \
+    -s tests/fixtures/cursor-schemas/plugin.schema.json \
+    -s tests/fixtures/cursor-schemas/marketplace.schema.json \
+    -s tests/fixtures/cursor-schemas/mcp.schema.json \
+    -s tests/fixtures/cursor-schemas/hooks.schema.json
+  ajv validate --spec=draft7 -c ajv-formats --errors=text \
+    -s tests/fixtures/cursor-schemas/plugin.schema.json -d plugin/.cursor-plugin/plugin.json
+
+  python3 - <<'PYTHON'
+import json
+from pathlib import Path
+
+for path in Path("plugin").rglob("*.json"):
+    try:
+        json.loads(path.read_bytes())
+    except ValueError as error:
+        raise ValueError(f"{path}: {error}") from error
+PYTHON
+
+  (
+    export HOME="$RUNNER_TEMP/claude" DISABLE_AUTOUPDATER=1
+    mkdir -p "$HOME"
+    curl -fsSL https://claude.ai/install.sh | bash
+    "$HOME/.local/bin/claude" plugin validate plugin --strict
+  )
+  pnpm install --frozen-lockfile
+  node scripts/check-agent-guidance.mjs
+  node --test tests/agent_guidance_check_test.mjs
+}
+
+hermetic_evals() {
+  python3 evals/agent_adoption/run.py --host claude --list
+  python3 evals/agent_adoption/run.py --host codex --list
+  prepare_bazel
+  bazel test --jobs=12 --test_output=errors //evals/agent_adoption:selftest
+  python3 evals/agent_adoption/stock_check_selftest.py
+}
+
+upstream_compat() {
+  prepare_bazel
+  bazel build --config=ci --jobs=32 \
+    --experimental_fetch_all_coverage_outputs \
+    --experimental_split_coverage_postprocessing \
+    --incompatible_check_testonly_for_output_files \
+    --incompatible_exclude_starlark_flags_from_exec_config \
+    --incompatible_no_implicit_file_export \
+    --rewind_lost_inputs \
+    //crates/...
+}
+
+install_dashboard() {
+  node_tools
+  pnpm install --frozen-lockfile
+}
+
+fetch_blender() {
+  local release=blender-5.2.3-linux-x64
+  local digest=78486c018b4443efe5e75ab54c290ed8c15abafd249b862c2c9ce2530a918eec
+  local archive=$RUNNER_TEMP/$release.tar.xz
+  (
+    flock 9
+    if [[ ! -x $BLENDER_BIN ]]; then
+      local mirror
+      for mirror in https://mirrors.ocf.berkeley.edu https://mirrors.dotsrc.org; do
+        curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 20 --max-time 300 \
+          -o "$archive" "$mirror/blender/release/Blender5.2/$release.tar.xz" || continue
+        if echo "$digest  $archive" | sha256sum -c -; then
+          tar -xf "$archive" -C "$RUNNER_TEMP"
+          mv -T "$RUNNER_TEMP/$release" "$(dirname "$BLENDER_BIN")"
+          break
+        fi
+      done
+    fi
+    test -x "$BLENDER_BIN"
+  ) 9>"$TOOLS/$release.lock"
+}
+
+blender_round_trip() {
+  export BLENDER_BIN="$TOOLS/blender-5.2.3-linux-x64/blender"
+  export BRAMBLEWICK_JOBS_DIR="$RUNNER_TEMP/models"
+  fetch_blender
+  install_dashboard
+  cd dashboard
+  pnpm exec playwright install chromium
+  node scripts/bramblewick-blender/catalog.cjs rabbit rabbit-source 42
+  node scripts/bramblewick-blender/catalog.cjs crossing harbor-source 17
+  python3 -m venv "$RUNNER_TEMP/venv"
+  "$RUNNER_TEMP/venv/bin/python" -m pip install -r scripts/bramblewick-blender/requirements.txt
+  "$RUNNER_TEMP/venv/bin/python" scripts/bramblewick-blender/smoke.py rabbit-source harbor-source
+}
+
+terrain() {
+  local code=0
+  export TERRAIN_OUT="$RUNNER_TEMP/terrain"
+  install_dashboard
+  cd dashboard
+  pnpm exec playwright install chromium
+  pnpm exec tsx e2e/terrain/run.ts | sed 's/^/terrain: /' || code=$?
+  if [[ -d $TERRAIN_OUT ]]; then
+    tar -czf "$JOB_TEMP/bramblewick-terrain.tar.gz" -C "$TERRAIN_OUT" .
+    echo '{"xy":1,"files":[{"path":"bramblewick-terrain.tar.gz","delete":true}]}'
+  fi
+  return "$code"
+}
+
+sdk_conformance() {
+  install_dashboard
+  prepare_bazel
+  bazel build --config=dist --config=ci --jobs=32 //crates/tracedecay-engine-node:addon
+  local addon=$PWD/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
+  local standalone_dir=$RUNNER_TEMP/standalone
+  mkdir -p "$standalone_dir"
+  node plugin/t3/package-standalone.mjs "$standalone_dir/package" --addon "$addon" \
+    --addon-sha256 "$(sha256sum "$addon" | cut -d' ' -f1)"
+  local filename
+  filename=$(cd "$standalone_dir/package" && npm pack --ignore-scripts --offline --silent --pack-destination "$standalone_dir")
+  [[ $filename =~ ^tracedecay-standalone-[0-9][0-9A-Za-z.+-]*\.tgz$ ]]
+  export TD_STANDALONE_TARBALL="$standalone_dir/$filename"
+  node plugin/t3/package-npm.mjs "$TD_STANDALONE_TARBALL" "$standalone_dir/npm"
+  local dirty
+  dirty=$(git status --porcelain --untracked-files=normal)
+  if [[ -n $dirty ]]; then
+    printf 'The standalone package was built from a modified checkout\n%s\n' "$dirty"
+    return 1
+  fi
+  TD_NPM_PACKAGES="$standalone_dir/npm" TD_STANDALONE_PLATFORM=x86_64-linux TEST_JOBS=1 \
+    node .github/tools/remote-canary/run-tests.mjs plugin/t3/test/release/standalonePackage.test.ts \
+      plugin/t3/test/release/npmPackages.test.ts
+
+  bazel build --config=ci --jobs=32 //dashboard:npm_package
+  export TD_DASHBOARD_TARBALL="$PWD/bazel-bin/dashboard/tracedecay-dashboard.tgz"
+  test -s "$TD_DASHBOARD_TARBALL"
+  dashboard/node_modules/.bin/playwright install --only-shell chromium
+  (
+    cd sdks/typescript
+    pnpm run typecheck
+    pnpm run build
+    filename=$(npm pack --silent --offline --ignore-scripts --pack-destination "$RUNNER_TEMP")
+    [[ $filename =~ ^tracedecay-sdk-[0-9][0-9A-Za-z.+-]*\.tgz$ ]]
+    export TRACEDECAY_SDK_TARBALL="$RUNNER_TEMP/$filename" TD_STANDALONE_BROWSER=1
+    test -s "$TRACEDECAY_SDK_TARBALL"
+    pnpm run test:installed
+  )
+  (
+    export HOME="$RUNNER_TEMP/ingestion" TMPDIR="$RUNNER_TEMP/ingestion"
+    mkdir -p "$HOME"
+    printf '%s\n' '{"private":true}' > "$HOME/package.json"
+    npm install --prefix "$HOME" --offline --ignore-scripts --no-audit --no-fund \
+      "$TD_STANDALONE_TARBALL" "$TD_DASHBOARD_TARBALL"
+    export TD_INGESTION_CLI="$HOME/node_modules/.bin/tracedecay"
+    python3 scripts/bench-installed-ingestion.py --check-standalone
+  )
+}
+
+case "$mode" in
+  plugin-validation) plugin_validation ;;
+  hermetic-evals) hermetic_evals ;;
+  upstream-compat) upstream_compat ;;
+  bramblewick-blender) blender_round_trip ;;
+  bramblewick-terrain) terrain ;;
+  sdk-conformance) sdk_conformance ;;
+  *) echo "Unknown check: $mode"; exit 2 ;;
+esac

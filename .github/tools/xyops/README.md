@@ -7,7 +7,9 @@ shared runner slots. The dashboard is on the tailnet only.
 | --- | --- | --- |
 | `bridge.py` | Mac Studio | Starts and stops jobs, and posts results on GitHub |
 | `event.sh` | ubuntu-main | The script of the xyOps event `t3linux` |
-| `t3-linux.sh` | ubuntu-main | The **Linux tests** of `td-remote-t3-bazel.yml` |
+| `t3-linux.sh` | ubuntu-main | The **Linux tests** of `td-remote-t3-bazel.yml` and shared cache helpers |
+| `pr-event.sh` | ubuntu-main | Event source for each path-filtered TraceDecay PR check |
+| `td-pr-checks.sh` | ubuntu-main | The test commands for those checks |
 
 ## What runs
 
@@ -18,7 +20,10 @@ shared runner slots. The dashboard is on the tailnet only.
 
 Add a repository and its main branch to `REPOSITORIES` in `bridge.py`. Add
 each event under that repository with its xyOps event ID, GitHub status name
-and whether branch protection requires it. Event IDs must be unique. The
+and whether branch protection requires it. Setting `pr_paths` limits an event
+to matching PR changes. Use exact paths or a directory followed by `/**`,
+and keep those entries in sync with the hosted workflow. Event IDs must be
+unique. The
 bridge tracks jobs separately by event and posts each status to its own
 repository. Configure branch protection on GitHub.
 
@@ -31,8 +36,8 @@ people run on GitHub's runners.
 
 `bridge.py` uses the owner's `gh` login on the Mac Studio. That login never
 reaches the machines that run tests. The bridge's xyOps key can only run and stop
-jobs. Test jobs use an account without administrator rights. They run master's
-copy of `t3-linux.sh`, so a pull request cannot change its own test script.
+jobs. Test jobs use an account without administrator rights. The event gets the
+job script and its helpers from master before it checks out the PR.
 
 ## Operate it
 
@@ -63,6 +68,20 @@ operator account. Install SwiftLint, ktlint, and detekt in Homebrew for the
 mobile job. The launcher uses an empty environment and an isolated job home.
 The job script comes from T3 Code's main branch, independently of the
 commit selected for testing.
+
+## Provision a TraceDecay PR check
+
+Create a manually triggered Shell Script event in the General category. Use
+`pr-event.sh` as its source with `MODE=<check>` set immediately after the
+shebang. Declare the `ref` and `merge` text fields with defaults `master` and
+an empty string. Target the `linux` group with `fewest_jobs`. The script
+requires the `ubuntu-main` hostname. Keep log annotation off. The terrain check attaches
+its captures and report to the job.
+
+Set a queue limit of 20 with a one-hour wait and a time limit for each event.
+Plugin validation and hermetic evaluation use weight one. The Bazel
+compatibility build, both browser checks and installed SDK conformance use
+job amount two, weight two, and the shared capacity key `ubuntu-heavy`.
 
 ## Run a local checkout on the fleet
 
