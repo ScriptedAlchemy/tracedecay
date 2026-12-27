@@ -166,6 +166,27 @@ test('bounds repeated conflicts that arrive after populated pages', async () => 
   ]);
 });
 
+test('a cold project can show a fresh first page when every continuation conflicts', async () => {
+  const changing = [1, 2, 3].flatMap(revision => [
+    page({ revision, threads: [thread('discarded')], next: cursor(revision, 'discarded') }), pluginConflict(),
+  ]);
+  const fresh = page({ revision: 4, threads: [thread('current')], next: cursor(4, 'current') });
+  const { result, calls } = await run([...changing, fresh, pluginConflict()], { firstPageOnConflict: true });
+  assert.ok(result.status === 'complete');
+  assert.deepEqual(result.threads, [thread('current')]);
+  assert.equal(result.truncated, true);
+  assert.equal(result.retryFull, true);
+  assert.equal(calls.length, 7);
+  assert.equal(calls.at(-1)?.cursor, undefined);
+
+  for (const failure of [denied(), terminal()]) {
+    const { result } = await run([...changing, failure], { firstPageOnConflict: true });
+    assert.equal(result.status, 'failed');
+  }
+  const { result: strict } = await run([...changing, fresh, pluginConflict()]);
+  assert.equal(strict.status, 'failed', 'a reader with an existing roster keeps its normal conflict behavior');
+});
+
 test('retries transient failures after a delay and does not classify them as terminal', async () => {
   const transient: Result = { ok: false, code: 'unavailable', retryable: true };
   const { result, calls, retries } = await run([
