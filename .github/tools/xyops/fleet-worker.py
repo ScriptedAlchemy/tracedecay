@@ -310,7 +310,8 @@ def run_as_job_account():
 
 def stop_when_input_closes():
     def watch():
-        sys.stdin.buffer.read()
+        while os.read(0, 4096):  # Python cannot exit while a thread is inside sys.stdin.read().
+            pass
         os.kill(os.getpid(), signal.SIGTERM)
 
     threading.Thread(target=watch, daemon=True).start()
