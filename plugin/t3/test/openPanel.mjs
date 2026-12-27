@@ -95,26 +95,27 @@ export async function openPanel(t, {
     bounds.textContent = 'html, body { height: 100%; margin: 0; } body { display: flex; flex-direction: column; } #root { display: flex; flex: 1; min-width: 0; min-height: 0; } #root[hidden] { display: none; }';
     document.head.append(bounds);
     createTestFederationHost();
-    const root = createRoot(document.getElementById('root'));
-    ${presenceMounts}
-    const opening = [];
-    function Opened({ children }) {
-      useLayoutEffect(() => { for (const resolve of opening.splice(0)) resolve(); });
-      return children;
-    }
-    // Until React commits, the previous panel still answers queries and receives input.
-    function renderPanel(panel) {
-      return new Promise(resolve => {
+    function createPanelRenderer() {
+      const root = createRoot(document.getElementById('root'));
+      const opening = [];
+      function Opened({ children }) {
+        // React can combine several rapid reconnects into a single commit.
+        useLayoutEffect(() => { for (const resolve of opening.splice(0)) resolve(); });
+        return children;
+      }
+      return panel => new Promise(resolve => {
         opening.push(resolve);
         root.render(createElement(Opened, null, panel));
       });
     }
+    const renderPanel = createPanelRenderer();
+    ${presenceMounts}
     window.mount = async (client, props, kind = 'workspace.panel') => {
       const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
       const { Component } = uiPlugin.contributions.find(item => item.kind === kind);
       return renderPanel(createElement(FeatureClientProvider, { client }, createElement(onSurface(Component), props)));
     };
-    window.unmount = () => root.render(createElement(Opened));
+    window.unmount = () => renderPanel(null);
   `);
   const host = join(root, 'host');
   const config = await configureHost?.({ web, require, root });

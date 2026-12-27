@@ -245,6 +245,7 @@ nothing enforces, enforce it in the same change instead of adding prose.
 | --- | --- |
 | Committed Bazel BUILD files match a fresh build of master. | `.github/workflows/regenerate-generated-outputs.yml` opens an auto-merging regeneration PR after any push to master that leaves them stale; the Repository gates check fails a PR that commits stale ones. |
 | A name-filtered libtest run executes the test it names. | `scripts/require-exact-test.sh` fails when the filter matches no test. |
+| A panel mount, reconnect or unmount resolves after React commits the change. | `createPanelRenderer` in `plugin/t3/test/openPanel.mjs` owns the React root. `panelOperatorPresence.test.ts` checks that withdrawing a session removes its marker before the mount resolves. |
 
 ## Learned Workspace Facts
 
