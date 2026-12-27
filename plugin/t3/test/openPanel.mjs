@@ -73,7 +73,7 @@ export async function openPanel(t, {
     window.mountPresence = async (client, panels, generation, hidden) => {
       const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
       const { Component } = uiPlugin.contributions.find(item => item.kind === 'workspace.panel');
-      root.render(createElement(FeatureClientProvider, { client },
+      return renderPanel(createElement(FeatureClientProvider, { client },
         createElement(HiddenThreadContext.Provider, { value: hidden },
           // T3 keys a panel by its scope and connection, so a new connection remounts it.
           ...panels.map(({ connection = 0, ...props }) => createElement(InstrumentedPanel, {
@@ -102,15 +102,17 @@ export async function openPanel(t, {
       useLayoutEffect(() => { for (const resolve of opening.splice(0)) resolve(); });
       return children;
     }
+    // Until React commits, the previous panel still answers queries and receives input.
+    function renderPanel(panel) {
+      return new Promise(resolve => {
+        opening.push(resolve);
+        root.render(createElement(Opened, null, panel));
+      });
+    }
     window.mount = async (client, props, kind = 'workspace.panel') => {
       const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
       const { Component } = uiPlugin.contributions.find(item => item.kind === kind);
-      // Until React commits, the page being replaced still answers every query.
-      await new Promise(resolve => {
-        opening.push(resolve);
-        root.render(createElement(Opened, null,
-          createElement(FeatureClientProvider, { client }, createElement(onSurface(Component), props))));
-      });
+      return renderPanel(createElement(FeatureClientProvider, { client }, createElement(onSurface(Component), props)));
     };
     window.unmount = () => root.render(createElement(Opened));
   `);
