@@ -407,7 +407,7 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
         // The walk is disabled until its coast stands. Keys pressed before that are dropped.
         await page.locator('.td-walk:not([aria-disabled="true"])').waitFor();
         await walk.focus();
-        await page.waitForTimeout(1500);
+        await page.locator('canvas[data-view="walk"]').waitFor();
         await shot('square');
         for (let i = 0; i < 60 && !(await footpath.inputValue()).startsWith('["path"'); i++) await press('right');
         await page.evaluate(() => { Object.assign(window.walkLog, { frames: [], gaps: [], presents: [], poses: [], surfaces: [], hidden: [], rebuilt: [], lostContexts: 0 }); });
