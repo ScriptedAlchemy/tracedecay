@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.152](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.151...v1.0.0-beta.152) (2026-12-27)
+
+
+### Features
+
+* **bramblewick:** keep surveyed doors available on the flat map ([#5745](https://github.com/ScriptedAlchemy/tracedecay/issues/5745)) ([af854b2](https://github.com/ScriptedAlchemy/tracedecay/commit/af854b25e518c520285a45cb5c4629ad3094453b))
+
+
+### Bug Fixes
+
+* **bramblewick:** identify repeated calls by source and step ([#5744](https://github.com/ScriptedAlchemy/tracedecay/issues/5744)) ([f26736d](https://github.com/ScriptedAlchemy/tracedecay/commit/f26736d1d10ea24a2f7907f8910c9bb13b1f851e))
+
+
+### Performance Improvements
+
+* **t3:** keep the language server reader and sample less for symbols ([#5735](https://github.com/ScriptedAlchemy/tracedecay/issues/5735)) ([2c8e63e](https://github.com/ScriptedAlchemy/tracedecay/commit/2c8e63e19e42b24fd8a242c5f742ea242e3dc5cb))
+* **t3:** list roster threads without reading their checkouts ([#5729](https://github.com/ScriptedAlchemy/tracedecay/issues/5729)) ([39b2682](https://github.com/ScriptedAlchemy/tracedecay/commit/39b2682fd7f3ad71f60929920cdefe38722a878b))
+* **t3:** reuse outlined files when a search follows an edit ([#5734](https://github.com/ScriptedAlchemy/tracedecay/issues/5734)) ([c6130e2](https://github.com/ScriptedAlchemy/tracedecay/commit/c6130e278b9bf1bfd5cb575412fdc58ab6ff268a))
+
 ## [1.0.0-beta.151](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.150...v1.0.0-beta.151) (2026-12-26)
 
 
