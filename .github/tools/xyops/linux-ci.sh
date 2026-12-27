@@ -228,7 +228,7 @@ dashboard() {
   python3 scripts/test-dashboard-package.py . "$dashboard_dir/app-dist" \
     "$dashboard_dir/workspace-package" "$dashboard_dir/tracedecay-dashboard.tgz"
   python3 scripts/generate-release-inventory.py dashboard \
-    --archive "$dashboard_dir/tracedecay-dashboard.tgz" \
+    --archive "$dashboard_dir/tracedecay-dashboard.tgz" --tag "v$(cat version.txt)" \
     --source-sha "$GITHUB_SHA" --source-epoch "$(git show -s --format=%ct HEAD)" \
     --output "$scratch/tracedecay-dashboard.spdx.json"
 }
