@@ -2,6 +2,7 @@ name: Bramblewick Blender round trip
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    # Keep these PR paths in sync with tdbramblewickblender in the xyOps bridge.
     paths:
       - '.github/workflows/bramblewick-blender.yml'
       - 'dashboard/scripts/bramblewick-blender/**'

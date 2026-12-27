@@ -2,6 +2,7 @@ name: Bramblewick terrain in WebGL
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    # Keep these PR paths in sync with tdbramblewickterrain in the xyOps bridge.
     paths:
       - '.github/workflows/bramblewick-terrain.yml'
       - 'dashboard/e2e/terrain/**'
