@@ -15,8 +15,9 @@ import subprocess
 import sys
 import time
 import urllib.request
+from fnmatch import fnmatchcase
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 OWNER_ID = 25274700
@@ -51,6 +52,48 @@ REPOSITORIES = {
             "tdupstreamcompat": {
                 "status": "xyOps / Bazel 10 readiness", "required": False,
                 "pr_paths": (".github/workflows/upstream-compat.yml",),
+            },
+            "tdsdkconformance": {
+                "status": "xyOps / Installed SDK, CLI, and dashboard", "required": False,
+                "skip_drafts": True,
+                "pr_paths": (
+                    ".github/actions/**",
+                    ".github/tools/remote-canary/package*.json",
+                    ".github/workflows/**",
+                    ".github/release-targets.json",
+                    ".bazelignore",
+                    ".bazelrc",
+                    ".bazelversion",
+                    ".cargo/**",
+                    ".release-please-manifest.json",
+                    "BUILD.bazel",
+                    "MODULE.bazel",
+                    "MODULE.bazel.lock",
+                    "Cargo.toml",
+                    "Cargo.lock",
+                    "rust-toolchain.toml",
+                    "crates/**",
+                    "dashboard/**",
+                    "plugin/t3/**",
+                    "sdks/typescript/**",
+                    "patches/**",
+                    "scripts/bazel/**",
+                    "scripts/bench-installed-ingestion.py",
+                    ".github/tools/remote-canary/node-test.sh",
+                    "scripts/check-sdk-publish-workflow.py",
+                    "scripts/test-check-sdk-publish-workflow.py",
+                    "scripts/extract-npm-pack-filename.py",
+                    "scripts/check-github-hosted-runners.py",
+                    "scripts/test-check-github-hosted-runners.py",
+                    "scripts/test-release-bazel-setup.py",
+                    "scripts/package-dashboard.py",
+                    "scripts/publish-npm-packages*.mjs",
+                    "scripts/npm-registry-fixture.mjs",
+                    "package.json",
+                    "pnpm-lock.yaml",
+                    "pnpm-workspace.yaml",
+                    "version.txt",
+                ),
             },
             "tdpluginvalidation": {
                 "status": "xyOps / Plugin validation", "required": False,
@@ -217,11 +260,16 @@ def pull_paths(repository: str, number: int, head: str, base: str) -> tuple[str,
 
 
 def matches_paths(paths: tuple[str, ...], patterns: tuple[str, ...]) -> bool:
-    return any(
-        path.startswith(pattern[:-2]) if pattern.endswith("/**") else path == pattern
-        for path in paths for pattern in patterns
-    )
-
+    for pattern in patterns:
+        if pattern.endswith("/**"):
+            if any(path.startswith(pattern[:-2]) for path in paths):
+                return True
+            continue
+        glob = PurePosixPath(pattern)
+        for path in map(PurePosixPath, paths):
+            if path.parent == glob.parent and fnmatchcase(path.name, glob.name):
+                return True
+    return False
 
 def xyops(call: str, body: dict | None = None) -> dict:
     request = urllib.request.Request(

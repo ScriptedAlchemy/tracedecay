@@ -141,6 +141,22 @@ class BridgeTests(unittest.TestCase):
             self.turn()
             self.assertEqual(self.running(), ["own"])
 
+    def test_sdk_file_globs_match_only_the_configured_directory(self):
+        patterns = (".github/tools/remote-canary/package*.json",)
+        self.assertTrue(bridge.matches_paths((".github/tools/remote-canary/package-lock.json",), patterns))
+        self.assertFalse(bridge.matches_paths((".github/tools/remote-canary/package/lock.json",), patterns))
+
+    def test_sdk_conformance_waits_until_a_pull_request_is_ready(self):
+        draft = pull(8, "sdk")
+        draft["draft"] = True
+        self.services.pulls = [draft]
+        self.services.files = {8: [{"filename": "sdks/typescript/package.json"}]}
+        self.turn()
+        self.assertFalse(any(job["event"] == "tdsdkconformance" for job in self.services.jobs.values()))
+        draft["draft"] = False
+        self.turn()
+        self.assertTrue(any(job["event"] == "tdsdkconformance" for job in self.services.jobs.values()))
+
     def test_a_push_stops_the_older_job_and_starts_one(self):
         self.services.pulls = [pull(1, "a")]
         self.turn()

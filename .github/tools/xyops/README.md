@@ -23,8 +23,8 @@ shared runner slots. The dashboard is on the tailnet only.
 Add a repository and its main branch to `REPOSITORIES` in `bridge.py`. Add
 each event under that repository with its xyOps event ID, GitHub status name
 and whether branch protection requires it. Setting `pr_paths` limits an event
-to matching PR changes. Use exact paths or a directory followed by `/**`,
-and keep those entries in sync with the hosted workflow. Event IDs must be
+to matching PR changes. Use exact paths, a directory followed by `/**`, or a wildcard in the filename.
+Keep those entries in sync with the hosted workflow. Event IDs must be
 unique. The
 bridge tracks jobs separately by event and posts each status to its own
 repository. Configure branch protection on GitHub.
