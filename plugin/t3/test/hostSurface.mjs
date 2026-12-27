@@ -1,4 +1,5 @@
-import { createElement } from 'react';
+import { createElement, useLayoutEffect } from 'react';
+import { createRoot } from 'react-dom/client';
 import * as T3 from '@t3tools/plugin-api/ui';
 
 const { PluginHostProvider } = T3;
@@ -19,4 +20,26 @@ export function onSurface(Component) {
     return createElement(PluginHostProvider, { surface }, createElement(Component, props));
   });
   return mounted.get(Component);
+}
+
+export function createPanelRenderer(container) {
+  const opening = [];
+  const root = createRoot(container, {
+    onUncaughtError(error) {
+      for (const pending of opening.splice(0)) pending.reject(error);
+      window.reportError(error);
+    },
+  });
+  function Opened({ children }) {
+    // React can combine several rapid reconnects into a single commit.
+    useLayoutEffect(() => { for (const pending of opening.splice(0)) pending.resolve(); });
+    return children;
+  }
+  return {
+    render: panel => new Promise((resolve, reject) => {
+      opening.push({ resolve, reject });
+      root.render(createElement(Opened, null, panel));
+    }),
+    dispose: () => root.unmount(),
+  };
 }

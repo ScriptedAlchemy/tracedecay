@@ -87,28 +87,14 @@ export async function openPanel(t, {
     import { createTestFederationHost } from ${JSON.stringify(join(web, 'test/federationHost.ts'))};
     import { loadHostRemote } from ${JSON.stringify(join(web, 'src/federation/host.ts'))};
     import { FeatureClientProvider } from '@t3tools/plugin-api/feature-client';
-    import { createElement, useLayoutEffect } from 'react';
-    import { onSurface } from './hostSurface.mjs';
-    import { createRoot } from 'react-dom/client';
+    import { createElement } from 'react';
+    import { createPanelRenderer, onSurface } from './hostSurface.mjs';
     ${presenceImports}
     const bounds = document.createElement('style');
     bounds.textContent = 'html, body { height: 100%; margin: 0; } body { display: flex; flex-direction: column; } #root { display: flex; flex: 1; min-width: 0; min-height: 0; } #root[hidden] { display: none; }';
     document.head.append(bounds);
     createTestFederationHost();
-    function createPanelRenderer() {
-      const root = createRoot(document.getElementById('root'));
-      const opening = [];
-      function Opened({ children }) {
-        // React can combine several rapid reconnects into a single commit.
-        useLayoutEffect(() => { for (const resolve of opening.splice(0)) resolve(); });
-        return children;
-      }
-      return panel => new Promise(resolve => {
-        opening.push(resolve);
-        root.render(createElement(Opened, null, panel));
-      });
-    }
-    const renderPanel = createPanelRenderer();
+    const { render: renderPanel } = createPanelRenderer(document.getElementById('root'));
     ${presenceMounts}
     window.mount = async (client, props, kind = 'workspace.panel') => {
       const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
