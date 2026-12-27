@@ -240,6 +240,11 @@ testInstalled('search joins facts and decisions, shows each citation state and f
     assert.deepEqual(items(found).map(item => item.type).sort(), ['decision', 'fact']);
     const states = (answer: unknown) => Object.fromEntries(items(answer).map(item => [item.type, item.citations.map(({ state }) => state)]));
     assert.deepEqual(states(found), { decision: ['matching'], fact: ['matching', 'matching', 'changed', 'unavailable'] });
+    // An open panel names the revision it shows. It gets the list again only once that is no longer current.
+    const held = yield* author('memory-search', { limit: 1, knownRevision: 1 });
+    assert.deepEqual(held.value, { unchanged: true, memoryRevision: 1, recall: false, unreadable: 0, coverage: 'partial', next: null, items: [] });
+    const newer = yield* author('memory-search', { id, knownRevision: 0 });
+    assert.deepEqual([newer.value.unchanged, newer.value.memoryRevision, items(newer).length], [undefined, 1, 1]);
     yield* Effect.promise(() => writeFile(join(checkout, path), 'pub fn changed() {}\n'));
     assert.deepEqual(states(yield* agent('reader')('memory-search', {})),
       { decision: ['changed'], fact: ['changed', 'other-thread', 'other-thread', 'other-thread'] });
