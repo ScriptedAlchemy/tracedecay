@@ -1,7 +1,7 @@
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { PluginPageProps, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { Actor, RequestOwner, Squad, ProjectWork, FileGate, VillageViewpoint } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { navigationNotice, NavigationRefusal, type Actor, type RequestOwner, type Squad, type ProjectWork, type FileGate, type VillageViewpoint } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { useScopedState } from '../../../dashboard/src/workspaces/agents/squad/scopedState.ts';
 import { beginVisit, crossingFor, passage } from '../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts';
 import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
@@ -15,7 +15,7 @@ import { ThreadLoom } from './loom/ThreadLoom.tsx';
 import type { ProjectSnapshot } from './loom/project.ts';
 import { ImpactPanel } from './ImpactPanel.tsx';
 import { ProjectSummaries } from './ProjectSummaries.tsx';
-import { overtaken } from './hostUi.ts';
+import { requireOpened } from './hostUi.ts';
 import { ProjectNavigation, useProjectsSettling, useProjectTravel } from './ProjectNavigation.tsx';
 import { sourceOwner, squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
@@ -355,10 +355,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
       const unavailable = 'Source navigation is unavailable.';
       const source = {
         origin: { actorId: selected.id, checkoutDigest: owner.checkoutDigest, path, ...(camera && { camera }) },
-        failure: open().then(result => {
-          if (result.status === 'completed' || overtaken(result)) return null;
-          return result.status === 'refused' ? `T3 could not open this file (${result.reason}).` : unavailable;
-        }, () => unavailable),
+        failure: open().then(requireOpened).then(() => null, cause => navigationNotice(cause, unavailable) ?? null),
       };
       savePanelState(panel, { selectedId, source });
       setInspection(source);
@@ -373,17 +370,15 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
     rememberPanelValue(requests, panel, request);
     try {
       if (owner.environmentId !== environmentId || owner.projectId !== projectId)
-        throw new Error('This request belongs to a different project.');
+        throw new NavigationRefusal('scope-mismatch');
       const resource = { kind: 'runtime-request', environmentId, threadId: owner.threadId, requestId: owner.requestId } as const;
       const action = workspace
         ? workspace.actions.openResource(resource)
         : await pageActions?.openRuntimeRequest({ ...resource, projectId });
       const result = action?.status === 'pending' ? await action.result : action;
-      if (!result) throw new Error('T3 request navigation is unavailable.');
-      if (overtaken(result)) return;
-      if (result.status === 'refused') throw new Error(`T3 declined to open this request (${result.reason}).`);
-      if (result.status !== 'completed') throw new Error('T3 could not open this request.');
-      if (requests.get(panel) !== request || result.returnFocus === false) return;
+      if (requests.get(panel) !== request) return;
+      if (!result) throw new NavigationRefusal('unavailable');
+      if (requireOpened(result).returnFocus === false) return;
       request.completed = true;
       request.onComplete?.();
     } finally {

@@ -705,7 +705,7 @@ test.skipIf(!process.env.T3_ROOT)('a threadless project page opens the selected 
     await page.locator('.td-town[data-ready=true]').waitFor();
     await page.locator('.td-town-label').getByText('Grandchild', { exact: true }).click();
     await page.getByRole('button', { name: 'Inspect current file' }).click();
-    await page.getByText(/could not open this file .*scope-mismatch/).waitFor();
+    await page.getByText('This item belongs to a different workspace.', { exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.opened), [{
       kind: 'workspace', environmentId: 'env', projectId: 'project', threadId: 'grandchild',
       checkoutDigest: 'a'.repeat(64), path: 'src/lib.rs',
@@ -741,7 +741,7 @@ test.skipIf(!process.env.T3_ROOT)('a threadless project page opens the selected 
     assert.equal(await inspect.evaluate(button => button === document.activeElement), true,
       'a failed reveal returns focus to the original file');
     assert.ok(Math.abs(await center() - initial) > 5, 'kept the zoom after a failed reveal');
-    await page.getByText(/could not open this file .*unavailable/).waitFor();
+    await page.getByText('This item is no longer available.', { exact: true }).waitFor();
     await inspect.click();
     await back();
     await page.waitForFunction(() => document.activeElement?.textContent === 'Inspect current file');

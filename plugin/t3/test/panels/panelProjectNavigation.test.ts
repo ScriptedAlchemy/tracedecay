@@ -627,6 +627,12 @@ test.skipIf(Boolean(skip))('the project page restores the lead request once when
     assert.ok(row);
     await first.act(() => element(row, '.td-squad-link').click());
     await first.act(() => button(first.container).click());
+    await first.act(async () => focus.resolve({ status: 'refused', reason: 'permission-denied' }));
+    assert.match(element(row, '[role="alert"]').textContent ?? '', /do not have permission/);
+    assert.deepEqual(opened.splice(0), [{ kind: 'runtime-request', ...owner }]);
+    focus = Promise.withResolvers<WorkspaceActionResult>();
+    await first.act(() => button(first.container).click());
+    assert.equal(row.querySelector('[role="alert"]'), null);
     assert.deepEqual(opened, [{ kind: 'runtime-request', ...owner }]);
     await first.unmount();
     await first.act(async () => focus.resolve({ status: 'completed' }));
@@ -673,10 +679,10 @@ test.skipIf(Boolean(skip))('the project page restores the lead request once when
   }, 30000);
 
 
-test.skipIf(Boolean(skip))('an open that a later one overtakes is not a failure, and a refused one is', async t => {
+test.skipIf(Boolean(skip))('cross-project file and request actions preserve refusals, including an interrupted session', async t => {
   const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, onSurface } = await load();
   const host = destinations();
-  let reply: { status: 'refused'; reason: 'inactive' | 'unavailable' };
+  let reply: WorkspaceActionResult;
   const calls: string[][] = [];
   const actions = Object.fromEntries(['openSource', 'openRuntimeRequest'].map(name =>
     [name, async (request: { projectId: string }) => { calls.push([name, request.projectId]); return reply; }]));
@@ -695,10 +701,10 @@ test.skipIf(Boolean(skip))('an open that a later one overtakes is not a failure,
     id: JSON.stringify(['thread', 'worker']), checkout: { id: 'tree', digest: 'a'.repeat(64) },
   });
   for (const open of [() => openRequest(owner), () => openSource('beta', actor, 'src/main.ts')]) {
-    reply = { status: 'refused', reason: 'inactive' };
-    await open();
-    reply = { status: 'refused', reason: 'unavailable' };
-    await assert.rejects(open(), /T3 could not open/);
+    for (const reason of ['inactive', 'unavailable', 'permission-denied', 'scope-mismatch'] as const) {
+      reply = { status: 'refused', reason };
+      await assert.rejects(open(), { reason });
+    }
   }
   host.update([{ projectId: 'alpha', label: 'Alpha' }]);
   const before = calls.length;
