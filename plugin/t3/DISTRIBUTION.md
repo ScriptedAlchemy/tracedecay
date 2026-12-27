@@ -566,7 +566,7 @@ npm records who built each package. The release workflow checks it with
 Rehearse the installer against those bytes with a prepared T3 host. Open the
 previous release the same way for `TD_PREVIOUS_DISTRIBUTION`. Leave both
 previous variables unset when the previous pin has no package for this host.
-For example, Linux arm64 starts with a clean install after beta.150.
+For example, Linux arm64 starts with a clean install after beta.152.
 
 ```sh
 T3_ROOT=/path/to/t3code TD_CANDIDATE_DISTRIBUTION="$OUT/candidate/assets" TD_CANDIDATE_SHA256="$PIN" \
