@@ -2,20 +2,21 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import * as DateTime from 'effect/DateTime';
+import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Schema from 'effect/Schema';
-import { readProjectSummary } from '../../src/lcm/projectDefinition.ts';
-import { currentFixtureHost } from '../fixtureHost.mjs';
+import { readProjectSummary, searchProjectSummaries } from '../../src/lcm/projectDefinition.ts';
+import { currentFixtureHost, serverImports } from '../fixtureHost.mjs';
 import { drainGeneration, providerLayer } from '../generationFixture.mjs';
 import { installedTest } from '../installedRestart.mjs';
-import { model, offeredModel, scripted, setSummaries, type ScriptRequest } from '../projectSummaryFixture.mjs';
+import { messagesOf, model, offeredModel, readSettings, scripted, setSummaries, shown, type ScriptRequest } from '../projectSummaryFixture.mjs';
 import { reviewFixture } from '../reviewFixture.mjs';
 import { answer, exchange, question } from '../summaryExchange.mjs';
 
 const test = installedTest(import.meta.filename);
 
-// The other summary tests load the plugin's source. This one runs the emitted remote, or the installed release.
+// The other summary tests load the plugin's source. These run the emitted remote, or the installed release.
 test('the summary reader refuses a newer store and recovers citations and consent without another send',
   { skip: !process.env.T3_ROOT, timeout: 60_000, phases: 3 }, async (t, { root, phase, previous }) => {
     const projectId = 'summary-emitted';
@@ -90,4 +91,53 @@ test('the summary reader refuses a newer store and recovers citations and consen
       assert.deepEqual(setReaderFloor(1), records);
     }
     return result;
+  });
+
+test('restart skips a dispatched summary with no answer and sends the waiting turn once',
+  { skip: !process.env.T3_ROOT, timeout: 60_000, phases: 2 }, async (t, { root, phase }) => {
+    const projectId = 'summary-restart';
+    const host = await currentFixtureHost(t, projectId, root);
+    const sent = Deferred.makeUnsafe<void>();
+    let requests = 0;
+    const providers = await providerLayer(host.infrastructure, model, (request: ScriptRequest) => {
+      requests++;
+      assert.equal(shown(messagesOf(request)[0]!), phase === 0 ? 'First question' : 'Second question');
+      return phase === 0 ? request.beforeDispatch.pipe(
+        Effect.andThen(Deferred.succeed(sent, undefined)), Effect.andThen(Effect.never),
+      ) : scripted()(request);
+    }, [], join(root, 'provider-home'));
+    const drain = await drainGeneration(Layer.empty);
+    const { EffectOutboxV2 } = await serverImports().load('orchestration-v2/EffectOutbox');
+    await host.run(Effect.gen(function* () {
+      if (phase === 0) {
+        yield* host.createProject;
+        const { write } = yield* host.Sink.EventSinkV2;
+        const scope = { environmentId: host.environmentId, projectId };
+        yield* write({ events: ['sent', 'waiting'].map(threadId => host.threadCreated({ ...scope, threadId })) });
+        yield* setSummaries(host, projectId, { enabled: true, modelSelection: yield* offeredModel(host, projectId) });
+        const now = yield* DateTime.now;
+        const first = exchange('sent', 1, now, { input: { text: 'First question' } });
+        yield* write({ events: [first.started, ...first.terminal] });
+        yield* Effect.forkChild(drain);
+        yield* Deferred.await(sent).pipe(Effect.timeout('10 seconds'));
+        const second = exchange('waiting', 2, now, { input: { text: 'Second question' } });
+        yield* write({ events: [second.started, ...second.terminal] });
+        assert.equal(requests, 1);
+        return;
+      }
+
+      yield* (yield* EffectOutboxV2).reconcileAfterProcessLoss;
+      yield* drain;
+      assert.equal(yield* drain, 0);
+      assert.equal(requests, 1);
+      const settings = yield* readSettings(host, projectId);
+      assert.ok(settings.state === 'ready');
+      assert.equal(settings.skipped, 1);
+      assert.equal(settings.saved, 1);
+      const { client } = reviewFixture(host, { environmentId: host.environmentId, projectId, threadId: 'waiting' });
+      const { read } = yield* client;
+      const result = Schema.decodeUnknownSync(searchProjectSummaries.output)(yield* read('project-summaries', {}));
+      assert.ok(result.state === 'ready');
+      assert.deepEqual(result.summaries.map(row => row.threadId), ['waiting']);
+    }), host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provideMerge(providers)));
   });
