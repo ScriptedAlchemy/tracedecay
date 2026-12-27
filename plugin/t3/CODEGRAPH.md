@@ -51,6 +51,11 @@ instead of the file.
 
 One index serves every reader, agent and checkout of a process. Files with the
 same words are stored once, so another worktree of a repository adds little. The
+first question in a new worktree still reads each file, but takes over the words
+of a file whose path and bytes another worktree has. It does not ask Git which
+files are the same: a filter or line-ending setting can write different bytes for
+one blob, and Git then calls both copies unchanged. T3 runs one worker process for
+each project, so all worktrees of a project share an index. The
 index is never written to disk. Nothing runs while nobody asks, and after 15 idle
 minutes its memory is given back.
 

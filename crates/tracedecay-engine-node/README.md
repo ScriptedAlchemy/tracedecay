@@ -72,6 +72,6 @@ In `tests/conformance.cjs`, a callback queued in the same event-loop phase compl
 - `refresh(root, paths, ticket, buffers?)` reads the listed files that changed since the last refresh and resolves to a `WordView` of exactly these paths. `buffers` holds `{ path, text }` rows that count instead of the files on disk, for this view only. `cancel(ticket)` stops that refresh. What it read stays.
 - `clear()` forgets everything.
 - `WordView.rank(parts)` scores the files by their best identifier for lowercase `parts`, once over all identifiers and once over those that seem declared there. `holders(names)` lists the files that hold each name as a whole identifier, with the evidence for a declaration. `holdingParts(parts)` lists the files that hold every part.
-- `WordView.sizes()`, `leftOut()`, `changed` and `bytes` report file sizes, the files that are too large, unreadable or found no room, the number of files read for this view and the memory of the whole index.
+- `WordView.sizes()`, `leftOut()`, `changed`, `split` and `bytes` report file sizes, the files that are too large, unreadable or found no room, the number of files read for this view, how many of those had contents that no checkout had under the same path, and the memory of the whole index.
 
 A view does not change after a later refresh. File numbers in its answers are places in `paths`. The index is a hint for choosing files: it knows words, not grammar.

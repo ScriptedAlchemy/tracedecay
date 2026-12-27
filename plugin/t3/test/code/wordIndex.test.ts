@@ -14,9 +14,13 @@ import { nativeAddon } from '../engineResources.mjs';
 
 type WordView = {
   changed: number;
+  split: number;
   bytes: number;
   holders(names: string[]): { files: Uint32Array; evidence: Uint8Array }[];
   leftOut(): Uint32Array;
+  data(): Uint32Array;
+  links(): Uint32Array;
+  sizes(): Uint32Array;
 };
 type NativeSymbol = { id: string; test?: boolean };
 type NativeRows = { symbols: NativeSymbol[]; files: { path: string }[] };
@@ -120,6 +124,35 @@ test('a checkout switch and a second worktree each get their own answer from sha
   git('worktree', 'remove', '--force', other);
   git('checkout', '-q', 'one');
   assert.deepEqual(holding(await index.refresh(root, paths, 3), paths, 'first0'), ['f0.ts']);
+});
+
+test('a new worktree takes over the words of files with the same path and bytes, and of no others', async t => {
+  const plain = many(60, i => `export function first${i}() {}\n`);
+  const root = await folder(t, { ...plain, 'same.ts': 'export const here = 1;\n', 'bytes.ts': 'const \0 = 1;\n', 'made.ts': '// @generated\n', 'turned.rot': 'uryyb\n', 'moved.go': 'const name = `a ${inner}`\n' });
+  const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd, env });
+  git(root, 'init', '-q');
+  await writeFile(join(root, '.gitattributes'), '*.rot filter=rot\n');
+  git(root, 'add', '.');
+  git(root, 'commit', '-qm', 'one');
+  const other = join(root, 'other');
+  // Git calls both copies of this blob unchanged, but a filter wrote other bytes here.
+  git(root, '-c', 'filter.rot.smudge=tr a-z n-za-m', 'worktree', 'add', '-q', other);
+  git(other, 'mv', 'moved.go', 'moved.ts');
+  const { atime, mtime } = await stat(join(other, 'same.ts'));
+  await writeFile(join(other, 'same.ts'), 'export const that = 1;\n');
+  await utimes(join(other, 'same.ts'), atime, mtime);
+
+  const paths = (await readdir(other)).filter(path => path !== '.git'), index = new api.WordIndex();
+  // What an editor holds is no file, so no other checkout may take it over.
+  await index.refresh(root, paths, 1, [{ path: 'f1.ts', text: 'typed' }]);
+  const here = await index.refresh(root, paths, 2), there = await index.refresh(other, paths, 3), fresh = await new api.WordIndex().refresh(other, paths, 1);
+  // Of the files read again, only the one that an editor held is split again. Then the renamed, edited and filtered ones.
+  assert.deepEqual([here.split, there.changed, there.split], [1, paths.length, 3]);
+  const names = ['first1', 'typed', 'here', 'that', 'hello', 'uryyb', 'inner', 'generated header'];
+  for (const name of names) assert.deepEqual(holding(there, paths, name), holding(fresh, paths, name), name);
+  assert.deepEqual([holding(there, paths, 'that'), holding(there, paths, 'hello'), holding(here, paths, 'uryyb')], [['same.ts'], ['turned.rot'], ['turned.rot']]);
+  assert.deepEqual([there.data(), there.links(), there.sizes()], [fresh.data(), fresh.links(), fresh.sizes()]);
 });
 
 test('huge files are left out and counted, and files without text hold no words', async t => {

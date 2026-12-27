@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, BuildHasherDefault, Hasher, RandomState};
+use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -193,6 +194,8 @@ struct FileRow {
     /// Absent when the words are not known.
     words: Option<FileWords>,
     kind: Kind,
+    /// A hash of the bytes on disk. Absent when none were read.
+    bytes: Option<NonZeroU64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -316,6 +319,19 @@ pub(crate) enum Contents {
 }
 
 pub(crate) fn read(path: &Path) -> Contents {
+    match read_bytes(path) {
+        Ok(bytes) => decode(bytes),
+        Err(error) if missing(&error) => Contents::Text(String::new()),
+        Err(_) => Contents::Unreadable,
+    }
+}
+
+/// Git still lists a file that was deleted. It holds nothing.
+fn missing(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound
+}
+
+fn read_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
     let mut options = std::fs::File::options();
     options.read(true);
     #[cfg(unix)]
@@ -330,14 +346,8 @@ pub(crate) fn read(path: &Path) -> Contents {
         options.custom_flags(FLAGS);
     }
     let mut bytes = Vec::new();
-    match options
-        .open(path)
-        .and_then(|mut file| std::io::Read::read_to_end(&mut file, &mut bytes))
-    {
-        Ok(_) => decode(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Contents::Text(String::new()),
-        Err(_) => Contents::Unreadable,
-    }
+    std::io::Read::read_to_end(&mut options.open(path)?, &mut bytes)?;
+    Ok(bytes)
 }
 
 fn decode(bytes: Vec<u8>) -> Contents {
@@ -400,6 +410,7 @@ struct Reader<'a> {
     root: &'a Path,
     paths: &'a [String],
     known: &'a FileRows,
+    others: &'a HashMap<String, Checkout>,
     keys: &'a RandomState,
     buffers: &'a HashMap<&'a str, &'a str>,
     next: &'a AtomicUsize,
@@ -473,8 +484,8 @@ impl Reader<'_> {
         }
     }
 
-    /// The text of a file whose words are not known, and a row for it. The
-    /// stamp comes first, so a change during the read shows up next time.
+    /// A row for a file that may have changed, and its text when no row has its
+    /// words. The stamp comes first, so a change during the read shows up next time.
     fn source(&self, path: &str, key: u64) -> Option<(FileRow, Option<String>)> {
         let mut row = FileRow {
             stamp: Stamp::default(),
@@ -482,6 +493,7 @@ impl Reader<'_> {
             seen: 0,
             words: None,
             kind: Kind::Text,
+            bytes: None,
         };
         if let Some(&text) = self.buffers.get(path) {
             row.stamp.size = text.len() as u64;
@@ -516,7 +528,17 @@ impl Reader<'_> {
         if stamp.size > MAX_FILE_BYTES {
             return Some((row, None));
         }
-        Some(match read(&file) {
+        let bytes = match read_bytes(&file) {
+            Ok(bytes) => bytes,
+            Err(error) => return Some((row, missing(&error).then(String::new))),
+        };
+        row.bytes = NonZeroU64::new(self.keys.hash_one(&bytes));
+        if let Some(same) = self.same(key, row.bytes) {
+            row.words.clone_from(&same.words);
+            row.kind = same.kind;
+            return Some((row, None));
+        }
+        Some(match decode(bytes) {
             Contents::Text(text) => (row, Some(text)),
             Contents::Data(_) => {
                 row.kind = Kind::Data;
@@ -524,6 +546,16 @@ impl Reader<'_> {
             }
             Contents::Unreadable => (row, None),
         })
+    }
+
+    /// A row of the same path with these bytes, here or in another worktree. The
+    /// path also decides how a file is split, so another path does not count.
+    fn same(&self, key: u64, bytes: Option<NonZeroU64>) -> Option<&FileRow> {
+        bytes?;
+        std::iter::once(self.known)
+            .chain(self.others.values().map(|checkout| &checkout.files))
+            .filter_map(|files| files.get(&key))
+            .find(|row| row.bytes == bytes && row.words.is_some())
     }
 }
 
@@ -556,6 +588,7 @@ impl Words {
             root: Path::new(root),
             paths,
             known: &checkout.files,
+            others: &self.checkouts,
             keys: &self.keys,
             buffers: &buffers,
             next: &next,
@@ -573,8 +606,15 @@ impl Words {
         });
         let checked = next.load(Ordering::Relaxed);
         let changed = batches.iter().map(|batch| batch.files.len()).sum::<usize>();
+        let split = batches
+            .iter()
+            .flat_map(|batch| &batch.files)
+            .filter(|(_, _, words)| words.is_some())
+            .count();
         for (key, mut row, words) in self.number(batches) {
-            row.words = words.and_then(|words| self.share(words));
+            if let Some(words) = words {
+                row.words = self.share(words);
+            }
             checkout.files.insert(key, row);
         }
         let (mut left_out, mut data, mut links) = (Vec::new(), Vec::new(), Vec::new());
@@ -622,6 +662,7 @@ impl Words {
             files,
             sizes,
             changed: u32::try_from(changed).unwrap_or(u32::MAX),
+            split: u32::try_from(split).unwrap_or(u32::MAX),
             left_out,
             data,
             links,
@@ -921,6 +962,9 @@ pub struct WordView {
     /// How many files were read for this view.
     #[napi(readonly)]
     pub changed: u32,
+    /// How many of those had contents that no row of the same path knew.
+    #[napi(readonly)]
+    pub split: u32,
     left_out: Vec<u32>,
     data: Vec<u32>,
     links: Vec<u32>,
