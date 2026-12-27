@@ -34,6 +34,7 @@ plugin/t3/test/automation/automationSummaryWorker.test.ts
 plugin/t3/test/code/codegraph.test.ts
 plugin/t3/test/standalone/standaloneDeadline.test.ts
 plugin/t3/test/standalone/standaloneExit.test.ts
+plugin/t3/test/standalone/codeText.test.ts
 plugin/t3/test/standalone/standaloneMcp.test.ts
 plugin/t3/test/standalone/lspNative.test.ts
 plugin/t3/test/standalone/lspServer.test.ts
