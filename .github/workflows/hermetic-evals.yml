@@ -3,6 +3,7 @@ name: Hermetic evaluation tests
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    # Keep these PR paths in sync with tdhermeticevals in the xyOps bridge.
     paths:
       - "evals/agent_adoption/**"
       - "scripts/lib/portable_process.py"
