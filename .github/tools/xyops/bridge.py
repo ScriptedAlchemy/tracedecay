@@ -29,6 +29,14 @@ REPOSITORIES = {
                     "evals/agent_adoption/**", "scripts/lib/portable_process.py", ".github/workflows/hermetic-evals.yml",
                 ),
             },
+            "tdbramblewickterrain": {
+                "status": "xyOps / Terrain, shoreline and map in Chromium", "required": False,
+                "pr_paths": (
+                    ".github/workflows/bramblewick-terrain.yml",
+                    "dashboard/e2e/terrain/**",
+                    "dashboard/src/workspaces/agents/squad/village/**",
+                ),
+            },
             "tdpluginvalidation": {
                 "status": "xyOps / Plugin validation", "required": False,
                 "pr_paths": (
