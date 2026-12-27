@@ -890,8 +890,14 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
           {block.exits.length === 0 && <p>End of this path</p>}
         </>}
         {callers && <details><summary>{callers.length} resolved {callers.length === 1 ? 'call site' : 'call sites'}</summary>
-          {callers.slice(0, limit).map(site => <button type="button" key={JSON.stringify(site)}
-            onClick={() => enter(site.id, site.block, site.operation)}>{directory?.definitions.get(site.id)?.definition.name}</button>)}
+          {callers.slice(0, limit).map(site => {
+            const caller = directory!.definitions.get(site.id)!;
+            const call = caller.definition.blocks[site.block]!.operations[site.operation]!;
+            return <button type="button" key={JSON.stringify(site)} onClick={() => enter(site.id, site.block, site.operation)}>
+              {caller.definition.name}{' '}
+              <small>{caller.file.path} · L{call.line} · Block {site.block + 1} · Step {site.operation + 1}</small>
+            </button>;
+          })}
           {callers.length > limit && <button type="button" onClick={() => more(limit + 30)}>More callers</button>}
         </details>}
         {block && <div className="td-symbol-steps">
