@@ -469,6 +469,11 @@ jobs:
     # One runner for all parts. Setting up five took longer than it saved.
     name: Linux tests
     needs: linux-package
+    # The owner's pull requests run these on the owner's machine. See .github/tools/xyops.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.user.id != github.repository_owner_id ||
+      github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
