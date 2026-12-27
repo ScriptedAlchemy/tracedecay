@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""Run the current Git checkout on a private xyOps worker."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import gzip
+import hashlib
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import zlib
+from pathlib import Path
+
+EVENT = "fleetrun"
+MAC = "smy69j4d5ozw958h"  # MacBook Pro, the fleet's browser-capable Mac
+MAX_PACK = 256 * 1024 * 1024
+SECRET_NAME = re.compile(
+    r"(^|/)(\.env(?:\.[^/]*)?|\.npmrc|\.netrc|\.pypirc|\.git-credentials|"
+    r"id_(?:rsa|ecdsa|ed25519|dsa)|(?:credentials|secrets)(?:\.[^/]*)?)$"
+    r"|\.(?:key|pem|p12|pfx)$", re.IGNORECASE,
+)
+SECRET_CONTENT = re.compile(
+    rb"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_[A-Za-z0-9]{30,}|"
+    rb"github_pat_[A-Za-z0-9_]{30,}|AKIA[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{16,})\b",
+)
+
+
+class FleetError(Exception):
+    pass
+
+
+def git(*args, cwd=None, env=None, data=None, output=subprocess.PIPE):
+    result = subprocess.run(
+        ["git", "--literal-pathspecs", "-c", "core.fsmonitor=false", *args],
+        cwd=cwd, env=env, input=data, stdout=output, stderr=subprocess.PIPE,
+    )
+    if result.returncode:
+        raise FleetError(result.stderr.decode(errors="replace").strip() or "Git command failed")
+    return result.stdout
+
+
+def paths(data):
+    return data.rstrip(b"\0").split(b"\0") if data else []
+
+
+def secret_paths(root, candidates, staged, env):
+    for path in candidates:
+        name = os.fsdecode(path)
+        file = root / name
+        if SECRET_NAME.search(name):
+            yield name
+        elif file.is_file() and not file.is_symlink() and SECRET_CONTENT.search(read_prefix(file)):
+            yield name
+        elif path in staged and SECRET_CONTENT.search(blob_prefix(root, staged[path], env)):
+            yield name
+
+
+def read_prefix(file):
+    with file.open("rb") as source:
+        return source.read(64 * 1024)
+
+
+def blob_prefix(root, oid, env):
+    with subprocess.Popen(["git", "cat-file", "blob", oid], cwd=root, env=env,
+                          stdout=subprocess.PIPE) as process:
+        with process.stdout as stream:
+            return stream.read(64 * 1024)
+
+
+class Snapshot:
+    def __init__(self, directory, allow_secrets):
+        self.root = Path(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n")))
+        self.cwd = str(Path.cwd().relative_to(self.root))
+        index = Path(os.fsdecode(git("rev-parse", "--path-format=absolute", "--git-path", "index",
+                                    cwd=self.root).strip()))
+        objects = os.fsdecode(git("rev-parse", "--path-format=absolute", "--git-path", "objects",
+                                  cwd=self.root).strip())
+        self.format = git("rev-parse", "--show-object-format", cwd=self.root).decode().strip()
+        alternate = Path(directory) / "objects" / "info" / "alternates"
+        alternate.parent.mkdir(parents=True)
+        alternate.write_text(objects + "\n")
+        self.env = dict(os.environ, GIT_INDEX_FILE=str(Path(directory) / "index"),
+                        GIT_OBJECT_DIRECTORY=str(alternate.parent.parent))
+        self.head = self.git("rev-parse", "--verify", "HEAD").strip().decode()
+        self.base = self.git("rev-parse", "HEAD^{tree}").strip().decode()
+        common = self.git("rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+        self.repo = hashlib.sha256(common).hexdigest()
+        if index.exists():
+            Path(self.env["GIT_INDEX_FILE"]).write_bytes(index.read_bytes())
+        else:
+            self.git("read-tree", "HEAD")
+
+        entries = paths(self.git("ls-files", "--stage", "-z"))
+        if any(entry.startswith(b"160000 ") for entry in entries):
+            raise FleetError("Git submodules need their own fleet invocation")
+        added = paths(self.git("diff", "--cached", "--no-renames", "--name-only", "--diff-filter=A", "-z"))
+        ignored = set(paths(self.git("ls-files", "--cached", "--ignored", "--exclude-standard", "-z")))
+        staged_ignored = set(added) & ignored
+        if staged_ignored:
+            self.git("update-index", "--force-remove", "-z", "--stdin",
+                     data=b"\0".join(sorted(staged_ignored)) + b"\0")
+        untracked = paths(self.git("ls-files", "--others", "--exclude-standard", "-z"))
+        new_paths = set(added) - staged_ignored
+        staged = {}
+        for entry in entries:
+            metadata, path = entry.split(b"\t", 1)
+            mode, oid, _stage = metadata.split()
+            if path in new_paths and mode in (b"100644", b"100755"):
+                staged[path] = oid
+        secrets = list(secret_paths(self.root, sorted(set(untracked) | new_paths), staged, self.env))
+        if secrets and not allow_secrets:
+            raise FleetError("potential secrets in " + ", ".join(map(repr, secrets))
+                             + " (review them before using --allow-secrets)")
+        if secrets:
+            print("fleet: including potential secrets in " + ", ".join(map(repr, secrets)),
+                  file=sys.stderr, flush=True)
+        self.index = self.git("write-tree").strip().decode()
+        self.git("add", "-u")
+        if untracked:
+            self.git("add", "--pathspec-from-file=-", "--pathspec-file-nul",
+                     data=b"\0".join(untracked) + b"\0")
+        self.tree = self.git("write-tree").strip().decode()
+        if any(entry.startswith(b"160000 ") for entry in paths(self.git("ls-files", "--stage", "-z"))):
+            raise FleetError("nested Git repositories need their own fleet invocation")
+
+    def git(self, *args, **kwargs):
+        return git("-c", "core.splitIndex=false", *args, cwd=self.root, env=self.env, **kwargs)
+
+    def pack(self, dest, cached):
+        objects = set(self.git("rev-list", "--objects", "--no-object-names",
+                               self.base, self.index, self.tree).splitlines())
+        objects.add(self.head.encode())
+        missing = sorted(objects - cached)
+        with dest.open("wb") as output:
+            self.git("pack-objects", "--stdout", "--delta-base-offset",
+                     data=b"\n".join(missing) + (b"\n" if missing else b""), output=output)
+        size = dest.stat().st_size
+        if size > MAX_PACK:
+            raise FleetError(f"Git pack exceeds the {MAX_PACK // 2**20} MiB upload limit")
+        return size
+
+
+def targets(selector, servers):
+    if selector == "any":
+        return ["linux", MAC]
+    if selector == "linux":
+        return ["linux"]
+    if selector == "mac":
+        return [MAC]
+    if selector == "windows":
+        raise FleetError("Windows workers are unavailable for fleet")
+    for key, server in servers.items():
+        names = [key, server.get("hostname", ""), server.get("title", "")]
+        if selector.casefold() in [name.casefold() for name in names]:
+            if key == MAC or "linux" in server.get("groups", []):
+                return [key]
+            break
+    raise FleetError(f"no eligible fleet worker matches {selector!r}")
+
+
+class XyOps:
+    def __init__(self, url, key):
+        self.url = url.rstrip("/")
+        self.key = key
+        self.opener = urllib.request.build_opener(NoRedirect)
+
+    def request(self, method, data=None, headers=None, timeout=20, **query):
+        suffix = "?" + urllib.parse.urlencode(query) if query else ""
+        return self.opener.open(urllib.request.Request(
+            f"{self.url}/api/app/{method}/v1{suffix}", data=data,
+            headers={"X-API-Key": self.key, **(headers or {})}), timeout=timeout)
+
+    def call(self, method, payload=None, **query):
+        data = None if payload is None else json.dumps(payload).encode()
+        return self.response(method, data, {"Content-Type": "application/json"}, **query)
+
+    def response(self, method, data, headers, timeout=20, **query):
+        try:
+            with self.request(method, data, headers, timeout, **query) as response:
+                result = json.load(response)
+        except urllib.error.HTTPError as error:
+            try:
+                description = json.load(error).get("description", error.reason)
+            except ValueError:
+                description = error.reason
+            raise FleetError(f"xyOps {method}: {description}") from None
+        if result.get("code") != 0:
+            raise FleetError(f"xyOps {method}: {result.get('description', 'request failed')}")
+        return result
+
+    def upload(self, name, file=None):
+        boundary = uuid.uuid4().hex
+        prefix = (f'--{boundary}\r\nContent-Disposition: form-data; name="file1"; '
+                  f'filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n').encode()
+        suffix = f"\r\n--{boundary}--\r\n".encode()
+        if file is None:
+            chunks = [prefix, b"-", suffix]
+            size = 1
+        else:
+            size = file.stat().st_size
+
+            def chunks_from_file():
+                yield prefix
+                with file.open("rb") as stream:
+                    yield from iter(lambda: stream.read(1024 * 1024), b"")
+                yield suffix
+
+            chunks = chunks_from_file()
+        result = self.response("upload_files", chunks, {
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Content-Length": str(len(prefix) + size + len(suffix)),
+        }, timeout=180)
+        return urllib.parse.urlsplit(result["urls"][0]).path
+
+    def events(self, job_id):
+        with self.request("stream_job", id=job_id, output=1) as stream:
+            if stream.headers.get_content_type() != "text/event-stream":
+                raise FleetError("xyOps did not return a job stream")
+            event = ""
+            for line in stream:
+                if line.startswith(b"event: "):
+                    event = line[7:].strip().decode()
+                elif line.startswith(b"data: "):
+                    yield event, json.loads(line[6:])
+
+    def completed_output(self, job_id, marker, escaped, offset):
+        with self.request("get_job_log", id=job_id) as response:
+            stream = gzip.GzipFile(fileobj=response) if response.headers.get("Content-Encoding") == "gzip" else response
+            for line in stream:
+                if line.startswith(marker.encode()):
+                    continue
+                if offset >= len(line):
+                    offset -= len(line)
+                    continue
+                emit(line[offset:], escaped)
+                offset = 0
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        return None
+
+
+def decode_cache(value, object_format):
+    width = {"sha1": 20, "sha256": 32}[object_format]
+    data = zlib.decompress(base64.b64decode(value))
+    if len(data) % width:
+        raise FleetError("invalid worker Git inventory")
+    return {data[i:i + width].hex().encode() for i in range(0, len(data), width)}
+
+
+def emit(line, escaped):
+    if line.startswith(escaped):
+        line = base64.b64decode(line[len(escaped):])
+    sys.stdout.buffer.write(line)
+    sys.stdout.flush()
+
+
+def remote_run(xy, selected, servers, snapshot, command, folder, minutes):
+    nonce = uuid.uuid4().hex
+    filename = f"fleet-{nonce}.pack"
+    marker = f"fleet-ready {nonce} "
+    escaped = f"fleet-output {nonce} ".encode()
+    upload = xy.upload(filename)
+    if not re.fullmatch(r"/files/user/[\w.-]+/" + re.escape(filename), upload):
+        raise FleetError("xyOps returned an unexpected upload location")
+    manifest = {
+        "repo": snapshot.repo, "head": snapshot.head, "base": snapshot.base,
+        "index": snapshot.index, "tree": snapshot.tree, "format": snapshot.format,
+        "cwd": snapshot.cwd, "argv": command, "upload": upload, "nonce": nonce,
+    }
+    job = None
+    uploaded = False
+    announced = False
+    queued = False
+    offset = 0
+    done = False
+    code = 1
+    try:
+        # Retain the ID if Ctrl-C arrives while the conductor accepts the request.
+        old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+        try:
+            job = xy.call("run_event", {
+                "id": EVENT, "targets": selected, "label": f"fleet {nonce[:8]}",
+                "limits": [{"type": "job", "enabled": True, "amount": 5, "weight": 1},
+                           {"type": "queue", "enabled": True, "amount": 20, "duration": 3600},
+                           {"type": "time", "enabled": True, "duration": minutes * 60}],
+                "input": {"data": {"fleet": base64.b64encode(json.dumps(manifest).encode()).decode()}},
+            })["id"]
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+
+        def send_pack(value):
+            nonlocal uploaded
+            pack = Path(folder) / filename
+            size = snapshot.pack(pack, decode_cache(value, snapshot.format))
+            uploaded = True
+            if xy.upload(filename, pack) != upload:
+                raise FleetError("xyOps changed the upload location")
+            print(f"fleet: sent {size:,} Git pack bytes", file=sys.stderr, flush=True)
+
+        def output(payload):
+            nonlocal offset
+            for line in payload.splitlines(keepends=True):
+                if line.startswith(marker):
+                    if not uploaded:
+                        send_pack(line[len(marker):].strip())
+                else:
+                    raw = line.encode()
+                    offset += len(raw)
+                    emit(raw, escaped)
+
+        for event, fields in xy.events(job):
+            if event == "update":
+                if fields.get("state") == "queued" and not queued:
+                    print(f"fleet: queued ({job})", file=sys.stderr, flush=True)
+                    queued = True
+                server = fields.get("server")
+                if server and not announced:
+                    print(f"fleet: {servers.get(server, {}).get('title', server)} ({job})",
+                          file=sys.stderr, flush=True)
+                    announced = True
+                if not uploaded and fields.get("state") == "active":
+                    # The worker can win the race to the first SSE subscription.
+                    tail = xy.call("tail_live_job_log", id=job, bytes=1048576)["text"]
+                    for line in tail.splitlines():
+                        if line.startswith(marker):
+                            send_pack(line[len(marker):])
+                            break
+                if "code" in fields:
+                    if fields.get("error"):
+                        raise FleetError(fields["description"])
+                    done = True
+                    code = fields["code"]
+                    if not isinstance(code, int):
+                        print("fleet: " + fields.get("description", str(code)), file=sys.stderr)
+                        code = 124 if code == "timeout" else 1
+            elif event == "output":
+                output(fields["text"])
+        if not done:
+            raise FleetError("job stream closed before the result")
+        xy.completed_output(job, marker, escaped, offset)
+        return code
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        if job and not done:
+            try:
+                xy.call("abort_job", {"id": job})
+                print(f"fleet: stopped {job}", file=sys.stderr, flush=True)
+            except (FleetError, OSError) as error:
+                print(f"fleet: could not stop {job}: {error}", file=sys.stderr)
+        if uploaded:
+            try:
+                xy.upload(filename)
+            except (FleetError, OSError) as error:
+                print(f"fleet: could not clear the uploaded pack: {error}", file=sys.stderr)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--on", default="any", metavar="WORKER")
+    parser.add_argument("--timeout", type=int, default=60, metavar="MINUTES")
+    parser.add_argument("--allow-secrets", action="store_true")
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    if args.command[:1] != ["--"] or len(args.command) < 2:
+        parser.error("put the command after --")
+    if not 1 <= args.timeout <= 60:
+        parser.error("--timeout must be between 1 and 60 minutes")
+    config = Path(os.environ.get("XYOPS_BRIDGE_HOME", Path.home() / ".config/xyops"))
+    try:
+        with tempfile.TemporaryDirectory(prefix="fleet-") as folder:
+            snapshot = Snapshot(folder, args.allow_secrets)
+            xy = XyOps(os.environ.get("XYOPS_URL", "http://100.125.144.4:5522"),
+                       (config / "bridge-key").read_text().strip())
+            servers = xy.call("get_servers")["servers"]
+            return remote_run(xy, targets(args.on, servers), servers, snapshot,
+                              args.command[1:], folder, args.timeout)
+    except KeyboardInterrupt:
+        return 130
+    except (FleetError, OSError, ValueError) as error:
+        print(f"fleet: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
