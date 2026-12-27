@@ -85,8 +85,9 @@ const walkDepths = new Map([['symbols', 1], ['callers', 1], ['callees', 1], ['re
 // Walks that follow uses outward from a declaration, round by round.
 const followed = new Set(['callers', 'references', 'impact', 'tests', 'affected', 'path']);
 // One round looks for at most this many names. A walk plans to finish in time
-// for the reply, which T3 awaits for 18 seconds.
-const roundNames = 400, walkMs = 11_000, mentionMs = 14_000;
+// for the reply, which T3 awaits for 18 seconds. The word index stops reading
+// files a little later, so that a slow first question leaves less to the next.
+const roundNames = 400, walkMs = 11_000, wordMs = 14_000;
 // Citations are checked while a list of facts waits for 5 seconds, which can include starting this reader.
 // The engine cannot stop inside a file, and hostile text takes it 1 second at this size and 4 at twice the size.
 const citedMs = 3000, citedParseBytes = 64 * 1024;
@@ -1100,9 +1101,10 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       const { head, cached, others } = memo.get('listing');
       return projectReport(checkoutPath, code.operation, languages, { listed: cached.length + others.length, failed: 0, head });
     }
-    const sampleWalk = walk => captureWalk(root, walk, { retained, editorDocuments, own, memo, api });
+    const wordsBy = asked + wordMs;
+    const sampleWalk = walk => captureWalk(root, walk, { retained, editorDocuments, own, memo, api, wordsBy });
     let snapshot = walk && (inspect || (yield* largerThanSample(root, memo))) ? yield* sampleWalk(walk) : (walk = undefined, yield* capture(root, path, { other, compare, partial: code?.operation === 'search' && input.partial === true, terms,
-      api, unfinished: code && unfinishedNames(checkout),
+      api, wordsBy: followed.has(code?.operation) ? wordsBy : undefined, unfinished: code && unfinishedNames(checkout),
       withParser: code ? withParser : undefined,
       retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths, editorDocuments, own }));
     if (graph && snapshot && graph.head !== (snapshot.head ?? null)) return unavailableGraph(graph, checkoutChanged);
@@ -1306,7 +1308,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
 
   /** Where else in the checkout the names of a finished walk stand. */
   const mentionsIn = (root, editorDocuments) => Effect.fn('TraceDecay.findMentions')(function* ({ code, asked, selection, rows, depth, walk, files, native, memo, current }) {
-    const budget = asked + mentionMs - (yield* Clock.currentTimeMillis);
+    const budget = asked + wordMs - (yield* Clock.currentTimeMillis);
     if (budget <= 0) return ['There was no time left to look for other mentions. Ask again to continue.'];
     const followed = rows.filter(row => row.hop < depth);
     // The files of the answer were just read and checked. Nothing here opens them again.
@@ -1376,7 +1378,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       if (bytes <= size) { stopped = 'time'; break; }
       let next = { ...walk, bytes, rounds: [...rounds, fresh.map(({ path, name, qualifiedName, kind, visibility }) =>
         ({ path, name, qualifiedName, kind, visibility }))] };
-      let grown = yield* sampleWalk(next);
+      let grown = yield* sampleWalk(next).pipe(Effect.catchIf(Cause.isTimeoutError, () => Effect.sync(() => { stopped = 'time'; })));
       if (!grown) break;
       // Finding the files took time too. Take as many as there is still time for.
       const now = yield* affordable;
@@ -1397,6 +1399,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       // Small samples mostly measure the fixed cost.
       if (size > sample.context.bytes) walk.rate = rate = ((yield* Clock.currentTimeMillis) - began) / size, held = 0;
     }
+    // Nobody looked for users yet. An answer that names none would pass for one that found none.
+    if (stopped === 'time' && !rounds.length && !rows.some(row => row.hop > 0)) return yield* Effect.fail(new Cause.TimeoutError('No use was followed in time'));
     return { slot, snapshot, rows, walk: { ...walk, stopped } };
   });
 

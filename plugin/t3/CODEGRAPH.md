@@ -121,7 +121,9 @@ which nearby files matter. It asks the word index, and goes on step by step:
    and repeat from step 2 until the depth is reached or no name is new.
 
 One walk reads at most 400 files and 2,560 KiB. Once it is full it takes no
-further step. It also stops growing 11 seconds after the question, because T3 waits 18 seconds for a reply. Files close to the
+further step. It also stops growing 11 seconds after the question, because T3 waits 18 seconds for a reply. The word index stops reading
+files after 14 seconds and keeps what it read. If no step was taken by then, the answer is a retryable timeout, unless
+the files read so far already show a use. It never says that a declaration has no users because time ran out. Files close to the
 declaration come first. The next question about the same declaration goes on from the same
 walk, whatever its operation. If time ran short, it reads more of the files that were left out. If
 the kind or visibility of a followed declaration changed, it looks for the users of that one again. Vendored folders are searched only for a
