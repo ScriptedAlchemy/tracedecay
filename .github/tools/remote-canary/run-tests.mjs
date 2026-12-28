@@ -24,19 +24,22 @@ if (!runs.length) {
 const jobs = Number(process.env.TEST_JOBS || 1);
 if (!Number.isInteger(jobs) || jobs < 1) throw new Error('TEST_JOBS must be a positive integer.');
 
-const reports = mkdtempSync(join(tmpdir(), 'tap-'));
+// xyOps t3-linux.sh starts the suite with T3_CLEAN=1. Keep its disposable
+// Git checkouts and SQLite journals off the disk shared with concurrent builds.
+const inMemory = process.env.T3_CLEAN === '1' && process.platform === 'linux';
+const scratch = mkdtempSync(join(inMemory ? '/dev/shm' : tmpdir(), 'td-tests-'));
 const results = [];
 // One run at a time streams its output. Several would mix theirs, so each is printed when it ends.
 const output = jobs === 1 ? 'inherit' : 'pipe';
 async function run({ name, file, env }, index) {
-  const tap = join(reports, `${index}.tap`), started = performance.now();
+  const tap = join(scratch, `${index}.tap`), started = performance.now();
   const rstest = file.endsWith('.test.ts') || file.endsWith('.bench.ts');
   const args = rstest
     ? ['node_modules/@rstest/core/bin/rstest.js', 'run', '--root', 'plugin/t3', '--include', relative('plugin/t3', file).replaceAll('\\', '/')]
     : ['--test', '--test-concurrency=1',
       '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=tap', `--test-reporter-destination=${tap}`, file];
   const child = spawn(process.execPath, args, {
-    env: { ...process.env, ...env, ...(rstest && { CI: 'true' }) },
+    env: { ...process.env, ...(inMemory && { TMPDIR: scratch }), ...env, ...(rstest && { CI: 'true' }) },
     stdio: ['ignore', output, output],
   });
   const printed = [];
@@ -61,7 +64,7 @@ try {
     for (const [index, one] of queue) await run(one, index);
   }));
 } finally {
-  rmSync(reports, { recursive: true, force: true });
+  rmSync(scratch, { recursive: true, force: true });
 }
 if (runs.length > 1) {
   console.log(`\nSlowest of ${runs.length}, ${jobs} at once:`);
