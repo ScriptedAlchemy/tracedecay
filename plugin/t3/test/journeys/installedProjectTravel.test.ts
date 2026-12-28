@@ -37,7 +37,6 @@ type Project = ProjectLabel & {
   calls?: string[][];
 };
 type TourWorld = { projects: Project[]; listedOnly?: ProjectLabel[]; strideMs?: number; jumpAfterMs?: number };
-type StreetEntry = { path: string; folder: boolean; files: number };
 type Road = {
   value: string; label: string | null; path?: string; checkoutId?: string; projectId?: string; landing?: string; civic?: boolean;
 };
@@ -686,8 +685,7 @@ async function travel(t: TestContext, id: CaseId) {
         return road;
       }
 
-      async function checkLanding(checkoutId: string, first: StreetEntry) {
-        const address = JSON.stringify(['path', checkoutId, first.path]);
+      async function checkLanding(address: string) {
         await page.waitForFunction(key => {
           const gate = document.querySelector<HTMLElement>('.td-walk[data-zone="Gate"]:not([data-follow="walking"])');
           return gate?.querySelector<HTMLElement>('.td-walk-sign strong')?.title === key;
@@ -1445,6 +1443,8 @@ async function travel(t: TestContext, id: CaseId) {
             if (second.editing) {
               await button('Walk to ' + second.editing, gate).tap();
               const door = JSON.stringify(['path', arrival.checkoutId, second.editing]);
+              // Wait for the guided walk to finish before checking the renderer's stopped pose.
+              await checkLanding(door);
               await renderedGate({ address: door });
               await street$.getByRole('region', { name: 'Project street' })
                 .getByRole('group', { name: second.resident, exact: true }).getByText('Editing now', { exact: false }).waitFor();
@@ -1455,6 +1455,7 @@ async function travel(t: TestContext, id: CaseId) {
               await inView('file door', agent);
               await inView('file door', 'traveller');
               await button('Walk back to gate', street$).tap();
+              await checkLanding(projectRoad(second));
               await renderedGate({ address: projectRoad(second) });
             }
           }
@@ -1551,7 +1552,7 @@ async function travel(t: TestContext, id: CaseId) {
             assert.equal(await walkToAnother.getByRole('option', { name: first.path, exact: true }).getAttribute('value'), address);
             await walkToAnother.selectOption(address);
             await zone('Approach').and(page.locator('[data-follow="walking"]')).waitFor();
-            await checkLanding(thirdRoot.checkoutId, first);
+            await checkLanding(address);
             const recovered = await renderedGate({ address });
             assert.equal(recovered.scene, doorstep.scene);
             assert.equal(recovered.actor, doorstep.actor);
