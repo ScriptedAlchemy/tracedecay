@@ -21,6 +21,15 @@
           "jsonpath": "$.workspace.package.version"
         },
         {
+          "type": "toml",
+          "path": "Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='tracedecay-engine-node')].version"
+        },
+        {
+          "type": "generic",
+          "path": "crates/tracedecay-engine-node/BUILD.bazel"
+        },
+        {
           "type": "generic",
           "path": "plugin/t3/src/schema.ts"
         }

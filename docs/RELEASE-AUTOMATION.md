@@ -19,8 +19,9 @@ release PR merged
    - Opens or updates a draft release PR, then marks it ready once the
      lockfile matches the bumped manifests.
    - Bumps `.release-please-manifest.json`, `version.txt`, `Cargo.toml`,
-     the T3 companion's `plugin/t3/src/schema.ts` and
-     `Cargo.lock`; updates `CHANGELOG.md`.
+     the T3 companion's `plugin/t3/src/schema.ts`, `Cargo.lock` and the native
+     engine's `BUILD.bazel` in one commit; updates `CHANGELOG.md`.
+     A second commit follows only if the generators still change something.
    - Merging the PR creates the `vX.Y.Z-beta.N` tag and a draft GitHub
      prerelease.
    - To propose a **stable** release, dispatch `Release Please` with
