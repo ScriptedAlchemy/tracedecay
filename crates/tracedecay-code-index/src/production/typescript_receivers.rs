@@ -108,10 +108,22 @@ pub(super) fn resolve_receiver_call<T: ResolutionFileV1>(
     let Some(receiver) = receiver_at(files[index].binding()?, reference) else {
         return Ok(None);
     };
-    let Some((_, member)) = reference.reference_name.rsplit_once('.') else {
-        return Ok(Some(ImportBindingOutcomeV1::Unresolved));
-    };
     let owner = match receiver {
+        TypeScriptReceiverV1::ModuleExport {
+            module_specifier,
+            imported_name,
+        } => {
+            return modules
+                .resolve_import_name(
+                    files,
+                    by_name,
+                    files[index].logical_path(),
+                    module_specifier,
+                    imported_name,
+                    reference.kind,
+                )
+                .map(Some);
+        }
         TypeScriptReceiverV1::Named { name, constructor } => module_symbol(
             files,
             by_name,
@@ -170,6 +182,9 @@ pub(super) fn resolve_receiver_call<T: ResolutionFileV1>(
                 RelationEdgeKindV1::TypeOf,
             )?
         }
+    };
+    let Some((_, member)) = reference.reference_name.rsplit_once('.') else {
+        return Ok(Some(ImportBindingOutcomeV1::Unresolved));
     };
     let ImportBindingOutcomeV1::Bound(owner_index, owner) = owner else {
         return Ok(Some(owner));

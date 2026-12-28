@@ -18,7 +18,7 @@ use thiserror::Error;
 use tracedecay_code_extraction::{
     CallableArityV1, ExtractedCallableArityV1, ExtractedGoMethodSetRowV1,
     ExtractedImportEvidenceV1, ExtractedTypeScriptTypeRowV1, ExtractionArtifactV1,
-    ImportNamespaceV1, TypeScriptTypeRowV1, is_test_framework_call_signature,
+    ImportNamespaceV1, TypeScriptReceiverV1, TypeScriptTypeRowV1, is_test_framework_call_signature,
 };
 use tracedecay_domain::{
     BoundedChunkText, CanonicalRelationEdgeV1, ChunkLogicalIdentityV1, ChunkerRevision,
@@ -1165,6 +1165,7 @@ impl DeterministicCodeChunker {
             &result.unresolved_refs,
             &symbol_rows,
             &artifact.imports,
+            &typescript_types,
         );
         let unresolved_calls = unresolved_references
             .iter()
@@ -2137,6 +2138,7 @@ fn resolve_file_references(
     unresolved: &[UnresolvedRef],
     symbols: &[SymbolRow],
     imports: &[ExtractedImportEvidenceV1],
+    typescript_types: &[CodeIndexTypeScriptTypeRowV1],
 ) -> (
     Vec<CanonicalRelationEdgeV1>,
     Vec<CodeIndexUnresolvedReferenceV1>,
@@ -2162,6 +2164,16 @@ fn resolve_file_references(
         Vec::new()
     };
     let typescript = is_typescript_family(language);
+    let scoped_calls = typescript_types
+        .iter()
+        .filter_map(|row| match &row.row {
+            TypeScriptTypeRowV1::ReceiverCall {
+                span,
+                receiver: TypeScriptReceiverV1::ModuleExport { .. },
+            } => Some((&row.occurrence, *span)),
+            _ => None,
+        })
+        .collect::<HashSet<_>>();
     let mut typescript_imports: HashMap<&str, Vec<ImportNamespaceV1>> = HashMap::new();
     if typescript {
         for binding in imports.iter().filter(|binding| !binding.is_public) {
@@ -2323,6 +2335,26 @@ fn resolve_file_references(
             .get(reference.from_node_id.as_str())
             .copied()
             .flatten();
+        // This exact call has a module binding. A same-named local in another
+        // callback and the name-only blocklist must not steal or discard it.
+        if !scoped_calls.is_empty()
+            && reference.reference_kind == EdgeKind::Calls
+            && let Some(from) = from
+            && let Some(span) =
+                reference_evidence_span(source, offsets, &references_by_site, reference)
+            && scoped_calls.contains(&(&from.occurrence, span))
+        {
+            retained.push(CodeIndexUnresolvedReferenceV1 {
+                from_occurrence: from.occurrence.clone(),
+                reference_name: reference.reference_name.clone(),
+                kind: RelationEdgeKindV1::Calls,
+                evidence_span: span,
+                unmodeled_import: reference.unmodeled_import,
+                argument_count: reference.argument_count,
+                ambiguous_local: false,
+            });
+            continue;
+        }
         let from_span = from.map(|from| from.span);
         let hidden_by_function_import = reference.reference_kind == EdgeKind::Calls
             && from.is_some_and(|from| {
@@ -5234,6 +5266,7 @@ pub fn real_symbol() {}
             &references,
             &[caller],
             &[],
+            &[],
         );
 
         assert!(resolved.is_empty());
@@ -5307,6 +5340,7 @@ pub fn real_symbol() {}
             &[reference],
             &[implementor, enum_variant, trait_target],
             &[],
+            &[],
         );
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].kind, RelationEdgeKindV1::Implements);
@@ -5368,6 +5402,7 @@ pub fn real_symbol() {}
             &offsets,
             &artifact.result.unresolved_refs,
             &symbol_rows,
+            &[],
             &[],
         );
 
@@ -5444,6 +5479,7 @@ pub fn real_symbol() {}
             std::slice::from_ref(&reference),
             &symbols,
             &[],
+            &[],
         );
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].to_occurrence, right_occurrence);
@@ -5459,6 +5495,7 @@ pub fn real_symbol() {}
             &line_offsets(source.as_bytes()),
             &[missing_namespace],
             &symbols[..2],
+            &[],
             &[],
         );
         assert!(
@@ -5476,6 +5513,7 @@ pub fn real_symbol() {}
             &line_offsets(source.as_bytes()),
             &[ambiguous],
             &symbols,
+            &[],
             &[],
         );
         assert!(resolved.is_empty());

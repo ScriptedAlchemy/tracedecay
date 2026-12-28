@@ -418,8 +418,26 @@ impl TypeScriptModuleIndexV1 {
         let Some(imported_name) = binding.imported_name.as_deref() else {
             return Ok(ImportBindingOutcomeV1::Unresolved);
         };
-        let target = match self.resolve_specifier(&binding.logical_path, &binding.module_specifier)
-        {
+        self.resolve_import_name(
+            files,
+            by_simple_name,
+            &binding.logical_path,
+            &binding.module_specifier,
+            imported_name,
+            kind,
+        )
+    }
+
+    pub(super) fn resolve_import_name<T: ResolutionFileV1>(
+        &self,
+        files: &[T],
+        by_simple_name: &dyn SymbolsByNameV1,
+        logical_path: &str,
+        module_specifier: &str,
+        imported_name: &str,
+        kind: RelationEdgeKindV1,
+    ) -> Result<ImportBindingOutcomeV1, CodeIndexProductionErrorV1> {
+        let target = match self.resolve_specifier(logical_path, module_specifier) {
             ModuleTargetV1::File(index) => index,
             ModuleTargetV1::External => return Ok(ImportBindingOutcomeV1::External),
             ModuleTargetV1::Unresolved => return Ok(ImportBindingOutcomeV1::Unresolved),

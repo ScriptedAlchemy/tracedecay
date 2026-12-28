@@ -40,6 +40,9 @@ struct ExtractionState<'s> {
     nodes: Vec<Node>,
     edges: Vec<Edge>,
     unresolved_refs: Vec<UnresolvedRef>,
+    // These calls already have a lexical binding. Keep them apart until
+    // name-based shadow checks have filtered the other references.
+    bound_calls: Vec<UnresolvedRef>,
     // Resolve after visiting the file so a declaration below its use works.
     value_uses: Vec<ValueUse<'s>>,
     errors: Vec<String>,
@@ -73,6 +76,7 @@ impl<'s> ExtractionState<'s> {
             nodes: Vec::new(),
             edges: Vec::new(),
             unresolved_refs: Vec::new(),
+            bound_calls: Vec::new(),
             value_uses: Vec::new(),
             errors: Vec::new(),
             imports: Vec::new(),
@@ -222,6 +226,7 @@ impl TypeScriptExtractor {
         });
 
         state.node_stack.pop();
+        state.unresolved_refs.append(&mut state.bound_calls);
         state.resolve_value_uses(&file_node_id);
         (state, metrics)
     }
@@ -697,7 +702,11 @@ impl TypeScriptExtractor {
                 variable_kind.clone()
             };
             let binding = Self::visit_variable(state, declarator, kind);
-            imports::visit_require_declarator(state, declarator);
+            imports::visit_require_declarator(
+                state,
+                declarator,
+                initializer_owner.is_some() && variable_kind == NodeKind::Const,
+            );
             match initializer_owner {
                 Some(owner) => Self::extract_call_sites(state, declarator, owner),
                 None => Self::extract_owned_call_sites(state, declarator, &binding),
@@ -1833,8 +1842,7 @@ impl TypeScriptExtractor {
                     _ => None,
                 };
                 if let Some((callee, site)) = callee {
-                    receiver_types::record_call(state, callee, fn_node_id, lookup);
-                    state.unresolved_refs.push(UnresolvedRef {
+                    let reference = UnresolvedRef {
                         from_node_id: fn_node_id.to_string(),
                         reference_name: tracedecay_domain::bounded_call_name(
                             state.node_text(callee),
@@ -1846,7 +1854,14 @@ impl TypeScriptExtractor {
                         file_path: state.file_path.clone(),
                         unmodeled_import: None,
                         argument_count: None,
-                    });
+                    };
+                    if let Some(receiver) = receiver_types::required_export(state, callee, lookup) {
+                        receiver_types::push_call(state, callee, fn_node_id, receiver);
+                        state.bound_calls.push(reference);
+                    } else {
+                        receiver_types::record_call(state, callee, fn_node_id, lookup);
+                        state.unresolved_refs.push(reference);
+                    }
                 }
                 Self::extract_call_sites_with_lookup(state, child, fn_node_id, lookup);
                 if !cursor.goto_next_sibling() {
