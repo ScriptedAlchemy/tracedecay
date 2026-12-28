@@ -146,6 +146,7 @@ test.skipIf(!process.env.T3_ROOT)('host palette updates both Bramblewick surface
   });
   const project = page.locator('.td-project-navigation-controls').getByRole('combobox');
   const visit = page.getByRole('button', { name: 'Visit project' });
+  const loom = page.getByRole('button', { name: 'Loom', exact: true });
   await project.waitFor();
   assert.equal(await visit.isDisabled(), true);
   const colors = (element: Element) => {
@@ -153,7 +154,8 @@ test.skipIf(!process.env.T3_ROOT)('host palette updates both Bramblewick surface
     return [backgroundColor, color, colorScheme];
   };
   assert.deepEqual(await project.evaluate(colors), ['rgb(255, 246, 239)', 'rgb(85, 38, 29)', 'light']);
-  await page.keyboard.press('Tab');
+  // The walk takes focus on entry. Tab back from Loom past the disabled Visit button.
+  await loom.press('Shift+Tab');
   assert.equal(await project.evaluate(element => element === document.activeElement), true);
   await page.evaluate(() => document.documentElement.classList.add('dark'));
   assert.deepEqual(await project.evaluate(colors), ['rgb(45, 52, 67)', 'rgb(222, 234, 246)', 'dark']);
@@ -167,7 +169,6 @@ test.skipIf(!process.env.T3_ROOT)('host palette updates both Bramblewick surface
   const tools = page.locator('.td-world-tools');
   const drawer = tools.locator('.td-world-tools-content');
   const summary = tools.locator(':scope > summary');
-  const loom = page.getByRole('button', { name: 'Loom', exact: true });
   await loom.hover();
   assert.deepEqual(await loom.evaluate(colors), ['rgb(60, 66, 93)', 'rgb(222, 234, 246)', 'dark']);
   await summary.click();
