@@ -62,7 +62,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     }, {
       localId: readRepositories.localId, access: 'read', operationId: readRepositories.localId, descendantRead: true,
       title: 'List code repositories',
-      description: 'List the available Git folders for this thread with empty input. Use the returned id as repository in code-query or code-lineage. IDs are specific to a thread and checkout.',
+      description: 'List all authorized Git folders for this thread with empty input. Use the returned id as repository in code-query or code-lineage. IDs are specific to a thread and checkout.',
     }, {
       localId: readCodeLineage.localId, access: 'read', operationId: readCodeLineage.localId, descendantRead: true,
       title: 'Trace recorded edits to current symbols',
@@ -70,7 +70,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     }, {
       localId: readDelegation.localId, access: 'read', operationId: readDelegation.localId,
       title: 'Expand delegated work',
-      description: 'Read one local descendant with {threadId, read, input}. Use repositories with empty input. Use lineage with {filePath, symbol?, repository?} for edit evidence. Use the child’s repository IDs. This read never starts generation.',
+      description: 'Read one local descendant with {threadId, read, input}. Use repositories with empty input for all of the child’s authorized Git folders. Use lineage with {filePath, symbol?, repository?} for edit evidence. Use the child’s repository IDs. This read never starts generation.',
     }, {
       localId: readDecisions.localId, access: 'read', operationId: readDecisions.localId,
       title: 'Search project decisions',

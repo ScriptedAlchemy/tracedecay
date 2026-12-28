@@ -83,7 +83,7 @@ that conclusion separate from who ran the tool.
    Try an unfiltered read if the display roster omitted the path or the edit
    belongs to a secondary checkout.
 2. Call `expand-delegation` with `{"threadId":"…","read":"repositories","input":{}}`.
-   The child’s registered repository IDs apply only in its own scope. Omit
+   The reply lists all authorized checkouts. Use the child’s IDs only in its own scope. Omit
    `repository` for its primary checkout. A provider’s temporary checkout
    grant cannot authorize another thread.
 3. With the same thread, use `"read":"lineage"` and
