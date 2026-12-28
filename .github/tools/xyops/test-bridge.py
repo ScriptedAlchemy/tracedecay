@@ -49,6 +49,7 @@ class Services:
         self.run_queries = 0
         self.cancelled_runs = []
         self.checks = []
+        self.history = []
 
     def github(self, repository, path, **fields):
         if repository in self.unavailable_repos:
@@ -90,8 +91,13 @@ class Services:
             if body["id"] in self.unavailable_events:
                 raise RuntimeError("Event unavailable")
             key = f"j{len(self.jobs) + 1}"
-            self.jobs[key] = {"final": False, "params": body["params"], "event": body["id"]}
+            self.jobs[key] = {"final": False, "params": body["params"], "event": body["id"],
+                              "input": body.get("input")}
             return {"id": key}
+        if call.startswith("search_jobs"):
+            if self.history is None:
+                raise RuntimeError("Search unavailable")
+            return {"rows": [{"elapsed": seconds} for seconds in self.history]}
         if call.startswith("abort_job"):
             self.jobs[body["id"]].update(final=True, code="abort")
             return {}
@@ -104,6 +110,7 @@ class BridgeTests(unittest.TestCase):
     def setUp(self):
         self.services = Services()
         bridge.pull_paths.cache_clear()
+        bridge.durations.clear()
         for name, replacement in (("github", self.services.github), ("xyops", self.services.xyops),
                                   ("print", lambda *_, **__: None)):
             override = patch.object(bridge, name, replacement, create=True)
@@ -703,6 +710,24 @@ class BridgeTests(unittest.TestCase):
         self.services.jobs["j5"].update(final=True, code=0)
         self.turn()
         self.assertIn(("a", "success"), self.services.statuses)
+
+    def test_a_job_learns_its_usual_duration(self):
+        self.services.history = [600, 700.4, 0, 9000, 650]
+        self.services.pulls = [pull(1, "a")]
+        self.turn()
+        self.assertEqual([job["input"]["data"] for job in self.services.jobs.values()], [{"expected": 675}] * 2)
+
+    def test_a_job_starts_without_a_known_duration(self):
+        for history in (None, []):
+            with self.subTest(history=history):
+                bridge.durations.clear()
+                self.services.history = history
+                self.services.pulls = [pull(1, f"a{history}")]
+                before = len(self.services.jobs)
+                self.turn()
+                started = list(self.services.jobs.values())[before:]
+                self.assertTrue(started)
+                self.assertEqual({job["input"]["data"]["expected"] for job in started}, {0})
 
     def test_an_aborted_job_is_still_reported(self):
         self.use_relay()

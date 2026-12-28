@@ -166,6 +166,13 @@ start follows 1 to 6 seconds later, depending on the pressure. A CI
 job that has waited 30 minutes starts anyway, and a `fleet` command after 15. The wait counts toward its
 time limit.
 
+xyOps shows progress and time remaining only if a job prints a line such as `42%`.
+The bridge passes the input data `expected`, the median duration of the event's last ten passing
+runs, in seconds. `ci-admit` on ubuntu-main and `mac-heavy-gate.sh` on the Macs then
+print the share of that time that has passed. It is an estimate, not a count of
+finished tests, and it stays at 95% when a run takes longer. `fleet` commands and
+`t3mobile` report none.
+
 | Event | Available host GiB | Worker headroom GiB |
 | --- | ---: | ---: |
 | `t3forklinux` | 56 | 48 |
