@@ -281,7 +281,14 @@ if (!process.env.TD_MEMBERS_RESTART) test.skipIf(!process.env.T3_ROOT)('a copy t
         return yield* patient(invoke('project-land', select((yield* listing).members.find(find))));
       });
       const steady = (row: Member) => row.path === 'steady', beside = (row: Member) => row.name === 'Beside';
-      const town = yield* patient(invoke('project-land')), before = yield* land(steady);
+      const town = yield* patient(invoke('project-land'));
+      // T3 reports incomplete membership until the registered outside folder exists.
+      const initial = yield* patient(invoke('project-members').pipe(Effect.filterOrFail(
+        ({ checkoutId, members }) => checkoutId && members.find(steady)?.repository,
+      )));
+      assert.equal(initial.partial, true);
+      assert.equal(initial.members.some(beside), false);
+      const before = yield* patient(invoke('project-land', select(initial.members.find(steady))));
       // The original leaves the project's folder for the added one, and its copy is read first.
       yield* Effect.promise(async () => {
         await rename(join(folder, 'steady'), outside);

@@ -13,15 +13,14 @@ import { copyPluginSource } from '../pluginSource.mjs';
 const run = promisify(execFile);
 const host = process.env.T3_ROOT;
 
-test('source builds use the thread-context example in both T3 layouts', async t => {
+test('source builds use the current example even when the retired package layout is present', async t => {
   const checkout = await mkdtemp(join(tmpdir(), 'td-source-sdk-'));
   t.onTestFinished(() => rm(checkout, { recursive: true, force: true }));
-  for (const parent of ['packages', 'examples']) {
-    const example = join(checkout, parent, 'plugin-thread-context');
-    await mkdir(example, { recursive: true });
-    await writeFile(join(example, 'package.json'), '{}');
-    assert.equal((await featureSdk(checkout)).modules, join(example, 'node_modules'));
-  }
+  const retired = join(checkout, 'packages/plugin-thread-context');
+  await mkdir(retired, { recursive: true });
+  await writeFile(join(retired, 'package.json'), '{}');
+  const example = join(checkout, 'examples/plugin-thread-context');
+  assert.equal((await featureSdk(checkout)).modules, join(example, 'node_modules'));
 });
 
 test('an incompatible SDK never falls back to the development checkout', async t => {
