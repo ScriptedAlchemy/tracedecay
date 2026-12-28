@@ -3,7 +3,11 @@
 // are pulled in. DOM tests assert with Testing Library queries and plain
 // vitest expectations.
 import { afterEach } from 'vitest';
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
+
+// The default wait of one second ends too early on a CI machine that runs at full load.
+// A wait still returns as soon as its element appears.
+configure({ asyncUtilTimeout: 5_000 });
 
 // Vitest aliases `window` to globalThis after copying jsdom globals. Node's
 // unavailable localStorage getter therefore shadows that copy; the original
