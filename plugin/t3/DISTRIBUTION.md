@@ -198,7 +198,10 @@ the worker protocol `query-v2` for it. A T3 without that protocol refuses the wh
 manifest, whether it comes through `plugins feature enable`, the companion catalog or
 the `install` command above. There is no build or fallback for such a host, and no
 command rewrites a manifest to fit one. Update T3 first, or keep the
-TraceDecay release that is installed. The standalone CLI and server need no T3.
+TraceDecay release that is installed. Hosted review cleanup and project fact reads
+also require T3's project storage scan API. Use the host revision pinned by the
+[qualification workflow](../../.github/workflows/td-remote-t3-bazel.yml) or a
+newer host with both APIs. The standalone CLI and server need no T3.
 
 T3 nightly 463 and earlier nightlies can select TraceDecay for T3's own project memory and
 conversation summaries. Releases after beta.153 no longer provide those services, and
