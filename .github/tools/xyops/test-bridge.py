@@ -262,6 +262,27 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(self.services.labels, [])
             self.assertTrue(json.loads(self.state.read_text())["github-101"]["passed"])
 
+    def test_pending_manual_suite_releases_only_the_old_final_gate(self):
+        config = {"status": "Linux", "required": True, "pull_requests_only": True}
+        pr = pull(3, "a", repository=T3CODE, base="main")
+        pr["head"]["ref"] = "work"
+        self.services.t3_pulls = [pr, pull(4, "shared", user=7, repository="other/repo", base="main")]
+        run = dict(id=101, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
+                   status="pending", conclusion=None, display_title="Manual", pull_requests=[pr])
+        old = dict(run, id=100, status="queued", head_sha="obsolete", pull_requests=[])
+        self.services.runs = [run, old, dict(old, id=99, head_sha="shared"),
+                              dict(old, id=98, head_branch="other"), dict(old, id=102),
+                              dict(old, id=97, head_repository={"full_name": "other/repo"})]
+        self.services.checks = [{"name": "Fork Check", "status": "queued"},
+                                {"name": "Server tests", "status": "in_progress"}]
+        with patch.object(bridge, "REPOSITORIES", {T3CODE: {"branch": "main", "events": {"t3forklinux": config}}}):
+            self.turn()
+            self.assertEqual(self.services.cancelled_runs, [])
+            self.services.checks[1]["status"] = "completed"
+            self.turn()
+            self.assertEqual(self.services.cancelled_runs, [("actions/runs/100/force-cancel", {"method": "POST"})])
+            self.assertEqual(self.running(), [])
+
     def test_t3_pending_replacement_wins_over_cancelled_run_without_relabeling(self):
         self.t3_run(code="abort", description="Job queue is maxed out")
         run = dict(id=101, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
