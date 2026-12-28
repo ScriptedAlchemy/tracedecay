@@ -28,6 +28,8 @@ WORKSPACES = ROOT / "workspaces"
 WORKSPACE_CACHE_SIZE = 12
 MAX_AGE = 7 * 86400
 MIN_FREE = 20 * 2**30
+# Evict well before MIN_FREE. xyOps sends no job to a Mac below that, so no job could clean it up.
+TRIM_BELOW = 40 * 2**30
 MAX_PACK = 256 * 2**20
 MAX_KNOWN = 15000  # The list of known objects must fit in a 1 MiB log tail.
 KEPT_SNAPSHOTS = 20
@@ -36,6 +38,7 @@ MACBOOK_IP = "100.92.175.123"
 # On a Mac with this account, jobs run as it and cannot read the owner's keys and logins.
 JOB_ACCOUNT = "xyops-ci"
 SWITCH_ACCOUNT = "/usr/local/libexec/xyops-mac-fleet"
+ADMIT = "/usr/local/bin/ci-admit"  # ci-admit.py, on ubuntu-main only
 SETUP_FILE = ".fleet-setup"
 JS_SETUPS = {
     "pnpm-lock.yaml": "pnpm install --frozen-lockfile",
@@ -146,8 +149,8 @@ def discard(path):
         shutil.rmtree(path)
 
 
-def low_space():
-    return shutil.disk_usage(WORKSPACES).free < MIN_FREE
+def low_space(minimum):
+    return shutil.disk_usage(WORKSPACES).free < minimum
 
 
 @contextlib.contextmanager
@@ -171,7 +174,7 @@ def workspace(repo, clean):
             if lease and old == slot:
                 continue
             expired = time.time() - old.stat().st_mtime > MAX_AGE
-            if expired or low_space() or remaining > keep:
+            if expired or low_space(TRIM_BELOW) or remaining > keep:
                 idle = lock(old / "lock", wait=False)
                 if idle:
                     # WSL1 cannot rename a directory with an open lease file.
@@ -194,7 +197,7 @@ def workspace(repo, clean):
                 for old in retired.iterdir():
                     with contextlib.suppress(OSError):
                         discard(old)
-        if low_space():
+        if low_space(MIN_FREE):
             raise WorkerError(f"worker has less than {MIN_FREE // 2**30} GiB free")
         os.utime(slot)
         if clean:
@@ -502,6 +505,8 @@ def setup(manifest, stamp, src, cwd, env):
 def execute():
     manifest, system, arch, host = load_manifest()
     os.umask(0o077)
+    if os.path.exists(ADMIT):
+        subprocess.run([ADMIT], check=False)
     with workspace(manifest["repo"], manifest["clean"]) as slot, temporary_folder(slot) as job_dir:
         src = slot / "src"
         home = slot / "home"

@@ -67,6 +67,7 @@ class FleetTests(TestCase):
         self.installs.touch()
         for name, value in {
             "ROOT": self.root / "fleet", "WORKSPACES": self.root / "fleet" / "workspaces", "MIN_FREE": 0,
+            "TRIM_BELOW": 0,
             "toolchain": lambda *_: None,
             "JS_SETUPS": {"pnpm-lock.yaml": f"echo run >> {self.installs}; test ! -e fail && "
                                             "mkdir -p node_modules && cp pnpm-lock.yaml node_modules/lock"},
@@ -193,6 +194,13 @@ class FleetTests(TestCase):
                         self.assertFalse(idle.exists())
                         self.assertTrue(active.exists())
                     cleanup.assert_called_once()
+
+    def test_idle_workspaces_go_before_the_disk_is_too_full_for_new_jobs(self):
+        with worker.workspace("old", False) as old:
+            pass
+        with patch.object(worker, "TRIM_BELOW", float("inf")), worker.workspace("new", False) as new:
+            self.assertEqual(list(worker.WORKSPACES.iterdir()), [new])
+        self.assertFalse(old.exists())
 
     def test_a_workspace_that_cannot_be_evicted_does_not_fail_the_job(self):
         with patch.object(worker, "WORKSPACE_CACHE_SIZE", 1):

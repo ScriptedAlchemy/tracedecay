@@ -147,6 +147,19 @@ usage alone admitted 14 to 18 heavy jobs at once. Steps then took two to six
 times as long, and 18 of 20 runs failed, mostly on test timeouts. New jobs
 wait while the value is 20 or more.
 
+xyOps takes one sample a minute, so a good sample admits every waiting job.
+Install [ci-admit.py](ci-admit.py) on ubuntu-main to read the load again as
+each job starts:
+
+```sh
+sudo install -o root -g root -m 755 ci-admit.py /usr/local/bin/ci-admit
+```
+
+The TraceDecay events and `fleetrun` call it first. It starts one job at a time,
+ten seconds apart, while the last ten seconds of pressure are below 20. A
+job that has waited five minutes starts anyway. The wait counts toward its
+time limit. T3 Code's own events do not call it.
+
 | Event | Available host GiB | Worker headroom GiB |
 | --- | ---: | ---: |
 | `t3forklinux` | 56 | 48 |
@@ -276,9 +289,9 @@ Local commands on K3XJYYYX7H still exclude headless browsers. Use
 `--on ubuntu-main` for local browser tests. The isolated Mac CI launcher has
 its own browser cache. Windows and the Mac Studio take no fleet jobs.
 
-**MINI.** Fleet uses MINI only when you name it. On 2026-12-27 package
-downloads inside WSL1 ran at 3 to 50 KB/s, one install took over 13 minutes,
-and 2 of 49 jobs passed. `--on mini-linux` uses Ubuntu on WSL1 under a dedicated
+**MINI.** Fleet uses MINI only when you name it. On 2026-12-27 one
+package install inside WSL1 took over 13 minutes and 2 of 49 jobs passed. The
+cause is not known. `--on mini-linux` uses Ubuntu on WSL1 under a dedicated
 nonadministrator Windows account. The Linux user is `builder`. Windows
 drive mounts and interop are disabled. WSL1 shares the Windows kernel.
 Keep this worker out of the Linux PR group and send only trusted local
@@ -310,8 +323,8 @@ one job at a time each. Every run resets tracked and untracked files and keeps
 ignored ones such as `node_modules`. If a reused workspace may be the problem, use
 `--clean`. The worker can create extra workspaces when all are busy. As new
 jobs arrive, it removes idle workspaces to bring the cache back to 12. It also
-drops workspaces idle for seven days and frees more space if less than 20 GiB
-is available. It never evicts a running job. Idle directories move out of
+drops workspaces idle for seven days, and every idle one if less than 40 GiB is
+available. It refuses a job below 20 GiB. It never evicts a running job. Idle directories move out of
 the cache under lock. One worker deletes them after releasing the lock,
 so other jobs can start during cleanup.
 
