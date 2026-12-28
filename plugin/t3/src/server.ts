@@ -36,7 +36,6 @@ import { decisionCuration, decisionCurationReader, decisionFeedbackStorage } fro
 import { decisionSearch } from './decisionSearch.ts';
 import { interruptedScanGap, maxRefusals, readThread, type MessageScan, type ThreadHistory } from './evidence.ts';
 import { ProviderChoice } from './generationModel.ts';
-import type { HostReads, SelectedQuery } from './hostReads.ts';
 import { Decision, decisions } from './impact.ts';
 import { issueWork, openPullRequestWork } from './threadWork.ts';
 import { impact, inspectBoat, knowledge } from './impactHost.ts';
@@ -54,7 +53,7 @@ import {
   askedSince, currentOutsideWindow, isUnattended, lookAgain, parentHolds, partialPosition, resumedWindow,
   revisionSequence, rowsHoldThrough, savedStart, threadCurrent, type SavedRow, type Scan,
 } from './core/scanRules.ts';
-import { activeWorkspace } from './workspaceScope.ts';
+import { registeredWorkspace, activeWorkspace } from './workspaceScope.ts';
 
 const PREFIX = 'thread/';
 const CHECKPOINT_KEY = 'checkpoint';
@@ -917,11 +916,7 @@ const harborReader = implementFeatureOperation(openPullRequests, Effect.fn('Trac
 const decodeSurvey = Schema.decodeUnknownEffect(Survey);
 const unavailableMap = () => new FeatureProjectStorageError({ reason: 'unavailable' });
 type ProjectScope = { readonly environmentId: string; readonly projectId: string };
-// The pinned SDK predates these members, and a host without them leaves them out.
-type ProjectInvocation = typeof FeatureServiceInvocation.Service & HostReads & {
-  readonly readProjectRepositories?: Effect.Effect<typeof projectRepositories.output.Type.repositories, FeatureServiceError>;
-  readonly queryProjectRepository?: SelectedQuery;
-};
+type ProjectInvocation = typeof FeatureServiceInvocation.Service;
 
 function projectSelection({ scope, readProjectRepositories, queryProjectRepository }: ProjectInvocation) {
   if (scope.type === 'project' && Effect.isEffect(readProjectRepositories) && typeof queryProjectRepository === 'function')
@@ -929,13 +924,16 @@ function projectSelection({ scope, readProjectRepositories, queryProjectReposito
 }
 
 const readRepositories = (selection: NonNullable<ReturnType<typeof projectSelection>>) =>
-  selection.readProjectRepositories.pipe(Effect.map(rows => rows.map(({ id, name }) => ({
-    id, name: /[/\\]/.test(name) ? 'Repository' : name.slice(0, 96).replace(/[\u0000-\u001f\ud800-\udfff]/gu, ' '),
-  }))));
+  selection.readProjectRepositories.pipe(Effect.map(rows => ({
+    partial: !!rows.incomplete || rows.some(row => row.checkoutUnavailable),
+    repositories: rows.filter(row => !row.checkoutUnavailable).map(({ id, name }) => ({
+      id, name: /[/\\]/.test(name) ? 'Repository' : name.slice(0, 96).replace(/[\u0000-\u001f\ud800-\udfff]/gu, ' '),
+    })),
+  })));
 const listProjectRepositories = implementFeatureOperation(projectRepositories, Effect.fn('TraceDecay.projectRepositories')(function* () {
   const selection = projectSelection(yield* FeatureServiceInvocation);
   if (!selection) return yield* unavailableMap();
-  return { repositories: yield* readRepositories(selection).pipe(Effect.mapError(unavailableMap)) };
+  return yield* readRepositories(selection).pipe(Effect.mapError(unavailableMap));
 }));
 
 type MemberSelection = { readonly repository?: string; readonly submodule?: readonly string[]; readonly worktree?: string };
@@ -943,10 +941,11 @@ const listProjectMembers = implementFeatureOperation(projectMembers, Effect.fn('
   const invocation = yield* FeatureServiceInvocation;
   const { scope } = invocation;
   if (scope.type !== 'project') return yield* unavailableMap();
-  // A host that cannot select a repository still reads the project's own submodules.
   const selection = projectSelection(invocation);
-  const repositories = selection ? yield* readRepositories(selection).pipe(Effect.mapError(unavailableMap)) : [];
-  return yield* listMembers(scope, repositories, (selected, input) => queryProjectEngine(invocation, selected, input));
+  if (!selection) return yield* unavailableMap();
+  const { repositories, partial } = yield* readRepositories(selection).pipe(Effect.mapError(unavailableMap));
+  return yield* listMembers(scope, repositories, (selected, input) => queryProjectEngine(invocation, selected, input),
+    invocation.readProjectFolder, partial);
 }));
 
 const listWorktrees = implementFeatureOperation(projectWorktrees, Effect.fn('TraceDecay.projectWorktrees')(function* () {
@@ -979,7 +978,7 @@ const placedProject = (invocation: ProjectInvocation, selected: MemberSelection,
   readPlaced(invocation.scope as ProjectScope, selected.repository === undefined && !selected.submodule && !selected.worktree ? 'project' : 'repository',
     { ...survey, environmentId: invocation.scope.environmentId }, input => queryProjectEngine(invocation, selected, input as { readonly [key: string]: typeof PluginOperationJson.Type }),
     (projectSelection(invocation)?.readProjectRepositories ?? Effect.succeed([])).pipe(Effect.map(rows =>
-      rows.filter(({ id }) => id !== selected.repository || selected.submodule).map(({ id }) => input =>
+      rows.filter(({ id, checkoutUnavailable }) => !checkoutUnavailable && (id !== selected.repository || selected.submodule)).map(({ id }) => input =>
         queryProjectEngine(invocation, { repository: id }, input as { readonly [key: string]: typeof PluginOperationJson.Type })))));
 const readSurvey = Effect.fn(function* (value: unknown) {
   if (isQueryFailure(value)) return yield* Effect.fail(value);
@@ -1021,7 +1020,7 @@ const checkoutMap = implementFeatureOperation(threadSurvey, Effect.fn('TraceDeca
     input => queryProjectWorker('project', 'engine', input, repository),
     Effect.gen(function* () {
       const evidence = yield* FeatureEvidence;
-      const workspace = yield* (evidence.readWorkspaceWithRepositories ?? evidence.readWorkspace);
+      const workspace = yield* registeredWorkspace(evidence);
       if (!activeWorkspace(workspace, scope) || !workspace.repositories) return yield* unavailableMap();
       return workspace.repositories.filter(({ id }) => id !== repository)
         .map(({ id }) => (input: typeof PluginOperationJson.Type) => queryProjectWorker('project', 'engine', input, id));

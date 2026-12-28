@@ -79,8 +79,6 @@ function savePanelState(panel: string, state: PanelState) {
 }
 
 type Passage = ReturnType<typeof passage>;
-// Newer hosts give the panels and pages of one release a shared identity. The pinned SDK predates it.
-type Presented = { readonly presentation?: object | undefined };
 
 /** The scene that this surface shows, and a key that ends its visit when the host replaces the identity. */
 function useScene(presentation: object | undefined, own?: object) {
@@ -572,7 +570,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
   </div>;
 }
 
-export function Panel(props: WorkspacePanelProps & Presented) {
+export function Panel(props: WorkspacePanelProps) {
   const { environmentId, projectId } = props.scope;
   const { bridge, session } = useScene(props.presentation);
   return <ProjectNavigation key={JSON.stringify([environmentId, projectId, props.scope.threadId, session])}
@@ -582,8 +580,7 @@ export function Panel(props: WorkspacePanelProps & Presented) {
 }
 
 // A host identity can recover only the cleared renderer, the anonymous coast and where the walker stood.
-// An older host remounts this page for each project, and its page identity carries the same things.
-export function ProjectPage({ pageInstance, presentation, scope: { environmentId, projectId, threadId }, resultKey, actions, projectNavigation }: PluginPageProps & Presented) {
+export function ProjectPage({ pageInstance, presentation, scope: { environmentId, projectId, threadId }, resultKey, actions, projectNavigation }: PluginPageProps) {
   const { bridge, session } = useScene(presentation, pageInstance);
   if (!environmentId || !projectId) return <p role="status">Select a project to see its agents.</p>;
   return <ProjectNavigation key={JSON.stringify([environmentId, session])}

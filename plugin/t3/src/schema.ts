@@ -235,6 +235,7 @@ export const projectRepositories = defineFeatureOperation({
   output: Schema.Struct({
     repositories: Schema.Array(Schema.Struct({ id: projectRepositoryId, name: Schema.String.check(Schema.isMaxLength(96)) }))
       .check(Schema.isMaxLength(129)),
+    partial: Schema.Boolean,
   }),
   error: FeatureProjectStorageError,
 });

@@ -1,8 +1,10 @@
+import type { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
+import { codePath } from './core/path.ts';
 import { Members } from './core/survey.ts';
 import type { ProjectMember } from './schema.ts';
 
@@ -27,10 +29,11 @@ const maxReadings = 1024;
  */
 export const listMembers = Effect.fn('TraceDecay.listMembers')(function* (
   scope: { readonly environmentId: string; readonly projectId: string }, repositories: readonly Repository[], query: Query,
+  readFolder?: FeatureServiceInvocation['Service']['readProjectFolder'], incomplete = false,
 ) {
   const { environmentId, projectId } = scope;
   const started = yield* Clock.currentTimeMillis;
-  let partial = false;
+  let partial = incomplete;
   const read = Effect.fn('TraceDecay.readMembers')(function* (selection: Selection, checkout: string) {
     const key = JSON.stringify([environmentId, projectId, selection, checkout]);
     const now = yield* Clock.currentTimeMillis;
@@ -51,11 +54,20 @@ export const listMembers = Effect.fn('TraceDecay.listMembers')(function* (
     return answer.value;
   });
 
-  // What stands in the project's folder can change at any time, so it is always read again.
-  const home = Option.getOrUndefined(yield* query({}, { members: { environmentId } }).pipe(Effect.flatMap(decode), Effect.option));
-  // T3 refuses to read a project folder that is not a checkout itself. The
-  // repositories it lists there are still open, without a path to an entrance.
-  if (!home) {
+  // Preserve this boundary during upstream syncs. Only T3 knows which nested
+  // repositories belong to other projects. A plain folder needs no root worker.
+  const folder = readFolder && Option.getOrUndefined(yield* Effect.option(readFolder));
+  const home = folder ? undefined : Option.getOrUndefined(yield* query({}, { members: { environmentId } })
+    .pipe(Effect.flatMap(decode), Effect.option));
+  const entrances = new Map<string, string>();
+  if (folder) {
+    partial ||= folder.partial || folder.truncated;
+    const offered = new Set(repositories.map(row => row.id));
+    for (const { path, repositoryId } of folder.repositories) {
+      if (offered.has(repositoryId) && Schema.is(codePath)(path)) entrances.set(repositoryId, path);
+      else partial = true;
+    }
+  } else if (!home) {
     if (!repositories.length) return yield* new FeatureProjectStorageError({ reason: 'unavailable' });
     partial = true;
   }
@@ -67,7 +79,8 @@ export const listMembers = Effect.fn('TraceDecay.listMembers')(function* (
     // The project's own checkout is the town itself.
     if (!listing?.key) continue;
     const { key } = listing;
-    listed.set(key, { key, name, repository: id, generation: id, checkoutId: listing.checkoutId });
+    const path = entrances.get(id);
+    listed.set(key, { key, name, repository: id, generation: id, checkoutId: listing.checkoutId, ...(path && { path }) });
     containers.push({ key, selection: { repository: id }, listing });
   }
   const members = new Map<string, Member>();

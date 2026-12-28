@@ -1,10 +1,11 @@
 import { isAbsolute, resolve } from 'node:path';
-import { PluginOperationScope, PLUGIN_OPERATION_MAX_BYTES } from '@t3tools/contracts';
-import { FeatureEvidence, FeatureEvidenceError, type FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
+import { type PluginOperationScope, PLUGIN_OPERATION_MAX_BYTES } from '@t3tools/contracts';
+import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import { activeWorkspace, registeredWorkspace, repositoryRoot } from '../workspaceScope.ts';
 import { readEdits, stale } from './evidence.ts';
 import { type ChangedLine, type Postimage } from './patch.ts';
 import {
@@ -14,10 +15,6 @@ import {
 
 const decodeWorker = Schema.decodeUnknownResult(WorkerResult, { onExcessProperty: 'error' });
 const decodeInput = Schema.decodeUnknownResult(CodeLineageInput, { onExcessProperty: 'error' });
-const sameScope = Schema.toEquivalence(PluginOperationScope);
-const active = (workspace: FeatureEvidenceWorkspace, scope: PluginOperationScope) =>
-  sameScope(workspace.scope, scope) && workspace.cwd === (workspace.worktreePath ?? workspace.workspaceRoot) &&
-  !workspace.projectArchived && !workspace.projectDeleted && !workspace.threadArchived && !workspace.threadDeleted;
 const unavailable = () => new FeatureEvidenceError({ reason: 'unavailable' });
 const historyGaps = new Set<LineageGap>([
   'history-limit', 'record-limit', 'record-unavailable', 'invalid-edit', 'execution-unverified',
@@ -25,12 +22,6 @@ const historyGaps = new Set<LineageGap>([
 ]);
 
 type QueryWorker = NonNullable<FeatureInvocation['Service']['queryProjectWorker']>;
-
-function repositoryRoot(workspace: FeatureEvidenceWorkspace, repository?: string) {
-  if (repository === undefined) return workspace.cwd;
-  const matches = workspace.repositories?.filter(folder => folder.id === repository);
-  return matches?.length === 1 ? matches[0]?.root : undefined;
-}
 
 function symbolChange(symbol: LineageSymbol, span: ChangedLine) {
   if (span.line < symbol.startLine || span.line > symbol.endLine) return;
@@ -53,10 +44,10 @@ export const queryCodeLineage = Effect.fn('TraceDecay.queryCodeLineage')(functio
   if (!queryProjectWorker) return yield* unavailable();
   if (Result.isFailure(decodeInput(input))) return yield* new FeatureEvidenceError({ reason: 'invalid-input' });
   const readWorkspace = input.repository === undefined ? source.readWorkspace :
-    source.readWorkspaceWithRepositories ?? source.readWorkspace;
+    registeredWorkspace(source);
   const before = yield* readWorkspace;
   const root = repositoryRoot(before, input.repository);
-  if (!active(before, scope) || !isAbsolute(before.cwd) || root === undefined || !isAbsolute(root))
+  if (!activeWorkspace(before, scope) || !isAbsolute(before.cwd) || root === undefined || !isAbsolute(root))
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   const gaps = new Set<LineageGap>();
   const history = yield* readEdits(source, before, root, input.filePath, gaps)
@@ -110,8 +101,7 @@ export const queryCodeLineage = Effect.fn('TraceDecay.queryCodeLineage')(functio
     return yield* unavailable();
   }
   const after = yield* readWorkspace;
-  if (!active(after, scope) || after.revision !== before.revision || after.workspaceRoot !== before.workspaceRoot ||
-      after.worktreePath !== before.worktreePath || after.branch !== before.branch || repositoryRoot(after, repository) !== root)
+  if (!activeWorkspace(after, scope, before) || after.revision !== before.revision || after.branch !== before.branch || repositoryRoot(after, repository) !== root)
     return yield* stale();
 
   const symbols = [...(verified?.symbols ?? [])];

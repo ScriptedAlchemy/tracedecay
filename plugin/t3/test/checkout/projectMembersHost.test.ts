@@ -178,7 +178,7 @@ if (!process.env.TD_MEMBERS_RESTART) test.skipIf(!process.env.T3_ROOT)('T3 opens
     await host.run(host.createProject, host.infrastructure);
     await host.run(Effect.gen(function* () {
       const { members } = yield* invoke('project-members', {});
-      assert.deepEqual(members.map((row: Member) => row.name).sort(), ['api', 'web']);
+      assert.deepEqual(members.map((row: Member) => [row.name, row.path]).sort(), [['api', 'api'], ['web', 'web']]);
       const claims: [string, LandClaim][] = [];
       for (const { repository, checkoutId } of members) {
         const map = yield* invoke('project-map', { directory: 'src', offset: 0, branches: false, repository });

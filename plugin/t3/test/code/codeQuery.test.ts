@@ -69,7 +69,7 @@ async function fixture(t: TestContext) {
   const invoke = (input: unknown, queryProjectWorker?: Worker, readWorkspace: Evidence['readWorkspace'] = Effect.succeed(workspace)) =>
     Effect.runPromise(codeQuery.handle(decode(input)).pipe(
       Effect.provideService(FeatureInvocation, double<Invocation>({ scope, ...(queryProjectWorker && { queryProjectWorker }) })),
-      Effect.provideService(FeatureEvidence, double<Evidence>({ readWorkspace })),
+      Effect.provideService(FeatureEvidence, double<Evidence>({ readWorkspace, readWorkspaceWithRepositories: readWorkspace })),
     // The handler's optional host services are not under test.
     ) as Effect.Effect<ProjectCodeAnswer, unknown>);
   const read = (input: unknown) => invoke(input, (worker, resource, request) => {
@@ -170,6 +170,8 @@ test('only an advertised repository ID reaches the host envelope and it must rem
     return { ...good, checkoutPath: repository.root } as Json;
   });
   await assert.rejects(invoke({ ...input, repository: '/secondary' }, query, binding),
+    { _tag: 'FeatureDomainReadError', reason: 'unavailable' });
+  await assert.rejects(invoke(input, query, Effect.succeed({ ...workspace, repositories: [repository, repository] })),
     { _tag: 'FeatureDomainReadError', reason: 'unavailable' });
   assert.equal((await invoke(input, query, binding)).checkoutPath, repository.root);
   await assert.rejects(invoke(input, query, binding), { _tag: 'FeatureEvidenceError', reason: 'stale' });

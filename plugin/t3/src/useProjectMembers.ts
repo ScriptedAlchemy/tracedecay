@@ -5,8 +5,7 @@ import { identity, projectMembers, type ProjectMember } from './schema.ts';
 
 type Member = typeof ProjectMember.Type;
 type Reader = NonNullable<PluginProjectNavigation['readProject']>;
-// Newer hosts name each project incarnation. The pinned SDK predates that field.
-export type Destination = PluginProjectDestination & { readonly generation?: string };
+export type Destination = PluginProjectDestination;
 export type ProjectMembers = {
   /** The project incarnation these were read from. */
   readonly generation?: string;
