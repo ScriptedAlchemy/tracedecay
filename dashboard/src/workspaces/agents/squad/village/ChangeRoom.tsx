@@ -93,6 +93,7 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
 
   // Read once, then ask only whether that answer still holds. A new answer never replaces lines being read.
   useLayoutEffect(() => {
+    const doc = heading.current!.ownerDocument;
     const controller = new AbortController();
     const { signal } = controller;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -166,7 +167,7 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
       if (signal.aborted) return;
       // An answer asked for before the page was shown again does not count.
       if (again) return void check();
-      if (document.hidden) veil(true);
+      if (doc.hidden) veil(true);
       else if (confirmed) veil(false);
       schedule();
     }
@@ -182,10 +183,10 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
     }
     function schedule() {
       clearTimeout(timer);
-      if (!signal.aborted && shown) timer = setTimeout(() => void check(), document.hidden ? hiddenRecheckEvery : recheckEvery);
+      if (!signal.aborted && shown) timer = setTimeout(() => void check(), doc.hidden ? hiddenRecheckEvery : recheckEvery);
     }
     function seen() {
-      if (document.hidden) {
+      if (doc.hidden) {
         veil(true);
         schedule();
       } else if (shown || running) {
@@ -193,12 +194,12 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
         void check();
       }
     }
-    document.addEventListener('visibilitychange', seen);
+    doc.addEventListener('visibilitychange', seen);
     void check();
     return () => {
       controller.abort();
       clearTimeout(timer);
-      document.removeEventListener('visibilitychange', seen);
+      doc.removeEventListener('visibilitychange', seen);
     };
   }, [read, path, checkoutId, head, against, attempt]);
 
@@ -210,6 +211,7 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
   // A check can start failing while its commit stays the same, so read the reports again while they are shown.
   useEffect(() => {
     if (!change || !witness) return;
+    const doc = heading.current!.ownerDocument;
     const controller = new AbortController();
     const { signal } = controller;
     const holds = checkedCommits(change);
@@ -234,7 +236,7 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
       async function sync() {
         clearTimeout(timer);
         const reads = latest.current?.readChecks;
-        if (!reads) return;
+        if (!reads || doc.hidden) return;
         if (running) {
           again = true;
           return;
@@ -249,25 +251,25 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
         // An answer asked for before the page was shown again does not count.
         if (again) return void sync();
         place(item, () => row);
-        if (!document.hidden) timer = setTimeout(() => void sync(), checksEvery);
+        if (!doc.hidden) timer = setTimeout(() => void sync(), checksEvery);
       }
       return { item, sync, stop: () => clearTimeout(timer) };
     });
     // The last answer may be old by the time the page is shown again.
     const shown = () => {
-      if (document.hidden || !latest.current?.readChecks) return;
+      if (doc.hidden || !latest.current?.readChecks) return;
       for (const { item, sync } of loops) {
         place(item, old => ({ ...old, reading: true }));
         void sync();
       }
     };
     setPulls(witness.pulls.map(item => ({ item, report: undefined, ...(readChecks && { reading: true }) })));
-    document.addEventListener('visibilitychange', shown);
+    doc.addEventListener('visibilitychange', shown);
     for (const { sync } of loops) void sync();
     return () => {
       controller.abort();
       for (const { stop } of loops) stop();
-      document.removeEventListener('visibilitychange', shown);
+      doc.removeEventListener('visibilitychange', shown);
     };
   }, [revision, linked, !readChecks]);
   const recorded = witness?.attempts.length ?? 0;
@@ -301,9 +303,10 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
 
   // A hidden element loses focus. Give it back with the lines.
   useLayoutEffect(() => {
-    const held = veiled && document.activeElement;
-    if (!(held instanceof HTMLElement) || !body.current?.contains(held)) return;
-    return () => { if (held.isConnected && document.activeElement === document.body) held.focus({ preventScroll: true }); };
+    const doc = heading.current!.ownerDocument;
+    const held = veiled && doc.activeElement;
+    if (!doc.defaultView || !(held instanceof doc.defaultView.HTMLElement) || !body.current?.contains(held)) return;
+    return () => { if (held.isConnected && doc.activeElement === doc.body) held.focus({ preventScroll: true }); };
   }, [veiled]);
 
   const here = (row = chosen): ChangeView => ({ focus: row && { name: row.name, owner: row.owner }, against, side, hunk, revision });

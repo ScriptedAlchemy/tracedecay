@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -348,6 +349,40 @@ it('shares a read that is still running when the page is shown again and again',
   await turnPage(false);
   await settle();
   expect([calls, standing('Verified by a check')]).toEqual([3, 'unknown']);
+});
+
+it('veils a change in a portal until its own document confirms access again', async () => {
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const doc = frame.contentDocument!;
+  const hidden = vi.spyOn(doc, 'hidden', 'get').mockReturnValue(false);
+  const page = within(doc.body);
+  let denied = false;
+  const read = reader(query => denied ? { state: 'unavailable' } : query.known ? unchanged : change);
+  const world = render(createPortal(view(read, vi.fn()), doc.body));
+  try {
+    fireEvent.click(page.getByRole('button', { name: 'Enter building' }));
+    await until(() => page.queryByRole('button', { name: 'See what changed' }));
+    fireEvent.click(page.getByRole('button', { name: 'See what changed' }));
+    await settle();
+    const lines = page.getByText(/secretAfter/);
+    await turnPage(true);
+    expect(frame.contentWindow!.getComputedStyle(lines).visibility).toBe('visible');
+    const visibility = async (value: boolean) => {
+      hidden.mockReturnValue(value);
+      await act(async () => { doc.dispatchEvent(new Event('visibilitychange')); });
+    };
+    await visibility(true);
+    expect(frame.contentWindow!.getComputedStyle(lines).visibility).toBe('hidden');
+    denied = true;
+    await visibility(false);
+    expect(page.queryByText(/secretAfter/)).toBeNull();
+    world.unmount();
+    const calls = read.mock.calls.length;
+    await visibility(false);
+    expect(read).toHaveBeenCalledTimes(calls);
+  } finally {
+    frame.remove();
+  }
 });
 
 it('shows no line on a page shown again until access is confirmed', async () => {

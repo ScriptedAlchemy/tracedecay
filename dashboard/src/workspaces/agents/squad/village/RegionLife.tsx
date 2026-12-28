@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { navigationNotice, actorLabel, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type ProjectTravel, type RepositoryEntry, type RepositorySurvey,
   type Squad, type TravelPlace } from '../model.ts';
 import { gateAddress, type DistrictSite } from './coastalDistrict.ts';
@@ -51,7 +51,7 @@ export type RegionLife = ReturnType<typeof useRegionLife>;
  * Hidden agents are still read, because a denied read is what withdraws a project's streets.
  */
 export function useRegionLife(read: Reader | undefined, region: Pick<ReturnType<typeof useRegionWalk>, 'directories' | 'withdraw'>,
-  shown: boolean) {
+  shown: boolean, town: RefObject<HTMLElement | null>) {
   const { directories } = region;
   const neighbors = useMemo(() => {
     const found = new Map<string, Neighbor>();
@@ -80,7 +80,8 @@ export function useRegionLife(read: Reader | undefined, region: Pick<ReturnType<
     // Nothing about a project outlives its streets or the reader that disclosed it.
     const kept = held.read === read ? [...rosters.current].filter(([key]) => near.has(key)) : [];
     if (kept.length !== rosters.current.size || held.read !== read) publish(new Map(kept));
-    if (!read || !places.length) return;
+    if (!read || !places.length || !town.current) return;
+    const doc = town.current.ownerDocument;
     const controller = new AbortController();
     const { signal } = controller;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -93,7 +94,7 @@ export function useRegionLife(read: Reader | undefined, region: Pick<ReturnType<
     }
     async function next() {
       clearTimeout(timer);
-      if (busy || signal.aborted || document.hidden) return;
+      if (busy || signal.aborted || doc.hidden) return;
       const [id, key] = places.reduce((a, b) => (at.get(b[1]) ?? 0) < (at.get(a[1]) ?? 0) ? b : a);
       const wait = (at.get(key) ?? 0) - Date.now();
       if (wait > 0) {
@@ -116,14 +117,14 @@ export function useRegionLife(read: Reader | undefined, region: Pick<ReturnType<
       void next();
     }
     const resume = () => void next();
-    document.addEventListener('visibilitychange', resume);
+    doc.addEventListener('visibilitychange', resume);
     void next();
     return () => {
       controller.abort();
       clearTimeout(timer);
-      document.removeEventListener('visibilitychange', resume);
+      doc.removeEventListener('visibilitychange', resume);
     };
-  }, [read, visited]);
+  }, [read, visited, town]);
 
   return useMemo(() => {
     const posts: ResidentPost[] = [];
