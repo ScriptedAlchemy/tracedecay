@@ -295,12 +295,15 @@ testInstalled('fact search keeps healthy evidence and unreadable settings keep r
   const db = database(host);
   await host.run(Effect.gen(function* () {
     const { scope } = host;
+    yield* host.request('open-damaged-store', 'Start');
     const write = (yield* agents(host))(scope.threadId);
     const first = yield* write('fact-save', { kind: 'note', statement, memoryRevision: 0 }, 'save');
+    assert.ok(first.value, JSON.stringify(first));
     const old = first.value.id;
     const replacement = yield* write('fact-supersede', {
       id: old, kind: 'note', statement: edited, memoryRevision: 1,
     }, 'replace');
+    assert.ok(replacement.value, JSON.stringify(replacement));
     const current = replacement.value.id;
     yield* panel(host, scope)(setRecall, { recall: true, memoryRevision: 2 }, 'opt-in');
     const deliver = deliverer(host);

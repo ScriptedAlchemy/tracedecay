@@ -319,7 +319,7 @@ const settlementJob = (current: State, key: string | undefined) =>
 
 export const decisionReviewReceiptStorage = {
   declaration: decisionReviewReceiptCollection,
-  schema: ReviewReceipt.annotate({ parseOptions: { onExcessProperty: 'error' } }),
+  schema: ReviewReceipt,
   migrations: [],
 } satisfies FeatureProjectCollectionImplementation;
 

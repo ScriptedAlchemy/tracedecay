@@ -34,7 +34,7 @@ function active(workspace: FeatureEvidenceWorkspace, scope: PluginOperationScope
 
 export const decisionFeedbackStorage = {
   declaration: decisionFeedbackCollection,
-  schema: DecisionFeedback.annotate({ parseOptions: { onExcessProperty: 'error' } }), migrations: [],
+  schema: DecisionFeedback, migrations: [],
 };
 
 export const decisionCuration: FeatureDomainImplementation = {

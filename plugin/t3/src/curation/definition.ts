@@ -15,7 +15,7 @@ const command = Schema.Struct({
 const review = Schema.Struct({ ...binding, projectRevision: Schema.optionalKey(revision) });
 export const maxFeedbackRows = 4;
 
-export const DecisionFeedback = Schema.Struct({ ...binding, ...receipt.fields });
+export const DecisionFeedback = strictStruct({ ...binding, ...receipt.fields });
 export const decisionFeedbackCollection = {
   localId: 'decision-feedback', schemaVersion: 1, minimumReaderVersion: 1, migrations: [],
 } as const;

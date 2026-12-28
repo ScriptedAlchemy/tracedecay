@@ -22,7 +22,7 @@ import { readMessage } from '../messageRecord.ts';
 import { decisionCandidates, indexTerms, wordTerms } from '../recall/rank.ts';
 import { activeWorkspace, sameScope } from '../workspaceScope.ts';
 import {
-  editFact, FactId, FactRecord, type FactRefusal, factsCollection, factsDomain, forgetFact, MemoryItem, rateFact, restoreFact, saveFact, searchMemory,
+  editFact, FactId, FactRecord, type FactRefusal, factsCollection, factsDomain, forgetFact, ForgottenRecord, MemoryItem, rateFact, restoreFact, saveFact, searchMemory,
   SettingsRecord, settingsKey, supersedeFact, SupersededRecord, setRecall, VoteRecord,
 } from './definition.ts';
 
@@ -36,14 +36,12 @@ export const factSourceId = (id: string) => 'facts/' + id;
 
 export const factsStorage = {
   declaration: factsCollection,
-  schema: Schema.Union([FactRecord, SupersededRecord, VoteRecord, SettingsRecord, Schema.Record(Schema.String, Schema.Never)])
-    .annotate({ parseOptions: { onExcessProperty: 'error' } }),
+  schema: Schema.Union([FactRecord, SupersededRecord, VoteRecord, SettingsRecord, ForgottenRecord]),
   migrations: [],
 };
 
-const exact = { onExcessProperty: 'error' } as const;
-const decodeFact = Schema.decodeUnknownOption(FactRecord, exact);
-const decodeSuperseded = Schema.decodeUnknownOption(SupersededRecord, exact);
+const decodeFact = Schema.decodeUnknownOption(FactRecord);
+const decodeSuperseded = Schema.decodeUnknownOption(SupersededRecord);
 const validId = Schema.is(FactId);
 
 type Changes = FeatureProjectStorageWrite['changes'];
@@ -133,9 +131,9 @@ export type Fact = typeof FactRecord.Type & {
   readonly id: string; readonly supersededBy: string | null;
   readonly feedback: { helpful: number; unhelpful: number; irrelevant: number };
 };
-const decodeVote = Schema.decodeUnknownOption(VoteRecord, exact);
-const decodeSettings = Schema.decodeUnknownOption(SettingsRecord, exact);
-const validForgotten = Schema.is(Schema.Record(Schema.String, Schema.Never));
+const decodeVote = Schema.decodeUnknownOption(VoteRecord);
+const decodeSettings = Schema.decodeUnknownOption(SettingsRecord);
+const decodeForgotten = Schema.decodeUnknownOption(ForgottenRecord);
 const maxPages = 256;
 
 /** Automatic recall is off until someone turns it on, and stays off if the record cannot be read. */
@@ -185,7 +183,7 @@ export const loadFacts = Effect.fn('TraceDecay.loadFacts')(function* () {
     } else if (
       (key === settingsKey && Option.isSome(decodeSettings(value))) ||
       (kind === 'superseded' && factId && !rest.length && Option.isSome(decodeSuperseded(value))) ||
-      (kind === 'forgotten' && factId && !rest.length && validForgotten(value)) ||
+      (kind === 'forgotten' && factId && !rest.length && Option.isSome(decodeForgotten(value))) ||
       (kind === 'fact' && factId && !rest.length && Option.exists(decodeFact(value), fact => fact.revision <= revision))
     ) continue;
     records.set(key, undefined);
