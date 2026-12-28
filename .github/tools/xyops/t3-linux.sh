@@ -44,10 +44,11 @@ trap cleanup EXIT
 began=$SECONDS
 # Each step has its own shell, so its folder stays its own and its first error stops it.
 step() {
-  local n=$1 s=$SECONDS code=0; shift
-  set +e; (set -e; "$@") > "$W/temp/log.$n" 2>&1; code=$?; set -e
+  local n=$1 s=$SECONDS code=0 log; shift
+  log=$W/temp/log.${n//\//-} # A step may be named after a branch.
+  set +e; (set -e; "$@") > "$log" 2>&1; code=$?; set -e
   if [[ $code == 0 ]]; then echo "$((SECONDS - s)) s  $n"; return; fi
-  echo "FAILED after $((SECONDS - s)) s  $n"; tail -n 80 "$W/temp/log.$n"; exit 1
+  echo "FAILED after $((SECONDS - s)) s  $n"; tail -n 80 "$log"; exit 1
 }
 
 mirrors() { mirror tracedecay & local a=$!; mirror t3code & local b=$!; mirror t3-plugins & local c=$!; wait $a && wait $b && wait $c; }
