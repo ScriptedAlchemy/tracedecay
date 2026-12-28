@@ -35,7 +35,8 @@ if (phase === 'save') {
 
 await host.run(Effect.gen(function* () {
   const runtime = yield* host.Runtime.FeatureRuntime;
-  const [{ pluginId, releaseId, hostApiVersion, generation }] = runtime.catalog;
+  const [{ pluginId, releaseId, hostApiVersion, generation, available, startup }] = runtime.catalog;
+  assert.equal(available, true, 'The plugin did not start: ' + JSON.stringify({ startup }));
   const release = { pluginId, releaseId, hostApiVersion, generation };
   let requests = 0;
   const invoke = (operationId, input) => runtime.invoke({ ...release, operationId, operationVersion: '1',
@@ -63,7 +64,6 @@ await host.run(Effect.gen(function* () {
   const { selection, unavailable } = yield* host.Runtime.InstalledFeatures;
   assert.deepEqual(unavailable, []);
   assert.ok(selection.plugins[0].release.projectWorkers.every(worker => !worker.resources?.length));
-  assert.equal(runtime.catalog[0].available, true);
   const saved = JSON.parse(yield* Effect.promise(() => readFile(observed, 'utf8')));
   const current = yield* knowledge;
   assert.deepEqual(current.list.decisions.map(row => row.note), [note]);
