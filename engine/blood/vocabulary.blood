@@ -1,0 +1,192 @@
+namespace engine
+
+// Shared and lane-local vocabularies use the same append-only numbering.
+// A failed second growth can leave spare capacity but never a partial word.
+@repr(C)
+pub struct Lexicon {
+    text: u64
+    ends: u64
+    bytes: u64
+    count: u64
+    text_capacity: u64
+    capacity: u64
+}
+
+extern service LexicalMemory {
+    priv fn resize(address: u64, bytes: u64) -> u64 = "realloc";
+    priv fn release(address: u64) = "free";
+}
+
+priv const TEXT_LIMIT: u64 = 64 * 1024 * 1024
+priv const ID_LIMIT: u64 = 536870911
+
+priv fn next_capacity(current: u64, needed: u64, limit: u64) -> u64
+requires current <= limit && needed <= limit && limit <= ID_LIMIT
+ensures { n => n >= current && n >= needed && n <= limit }
+{
+    if needed <= current { return current }
+    std.num.min(limit, std.num.max(needed, std.num.max(8u64, current * 2)))
+}
+
+@derive(Copy)
+priv enum InternError { Full, Allocation }
+
+priv fn append_word(mut lex: Lexicon, word: [u8]) -> u32
+needs { LexicalMemory, std.Unsafe } fails { InternError }
+requires lex.bytes <= lex.text_capacity && lex.text_capacity <= TEXT_LIMIT
+requires lex.count <= lex.capacity && lex.capacity <= ID_LIMIT
+{
+    if lex.count == ID_LIMIT || word.len() > TEXT_LIMIT - lex.bytes { fail .Full }
+    let end = lex.bytes + word.len()
+    let bytes = next_capacity(lex.text_capacity, end, TEXT_LIMIT)
+    if bytes != lex.text_capacity {
+        let text = LexicalMemory.resize(lex.text, bytes)
+        if text == 0 { fail .Allocation }
+        lex.text = text
+        lex.text_capacity = bytes
+    }
+    let slots = next_capacity(lex.capacity, lex.count + 1, ID_LIMIT)
+    if slots != lex.capacity {
+        let ends = LexicalMemory.resize(lex.ends, slots * 4)
+        if ends == 0 { fail .Allocation }
+        lex.ends = ends
+        lex.capacity = slots
+    }
+    if word.len() != 0 {
+        let target = std.ffi.MutPtr.from_raw<u8>(lex.text)
+        for i in 0..word.len() { target.write_at(lex.bytes + i, word[i]) }
+    }
+    let id = lex.count
+    let offsets = std.ffi.MutPtr.from_raw<u32>(lex.ends)
+    offsets.write_at(id, end.to_u32())
+    lex.bytes = end
+    lex.count += 1
+    id.to_u32()
+}
+
+@export("td_intern_word")
+pub fn intern_word(mut lex: Lexicon, word: [u8]) -> u32 {
+    provide { std.Unsafe } {
+        provide { LexicalMemory } {
+            append_word(mut lex, word) catch {
+                InternError.Full => ID_LIMIT.to_u32(),
+                InternError.Allocation => std.u32.MAX,
+            }
+        }
+    }
+}
+
+@export("td_drop_lexicon")
+pub fn drop_lexicon(mut lex: Lexicon) {
+    provide { LexicalMemory } {
+        LexicalMemory.release(lex.text)
+        LexicalMemory.release(lex.ends)
+    }
+    lex = Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0 }
+}
+
+// Compare against the concatenated phrase without constructing a temporary
+// compact spelling for every identifier. Separators in the query are literal.
+priv fn compact_match(word: [u8], phrase: [u8]) -> u8 {
+    let pos = 0u64
+    for byte in word {
+        if byte == 95 || byte == 45 { continue }
+        if pos == phrase.len() { return 1 }
+        if byte != phrase[pos] { return 0 }
+        pos += 1
+    }
+    if pos == phrase.len() { 2 } else { 0 }
+}
+
+priv fn name_mark(word: [u8], phrase: [u8], ends: [u64], filter_only: bool) -> WordMark {
+    let mask = 0u8
+    let named = 0u64
+    let exact = false
+    let start = 0u64
+    for i in 0..ends.len() {
+        let part = phrase[start..ends[i]]
+        start = ends[i]
+        if part.len() != 0 && std.bytes.find(word, 0, word.len(), part) == word.len() { continue }
+        named += 1
+        if i < 8 { mask |= 1u8 << i.to_u8() }
+        if part.len() == word.len() { exact = true }
+    }
+    if filter_only { return WordMark { score: 0, parts: mask } }
+    if ends.len() == 1 {
+        let score = if exact { 4u8 } else if std.bytes.starts_with(word, phrase) { 3 }
+                    else if named != 0 { 2 } else { 0 }
+        return WordMark { score, parts: mask }
+    }
+    let compact = compact_match(word, phrase)
+    let score = if compact == 2 { 7u8 } else if named == ends.len() && exact { 6 }
+                else if compact == 1 { 5 } else if named == ends.len() { 4 }
+                else if exact { 3 } else if named > 0 { 2 } else { 0 }
+    WordMark { score, parts: mask }
+}
+
+@export("td_mark_vocabulary")
+pub fn mark_vocabulary(text: [u8], offsets: [u32], phrase: [u8], ends: [u64], filter_only: bool, mut marks: [WordMark]) -> u32 {
+    if marks.len() != offsets.len() { return 0 }
+    let start = 0u64
+    for end in ends {
+        if end < start || end > phrase.len() { return 0 }
+        start = end
+    }
+    if start != phrase.len() { return 0 }
+    start = 0
+    for i in 0..offsets.len() {
+        let end = offsets[i].to_u64()
+        if end < start || end > text.len() { return 0 }
+        marks[i] = name_mark(text[start..end], phrase, ends, filter_only)
+        start = end
+    }
+    if start == text.len() { 1 } else { 0 }
+}
+
+test "vocabulary growth never publishes a prefix of a refused name" {
+    let lex = Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0 }
+    for i in 0..33 {
+        assert intern_word(mut lex, [97u8, 98u8]) == i.to_u32()
+        assert lex.count == i + 1 && lex.bytes == 2 * (i + 1)
+    }
+    assert next_capacity(TEXT_LIMIT - 2, TEXT_LIMIT - 1, TEXT_LIMIT) == TEXT_LIMIT
+    drop_lexicon(mut lex)
+    assert lex.bytes == 0 && lex.count == 0 && lex.text == 0 && lex.ends == 0
+    let marks = [WordMark { score: 0, parts: 0 }; 1]
+    assert mark_vocabulary([97u8], [2u32], [97u8], [1u64], false, mut marks) == 0
+    assert mark_vocabulary([97u8], [1u32], [97u8], [1u64, 0u64], false, mut marks) == 0
+}
+
+@derive(Copy)
+priv struct CompactNames {}
+
+impl verify.Model<u64, u64> for CompactNames {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(1) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        if state < 64 { for symbol in 0..4 { out.push(symbol) } }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state * 4 + action) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        let code = state
+        let word = Vec.new<u8>()
+        let stripped = Vec.new<u8>()
+        let alphabet: Vec<u8> = [97, 98, 45, 95]
+        while code > 1 {
+            let symbol = code % 4
+            word.push(alphabet[symbol])
+            if symbol < 2 { stripped.push(alphabet[symbol]) }
+            code = code / 4
+        }
+        let phrase: Vec<u8> = [97, 98]
+        let expected = if std.bytes.eq(stripped, phrase) { 2u8 }
+                       else if std.bytes.starts_with(stripped, phrase) { 1 } else { 0 }
+        if compact_match(word, phrase) != expected {
+            broken.push(verify.FailureId.invariant("name", .Custom("compact name classification differed")))
+        }
+    }
+}
+
+test "compact prefix and equality match a materialized spelling" {
+    let space = verify.spec<CompactNames, u64, u64>(CompactNames {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 85
+}

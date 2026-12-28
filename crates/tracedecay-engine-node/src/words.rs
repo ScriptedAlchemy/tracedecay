@@ -25,12 +25,13 @@ use tracedecay_process_resources::resident_memory::release_process_allocator_mem
 use crate::blobs::{Blobs, CleanFiles, GitIndex};
 use crate::tokens::{USES, identifiers};
 mod rows;
+mod vocabulary;
 use crate::{blood, cancelled, native_error};
 use rows::{FileWords, Mark};
+use vocabulary::Vocabulary;
 
 /// Larger files are not parsed either.
 pub(crate) const MAX_FILE_BYTES: u64 = 1024 * 1024;
-const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CHECKOUTS: usize = 16;
 /// A file changed this recently may change again within one clock tick.
 const SETTLING: Duration = Duration::from_secs(2);
@@ -80,59 +81,8 @@ fn word_key(word: &str) -> u64 {
         })
 }
 
-/// Every word once, in one piece of text.
-#[derive(Default)]
-struct Vocabulary {
-    numbers: HashMap<u64, u32, BuildHasherDefault<KeyHasher>>,
-    text: String,
-    ends: Vec<u32>,
-}
-
 /// The number of every word that found no room.
 const NO_ROOM: u32 = u32::MAX >> 3;
-
-impl Vocabulary {
-    fn text(&self, number: u32) -> &str {
-        let at = number as usize;
-        let start = at.checked_sub(1).map_or(0, |before| self.ends[before]);
-        &self.text[start as usize..self.ends[at] as usize]
-    }
-
-    fn texts(&self) -> impl Iterator<Item = &str> {
-        (0..self.ends.len()).map(|number| self.text(number as u32))
-    }
-
-    fn find(&self, word: &str) -> Option<u32> {
-        let number = *self.numbers.get(&word_key(word))?;
-        (self.text(number) == word).then_some(number)
-    }
-
-    fn number(&mut self, word: &str) -> u32 {
-        let key = word_key(word);
-        if let Some(&number) = self.numbers.get(&key) {
-            // Two words with one key are next to impossible. The later finds no room.
-            return if self.text(number) == word {
-                number
-            } else {
-                NO_ROOM
-            };
-        }
-        let number = u32::try_from(self.ends.len()).unwrap_or(NO_ROOM);
-        if number >= NO_ROOM || self.text.len() + word.len() > MAX_TEXT_BYTES {
-            return NO_ROOM;
-        }
-        self.text.push_str(word);
-        self.ends.push(self.text.len() as u32);
-        self.numbers.insert(key, number);
-        number
-    }
-
-    fn bytes(&self) -> usize {
-        table_bytes::<(u64, u32)>(self.numbers.capacity())
-            + self.text.capacity()
-            + self.ends.capacity() * size_of::<u32>()
-    }
-}
 
 /// A hash table fills at most seven eighths of its slots.
 fn table_bytes<Row>(capacity: usize) -> usize {
@@ -492,8 +442,18 @@ impl Reader<'_> {
                 .map(|source| -> Result<Vec<u32>> {
                     *file += 1;
                     let mut words = Vec::new();
+                    let mut failure = None;
                     let mut record = |word: &str, evidence: u32| {
-                        let number = batch.vocabulary.number(word);
+                        if failure.is_some() {
+                            return;
+                        }
+                        let number = match batch.vocabulary.number(word) {
+                            Ok(id) => id,
+                            Err(error) => {
+                                failure = Some(error);
+                                return;
+                            }
+                        };
                         if number == NO_ROOM {
                             words.push(NO_ROOM << 3);
                             return;
@@ -521,6 +481,9 @@ impl Reader<'_> {
                     }
                     if is_generated(&source)? {
                         record(HEADER, USES);
+                    }
+                    if let Some(error) = failure {
+                        return Err(error);
                     }
                     Ok(words)
                 })
@@ -751,11 +714,11 @@ impl Words {
                     .vocabulary
                     .texts()
                     .map(|text| vocabulary.number(text))
-                    .collect::<Vec<_>>();
+                    .collect::<Result<Vec<_>>>()?;
                 let files = batch.files;
-                (numbers, Mutex::new(files))
+                Ok((numbers, Mutex::new(files)))
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
         drop(vocabulary);
         blood::readers(
             numbered.len(),
@@ -905,56 +868,6 @@ impl Task for RefreshJob {
     }
 }
 
-fn held(parts: &[String], word: &str) -> u8 {
-    parts
-        .iter()
-        .take(8)
-        .enumerate()
-        .fold(0, |bits, (bit, part)| {
-            bits | u8::from(word.contains(part.as_str())) << bit
-        })
-}
-
-/// How well a name fits a search. Keep in step with `nameScorer` in
-/// `workerSources.mjs`, which scores the declarations of an answer.
-struct Scorer {
-    parts: Vec<String>,
-    joined: String,
-}
-
-impl Scorer {
-    fn score(&self, word: &str) -> u8 {
-        if let [text] = self.parts.as_slice() {
-            return if word == text {
-                4
-            } else if word.starts_with(text) {
-                3
-            } else {
-                u8::from(word.contains(text.as_str())) * 2
-            };
-        }
-        let compact = word.replace(['_', '-'], "");
-        let named = self
-            .parts
-            .iter()
-            .filter(|part| word.contains(part.as_str()))
-            .count();
-        if compact == self.joined {
-            7
-        } else if named == self.parts.len() && self.parts.iter().any(|part| part == word) {
-            6
-        } else if compact.starts_with(&self.joined) {
-            5
-        } else if named == self.parts.len() {
-            4
-        } else if self.parts.iter().any(|part| part == word) {
-            3
-        } else {
-            u8::from(named > 0) * 2
-        }
-    }
-}
-
 #[napi]
 impl WordIndex {
     #[napi(constructor)]
@@ -1046,9 +959,11 @@ pub struct WordView {
 }
 
 impl WordView {
-    fn mark<T>(&self, mark: impl Fn(&str) -> T) -> Result<Vec<T>> {
-        let vocabulary = self.vocabulary.lock().map_err(native_error)?;
-        Ok(vocabulary.texts().map(mark).collect())
+    fn marks(&self, parts: &[String], filter: bool) -> Result<Vec<Mark>> {
+        self.vocabulary
+            .lock()
+            .map_err(native_error)?
+            .marks(parts, filter)
     }
 
     fn rows(&self) -> impl Iterator<Item = (u32, &FileWords)> {
@@ -1089,21 +1004,11 @@ impl WordView {
     /// score of the best one in each.
     #[napi]
     pub fn rank(&self, parts: Vec<String>) -> Result<Ranked> {
-        let scorer = Scorer {
-            joined: parts.concat(),
-            parts,
-        };
-        let marks = self.mark(|text| {
-            let lower = text.to_lowercase();
-            Mark {
-                score: scorer.score(&lower),
-                parts: held(&scorer.parts, &lower),
-            }
-        })?;
+        let marks = self.marks(&parts, false)?;
         let (mut files, mut scores, mut declared, mut every) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (index, words) in self.rows() {
-            let hit = words.rank(&marks, scorer.parts.len(), false)?;
+            let hit = words.rank(&marks, parts.len(), false)?;
             if hit.best != 0 {
                 files.push(index);
                 scores.push(hit.best);
@@ -1123,10 +1028,7 @@ impl WordView {
     #[napi]
     pub fn holding_parts(&self, parts: Vec<String>) -> Result<Uint32Array> {
         let parts = &parts[..parts.len().min(8)];
-        let marks = self.mark(|text| Mark {
-            score: 0,
-            parts: held(parts, &text.to_lowercase()),
-        })?;
+        let marks = self.marks(parts, true)?;
         let mut files = Vec::new();
         for (index, words) in self.rows() {
             if words.rank(&marks, parts.len(), true)?.every != 0 {

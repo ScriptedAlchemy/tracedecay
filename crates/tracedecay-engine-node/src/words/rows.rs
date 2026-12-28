@@ -44,6 +44,7 @@ impl Hash for FileWords {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Mark {
     pub score: u8,
     pub parts: u8,

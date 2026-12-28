@@ -168,3 +168,18 @@ test('retained word queries survive replacement and clearing shared rows', async
   assert.deepEqual(repeated, use);
   assert.equal(missing.files.length, 0);
 });
+
+test('vocabulary scores compact names, repeated parts and expanding Unicode folds', async () => {
+  const names = ['AlphaBeta', 'alpha_beta', 'AlphaBetaExtra', 'BetaAlpha', 'alpha', 'Größe', 'İsim'];
+  const buffers = names.map((name, i) => ({ path: i + '.ts', text: 'export const ' + name + ' = 1;' }));
+  const view = await new WordIndex().refresh('test', buffers.map(row => row.path), 1, buffers);
+  const ranked = view.rank(['alpha', 'beta']);
+  assert.deepEqual([...ranked.files], [0, 1, 2, 3, 4]);
+  assert.deepEqual([...ranked.scores], [7, 7, 5, 4, 3]);
+  assert.deepEqual([...view.holdingParts(['alpha', 'beta'])], [0, 1, 2, 3]);
+  assert.deepEqual([...view.rank(['alpha', 'alpha']).scores], [4, 4, 4, 4, 6]);
+  assert.deepEqual([...view.rank(['beta']).scores], [2, 2, 2, 3]);
+  assert.deepEqual([...view.holdingParts(['größe'])], [5]);
+  assert.deepEqual([...view.rank(['i\u0307sim']).files], [6]);
+  assert.deepEqual([...view.holdingParts([])], []);
+});

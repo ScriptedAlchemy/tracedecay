@@ -56,11 +56,18 @@ The [word index](words.blood) admits up to 33,554,432 packed entries
 (128 MiB of identifiers and evidence). Blood allocates immutable rows,
 ranks declarations and titles, checks part coverage and looks up exact
 evidence. A zero evidence mask denotes a use, so missing names need a
-separate value. Rust interns vocabulary and rows, computes Unicode text
-matches and pins shared rows across views with Arc. The last view returns
+separate value. The [vocabulary](vocabulary.blood) owns append-only UTF-8
+text and offsets for worker batches and the shared index. Blood assigns
+ordinals, checks the 64 MiB text budget, and scores the vocabulary in one
+call per search. A failed growth can leave spare capacity. Only a complete
+word advances both logical lengths. Rust maintains the hash lookup, checks
+collisions against the original spelling, lowercases Unicode per identifier,
+deduplicates rows and pins shared rows across views with Arc. The last view returns
 each allocation to Blood even after the checkout cache has been cleared.
 The two-identifier model exhausts the evidence bits for split search terms.
-It does not model concurrent refreshes or Unicode normalization.
+A second model checks compact equality and prefix matching against explicit
+separator removal for names up to three characters over a four-byte alphabet.
+Neither model covers concurrent refreshes or Unicode case conversion.
 
 The [file roster](roster.blood) allocates contiguous slots for the sorted
 provider records and their extraction flags. Blood checks capacity and the
