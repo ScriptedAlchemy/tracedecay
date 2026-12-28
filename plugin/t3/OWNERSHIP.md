@@ -107,9 +107,8 @@ worker looks for such answers when it starts and clears those whose decision
 was retracted. It asks for no confirmation, because the retraction already
 did, and it makes no model call. The record that a review ran stays. An
 answer is kept if its decision still exists or cannot be identified. A
-record with unexpected contents is skipped with a warning. T3 cannot list
-records past one that is not valid JSON, so such a record stops the cleanup
-until it is repaired. The worker does not run for an archived project until
+record with unexpected contents is counted and skipped with a warning. T3's
+collection scan continues past unreadable records, including invalid JSON. The worker does not run for an archived project until
 it is restored.
 
 An answer is replaced by filler of the same length, so SQLite overwrites the

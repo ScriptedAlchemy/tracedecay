@@ -63,7 +63,7 @@ export async function drainGeneration(generators, maxEffects = 4, beforeCommit) 
 // Only the connected driver's answer is synthetic. The real registry-facing port,
 // installation gate, temporary directory and dispatch fences stay in the test.
 // `home` keeps the key that signs a model's consent revision, so one account stays the same after a restart.
-export async function providerLayer(stores, selection, generate, otherModels = [], home) {
+export async function providerLayer(stores, selection, generate, otherModels = [], home, account = () => home ? 'fixture@example.com' : undefined) {
   const { load, require } = serverImports();
   const { TextGenerators } = await load('textGeneration/TextGenerators');
   const { ProviderInstanceRegistry } = await load('provider/ProviderInstanceRegistry');
@@ -76,11 +76,11 @@ export async function providerLayer(stores, selection, generate, otherModels = [
   const driver = 'fixture';
   const instance = {
     instanceId, driverKind: driver, enabled: true,
-    snapshot: { getSnapshot: Effect.succeed({
+    snapshot: { getSnapshot: Effect.sync(() => ({
       instanceId, driver, enabled: true, installed: true, status: 'ready',
-      auth: { status: 'authenticated', ...(home && { email: 'fixture@example.com' }) },
+      auth: { status: 'authenticated', email: account() },
       models: [model, ...otherModels].map(slug => ({ slug, name: slug, isCustom: true, capabilities: null })),
-    }) },
+    })) },
     textGeneration: { generateFeature: generate },
   };
   const settings = layerTest({ pluginGeneration, providerInstances: { [instanceId]: { driver, enabled: true, config: {} } } });

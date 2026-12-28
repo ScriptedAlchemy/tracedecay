@@ -10,7 +10,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
 import { boundedFile, buildSnapshot, companionManifest, companionName, hostTarget, installDistribution, mergeDistributions,
-  nativeTarget, pinnedVariants, publish, releaseSnapshot, requireFileIndex, selectVariant, stagingPrefix, supportedTarget, targetKey as keyForTarget } from '../../distribution.mjs';
+  nativeTarget, pinnedVariants, publish, releaseSnapshot, requireFileIndex, selectedCompanion, stagingPrefix, supportedTarget, targetKey as keyForTarget } from '../../distribution.mjs';
 import { packageRelease as packRelease } from '../../package.mjs';
 import { identity } from '../../src/schema.ts';
 import { elf, machO, pe, syntheticBuild } from '../syntheticTargets.mjs';
@@ -207,13 +207,6 @@ test('a companion holds one release with distinct, explicit targets', () => {
     [['darwin', 'arm64', undefined], ['linux', 'x64', 'glibc']]);
   assert.equal(canonicalArtifactJson(manifest).includes('"libc":null'), false);
   const glibc = variant('linux', 'x64', 'glibc');
-  const musl = variant('linux', 'x64', 'musl');
-  assert.equal(selectVariant([glibc, musl], { ...musl, napi: 8 }), musl);
-  assert.throws(() => selectVariant([glibc], { ...musl, napi: 10 }), /compatible artifact/);
-  assert.throws(() => selectVariant([glibc], { ...glibc, napi: 7 }), /compatible artifact/);
-  // The refusal names what the release offers and the recovery paths.
-  assert.throws(() => selectVariant([glibc, variant('darwin', 'arm64')], { platform: 'darwin', architecture: 'x64', napi: 10 }),
-    /for darwin-x64, Node-API 10\. This release provides linux-x64-glibc \(Node-API 8\+\), darwin-arm64 \(Node-API 8\+\)\. TraceDecay does not support this host\. Run the T3 server on one of those targets\. Browsers and paired clients need no addon\.$/);
   assert.throws(() => companionManifest([{ ...glibc, minNapi: 0 }]), /Invalid variant/);
   assert.throws(() => companionManifest([{ ...glibc, libc: 'other' }]), /Unsupported/);
   assert.throws(() => companionManifest([{ ...glibc, architecture: 'ia32' }]), /Unsupported/);
@@ -223,7 +216,6 @@ test('a companion holds one release with distinct, explicit targets', () => {
     /expanded addon/);
   const windows = variant('win32', 'x64');
   assert.deepEqual(companionManifest([windows, glibc]).variants.map(targetKey), ['linux-x64-glibc', 'win32-x64']);
-  assert.equal(selectVariant([glibc, windows], { platform: 'win32', architecture: 'x64', napi: 8 }), windows);
   assert.throws(() => companionManifest([variant('win32', 'x64', 'msvc')]), /require libc/);
   assert.throws(() => companionManifest([variant('win32', 'arm64')]), /Unsupported/);
   assert.throws(() => companionManifest([windows, variant('win32', 'x64')]), /Duplicate target/);
@@ -243,6 +235,35 @@ test('a companion holds one release with distinct, explicit targets', () => {
   assert.throws(() => companionManifest([variant('linux', 'x64', 'glibc'), variant('linux', 'x64', 'musl'),
     { ...variant('darwin', 'arm64'), release: { ...traceDecayRelease('n', 'w', resource('darwin', 'arm64')), releaseId: identity.releaseId + '-different' } }]),
   /different releases/);
+});
+
+test('a pinned companion selects Linux libc and Node-API through the T3 installer API', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'td-companion-selection-'));
+  t.onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const platform = 'linux' as const;
+  const architecture = 'x64' as const;
+  const common = { platforms: [platform] as [typeof platform], architectures: [architecture] as [typeof architecture],
+    size: 1, maxInputBytes: 1, maxFrameBytes: 1, sha256: 'a'.repeat(64) };
+  const release = traceDecayRelease('http://127.0.0.1:1/unavailable/mf-manifest.json', '/unavailable/mf-manifest.json', [
+    { ...common, localId: 'engine', kind: 'node-worker', path: 'engine.mjs', protocol: 'query-v2' },
+    { ...common, localId: 'addon', kind: 'data', path: 'engine.node.gz', gzip: { size: 1, sha256: 'b'.repeat(64) } },
+  ]);
+  const glibc = { platform, architecture, libc: 'glibc' as const, minNapi: 8, release, inventorySha256: '1'.repeat(64) };
+  const musl = { ...glibc, libc: 'musl' as const, inventorySha256: '2'.repeat(64) };
+  const bytes = canonicalArtifactJson(companionManifest([musl, glibc]));
+  const input = { directory, pin: sha256(bytes) };
+  await writeFile(join(directory, companionName), bytes);
+  assert.equal((await selectedCompanion(input, { ...glibc, napi: 8 })).selected.inventorySha256, glibc.inventorySha256);
+  assert.equal((await selectedCompanion(input, { ...musl, napi: 8 })).selected.inventorySha256, musl.inventorySha256);
+  await assert.rejects(selectedCompanion(input, { platform, architecture, napi: 8 }), /Cannot tell whether this Linux host uses glibc or musl/);
+  await assert.rejects(selectedCompanion(input, { ...glibc, napi: 7 }), /No companion variant supports linux\/x64\/glibc with Node-API 7/);
+  await assert.rejects(selectedCompanion(input, { ...musl, architecture: 'arm64', napi: 8 }), /No companion variant supports/);
+  await assert.rejects(selectedCompanion(input, { ...glibc, platform: 'freebsd', napi: 8 }), /Unsupported execution host/);
+  await assert.rejects(selectedCompanion({ ...input, pin: '0'.repeat(64) }, { ...glibc, napi: 8 }),
+    /SHA-256 differs from the trusted pin/);
+
+  await writeFile(join(directory, companionName), bytes + '\n');
+  await assert.rejects(selectedCompanion({ directory, pin: sha256(bytes + '\n') }, { ...glibc, napi: 8 }), /not canonical/);
 });
 
 test('publishing reclaims staging left by a killed installer and keeps a live one', async t => {
@@ -342,12 +363,16 @@ test.skipIf(!t3 || !realResources.length)('the package carries a pinned server-o
       await assert.rejects(packageRelease(t3, join(root, 'unexpected'), { dist: localBuild }), /Unexpected native resource/);
       const source = { directory: local, pin: packaged.companion.sha256 };
       const fresh = join(root, 'fresh');
-      await assert.rejects(installDistribution(t3, fresh, { ...source, pin: '0'.repeat(64) }), /trusted SHA-256/);
+      await assert.rejects(installDistribution(t3, fresh, { ...source, pin: '0'.repeat(64) }), /SHA-256 differs from the trusted pin/);
       assert.equal((await installDistribution(t3, fresh, source)).sha256, source.pin);
       const freshStore = join(fresh, 'plugin-artifacts');
       assert.deepEqual(JSON.parse(await readFile(join(freshStore, 'lock.json'), 'utf8')), packaged.lock);
       assert.equal(sha256(await readFile(join(freshStore, 'installed', locked.inventorySha256,
         'files/resources', resourceDirectory, realAddon.path))), realAddon.sha256);
+      const installedSelection = await readFile(join(freshStore, 'selection.json'));
+      await assert.rejects(installDistribution(t3, fresh, { ...source, pin: '0'.repeat(64) }),
+        /SHA-256 differs from the trusted pin/);
+      assert.deepEqual(await readFile(join(freshStore, 'selection.json')), installedSelection);
       await assert.rejects(installDistribution(t3, fresh, source), /EEXIST/);
       const raced = join(root, 'raced');
       const attempts = await Promise.allSettled([
@@ -366,12 +391,13 @@ test.skipIf(!t3 || !realResources.length)('the package carries a pinned server-o
         { dist: await syntheticBuild(dist, root, 'other-dist', 'linux', arch, synthetic) });
       assert.deepEqual(otherPackage.target, { platform: 'linux', architecture: arch, libc: 'glibc', minNapi: 8 });
       const foreign = { directory: other, pin: otherPackage.companion.sha256 };
-      await assert.rejects(installDistribution(t3, join(root, 'unsupported'), foreign), /compatible artifact/);
+      await assert.rejects(installDistribution(t3, join(root, 'unsupported'), foreign), /No companion variant supports/);
       const merged = join(root, 'merged');
       const combined = await mergeDistributions(t3, merged, [foreign, source]);
       const mergedManifest: { variants: Variant[] } = JSON.parse(await readFile(combined.manifest, 'utf8'));
       assert.deepEqual(mergedManifest.variants.map(targetKey), [targetKey(host), targetKey(otherPackage.target)].sort());
-      assert.deepEqual(selectVariant(mergedManifest.variants, { ...host, napi }).release, packaged.release);
+      assert.deepEqual((await selectedCompanion({ directory: merged, pin: combined.sha256 }, { ...host, napi })).selected.release,
+        packaged.release);
       const otherDigest = otherPackage.lock.plugins[0].inventorySha256;
       assert.deepEqual(mergedManifest.variants.find(item => item.inventorySha256 === otherDigest)?.release, otherPackage.release);
       assert.equal(sha256(await readFile(join(merged, 'plugin-artifacts/installed', otherDigest,
@@ -383,7 +409,7 @@ test.skipIf(!t3 || !realResources.length)('the package carries a pinned server-o
       assert.deepEqual(await readdir(join(chosen, 'plugin-artifacts/installed')), [locked.inventorySha256]);
       await assert.rejects(mergeDistributions(t3, join(root, 'twice'), [source, source]), /Duplicate target/);
       await assert.rejects(mergeDistributions(t3, merged, [foreign]), /EEXIST/);
-      await assert.rejects(mergeDistributions(t3, join(root, 'bad-pin'), [{ ...foreign, pin: source.pin }]), /trusted SHA-256/);
+      await assert.rejects(mergeDistributions(t3, join(root, 'bad-pin'), [{ ...foreign, pin: source.pin }]), /SHA-256 differs from the trusted pin/);
 
       const changed = async (edit: (manifest: { releaseId: string }, variant: MutableCompanionVariant) => void, pattern: RegExp) => {
         const directory = await mkdtemp(join(root, 'mixed-'));
@@ -398,11 +424,11 @@ test.skipIf(!t3 || !realResources.length)('the package carries a pinned server-o
         await assert.rejects(mergeDistributions(t3, join(root, 'mixed-out'), [source, { directory, pin: sha256(bytes) }]), pattern);
         await assert.rejects(readdir(join(root, 'mixed-out')), /ENOENT/);
       };
-      await changed(value => { value.releaseId = 'different'; }, /mixes release/);
+      await changed(value => { value.releaseId = 'different'; }, /share one release/);
       await changed((_, variant) => { variant.release.tools[0].title = 'Changed'; }, /different releases/);
       await changed((_, variant) => { variant.libc = 'musl'; }, /companion target/);
       await changed((_, variant) => { variant.minNapi = 7; }, /Node-API/);
-      await changed((_, variant) => { variant.release.projectWorkers[0].resources[0].protocol = 'other'; }, /query-v2/);
+      await changed((_, variant) => { variant.release.projectWorkers[0].resources[0].protocol = 'other'; }, /Invalid companion manifest/);
       const helper = join(other, 'plugin-artifacts/installed', otherDigest, 'files/resources', resourceDirectory, 'engine.mjs');
       await rm(helper);
       await writeFile(helper, 'throw new Error("unexpected execution");', { mode: 0o444 });

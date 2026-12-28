@@ -8,12 +8,22 @@ exec </dev/null
 cache=$HOME/cache
 tools=$HOME/tools
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/tdlinuxci.XXXXXXXX")
+scripts_pid=
+# The package tests limit each npm command to 60 seconds. On the shared disk npm waits for
+# the ext4 journal, which the fsyncs of other jobs keep busy, so those tests write to memory.
+# A killed job cannot clean up. Remove what it left there.
+find /dev/shm -maxdepth 1 -user "$(id -un)" -name 'td-package.*' -mmin +720 -exec rm -rf -- {} +
+package_tmp=$(mktemp -d /dev/shm/td-package.XXXXXX)
 cleanup() {
+  if [[ -n $scripts_pid ]]; then
+    pkill -P "$scripts_pid" || true
+    kill "$scripts_pid" 2>/dev/null || true
+  fi
   if [[ -n ${BAZEL_OUTPUT_BASE:-} ]]; then
     bazel --output_base="$BAZEL_OUTPUT_BASE" shutdown >/dev/null 2>&1 8>&- || true
   fi
   chmod -R u+w "$scratch"
-  rm -rf -- "$scratch"
+  rm -rf -- "$scratch" "$package_tmp"
 }
 trap cleanup EXIT
 trap 'exit 143' TERM
@@ -240,7 +250,7 @@ standalone() {
   mv "$output/$filename" "$output/tracedecay-standalone.tgz"
   node plugin/t3/package-npm.mjs "$output/tracedecay-standalone.tgz" "$output/npm"
   test -z "$(git status --porcelain --untracked-files=normal)"
-  TD_STANDALONE_TARBALL=$output/tracedecay-standalone.tgz TD_NPM_PACKAGES=$output/npm \
+  TMPDIR=$package_tmp TD_STANDALONE_TARBALL=$output/tracedecay-standalone.tgz TD_NPM_PACKAGES=$output/npm \
     TD_STANDALONE_PLATFORM=x86_64-linux TEST_JOBS=1 node .github/tools/remote-canary/run-tests.mjs \
     plugin/t3/test/release/standalonePackage.test.ts plugin/t3/test/release/npmPackages.test.ts
 }
@@ -285,7 +295,11 @@ shipped() {
 }
 
 pnpm install --frozen-lockfile
-step "Repository gates (scripts)" repository_scripts
+# These scripts use neither Bazel nor its outputs, so they overlap the Bazel steps.
+# They must not inherit the output base lease.
+scripts_log=$scratch/repository-scripts.log
+(step "Repository gates (scripts)" repository_scripts; exit "$failed") >"$scripts_log" 2>&1 8>&- &
+scripts_pid=$!
 step "Repository gates (Bazel)" repository_bazel
 step Dashboard dashboard
 if [[ ${draft:-false} != true ]]; then
@@ -300,7 +314,11 @@ if [[ ${draft:-false} != true ]]; then
   if [[ $EVENT_NAME == push || ${head_ref:-} == release-please--* ]]; then
     step "Shipped CLI build (x86_64-linux)" shipped
   fi
-  # Feature gates requires the repository policy and each applicable check above.
-  printf 'Feature gates: %s\n' "$([[ $failed == 0 ]] && echo passed || echo failed)"
 fi
+wait "$scripts_pid" || failed=1
+scripts_pid=
+cat "$scripts_log"
+# Feature gates requires the repository policy and each applicable check above.
+[[ ${draft:-false} == true ]] ||
+  printf 'Feature gates: %s\n' "$([[ $failed == 0 ]] && echo passed || echo failed)"
 exit "$failed"

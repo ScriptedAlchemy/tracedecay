@@ -32,7 +32,7 @@ async function open(t: TestContext, root?: string) {
     revisions: db.prepare(`SELECT collection_id AS id, revision FROM plugin_project_collections
       WHERE collection_id LIKE 'decision%' ORDER BY id`).all().map(row => ({ id: String(row.id), revision: Number(row.revision) })),
     receipts: Object.fromEntries(db.prepare(`SELECT record_key AS key, value_json AS value FROM plugin_project_records
-      WHERE collection_id = 'decision-review-attempts'`).all().map((row): [string, Receipt] => [String(row.key), JSON.parse(String(row.value))])),
+      WHERE collection_id = 'decision-review-attempts' AND json_valid(value_json)`).all().map((row): [string, Receipt] => [String(row.key), JSON.parse(String(row.value))])),
   }));
   return { host, file, sql, stored };
 }
@@ -114,12 +114,18 @@ test.skipIf(!process.env.T3_ROOT)('startup clears answers left for retracted dec
     { revision: 6, value: { attempt: 'attempt-6', outcome: 'completed', checkpoint: 'Leftover 6: damaged' } },
     { revision: 7, live: { note: 7 } },
     { revision: 8 },
+    { revision: 11, live: true },
     { revision: 5, value: dispatched },
     // This decision was never saved, so its absence is not a retraction.
     { revision: 99 },
     { revision: 9 },
     { revision: 10, value: 'Leftover 10: damaged' },
-  ], 10);
+  ], 11);
+  f.sql(db => {
+    const corrupt = db.prepare('UPDATE plugin_project_records SET value_json = ? WHERE collection_id = ? AND record_key = ?');
+    corrupt.run('{', 'decisions', decisionKey(citation.path, 11));
+    corrupt.run('{', 'decision-review-attempts', keyOf(10));
+  });
   const before = stored();
   const logged: unknown[][] = [];
   for (const method of ['log', 'warn', 'error', 'info', 'debug'] as const) rs.spyOn(console, method).mockImplementation((...args: unknown[]) => { logged.push(args); });
@@ -131,7 +137,7 @@ test.skipIf(!process.env.T3_ROOT)('startup clears answers left for retracted dec
   assert.deepEqual(after.receipts, { ...before.receipts, [keyOf(1)]: cleared(1), [keyOf(8)]: cleared(8), [keyOf(9)]: cleared(9) });
   const revision = ({ revisions }: Stored, id: string) => revisions.find(row => row.id === id)!.revision;
   for (const id of ['decisions', 'decision-feedback']) assert.equal(revision(after, id), revision(before, id));
-  assert.equal(revision(after, 'decision-review-attempts'), 13, 'one write for each cleared answer');
+  assert.equal(revision(after, 'decision-review-attempts'), 14, 'one write for each cleared answer');
   const log = JSON.stringify(logged);
   assert.ok(!log.includes('Leftover'));
   assert.match(log, /skipped unreadable records/);
@@ -177,10 +183,16 @@ test.skipIf(!process.env.T3_ROOT)('a killed server resumes without repeating fin
 test.skipIf(!process.env.T3_ROOT)('two servers and many votes clear each leftover once', hosted, async t => {
   const f = await open(t);
   await f.host.run(f.host.createProject, f.host.infrastructure);
-  const kept = [40, 150];
   const leftovers = [1, 64, 65, 129, 199];
-  seed(f, Array.from({ length: 200 }, (_, index) => index + 1).map(revision => ({ revision,
-    live: kept.includes(revision), ...(!kept.includes(revision) && !leftovers.includes(revision) && { value: null }) })), 200);
+  const all = Array.from({ length: 200 }, (_, index) => index + 1);
+  const kept = all.filter(revision => !leftovers.includes(revision));
+  seed(f, all.map(revision => ({ revision, live: kept.includes(revision) })), 200);
+  // Both scans have an unreadable key before later pages with confirmed retractions.
+  f.sql(db => {
+    const put = db.prepare('INSERT INTO plugin_project_records VALUES (?,?,?,?,?,?)');
+    put.run(identity.pluginId, 'decision-feedback', projectId, '0', 1, '{');
+    put.run(identity.pluginId, 'decision-review-attempts', projectId, '0'.repeat(64), 1, '{');
+  });
   const other = await open(t, dirname(f.host.workspaceRoot));
   const both = Effect.gen(function* () {
     yield* until(() => answered(f.stored()) === kept.length);

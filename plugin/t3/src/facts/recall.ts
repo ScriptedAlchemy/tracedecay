@@ -60,7 +60,9 @@ const bytes = (text: string) => new TextEncoder().encode(text).length;
 export const recallFacts = Effect.fn('TraceDecay.recallFacts')(function* (message: string) {
   const items: FeatureContextItem[] = [];
   let left = recallBudgetBytes;
-  for (const fact of relevantFacts(message, (yield* loadFacts()).items)) {
+  const memory = yield* loadFacts();
+  if (!memory.recall) return items;
+  for (const fact of relevantFacts(message, memory.items)) {
     if (items.length === maxRecalled) break;
     const { id, kind, revision, savedAt, citations } = fact;
     const { text: statement, truncated } = excerpt(fact.statement);

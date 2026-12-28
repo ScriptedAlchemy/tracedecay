@@ -328,7 +328,7 @@ test('a pull request marks only the files it changed', async t => {
   await write('a.ts', next);
   const tip = commit('topic edit');
   const ask = async (path: string, more?: object) => {
-    const result = await read({ path, proposal: tip, base: seed, baseRef: null, ...more });
+    const result = await read({ path, proposal: tip, base: seed, ...more });
     assert.equal(result.state, 'proposal');
     return result;
   };
@@ -340,12 +340,11 @@ test('a pull request marks only the files it changed', async t => {
       .find(stage => stage.key === 'rejected')?.standing;
   };
   assert.deepEqual([await closed('a.ts'), await closed('b.ts')], ['yes', 'unknown']);
-  assert.equal((await ask('a.ts', { base: null, baseRef: 'main' })).touches, true);
+  assert.equal((await ask('a.ts', { base: null })).touches, null);
   // An unknown base, an unfetched head, or a base that already holds the request settles nothing.
-  assert.equal((await ask('a.ts', { base: null, baseRef: 'gone' })).touches, null);
+  assert.equal((await ask('a.ts', { base: 'e'.repeat(40) })).touches, null);
   assert.equal((await ask('a.ts', { proposal: 'f'.repeat(40) })).touches, null);
   assert.equal((await ask('a.ts', { base: tip })).touches, null);
-  for (const baseRef of ['--all', 'main^{tree}', 'a b']) await assert.rejects(ask('a.ts', { baseRef }));
 });
 
 test('a file that Git calls clean never reads as changed', async t => {

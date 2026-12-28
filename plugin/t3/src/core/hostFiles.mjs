@@ -13,6 +13,7 @@ import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Semaphore from 'effect/Semaphore';
+import { HostGit } from './hostGit.mjs';
 import { retainedCheckouts } from './codeEngines.mjs';
 
 /**
@@ -102,20 +103,23 @@ export function hostReader(write) {
     end: () => { ended = true; deliver({ state: 'unavailable' }); },
     /**
      * Lets `use` read the index of `root` until it returns. T3 refuses a read after the reply.
-     * @type {(id: number, root: string, use: Effect.Effect<any, any>) => Effect.Effect<any, any>}
+     * @type {(id: number, root: string, use: Effect.Effect<any, any>, checkoutGit?: number) => Effect.Effect<any, any>}
      */
-    during: (id, root, use) => Effect.scoped(Effect.gen(function* () {
+    during: (id, root, use, checkoutGit) => Effect.scoped(Effect.gen(function* () {
       const scope = yield* Effect.scope, turn = Semaphore.makeUnsafe(1);
       const exchange = query => turn.withPermits(1)(Effect.suspend(() => {
         if (ended) return Effect.succeed({ state: 'unavailable' });
         const page = Deferred.makeUnsafe();
         waiting = { id, page };
-        return write({ id, read: { checkoutFiles: query } }).pipe(Effect.andThen(Deferred.await(page)),
+        return write({ id, read: query }).pipe(Effect.andThen(Deferred.await(page)),
           Effect.ensuring(Effect.sync(() => { waiting = undefined; })));
       }));
       // T3 answers a read whose caller was cancelled too, and the next one has to wait for that.
       const read = query => Effect.flatMap(Effect.forkIn(exchange(query), scope), Fiber.join);
-      return yield* Effect.provideService(use, HostFiles, { root, read });
+      return yield* use.pipe(
+        Effect.provideService(HostFiles, { root, read: query => read({ checkoutFiles: query }) }),
+        Effect.provideService(HostGit, { root, read: checkoutGit === 1 ? query => read({ checkoutGit: query }) : null }),
+      );
     })),
   };
 }

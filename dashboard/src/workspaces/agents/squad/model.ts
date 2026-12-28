@@ -104,6 +104,7 @@ export interface BranchTip {
   readonly at: number | null;
   readonly ahead: number | null;
   readonly behind: number | null;
+  readonly divergenceRef?: string;
 }
 /** The row of lanes where a neighbourhood is entered, and the innermost folder entered there. A `post` marks a street that no gate leads to. */
 export type Entrance = { readonly path: string; readonly row: number; readonly post?: boolean };
@@ -296,7 +297,7 @@ export type PlaceQuery = CheckoutAddress & (
   | { path: string; change: true; against?: FileChange['comparison']; known?: string; digest?: never }
   | { path: string; change: true; against?: FileChange['comparison']; revision: string; offset: number; digest?: never }
   | { path: string; digest: string; reach: string }
-  | { path: string; proposal: string; base: string | null; baseRef: string | null; digest?: never }
+  | { path: string; proposal: string; base: string | null; digest?: never }
 );
 /** One file compared between two exact contents. A state is claimed only for the `after` content. */
 export interface FileChange extends CheckoutAddress {

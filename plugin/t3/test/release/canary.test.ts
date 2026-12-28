@@ -211,7 +211,7 @@ test.skipIf(!ready)('a consumer on another OS cannot install the server package 
     await absent(join(root, 'consumer-foreign/node_modules/@tracedecay'));
     const output = join(root, 'verified-foreign');
     await assert.rejects(installDistribution(t3, output, { directory: candidateInstall, pin: candidate.pin }, foreign),
-      new RegExp(`compatible artifact for ${targetKey({ ...foreign, libc: foreign.libc })}.*provides ${targetKey(candidateVariant)} \\(.*TraceDecay does not support this host`));
+      new RegExp(`No companion variant supports ${[foreign.platform, foreign.architecture, foreign.libc].filter(Boolean).join('/')} with Node-API ${foreign.napi}`));
     await absent(output);
     await noStaging();
 
@@ -327,7 +327,7 @@ if (previous.directory || previous.pin) {
         value.variants[0].minNapi += 1;
         await chmod(file, 0o600);
         await writeFile(file, canonicalArtifactJson(value));
-      }, /trusted SHA-256/);
+      }, /SHA-256 differs from the trusted pin/);
       await damaged('mixed', async store => {
         await rm(join(store, 'plugin-artifacts'), { recursive: true, force: true });
         await cp(join(previousStore, 'plugin-artifacts'), join(store, 'plugin-artifacts'), { recursive: true });

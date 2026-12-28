@@ -140,6 +140,11 @@ async function openWalk() {
   return walk;
 }
 
+// The survey arrives after the walk. Avoid formatting the whole district on each missed lookup.
+function waitForFootpath(walk: HTMLElement, name: string) {
+  return waitFor(() => expect(within(walk).queryByRole('option', { name }), name).not.toBeNull(), { container: walk });
+}
+
 function chooseFootpath(walk: HTMLElement, path: string, address?: string) {
   const picker = within(walk).getByRole('combobox', { name: 'Village footpath' });
   const option = within(picker).getByRole('option', { name: path }) as HTMLOptionElement;
@@ -447,7 +452,7 @@ it('binds indexed signs to verified source across floors and clears them on retu
   render(squad({ readMap: indexedMap('orchard'), source: 'indexed', readSource }));
   const walk = await openWalk();
   const ui = within(walk);
-  await ui.findByRole('option', { name: source.path });
+  await waitForFootpath(walk, source.path);
   chooseFootpath(walk, source.path);
   walkTo(walk, 'ArrowUp');
   const gate = walk.dataset.road;
@@ -1593,12 +1598,12 @@ it('walks a workspace directory without offering Git inspection or a code graph'
   const inspectPath = vi.fn(), readGraph = vi.fn(), readPlaces = vi.fn();
   render(squad({ readIssues: vi.fn(), readMap, readGraph, readPlaces, inspectPath }));
   const walk = await openWalk();
-  await within(walk).findByRole('option', { name: 'garden' });
+  await waitForFootpath(walk, 'garden');
   expect(walk.textContent).toContain('Visible entries only');
   chooseFootpath(walk, 'garden');
   walkTo(walk, 'ArrowUp');
   fireEvent.click(within(walk).getByRole('button', { name: 'Enter folder' }));
-  await within(walk).findByRole('option', { name: 'garden/rose.py' });
+  await waitForFootpath(walk, 'garden/rose.py');
   chooseFootpath(walk, 'garden/rose.py');
   walkTo(walk, 'ArrowUp');
   expect(walk.textContent).toContain('Workspace file');
@@ -2677,16 +2682,17 @@ it.each([
     ...rowan, checkout: { id: 'project', branch: 'main', name: 'Example', ...(current && { digest: current }) },
   }] }, rowan.id);
   let finish!: (page: RepositorySurvey) => void;
-  let lookup: AbortSignal | undefined;
+  let started!: (signal: AbortSignal) => void;
+  const lookup = new Promise<AbortSignal>(resolve => { started = resolve; });
   const readMap = vi.fn(async ({ locate }: MapQuery, signal: AbortSignal) => {
     if (!locate) return projectMap([entry('child', true)]);
-    lookup = signal;
+    started(signal);
     return new Promise<RepositorySurvey>(resolve => { finish = resolve; });
   });
   const work = { readMap, currentActorId: active.id };
   const view = render(viewFor(original));
   const walk = await followResident();
-  await waitFor(() => expect(lookup).toBeDefined());
+  const signal = await lookup;
   const page = projectMap([{ ...entry(path), ordinal: 0 }]);
 
   if (stage === 'approach') {
@@ -2697,7 +2703,7 @@ it.each([
   }
 
   view.rerender(viewFor(digest));
-  expect(lookup!.aborted).toBe(true);
+  expect(signal.aborted).toBe(true);
   expect(walk.dataset.follow).toBe('unknown');
   if (stage === 'lookup') await act(async () => finish(page));
   runFrames(260);

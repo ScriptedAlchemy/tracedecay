@@ -3,13 +3,14 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { constants, readFileSync } from 'node:fs';
-import { copyFile, cp, mkdir, realpath, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { checkoutAddon, engineResourceDirectory, nativeAddon, stageFixtureAddon } from './engineResources.mjs';
+import { prepareContracts } from '../prepare-contracts.mjs';
 import { stageEffectRuntime } from '../stageEffectRuntime.mjs';
 import { defaultMapFile } from '../src/core/dashboardLand.ts';
 
@@ -24,7 +25,8 @@ import { writeFileSync } from 'node:fs';
 const rejected = [];
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier.startsWith('@t3tools/')) {
+    // The package bundles this one schema. The check below keeps it inside the installation.
+    if (specifier.startsWith('@t3tools/') && specifier !== '@t3tools/contracts/projectCode') {
       rejected.push(specifier);
       throw new Error('portable CLI must not resolve ' + specifier);
     }
@@ -53,6 +55,16 @@ export const isolatedHome = home => ({
   XDG_STATE_HOME: join(home, '.local', 'state'), XDG_CACHE_HOME: join(home, '.cache'),
 });
 
+/** Copies the one T3 schema that the packed CLI bundles into a source installation. */
+export async function stageContracts(plugin) {
+  const { directory } = await prepareContracts();
+  // Node does not strip types under node_modules, so link to a copy outside it, as the repository does.
+  const copy = join(plugin, 'cache/t3-contracts');
+  const link = join(plugin, 'node_modules/@t3tools/contracts');
+  await Promise.all([cp(directory, copy, { recursive: true }), mkdir(dirname(link), { recursive: true })]);
+  await symlink(copy, link, process.platform === 'win32' ? 'junction' : 'dir');
+}
+
 export async function installStandalone(scratch, { withAddon = true } = {}) {
   const resources = withAddon && engineResourceDirectory();
   const root = join(scratch, 'standalone');
@@ -78,6 +90,7 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
     copyFile(join(resources || source, 'engine.mjs'), join(plugin, 'engine.mjs')),
     cp(join(source, 'src/core'), join(plugin, 'src/core'), { recursive: true, dereference: true }),
     stageEffectRuntime(require.resolve('effect/package.json'), join(modules, 'effect')),
+    stageContracts(plugin),
     withAddon && (resources
       ? stageFixtureAddon(resources, addon)
       : copyFile(nativeAddon, addon, constants.COPYFILE_FICLONE)),

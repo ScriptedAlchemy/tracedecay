@@ -409,8 +409,8 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
     const endLine = Math.min(startLine + 99, span.endLine);
     const panel = controls.current;
     if (!excerpt && panel) {
-      const active = panel.ownerDocument.activeElement;
-      excerptOrigin.current = { focus: active instanceof HTMLElement && panel.contains(active) ? active : null,
+      const { activeElement: active, defaultView } = panel.ownerDocument;
+      excerptOrigin.current = { focus: defaultView && active instanceof defaultView.HTMLElement && panel.contains(active) ? active : null,
         scrollTop: panel.scrollTop };
     }
     setExcerpt({ span });

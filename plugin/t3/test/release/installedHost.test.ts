@@ -115,7 +115,8 @@ test.skipIf(!process.env.T3_ROOT || !(process.env.T3CODE_PACKAGED_PLUGIN_ARTIFAC
         assert.equal(installed.resourceRoots.has(pluginId), false);
         return;
       }
-      assert.equal(active.available, true);
+      assert.equal(active.available, true, 'The plugin did not start: '
+        + JSON.stringify({ startup: active.startup, unavailable: installed.unavailable }));
       assert.equal(enabled, true);
       if (!root) {
         const inventory = process.env.TD_INSTALLED_TEST_INVENTORY_SHA256;

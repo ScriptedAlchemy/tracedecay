@@ -67,6 +67,7 @@ class FleetTests(TestCase):
         self.installs.touch()
         for name, value in {
             "ROOT": self.root / "fleet", "WORKSPACES": self.root / "fleet" / "workspaces", "MIN_FREE": 0,
+            "TRIM_BELOW": 0,
             "toolchain": lambda *_: None,
             "JS_SETUPS": {"pnpm-lock.yaml": f"echo run >> {self.installs}; test ! -e fail && "
                                             "mkdir -p node_modules && cp pnpm-lock.yaml node_modules/lock"},
@@ -158,6 +159,72 @@ class FleetTests(TestCase):
         self.assertEqual(len(self.workspaces()), 2)
         self.assertGreater(self.sent[0], 100_000)
         self.assertLess(max(self.sent[1:]), 1000)
+
+    def test_cache_size_does_not_limit_active_workspaces(self):
+        with patch.object(worker, "WORKSPACE_CACHE_SIZE", 1):
+            with worker.workspace("repo", False) as first:
+                marker = first / "active"
+                marker.touch()
+                with worker.workspace("repo", False) as second:
+                    self.assertNotEqual(first, second)
+                    self.assertTrue(marker.exists())
+                self.assertTrue(marker.exists())
+            with worker.workspace("repo", False) as reused:
+                self.assertIn(reused, (first, second))
+                self.assertEqual(list(worker.WORKSPACES.iterdir()), [reused])
+
+    def finish_cleanup(self):
+        """Wait until the background cleaner has let go of its lock."""
+        worker.lock(worker.ROOT / "cleanup.lock").close()
+        self.assertEqual(list((worker.ROOT / "retired").iterdir()), [])
+
+    def test_a_job_removes_extra_idle_checkouts_as_it_ends_but_no_busy_one(self):
+        with patch.object(worker, "WORKSPACE_CACHE_SIZE", 1):
+            with worker.workspace("busy", False) as active:
+                with worker.workspace("idle", False) as idle:
+                    (idle / "read-only").mkdir(mode=0o500)
+                self.assertFalse(idle.exists())
+                self.assertTrue(active.exists())
+            self.assertTrue(active.exists())
+        self.finish_cleanup()
+
+    def test_a_job_does_not_leave_processes_behind(self):
+        with worker.workspace("repo", False) as slot:
+            server = subprocess.Popen(["sh", "-c", "sleep 60; :", str(slot)], start_new_session=True)
+        self.assertNotEqual(server.wait(timeout=10), 0)
+
+    def test_pnpm_uses_the_shared_package_store(self):
+        code, log = self.run_fleet('printf "store=%s\\n" "$pnpm_config_store_dir"')
+        self.assertEqual(code, 0, log)
+        self.assertIn(f"store={worker.package_store()}\n", log)
+
+    def test_workspaces_share_one_package_store_and_old_stores_go(self):
+        with worker.workspace("repo", False):
+            for week in ("2020-01", "2020-02"):
+                (worker.ROOT / "pnpm-stores" / week).mkdir(parents=True)
+            store = worker.package_store()
+            self.assertEqual(worker.package_store(), store)
+            self.assertEqual([path.name for path in sorted(store.parent.iterdir())], ["2020-02", store.name])
+        self.finish_cleanup()
+
+    def test_idle_workspaces_go_before_the_disk_is_too_full_for_new_jobs(self):
+        with worker.workspace("old", False) as old:
+            pass
+        with patch.object(worker, "TRIM_BELOW", float("inf")), worker.workspace("new", False) as new:
+            self.assertEqual(list(worker.WORKSPACES.iterdir()), [new])
+        self.assertFalse(old.exists())
+
+    def test_a_workspace_that_cannot_be_evicted_does_not_fail_the_job(self):
+        with patch.object(worker, "WORKSPACE_CACHE_SIZE", 1):
+            with worker.workspace("old", False) as old:
+                pass
+            with patch.object(Path, "rename", side_effect=PermissionError):
+                with worker.workspace("new", False) as new:
+                    self.assertTrue(new.exists())
+            self.assertTrue(old.exists())
+            with worker.workspace("new", False):
+                self.assertFalse(old.exists())
+        self.finish_cleanup()
 
     def test_commands_can_compare_with_the_base_branch(self):
         def commit(name):
@@ -297,10 +364,10 @@ exec(compile(job["script"], "fleet-worker", "exec"), {{"__name__": "__main__"}})
         script = self.root / "job.py"
         source = Path(worker.__file__).read_text().replace('"/usr/local/libexec/xyops-mac-fleet"', repr(str(sudo)))
         script.write_text(source.replace("def execute():", f"""def execute():
-    print(os.environ["data_fleet"], os.getpid(), flush=True)
     if os.environ["data_fleet"] == "quick":
         return 7
     try:
+        print(os.environ["data_fleet"], os.getpid(), flush=True)
         time.sleep(30)
     finally:
         Path({str(self.root / "stopped")!r}).touch()
@@ -365,12 +432,13 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
 
     def test_macbook_requires_the_isolated_worker(self):
         with patch.object(worker.platform, "node") as node, \
+                patch.object(worker.subprocess, "check_output") as interfaces, \
                 patch.object(worker.pwd, "getpwuid") as account, \
                 patch.object(worker.os.path, "isfile", return_value=True) as installed:
             account.return_value.pw_name = worker.JOB_ACCOUNT
-            for name in ("MacBook-pro", "MacBook-pro.local"):
-                node.return_value = name
-                self.assertEqual(worker.worker_host("darwin"), "macbook-pro")
+            interfaces.return_value = f"utun11:\n\tinet {fleet.MACBOOK_IP} --> {fleet.MACBOOK_IP} netmask 0xffffffff\n"
+            self.assertEqual(worker.worker_host("darwin"), fleet.MACBOOK_IP)
+            node.assert_not_called()
             installed.return_value = False
             with self.assertRaises(worker.WorkerError):
                 worker.worker_host("darwin")
@@ -379,26 +447,43 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
             with self.assertRaises(worker.WorkerError):
                 worker.worker_host("darwin")
             node.return_value = "K3XJYYYX7H.local"
+            with self.assertRaises(worker.WorkerError):
+                worker.worker_host("darwin")
+            interfaces.return_value = f"\tinet 100.92.175.12 --> {fleet.MACBOOK_IP} netmask 0xffffffff\n"
             self.assertEqual(worker.worker_host("darwin"), worker.NO_BROWSER)
             account.return_value.pw_name = worker.JOB_ACCOUNT
-            node.return_value = "MacBook-pro-2.local"
+            node.return_value = "macbook-pro"
             with self.assertRaises(worker.WorkerError):
                 worker.worker_host("darwin")
 
     def test_targets_put_the_ci_mac_last_and_leave_out_other_machines(self):
         workers = {
             "linux-id": {"hostname": "ubuntu-main", "groups": ["linux"]},
-            fleet.MACBOOK: {"title": "MacBook Pro", "groups": ["mac"]},
+            fleet.MACBOOK: {"hostname": "macbook-pro", "title": "MacBook Pro", "groups": ["mac"]},
             "windows-id": {"title": "MINI", "groups": ["windows"]},
+            fleet.MINI_LINUX: {"title": "mini-linux", "groups": ["main"]},
         }
         self.assertEqual(fleet.targets("any", workers), ["linux", fleet.K3X, fleet.MACBOOK])
+        self.assertEqual(fleet.targets("linux", workers), ["linux"])
+        self.assertEqual(fleet.targets("mini-linux", workers), [fleet.MINI_LINUX])
         self.assertEqual(fleet.targets("mac", workers), [fleet.K3X, fleet.MACBOOK])
         self.assertEqual(fleet.targets("UBUNTU-MAIN", workers), ["linux-id"])
-        for selector in ("K3XJYYYX7H", "windows", "MINI", "unknown"):  # K3X is offline here.
+        self.assertEqual(fleet.targets("100.92.175.123", workers), [fleet.MACBOOK])
+        for selector in ("K3XJYYYX7H", "windows", "MINI", "unknown", "macbook-pro"):  # K3X is offline here.
             with self.assertRaises(fleet.FleetError):
                 fleet.targets(selector, workers)
         workers[fleet.K3X] = {"title": "K3XJYYYX7H", "groups": ["mac"]}
         self.assertEqual(fleet.targets("k3xjyyyx7h", workers), [fleet.K3X])
+
+    def test_portable_commands_do_not_wait_for_a_specific_worker(self):
+        policies = [fleet.job_limit(t) for t in [*fleet.TARGETS.values(), [fleet.K3X], [fleet.MACBOOK], [fleet.MINI_LINUX]]]
+        self.assertEqual(len({p["cap_key"] for p in policies}), len(policies))
+        self.assertEqual(fleet.job_limit(list(reversed(fleet.TARGETS["any"]))), policies[0])
+        for policy in policies:
+            self.assertRegex(policy["cap_key"], r"^[a-z0-9_]{1,32}$")
+            self.assertEqual(policy["amount"], fleet.UNBOUNDED)
+            self.assertGreater(policy["amount"], 0)  # Zero strands queued work in xyOps.
+            self.assertNotIn("weight", policy)
 
     def test_stream_interrupt_aborts_only_its_job(self):
         api = Mock()
@@ -411,6 +496,9 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
         start = api.call.call_args_list[0].args
         self.assertEqual(start[0], "run_event")
         self.assertEqual(start[1]["targets"], ["linux"])
+        self.assertIn(fleet.job_limit(["linux"]), start[1]["limits"])
+        self.assertIn({"type": "time", "enabled": True, "abort": True, "duration": OPTIONS.timeout * 60},
+                      start[1]["limits"])
         manifest = json.loads(base64.b64decode(start[1]["input"]["data"]["fleet"]))
         self.assertEqual(manifest["argv"], ["echo", "$(pwd)"])
         api.call.assert_called_with("abort_job", {"id": "job1"})

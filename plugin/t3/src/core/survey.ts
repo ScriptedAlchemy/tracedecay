@@ -64,7 +64,7 @@ export const Survey = Schema.Struct({
   tips: Schema.Array(Schema.Struct({
     name: nullable, checkoutId: Schema.NullOr(checkoutId), worktree: nullable, current: Schema.Boolean, prunable: Schema.Boolean,
     at: Schema.NullOr(Schema.Int), primary: Schema.Boolean,
-    ahead: Schema.NullOr(nonnegative), behind: Schema.NullOr(nonnegative),
+    ahead: Schema.NullOr(nonnegative), behind: Schema.NullOr(nonnegative), divergenceRef: Schema.optionalKey(Schema.String),
   })).check(Schema.isMaxLength(12)),
   entries: Schema.Array(repositoryEntry).check(Schema.isMaxLength(12)),
   largest: Schema.Array(repositoryEntry).check(Schema.isMaxLength(6)),
@@ -170,7 +170,6 @@ const changeInput = { ...address, path: codePath, change: Schema.Literal(true),
   search: absent, source: absent, digest: absent, generation: absent };
 const objectId = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
 const proposalInput = { ...address, path: codePath, proposal: objectId, base: Schema.NullOr(objectId),
-  baseRef: Schema.NullOr(Schema.String.check(Schema.isMaxLength(255), Schema.isPattern(/^\w[\w./+-]*$/))),
   search: absent, source: absent, digest: absent, generation: absent, offset: absent, change: absent, reach: absent };
 const reachInput = { ...address, path: codePath, digest: checkoutId,
   reach: Schema.NonEmptyString.check(Schema.isMaxLength(256), Schema.isTrimmed()),
@@ -199,6 +198,7 @@ export const workerSurveyInput = surveyFields
   .mapFields(fields => ({
     ...fields,
     environmentId: Schema.String,
+    worktreeId: Schema.optionalKey(Schema.String),
     standalone: Schema.optionalKey(Schema.Struct({ continuation: Schema.NullOr(checkoutId), limit: Schema.optionalKey(pageLimit) })),
   }))
   .check(locateMode);

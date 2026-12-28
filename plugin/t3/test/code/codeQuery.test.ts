@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
-import { ProjectCodeQueryResult } from '@t3tools/contracts';
+import { ProjectCodeQueryResult } from '@t3tools/contracts/projectCode';
 import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
 import { FeatureProjectWorkerError } from '@t3tools/plugin-api/feature-project-workers';
 import { EnvironmentId, ProjectId, ThreadId, PluginOperationJson } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { createReader } from '../../engine.mjs';
+import { createWorker } from '../../engine.mjs';
 import { codeQuery, codeRepositories, readCode, readRepositories } from '../../src/codeQuery.ts';
 import { expandDelegation, readDelegation } from '../../src/delegation/expand.ts';
 import { nativeAddon } from '../engineResources.mjs';
@@ -64,7 +65,7 @@ async function fixture(t: TestContext) {
   });
   await writeFile(join(root, symbol.filePath), 'export function load() {}\nexport function run() { load(); }\n');
   await writeFile(join(root, 'other.ts'), 'export function load() {}\n');
-  const reader = createReader({ projectId: scope.projectId, workspaceRoot: root }, nativeAddon);
+  const reader = createWorker({ projectId: scope.projectId, workspaceRoot: root }, createRequire(import.meta.url)(nativeAddon));
   t.onTestFinished(() => reader.close());
   const workspace = double<Workspace>({ scope, workspaceRoot: root, cwd: root, worktreePath: null,
     threadArchived: false, threadDeleted: false, projectArchived: false, projectDeleted: false });
@@ -76,7 +77,7 @@ async function fixture(t: TestContext) {
     ) as Effect.Effect<ProjectCodeAnswer, unknown>);
   const read = (input: unknown) => invoke(input, (worker, resource, request) => {
     assert.deepEqual([worker, resource, request], ['project', 'engine', { projectCode: input }]);
-    return Effect.promise((): Promise<Json> => reader.query(null, request));
+    return Effect.promise((): Promise<Json> => reader.query({ input: request }));
   });
   return { workspace, invoke, read };
 }

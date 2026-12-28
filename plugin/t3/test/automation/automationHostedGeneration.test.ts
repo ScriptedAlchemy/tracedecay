@@ -8,7 +8,7 @@ import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Schema from 'effect/Schema';
 import {
-  providerIsAvailable, runHostedAutomationGeneration, type HostedDispatchAdmission, type HostedGenerationReceipt,
+  providerIsAvailable, runHostedAutomationGeneration, type HostedGenerationReceipt,
 } from '../../src/automation/hostedGeneration.ts';
 import { refusal } from '../generationFixture.mjs';
 
@@ -18,7 +18,7 @@ const request = { modelSelection: selection, prompt: 'synthetic cited source', o
 const unavailable = () => new FeatureGenerationError({ code: 'unavailable', retryable: true });
 
 type Service = FeatureGeneration['Service'];
-type Adapter = Omit<Service, 'provider'> & HostedDispatchAdmission & {
+type Adapter = Omit<Service, 'provider'> & {
   readonly provider: { -readonly [K in keyof FeatureProviderGeneration]: FeatureProviderGeneration[K] };
 };
 
@@ -110,10 +110,10 @@ test('hosted recovery uses a checkpointed answer and rejects publication on stal
   assert.equal(h.sends(), 1);
 });
 
-test('an unavailable host is distinguishable from a duplicate or potentially sent request', async () => {
+test('an unavailable provider is distinguishable from a duplicate or potentially sent request', async () => {
   const h = hostedTask();
-  const { withDispatchAdmission: _, ...unsupported } = h.adapter();
-  assert.deepEqual(await h.run(unsupported as Service), { state: 'unavailable' });
+  const { provider: _, ...unsupported } = h.adapter();
+  assert.deepEqual(await h.run(unsupported), { state: 'unavailable' });
   const duplicate = hostedTask({ reserved: true });
   assert.deepEqual(await duplicate.run(duplicate.adapter()), { state: 'uncertain' });
   assert.equal(duplicate.sends(), 0);

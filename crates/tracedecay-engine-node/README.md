@@ -69,7 +69,7 @@ In `tests/conformance.cjs`, a callback queued in the same event-loop phase compl
 
 `WordIndex` holds the identifiers of every listed file, for any number of checkouts. One instance serves a process.
 
-- `refresh(root, paths, ticket, buffers?)` reads the listed files that changed since the last refresh and resolves to a `WordView` of exactly these paths. `buffers` holds `{ path, text }` rows that count instead of the files on disk, for this view only. `cancel(ticket)` stops that refresh. What it read stays.
+- `refresh(root, paths, ticket, buffers?, budgetMs?, git?)` reads the listed files that changed since the last refresh and resolves to a `WordView` of exactly these paths. `buffers` holds `{ path, text }` rows that count instead of the files on disk, for this view only. `cancel(ticket)` stops that refresh. What it read stays. `git` holds the output of `git ls-files --stage --debug -z` and a `git cat-file --batch` command. Files whose times and size still match their index entry are then read from Git's objects. `WordView.fromGit` counts them.
 - `clear()` forgets everything.
 - `WordView.rank(parts)` scores the files by their best identifier for lowercase `parts`, once over all identifiers and once over those that seem declared there. `holders(names)` lists the files that hold each name as a whole identifier, with the evidence for a declaration. `holdingParts(parts)` lists the files that hold every part.
 - `WordView.sizes()`, `leftOut()`, `changed` and `bytes` report file sizes, the files that are too large, unreadable or found no room, the number of files read for this view and the memory of the whole index.

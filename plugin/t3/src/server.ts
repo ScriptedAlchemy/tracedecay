@@ -42,6 +42,7 @@ import { impact, inspectBoat, knowledge } from './impactHost.ts';
 import { fileOrder, linkedWorkGap, threadKey, toolOrder, unreadGap, withoutAttribution } from './projection.ts';
 import { collection, landWorker, worker } from './release.ts';
 import { earlierTurns, projectSummaryReader, projectSummarySearch, projectSummarySettings } from './lcm/projectRead.ts';
+import { projectSummaryScreen } from './lcm/projectSummaryScreen.ts';
 import { projectSummaries, projectSummaryStorage } from './lcm/projectSummaries.ts';
 import { peerActivity, threadActivity } from './peerActivity.ts';
 import { listMembers } from './projectMembers.ts';
@@ -152,7 +153,7 @@ function bounded(thread: ThreadSummary) {
     const work = [...(root?.work ?? [])];
     if (root?.work) actors[0] = { ...root, work };
     const priority = new Set([
-      actors[0]?.id, ...requests.map(request => request.implicated?.actorId),
+      actors[0]?.id, ...requests.flatMap(({ implicated }) => [implicated?.actorId, implicated?.ancestorId]),
       ...operations.map(operation => operation.actorId),
     ]);
     const keep = (actor: ThreadSummary['actors'][number]) =>
@@ -772,8 +773,8 @@ const readSquadPage = Effect.fn('TraceDecay.squadPage')(function* (input: typeof
     const thread = yield* decodeThread(entry.value).pipe(Effect.mapError(invalid));
     if (entry.key !== PREFIX + thread.threadId) return yield* invalid();
     const candidates = new Set(references);
-    // Check live operations before historical actors if one row exceeds the read budget.
-    for (const row of [...thread.operations, ...thread.actors]) {
+    // Check requests and live operations before historical actors if one row exceeds the read budget.
+    for (const row of [...thread.requests.flatMap(({ implicated }) => implicated ?? []), ...thread.operations, ...thread.actors]) {
       if (row.childThreadId !== undefined) candidates.add(row.childThreadId);
     }
     for (const { senderThreadId, recipientThreadId } of thread.deliveries ?? []) {
@@ -825,8 +826,13 @@ const readSquadPage = Effect.fn('TraceDecay.squadPage')(function* (input: typeof
     if ([...thread.actors, ...thread.operations].some(row =>
       row.childThreadId !== undefined && !present(row) && !absent.has(row.childThreadId)))
       gaps.push('Delegations without verified project membership were omitted.');
-    const requests = thread.requests.map(row => row.implicated && !actorIds.has(row.implicated.actorId)
-      ? { ...row, implicated: null } : row);
+    const requests = thread.requests.map(row => {
+      if (!row.implicated) return row;
+      const { childThreadId, ancestorId, ...named } = row.implicated;
+      if (childThreadId !== undefined && members.has(childThreadId)) return { ...row, implicated: named };
+      const implicated = ancestorId === undefined ? named : { actorId: ancestorId, precision: 'ancestor' as const };
+      return { ...row, implicated: actorIds.has(implicated.actorId) ? implicated : null };
+    });
     const deliveries = thread.deliveries?.filter(row => row.recipientThreadId === thread.threadId &&
       row.senderThreadId !== thread.threadId && members.has(row.senderThreadId));
     if (deliveries?.length !== thread.deliveries?.length)
@@ -974,7 +980,8 @@ const memberOf = ({ repository, submodule, worktree }: {
 /** A page of a project's streets. Its doors stand on the saved map of the selected repository. */
 const placedProject = (invocation: ProjectInvocation, selected: MemberSelection, survey: typeof surveyInput.Type) =>
   readPlaced(invocation.scope as ProjectScope, selected.repository === undefined && !selected.submodule && !selected.worktree ? 'project' : 'repository',
-    { ...survey, environmentId: invocation.scope.environmentId }, input => queryProjectEngine(invocation, selected, input as { readonly [key: string]: typeof PluginOperationJson.Type }),
+    { ...survey, environmentId: invocation.scope.environmentId, ...(selected.worktree && { worktreeId: selected.worktree }) },
+    input => queryProjectEngine(invocation, selected, input as { readonly [key: string]: typeof PluginOperationJson.Type }),
     (projectSelection(invocation)?.readProjectRepositories ?? Effect.succeed([])).pipe(Effect.map(rows =>
       rows.filter(({ id, checkoutUnavailable }) => !checkoutUnavailable && (id !== selected.repository || selected.submodule)).map(({ id }) => input =>
         queryProjectEngine(invocation, { repository: id }, input as { readonly [key: string]: typeof PluginOperationJson.Type })))));
@@ -1127,5 +1134,5 @@ export const featurePlugin = {
   activate: Effect.succeed([read, impact, orchard, harborReader, listWorktrees, inspectBoat, listProjectRepositories, listProjectMembers, projectMap, landReader, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
     codeQuery, codeRepositories, codeLineage, delegationDiscovery, expandDelegation, decisionSearch, threadActivity, peerActivity,
     decisionCurationReader, modelReviewReader, modelChoices, memorySearch,
-    projectSummarySettings, projectSummarySearch, projectSummaryReader, earlierTurns]),
+    projectSummaryScreen, projectSummarySettings, projectSummarySearch, projectSummaryReader, earlierTurns]),
 } satisfies ServerFeaturePlugin;

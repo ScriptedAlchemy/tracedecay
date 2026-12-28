@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type ReactNode, type RefObject } from 'react';
 import { actorLabel, type Checkout, type FileGate, type ProjectWork, type RepositoryEntry, type RepositorySurvey, type SquadViewProps, type TravelPlace } from '../model.ts';
 import { nameParts } from './fileName.ts';
 import { useScopedRef, useScopedState } from '../scopedState.ts';
@@ -90,7 +90,7 @@ function onward({ pose, lane, look, free }: Stance): Pick<Location, 'bookmark' |
 }
 
 function streetGraphics(ready: (available: boolean) => void, continuous: boolean,
-  leaving: () => { keepCoast: boolean; stride?: Stride | undefined }) {
+  leaving: () => { keepCoast: boolean; stride?: Stride | undefined }, town: RefObject<HTMLElement | null>) {
   let scene: Scene | undefined;
   let surface: ReturnType<World['streets']> | undefined;
   let interior: InteriorView | undefined;
@@ -142,7 +142,7 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
     },
     room(view?: InteriorView, status?: (value: Loading) => void) {
       // A board taken down on a hidden page may show lines that this reader can no longer read.
-      if (document.hidden && pinned(interior) && !pinned(view)) surface?.conceal();
+      if (town.current?.ownerDocument.hidden && pinned(interior) && !pinned(view)) surface?.conceal();
       interior = view;
       feedback = status;
       scene?.room(view, status);
@@ -205,9 +205,10 @@ function shortName(label: string) {
   return <><span>{start}</span>{ending && <span className="td-town-gate-ending">{ending}</span>}</>;
 }
 
-export default function CoastalWalk({ world, bridge, stance, outing, returnGate, overview, mapTags, resume, pullRequestVisit, replay,
+export default function CoastalWalk({ town, world, bridge, stance, outing, returnGate, overview, mapTags, resume, pullRequestVisit, replay,
   people, actorsAvailable, partialRoster, partialLinks, requestCount, partialRequests, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
   agentsControl, requests, visitBoat, discriminators, openPullRequests, survey, projectWork, projectTravel, scope: owned, unavailable }: {
+  town: RefObject<HTMLDivElement | null>;
   world: World | null;
   bridge?: Passage | undefined;
   /** Where the host's last surface left the walker. */
@@ -322,7 +323,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   const streamed = !!value && value.source !== 'indexed' && !!census && !!value.entries.length;
   const folderRead = useRef<AbortController>(undefined);
   const streets = useRegionWalk(scope, projectTravel, admitted && { reader: admitted, readGraph, page: streamed ? value : undefined,
-    pending: value ? undefined : { directory, offset } }, homeRows, holding);
+    pending: value ? undefined : { directory, offset } }, homeRows, holding, town);
   // Any newer destination, and stopping, gives up a folder's gate that is still being looked up.
   const elsewhere = <A extends unknown[], R>(choose: (...args: A) => R) => (...args: A) => {
     folderRead.current?.abort();
@@ -647,7 +648,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
         ...(overview && world && { overview: world.viewpoint() }) } }) };
     };
   });
-  const graphics = useMemo(() => streetGraphics(setStreetReady, continuous, () => leaving.current()), [continuous]);
+  const graphics = useMemo(() => streetGraphics(setStreetReady, continuous, () => leaving.current(), town), [continuous, town]);
   // A project that this owner can no longer open must not stay in view until the next frame.
   const shown = useRef(projectTravel?.places);
   useLayoutEffect(() => {
@@ -659,7 +660,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   const [underway, setSailing] = useScopedState<string | undefined>(scope, () => undefined);
   // Between two project lists the road underfoot is still the one last admitted.
   const mapped = holding ? underfoot.current : sites;
-  const life = useRegionLife(projectTravel?.readRegionSquad, region, actorsAvailable && !replay);
+  const life = useRegionLife(projectTravel?.readRegionSquad, region, actorsAvailable && !replay, town);
   // Each gate reports only what this walk has read about its own project.
   const towns = useMemo(() => {
     if (holding) return mapped;
