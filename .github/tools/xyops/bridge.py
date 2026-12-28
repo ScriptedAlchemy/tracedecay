@@ -17,6 +17,7 @@ import time
 import urllib.request
 from fnmatch import fnmatchcase
 from functools import lru_cache
+from itertools import takewhile
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -144,6 +145,8 @@ REPOSITORIES = {
                 "cancel_superseded": False,
                 "verify_head_ref": True,
                 "check_default_branch": True,
+                # Fork CI waits for this status on the commit of each run, also when main has moved on.
+                "every_default_commit": True,
                 # Same inputs as MOBILE_NATIVE in the fork's ci-changes.cjs.
                 "pr_paths": (
                     "apps/mobile/**/*.swift", "apps/mobile/**/*.kt", "apps/mobile/**/*.kts",
@@ -414,6 +417,16 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
     stop, start = plan(branch, targets, event_jobs, metadata=metadata,
                        cancel_superseded=event_config.get("cancel_superseded", True))
 
+    launches = [(name, targets[name]) for name in start]
+    if event_config.get("every_default_commit") and branch in targets:
+        recorded = {job["sha"] for job in event_jobs.values()
+                    if job["target"] == branch and not job.get("stopped")}
+        if recorded:
+            commits = [commit["sha"] for commit in github(repository, f"commits?sha={branch}&per_page=20")]
+            missed = list(takewhile(lambda sha: sha not in recorded, commits))
+            launches = [item for item in launches if item[0] != branch]
+            launches += [(branch, targets[branch]._replace(sha=sha)) for sha in reversed(missed)]
+
     def halt(job: dict) -> None:
         xyops("abort_job/v1", {"id": job["id"]})
         job.update(done=True, stopped=True)
@@ -422,8 +435,7 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
             report(repository, status, job, "error", "Stopped: a newer commit replaced this one, or the pull request closed",
                    relay=False)
 
-    def launch(target: str) -> None:
-        requested = targets[target]
+    def launch(target: str, requested: Target) -> None:
         if patterns and target.startswith("#"):
             if event_config.get("skip_drafts") and requested.draft:
                 return
@@ -460,8 +472,8 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
 
     for key in stop:
         attempt(halt, jobs[key])
-    for target in start:
-        attempt(launch, target)
+    for target, requested in launches:
+        attempt(launch, target, requested)
 
 
 def main() -> None:

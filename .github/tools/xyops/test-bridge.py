@@ -33,6 +33,7 @@ class Services:
         self.unavailable_repos = set()
         self.unavailable_events = set()
         self.t3_pulls = []
+        self.t3_main = ["older", "t3-main"]
         self.reported = []
         self.files = {}
         self.dispatched = []
@@ -54,8 +55,10 @@ class Services:
             return {"statuses": self.combined.get(path.split("/")[1], [])}
         if "/files?" in path:
             return self.files.get(int(path.split("/")[1]), [])
+        if path.startswith("commits?"):
+            return [{"sha": sha} for sha in reversed(self.t3_main)]
         if repository == T3CODE:
-            return self.t3_pulls if path.startswith("pulls") else {"sha": "t3-main"}
+            return self.t3_pulls if path.startswith("pulls") else {"sha": self.t3_main[-1]}
         return self.pulls if path.startswith("pulls") else {"sha": self.master}
 
     def xyops(self, call, body=None):
@@ -211,6 +214,15 @@ class BridgeTests(unittest.TestCase):
             {"ref": "t3-main", "merge": ""},
             {"ref": "swift", "merge": "main", "head_ref": "add-swift"},
         ])
+
+    def test_mobile_native_tests_each_main_commit_while_an_older_one_waits(self):
+        config = {T3CODE: {"branch": "main", "events": {"t3mobile": T3_MOBILE}}}
+        with patch.object(bridge, "REPOSITORIES", config):
+            self.turn()
+            self.services.t3_main += ["next", "newest"]
+            self.turn()
+            self.turn()
+        self.assertEqual(self.running(), ["t3-main", "next", "newest"])
 
     def test_mobile_native_paths_match_the_forks_rules(self):
         for path in ("apps/mobile/App.swift", "apps/mobile/modules/a/ios/A.swift", "apps/mobile/android/b.gradle.kts",
