@@ -19,7 +19,8 @@ jobs:
     if: >-
       github.repository == 'ScriptedAlchemy/tracedecay' &&
       ((github.event_name == 'repository_dispatch' && github.actor_id == github.repository_owner_id) ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'))
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.conclusion != 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -76,8 +77,8 @@ jobs:
           # A SHA can be shared by several PRs. The status must satisfy every route.
           sources = set(uses_xyops(pr) for pr in pulls)
           conclusions = []
+          statuses = json.loads(github(f"commits/{sha}/statuses?per_page=100"))
           if True in sources:
-              statuses = json.loads(github(f"commits/{sha}/statuses?per_page=100"))
               for pr in (pr for pr in pulls if uses_xyops(pr)):
                   scope = hashlib.sha256(f"{pr['head']['ref']}\0{pr['base']['ref']}".encode()).hexdigest()[:16]
                   context = f"xyOps / TraceDecay Linux CI (#{pr['number']}, {scope})"
@@ -109,6 +110,10 @@ jobs:
                    else "success" if all(value == "success" for value in conclusions) else "pending")
           description = {"failure": "A required CI job failed", "success": "Required CI jobs passed",
                          "pending": "Waiting for required CI jobs"}[state]
+          latest = next((s for s in statuses if s["context"] == "TraceDecay CI"
+                         and (s.get("creator") or {}).get("login") == "github-actions[bot]"), None)
+          if latest and latest["state"] == state and latest["description"] == description:
+              raise SystemExit(0)
           url = f"{os.environ['GITHUB_SERVER_URL']}/{repository}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
           github(f"statuses/{sha}", "-f", "context=TraceDecay CI", "-f", f"state={state}",
                  "-f", f"description={description}", "-f", f"target_url={url}")
