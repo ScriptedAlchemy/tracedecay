@@ -6,6 +6,7 @@ import type { PluginScreenItem, PluginScreenParameters, PluginScreenView } from 
 import { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
+import * as Exit from 'effect/Exit';
 import * as Fiber from 'effect/Fiber';
 import * as Schema from 'effect/Schema';
 import {
@@ -126,6 +127,56 @@ hostTest('review, save, retry and pause summaries in the addressed project', opt
     yield* save(command(yield* read(app), 'Pause summaries'));
     assert.equal((yield* settings(app))?.enabled, false);
     assert.match(items(yield* read(app), 'text')[0]?.text ?? '', /Summaries are paused/);
+  }));
+});
+
+hostTest('a model that changes between review and save is never asked', options, async t => {
+  let account = 'first@example.com';
+  const app = await projectSummaryHost(t, 'summary-screen-stale', { account: () => account });
+  await app.run(Effect.gen(function* () {
+    yield* app.start('stale-thread');
+    const old = modelChoice(yield* read(app), 'small-model');
+    const enable = command(yield* review(app, old, '7'), 'Enable summaries');
+    account = 'second@example.com';
+    yield* app.command(app.project, saveConversationSummaries.localId, enable);
+    assert.ok(items(yield* read(app), 'text').some(item => item.tone === 'danger' && /no longer available/.test(item.text)));
+    yield* app.say('stale-thread', 1);
+    yield* app.settle;
+    assert.equal(app.requests.length, 0);
+    assert.equal((yield* settings(app))?.stopped?.reason, 'model-missing');
+
+    const stopped = yield* read(app);
+    assert.match(items(stopped, 'text')[0]?.text ?? '', /Summaries stopped/);
+    const fresh = modelChoice(stopped, 'small-model');
+    assert.notEqual(fresh, old);
+    yield* app.command(app.project, saveConversationSummaries.localId, command(yield* review(app, fresh, '7'), 'Retry summaries'));
+    yield* app.say('stale-thread', 2);
+    yield* app.settle;
+    assert.ok(app.requests.length > 0);
+    assert.equal((yield* settings(app))?.stopped, undefined);
+  }));
+});
+
+hostTest('a cancelled save changes nothing and its retry cannot undo a later pause', options, async t => {
+  let cancel: (() => void) | undefined;
+  const app = await projectSummaryHost(t, 'summary-save-cancel', { onSettingsDecision: () => cancel?.() });
+  await app.run(Effect.gen(function* () {
+    yield* app.start();
+    const enable = command(yield* review(app, modelChoice(yield* read(app), 'small-model'), '7'), 'Enable summaries');
+    const save = app.command(app.project, saveConversationSummaries.localId, enable, { commandId: 'screen-save' });
+    const pending = yield* Effect.forkChild(save);
+    const decided = Deferred.makeUnsafe<void>();
+    cancel = () => { pending.interruptUnsafe(); Deferred.doneUnsafe(decided, Effect.void); };
+    yield* Deferred.await(decided);
+    assert.ok(Exit.hasInterrupts(yield* Fiber.await(pending)));
+    cancel = undefined;
+    assert.equal(yield* settings(app), null);
+
+    assert.equal((yield* save).replayed, false);
+    assert.equal((yield* settings(app))?.enabled, true);
+    yield* app.command(app.project, saveConversationSummaries.localId, command(yield* read(app), 'Pause summaries'));
+    assert.equal((yield* save).replayed, true);
+    assert.equal((yield* settings(app))?.enabled, false);
   }));
 });
 

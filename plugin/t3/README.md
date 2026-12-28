@@ -118,7 +118,7 @@ Saved threads fall behind while nobody asks, so the first answer after a pause i
 
 ### Native mobile apps
 
-On T3 hosts that support plugin screens, open **Settings → Plugins → TraceDecay → Conversation summaries** for the selected project. The same host-drawn screen is available on web, desktop, iOS and Android, including Nitro. Review your model and hourly limit before saving. The screen shows why summaries stopped and lets you pause or retry them. T3 asks you to confirm before deleting saved summaries from deleted threads.
+On T3 hosts that support plugin screens, open **Settings → Plugins → TraceDecay → Conversation summaries** for the selected project. On a phone, first choose the project under **Applies to** on the TraceDecay plugin page. The screen stays hidden while **All projects** is selected. The same host-drawn screen is available on web, desktop, iOS and Android, including Nitro. Review your model and hourly limit before saving. The screen shows why summaries stopped and lets you pause or retry them. T3 asks you to confirm before deleting saved summaries from deleted threads.
 
 Summary settings are shared by every client connected to that project. T3 manages **Background model calls** and the plugin's daily quota separately under **Model use** in Settings. To summarize earlier turns, open Tools in a thread’s TraceDecay panel.
 
