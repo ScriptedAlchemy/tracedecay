@@ -155,6 +155,8 @@ REPOSITORIES = {
                 "status": "xyOps / T3 native federation bundles",
                 "required": False,
                 "skip_drafts": True,
+                # Optional 20-minute jobs must not hold the slots that Linux CI waits for.
+                "after": "t3forklinux",
                 # Same inputs as the fork's native-federation-build.yml.
                 "pr_paths": (
                     ".github/workflows/native-federation-build.yml",
@@ -403,6 +405,7 @@ def settle(repository: str, status: str, job: dict) -> None:
         return
     minutes = f"{round((result.get('elapsed') or 0) / 60)} min"
     if result.get("code") == 0:
+        job["passed"] = True
         if job.get("draft"):
             report(repository, status, job, "pending", "Draft checks passed. Ready checks still required.")
         else:
@@ -464,6 +467,11 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
             missed = list(takewhile(lambda sha: sha not in recorded, commits))
             launches = [item for item in launches if item[0] != branch]
             launches += [(branch, targets[branch]._replace(sha=sha)) for sha in reversed(missed)]
+
+    if after := event_config.get("after"):
+        passed = {(job["target"], job["sha"], job.get("base")) for job in jobs.values()
+                  if job["event"] == after and job.get("passed")}
+        launches = [(name, target) for name, target in launches if (name, target.sha, target.base) in passed]
 
     def halt(job: dict) -> None:
         xyops("abort_job/v1", {"id": job["id"]})

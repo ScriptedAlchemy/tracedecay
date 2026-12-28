@@ -183,6 +183,21 @@ class BridgeTests(unittest.TestCase):
                 for job in self.services.jobs.values() if job["event"] == "t3linux" and job["params"]["ref"] == "same"]
         self.assertEqual(runs, [("parent", "abort"), ("master", None)])
 
+    def test_an_optional_job_waits_until_the_job_before_it_passes(self):
+        events = {"first": {"status": "First", "required": True, "pull_requests_only": True},
+                  "second": {"status": "Second", "required": False, "pull_requests_only": True, "after": "first"}}
+        with patch.object(bridge, "REPOSITORIES", {TRACEDECAY: {"branch": "master", "events": events}}):
+            self.services.pulls = [pull(1, "good"), pull(2, "bad")]
+            self.turn()
+            self.turn()
+            self.assertEqual([job["event"] for job in self.services.jobs.values()], ["first", "first"])
+            for job in self.services.jobs.values():
+                job.update(final=True, code=0 if job["params"]["ref"] == "good" else 1)
+            self.turn()
+            self.turn()
+        second = [job["params"]["ref"] for job in self.services.jobs.values() if job["event"] == "second"]
+        self.assertEqual(second, ["good"])
+
     def test_a_job_recorded_without_a_base_is_not_repeated(self):
         targets = {"#1": bridge.Target("same", "master", "feature")}
         jobs = {"old": {"event": "t3linux", "target": "#1", "sha": "same", "done": True}}
