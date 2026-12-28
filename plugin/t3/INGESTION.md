@@ -73,8 +73,11 @@ It is not the latency of one recovery.
 The restart adds two rows. The runner checks interval totals against both cumulative counts.
 Keep the T3 and standalone counts separate.
 
-`idleWork` gives the driver and each direct child by role in procfs order. CPU ticks include waited children.
-Divide by `ticksPerSecond` for CPU seconds. Block bytes and logical read characters have different units of work.
+`idleWork` gives the driver and each direct child by role in procfs order. `selfCpuTicks` counts the process's
+own user and system time. `waitedCpuTicks` counts child CPU time credited when the process waits for an
+exited child. Some of that work can predate the idle interval. Divide by `ticksPerSecond` for CPU seconds.
+The summary groups processes with the same role once per trial, keeping `selfCpuMs` and `waitedCpuMs`
+separate. The overall `idle.cpuMs` includes both. Block bytes and logical read characters have different units of work.
 The driver reads procfs itself. The foreground scheduler wakes every second even with no jobs.
 A quiet T3 worker must stay parked without another change page or commit.
 

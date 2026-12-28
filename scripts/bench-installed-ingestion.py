@@ -105,8 +105,15 @@ def summarize(runs):
                     metrics[f"{prefix}.{key}Ms"].extend(values)
                 if stage == "idle":
                     elapsed, = samples["elapsed"]
-                    ticks = sum(row["cpuTicks"] for row in phase["idleWork"])
-                    cpu_ms = 1000 * ticks / phase["ticksPerSecond"]
+                    # Several host children can share a role. Count one sample per role per trial.
+                    ticks = defaultdict(int)
+                    for row in phase["idleWork"]:
+                        role = row["role"]
+                        ticks[f"{role}.selfCpuMs"] += row["selfCpuTicks"]
+                        ticks[f"{role}.waitedCpuMs"] += row["waitedCpuTicks"]
+                    for name, value in ticks.items():
+                        metrics[f"idle.{name}"].append(1000 * value / phase["ticksPerSecond"])
+                    cpu_ms = 1000 * sum(ticks.values()) / phase["ticksPerSecond"]
                     metrics["idle.cpuMs"].append(cpu_ms)
                     metrics["idle.cpuPercentOfOneCore"].append(100 * cpu_ms / elapsed)
                 if stage == "startup" and "hosted" in phase:
