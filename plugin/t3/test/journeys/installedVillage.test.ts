@@ -208,12 +208,15 @@ async function typeAfterFocusedReturn(page: Page, change: string) {
 }
 
 /** T3 shows typing for 2.5 seconds. A busy machine can draw no frame in that time, so type on until it shows. */
-async function typeUntilShown(page: Page, shown: Locator, state: 'visible' | 'attached') {
+async function typeUntilShown<T>(page: Page, observe: (options?: { timeout: number }) => Promise<T>) {
   for (let keys = 0; keys < 10; keys++) {
-    if (await shown.waitFor({ state, timeout: 2_500 }).then(() => true, () => false)) return;
-    await page.keyboard.type('.');
+    try {
+      return await observe({ timeout: 2_500 });
+    } catch {
+      await page.keyboard.type('.');
+    }
   }
-  await shown.waitFor({ state });
+  return observe();
 }
 
 // Scrolls to the text and checks that no other control or panel edge covers it.
@@ -346,11 +349,16 @@ villageTest('adjacent installed panels follow their own thread as the project ro
     const editor = (owner: Scope) => page.getByRole('textbox', { name: owner.threadId, exact: true });
     const marker = page.locator('.td-town-operator');
     const expectOwner = async (panel: Locator, label: string) => {
-      const owner = panel.locator('.td-town-operator').filter({ hasText: label });
-      // The typing hint can expire between two waits, so wait for it only once.
-      if (label.startsWith('composing')) await typeUntilShown(page, owner, 'visible');
-      else await owner.waitFor();
-      assert.equal(await marker.count(), 1);
+      // The typing hint can expire between two reads, so count the markers in the same read that finds the owner's.
+      const observe = (options?: { timeout: number }) => page.waitForFunction(({ index, label }) => {
+        const panel = document.querySelectorAll('.td-town')[index];
+        const markers = [...document.querySelectorAll('.td-town-operator')];
+        const own = markers.find(node => panel?.contains(node) && node.textContent.includes(label));
+        const box = own?.getBoundingClientRect();
+        return box && box.width > 0 && box.height > 0 && own!.checkVisibility({ visibilityProperty: true }) && markers.length;
+      }, { index: panel === lead ? 0 : 1, label }, options);
+      const count = await (label.startsWith('composing') ? typeUntilShown(page, observe) : observe());
+      assert.equal(await count.jsonValue(), 1);
     };
     await editor(scope).pressSequentially('abc');
     await expectOwner(lead, 'composing · Lead');
@@ -537,12 +545,12 @@ villageTest('installed village enters a file and method, verifies source and res
       await editor.focus();
       await here.waitFor({ state: 'attached' });
       await page.keyboard.type('x');
-      await typeUntilShown(page, typing, 'attached');
+      await typeUntilShown(page, options => typing.waitFor({ state: 'attached', ...options }));
       await here.waitFor({ state: 'attached' });
       // Withdraw only the operate permission here. Losing the roster or the connection ends the walk,
       // so the adjacent panel test covers those.
       await page.keyboard.type('abc');
-      await typeUntilShown(page, typing, 'attached');
+      await typeUntilShown(page, options => typing.waitFor({ state: 'attached', ...options }));
       await recordPresence(page);
       await page.evaluate(scopes => window.setPermissions(scopes),
         permissions.filter(scope => scope !== AuthOrchestrationOperateScope));
@@ -554,7 +562,7 @@ villageTest('installed village enters a file and method, verifies source and res
       await page.evaluate(scopes => window.setPermissions(scopes), permissions);
       await here.waitFor({ state: 'attached' });
       await typeAfterFocusedReturn(page, 'operate');
-      await typeUntilShown(page, typing, 'attached');
+      await typeUntilShown(page, options => typing.waitFor({ state: 'attached', ...options }));
       await here.waitFor({ state: 'attached' });
       await editor.evaluate(node => { node.parentElement!.dataset.chatProjectId = 'other'; });
       await here.waitFor({ state: 'detached' });
