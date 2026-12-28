@@ -24,7 +24,7 @@ import { Decision, readImpact, decisionDomain, decisions, remember, retract } fr
 import { readProjectSummary } from '../../src/lcm/projectDefinition.ts';
 import { projectSummaryStorage } from '../../src/lcm/projectSummaries.ts';
 import { openPanel } from '../openPanel.mjs';
-import { fixtureHost, serverImports } from '../fixtureHost.mjs';
+import { fixtureHost, serverImports, useTemporaryWorkerStages } from '../fixtureHost.mjs';
 import { drainGeneration, providerLayer } from '../generationFixture.mjs';
 import { installedTest } from '../installedRestart.mjs';
 import { model, offeredModel, scripted, setSummaries } from '../projectSummaryFixture.mjs';
@@ -583,6 +583,7 @@ if (process.env.TD_WORKER_RECOVERY_CHILD === '1') {
       }),
     });
     const host = await fixtureHost(t, b, await installedRelease(), root, monitor);
+    await useTemporaryWorkerStages(host.cacheRoot);
     const { TemporaryDirectory, workerStagingRootName } = await serverImports().load('plugins/FeatureWorkerStaging');
     const stage = join(root, workerStagingRootName);
     await host.run(Effect.gen(function* () {
@@ -726,6 +727,7 @@ if (process.env.TD_WORKER_RECOVERY_CHILD === '1') {
     }).pipe(Effect.provide(maintenance.layerFromEventStore)));
     flushCompileCache();
     if (previous) return verifyRebuild(checked(RebuildObservation, previous));
+    await useTemporaryWorkerStages(host.cacheRoot);
     await mkdir(join(root, 'worker-temp'));
     const move = (id: string, project: string, eventId: string, metadata?: object) => ({
       ...thread(project, id, metadata), id: eventId, type: 'thread.metadata-updated',
