@@ -10,9 +10,9 @@ use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
 };
 
-use super::ExtractionState;
 use super::module_references::{TypeScriptModuleReferenceKind, module_call, module_source_node};
 use super::string_literals::string_literal_value;
+use super::{ExtractionState, receiver_types};
 
 /// Preserve the statement-level graph row while collecting binding evidence
 /// from the same parser node. Binding rows never become graph nodes.
@@ -519,6 +519,31 @@ fn binding_name(state: &mut ExtractionState<'_>, node: TsNode<'_>) -> Option<Str
     }
 }
 
+/// The literal proves a file dependency even when the promise is never awaited.
+pub(super) fn visit_dynamic_import(state: &mut ExtractionState<'_>, call: TsNode<'_>) {
+    let Some((TypeScriptModuleReferenceKind::DynamicImport, Some(argument))) =
+        module_call(state.source, call)
+    else {
+        return;
+    };
+    let Some(specifier) = import_literal_value(state, argument).filter(|value| !value.is_empty())
+    else {
+        return;
+    };
+    let Some(kind) = import_module_kind("typescript", &specifier) else {
+        return;
+    };
+    push_evidence(
+        state,
+        &specifier,
+        (None, None),
+        BindingShape::IMPORT,
+        ImportNamespaceV1::SideEffect,
+        kind,
+        call,
+    );
+}
+
 /// Only a declarator at module top level introduces a file-scope binding:
 /// `lexical_declaration`/`variable_declaration` directly under `program`
 /// (or under `export`). A `statement_block`, `internal_module`, or any
@@ -539,12 +564,14 @@ fn is_module_scope(declarator: TsNode<'_>) -> bool {
 
 /// `const X = require("./m")` and `const { A: B } = require("./m")` are
 /// CommonJS import rows. Without them, a later `new X()` cannot bind.
-pub(super) fn visit_require_declarator(state: &mut ExtractionState<'_>, declarator: TsNode<'_>) {
-    // The row is file-scoped evidence, so only a declarator at module top
-    // level may emit one. A require inside a function, test callback, or
-    // `namespace` block binds a name the rest of the file never sees; a
-    // file-scope row would let unrelated `new` sites claim that module.
-    if !is_module_scope(declarator) {
+pub(super) fn visit_require_declarator<'t>(
+    state: &mut ExtractionState<'t>,
+    declarator: TsNode<'t>,
+    test_local: bool,
+) {
+    // Only module-level declarations bind names across the file.
+    // Test callbacks keep local bindings with their individual calls.
+    if !test_local && !is_module_scope(declarator) {
         return;
     }
     let Some(value) = declarator.child_by_field_name("value") else {
@@ -564,6 +591,26 @@ pub(super) fn visit_require_declarator(state: &mut ExtractionState<'_>, declarat
     let Some(name) = declarator.child_by_field_name("name") else {
         return;
     };
+    if test_local {
+        if name.kind() != "object_pattern"
+            || declarator.has_error()
+            || module_specifier.is_empty()
+            || !receiver_types::register_require(state, declarator, name, &module_specifier)
+        {
+            return;
+        }
+        // Only the dependency is file-wide. Resolve the name at each use.
+        push_evidence(
+            state,
+            &module_specifier,
+            (None, None),
+            BindingShape::IMPORT,
+            ImportNamespaceV1::SideEffect,
+            module_kind,
+            value,
+        );
+        return;
+    }
     match name.kind() {
         "identifier" => {
             let local_name = state.node_text(name).to_string();

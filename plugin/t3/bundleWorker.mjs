@@ -22,6 +22,8 @@ export async function bundleWorker({ externalEffect = false, resources, contract
         // where the T3 packages were unpacked, and give each platform another worker.
         resolve: {
           symlinks: false,
+          // T3's packages link their own Effect. Without this the worker holds a second copy of it.
+          modules: [path.join(packageRoot, "node_modules"), "node_modules"],
           ...(contractEntry && { alias: { '@t3tools/contracts/projectCode$': contractEntry } }),
         },
         experiments: { outputModule: true },

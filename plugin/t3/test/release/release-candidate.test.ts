@@ -525,7 +525,11 @@ test('the worker bundle does not depend on where the T3 packages were unpacked',
       await rm(link, { force: true });
       await symlink(join(packages, target), link, 'junction');
     }
-    digests.push(sha256(await bundleWorker()));
+    const resources: string[] = [];
+    digests.push(sha256(await bundleWorker({ resources })));
+    // One target may see two paths to Effect where another sees one, so the worker takes only the plugin's own.
+    const copies = resources.flatMap(file => /^.*[\\/]node_modules[\\/]effect(?=[\\/])/.exec(file)?.[0] ?? []);
+    assert.deepEqual([...new Set(copies)], [join(copy, 'plugin/t3/node_modules/effect')]);
   }
   assert.equal(digests[0], digests[1]);
 });
