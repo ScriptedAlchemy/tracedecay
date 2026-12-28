@@ -18,7 +18,7 @@ import * as selection from '../../src/lcm/turnSelection.ts';
 import { exchange } from '../summaryExchange.mjs';
 import { identity } from '../../src/schema.ts';
 import {
-  conversationSummariesScreen, deleteProjectSummaries, prepareProjectSummary, projectSummaryDomain, writeProjectSummary,
+  conversationSummariesScreen, deleteProjectSummaries, prepareProjectSummary, writeProjectSummary,
 } from '../../src/lcm/projectDefinition.ts';
 import { longAnswer, longQuestion, messagesOf, model, projectSummaryHost, scripted, shown } from '../projectSummaryFixture.mjs';
 
