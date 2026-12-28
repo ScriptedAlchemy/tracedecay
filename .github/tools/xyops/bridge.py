@@ -405,7 +405,44 @@ def fork_ci(repository: str, job: dict, target: Target, save) -> None:
         job["route_time"] = result["created_at"]
         save()
 
-    label = "t3-linux-ready"
+    # A PR's merge ref can still carry the pre-overflow workflow. Reuse a real
+    # run for this exact PR before touching any labels or opening another matrix.
+    run = None
+    if hosted:
+        rows = github(repository, f"actions/workflows/fork-ci.yml/runs?event=pull_request&head_sha={target.sha}&per_page=30")
+        matching = [r for r in rows["workflow_runs"]
+                    if r["head_sha"] == target.sha and r["head_branch"] == target.head_ref
+                    and (r.get("head_repository") or {}).get("full_name") == repository
+                    and any(p["number"] == number and p["base"]["ref"] == target.base and p["head"]["sha"] == target.sha
+                            for p in r.get("pull_requests", []))]
+        run = next((r for r in matching if r["display_title"] == f"T3 Linux PR {number}"
+                    and r["created_at"] >= job["route_time"]), None)
+        if not run:
+            # Older hosted runs used the PR title. Ignored label events and
+            # workflows which skip Linux are not proof of a hosted run.
+            for candidate in matching:
+                if candidate.get("conclusion") in ("skipped", "cancelled"):
+                    continue
+                if candidate.get("display_title") == f"T3 Linux PR {number}":
+                    continue
+                if candidate.get("status") == "completed" and candidate.get("id") != job.get("hosted_run"):
+                    if job.get("retry") and candidate["created_at"] < job["route_time"]:
+                        continue
+                checks = github(repository, f"actions/runs/{candidate['id']}/jobs?per_page=100")["jobs"]
+                if any(c["name"] == "Checks and build" and c.get("conclusion") != "skipped" for c in checks):
+                    run = candidate
+                    break
+            if not run and not job.get("legacy") and job.get("dispatched") and any(
+                    r.get("conclusion") == "skipped" and r["created_at"] >= job["route_time"]
+                    for r in matching):
+                # Only the old workflow ignores our dedicated label. Its
+                # existing run-ci trigger is the only way to start Fork Check.
+                job.update(legacy=True, dispatched=False, armed=False)
+                save()
+        if run:
+            job.update(dispatched=True, hosted_run=run["id"])
+
+    label = "run-ci" if job.get("legacy") else "t3-linux-ready"
     if not job.get("dispatched"):
         # Re-arm once per revision. If the POST response was lost, an attached label
         # after this checkpoint means GitHub already received the event.
@@ -434,11 +471,6 @@ def fork_ci(repository: str, job: dict, target: Target, save) -> None:
         return
     # The route is not a test result. Only mirror the new run of the exact workflow,
     # repository, PR and head, and require its final gate to have actually passed.
-    runs = github(repository, f"actions/workflows/fork-ci.yml/runs?event=pull_request&head_sha={target.sha}&per_page=30")
-    run = next((r for r in runs["workflow_runs"]
-                if r["display_title"] == f"T3 Linux PR {number}" and r["head_sha"] == target.sha
-                and r["head_branch"] == target.head_ref and (r.get("head_repository") or {}).get("full_name") == repository
-                and r["created_at"] >= job["route_time"]), None)
     if not run or run["status"] != "completed":
         return
     checks = github(repository, f"actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
@@ -582,6 +614,8 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
         request = ("event", "target", "sha", "scope")
         refused = next((key for key, old in jobs.items() if old.get("refused")
                         and all(old.get(name) == job.get(name) for name in request)), None)
+        if event == "t3forklinux" and earlier:
+            job["retry"] = True
         if refused:
             # Its pending status still stands. Repeating it every turn would reach
             # GitHub's limit of 1000 statuses for one commit and context.

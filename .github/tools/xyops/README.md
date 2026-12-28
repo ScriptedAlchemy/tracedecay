@@ -287,3 +287,8 @@ The event targets K3XJYYYX7H, the Linux builders group and the MacBook Pro, with
 the algorithm `monitor:cpu_usage` and the load and memory checks above. Its limits match those in `fleet`. The worker
 script also refuses Macs that it does not know. Run the tests with
 `python3 .github/tools/xyops/test-fleet.py`.
+
+Older T3 merge refs may still use the previous Fork CI workflow. For an
+overflow job the bridge reuses an existing hosted suite for the same PR,
+head and base. If the workflow skips the dedicated label, it uses the old
+`run-ci` label once. That legacy trigger can also start other PR workflows.
