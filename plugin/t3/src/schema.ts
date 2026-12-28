@@ -95,6 +95,8 @@ const request = Schema.Struct({
   }),
   implicated: Schema.NullOr(Schema.Struct({
     actorId: Schema.String, precision: Schema.Literals(['exact', 'ancestor']),
+    // Saved when the actor belongs to another thread's row. If that thread leaves the project, the ancestor stands in.
+    childThreadId: Schema.optionalKey(Schema.String), ancestorId: Schema.optionalKey(Schema.String),
   })),
   kind: Schema.String, reason: nullable,
   response: Schema.Union([
