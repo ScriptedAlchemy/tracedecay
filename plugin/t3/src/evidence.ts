@@ -88,49 +88,27 @@ function receiptFor(
   return { messageId: row.id, senderThreadId, recipientThreadId: threadId, at: createdAt };
 }
 
-// Project changes coalesce. Rebuild from the current revision, never infer
-// a lifecycle transition from the absence of a provider notification.
 const latestCompaction = Effect.fn('TraceDecay.latestCompaction')(function* (
   source: FeatureEvidence['Service'], revision: string, gaps: Set<string>,
 ) {
-  const result = yield* source.query({
-    kind: 'turn-item', turnItemFilter: 'compactions', revision, limit: 100,
-  }).pipe(Effect.result);
-  if (Result.isFailure(result)) {
-    if (result.failure.reason !== 'invalid-input' && result.failure.reason !== 'undeclared') return yield* result.failure;
-    // A host without the filter cannot show that no compaction was recorded.
+  if (!source.readLatestCompaction) {
     gaps.add('Compaction status is unavailable from this host.');
     return;
   }
-  const page = result.success;
-  if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
-  // Pages are ordered by ID. A truncated page cannot establish the latest status.
-  const incomplete = () => { gaps.add('The latest compaction status could not be established.'); };
-  if (page.nextCursor !== null || page.completeness !== 'complete' || page.items.length > 100)
-    return incomplete();
-  let latest: ThreadSummary['compaction'];
-  const candidates: Array<{ id: string; runId: string | null }> = [];
-  let ambiguous = false;
-  const seen = new Map<string, FeatureEvidencePage['items'][number]>();
-  for (const row of page.items) {
-    const { id, runId, turnItemStatus: status, turnItemUpdatedAt: updatedAt } = row;
-    if (!status || !updatedAt || !Number.isFinite(Date.parse(updatedAt))) return incomplete();
-    const previous = seen.get(id);
-    if (previous && (previous.runId !== runId || previous.turnItemStatus !== status ||
-      previous.turnItemUpdatedAt !== updatedAt)) return incomplete();
-    seen.set(id, row);
-    if (!latest || Date.parse(latest.updatedAt) < Date.parse(updatedAt)) {
-      latest = { status, updatedAt };
-      candidates.length = 0;
-      ambiguous = false;
-    }
-    if (Date.parse(latest.updatedAt) === Date.parse(updatedAt)) {
-      if (latest.status !== status) ambiguous = true;
-      candidates.push({ id, runId });
+  const result = yield* source.readLatestCompaction({ revision });
+  if (result.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+  switch (result._tag) {
+    case 'absent':
+      return;
+    case 'unavailable':
+    case 'ambiguous':
+      gaps.add('The latest compaction status could not be established.');
+      return;
+    case 'observed': {
+      const { status, updatedAt, providerInstanceId } = result;
+      return { status, updatedAt, ...(providerInstanceId !== null && { provider: providerInstanceId }) };
     }
   }
-  if (ambiguous) return incomplete();
-  return latest && { latest, candidates };
 });
 
 const maxRunPages = 4;
@@ -536,7 +514,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   if (!thread) gaps.add(threadMetadataGap);
   if (thread && (thread.id !== threadId || thread.projectId !== scope.projectId))
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
-  const observedCompaction = yield* latestCompaction(source, revision, gaps);
+  let compaction = yield* latestCompaction(source, revision, gaps);
   const pending = yield* read('runtime-request', runtimeRequest, true);
   const nodes = yield* read('node', OrchestrationV2ExecutionNodeJson, true);
   const children = yield* read('subagent', OrchestrationV2SubagentJson, false);
@@ -651,14 +629,6 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     Effect.catch(error => ['undeclared', 'invalid-input', 'unavailable'].includes(error.reason)
       ? Effect.succeed(undefined) : Effect.fail(error)),
   ) : Effect.succeed(undefined));
-  // A restart can keep its run ID across a provider switch. Compaction headers
-  // have no node ID, so a run record alone cannot identify the original attempt.
-  let compaction = observedCompaction?.latest;
-  if (observedCompaction && thread) {
-    const history = yield* binding;
-    if (history && observedCompaction.candidates.every(item => item.runId !== null && history.usedCurrentProvider(item)))
-      compaction = { ...observedCompaction.latest, provider: thread.providerInstanceId };
-  }
   const observationCheckout = Effect.fn('TraceDecay.observationCheckout')(function* (
     actorId: string, item: { readonly id: string; readonly runId: string | null }, observationGaps: Set<string>,
   ) {
@@ -936,6 +906,10 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       const { threadArchived, threadDeleted, projectArchived, projectDeleted } = yield* source.readWorkspace;
       if (threadArchived || threadDeleted || projectArchived || projectDeleted)
         return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
+      if (compaction) {
+        gaps.add('The latest compaction status could not be established.');
+        compaction = undefined;
+      }
     }
     messages = scan.settled ? scan : { ...scan, receipts: new Map([...messages?.receipts ?? [], ...scan.receipts]) };
   }

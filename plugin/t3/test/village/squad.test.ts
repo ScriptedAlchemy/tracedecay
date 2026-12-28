@@ -57,7 +57,7 @@ type Read = { kind: string; id: string; offset: number; limit: number };
 type Asked = { kind: string; turnItemFilter: string | undefined; messageMetadata: boolean | undefined; cursor: string | undefined; limit: number };
 type Batched = { kind: string; ids: readonly string[] };
 type SourceOptions = {
-  scope?: object; checkoutChanges?: Change[]; changes?: Change[]; compactionError?: ErrorReason;
+  scope?: object; checkoutChanges?: Change[]; changes?: Change[];
   fileFilter?: 'reject' | 'ignore'; finishedFilter?: ErrorReason | 'undeclared' | 'ignore';
   queries?: Asked[]; reads?: Read[]; messageMetadata?: ErrorReason | 'undeclared' | 'ignore';
   messageRevision?: (cursor: string | undefined) => string | undefined; finishedRevision?: string;
@@ -167,6 +167,15 @@ function sourceFor(threadId: string, records: Records = {}, archived = false, ov
       worktreePath: thread?.worktreePath ?? null, branch: thread?.branch ?? null,
       projectArchived: false, projectDeleted: false, threadDeleted: false, threadArchived: archived,
     })),
+    readLatestCompaction({ revision }) {
+      const item = turnItems.find(row => row.type === 'compaction');
+      const status = item?.status;
+      const updatedAt = item?.updatedAt;
+      if (!item) return Effect.succeed({ _tag: 'absent', revision });
+      if (status === 'completed' && typeof updatedAt === 'string')
+        return Effect.succeed({ _tag: 'observed', revision, status, updatedAt, providerInstanceId: null });
+      return Effect.succeed({ _tag: 'unavailable', revision });
+    },
     query({ kind, revision, activeOnly, turnItemFilter, messageMetadata, cursor, limit }) {
       // Only the question whether a thread is running takes any revision.
       if (kind === 'run' && activeOnly && revision === undefined) revision = 'core:2:1';
@@ -176,8 +185,6 @@ function sourceFor(threadId: string, records: Records = {}, archived = false, ov
           : thread ? [{ id: threadId, characters: [...JSON.stringify(thread)].length }] : [];
         return Effect.succeed({ items, revision, watermark, nextCursor: null, completeness: 'complete' } as unknown as Page);
       }
-      if (turnItemFilter === 'compactions' && options.compactionError)
-        return Effect.fail(new FeatureEvidenceError({ reason: options.compactionError }));
       if (turnItemFilter === 'file-changes' && options.fileFilter === 'reject')
         return Effect.fail(new FeatureEvidenceError({ reason: 'invalid-input' }));
       if (turnItemFilter === 'finished-tools' && ['invalid-input', 'undeclared'].includes(options.finishedFilter!))
@@ -190,7 +197,6 @@ function sourceFor(threadId: string, records: Records = {}, archived = false, ov
       const items = recordsOf(kind).filter((item) =>
         (!activeOnly || ['pending', 'waiting', 'running', 'queued', 'preparing', 'starting', 'active'].includes(item.status!) ||
           (kind === 'provider-thread' && item.pendingBackgroundTasks?.length)) &&
-        (turnItemFilter !== 'compactions' || item.type === 'compaction') &&
         (turnItemFilter !== 'active-tools' || ['pending','waiting','running'].includes(item.status!)) &&
         (turnItemFilter !== 'finished-tools' || options.finishedFilter === 'ignore' || (
           ['command_execution', 'file_search', 'web_search', 'dynamic_tool'].includes(item.type!) &&
@@ -206,7 +212,6 @@ function sourceFor(threadId: string, records: Records = {}, archived = false, ov
         watermark, completeness: more ? 'more' : 'complete',
         items: items.slice(offset, offset + limit).map(row => ({
           id: row.id, runId: row.runId ?? null, characters: [...json(kind, row)].length,
-          ...(turnItemFilter === 'compactions' && { turnItemStatus: row.status, turnItemUpdatedAt: row.updatedAt }),
           ...(kind === 'message' && options.messageMetadata !== 'ignore' && row.message && { message: row.message }),
         })),
         nextCursor: more ? String(offset + limit) : null,
@@ -1008,7 +1013,7 @@ test('one unreadable thread leaves its siblings current and is read again after 
   const records = { thread: [appThread('pi')], 'turn-item': [
     { id: 'compact', type: 'compaction', threadId: 'pi', runId: 'run', status: 'completed', updatedAt: timestamp },
   ] };
-  const expectedCompaction = { status: 'completed', updatedAt: timestamp, provider: 'codex' };
+  const expectedCompaction = { status: 'completed', updatedAt: timestamp };
   await store.run(ids, undefined, { records, onReady: async () => {
     const compacted = (await readSquadPage(store)).threads.filter(row => row.compaction);
     assert.deepEqual(compacted.map(row => row.threadId), ['pi']);
@@ -2095,18 +2100,24 @@ test('a thread reads its messages again only after one arrives', async () => {
 
 test('a message arriving during the scan keeps the thread and the known deliveries, and says so', async () => {
   const rows = shuffledReceipts(230).map(({ row }) => row);
-  const records = { thread: [appThread('lead')], message: rows };
+  const records = { thread: [appThread('lead')], message: rows, 'turn-item': [
+    { id: 'compaction', type: 'compaction', status: 'completed', updatedAt: timestamp },
+  ] };
   const history: ThreadHistory = {};
   const changes = [{ subject: 'thread', eventType: 'thread.created', entityId: 'lead' }];
   const first = await Effect.runPromise(readThread(sourceFor('lead', records, false, false, { changes }), ThreadId.make('lead'), undefined, history));
+  assert.deepEqual(first.compaction, { status: 'completed', updatedAt: timestamp });
   changes.push({ subject: 'thread', eventType: 'message.updated', entityId: 'new' });
   for (const options of [{ messageRevision: (cursor: string | undefined) => cursor && 'core:2:2' }, { messageMetadata: 'stale' }] as SourceOptions[]) {
     const summary = await Effect.runPromise(readThread(sourceFor('lead', records, false, false, { changes, ...options }), ThreadId.make('lead'), undefined, history));
     assert.equal(summary.actors.length, 1);
     assert.deepEqual(summary.deliveries, first.deliveries);
+    assert.equal(summary.compaction, undefined);
+    assert.ok(summary.gaps.includes('The latest compaction status could not be established.'));
     assert.match(summary.gaps.join(' '), /Message receipts changed while they were being read/);
   }
   const settled = await Effect.runPromise(readThread(sourceFor('lead', records, false, false, { changes }), ThreadId.make('lead'), undefined, history));
+  assert.deepEqual(settled.compaction, first.compaction);
   assert.doesNotMatch(settled.gaps.join(' '), /changed while/);
   // The interruption can be the archive itself.
   const source = sourceFor('lead', records, false, false, { changes, messageMetadata: 'stale' });
@@ -3647,65 +3658,36 @@ test('shows thinking, and proves how an idle thread’s newest run ended from T3
   assert.equal((await observe({ run: [run(1, 'completed'), { ...withdrawn, restartContinuationOfRunId: run(1).id }] })).actor!.lastRun?.status, 'cancelled');
 });
 
-test('projects only T3 compaction metadata, including terminal failure and interruption', async () => {
-  const item = (status: string, updatedAt = timestamp, id = 'first') => ({
-    id, type: 'compaction', status, updatedAt, summary: 'private native summary',
-  });
-  const read = async (items: object[], options = {}) => {
-    const reads: Read[] = [];
-    const result = await Effect.runPromise(readThread(sourceFor('lead', {
-      thread: [appThread('lead')], 'turn-item': items,
-    }, false, false, { ...options, reads }), 'lead'));
-    assert.ok(!reads.some(row => row.kind === 'turn-item'));
-    assert.doesNotMatch(JSON.stringify(result), /private native summary/);
-    return result.compaction;
+test('projects only the latest compaction status authorized by the host revision', async () => {
+  const queries: Asked[] = [], reads: Read[] = [];
+  const source = sourceFor('lead', { thread: [appThread('lead')] }, false, false, { queries, reads });
+  const read = (readLatestCompaction: Evidence['readLatestCompaction']) => {
+    const { readLatestCompaction: _latest, ...otherEvidence } = source;
+    return Effect.runPromise(readThread({
+      ...otherEvidence, ...(readLatestCompaction && { readLatestCompaction }),
+    }, 'lead'));
   };
-  for (const status of ['running', 'completed', 'cancelled', 'failed', 'interrupted']) {
-    assert.deepEqual(await read([item(status), item('pending', '2026-12-10T00:00:00.000Z', 'last')]),
-      { status, updatedAt: timestamp });
+  for (const status of ['running', 'completed', 'cancelled', 'failed', 'interrupted'] as const) {
+    const summary = await read(({ revision }) => Effect.succeed({
+      _tag: 'observed', revision, status, updatedAt: timestamp, providerInstanceId: null,
+    }));
+    assert.deepEqual(summary.compaction, { status, updatedAt: timestamp });
   }
-  assert.equal(await read([]), undefined);
-  assert.equal(await read([item('completed'), item('running', timestamp, 'another')]), undefined);
-  const change = (eventType: string, entityId: string | null) => ({ subject: 'thread', eventType, entityId });
-  const history = [change('thread.created', 'lead'), change('run.created', 'old'),
-    change('thread.provider-switched', 'lead'), change('turn-item.updated', 'first'),
-    change('run.created', 'new'), change('turn-item.updated', 'second')];
-  const old = { ...item('completed'), runId: 'old' };
-  const current = { ...old, id: 'second', runId: 'new' };
-  const unknown = { status: 'completed', updatedAt: timestamp };
-  assert.deepEqual(await read([old], { changes: history }), unknown);
-  assert.deepEqual(await read([current], { changes: history }), { ...unknown, provider: 'codex' });
-  assert.deepEqual(await read([current], { changes: history, prunedThroughSequence: 5 }), unknown);
-  for (const tied of [[current, old], [old, current]]) assert.deepEqual(await read(tied, { changes: history }), unknown);
-  for (const compactionError of ['invalid-input', 'undeclared'] as const) {
-    const summary = await Effect.runPromise(readThread(sourceFor('lead', {
-      thread: [appThread('lead')], 'turn-item': [item('completed')],
-    }, false, false, { compactionError }), 'lead'));
-    assert.equal(summary.compaction, undefined);
-    assert.deepEqual(summary.gaps, ['Compaction status is unavailable from this host.']);
-    assert.equal(squadForProject('project', [summary], false).coverage.actors, 'partial');
-  }
-  assert.equal(await read(Array.from({ length: 101 }, (_, i) => item('running', timestamp, String(i)))), undefined);
-  await assert.rejects(read([], { compactionError: 'stale' }), (error: FeatureEvidenceError) => error._tag === 'FeatureEvidenceError' && error.reason === 'stale');
-});
-
-test('partial or contradictory compaction metadata yields a coverage gap without a latest status', async () => {
-  const item = { id: 'compaction', type: 'compaction', status: 'completed', updatedAt: timestamp };
-  const records = { thread: [appThread('lead')], 'turn-item': [item] };
-  for (const rewrite of [
-    (page: Page) => ({ ...page, completeness: 'more' }),
-    (page: Page) => ({ ...page, items: [...page.items, { ...page.items[0], runId: 'another-run' }] }),
-    (page: Page) => ({ ...page, items: [{ ...page.items[0], turnItemStatus: undefined }] }),
-  ]) {
-    const reads: Read[] = [];
-    const summary = await Effect.runPromise(readThread(sourceFor('lead', records, false, false, {
-      reads,
-      queryPage: ({ turnItemFilter }: { turnItemFilter: string | undefined }, page: Page) => (turnItemFilter === 'compactions' ? rewrite(page) : page) as Page,
-    }), 'lead'));
+  assert.equal((await read(source.readLatestCompaction)).compaction, undefined);
+  for (const _tag of ['ambiguous', 'unavailable'] as const) {
+    const summary = await read(({ revision }) => Effect.succeed({ _tag, revision, updatedAt: timestamp }));
     assert.equal(summary.compaction, undefined);
     assert.deepEqual(summary.gaps, ['The latest compaction status could not be established.']);
-    assert.ok(reads.every(row => row.kind !== 'turn-item'));
+    assert.equal(squadForProject('project', [summary], false).coverage.actors, 'partial');
   }
+  const unsupported = await read(undefined);
+  assert.equal(unsupported.compaction, undefined);
+  assert.deepEqual(unsupported.gaps, ['Compaction status is unavailable from this host.']);
+  await assert.rejects(read(() => Effect.succeed({ _tag: 'absent', revision: 'previous' })),
+    (error: FeatureEvidenceError) => error._tag === 'FeatureEvidenceError' && error.reason === 'stale');
+  assert.ok(queries.every(row => row.kind !== 'turn-item' || row.turnItemFilter === 'file-changes' ||
+    row.turnItemFilter === 'active-tools' || row.turnItemFilter === 'finished-tools'));
+  assert.ok(reads.every(row => row.kind !== 'turn-item'));
 });
 
 /** Counts every call that a thread read makes to its host. */
@@ -3754,6 +3736,7 @@ test('a long thread takes at most 25 calls to a host with batches, and reads the
   assert.equal(summary.actors[0]!.files!.length, 60);
   assert.deepEqual(new Set(summary.actors[0]!.tools!.map(row => row.provider)), new Set(['claude', undefined]));
   assert.ok(summary.gaps.includes('Some tool history exceeded the source read limit.'));
+  assert.ok(summary.gaps.includes('The latest compaction status could not be established.'));
   assert.ok(batched.length <= 25, `${batched.length} calls instead of ${single.length}`);
   assert.ok(!batched.includes('readRecord') && !single.includes('readRecords'));
 });

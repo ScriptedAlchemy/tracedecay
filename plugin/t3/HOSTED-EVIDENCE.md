@@ -158,12 +158,12 @@ The [canonical feed test](test/history/canonicalFeedCoverage.test.ts) replays
 T3's recorded provider transcripts through T3's own adapters. It then
 reads them through the project worker. CI runs it against the built plugin
 and again against the installed package. No live provider is contacted. The
-roster status must match the newest canonical compaction row, and no provider
-summary text may appear in derived records. The panel names the current provider
-only when the change history places the run and item after the last provider
-switch. A restart can reuse a run ID. If the history is incomplete or tied
-items disagree on attribution, the provider stays unconfirmed. An unreadable
-thread shows no compaction status until its next successful read.
+roster status must match the host's bounded latest-compaction read, and no provider
+summary text may appear in derived records. The panel shows status only for its
+own thread. The provider stays unconfirmed unless T3 can identify the originating
+provider instance. The current host does not persist that identity on the item,
+and a restart on a different provider can reuse the run ID. An unreadable thread
+shows no compaction status until its next successful read.
 
 | Provider | Recorded inputs | Roster result |
 | --- | --- | --- |
@@ -188,10 +188,10 @@ T3 revision pinned in the [remotes workflow](../../.github/workflows/td-remote-t
 | ACP registry | Uses the shared ACP adapter. Copilot reports its own `session.compaction_complete` event instead. | One session per agent. A recording from one agent says nothing about another. |
 
 Each case also archives, restores and deletes the replayed thread. An
-archived or deleted thread leaves the derived roster; the roster is not a
-history archive. More than one page of compaction rows withholds the
-status with a coverage gap. A host that cannot filter compactions reports
-that the status is unavailable instead of leaving it blank. T3's evidence
+archived or deleted thread leaves the derived roster. T3 can find the latest
+status even when a thread has more than 100 compaction items. Conflicting statuses
+at the latest timestamp or unavailable metadata leave a coverage gap. The release
+requires T3's latest-compaction capability. T3's evidence
 API has no redaction event, so TraceDecay cannot tell a redacted record
 from any other edit. A record that changes during a read fails as stale.
 Oversized records and history beyond the display budget are omitted with
