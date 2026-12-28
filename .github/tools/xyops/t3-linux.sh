@@ -161,6 +161,7 @@ s=$SECONDS; code=0
 TD_SDK_TMPDIR=$sdk_tmp TEST_JOBS=$jobs bash .github/tools/remote-canary/linux-suite.sh host evidence installed native > "$W/temp/suite.log" 2>&1 || code=$?
 sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$W/temp/suite.log" > "$W/temp/suite.txt"
 grep -E '^::error::|^ ?FAIL |^ *(Expected|AssertionError|TimeoutError|Error:)' "$W/temp/suite.txt" | awk '!s[$0]++' | head -60 || true
+grep '^reader timings ' "$W/temp/suite.txt" || true
 grep -A 11 '^Slowest of' "$W/temp/suite.txt" || tail -40 "$W/temp/suite.txt"
 mkdir -p "$HOME/logs"; gzip -c "$W/temp/suite.txt" > "$HOME/logs/$JOB_ID.suite.gz"; ls -t "$HOME/logs"/*.gz | tail -n +21 | xargs -r rm -f
 echo "Tests: $([[ $code == 0 ]] && echo passed || echo FAILED) in $((SECONDS - s)) s. Whole job: $((SECONDS - began)) s."
