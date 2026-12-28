@@ -1,0 +1,78 @@
+namespace engine
+
+// Adjacency is pulled in source order only when a node reaches the frontier.
+// The host owns the sealed evidence and checks cancellation on each pull.
+extern service Graph {
+    @indirect priv fn next(callback: u64, context: u64, near: u64, position: u64,
+                           mut edge: [u64]) -> u32;
+    @indirect priv fn visit(callback: u64, context: u64, node: u64, via: u64) -> u32;
+}
+
+priv fn traverse(seeds: [u64], depth: u32, budget: u64, stop: u64,
+                 next: (u64, u64, mut [u64]) -> u32,
+                 mut seen: Map<u64, u64>) -> u32
+requires seen.len() == 0
+ensures { r => r <= 2 }
+{
+    // Map insertion order doubles as the breadth-first queue.
+    for seed in seeds {
+        if !seen.contains(seed) { seen.insert(seed, std.u64.MAX) }
+    }
+    if seen.contains(stop) { return 1 }
+    let edge = [0u64; 2]
+    let start: u64 = 0
+    for _ in 0..depth.to_u64() {
+        let end = seen.len()
+        if start == end { break }
+        for i in start..end {
+            let position: u64 = 0
+            loop {
+                let state = next(seen.keys_view()[i], position, mut edge)
+                if state == 0 { return 0 }
+                if state == 1 { break }
+                position += 1
+                if state == 2 { continue }
+                if state != 3 { return 0 }
+                let far = edge[0]
+                if seen.contains(far) { continue }
+                if seen.len() >= budget { return 2 }
+                seen.insert(far, edge[1])
+                if far == stop { return 1 }
+            }
+        }
+        start = end
+    }
+    1
+}
+
+@export("td_walk")
+pub fn walk(seeds: [u64], depth: u32, budget: u64, stop: u64,
+            context: u64, pull: u64, emit: u64) -> u32 {
+    provide { std.Unsafe } {
+        provide { Graph } {
+            let seen = Map.new<u64, u64>()
+            let state = traverse(seeds, depth, budget, stop,
+                { near, pos, mut edge => Graph.next(pull, context, near, pos, mut edge) },
+                mut seen)
+            if state == 0 { return 0 }
+            for node in seen.keys_view() {
+                let .Some(via) = seen.lookup(node) else { return 0 }
+                if Graph.visit(emit, context, node, via) == 0 { return 0 }
+            }
+            state
+        }
+    }
+}
+
+// Each graph view admits a subset of verified relation classes. A zero
+// class covers heuristics, observations, annotations and unsupported links.
+// Bit 0 is a call, bit 1 a dependency, bit 2 containment.
+@export("td_relations")
+pub fn relations(view_kind: u32) -> u32 {
+    match view_kind {
+        1 => 1,
+        2 => 3,
+        3 => 7,
+        _ => 0,
+    }
+}

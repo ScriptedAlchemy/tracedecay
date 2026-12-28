@@ -188,3 +188,31 @@ npm.npm_translate_lock(
     verify_node_modules_ignored = "//:.bazelignore",
 )
 use_repo(npm, "npm")
+
+bazel_dep(name = "rules_cc", version = "0.2.17")
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+BLOOD_HOSTS = {
+    "macos-arm64": "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566",
+    "linux-x86_64": "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84",
+    "linux-arm64": "68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249",
+}
+
+[
+    http_archive(
+        name = "blood_" + host.replace("-", "_"),
+        urls = ["https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-" + host + ".tar.gz"],
+        sha256 = digest,
+        build_file_content = """filegroup(name = "compiler", srcs = ["blood"] + glob(["std-store/**"]), visibility = ["//visibility:public"])""",
+    )
+    for host, digest in BLOOD_HOSTS.items()
+]
+
+http_archive(
+    name = "blood_verify",
+    urls = ["https://codeload.github.com/anomalyco/blood/tar.gz/refs/tags/v0.0.25"],
+    type = "tar.gz",
+    strip_prefix = "blood-0.0.25/pkg/verify",
+    sha256 = "26bbe6ab2fc277aca02817b9020e592d89e1af0b32552dfbc6a0aa7e460205ca",
+    build_file_content = """filegroup(name = "sources", srcs = glob(["*.blood"]), visibility = ["//visibility:public"])""",
+)

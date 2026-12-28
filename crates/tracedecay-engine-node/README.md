@@ -1,6 +1,6 @@
 # In-process Node code engine
 
-Build the addon and run its conformance test from the TraceDecay root.
+The addon links the [Blood engine](../../engine/blood/README.md) and Rust extraction libraries. Build and run its conformance test from the TraceDecay root.
 
 ```sh
 bazel build //crates/tracedecay-engine-node:addon

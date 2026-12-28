@@ -25,7 +25,7 @@ use crate::capture::{Capture, PreparedFile, SourceFile, capture};
 use crate::facts::{self, Facts, Syntax};
 use crate::selector::{GenerationIndex, Query, Reached, Selection, Summary};
 use crate::traversal::{Direction, Follow, Graph, Node};
-use crate::{Control, Scope, native_error, production_error};
+use crate::{Control, Scope, blood, native_error, production_error};
 
 const RESULT_LIMIT: usize = 256;
 
@@ -309,40 +309,39 @@ pub(crate) fn build_generation(
         commit,
         control,
     )?;
-    if !prepared.values().any(|row| row.captured.is_some()) {
-        return unread_generation(&snapshot, prepared, not_read);
-    }
     let config = production_config(scope)?;
     let generation_scope = CodeIndexGenerationScopeV1::for_snapshot(&snapshot);
-
     let owner = CodeIndexProductionOwnerV1::new(config).map_err(native_error)?;
-    let incumbent = previous.filter(|prior| {
-        prior
-            .sealed
-            .as_ref()
-            .is_some_and(|s| owner.can_reuse(&s.index.sealed, &generation_scope))
-    });
+    let previous_seal = previous.and_then(|prior| prior.sealed.as_ref());
+    let compatible =
+        previous_seal.is_some_and(|seal| owner.can_reuse(&seal.index.sealed, &generation_scope));
+    let mut files = Vec::with_capacity(prepared.len());
+    for (path, row) in &prepared {
+        control.checkpoint()?;
+        let matches = previous
+            .and_then(|prior| prior.prepared.get(path))
+            .is_some_and(|prior| prior.file == row.file);
+        files.push(u8::from(row.captured.is_some()) | (u8::from(matches) << 1));
+    }
+    // SAFETY: Blood rewrites one byte per manifest entry in place.
+    let incumbent = match blood::checked(unsafe {
+        blood::td_plan(compatible, files.as_mut_ptr(), files.len())
+    })? {
+        1 => return unread_generation(&snapshot, prepared, not_read),
+        2 if compatible => previous_seal,
+        3 => None,
+        _ => return Err(native_error("invalid Blood index plan")),
+    };
     let captured_files = prepared
-        .iter()
-        .filter_map(|(path, row)| {
-            let prior = incumbent.and_then(|generation| generation.prepared.get(path));
-            if prior.is_some_and(|prior| prior.file == row.file) {
-                None
-            } else {
-                row.captured.clone()
-            }
-        })
+        .values()
+        .zip(files)
+        .filter(|(_, extract)| *extract == 1)
+        .filter_map(|(row, _)| row.captured.clone())
         .collect();
     let request = build_request(snapshot, captured_files, memory)?;
 
     let sealed = owner
-        .build(
-            request,
-            incumbent
-                .and_then(|p| p.sealed.as_ref())
-                .map(|s| &s.index.sealed),
-            control,
-        )
+        .build(request, incumbent.map(|s| &s.index.sealed), control)
         .map_err(production_error)?;
     drop(owner);
     control.checkpoint()?;

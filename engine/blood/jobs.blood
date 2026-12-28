@@ -1,0 +1,28 @@
+namespace engine
+
+// The host linearizes completion against cancellation with a single CAS,
+// then samples the deadline. Only a successful settlement may expose output.
+@export("td_settle")
+pub fn resolve(flags: u32) -> u32 {
+    settle(flags & 1 != 0, flags & 2 != 0, flags & 4 != 0)
+}
+
+priv fn settle(claimed: bool, expired: bool, succeeded: bool) -> u32
+ensures { status => (status == 1) == (claimed && !expired && succeeded) }
+{
+    if !claimed { return 2 }
+    if expired { return 3 }
+    if !succeeded { return 4 }
+    1
+}
+
+// A permit covers a full batch until Node settles the promise. The host
+// retries this decision if another worker wins the compare-exchange.
+@export("td_permit")
+pub fn permit(outstanding: u64, candidates: u32) -> u32
+ensures { status => status != 1 || (outstanding < 2 && candidates <= 32) }
+{
+    if candidates > 32 { return 3 }
+    if outstanding >= 2 { return 2 }
+    1
+}

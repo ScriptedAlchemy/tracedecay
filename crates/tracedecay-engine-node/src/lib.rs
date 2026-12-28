@@ -22,6 +22,7 @@ use tracedecay_process_resources::resident_memory::{
 
 mod accounts;
 mod blobs;
+mod blood;
 mod capture;
 mod facts;
 mod generation;
@@ -78,15 +79,26 @@ impl Control {
         let result = self.checkpoint().and_then(|()| work());
         // N-API keeps the job alive while settling the promise. Mark failures
         // terminal here too, so cancel() can only win before the outcome is set.
-        self.finish()?;
-        result
+        self.finish(result)
     }
 
-    fn finish(&self) -> Result<()> {
-        self.state
+    fn finish<T>(&self, result: Result<T>) -> Result<T> {
+        let claimed = self
+            .state
             .compare_exchange(RUNNING, COMPLETED, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| cancelled())?;
-        self.checkpoint()
+            .is_ok();
+        let flags = u32::from(claimed)
+            | (u32::from(self.is_deadline_exceeded()) << 1)
+            | (u32::from(result.is_ok()) << 2);
+        // SAFETY: only the observed outcome crosses the boundary. The candidate
+        // is dropped here unless settlement explicitly permits publication.
+        match (blood::checked(unsafe { blood::td_settle(flags) })?, result) {
+            (1, Ok(value)) => Ok(value),
+            (2, _) => Err(cancelled()),
+            (3, _) => Err(timed_out()),
+            (4, Err(error)) => Err(error),
+            _ => Err(native_error("invalid Blood job settlement")),
+        }
     }
 }
 
@@ -140,6 +152,23 @@ struct EngineState {
 }
 
 impl EngineState {
+    fn sample(&mut self, begin: bool) -> Result<()> {
+        // SAFETY: only occupancy bits cross the boundary under the engine lock.
+        match blood::checked(unsafe {
+            blood::td_sample(
+                u32::from(self.generation.is_some()) | (u32::from(self.retained.is_some()) << 1),
+                begin,
+            )
+        })? {
+            1 => self.retained = self.generation.take(),
+            2 => self.generation = self.retained.take(),
+            0 if begin => return Err(native_error("expected a retained generation")),
+            0 => return Err(native_error("no active sample")),
+            _ => return Err(native_error("invalid Blood sample transition")),
+        }
+        Ok(())
+    }
+
     fn enter_workers(
         &mut self,
         selection: CodeIndexWorkerSelectionV1,
@@ -423,25 +452,12 @@ impl CodeEngine {
 
     #[napi]
     pub fn begin_sample(&self) -> Result<()> {
-        self.with_idle_engine(|engine| {
-            if engine.retained.is_some() || engine.generation.is_none() {
-                return Err(native_error("expected a retained generation"));
-            }
-            engine.retained = engine.generation.take();
-            Ok(())
-        })
+        self.with_idle_engine(|engine| engine.sample(true))
     }
 
     #[napi]
     pub fn end_sample(&self) -> Result<()> {
-        self.with_idle_engine(|engine| {
-            let retained = engine
-                .retained
-                .take()
-                .ok_or_else(|| native_error("no active sample"))?;
-            engine.generation = Some(retained);
-            Ok(())
-        })
+        self.with_idle_engine(|engine| engine.sample(false))
     }
 
     #[napi]

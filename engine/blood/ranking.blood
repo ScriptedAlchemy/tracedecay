@@ -1,0 +1,45 @@
+namespace engine
+
+extern service Math {
+    priv fn fused(a: f64, b: f64, c: f64) -> f64 = "fma";
+    priv fn log_one_plus(x: f64) -> f64 = "log1p";
+    priv fn power(a: f64, b: f64) -> f64 = "pow";
+    priv fn rounded(x: f64) -> f64 = "round";
+}
+
+@export("td_rank")
+pub fn rank(fts: f64, jaccard: f64, cosine: f64, trust: f64, updated: f64,
+            now: f64, count: u64, mut result: [f64]) -> u32 needs { Math } {
+    if result.len() != 4 { return 0 }
+    let midpoint = std.num.clamp((cosine + 1.0) * 0.5, 0.0, 1.0)
+    let age = std.num.max((now - updated) * 1000.0, 0.0)
+    let decay = if updated <= 0.0 { 1.0 } else {
+        std.num.clamp(Math.power(0.5, age / 86400000000.0 / 365.0), 0.1, 1.0)
+    }
+    let boost = 1.0 + std.num.min(0.02 * Math.log_one_plus(count.to_f64()), 0.5)
+    let relevance = Math.fused(fts, 0.4, Math.fused(jaccard, 0.3, midpoint * 0.3))
+    let score = relevance * std.num.clamp(trust, 0.0, 1.0) * decay * boost
+    result[0] = midpoint
+    result[1] = decay
+    result[2] = boost
+    result[3] = score
+    Math.rounded(std.num.clamp(score, 0.0, 1.5) * 1000000.0).to_u32()
+}
+
+test "preserves the fused millionth boundary" {
+    provide { Math } {
+        let result = Vec.filled<f64>(4, 0.0)
+        assert rank(0.6225797407729144, 0.21927807219278073, 0.23456788022, 1.0, 0.0, 0.0, 0, mut result) == 500001
+    }
+}
+
+test "trust clamps and timestamps preserve fractional milliseconds and the annual half-life" {
+    provide { Math } {
+        let result = Vec.filled<f64>(4, 0.0)
+        let year = 31536000000.0
+        assert rank(1.0, 1.0, 1.0, 2.0, 0.25, year + 0.25, 0, mut result) == 500000
+        assert result[1] == 0.5
+        assert rank(1.0, 1.0, 1.0, -1.0, 0.25, year * 10.0, 20, mut result) == 0
+        assert result[1] == 0.1
+    }
+}

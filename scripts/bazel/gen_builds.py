@@ -1208,6 +1208,8 @@ def main():
                     + ",",
                     f'    version = "{p["version"]}",',
                     f"    deps = {external} + [{q(deps)}],",
+                    *(['    link_deps = ["//engine/blood:engine"],']
+                      if name == "tracedecay-code-extraction" else []),
                     f"    proc_macro_deps = {macros},",
                     '    aliases = aliases(normal = True),',
                     rustc_flags_attr,

@@ -1,0 +1,72 @@
+namespace engine
+
+// Inputs are canonical comparisons from the snapshot owner. Bit 0 means
+// readable bytes, bit 1 means exact file identity in the previous snapshot.
+// The plan preserves manifest order. Deletions are absent from the new roster.
+@export("td_plan")
+pub fn plan(compatible: bool, mut files: [u8]) -> u32 {
+    let readable = false
+    for i in 0..files.len() {
+        let file = files[i]
+        if file > 3 { return 0 }
+        if file == 1 || file == 3 { readable = true }
+        files[i] = if file == 1 || (file == 3 && !compatible) { 1 } else { 0 }
+    }
+    if !readable { return 1 }
+    if compatible { 2 } else { 3 }
+}
+
+// The host stores two generation handles. A sample protects its incumbent
+// even before the first successful sample build. Only completed jobs publish.
+@export("td_sample")
+pub fn sample(occupancy: u32, begin: bool) -> u32 {
+    if begin {
+        if occupancy == 1 { 1 } else { 0 }
+    } else {
+        if occupancy == 2 || occupancy == 3 { 2 } else { 0 }
+    }
+}
+
+test "sampling cannot overwrite the incumbent and can unwind a failed build" {
+    assert sample(1, true) == 1
+    assert sample(2, true) == 0
+    assert sample(3, true) == 0
+    assert sample(2, false) == 2
+    assert sample(3, false) == 2
+    assert sample(1, false) == 0
+}
+
+test "a scope change invalidates every readable file" {
+    let files: Vec<u8> = [3, 1, 2, 0]
+    assert plan(false, mut files) == 3
+    assert files[0] == 1 && files[1] == 1 && files[2] == 0 && files[3] == 0
+}
+
+test "retention skips only matching files" {
+    let files: Vec<u8> = [3, 1, 2, 0]
+    assert plan(true, mut files) == 2
+    assert files[0] == 0 && files[1] == 1 && files[2] == 0 && files[3] == 0
+    let missing: Vec<u8> = [0, 2]
+    assert plan(true, mut missing) == 1
+}
+
+// Exhaust all readable/unchanged combinations for an ordered three-file
+// roster. Compare each decision with a fresh per-file extraction oracle.
+test "changing another file cannot suppress extraction or bypass scope isolation" {
+    for mask in 0..128 {
+        let compatible = mask & 64 != 0
+        let roster = [0u8; 3]
+        let readable = false
+        for i in 0..3 {
+            roster[i] = ((mask >> (2 * i)) & 3).to_u8()
+            if roster[i] & 1 != 0 { readable = true }
+        }
+        let status = plan(compatible, mut roster)
+        assert status == if !readable { 1 } else if compatible { 2 } else { 3 }
+        for i in 0..3 {
+            let bytes = mask & (1u64 << (2 * i)) != 0
+            let identical = mask & (2u64 << (2 * i)) != 0
+            assert (roster[i] == 1) == (bytes && !(compatible && identical))
+        }
+    }
+}

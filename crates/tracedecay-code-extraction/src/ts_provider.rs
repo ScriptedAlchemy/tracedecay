@@ -6,7 +6,50 @@
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
-use tree_sitter::{Language, Parser, Tree};
+use tree_sitter::ffi::{TSLanguage, TSParser};
+use tree_sitter::{
+    LANGUAGE_VERSION, Language, LanguageError, MIN_COMPATIBLE_LANGUAGE_VERSION, Parser, Tree,
+};
+
+unsafe extern "C" {
+    fn td_set_grammar(
+        parser: *mut TSParser,
+        language: *const TSLanguage,
+        min: u32,
+        max: u32,
+    ) -> u32;
+    fn blood_last_trap_code() -> i32;
+}
+
+pub(crate) fn configured_parser(language: &Language) -> Result<Parser, String> {
+    let parser = Parser::new().into_raw();
+    let grammar = language.clone().into_raw();
+    // SAFETY: both handles come from the linked Tree-sitter runtime. Blood
+    // only borrows them for installation. Reclaim both on every outcome.
+    let (status, trap, parser, grammar) = unsafe {
+        let status = td_set_grammar(
+            parser,
+            grammar,
+            MIN_COMPATIBLE_LANGUAGE_VERSION as u32,
+            LANGUAGE_VERSION as u32,
+        );
+        (
+            status,
+            blood_last_trap_code(),
+            Parser::from_raw(parser),
+            Language::from_raw(grammar),
+        )
+    };
+    if trap != 0 {
+        return Err(format!("Blood grammar setup trapped ({trap})"));
+    }
+    match status {
+        1 => Ok(parser),
+        2 => Err(LanguageError::Version(grammar.abi_version()).to_string()),
+        3 => Err(LanguageError::NotParseable.to_string()),
+        _ => Err("Tree-sitter refused grammar installation".to_owned()),
+    }
+}
 
 /// Patched Rust grammar.
 pub mod rust_grammar {
@@ -305,7 +348,6 @@ fn parse_extractor_source_inner(
     label_lookup_error: bool,
 ) -> Result<Tree, String> {
     let mut parser = crate::observe::measure_language(|| {
-        let mut parser = Parser::new();
         let language = try_language(language_key).map_err(|error| {
             if label_lookup_error {
                 format!("failed to load {grammar_label} grammar: {error}")
@@ -313,10 +355,8 @@ fn parse_extractor_source_inner(
                 error
             }
         })?;
-        parser
-            .set_language(&language)
-            .map_err(|e| format!("failed to load {grammar_label} grammar: {e}"))?;
-        Ok::<_, String>(parser)
+        configured_parser(&language)
+            .map_err(|e| format!("failed to load {grammar_label} grammar: {e}"))
     })?;
     crate::incremental::parse_fresh(&mut parser, language_key, source)
         .map_err(|error| error.to_string())

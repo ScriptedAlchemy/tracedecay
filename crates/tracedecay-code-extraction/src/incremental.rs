@@ -697,14 +697,10 @@ impl RetainedParseDocument {
 }
 
 fn parser_for(language_id: &str, language: &Language) -> Result<Parser, ParseError> {
-    let mut parser = Parser::new();
-    parser
-        .set_language(language)
-        .map_err(|error| ParseError::GrammarRejected {
-            language_id: language_id.to_owned(),
-            detail: error.to_string(),
-        })?;
-    Ok(parser)
+    crate::ts_provider::configured_parser(language).map_err(|detail| ParseError::GrammarRejected {
+        language_id: language_id.to_owned(),
+        detail,
+    })
 }
 
 fn ensure_source_bound(source: &str, limits: ParseLimits) -> Result<(), ParseError> {

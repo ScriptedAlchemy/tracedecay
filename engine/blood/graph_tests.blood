@@ -1,0 +1,101 @@
+namespace engine
+
+// Nine edge bits (including self-loops) and three seed bits. Adding one
+// bit at a time gives verify a path to every graph and seed subset.
+@derive(Copy)
+priv struct Graphs {}
+
+impl verify.Model<u64, u64> for Graphs {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        for i in 0..12 {
+            let bit = 1u64 << i
+            if state & bit == 0 { out.push(bit) }
+        }
+    }
+    fn step(_m: Self, state: u64, bit: u64) -> Option<u64> { .Some(state | bit) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !correct(state) {
+            broken.push(verify.FailureId.invariant("route", .Custom("non-shortest or missing route")))
+        }
+    }
+}
+
+priv fn present(state: u64, bit: u64) -> bool { (state & (1u64 << bit)) != 0 }
+
+// An independent oracle. A shortest simple path on three nodes has at
+// most two edges. Enumerate paths by length, then seed and neighbor order.
+priv fn predecessor(state: u64, target: u64, depth: u64) -> u32 {
+    if present(state, 9 + target) { return 1 }
+    if depth == 0 { return 0 }
+    for seed in 0..3 {
+        let edge = seed * 3 + target
+        if present(state, 9 + seed) && present(state, edge) { return edge.to_u32() + 2 }
+    }
+    if depth == 1 { return 0 }
+    for seed in 0..3 {
+        if !present(state, 9 + seed) { continue }
+        for mid in 0..3 {
+            let edge = mid * 3 + target
+            if present(state, seed * 3 + mid) && present(state, edge) { return edge.to_u32() + 2 }
+        }
+    }
+    0
+}
+
+priv fn correct(state: u64) -> bool {
+    let seeds = Vec.new<u64>()
+    for i in 0..3 {
+        if present(state, 9 + i) { seeds.push(i) }
+    }
+    for depth in 0..4 {
+        let seen = Map.new<u64, u64>()
+        let status = traverse(seeds, depth.to_u32(), 3, std.u64.MAX,
+            { node, pos, mut edge =>
+                if pos == 3 { return 1 }
+                let id = node * 3 + pos
+                if !present(state, id) { return 2 }
+                edge[0] = pos
+                edge[1] = id
+                3
+            }, mut seen)
+        if status != 1 { return false }
+        for i in 0..3 {
+            let actual = match seen.lookup(i) {
+                .None => 0u32,
+                .Some(id) => if id == std.u64.MAX { 1 } else { id.to_u32() + 2 },
+            }
+            if actual != predecessor(state, i, depth) { return false }
+        }
+    }
+    true
+}
+
+test "all three-node graphs and seed subsets preserve shortest first predecessors" {
+    let space = verify.spec<Graphs, u64, u64>(Graphs {}).explore(.{})
+    assert space.is_exhausted()
+    assert space.states_len() == 4096
+}
+
+test "discovery stops at a target and truncates before admitting an excess node" {
+    for limit in 1..4 {
+        let seen = Map.new<u64, u64>()
+        let status = traverse([0, 0], 2, limit, 1,
+            { _, pos, mut edge =>
+                if pos > 0 { return 0 }
+                edge[0] = 1
+                edge[1] = 9
+                3
+            }, mut seen)
+        if limit == 1 {
+            assert status == 2 && seen.len() == 1
+        } else {
+            assert status == 1 && seen.len() == 2 && seen.lookup(1) is .Some(9)
+        }
+    }
+}
+
+test "an interrupted row cannot report a completed traversal" {
+    let seen = Map.new<u64, u64>()
+    assert traverse([0], 1, 3, 2, { _, _, mut _edge => 0 }, mut seen) == 0
+}

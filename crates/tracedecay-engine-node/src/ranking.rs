@@ -3,35 +3,46 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::blood;
+use crate::{Control, invalid_input, owned_string};
 use napi::bindgen_prelude::{AbortSignal, Array, AsyncTask, FromNapiValue, JsObjectValue, Object};
 use napi::{Env, Error, JsString, JsValue, Result, Status, Task};
 use napi_derive::napi;
 use tracedecay_memory_ranking::encoding::HolographicEncoder;
-use tracedecay_memory_ranking::scoring::{
-    project_memory_combined_score, project_memory_holographic_midpoint,
-    project_memory_reinforcement, project_memory_score_millionths,
-    project_memory_temporal_decay_ms,
-};
 
-use crate::{Control, invalid_input, owned_string};
-
-const MAX_CANDIDATES: u32 = 32;
 const MAX_ENTITIES: u32 = 64;
 const MAX_TEXT_BYTES: usize = 16_384;
 const MAX_BATCH_BYTES: usize = 131_072;
-const MAX_IN_FLIGHT: usize = 2;
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 
 struct Admission;
 
 impl Admission {
-    fn acquire() -> Result<Self> {
-        IN_FLIGHT
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                (n < MAX_IN_FLIGHT).then_some(n + 1)
-            })
-            .map(|_| Self)
-            .map_err(|_| Error::new(Status::QueueFull, "memory ranking capacity reached"))
+    fn acquire(candidates: u32) -> Result<Self> {
+        let mut current = IN_FLIGHT.load(Ordering::Relaxed);
+        loop {
+            // SAFETY: scalar counts only. CAS ties admission to this exact observation.
+            match blood::checked(unsafe { blood::td_permit(current as u64, candidates) })? {
+                1 => (),
+                2 => {
+                    return Err(Error::new(
+                        Status::QueueFull,
+                        "memory ranking capacity reached",
+                    ));
+                }
+                3 => return Err(invalid_input("invalid memory ranking batch")),
+                _ => return Err(crate::native_error("invalid Blood ranking admission")),
+            }
+            match IN_FLIGHT.compare_exchange(
+                current,
+                current + 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Ok(Self),
+                Err(observed) => current = observed,
+            }
+        }
     }
 }
 
@@ -139,10 +150,10 @@ pub fn rank_batch(
     now: f64,
     signal: Option<Object<'_>>,
 ) -> Result<AsyncTask<RankJob>> {
-    if !now.is_finite() || candidates.len() > MAX_CANDIDATES {
+    if !now.is_finite() {
         return Err(invalid_input("invalid memory ranking batch"));
     }
-    let admission = Admission::acquire()?;
+    let admission = Admission::acquire(candidates.len())?;
     let mut remaining = MAX_BATCH_BYTES;
     let query = Text::read(query, tokens, &mut remaining)?;
     let mut rows = Vec::with_capacity(candidates.len() as usize);
@@ -201,30 +212,35 @@ impl Task for RankJob {
             let raw_cosine = encoder
                 .query_similarity(&query, &encode(&candidate.text)?)
                 .map_err(invalid_input)?;
-            let holographic = project_memory_holographic_midpoint(raw_cosine);
-            let decay = project_memory_temporal_decay_ms(candidate.updated_at, self.now);
-            let score = project_memory_combined_score(
-                candidate.fts,
-                candidate.jaccard,
-                holographic,
-                candidate.trust,
-                decay,
-                candidate.retrieval_count,
-            );
+            let mut components = [0.0; 4];
+            // SAFETY: the four output slots are exclusive until td_rank returns.
+            let score_millionths = blood::checked(unsafe {
+                blood::td_rank(
+                    candidate.fts,
+                    candidate.jaccard,
+                    raw_cosine,
+                    candidate.trust,
+                    candidate.updated_at,
+                    self.now,
+                    candidate.retrieval_count,
+                    components.as_mut_ptr(),
+                    components.len(),
+                )
+            })?;
+            let [holographic, decay, reinforcement, score] = components;
             output.push(Evidence {
                 raw_cosine,
                 holographic,
                 decay,
-                reinforcement: project_memory_reinforcement(candidate.retrieval_count),
+                reinforcement,
                 score,
-                score_millionths: project_memory_score_millionths(score),
+                score_millionths,
             });
         }
         Ok(output)
     }
 
     fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
-        self.control.finish()?;
-        Ok(output)
+        self.control.finish(Ok(output))
     }
 }

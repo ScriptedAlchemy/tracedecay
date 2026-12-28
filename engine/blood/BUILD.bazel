@@ -1,0 +1,45 @@
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+
+config_setting(
+    name = "linux_arm",
+    constraint_values = ["@platforms//os:linux", "@platforms//cpu:arm64"],
+)
+
+alias(
+    name = "toolchain",
+    actual = select({
+        "@platforms//os:macos": "@blood_macos_arm64//:compiler",
+        ":linux_arm": "@blood_linux_arm64//:compiler",
+        "@platforms//os:linux": "@blood_linux_x86_64//:compiler",
+    }),
+)
+
+genrule(
+    name = "archive",
+    srcs = glob(["*.blood"]) + ["@blood_verify//:sources"],
+    tools = [":toolchain"],
+    outs = ["libengine.a", "engine.h"],
+    cmd = """
+    root=$$PWD
+    set -- $(locations :toolchain)
+    compiler="$$root/$$1"
+    HOME=$$(mktemp -d "$$root/blood.XXXXXXXX")
+    export HOME TMPDIR="$$HOME"
+    trap 'rm -rf "$$HOME"' EXIT
+    mkdir -p "$$HOME/src/pkg/verify" "$$HOME/src/pkg/engine"
+    cp $(locations @blood_verify//:sources) "$$HOME/src/pkg/verify/"
+    cp $$(dirname $(location package.blood))/*.blood "$$HOME/src/pkg/engine/"
+    echo 'Workspace { members: ["pkg/engine", "pkg/verify"] }' > "$$HOME/src/workspace.blood"
+    cd "$$HOME/src/pkg/engine"
+    "$$compiler" check
+    "$$compiler" lint engine
+    "$$compiler" test --release --engine native engine
+    "$$compiler" build engine --release --emit staticlib --emit-header "$$root/$(location engine.h)" -o "$$root/$(location libengine.a)"
+    """,
+)
+
+cc_import(
+    name = "engine",
+    static_library = "libengine.a",
+    visibility = ["//crates/tracedecay-code-extraction:__pkg__"],
+)

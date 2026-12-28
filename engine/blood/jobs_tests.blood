@@ -1,0 +1,61 @@
+namespace engine
+
+// Event masks model one job, an incumbent generation and a single CAS.
+// Cancellation may lose to completion. Expiry can happen between the CAS
+// and the final clock read. A staged candidate is private until settlement.
+@derive(Copy)
+priv struct Publication {}
+
+priv const BUILT: u64 = 1
+priv const FAILED: u64 = 2
+priv const CANCELLED: u64 = 4
+priv const CLAIMED: u64 = 8
+priv const EXPIRED: u64 = 16
+priv const SETTLED: u64 = 32
+priv const PUBLISHED: u64 = 64
+
+impl verify.Model<u64, u64> for Publication {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+
+    fn actions(_m: Self, s: u64, mut out: Vec<u64>) {
+        if s & SETTLED != 0 { return }
+        if s & (BUILT | FAILED) == 0 {
+            out.push(BUILT)
+            out.push(FAILED)
+        }
+        if s & (CANCELLED | CLAIMED) == 0 {
+            out.push(CANCELLED)
+            if s & (BUILT | FAILED) != 0 { out.push(CLAIMED) }
+        } else if s & (BUILT | FAILED) != 0 { out.push(SETTLED) }
+        if s & EXPIRED == 0 { out.push(EXPIRED) }
+    }
+
+    fn step(_m: Self, s: u64, event: u64) -> Option<u64> {
+        if event != SETTLED { return .Some(s | event) }
+        let decision = settle(s & CLAIMED != 0, s & EXPIRED != 0, s & BUILT != 0)
+        .Some(s | SETTLED | (decision.to_u64() << 8) | if decision == 1 { PUBLISHED } else { 0 })
+    }
+
+    fn check(_m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
+        if s & SETTLED == 0 { return }
+        let expected = if s & CANCELLED != 0 { 2u64 }
+                       else if s & EXPIRED != 0 { 3 }
+                       else if s & FAILED != 0 { 4 }
+                       else { 1 }
+        if s >> 8 != expected || (s & PUBLISHED != 0) != (expected == 1) {
+            broken.push(verify.FailureId.invariant("commit", .Custom("incorrect publication or refusal")))
+        }
+    }
+}
+
+test "all settlement interleavings preserve the incumbent on refusal" {
+    let space = verify.spec<Publication, u64, u64>(Publication {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() > 1
+}
+
+test "capacity and candidate bounds are independent" {
+    for n in 0..4 {
+        assert permit(n, 33) == 3
+        assert permit(n, 32) == if n < 2 { 1 } else { 2 }
+    }
+}
