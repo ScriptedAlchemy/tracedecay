@@ -21,7 +21,8 @@ export function useWorldMap(
     ...(enabled && { reviewUnused: true }),
   } : undefined, [value, entries, enabled]);
   const graphRequest = useMemo(() => readGraph && graphQuery
-    ? { query: graphQuery, read: readGraph, identity: JSON.stringify([address, graphQuery.paths]) } : undefined,
+    ? { query: graphQuery, read: readGraph, identity: JSON.stringify([address, graphQuery.paths]),
+      question: JSON.stringify([address, graphQuery]) } : undefined,
   [readGraph, graphQuery, address]);
   const [graphReading, setGraphReading] = useState<{ request: NonNullable<typeof graphRequest>; graph: RepositoryGraph }>();
   const [readingGraph, setReadingGraph] = useState(false);
@@ -44,7 +45,10 @@ export function useWorldMap(
     });
     return () => controller.abort();
   }, [graphRequest]);
-  const graph = graphRequest && graphReading?.request === graphRequest ? graphReading.graph : undefined;
+  // Every file event surveys the street again. Until the same question is answered again, its last answer
+  // stands, so an open link stays open. Another commit, file list or reader starts without one.
+  const graph = graphRequest && graphReading?.request.read === graphRequest.read &&
+    graphReading.request.question === graphRequest.question ? graphReading.graph : undefined;
   const traffic = useMemo(() => observedTravel(people, entries, {
     scope, checkoutId: value?.checkoutId ?? null, branch: value?.branch ?? null,
   }), [people, entries, scope, value?.checkoutId, value?.branch]);

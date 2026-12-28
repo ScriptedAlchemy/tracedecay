@@ -1157,6 +1157,43 @@ it.each([['keeps', 'one'], ['ends', 'two']] as const)('%s a pipe trace when a re
   expect(tracing()).toBeNull();
 });
 
+it.each([['keeps an open link', 'head'], ['closes a link', 'later']] as const)('%s while a refresh of commit %s is read', async (_, head) => {
+  const survey = projectMap([entry('guide.ts'), entry('tool.ts')]);
+  const readMap = vi.fn(async () => ({ ...survey }));
+  let answered = Promise.resolve();
+  const readGraph = vi.fn(async (query: GraphQuery): Promise<RepositoryGraph> => {
+    await answered;
+    return {
+      checkoutId: query.checkoutId, head: query.head, generation: 'one', observedAt: 1, state: 'partial',
+      nodes: ['guide.ts', 'tool.ts'].map(path => ({ id: path, path, kind: 'file' })),
+      edges: [{ id: 'link', source: 'guide.ts', target: 'tool.ts', kind: 'imports', authority: 'module_resolved' }],
+      coverage: { filesIndexed: 2, filesListed: 2, truncated: false, unresolved: 0, limitations: [] },
+    };
+  });
+  render(squad({ readMap, readGraph }));
+  const walk = await openWalk();
+  const ui = within(walk);
+  await waitForFootpath(walk, 'guide.ts');
+  chooseFootpath(walk, 'guide.ts');
+  walkTo(walk, 'ArrowUp');
+  const summary = await ui.findByText('tool.ts · Code link');
+  fireEvent.click(summary);
+  const pipe = ui.getByRole('button', { name: 'Trace outgoing pipe guide.ts → tool.ts' });
+
+  let finish!: () => void;
+  answered = new Promise<void>(resolve => { finish = resolve; });
+  const reads = readGraph.mock.calls.length;
+  if (head === 'later') readMap.mockImplementation(async () => ({ ...survey, head }));
+  fireEvent(document, new Event('visibilitychange'));
+  await waitFor(() => expect(readGraph.mock.calls.length).toBeGreaterThan(reads));
+  await waitFor(() => expect(pipe.isConnected).toBe(head === 'head'));
+  await act(async () => finish());
+  await ui.findByText('tool.ts · Code link');
+  if (head === 'later') return;
+  expect(pipe.isConnected).toBe(true);
+  expect(summary.closest('details')!.open).toBe(true);
+});
+
 it('walks to the right project among duplicate names and withdraws access when a gate disappears', async () => {
   const visit = vi.fn();
   const places = ['first', 'second'].map(id => ({ id, label: 'Team/Common', group: 'Team' }));
