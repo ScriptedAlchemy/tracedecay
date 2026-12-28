@@ -130,14 +130,12 @@ impl Roster {
             .collect()
     }
 
-    pub(crate) fn plan(&mut self, compatible: bool) -> Result<u32> {
-        // SAFETY: only the initialized flag prefix is rewritten, exactly once.
-        blood::checked(unsafe { blood::td_plan(compatible, self.flags(), self.count) })
+    // The flag suffix is disjoint from the prepared rows borrowed during assembly.
+    pub(crate) fn plan_storage(&mut self) -> *mut u8 {
+        self.flags()
     }
 
-    pub(crate) fn extraction_inputs(&self) -> Vec<CodeIndexCapturedFileV1> {
-        // SAFETY: each admitted file has exactly one initialized flag.
-        let flags = unsafe { slice::from_raw_parts(self.flags(), self.count) };
+    pub(crate) fn extraction_inputs(&self, flags: &[u8]) -> Vec<CodeIndexCapturedFileV1> {
         self.rows()
             .iter()
             .zip(flags)

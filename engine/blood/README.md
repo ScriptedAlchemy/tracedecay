@@ -40,6 +40,18 @@ releasing the sample. Closing the last owner releases both generations before
 the worker runtime and allocator pages. Rust owns the host mutex, cancellation
 atomic and the canonical extraction records inside each generation.
 
+[Generation assembly](assembly.blood) selects reuse or fresh extraction,
+allocates the prepared index and reservation slots, and charges the index
+plus the roster with saturating arithmetic. Rust supplies canonical extraction,
+index population and the shared process memory service. A provider returns
+success only after writing its slot. Blood destroys initialized values and
+releases storage in reverse allocation order on refusal or retirement.
+The [assembly model](assembly_tests.blood) covers fresh and reusable scopes,
+ordinary and saturating charges, unread and invalid inputs, and failure at
+each provider or allocation step. It checks cleanup across two closes.
+The model assumes synchronous callbacks that honor the initialization
+contract. It cannot verify Rust destructors or pointer validity.
+
 The [file roster](roster.blood) allocates contiguous slots for the sorted
 provider records and their extraction flags. Blood checks capacity and the
 combined byte budget for new and retained files before each insertion.

@@ -1,0 +1,106 @@
+namespace engine
+
+// The extraction library produces canonical records. Blood owns both the
+// query index and its resident-memory reservation until generation retirement.
+@repr(C)
+pub struct IndexStorage {
+    index: u64
+    lease: u64
+}
+
+extern service IndexProvider {
+    @indirect priv fn run(callback: u64, context: u64, phase: u32, index: u64, lease: u64, charge: u64, files: [u8]) -> u64;
+    @indirect priv fn drop_values(callback: u64, index: u64, lease: u64);
+}
+
+priv const EXTRACT_REUSED: u32 = 1
+priv const EXTRACT_FRESH: u32 = 2
+priv const PREPARE_INDEX: u32 = 3
+priv const RESERVE_INDEX: u32 = 4
+
+@derive(Copy, Eq)
+priv enum BuildResult { Unread, Ready, Invalid, Allocation, Refused }
+
+priv fn discard_index(mut slots: IndexStorage, destroy: (u64, u64) -> (), release: u64 -> ()) {
+    let index = slots.index
+    let lease = slots.lease
+    slots.index = 0
+    slots.lease = 0
+    if index != 0 { destroy(index, lease) }
+    if lease != 0 { release(lease) }
+    if index != 0 { release(index) }
+}
+
+// Only initialized slots are visible to the destructor. Preparation returns
+// the measured index bytes, with zero reserved for provider failure.
+priv fn assemble(mut slots: IndexStorage, compatible: bool, mut flags: [u8],
+                 index_size: u64, lease_size: u64, roster_bytes: u64,
+                 allocate: u64 -> u64, run: (u32, u64, u64, u64, [u8]) -> u64,
+                 destroy: (u64, u64) -> (), release: u64 -> ()) -> BuildResult
+requires slots.index == 0 && slots.lease == 0
+ensures { result => (result == .Ready) == (slots.index != 0 && slots.lease != 0) }
+ensures { result => result == .Ready || (slots.index == 0 && slots.lease == 0) }
+{
+    let phase = match plan(compatible, mut flags) {
+        1 => return .Unread,
+        2 => EXTRACT_REUSED,
+        3 => EXTRACT_FRESH,
+        _ => return .Invalid,
+    }
+    if run(phase, 0, 0, 0, flags) != 1 { return .Refused }
+    let index = allocate(index_size)
+    if index == 0 { return .Allocation }
+    let bytes = run(PREPARE_INDEX, index, 0, 0, flags)
+    if bytes == 0 {
+        release(index)
+        return .Refused
+    }
+    slots.index = index
+    let lease = allocate(lease_size)
+    if lease == 0 {
+        discard_index(mut slots, destroy, release)
+        return .Allocation
+    }
+    let charge = bytes + std.num.min(roster_bytes, std.u64.MAX - bytes)
+    if run(RESERVE_INDEX, index, lease, charge, flags) != 1 {
+        release(lease)
+        discard_index(mut slots, destroy, release)
+        return .Refused
+    }
+    slots.lease = lease
+    .Ready
+}
+
+@export("td_assemble")
+pub fn build_index(mut slots: IndexStorage, compatible: bool, mut flags: [u8],
+                   index_size: u64, lease_size: u64, roster_bytes: u64,
+                   context: u64, provider: u64, destroy: u64) -> u32 {
+    if slots.index != 0 || slots.lease != 0 || index_size == 0 || lease_size == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { Bridge, IndexProvider } {
+            let result = assemble(mut slots, compatible, mut flags, index_size, lease_size, roster_bytes,
+                { size => Bridge.allocate(size) },
+                { phase, index, lease, charge, files => IndexProvider.run(provider, context, phase, index, lease, charge, files) },
+                { index, lease => IndexProvider.drop_values(destroy, index, lease) },
+                { address => Bridge.free(address) })
+            match result {
+                .Invalid => 0,
+                .Unread => 1,
+                .Ready => 2,
+                .Allocation => 3,
+                .Refused => 4,
+            }
+        }
+    }
+}
+
+@export("td_release_index")
+pub fn release_index(mut slots: IndexStorage, destroy: u64) {
+    provide { std.Unsafe } {
+        provide { Bridge, IndexProvider } {
+            discard_index(mut slots,
+                { index, lease => IndexProvider.drop_values(destroy, index, lease) },
+                { address => Bridge.free(address) })
+        }
+    }
+}

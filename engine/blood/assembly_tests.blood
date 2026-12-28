@@ -1,0 +1,76 @@
+namespace engine
+
+@derive(Copy)
+priv struct AssemblyCases {}
+
+impl verify.Model<u64, u64> for AssemblyCases {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        if state == 0 { for input in 1..33 { out.push(input) } }
+    }
+    fn step(_m: Self, _state: u64, input: u64) -> Option<u64> { .Some(input) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if state != 0 && !assembly_case(state - 1) {
+            broken.push(verify.FailureId.invariant("assembly", .Custom("incorrect extraction, reservation or rollback")))
+        }
+    }
+}
+
+// Track provider calls, allocations, destructors and frees separately.
+// A failed initialization must never trigger a destructor for that slot.
+priv fn assembly_case(input: u64) -> bool {
+    let stop = input % 8
+    let compatible = input & 8 != 0
+    let large = input & 16 != 0
+    let flags = [if stop == 6 { 0u8 } else if stop == 7 { 4u8 } else { 3u8 }; 1]
+    let slots = IndexStorage { index: 0, lease: 0 }
+    let trace = 0u64
+    let valid = true
+    let allocations = 0u64
+    let drops = 0u64
+    let frees = 0u64
+    let result = assemble(mut slots, compatible, mut flags, 2, 4, if large { std.u64.MAX } else { 9 },
+        { size =>
+            allocations = allocations * 10 + size
+            if stop == size { 0 } else { size }
+        },
+        { phase, index, lease, charge, files =>
+            if phase == PREPARE_INDEX {
+                trace = trace * 10 + 3
+                if index != 2 || lease != 0 { valid = false }
+                if stop == 3 { 0 } else { 11 }
+            } else if phase == RESERVE_INDEX {
+                trace = trace * 10 + 5
+                if index != 2 || lease != 4 || charge != (if large { std.u64.MAX } else { 20 }) { valid = false }
+                if stop == 5 { 0 } else { 1 }
+            } else {
+                trace = trace * 10 + 1
+                if phase != (if compatible { 1 } else { 2 }) || (files[0] == 1) == compatible { valid = false }
+                if stop == 1 { 0 } else { 1 }
+            }
+        }, { index, lease =>
+        drops += if index == 2 && lease == 0 { 1 } else { 100 }
+    }, { address => frees = frees * 10 + address })
+    if stop == 0 && (trace != 135 || frees != 0 || drops != 0 || slots.index != 2 || slots.lease != 4) { return false }
+    for _ in 0..2 {
+        discard_index(mut slots, { index, lease =>
+            drops += if index == 2 && lease == 4 { 2 } else { 100 }
+        }, { address => frees = frees * 10 + address })
+    }
+    if !valid || slots.index != 0 || slots.lease != 0 { return false }
+    match stop {
+        0 => trace == 135 && allocations == 24 && drops == 2 && frees == 42 && result == .Ready,
+        1 => trace == 1 && allocations == 0 && drops == 0 && frees == 0 && result == .Refused,
+        2 => trace == 1 && allocations == 2 && drops == 0 && frees == 0 && result == .Allocation,
+        3 => trace == 13 && allocations == 2 && drops == 0 && frees == 2 && result == .Refused,
+        4 => trace == 13 && allocations == 24 && drops == 1 && frees == 2 && result == .Allocation,
+        5 => trace == 135 && allocations == 24 && drops == 1 && frees == 42 && result == .Refused,
+        6 => trace == 0 && allocations == 0 && drops == 0 && frees == 0 && result == .Unread,
+        _ => trace == 0 && allocations == 0 && drops == 0 && frees == 0 && result == .Invalid,
+    }
+}
+
+test "generation assembly retires only initialized values and frees each slot once" {
+    let space = verify.spec<AssemblyCases, u64, u64>(AssemblyCases {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 33
+}

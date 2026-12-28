@@ -56,7 +56,6 @@ pub(crate) enum Operation {
 }
 
 unsafe extern "C" {
-    pub(crate) fn td_plan(compatible: bool, files: *mut u8, len: usize) -> u32;
     fn td_sample(engine: *mut Engine, begin: bool, destroy: u64) -> u32;
     fn td_close(engine: *mut Engine, destroy: u64);
     fn td_execute(

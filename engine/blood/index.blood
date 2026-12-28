@@ -3,8 +3,7 @@ namespace engine
 // Inputs are canonical comparisons from the snapshot owner. Bit 0 means
 // readable bytes, bit 1 means exact file identity in the previous snapshot.
 // The plan preserves manifest order. Deletions are absent from the new roster.
-@export("td_plan")
-pub fn plan(compatible: bool, mut files: [u8]) -> u32 {
+priv fn plan(compatible: bool, mut files: [u8]) -> u32 {
     let readable = false
     for i in 0..files.len() {
         let file = files[i]

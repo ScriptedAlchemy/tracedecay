@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
-use std::num::NonZeroU64;
+mod assembly;
+use assembly::Sealed;
 use std::sync::Arc;
 
 use napi::Result;
@@ -14,15 +15,12 @@ use tracedecay_domain::{
     ChunkerRevision, CodeSnapshotV1, CommitId, ProjectionKeyV1, ProjectionKindV1,
     RepositoryDirtyStateV1, SnapshotFileDispositionV1, canonical_sha256,
 };
-use tracedecay_process_resources::resident_memory::{
-    ProcessResidentMemoryV1, ResidentMemoryComponentIdV1, ResidentMemoryKeyV1,
-    ResidentMemoryReservationV1,
-};
+use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 use crate::accounts::{Account, account};
 use crate::capture::{Capture, Roster, SourceFile, capture};
 use crate::facts::{self, Facts, Syntax};
-use crate::selector::{GenerationIndex, Query, Reached, Selection, Summary};
+use crate::selector::{Query, Reached, Selection, Summary};
 use crate::traversal::{Direction, Follow, Graph, GraphScope, Node, Routes};
 use crate::{Control, Scope, native_error, production_error};
 
@@ -77,11 +75,6 @@ pub struct Impact {
     pub callers: Vec<Entry>,
     pub tests: Vec<Entry>,
     pub coverage: Coverage,
-}
-
-struct Sealed {
-    index: GenerationIndex,
-    _resident_memory: ResidentMemoryReservationV1,
 }
 
 pub(crate) struct Generation {
@@ -305,42 +298,35 @@ pub(crate) fn build_generation(
     let config = production_config(scope)?;
     let generation_scope = CodeIndexGenerationScopeV1::for_snapshot(&snapshot);
     let owner = CodeIndexProductionOwnerV1::new(config).map_err(native_error)?;
-    let previous_seal = previous.and_then(|prior| prior.sealed.as_ref());
-    let compatible =
-        previous_seal.is_some_and(|seal| owner.can_reuse(&seal.index.sealed, &generation_scope));
+    let previous_index = previous
+        .and_then(|prior| prior.sealed.as_ref())
+        .map(Sealed::index)
+        .filter(|index| owner.can_reuse(&index.sealed, &generation_scope));
     control.checkpoint()?;
-    let incumbent = match prepared.plan(compatible)? {
-        1 => return unread_generation(&snapshot, prepared, not_read),
-        2 if compatible => previous_seal,
-        3 => None,
-        _ => return Err(native_error("invalid Blood index plan")),
+    let mut snapshot = Some(snapshot);
+    let assembled = match assembly::build(
+        &owner,
+        previous_index,
+        &mut snapshot,
+        &mut prepared,
+        scope,
+        memory,
+        control,
+    )? {
+        None => {
+            return unread_generation(
+                snapshot
+                    .as_ref()
+                    .ok_or_else(|| native_error("missing unread snapshot"))?,
+                prepared,
+                not_read,
+            );
+        }
+        Some(value) => value,
     };
-    let captured_files = prepared.extraction_inputs();
-    let request = build_request(snapshot, captured_files, memory)?;
-
-    let sealed = owner
-        .build(request, incumbent.map(|s| &s.index.sealed), control)
-        .map_err(production_error)?;
-    drop(owner);
-    control.checkpoint()?;
-    let index = GenerationIndex::prepare(sealed, &prepared, control)?;
+    let index = assembled.index();
     let test_attribution_limited = index.tests.limited();
-    let resident_bytes =
-        NonZeroU64::new(index.retained_bytes().saturating_add(prepared.bytes()))
-            .ok_or_else(|| native_error("indexed generation reported no resident bytes"))?;
     let sealed = &index.sealed;
-    let resident_memory = memory
-        .reserve(
-            ResidentMemoryKeyV1 {
-                project_id: scope.project.clone(),
-                worktree_id: scope.worktree.clone(),
-                generation_id: sealed.manifest().generation_id.clone(),
-                component: ResidentMemoryComponentIdV1::new("node-index-generation")
-                    .map_err(native_error)?,
-            },
-            resident_bytes,
-        )
-        .map_err(native_error)?;
     let provider = sealed.test_attribution_read();
     let provider_state = serde_json::to_value(provider.provider_state).map_err(native_error)?;
     let test_provider_state = provider_state
@@ -396,10 +382,7 @@ pub(crate) fn build_generation(
     Ok((
         Generation {
             id: indexed.generation.clone(),
-            sealed: Some(Sealed {
-                index,
-                _resident_memory: resident_memory,
-            }),
+            sealed: Some(assembled),
             prepared,
             coverage,
         },
@@ -410,7 +393,7 @@ pub(crate) fn build_generation(
 impl Generation {
     pub(crate) fn facts(&self, control: &Control, resolve_imports: bool) -> Result<Facts> {
         match &self.sealed {
-            Some(sealed) => facts::read(&sealed.index, &self.prepared, control, resolve_imports),
+            Some(sealed) => facts::read(sealed.index(), &self.prepared, control, resolve_imports),
             None => Ok(Facts::default()),
         }
     }
@@ -419,7 +402,7 @@ impl Generation {
         facts::syntax(
             self.sealed
                 .as_ref()
-                .filter(|sealed| sealed.index.admitted(path))
+                .filter(|sealed| sealed.index().admitted(path))
                 .and_then(|_| self.prepared.get(path)),
             control,
         )
@@ -427,7 +410,7 @@ impl Generation {
 
     pub(crate) fn select(&self, query: &Query, control: &Control) -> Result<Selection> {
         match &self.sealed {
-            Some(sealed) => sealed.index.select(&self.prepared, query, control),
+            Some(sealed) => sealed.index().select(&self.prepared, query, control),
             None => Ok(Selection::empty(Summary::default(), query.operation)),
         }
     }
@@ -435,7 +418,7 @@ impl Generation {
     pub(crate) fn reached(&self, query: &Query, control: &Control) -> Result<Vec<Reached>> {
         match &self.sealed {
             Some(sealed) => Ok(sealed
-                .index
+                .index()
                 .reached(query, control)?
                 .0
                 .into_iter()
@@ -456,7 +439,7 @@ impl Generation {
     ) -> Result<Account> {
         match &self.sealed {
             Some(sealed) => account(
-                &sealed.index,
+                sealed.index(),
                 &self.prepared,
                 query,
                 sources,
@@ -488,7 +471,7 @@ impl Generation {
             tests: Vec::new(),
             coverage: self.coverage.clone(),
         };
-        let Some(Sealed { index, .. }) = &self.sealed else {
+        let Some(index) = self.sealed.as_ref().map(Sealed::index) else {
             return Ok(result);
         };
         let sealed = &index.sealed;
