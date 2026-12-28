@@ -194,6 +194,21 @@ class FleetTests(TestCase):
                         self.assertTrue(active.exists())
                     cleanup.assert_called_once()
 
+    def test_a_workspace_that_cannot_be_evicted_does_not_fail_the_job(self):
+        with patch.object(worker, "WORKSPACE_CACHE_SIZE", 1):
+            with worker.workspace("old", False) as old:
+                pass
+            with patch.object(Path, "rename", side_effect=PermissionError):
+                with worker.workspace("new", False) as new:
+                    self.assertTrue(new.exists())
+            self.assertTrue(old.exists())
+            with patch.object(worker, "discard", side_effect=PermissionError):
+                with worker.workspace("new", False) as again:
+                    self.assertEqual(again, new)
+            self.assertEqual([path.name for path in (worker.ROOT / "retired").iterdir()], [old.name])
+            with worker.workspace("new", False):
+                self.assertEqual(list((worker.ROOT / "retired").iterdir()), [])
+
     def test_commands_can_compare_with_the_base_branch(self):
         def commit(name):
             (self.src / name).write_text(name)

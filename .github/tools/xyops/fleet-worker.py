@@ -177,8 +177,11 @@ def workspace(repo, clean):
                     # WSL1 cannot rename a directory with an open lease file.
                     # The global lock still prevents anyone acquiring this slot.
                     idle.close()
-                    old.rename(retired / old.name)
-                    remaining -= 1
+                    # It also refuses while a stopped job's process has a file open.
+                    # Leave that workspace for a later run. This job does not need it.
+                    with contextlib.suppress(OSError):
+                        old.rename(retired / old.name)
+                        remaining -= 1
         if not lease:
             slot = Path(tempfile.mkdtemp(prefix=repo + "-", dir=WORKSPACES))
             lease = lock(slot / "lock")
@@ -189,7 +192,8 @@ def workspace(repo, clean):
         if cleaner:
             with cleaner:
                 for old in retired.iterdir():
-                    discard(old)
+                    with contextlib.suppress(OSError):
+                        discard(old)
         if low_space():
             raise WorkerError(f"worker has less than {MIN_FREE // 2**30} GiB free")
         os.utime(slot)
