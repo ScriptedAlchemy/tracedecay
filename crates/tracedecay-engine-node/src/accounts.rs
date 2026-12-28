@@ -11,8 +11,12 @@
 //! 4. The file declares the name itself at its top level, and it is a bare use.
 //! 5. It closes a tag, or it is only the type of a function whose calls are asked for.
 //! 6. It is part of the path in an import statement of TypeScript, which names a file.
+//!
+//! In a file that did not parse, only a relation or import that leads to a followed
+//! declaration explains a place. The other forms need a tree that can be trusted.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -368,7 +372,9 @@ impl<'a> Accountant<'a> {
                     && site.is_some_and(|site| {
                         self.explained(file, path, site, reading.sites.as_ref(), wanted)
                     });
-                if !explained {
+                let shown = reading.broken
+                    && file.is_some_and(|file| self.shown(file, name, &place, wanted));
+                if !explained && !shown {
                     open.push((place.start, name, site.copied()));
                 }
             }
@@ -463,6 +469,34 @@ impl<'a> Accountant<'a> {
                             || wanted.ids.contains(&target)
                                 && (!self.calls_only || edge.kind == RelationEdgeKindV1::Calls)
                     })
+            })
+    }
+
+    /// Whether a relation of the answer ends at this place, or an import takes the
+    /// declaration here. An import under another name does not count, because the
+    /// uses of that name are not looked for in a file that did not parse.
+    fn shown(&self, file: usize, name: &str, place: &Range<usize>, wanted: &Wanted) -> bool {
+        let (start, end) = (place.start as u64, place.end as u64);
+        let related = self
+            .relations
+            .get(&(file, end))
+            .into_iter()
+            .flatten()
+            .filter(|edge| edge.evidence_span.start_byte <= start)
+            .filter(|edge| !self.calls_only || edge.kind == RelationEdgeKindV1::Calls)
+            .filter_map(|edge| self.index.ordinal(&edge.to_occurrence))
+            // `import { other as used }` makes a call of `used` one of `other`.
+            .any(|target| self.wanted.values().any(|any| any.ids.contains(&target)));
+        // An answer does not list that the file of a declaration imports it.
+        let imports = (self.calls_only || !wanted.homes.contains(&file))
+            .then(|| self.imports.get(&file))
+            .flatten();
+        related
+            || imports.into_iter().flatten().any(|import| {
+                import.local == Some(name)
+                    && import.span.0 <= start
+                    && import.span.1 == end
+                    && import.symbol.is_some_and(|id| wanted.ids.contains(&id))
             })
     }
 
