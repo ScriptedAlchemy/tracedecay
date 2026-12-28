@@ -8,6 +8,7 @@ import { test, type TestContext } from '@rstest/core';
 import * as Deferred from 'effect/Deferred';
 import * as Fiber from 'effect/Fiber';
 import * as Effect from 'effect/Effect';
+import { identity } from '../../src/schema.ts';
 import { queryResultBytes } from '../../src/core/queryFrame.ts';
 import { engineResourceDirectory, stageFixtureAddon } from '../engineResources.mjs';
 import { installedHostCode, symbol } from '../hostCodeFixture.mjs';
@@ -284,7 +285,7 @@ test.skipIf(!store || !process.env.T3_ROOT)('installed checkout batches preserve
     batches.push({ query, sent: rows.reduce((size, row) => size + (row.bytes?.byteLength ?? 0), 0) });
     return rows;
   });
-  const { host, workspaceRoot, scratch, query, git } = await installedHostCode(t, undefined, observe);
+  const { host, workspaceRoot, scratch, query, git, scope } = await installedHostCode(t, undefined, observe);
   const bom = Buffer.from('\ufeffexport function greet() { return "a"; }\n');
   const edited = Buffer.from('\ufeffexport function greet() { return "b"; }\n');
   const nonText = Buffer.from([0x65, 0, 0xff, 0xc0]);
@@ -294,6 +295,7 @@ test.skipIf(!store || !process.env.T3_ROOT)('installed checkout batches preserve
     await writeFile(join(workspaceRoot, `src/data${i}.ts`), `export const datum${i} = ${i};\n`);
   git(workspaceRoot, 'add', '.');
   git(workspaceRoot, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'batch');
+  const head = git(workspaceRoot, 'rev-parse', 'HEAD');
   const resources = engineResourceDirectory();
   assert.ok(resources);
   const addon = join(scratch, 'standalone.node');
@@ -362,6 +364,19 @@ test.skipIf(!store || !process.env.T3_ROOT)('installed checkout batches preserve
     assert.ok(changed.expected.index.generation > warm.expected.index.generation);
     assert.deepEqual((yield* Effect.promise(events)).filter(row => row.kind === 'index').at(-1)?.changed, [definitionPath]);
     assert.ok(batches.length <= 12);
+
+    const runtime = yield* host.Runtime.FeatureRuntime;
+    const active = runtime.catalog[0];
+    assert.ok(active?.available);
+    const { value } = yield* runtime.invoke({
+      ...identity, generation: active.generation, operationId: 'checkout-places', operationVersion: '2',
+      requestId: 'checkout-change', deadlineMs: 30_000, scope,
+      input: { checkoutId: digest(Buffer.from(JSON.stringify([scope.environmentId, workspaceRoot]))),
+        head, path: definitionPath, change: true, against: 'working' },
+    }, host.principal);
+    assert.ok(value && typeof value === 'object' && 'state' in value && value.state === 'change');
+    assert.deepEqual('after' in value && value.after && typeof value.after === 'object' && 'digest' in value.after
+      ? value.after.digest : undefined, digest(edited));
   }));
   assert.deepEqual((await events()).filter(row =>
     ['open', 'stat', 'lstat'].includes(row.kind) && row.path.startsWith(workspaceRoot) && row.path.endsWith('.ts')), []);

@@ -95,16 +95,28 @@ export function gitLines(stdout) {
   return lines;
 }
 
-// Set `requireUtf8` when stdout names a path. Decoding other bytes would name a different one.
-export const git = (cwd, args, { patterns, bytes, timeoutMs = 5000, maxBuffer = maxOutputBytes, requireUtf8 } = {}) => Effect.suspend(() => {
-  const env = {
+const noFetch = { GIT_NO_LAZY_FETCH: '1' };
+
+/** How this process starts Git: the program, its first arguments and its whole environment. */
+export const gitCommand = () => ({
+  program: findGit(),
+  args: ['--no-optional-locks', '-c', 'core.fsmonitor=false'],
+  env: {
     ...(windows && { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }),
-    GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: windows ? 'NUL' : '/dev/null',
-  };
+    ...noFetch, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: windows ? 'NUL' : '/dev/null',
+  },
+});
+
+/** The user's own Git settings, which can add attributes. */
+const personalEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))), ...noFetch });
+
+// Set `requireUtf8` when stdout names a path. Decoding other bytes would name a different one.
+// Set `personal` only to ask which attributes apply.
+export const git = (cwd, args, { patterns, bytes, timeoutMs = 5000, maxBuffer = maxOutputBytes, requireUtf8, personal } = {}) => Effect.suspend(() => {
   const input = patterns === undefined ? bytes : patterns.join('\n') + '\n';
-  return Effect.try(() => findGit()).pipe(
-    Effect.flatMap(executable => captureProcess(executable, ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
-      cwd, env, input, timeoutMs, maxBuffer, requireUtf8,
+  return Effect.try(gitCommand).pipe(
+    Effect.flatMap(({ program, args: first, env }) => captureProcess(program, [...first, ...args], {
+      cwd, env: personal ? personalEnv() : env, input, timeoutMs, maxBuffer, requireUtf8,
     })),
   );
 });

@@ -14,6 +14,7 @@ import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Semaphore from 'effect/Semaphore';
+import { HostGit } from './hostGit.mjs';
 import { retainedCheckouts } from './codeEngines.mjs';
 
 /**
@@ -93,7 +94,10 @@ export const hostNames = Effect.fn('TraceDecay.hostNames')(function* (host) {
 export const HostSources = Context.Reference('TraceDecay.HostSources', { defaultValue: () => undefined });
 export const hostReadRefused = () => Object.assign(new Error('T3 refused the checkout read'), { code: 'EACCES', hostRead: true });
 
-/** Keep all host read kinds on the same serialized request channel. */
+/**
+ * Keep all host read kinds on the same serialized request channel.
+ * @param {(frame: any) => Effect.Effect<void, any>} write
+ */
 export function hostReader(write) {
   let waiting;
   let ended = false;
@@ -102,8 +106,8 @@ export function hostReader(write) {
       if (waiting?.id === id) waiting.receive(read);
     },
     end: () => { ended = true; waiting?.end(); },
-    /** @type {(id: number, root: string, use: Effect.Effect<any, any>) => Effect.Effect<any, any>} */
-    during: (id, root, use) => Effect.scoped(Effect.gen(function* () {
+    /** @type {(id: number, root: string, use: Effect.Effect<any, any>, checkoutGit?: number) => Effect.Effect<any, any>} */
+    during: (id, root, use, checkoutGit) => Effect.scoped(Effect.gen(function* () {
       const scope = yield* Effect.scope, turn = Semaphore.makeUnsafe(1);
       let reads = 1024;
       const exchange = (kind, query, collect) => turn.withPermits(1)(Effect.suspend(() => {
@@ -164,8 +168,13 @@ export function hostReader(write) {
           return results;
         });
       };
-      return yield* use.pipe(Effect.provideService(HostFiles, { root, read: index }),
-        Effect.provideService(HostSources, { root, read: bytes }));
+      const git = query => read('checkoutGit', query, page => page).pipe(
+        Effect.orElseSucceed(() => ({ state: 'unavailable' })));
+      return yield* use.pipe(
+        Effect.provideService(HostFiles, { root, read: index }),
+        Effect.provideService(HostSources, { root, read: bytes }),
+        Effect.provideService(HostGit, { root, read: checkoutGit === 1 ? git : null }),
+      );
     })),
   };
 }

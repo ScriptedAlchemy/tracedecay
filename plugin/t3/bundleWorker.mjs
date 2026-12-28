@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 // `resources` receives the absolute path of every bundled module.
-export async function bundleWorker({ externalEffect = false, resources } = {}) {
+export async function bundleWorker({ externalEffect = false, resources, contractEntry } = {}) {
   const packageRoot = import.meta.dirname;
   const dashboard = path.resolve(packageRoot, "../../dashboard");
   const { rspack } = createRequire(path.join(dashboard, "package.json"))("@rsbuild/core");
@@ -20,7 +20,10 @@ export async function bundleWorker({ externalEffect = false, resources } = {}) {
         ...(externalEffect && { externalsType: "module", externals: ["effect", /^effect\//] }),
         // rspack writes modules in path order. Following links would sort Effect by
         // where the T3 packages were unpacked, and give each platform another worker.
-        resolve: { symlinks: false },
+        resolve: {
+          symlinks: false,
+          ...(contractEntry && { alias: { '@t3tools/contracts/projectCode$': contractEntry } }),
+        },
         experiments: { outputModule: true },
         module: {
           parser: { javascript: { importMeta: false, url: false, dynamicImportMode: "eager" } },

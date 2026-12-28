@@ -5,9 +5,10 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
+import { classifyLinuxLibc } from '@t3tools/shared/linuxLibc';
 import { windowsGit } from './src/core/git.mjs';
 import { addonNapiLevel, boundedFile, maxFileBytes, maxMetadataBytes, nativeTarget, pinnedVariants, readAddon,
-  readWorkerResource, selectVariant, sha256, targetKey, unpackAddon, workerResources }
+  readWorkerResource, selectedCompanion, sha256, targetKey, unpackAddon, workerResources }
   from './distribution.mjs';
 
 // A target may be advertised only after its exact inventory ran on a matching
@@ -20,9 +21,10 @@ const run = promisify(execFile);
 
 // Same rules as hostTarget(), evaluated inside the runtime that will host the worker.
 const probeSource = `const r={platform:process.platform,architecture:process.arch,napi:Number(process.versions.napi),
-node:process.versions.node,electron:process.versions.electron};if(process.platform==='linux'){const p=process.report.getReport();
-if(p.header.glibcVersionRuntime){r.libc='glibc';r.glibc=p.header.glibcVersionRuntime}
-else if(p.sharedObjects.some(n=>/\\/(ld-musl-|libc\\.musl-)/.test(n)))r.libc='musl'}console.log(JSON.stringify(r))`;
+node:process.versions.node,electron:process.versions.electron};if(process.platform==='linux' && process.report){
+process.report.excludeNetwork=true;const {header,sharedObjects}=process.report.getReport();
+r.libcReport={header:{glibcVersionRuntime:header.glibcVersionRuntime},sharedObjects}}
+console.log(JSON.stringify(r))`;
 
 const windows = process.platform === 'win32';
 let resolvedRuntimePath;
@@ -40,9 +42,13 @@ const systemNode = async () => (await Promise.all(runtimePath().split(delimiter)
 
 export async function probeRuntime(runtime, { electron = false, home = tmpdir() } = {}) {
   const { stdout } = await run(runtime, ['-e', probeSource], { env: runtimeEnvironment(home, electron), timeout: 30000 });
-  const host = JSON.parse(stdout);
+  const { libcReport, ...host } = JSON.parse(stdout);
   if (electron !== (typeof host.electron === 'string')) throw new Error('The runtime kind differs from its versions.');
-  if (host.platform === 'linux' && !host.libc) throw new Error('Cannot determine the runtime C library.');
+  if (host.platform === 'linux') {
+    host.libc = classifyLinuxLibc(libcReport ?? {});
+    if (!host.libc) throw new Error('Cannot determine the runtime C library.');
+    if (host.libc === 'glibc') host.glibc = libcReport.header.glibcVersionRuntime;
+  }
   return host;
 }
 
@@ -116,11 +122,10 @@ async function workerQuery(runtime, electron, resources, repository, home, timeo
 }
 
 export async function qualifyDistribution(directory, pin, { runtime = process.execPath, electron = false, timeoutMs = 60000 } = {}) {
-  const variants = await pinnedVariants({ directory, pin });
   const work = await mkdtemp(join(tmpdir(), 'tracedecay-qualify-'));
   try {
     const host = await probeRuntime(runtime, { electron, home: work });
-    const variant = selectVariant(variants, host);
+    const { selected: variant } = await selectedCompanion({ directory, pin }, host);
     if (variant.minNapi !== await addonNapiLevel()) throw new Error('The companion Node-API level differs from the addon build.');
     const { release, inventorySha256 } = variant;
     const installed = join(directory, 'plugin-artifacts/installed', inventorySha256);
@@ -139,7 +144,7 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
       const bytes = await readWorkerResource(join(installed, 'files', path), resource);
       if (inventory.files.find(file => file.path === path)?.sha256 !== resource.sha256)
         throw new Error(`The ${resource.localId} bytes differ from the worker declaration.`);
-      const addon = resource.localId === 'addon' ? unpackAddon(bytes, resource) : undefined;
+      const addon = resource.localId === 'addon' ? await unpackAddon(bytes, resource) : undefined;
       if (addon && targetKey(nativeTarget(addon)) !== targetKey(variant))
         throw new Error('The addon differs from its companion target.');
       await writeFile(join(staged, addon ? 'engine.node' : resource.path), addon ?? bytes,

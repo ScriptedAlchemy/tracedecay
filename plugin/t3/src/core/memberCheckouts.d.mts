@@ -20,5 +20,7 @@ export function submoduleCheckout(root: string, steps: readonly string[], withhe
 export function dropMemberFiles(paths: Set<string>, members: ReadonlyMap<string, unknown>): void;
 export function insideMember(path: string, members: ReadonlyMap<string, unknown>): boolean;
 export function ownSample<File extends { readonly path: string }>(root: string, files: readonly File[], withheld: Withheld): Effect.Effect<File[], Error>;
-export function checkoutMembers(root: string, withheld: Withheld, untracked?: Iterable<string>): Effect.Effect<{ readonly rows: readonly MemberRow[]; readonly partial: boolean }, Error>;
+type CheckoutIndex = { modules: Set<string>; tracked: string[] };
+export function checkoutIndex(root: string): Effect.Effect<CheckoutIndex, Error>;
+export function checkoutMembers(root: string, withheld: Withheld, untracked?: Iterable<string>, index?: CheckoutIndex): Effect.Effect<{ readonly rows: readonly MemberRow[]; readonly partial: boolean }, Error>;
 export function folderCensus(root: string, withheld: Withheld, limits?: { readonly files: number; readonly entries: number }): Effect.Effect<{ readonly files: readonly string[]; readonly empty: readonly string[]; readonly limited: boolean; readonly rows: readonly MemberRow[] }, Error>;

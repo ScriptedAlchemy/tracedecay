@@ -4,11 +4,17 @@ import { lstat, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from '
 import { hostname } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { featureSdk } from './sdk.mjs';
-import { gunzipSync } from 'node:zlib';
+import * as Digest from 'effect/crypto/Digest';
+import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
-import { decodeFeaturePluginSelection, validateFeatureHostCompatibility } from '@t3tools/plugin-api/feature-release';
-import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
+import { decodeFeaturePluginSelection } from '@t3tools/plugin-api/feature-release';
+import {
+  CompanionLibc, companionHostTarget, decodeCompanionManifest, expandFeatureWorkerResource, FEATURE_COMPANION_MANIFEST,
+  NodeApiVersion, readPinnedCompanionVariant, validateCompanionHostCompatibility, verifyCompanionPin,
+} from '@t3tools/plugin-api/feature-installation';
+import * as HostProcess from '@t3tools/shared/HostProcess';
+import { detectLinuxLibc } from '@t3tools/shared/linuxLibc';
 import { FeatureProjectWorkerResource } from '@t3tools/plugin-api/feature-project-workers';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
 import { advertisedTargets } from './companion-release.mjs';
@@ -17,7 +23,7 @@ import { traceDecayRelease } from './src/release.ts';
 
 // Server-only companion for an execution host. It sits beside public/ and
 // plugin-artifacts/, never inside public/, and its pin covers these exact bytes.
-export const companionName = 'federation-artifacts.json';
+export const companionName = FEATURE_COMPANION_MANIFEST;
 export const maxFileBytes = 64 * 1024 * 1024;
 export const maxMetadataBytes = 8 * 1024 * 1024;
 const maxAddonBytes = 192 * 1024 * 1024;
@@ -50,12 +56,12 @@ export async function boundedFile(file, limit) {
 export const readAddon = file => boundedFile(file, maxAddonBytes);
 export const targetKey = ({ platform, architecture, libc }) => [platform, architecture, libc].filter(Boolean).join('-');
 
-export function unpackAddon(bytes, { gzip }) {
+const runInstallation = effect => Effect.runPromise(Effect.provide(effect, Digest.layerWebCrypto));
+
+export async function unpackAddon(bytes, { gzip }) {
   if (!gzip) throw new Error('The expanded addon size and SHA-256 pin are required.');
-  const addon = gunzipSync(bytes, { maxOutputLength: Math.min(gzip.size, maxAddonBytes) });
-  if (addon.length !== gzip.size || sha256(addon) !== gzip.sha256)
-    throw new Error('The expanded addon bytes differ from the worker declaration.');
-  return addon;
+  if (gzip.size > maxAddonBytes) throw new Error('The expanded addon exceeds the TraceDecay size limit.');
+  return runInstallation(expandFeatureWorkerResource(bytes, gzip));
 }
 
 const supported = {
@@ -72,14 +78,13 @@ export function hostTarget() {
   const { platform, arch: architecture } = process;
   if (!supportedMachine(platform, architecture))
     throw new Error(`Unsupported execution host: ${platform}-${architecture}. TraceDecay supports ${advertisedTargets.join(', ')}.`);
-  const target = { platform, architecture, napi: Number(process.versions.napi) };
-  if (platform === 'linux') {
-    const report = process.report.getReport();
-    if (report.header.glibcVersionRuntime) target.libc = 'glibc';
-    else if (report.sharedObjects.some(name => /\/(ld-musl-|libc\.musl-)/.test(name))) target.libc = 'musl';
-    else throw new Error('Cannot determine the execution host C library.');
-  }
-  return target;
+  const libc = detectLinuxLibc();
+  const target = Effect.runSync(companionHostTarget.pipe(
+    Effect.provideService(HostProcess.Platform, platform),
+    Effect.provideService(HostProcess.Architecture, architecture),
+    Effect.provideService(CompanionLibc, libc),
+  ));
+  return { platform, architecture, napi: Number(process.versions.napi), ...(target.libc && { libc: target.libc }) };
 }
 
 const peSignature = 0x00004550;
@@ -209,7 +214,7 @@ async function verifyResources(directory, release) {
     throw new Error('Unexpected native resource files. Rebuild before packaging.');
   await readWorkerResource(join(directory, engine.path), engine);
   const bytes = await readWorkerResource(join(directory, addon.path), addon);
-  const target = nativeTarget(unpackAddon(bytes, addon));
+  const target = nativeTarget(await unpackAddon(bytes, addon));
   for (const resource of [engine, addon]) {
     if (resource.platforms.join() !== target.platform || resource.architectures.join() !== target.architecture)
       throw new Error(`The addon targets ${targetKey(target)}, not its declared resources.`);
@@ -356,31 +361,37 @@ export async function stageSelection(stage, directory, store, variant) {
   await stage.stageInstalledPluginStore(join(directory, 'plugin-artifacts'), environment, platform, architecture);
 }
 
-export async function pinnedVariants({ directory, pin }) {
-  const bytes = await boundedFile(join(directory, companionName), maxMetadataBytes);
-  if (sha256(bytes) !== pin) throw new Error('The companion differs from the trusted SHA-256 pin.');
-  const manifest = JSON.parse(bytes);
-  if (manifest.format !== 1 || manifest.pluginId !== identity.pluginId || !Array.isArray(manifest.variants))
-    throw new Error('Invalid TraceDecay companion.');
+async function inspectCompanion(bytes, directory) {
+  requireCheckoutReads();
+  const manifest = await Effect.runPromise(decodeCompanionManifest(bytes));
+  if (manifest.pluginId !== identity.pluginId) throw new Error('Invalid TraceDecay companion.');
   const canonical = companionManifest(manifest.variants);
   if (!bytes.equals(Buffer.from(canonicalArtifactJson(canonical))))
     throw new Error('Companion is not canonical or mixes release identities.');
-  // Inspection verifies the declared API and singleton versions. The execution
-  // host checks supported formats at activation.
-  for (const { release } of canonical.variants) {
-    decodeRelease(release, 'Unexpected release fields.');
-    validateFeatureHostCompatibility(release, featureHostCompatibility);
+  for (const variant of manifest.variants) {
+    workerResources(variant.release);
+    await Effect.runPromise(validateCompanionHostCompatibility(variant));
   }
   return canonical.variants.map(variant => ({ ...variant, directory }));
 }
 
-export function selectVariant(variants, host) {
-  const matches = variants.filter(item => targetKey(item) === targetKey(host) && item.minNapi <= host.napi);
-  if (matches.length !== 1)
-    throw new Error(`Expected one compatible artifact for ${targetKey(host)}, Node-API ${host.napi}. `
-      + `This release provides ${variants.map(item => `${targetKey(item)} (Node-API ${item.minNapi}+)`).join(', ') || 'no targets'}. `
-      + 'TraceDecay does not support this host. Run the T3 server on one of those targets. Browsers and paired clients need no addon.');
-  return matches[0];
+export async function pinnedVariants({ directory, pin }) {
+  const bytes = await boundedFile(join(directory, companionName), maxMetadataBytes);
+  await runInstallation(verifyCompanionPin(bytes, pin));
+  return inspectCompanion(bytes, directory);
+}
+
+export async function selectedCompanion({ directory, pin }, host = hostTarget()) {
+  if (!supportedMachine(host.platform, host.architecture))
+    throw new Error(`Unsupported execution host: ${targetKey(host)}.`);
+  const bytes = await boundedFile(join(directory, companionName), maxMetadataBytes);
+  const selected = await runInstallation(readPinnedCompanionVariant(bytes, pin).pipe(
+    Effect.provideService(HostProcess.Platform, host.platform),
+    Effect.provideService(HostProcess.Architecture, host.architecture),
+    Effect.provideService(CompanionLibc, host.libc),
+    Effect.provideService(NodeApiVersion, host.napi),
+  ));
+  return { variants: await inspectCompanion(bytes, directory), selected: { ...selected, directory } };
 }
 
 // Import only the selected inventory. The seed can be read-only and need not have
@@ -425,9 +436,9 @@ export async function mergeDistributions(t3, output, inputs) {
 }
 
 // `host` defaults to this process. Pass another target only to check refusal.
-export async function installDistribution(t3, output, input, host = hostTarget()) {
-  const variants = await pinnedVariants(input);
-  return stageVariants(t3, output, variants, selectVariant(variants, host));
+export async function installDistribution(t3, output, input, host) {
+  const { variants, selected } = await selectedCompanion(input, host);
+  return stageVariants(t3, output, variants, selected);
 }
 
 if (import.meta.main) {

@@ -74,7 +74,9 @@ test('project-code accepts only declared operations and bounds the tests query d
   ]);
   const tests = branches.find(branch => operationLiterals(branch).includes('tests'));
   assert.ok(tests, 'describes the tests query');
-  assert.partialDeepStrictEqual(property(tests, 'depth'), { type: 'integer', exclusiveMinimum: 0, maximum: 4 });
+  const depth = integerBounds(property(tests, 'depth'));
+  assert.partialDeepStrictEqual(depth, { type: 'integer', maximum: 4 });
+  assert.equal(depth.minimum ?? Number(depth.exclusiveMinimum) + 1, 1);
 });
 
 test('source accepts a relative symbol selector and a bounded byte limit', () => {
@@ -120,8 +122,7 @@ test('the discovery document round-trips through JSON in less than 65536 bytes',
 });
 
 test('project-code discovery enumerates the authoritative ProjectCodeQuery discriminators', () => {
-  const declared = ProjectCodeQuery.members.flatMap(({ fields: { operation } }) =>
-    'literals' in operation ? operation.literals : [operation.literal]);
+  const declared = ProjectCodeQuery.members.map(({ fields: { operation } }) => operation.literal);
   const described = inputBranches('project-code').flatMap(operationLiterals);
   assert.deepEqual(sortedSet(described), sortedSet(declared));
 });

@@ -32,12 +32,13 @@ function squad(actors: Actor[], patch: Partial<Squad> = {}): Squad {
 }
 
 type Reader = NonNullable<ProjectTravel['readRegionSquad']>;
-function mount(readRegionSquad: Reader, places = [home, orchard, quarry]) {
+function mount(readRegionSquad: Reader, places = [home, orchard, quarry], body = document.body) {
+  const town = { current: body };
   const readRegion = vi.fn(async (id: string) => survey(id));
   return renderHook(({ places, enabled, readRegionSquad }) => {
     const travel: ProjectTravel = { title: 'Home', picker: null, currentId: home.id, places, readRegion, readRegionSquad };
     const region = useRegionWalk('scope', travel);
-    return { region, life: useRegionLife(readRegionSquad, region, enabled) };
+    return { region, life: useRegionLife(readRegionSquad, region, enabled, town) };
   }, { initialProps: { places, enabled: true, readRegionSquad } });
 }
 const flush = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -55,6 +56,30 @@ it('stands agents of two projects at their own doors when both hold the same fil
   expect(posts.map(({ row, visit }) => [row.actor.name, visit.key])).toEqual(['orchard', 'quarry'].map(id =>
     [id + '-agent', JSON.stringify(['path', id + '-tree', path])]));
   expect(new Set(posts.map(({ visit }) => visit.scope))).toHaveLength(2);
+});
+
+it('resumes a neighboring roster only when the town document becomes visible', async () => {
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const doc = frame.contentDocument!;
+  const hidden = vi.spyOn(doc, 'hidden', 'get').mockReturnValue(true);
+  const read = vi.fn<Reader>(async () => ({ state: 'unavailable' }));
+  const { result, unmount } = mount(read, [home, orchard], doc.body);
+  try {
+    await act(() => result.current.region.enter(orchard));
+    await flush();
+    expect(read).not.toHaveBeenCalled();
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await flush();
+    expect(read).not.toHaveBeenCalled();
+    doc.dispatchEvent(new Event('visibilitychange'));
+    await flush();
+    expect(read).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    hidden.mockRestore();
+    frame.remove();
+  }
 });
 
 it('reads one neighbor at a time, reuses its revision and stops while hidden', async () => {

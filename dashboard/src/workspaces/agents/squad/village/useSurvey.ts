@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { FileAccessError, SupersededReadError, type Checkout, type MapQuery, type ProjectWork, type RepositoryEntry, type RepositorySurvey } from '../model.ts';
 import type { Gateway } from './quarter.ts';
 
@@ -14,7 +14,8 @@ const settleDelay = 300;
 const root: MapQuery = { directory: '', offset: 0, branches: false };
 type SurveyReader = { read: NonNullable<ProjectWork['readMap']> };
 type SurveyResult = { reader: SurveyReader; value: RepositorySurvey };
-export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?: Checkout, actorId?: string) {
+export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?: Checkout, actorId?: string,
+  board?: RefObject<HTMLElement | null>) {
   // How many file events had been seen when each page was asked for, and when the page on show was.
   const events = useRef(0);
   const [askedAt] = useState(() => new WeakMap<RepositorySurvey, number>());
@@ -61,6 +62,7 @@ export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?
     adopted.current = null;
     setStatus(adoption && !current && reader ? { reader, query, state: 'busy' } : undefined);
     if (!reader) return;
+    const doc = board?.current?.ownerDocument ?? document;
     const activeReader = reader;
     let active: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout>;
@@ -68,7 +70,7 @@ export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?
     function schedule(delay: number) {
       clearTimeout(timer);
       soon = delay <= settleDelay;
-      if (document.hidden) return;
+      if (doc.hidden) return;
       timer = setTimeout(async () => {
         active?.abort();
         const controller = (active = new AbortController());
@@ -96,19 +98,19 @@ export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?
       }, delay);
     }
     const show = () => schedule(0);
-    document.addEventListener('visibilitychange', show);
+    doc.addEventListener('visibilitychange', show);
     schedule(current ? 120000 : settleDelay);
     // A busy project changes files faster than a large survey is read. Finish the read under way, then read again.
     touch.current = () => { if (!reading && !soon) schedule(settleDelay); };
     cancel.current = () => {
       active?.abort();
       clearTimeout(timer);
-      document.removeEventListener('visibilitychange', show);
+      doc.removeEventListener('visibilitychange', show);
       cancel.current = undefined;
       touch.current = undefined;
     };
     return cancel.current;
-  }, [reader, query, revision]);
+  }, [reader, query, revision, board]);
   useEffect(() => {
     events.current++;
     touch.current?.();

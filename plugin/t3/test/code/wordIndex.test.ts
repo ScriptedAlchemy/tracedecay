@@ -8,7 +8,7 @@ import { test, rs, type TestContext } from '@rstest/core';
 import { setTimeout as wait } from 'node:timers/promises';
 import * as Effect from 'effect/Effect';
 import { captureWalk, nameScorer, sample, source } from '../../src/core/workerSources.mjs';
-import { openWords, wordIndex } from '../../src/core/wordIndex.mjs';
+import { gitIndex, openWords, wordIndex } from '../../src/core/wordIndex.mjs';
 import type { NativeEngine } from '../nativeFixture.ts';
 import { nativeAddon } from '../engineResources.mjs';
 
@@ -17,13 +17,14 @@ type WordView = {
   bytes: number;
   holders(names: string[]): { files: Uint32Array; evidence: Uint8Array }[];
   leftOut(): Uint32Array;
+  fromGit: number;
 };
 type NativeSymbol = { id: string; test?: boolean };
 type NativeRows = { symbols: NativeSymbol[]; files: { path: string }[] };
 type Sample = Parameters<NativeEngine['index']>[0];
 const api: {
   WordIndex: new () => {
-    refresh(root: string, paths: string[], ticket: number, documents?: { path: string; text: string }[]): Promise<WordView>;
+    refresh(root: string, paths: string[], ticket: number, documents?: { path: string; text: string }[], budget?: number, git?: object): Promise<WordView>;
     cancel(ticket: number): void;
   };
   CodeEngine: new (project: string, worktree: string) => Pick<NativeEngine, 'index' | 'close'> & {
@@ -120,6 +121,65 @@ test('a checkout switch and a second worktree each get their own answer from sha
   git('worktree', 'remove', '--force', other);
   git('checkout', '-q', 'one');
   assert.deepEqual(holding(await index.refresh(root, paths, 3), paths, 'first0'), ['f0.ts']);
+});
+
+test('Git vouches only for files whose contents no setting changes', async t => {
+  const files: Record<string, string> = { 'plain.ts': 'const plain = 1;\n', 'filtered.ts': 'const filtered = 1;\n', 'keyword.ts': 'const keyword = 1;\n',
+    'encoded.ts': 'const encoded = 1;\n', 'once.ts': 'const once = 1;\n', 'personal.ts': 'const personal = 1;\n',
+    '.gitattributes': 'filtered.ts filter=secret\nkeyword.ts ident\nencoded.ts working-tree-encoding=ISO-8859-1\nonce.ts filter=secret\nplain.ts text\n' };
+  const main = await folder(t, files), home = await folder(t, { '.gitconfig': '' });
+  await writeFile(join(home, 'attributes'), 'personal.ts filter=mine\n');
+  await writeFile(join(home, '.gitconfig'), `[core]\n\tattributesFile = ${JSON.stringify(join(home, 'attributes'))}\n`);
+  rs.stubEnv('HOME', home);
+  t.onTestFinished(() => { rs.unstubAllEnvs(); });
+  const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const run = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd, env, encoding: 'utf8' }).trim();
+  run(main, 'init', '-q');
+  run(main, 'add', '.');
+  run(main, 'commit', '-qm', 'one');
+  const root = join(main, 'linked');
+  run(main, 'worktree', 'add', '-q', '--detach', root);
+  const paths = Object.keys(files), index = run(root, 'rev-parse', '--path-format=absolute', '--git-path', 'index');
+  // These files are as new as the index. A later time stands for an index that was written later.
+  const written = new Date(Date.now() + 60_000);
+  await utimes(index, written, written);
+  // The rules a file was written with still count after an edit takes them away.
+  await writeFile(join(root, '.gitattributes'), files['.gitattributes']?.replace('once.ts filter=secret\n', '') ?? '');
+
+  const known = await Effect.runPromise(gitIndex(root, paths));
+  assert.ok(known);
+  assert.deepEqual(known.converted.sort(), ['encoded.ts', 'filtered.ts', 'keyword.ts', 'once.ts', 'personal.ts']);
+  assert.ok(known.before < written.getTime());
+  // Git before 2.44 would fetch a missing blob without the second one.
+  assert.deepEqual([known.env.GIT_NO_LAZY_FETCH, known.env.GIT_ALLOW_PROTOCOL], ['1', 'none']);
+
+  // Git is asked while many files are new to the index, and not for later questions.
+  const refresh = rs.spyOn(api.WordIndex.prototype, 'refresh');
+  const open = (folder: string, many: number) => Effect.runPromise(openWords(api, folder, paths, undefined, 60_000, many));
+  const other = await folder(t, {});
+  await open(other, 1);
+  assert.equal(refresh.mock.lastCall?.[5], undefined, 'a folder without Git is read from disk');
+  await open(main, paths.length + 1);
+  assert.equal(refresh.mock.lastCall?.[5], undefined);
+  // Time that Git takes counts, also when it does not answer.
+  const { now } = Date;
+  let asked = 0;
+  rs.spyOn(Date, 'now').mockImplementation(() => now() + 1000 * asked++);
+  await open(other + '/missing', 1);
+  rs.mocked(Date.now).mockRestore();
+  assert.equal(refresh.mock.lastCall?.[5], undefined);
+  assert.ok(Number(refresh.mock.lastCall?.[4]) <= 59_000);
+  const words = await open(root, paths.length);
+  assert.ok(refresh.mock.lastCall?.[5]);
+  assert.ok(Number(refresh.mock.lastCall?.[4]) <= 60_000);
+  assert.equal((await refresh.mock.results.at(-1)?.value).fromGit, 1);
+  assert.deepEqual([...words.holders(['plain'])[0]?.keys() ?? []], ['plain.ts', '.gitattributes']);
+  await open(root, paths.length);
+  assert.equal(refresh.mock.lastCall?.[5], undefined);
+
+  // A replaced object is not what its name says.
+  run(main, 'replace', run(main, 'rev-parse', 'HEAD:plain.ts'), run(main, 'rev-parse', 'HEAD:once.ts'));
+  assert.equal(await Effect.runPromise(gitIndex(root, paths)), undefined);
 });
 
 test('huge files are left out and counted, and files without text hold no words', async t => {

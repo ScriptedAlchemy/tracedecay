@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import type { OpenPullRequests, ProjectWork, PullRequest } from '../model.ts';
 import { useScopedState } from '../scopedState.ts';
 
@@ -19,7 +19,7 @@ export function nextHarborList(before: HarborList, page: OpenPullRequests | unde
   return { pullRequests: [...page.pullRequests, ...before.pullRequests.filter(item => !listed.has(item.id))], state: 'incomplete' };
 }
 
-export function useOpenPullRequests(read: ProjectWork['readPullRequests'], scope: string) {
+export function useOpenPullRequests(read: ProjectWork['readPullRequests'], scope: string, town?: RefObject<HTMLElement | null>) {
   const [list, save] = useScopedState(scope, () => unread);
   const latest = useRef(read);
   useEffect(() => { latest.current = read; });
@@ -29,13 +29,14 @@ export function useOpenPullRequests(read: ProjectWork['readPullRequests'], scope
       save(unread);
       return;
     }
+    const doc = town?.current?.ownerDocument ?? document;
     const controller = new AbortController();
     const { signal } = controller;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let due = 0, busy = false;
     async function refresh() {
       clearTimeout(timer);
-      if (busy || signal.aborted || document.hidden || !latest.current) return;
+      if (busy || signal.aborted || doc.hidden || !latest.current) return;
       const wait = due - Date.now();
       if (wait > 0) {
         timer = setTimeout(refresh, wait);
@@ -51,14 +52,14 @@ export function useOpenPullRequests(read: ProjectWork['readPullRequests'], scope
       void refresh();
     }
     const resume = () => void refresh();
-    document.addEventListener('visibilitychange', resume);
+    doc.addEventListener('visibilitychange', resume);
     void refresh();
     return () => {
       controller.abort();
       clearTimeout(timer);
-      document.removeEventListener('visibilitychange', resume);
+      doc.removeEventListener('visibilitychange', resume);
     };
-  }, [available, scope]);
+  }, [available, scope, town]);
   return list;
 }
 

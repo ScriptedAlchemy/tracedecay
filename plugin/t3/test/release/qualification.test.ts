@@ -125,7 +125,7 @@ test.skipIf(!distribution || !pin)('the shipped worker answers a native query on
         error instanceof Error &&
         error.message.startsWith('Unqualified targets: ') && others.every(item => error.message.includes(targetKey(item))));
     else assert.equal((await checkDistribution(distribution, pin, [receipt])).length, 1);
-    await assert.rejects(qualifyDistribution(distribution, '0'.repeat(64)), /trusted SHA-256/);
+    await assert.rejects(qualifyDistribution(distribution, '0'.repeat(64)), /SHA-256 differs from the trusted pin/);
 
     // Private copies only. A changed addon or helper must stop before the worker runs.
     const root = await mkdtemp(join(tmpdir(), 'tracedecay-qualify-test-'));

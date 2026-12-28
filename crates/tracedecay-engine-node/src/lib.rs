@@ -21,6 +21,7 @@ use tracedecay_process_resources::resident_memory::{
 };
 
 mod accounts;
+mod blobs;
 mod capture;
 mod facts;
 mod generation;
@@ -234,7 +235,7 @@ impl Lifecycle {
 
 // A hosted worker must reject an addon that still opens its own checkout files.
 #[napi]
-pub const CHECKOUT_SOURCE_INPUTS: bool = true;
+pub const CHECKOUT_SOURCE_INPUTS: u32 = 2;
 
 #[napi]
 pub struct CodeEngine {

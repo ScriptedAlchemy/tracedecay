@@ -15,16 +15,16 @@ const bytes = Buffer.from('disposable addon fixture');
 const packed = gzipSync(bytes);
 const sha256 = createHash('sha256').update(bytes).digest('hex');
 
-test('the packager checks the expanded bytes against the pinned digest and size', () => {
-  assert.deepEqual(unpackAddon(packed, { gzip: { size: bytes.length, sha256 } }), bytes);
-  assert.throws(() => unpackAddon(packed, { gzip: undefined }), /expanded addon .* required/);
-  assert.throws(() => unpackAddon(packed, { gzip: { size: bytes.length, sha256: 'a'.repeat(64) } }),
-    /expanded addon bytes differ/);
-  assert.throws(() => unpackAddon(packed, { gzip: { size: bytes.length + 1, sha256 } }), /expanded addon bytes differ/);
-  assert.throws(() => unpackAddon(packed, { gzip: { size: bytes.length - 1, sha256 } }),
-    { code: 'ERR_BUFFER_TOO_LARGE' });
-  assert.throws(() => unpackAddon(packed.subarray(0, -1), { gzip: { size: bytes.length, sha256 } }),
-    { code: 'Z_BUF_ERROR' });
+test('the packager uses the T3 expansion checks within the TraceDecay size limit', async () => {
+  const gzip = { size: bytes.length, sha256 };
+  assert.deepEqual(await unpackAddon(packed, { gzip }), bytes);
+  await assert.rejects(unpackAddon(packed, { gzip: undefined }), /expanded addon .* required/);
+  await assert.rejects(unpackAddon(packed, { gzip: { ...gzip, size: 192 * 1024 * 1024 + 1 } }), /TraceDecay size limit/);
+  const mismatch = /Expanded worker resource size or SHA-256 differs/;
+  await assert.rejects(unpackAddon(packed, { gzip: { ...gzip, sha256: 'a'.repeat(64) } }), mismatch);
+  await assert.rejects(unpackAddon(packed, { gzip: { ...gzip, size: bytes.length + 1 } }), mismatch);
+  await assert.rejects(unpackAddon(packed, { gzip: { ...gzip, size: bytes.length - 1 } }), mismatch);
+  await assert.rejects(unpackAddon(packed.subarray(0, -1), { gzip }), mismatch);
 });
 
 test('concurrent and replacement workers load the staged addon without filesystem writes', async t => {

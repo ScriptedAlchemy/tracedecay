@@ -40,6 +40,9 @@ asks for the Git checkout to serve and runs
 
 Use Node 26 or newer. Run `pnpm install --frozen-lockfile` from the workspace
 root to get the pinned standalone Effect package and dashboard build tools.
+Installation prepares the project code schema from the same pinned T3 revision
+used by the companion. The packer bundles that schema so the installed CLI can
+run offline with no T3 installation.
 Build the native addon for the machine that will run the CLI. From the checkout,
 pack the CLI into a fresh directory outside the repository. Run `npm pack`
 inside the staged package so npm includes the bundled Effect runtime.

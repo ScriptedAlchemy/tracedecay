@@ -50,13 +50,21 @@ test('a new project worker restores only live parcels from project storage', asy
     let errors = '', id = 0;
     child.stderr.on('data', bytes => { errors += bytes; });
     const send = (frame: object) => child.stdin.write(JSON.stringify(frame) + '\n');
+    const head = git('rev-parse', 'HEAD').toString().trim();
+    const snapshot = { state: 'ready', kind: 'snapshot', revision: head, head: { ref: 'refs/heads/main', oid: head },
+      refs: [{ ref: 'refs/heads/main', oid: head, at: 1 }], defaultRef: null, shallow: false,
+      partial: false, divergence: null, association: {}, changes: [] };
     const reader = { async query(frame: object) {
-      send({ ...frame, id: ++id });
-      const line = await lines.next();
-      assert.equal(line.done, false, errors);
-      const reply = JSON.parse(line.value);
-      assert.equal(reply.id, id);
-      return reply.value;
+      send({ ...frame, id: ++id, checkoutGit: 1 });
+      for (;;) {
+        const line = await lines.next();
+        assert.equal(line.done, false, errors);
+        const reply = JSON.parse(line.value);
+        assert.equal(reply.id, id);
+        if (!reply.read) return reply.value;
+        assert.equal(reply.read.checkoutGit?.kind, 'snapshot');
+        send({ id, read: snapshot });
+      }
     } };
     const host = grant && mapHost(records, directory, { projectId: 'project', environmentId: 'fixture' });
     const pages = [];

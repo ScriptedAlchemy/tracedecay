@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import * as Effect from 'effect/Effect';
 import { git } from './git.mjs';
 import { diffLines, hunksOf } from './lineDiff.ts';
+import { queryFailure } from './queryFailure.ts';
 import { maxSourceBytes } from './path.ts';
 import { digest, readSource, sourceHost } from './sourceReader.mjs';
 
@@ -67,10 +68,10 @@ const indexed = Effect.fn('TraceDecay.changeIndex')(function* (root, path) {
  * The blob Git would store for the working file, or null when only the checkout's own filter could say.
  * Git's recorded file times settle an untouched file. The filter is switched off, so nothing here runs it.
  */
-const storedBlob = Effect.fn('TraceDecay.changeStored')(function* (root, path, entries, raw, filter) {
+const storedBlob = Effect.fn('TraceDecay.changeStored')(function* (root, path, entries, raw, filter, hosted) {
   const entry = entries.find(row => row.stage === '0');
   if (raw && !filter && raw === entry?.blob) return raw;
-  if (entry?.tag === 'H' && (!filter || /^[\w.-]+$/.test(filter))) {
+  if (!hosted && entry?.tag === 'H' && (!filter || /^[\w.-]+$/.test(filter))) {
     const off = filter ? ['clean=', 'process=', 'required=false'].flatMap(rule => ['-c', `filter.${filter}.${rule}`]) : [];
     if (!(yield* git(root, [literal, ...off, 'diff-files', '--ignore-submodules=dirty', '--raw', '-z', '--', path]))) return entry.blob;
   }
@@ -107,12 +108,17 @@ const baseBranch = Effect.fn('TraceDecay.changeBase')(function* (root) {
 
 const forkOf = (ask, root, a, b) => ask(root, ['merge-base', a, b]).pipe(
   Effect.map(value => value.trim()), Effect.catchIf(error => error.code === 1, () => Effect.succeed('')));
-const blobAt = (root, commit, path) => Effect.map(entryAt(root, commit, path), entry => entry?.blob ?? null);
 const isShallow = root => Effect.map(git(root, ['rev-parse', '--is-shallow-repository']), value => value.trim() !== 'false');
 
 /** Whether the base may hold this file under another name: moved there, or added there since the fork. */
-const heldElsewhere = Effect.fn('TraceDecay.changeElsewhere')(function* (root, fork, base, path, { comparison, before, after }) {
-  if (before && before.path !== path && (yield* entryAt(root, fork, before.path)) && !(yield* entryAt(root, base, before.path))) return true;
+const heldElsewhere = Effect.fn('TraceDecay.changeElsewhere')(function* (root, fork, base, path, { comparison, before, after }, evidence) {
+  if (before && before.path !== path) {
+    if (evidence) {
+      const source = yield* evidence.compare(before.path, fork, base);
+      if (!source || source.partial || source.mergeBase !== fork) return null;
+      if (source.directBase && !source.after) return true;
+    } else if ((yield* entryAt(root, fork, before.path)) && !(yield* entryAt(root, base, before.path))) return true;
+  }
   const added = ['diff-tree', '-r', '--name-only', '--no-renames', '--diff-filter=A'];
   if (yield* lasting(root, [...added, '--find-object=' + after.blob, fork, base])) return true;
   // A file that moved with its folder can have other bytes. Lines that no commit holds cannot have moved.
@@ -125,21 +131,23 @@ const heldElsewhere = Effect.fn('TraceDecay.changeElsewhere')(function* (root, f
  * Only whole files are compared, so a base file with other edits settles nothing. Null means that the
  * history here cannot tell.
  */
-const landing = Effect.fn('TraceDecay.changeLanding')(function* (root, head, base, path, shallow, change) {
+const landing = Effect.fn('TraceDecay.changeLanding')(function* (root, head, base, path, shallow, change, evidence) {
   const { comparison, before, after, commit } = change;
   if (after && after.blob === null) return null;
   const committed = comparison === 'commit';
   const ask = shallow ? git : lasting;
   // A commit can change only the file mode. A working file is compared by its bytes.
   const form = entry => !entry ? null : committed ? entry.mode + ' ' + entry.blob : entry.blob;
-  const now = form(after), held = form(yield* entryAt(root, base.commit, path));
   // Judge a commit from where it left the base. HEAD may have merged the base again since.
   const tip = committed ? commit.oid : head;
-  const fork = tip && (yield* forkOf(ask, root, tip, base.commit));
+  const pinned = evidence && tip ? yield* evidence.compare(path, base.commit, tip) : null;
+  if (evidence && (!pinned || pinned.partial)) return null;
+  const now = form(after), held = form(pinned ? pinned.directBase : yield* entryAt(root, base.commit, path));
+  const fork = pinned ? pinned.mergeBase : tip && (yield* forkOf(ask, root, tip, base.commit));
   const direct = committed && fork === tip;
   if (now === held && direct) return 'landed';
   if (!fork || shallow) return null;
-  const start = form(yield* entryAt(root, fork, path));
+  const start = form(pinned ? (pinned.before?.path === path ? pinned.before : null) : yield* entryAt(root, fork, path));
   if (now === held && now !== start) return 'landed';
   const log = fork === base.commit ? '' : yield* ask(root, [literal, 'log', '--format=', '--raw', '-m', '--no-abbrev', '--no-renames',
     '--no-ext-diff', '--no-show-signature', '-n200', `${fork}..${base.commit}`, '--', path], { timeoutMs: 10_000 });
@@ -147,22 +155,40 @@ const landing = Effect.fn('TraceDecay.changeLanding')(function* (root, head, bas
     .map(([, mode, blob]) => form(/^0+$/.test(blob) ? null : { mode, blob }));
   if (now === held) return taken.length ? null : 'already';
   const received = direct || taken.includes(now);
-  if (held === null ? !received && start === null && !taken.length && !(yield* heldElsewhere(root, fork, base.commit, path, change))
-    : held === start || before?.path === path && held === form(before)) return received ? 'undone' : 'absent';
+  if (held === null) {
+    if (!received && start === null && !taken.length) {
+      const elsewhere = yield* heldElsewhere(root, fork, base.commit, path, change, evidence);
+      if (elsewhere === null) return null;
+      if (!elsewhere) return 'absent';
+    }
+  } else if (held === start || (before?.path === path && held === form(before))) return received ? 'undone' : 'absent';
   return received ? 'replaced' : 'changed';
 });
 
 /** Whether a pull request changed this path, or null when its commits or its base cannot be read here. */
-export const readProposal = Effect.fn('TraceDecay.readProposal')(function* (root, head, { checkoutId, path, proposal, base, baseRef }) {
-  const commitAt = id => git(root, ['rev-parse', '--quiet', '--verify', id + '^{commit}']).pipe(
-    Effect.map(value => value.trim()), Effect.orElseSucceed(() => ''));
-  const tip = yield* commitAt(proposal);
-  let target = tip && base ? yield* commitAt(base) : '';
-  if (tip && !target && baseRef)
-    target = (yield* refsAt(root, ['refs/remotes/origin/' + baseRef, 'refs/heads/' + baseRef]))[0]?.[2] ?? '';
-  const fork = target && (yield* forkOf(git, root, tip, target));
-  // A base that already contains the request no longer shows what the request changed.
-  const touches = !fork || fork === tip ? null : (yield* blobAt(root, fork, path)) !== (yield* blobAt(root, tip, path));
+export const readProposal = Effect.fn('TraceDecay.readProposal')(function* (root, head, { checkoutId, path, proposal, base }, evidence) {
+  let touches = null;
+  if (base) {
+    if (evidence) {
+      const pinned = yield* evidence.compare(path, base, proposal);
+      if (pinned && !pinned.partial && pinned.mergeBase && pinned.mergeBase !== proposal) {
+        touches = pinned.rename !== null || pinned.before?.blob !== pinned.after?.blob ||
+          pinned.before?.mode !== pinned.after?.mode;
+      }
+    } else {
+      const commitAt = id => git(root, ['rev-parse', '--quiet', '--verify', id + '^{commit}']).pipe(
+        Effect.map(value => value.trim()), Effect.orElseSucceed(() => ''));
+      const tip = yield* commitAt(proposal);
+      const target = tip && (yield* commitAt(base));
+      const fork = target && (yield* forkOf(git, root, tip, target));
+      // A base that already contains the request no longer shows what the request changed.
+      if (fork && fork !== tip) {
+        const before = yield* entryAt(root, fork, path);
+        const after = yield* entryAt(root, tip, path);
+        touches = before?.blob !== after?.blob || before?.mode !== after?.mode;
+      }
+    }
+  }
   return { state: 'proposal', checkoutId, head, path, proposal, touches };
 });
 
@@ -192,14 +218,33 @@ const renamedFrom = (listed, path) => {
 };
 const renames = ['--name-status', '--find-renames=60%', '-l200', '--no-ext-diff', '--no-textconv', '-z'];
 
+const unavailable = queryFailure('internal');
+
+/** T3 proves the entry. Read object size only for regular files that may have lines. */
+const sizeEntry = Effect.fn('TraceDecay.changeEntrySize')(function* (root, entry) {
+  if (!entry) return null;
+  const regular = entry.mode.startsWith('100');
+  const size = regular ? Number(yield* lasting(root, ['cat-file', '-s', entry.blob])) : 0;
+  return { ...entry, regular, size };
+});
+
 /** The last commit that changed this path, and the file it changed. */
-const lastCommit = Effect.fn('TraceDecay.changeCommit')(function* (root, head, path, shallow) {
+const lastCommit = Effect.fn('TraceDecay.changeCommit')(function* (root, head, path, shallow, evidence) {
   if (!head) return null;
   // A shallow history can still grow.
   const line = (yield* (shallow ? git : lasting)(root, [literal, 'log', '-1', '--format=%H %ct %P', '--no-show-signature', head, '--', path],
     { timeoutMs: 10_000 })).trim();
   if (!line) return null;
   const [oid, at, parent = null] = line.split(' ');
+  if (evidence) {
+    if (shallow && parent === null) return null;
+    const pinned = yield* evidence.compare(path, parent ?? oid, oid);
+    if (!pinned || (parent !== null && pinned.mergeBase !== parent)) return null;
+    // An incomplete rename scan cannot establish an addition.
+    if (pinned.partial && parent !== null && !pinned.before) return null;
+    return { oid, parent, at: Number(at) * 1000,
+      before: parent ? yield* sizeEntry(root, pinned.before) : null, after: yield* sizeEntry(root, pinned.after) };
+  }
   let before = yield* entryAt(root, parent, path);
   if (!before && parent) {
     const from = renamedFrom(yield* lasting(root, ['diff-tree', '-r', ...renames, parent, oid]), path);
@@ -263,13 +308,19 @@ const side = entry => entry && { path: entry.path, blob: entry.blob, size: entry
  * sets the last commit that touched the path against its parent. Returns null for a path Git does not list.
  * `inspect` names a text's declarations, or returns null when no analyzer covers it. `confirm` rechecks the checkout.
  */
-export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (root, head, request, { inspect, confirm }) {
+export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (root, head, request, { inspect, confirm, evidence }) {
   const { path } = request;
   const stale = { state: 'stale' };
   const address = { checkoutId: request.checkoutId, head, path };
-  const listed = (yield* git(root, [literal, 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', path]))
-    .split('\0').includes(path);
-  const headEntry = yield* entryAt(root, head, path);
+  const pinned = evidence && head ? yield* evidence.compare(path, head, head) : null;
+  if (evidence && head && !pinned) return yield* Effect.fail(unavailable);
+  const changes = evidence?.snapshot.changes.filter(row => row.path === path);
+  const status = changes?.find(row => row.index !== '?');
+  const listed = evidence
+    ? !!pinned?.index.length || changes?.some(row => row.index === '?') || (!head && status?.index === 'A')
+    : (yield* git(root, [literal, 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', path]))
+      .split('\0').includes(path);
+  const headEntry = evidence ? yield* sizeEntry(root, pinned?.after) : yield* entryAt(root, head, path);
   if (!listed && !headEntry) return null;
   const hosted = yield* sourceHost(root);
   const observed = hosted ? yield* Effect.result(readSource(root, path, { raw: true })) : undefined;
@@ -283,7 +334,7 @@ export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (
   // Git stores another form of a filtered file. Running the filter would run the checkout's own command.
   const attribute = (yield* git(root, ['check-attr', '-z', 'filter', '--', path])).split('\0')[2];
   const filtered = !!attribute && attribute !== 'unspecified' && attribute !== 'unset';
-  const entries = yield* indexed(root, path);
+  const entries = evidence ? (pinned?.index ?? []).map(row => ({ ...row, stage: String(row.stage) })) : yield* indexed(root, path);
   let working = null, workingBytes = null, file;
   if (!stat.missing) {
     const regular = !!stat.isFile?.();
@@ -302,7 +353,7 @@ export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (
         ? filtered || !file ? null
           : raw === entries.find(row => row.stage === '0')?.blob ? raw
             : (yield* git(root, ['hash-object', '--path=' + path, '--stdin'], { bytes: file.source })).trim()
-        : yield* storedBlob(root, path, entries, raw, filtered && attribute).pipe(Effect.orElseSucceed(() => undefined));
+        : yield* storedBlob(root, path, entries, raw, filtered && attribute, !!evidence).pipe(Effect.orElseSucceed(() => undefined));
       if (blob === undefined) return stale;
       working = { path, blob, size: regular ? stat.size : 0, regular, ...(file && { digest: file.sha }) };
       if (file) workingBytes = filtered ? file.source : storedText(file.source, blob, head);
@@ -313,8 +364,8 @@ export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (
   // Null means that Git's stored form is unknown, so neither answer would be true.
   const dirty = conflict || (working && working.blob === null ? headEntry ? null : true
     : working?.blob !== headEntry?.blob || !!working !== !!headEntry);
-  const shallow = yield* isShallow(root);
-  const commit = yield* lastCommit(root, head, path, shallow);
+  const shallow = evidence ? evidence.snapshot.shallow : yield* isShallow(root);
+  const commit = yield* lastCommit(root, head, path, shallow, evidence);
   const comparison = request.against ?? (dirty !== false || !commit ? 'working' : 'commit');
   if (comparison === 'commit' && !commit) return null;
 
@@ -326,22 +377,32 @@ export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (
     const ours = unmerged.find(row => row.stage === '2');
     if (ours) before = yield* entryOf(root, ours.blob, path);
   } else if (!before && head) {
-    const from = renamedFrom(yield* git(root, ['diff', '--cached', ...renames, head, '--']), path);
-    if (from) before = yield* entryAt(root, head, from);
+    if (evidence) {
+      if (status?.index === 'R' && status.previousPath) {
+        const prior = yield* evidence.compare(status.previousPath, head, head);
+        if (!prior?.after) return yield* Effect.fail(unavailable);
+        before = yield* sizeEntry(root, prior.after);
+      }
+    } else {
+      const from = renamedFrom(yield* git(root, ['diff', '--cached', ...renames, head, '--']), path);
+      if (from) before = yield* entryAt(root, head, from);
+    }
   }
-  const base = yield* baseBranch(root);
+  const ref = evidence?.snapshot.defaultRef;
+  const base = evidence ? ref && { name: ref.ref.replace(/^refs\/(heads|remotes)\//, ''), commit: ref.oid,
+    remote: ref.source !== 'local-branch' } : yield* baseBranch(root);
   const comparable = !after || after.blob !== null;
   const facts = {
     comparison, dirty, conflict, commit: commit && { oid: commit.oid, parent: commit.parent, at: commit.at },
     committed: !!after === !!headEntry && (!after || after.blob === headEntry.blob),
-    base: base && { ...base, standing: yield* landing(root, head, base, path, shallow, { comparison, before, after, commit }) },
+    base: base && { ...base, standing: yield* landing(root, head, base, path, shallow, { comparison, before, after, commit }, evidence) },
     checkpoint: comparable ? yield* checkpointOf(root, path, after?.blob) : null,
   };
   // Large files have no content identity here, so their size and time stand in only to notice an edit.
   const revision = digest(JSON.stringify([path, head, side(before), side(after), facts,
     file?.stamp ?? (stat.missing ? null : [stat.size, stat.mtimeMs])]));
   const checkedFiles = file ? [file] : hosted && stat.missing ? [{ path, missing: true }] : [];
-  if (request.known === revision) return !hosted || (yield* confirm(checkedFiles))
+  if (request.known === revision) return (yield* confirm(checkedFiles))
     ? { ...address, state: 'unchanged', revision } : stale;
   if (request.revision !== undefined && request.revision !== revision) return stale;
 

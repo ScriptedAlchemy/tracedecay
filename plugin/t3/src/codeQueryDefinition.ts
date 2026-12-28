@@ -4,7 +4,7 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import * as SchemaTransformation from 'effect/SchemaTransformation';
 import { projectRepositories } from './schema.ts';
-import { projectCodeQuerySchema, ProjectCodeQueryResult } from './core/projectCode.ts';
+import { HostedProjectCodeResult, projectCodeQuerySchema } from './core/projectCode.ts';
 
 const repository = Schema.String.check(Schema.isBetweenLength(1, 512));
 const hosted = projectCodeQuerySchema({ repository: Schema.optionalKey(repository) });
@@ -17,7 +17,7 @@ export const readCode = defineFeatureOperation({
   input: Schema.declare((value): value is Query => Result.isSuccess(decodeQuery(value)), {
     toCodecJson: () => Schema.link<Query>()(hosted, SchemaTransformation.passthrough()),
   }),
-  output: ProjectCodeQueryResult, error: QueryFailure,
+  output: HostedProjectCodeResult, error: QueryFailure,
 });
 
 export const readRepositories = defineFeatureOperation({

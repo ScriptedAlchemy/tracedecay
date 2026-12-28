@@ -4,7 +4,7 @@ export function verifyEngineAddon({ CodeEngine, CHECKOUT_SOURCE_INPUTS }, { host
       typeof CodeEngine.prototype.indexRetained !== 'function') {
     throw new Error('The code engine addon does not implement the worker indexing and selector contract');
   }
-  if (hosted && CHECKOUT_SOURCE_INPUTS !== true) {
+  if (hosted && CHECKOUT_SOURCE_INPUTS !== 2) {
     throw new Error('The code engine addon does not accept host-supplied checkout sources');
   }
 }

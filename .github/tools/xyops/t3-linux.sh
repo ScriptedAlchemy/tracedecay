@@ -45,9 +45,11 @@ began=$SECONDS
 # Each step has its own shell, so its folder stays its own and its first error stops it.
 step() {
   local n=$1 s=$SECONDS code=0; shift
-  set +e; (set -e; "$@") > "$W/temp/log.$n" 2>&1; code=$?; set -e
+  # A step label can include the full base branch. Keep its slashes out of the log path.
+  local log="$W/temp/log.${n//\//_}"
+  set +e; (set -e; "$@") > "$log" 2>&1; code=$?; set -e
   if [[ $code == 0 ]]; then echo "$((SECONDS - s)) s  $n"; return; fi
-  echo "FAILED after $((SECONDS - s)) s  $n"; tail -n 80 "$W/temp/log.$n"; exit 1
+  echo "FAILED after $((SECONDS - s)) s  $n"; tail -n 80 "$log"; exit 1
 }
 
 mirrors() { mirror tracedecay & local a=$!; mirror t3code & local b=$!; mirror t3-plugins & local c=$!; wait $a && wait $b && wait $c; }

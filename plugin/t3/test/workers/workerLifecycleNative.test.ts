@@ -55,6 +55,15 @@ async function portableReply(lines: AsyncIterator<string>, send: (frame: object)
     assert.equal(line.done, false);
     const frame = JSON.parse(line.value);
     if (!frame.read) return frame;
+    if (frame.read.checkoutGit) {
+      assert.equal(frame.read.checkoutGit.kind, 'snapshot');
+      send({ id: frame.id, read: {
+        state: 'ready', kind: 'snapshot', revision: 'fixture', head: { ref: null, oid: null },
+        refs: [], defaultRef: null, shallow: false, partial: false, divergence: null, association: {},
+        changes: [{ path: 'lib.rs', previousPath: null, index: '?', working: '?' }],
+      } });
+      continue;
+    }
     const query = frame.read.checkoutBytes;
     if (!query) {
       send({ id: frame.id, read: { state: 'ready', kind: 'snapshot', files: ['lib.rs'], more: false, gaps: [],
@@ -234,7 +243,7 @@ test('a damaged saved map fails its own read and leaves the portable worker serv
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const send = (frame: object) => child.stdin.write(JSON.stringify(frame) + '\n');
   const ask = async (id: number, input: object) => {
-    send({ id, input });
+    send({ id, input, checkoutGit: 1 });
     const frame = await portableReply(lines, send, repo.workspaceRoot);
     assert.equal(frame.id, id, stderr);
     return frame.value;

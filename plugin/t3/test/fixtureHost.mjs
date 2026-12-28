@@ -243,8 +243,17 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
   } else {
     selected = runtime(true);
   }
-  const run = (program, services = selected) => Effect.runPromise(program.pipe(
-    Effect.provide(Layer.fresh(services)), Effect.provide(platformServices), Effect.scoped));
+  // A T3 server's socket holds the event loop. A script has none, and T3 can close SQLite while waiting
+  // only on an unreferenced worker. Node would then end the script with code 13.
+  const run = async (program, services = selected) => {
+    const hold = setInterval(() => {}, 1000);
+    try {
+      return await Effect.runPromise(program.pipe(
+        Effect.provide(Layer.fresh(services)), Effect.provide(platformServices), Effect.scoped));
+    } finally {
+      clearInterval(hold);
+    }
+  };
   const now = DateTime.makeUnsafe('2026-12-01T00:00:00Z');
   const iso = DateTime.formatIso(now);
   const createProjectAt = (projectId, workspaceRoot, trackedFolders = []) => Effect.gen(function* () {

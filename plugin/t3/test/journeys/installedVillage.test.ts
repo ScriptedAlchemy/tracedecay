@@ -37,7 +37,8 @@ type Release = {
 };
 /** What `withVillageHost` hands to a case. */
 type Host = {
-  scope: Scope; workspaceRoot: string; otherRoot: string; destination: string; release: Release; entry: unknown;
+  scope: Scope; workspaceRoot: string; otherRoot: string; otherProjectRoot: string;
+  destination: string; release: Release; entry: unknown;
   read(localId: string, input: unknown, project?: string): Promise<unknown>;
   advance(): Promise<void>;
   expire(): Promise<void>;
@@ -130,8 +131,8 @@ async function configureHost({ web, require, root }: { web: string; require: Nod
   };
 }
 
-const projectRows = ({ scope: { environmentId, projectId }, workspaceRoot, otherRoot }: Host) => [
-  { environmentId, id: projectId, workspaceRoot }, { environmentId, id: 'other', workspaceRoot: otherRoot },
+const projectRows = ({ scope: { environmentId, projectId }, workspaceRoot, otherProjectRoot }: Host) => [
+  { environmentId, id: projectId, workspaceRoot }, { environmentId, id: 'other', workspaceRoot: otherProjectRoot },
 ];
 
 function styleSourceDialog(page: Page) {
@@ -1055,7 +1056,7 @@ villageTest('installed village walks to a linked checkout and a local branch on 
     } finally {
       await page.close();
     }
-  });
+  }, { claimLinkedWorktree: true });
 });
 
 villageTest('installed harbor follows native layers and linked issues back to the same boat', async t => {
@@ -1168,7 +1169,7 @@ villageTest('installed harbor follows native layers and linked issues back to th
       })));
       throw error;
     }
-  }, links);
+  }, { links });
 });
 
 villageTest('installed harbor counts the links that a crowded thread could not send', async t => {
@@ -1215,5 +1216,5 @@ villageTest('installed harbor counts the links that a crowded thread could not s
       if (!page.isClosed()) console.error(await page.evaluate(() => document.body.innerText.slice(0, 2400)));
       throw error;
     }
-  }, links);
+  }, { links });
 });

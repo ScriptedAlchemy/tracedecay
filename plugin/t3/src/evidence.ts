@@ -37,6 +37,13 @@ const itemInfo = Schema.Union([Schema.Struct({
   ...itemIdentity,
   type: Schema.String,
 })]);
+// T3 releases before this field omit it, and their contracts would strip it. A malformed value must not cost the request.
+const runtimeRequest = OrchestrationV2RuntimeRequestJson.mapFields(fields => ({
+  ...fields, initiatorThreadId: Schema.optional(Schema.Unknown),
+}));
+const decodeThreadId = Schema.decodeUnknownOption(ThreadId);
+const decodeThread = Schema.decodeUnknownOption(Schema.fromJsonString(OrchestrationV2AppThreadJson));
+const maxInitiatorDepth = 16;
 const stamp = (date: DateTime.Utc | null) => date === null ? null : DateTime.formatIso(date);
 const maxRecordCharacters = 131072;
 const itemHeaderCharacters = 2048;
@@ -81,49 +88,27 @@ function receiptFor(
   return { messageId: row.id, senderThreadId, recipientThreadId: threadId, at: createdAt };
 }
 
-// Project changes coalesce. Rebuild from the current revision, never infer
-// a lifecycle transition from the absence of a provider notification.
 const latestCompaction = Effect.fn('TraceDecay.latestCompaction')(function* (
   source: FeatureEvidence['Service'], revision: string, gaps: Set<string>,
 ) {
-  const result = yield* source.query({
-    kind: 'turn-item', turnItemFilter: 'compactions', revision, limit: 100,
-  }).pipe(Effect.result);
-  if (Result.isFailure(result)) {
-    if (result.failure.reason !== 'invalid-input' && result.failure.reason !== 'undeclared') return yield* result.failure;
-    // A host without the filter cannot show that no compaction was recorded.
+  if (!source.readLatestCompaction) {
     gaps.add('Compaction status is unavailable from this host.');
     return;
   }
-  const page = result.success;
-  if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
-  // Pages are ordered by ID. A truncated page cannot establish the latest status.
-  const incomplete = () => { gaps.add('The latest compaction status could not be established.'); };
-  if (page.nextCursor !== null || page.completeness !== 'complete' || page.items.length > 100)
-    return incomplete();
-  let latest: ThreadSummary['compaction'];
-  const candidates: Array<{ id: string; runId: string | null }> = [];
-  let ambiguous = false;
-  const seen = new Map<string, FeatureEvidencePage['items'][number]>();
-  for (const row of page.items) {
-    const { id, runId, turnItemStatus: status, turnItemUpdatedAt: updatedAt } = row;
-    if (!status || !updatedAt || !Number.isFinite(Date.parse(updatedAt))) return incomplete();
-    const previous = seen.get(id);
-    if (previous && (previous.runId !== runId || previous.turnItemStatus !== status ||
-      previous.turnItemUpdatedAt !== updatedAt)) return incomplete();
-    seen.set(id, row);
-    if (!latest || Date.parse(latest.updatedAt) < Date.parse(updatedAt)) {
-      latest = { status, updatedAt };
-      candidates.length = 0;
-      ambiguous = false;
-    }
-    if (Date.parse(latest.updatedAt) === Date.parse(updatedAt)) {
-      if (latest.status !== status) ambiguous = true;
-      candidates.push({ id, runId });
+  const result = yield* source.readLatestCompaction({ revision });
+  if (result.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+  switch (result._tag) {
+    case 'absent':
+      return;
+    case 'unavailable':
+    case 'ambiguous':
+      gaps.add('The latest compaction status could not be established.');
+      return;
+    case 'observed': {
+      const { status, updatedAt, providerInstanceId } = result;
+      return { status, updatedAt, ...(providerInstanceId !== null && { provider: providerInstanceId }) };
     }
   }
-  if (ambiguous) return incomplete();
-  return latest && { latest, candidates };
 });
 
 const maxRunPages = 4;
@@ -529,8 +514,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   if (!thread) gaps.add(threadMetadataGap);
   if (thread && (thread.id !== threadId || thread.projectId !== scope.projectId))
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
-  const observedCompaction = yield* latestCompaction(source, revision, gaps);
-  const pending = yield* read('runtime-request', OrchestrationV2RuntimeRequestJson, true);
+  let compaction = yield* latestCompaction(source, revision, gaps);
+  const pending = yield* read('runtime-request', runtimeRequest, true);
   const nodes = yield* read('node', OrchestrationV2ExecutionNodeJson, true);
   const children = yield* read('subagent', OrchestrationV2SubagentJson, false);
   if (truncatedChildren) {
@@ -644,14 +629,6 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     Effect.catch(error => ['undeclared', 'invalid-input', 'unavailable'].includes(error.reason)
       ? Effect.succeed(undefined) : Effect.fail(error)),
   ) : Effect.succeed(undefined));
-  // A restart can keep its run ID across a provider switch. Compaction headers
-  // have no node ID, so a run record alone cannot identify the original attempt.
-  let compaction = observedCompaction?.latest;
-  if (observedCompaction && thread) {
-    const history = yield* binding;
-    if (history && observedCompaction.candidates.every(item => item.runId !== null && history.usedCurrentProvider(item)))
-      compaction = { ...observedCompaction.latest, provider: thread.providerInstanceId };
-  }
   const observationCheckout = Effect.fn('TraceDecay.observationCheckout')(function* (
     actorId: string, item: { readonly id: string; readonly runId: string | null }, observationGaps: Set<string>,
   ) {
@@ -675,10 +652,17 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     runRecords.set(id, run);
     return run;
   });
-  const origin = thread?.lineage.relationshipToParent === 'subagent' && thread.forkedFrom?.type === 'node'
-    ? { parentId: thread.lineage.parentThreadId, taskId: thread.forkedFrom.nodeId } : undefined;
-  // The delegation that created this thread, or null if the parent's own record cannot confirm it.
-  const delegation = yield* Effect.cached(Effect.gen(function* () {
+  const originOf = (child: typeof thread) => child?.lineage.relationshipToParent === 'subagent' && child.forkedFrom?.type === 'node'
+    ? { parentId: child.lineage.parentThreadId, taskId: child.forkedFrom.nodeId } : undefined;
+  const origin = originOf(thread);
+  const proven = <A>(evidence: Effect.Effect<A, FeatureEvidenceError>) => evidence.pipe(
+    // A busy thread can change between these reads.
+    Effect.retry({ times: 2, while: error => error.reason === 'stale' }),
+    Effect.catch(error => ['not-found', 'invalid-scope', 'undeclared'].includes(error.reason)
+      ? Effect.succeed(null) : Effect.fail(error)),
+  );
+  // The delegation that created a thread, or null if the parent's own record cannot confirm it.
+  const delegationOf = (childId: ThreadId, origin: ReturnType<typeof originOf>) => proven(Effect.gen(function* () {
     if (!siblingThread || !origin || origin.parentId === null) return null;
     const parent = yield* siblingThread(origin.parentId);
     const owner = yield* parent.readWorkspace;
@@ -688,13 +672,31 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     const decoded = json === null ? undefined : decodeSubagent(json);
     if (!decoded || Result.isFailure(decoded)) return null;
     const task = decoded.success;
-    return task.id === origin.taskId && task.threadId === origin.parentId && task.childThreadId === threadId ? task : null;
-  }).pipe(
-    // A busy parent can change between these reads.
-    Effect.retry({ times: 2, while: error => error.reason === 'stale' }),
-    Effect.catch(error => ['not-found', 'invalid-scope', 'undeclared'].includes(error.reason)
-      ? Effect.succeed(null) : Effect.fail(error)),
-  ));
+    return task.id === origin.taskId && task.threadId === origin.parentId && task.childThreadId === childId ? task : null;
+  }));
+  const delegation = yield* Effect.cached(delegationOf(threadId, origin));
+  // This thread's own child that the initiator descends from, or null unless every delegation between them is confirmed.
+  const childAbove = Effect.fn('TraceDecay.childAbove')(function* (initiator: ThreadId) {
+    if (!siblingThread) return null;
+    let id = initiator;
+    for (let depth = 0; depth < maxInitiatorDepth && id !== threadId; depth++) {
+      const current = id;
+      const child = yield* proven(Effect.gen(function* () {
+        const sibling = yield* siblingThread(current);
+        const held = yield* sibling.readWorkspace;
+        if (held.scope.threadId !== current || held.scope.environmentId !== scope.environmentId ||
+          held.scope.projectId !== scope.projectId || held.threadArchived || held.threadDeleted) return null;
+        const json = yield* jsonFor(recordReader(sibling, 'thread', held.revision), current);
+        const record = json === null ? undefined : Option.getOrUndefined(decodeThread(json));
+        return record?.id === current && record.projectId === scope.projectId ? record : null;
+      }));
+      const task = child && (yield* delegationOf(current, originOf(child)));
+      if (!task) return null;
+      if (task.threadId === threadId) return aliases.get(task.id) ?? null;
+      id = task.threadId;
+    }
+    return null;
+  });
   // The resident names the provider T3 records now, which can differ from the one that did earlier work.
   // A restart on another provider keeps the run and can keep its provider thread, but always starts a new root
   // node. So a run record speaks only for work under its current root, and earlier attempts stay unknown.
@@ -860,23 +862,32 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
         actorId, kind: task.kind, label: task.description?.slice(0, 120) || task.kind, status: 'pending' });
     }
   }
-  const requests = pending.map((request) => {
+  const childrenAbove = new Map<ThreadId, string | null>();
+  const requests: ThreadSummary['requests'][number][] = [];
+  for (const request of pending) {
     const actorId = owner(request.nodeId);
+    // T3 names who asked. Trust it only below the child that the request's own node already names.
+    const initiator = Option.getOrUndefined(decodeThreadId(request.initiatorThreadId));
+    if (actorId !== null && initiator !== undefined && !childrenAbove.has(initiator))
+      childrenAbove.set(initiator, yield* childAbove(initiator));
+    const exact = actorId !== null && initiator !== undefined && childrenAbove.get(initiator) === actorId
+      ? { actorId: threadKey(initiator), precision: 'exact' as const,
+          ...(threadKey(initiator) !== actorId && { childThreadId: initiator, ancestorId: actorId }) } : undefined;
     const item = items.find((entry) => 'requestId' in entry && entry.requestId === request.id);
     const reason = item && 'requestId' in item
       ? item.type === 'approval_request' ? item.reason ?? item.prompt : item.questions[0]?.question
       : null;
     const capability = request.responseCapability;
-    return {
+    requests.push({
       owner: { ...scope, requestId: request.id },
-      implicated: actorId === null ? null : { actorId, precision: 'ancestor' as const },
+      implicated: exact ?? (actorId === null ? null : { actorId, precision: 'ancestor' }),
       kind: request.kind,
       reason: reason?.slice(0, 512) ?? null,
       response: capability.type === 'not_resumable'
         ? { type: capability.type, reason: capability.reason.slice(0, 512) }
         : { type: capability.type },
-    };
-  });
+    });
+  }
   if (actors.some((actor) => actor.link === 'missing_parent')) gaps.add('Some delegation links were unavailable.');
   if (operations.some((operation) => operation.actorId === null)) gaps.add('Some operations have no known actor.');
   const latest = yield* source.readWorkspace;
@@ -895,6 +906,10 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       const { threadArchived, threadDeleted, projectArchived, projectDeleted } = yield* source.readWorkspace;
       if (threadArchived || threadDeleted || projectArchived || projectDeleted)
         return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
+      if (compaction) {
+        gaps.add('The latest compaction status could not be established.');
+        compaction = undefined;
+      }
     }
     messages = scan.settled ? scan : { ...scan, receipts: new Map([...messages?.receipts ?? [], ...scan.receipts]) };
   }
