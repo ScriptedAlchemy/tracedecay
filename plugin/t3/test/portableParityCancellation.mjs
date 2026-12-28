@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { constants, writeFileSync } from 'node:fs';
-import { mkdir, open, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -47,7 +47,7 @@ function posixGitProcesses(started) {
       const [, pid, args] = line.match(/^\s*(\d+)\s+(.*)$/) ?? [];
       if (!pid) continue;
       parents.push(Number(pid));
-      if (/\bgit\b.* ls-files .*--exclude-standard\b/.test(args)) matches.push(Number(pid));
+      if (/\bgit\b.* (?:ls-files .*--exclude-standard|check-ignore --stdin)\b/.test(args)) matches.push(Number(pid));
     }
   }
   return matches.map(pid => {
@@ -182,9 +182,13 @@ function windowsGate(info) {
 export async function withEnumerationGate(checkout, use) {
   const info = join(checkout, '.git/info');
   await mkdir(info, { recursive: true });
+  // Hosted enumeration checks ignore rules only for names outside the index.
+  // Without one, the gate can catch a later Git read after indexing has finished.
+  const untracked = await mkdtemp(join(checkout, 'enumeration-'));
   try {
     return await use((process.platform === 'win32' ? windowsGate : posixGate)(info));
   } finally {
+    await rm(untracked, { recursive: true, force: true });
     // Windows can hold a stopped program's file briefly. Node retries only when `recursive` is set.
     for (const name of ['exclude', 'gate.exe']) await rm(join(info, name), { recursive: true, force: true, maxRetries: 10 });
   }
