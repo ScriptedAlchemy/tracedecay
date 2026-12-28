@@ -26,7 +26,19 @@ head_ref=${5:-}
 umask 077
 mkdir -p "$HOME/jobs"
 work=$(mktemp -d "$HOME/jobs/$job_id.XXXXXXXX")
-trap 'cd /; chmod -R u+rwX "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
+# A process that outlives the job can still write here. That must not change the job's result.
+cleanup() {
+  local code=$? try
+  cd /
+  for try in 1 2 3; do
+    chmod -R u+rwX "$work" 2>/dev/null || true
+    rm -rf -- "$work" && exit "$code"
+    sleep 5
+  done
+  echo "Could not delete $work" >&2
+  exit "$code"
+}
+trap cleanup EXIT
 mkdir -p "$work"/{home,tmp,xdg}
 export XYOPS_CACHE="$HOME/cache/$repo"
 mkdir -p "$XYOPS_CACHE"
