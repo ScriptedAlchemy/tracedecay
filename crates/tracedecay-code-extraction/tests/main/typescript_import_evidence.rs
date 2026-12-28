@@ -3,7 +3,7 @@ use tracedecay_code_extraction::parsed_extraction::{
 };
 use tracedecay_code_extraction::{
     AstroExtractor, ImportModuleKindV1, ImportNamespaceV1, LanguageExtractor, SvelteExtractor,
-    TypeScriptExtractor,
+    TypeScriptExtractor, TypeScriptReceiverV1, TypeScriptTypeRowV1,
 };
 use tracedecay_domain::{NodeKind, SourceSpan};
 use tree_sitter::Parser;
@@ -702,6 +702,58 @@ fn require_outside_module_scope_emits_no_import_row() {
             artifact.imports
         );
     }
+}
+
+#[test]
+fn test_requires_resolve_only_the_bound_call() {
+    let source = r#"
+        test("first", () => {
+            const { run } = require("./a")
+            expect(run(1)).toBe(2)
+            { const run = () => 3; run() }
+        })
+        test("second", () => { const { run: exec } = require("./b"); exec(2) })
+        test("other", () => { run(1) })
+        test("shadow", (require) => { const { run } = require("./c"); run(1) })
+        test("path", () => { const { run } = require(path); run(1) })
+        test("mutable", () => { let { run } = require("./c"); run(1) })
+        test("reassigned", () => { const { run } = require("./d"); run = other; run(1) })
+        test("early", () => { run(1); const { run } = require("./e") })
+    "#;
+    let artifact = TypeScriptExtractor.extract_artifact("spec.test.ts", source);
+    assert!(artifact.result.errors.is_empty());
+    assert_eq!(
+        artifact
+            .imports
+            .iter()
+            .map(|row| (row.module_specifier.as_str(), row.local_name.as_deref()))
+            .collect::<Vec<_>>(),
+        [("./a", None), ("./b", None), ("./d", None), ("./e", None)]
+    );
+    let mut calls = artifact
+        .typescript_types
+        .iter()
+        .filter_map(|row| {
+            let TypeScriptTypeRowV1::ReceiverCall {
+                span,
+                receiver:
+                    TypeScriptReceiverV1::ModuleExport {
+                        module_specifier,
+                        imported_name,
+                    },
+            } = &row.row
+            else {
+                return None;
+            };
+            Some((
+                &source[span.start_byte as usize..span.end_byte as usize],
+                module_specifier.as_str(),
+                imported_name.as_str(),
+            ))
+        })
+        .collect::<Vec<_>>();
+    calls.sort_unstable();
+    assert_eq!(calls, [("exec", "./b", "run"), ("run", "./a", "run")]);
 }
 
 /// `const { Foo } = require("./m")` binds the named export, matching ESM

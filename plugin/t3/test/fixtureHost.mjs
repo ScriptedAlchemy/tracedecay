@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire, registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -20,6 +20,18 @@ import { identity } from '../src/schema.ts';
 import { readPages } from '../src/readPages.ts';
 
 const dist = process.env.TD_BUILD_DIST ?? resolve(import.meta.dirname, '../dist');
+
+// These tests check removal of temporary stages. On macOS the host normally
+// keeps native code across restarts. Occupy its cache path in this fresh
+// profile so the host exercises its temporary staging fallback.
+/** @param {string} cacheRoot */
+export async function useTemporaryWorkerStages(cacheRoot) {
+  if (process.platform !== 'darwin') return;
+  const state = dirname(cacheRoot);
+  await mkdir(state, { recursive: true });
+  await writeFile(join(state, 'plugin-worker-stages'), '', { flag: 'wx' });
+}
+
 let manifest;
 async function serve() {
   const server = createServer(async (request, response) => {

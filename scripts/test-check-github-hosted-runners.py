@@ -97,8 +97,60 @@ class GitHubHostedRunnerPolicyTests(unittest.TestCase):
             with self.subTest(condition=condition):
                 self.assert_rejected(job + selector.replace(condition, "true"))
 
+    def test_release_tag_run_may_use_the_mac_only_from_this_repository(self) -> None:
+        name = "td-remote-t3-bazel.yml"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / name
+
+            def validate(selector: str, job: str = "integration") -> None:
+                path.write_text(f"jobs:\n  {job}:\n    runs-on: {selector}")
+                self.policy.validate_workflow(path)
+
+            current, with_tag = (
+                "${{ " + route + " }}" for route in self.policy.MAC_JOBS[(name, "integration")]
+            )
+            validate(current)
+            validate(with_tag)
+            with self.assertRaises(self.policy.PolicyViolation):
+                validate(with_tag, "other")
+            for condition in (
+                "github.repository == 'ScriptedAlchemy/tracedecay'",
+                "github.actor_id == '41898282'",
+                "github.event_name == 'workflow_dispatch'",
+                "startsWith(github.ref, 'refs/tags/v')",
+            ):
+                with self.subTest(condition=condition):
+                    with self.assertRaises(self.policy.PolicyViolation):
+                        validate(with_tag.replace(condition, "true", 1))
+
+    def test_release_build_may_use_the_mac_only_from_the_bot_on_master(self) -> None:
+        for name in ("release.yml", "release-beta.yml"):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / name
+
+                def validate(selector: str) -> None:
+                    path.write_text(f"jobs:\n  build:\n    runs-on: {selector}")
+                    self.policy.validate_workflow(path)
+
+                current, with_bot = (
+                    "${{ " + route + " }}" for route in self.policy.MAC_JOBS[(name, "build")]
+                )
+                self.assertIn("github.ref == 'refs/heads/master'", with_bot)
+                validate(current)
+                validate(with_bot)
+                for condition in (
+                    "matrix.name == 'aarch64-macos'",
+                    "github.repository == 'ScriptedAlchemy/tracedecay'",
+                    "github.actor_id == '41898282'",
+                    "github.event_name == 'workflow_dispatch'",
+                    "github.ref == 'refs/heads/master'",
+                ):
+                    with self.subTest(workflow=name, condition=condition):
+                        with self.assertRaises(self.policy.PolicyViolation):
+                            validate(with_bot.replace(condition, "true", 1))
+
     def test_mac_rehearsal_still_checks_the_other_matrix_runners(self) -> None:
-        route = self.policy.MAC_JOBS[("t3-companion-rehearsal.yml", "rehearse")]
+        (route,) = self.policy.MAC_JOBS[("t3-companion-rehearsal.yml", "rehearse")]
         workflow = """jobs:
   rehearse:
     runs-on: ${{ ROUTE }}

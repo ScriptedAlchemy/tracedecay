@@ -49,6 +49,8 @@ class Services:
         self.run_queries = 0
         self.cancelled_runs = []
         self.checks = []
+        self.history = []
+        self.merged = {}
 
     def github(self, repository, path, **fields):
         if repository in self.unavailable_repos:
@@ -80,7 +82,12 @@ class Services:
         if "/files?" in path:
             return self.files.get(int(path.split("/")[1]), [])
         if path.startswith("commits?"):
-            return [{"sha": sha} for sha in reversed(self.t3_main)]
+            commits = []
+            for before, sha in zip([None, *self.t3_main], self.t3_main):
+                merged = self.merged.get(sha)
+                commits += [{"sha": merged, "parents": []}] if merged else []
+                commits.append({"sha": sha, "parents": [{"sha": parent} for parent in (before, merged) if parent]})
+            return commits[::-1]
         if repository == T3CODE:
             return self.t3_pulls if path.startswith("pulls") else {"sha": self.t3_main[-1]}
         return self.pulls if path.startswith("pulls") else {"sha": self.master}
@@ -90,8 +97,13 @@ class Services:
             if body["id"] in self.unavailable_events:
                 raise RuntimeError("Event unavailable")
             key = f"j{len(self.jobs) + 1}"
-            self.jobs[key] = {"final": False, "params": body["params"], "event": body["id"]}
+            self.jobs[key] = {"final": False, "params": body["params"], "event": body["id"],
+                              "input": body.get("input")}
             return {"id": key}
+        if call.startswith("search_jobs"):
+            if self.history is None:
+                raise RuntimeError("Search unavailable")
+            return {"rows": [{"elapsed": seconds} for seconds in self.history]}
         if call.startswith("abort_job"):
             self.jobs[body["id"]].update(final=True, code="abort")
             return {}
@@ -104,6 +116,7 @@ class BridgeTests(unittest.TestCase):
     def setUp(self):
         self.services = Services()
         bridge.pull_paths.cache_clear()
+        bridge.durations.clear()
         for name, replacement in (("github", self.services.github), ("xyops", self.services.xyops),
                                   ("print", lambda *_, **__: None)):
             override = patch.object(bridge, name, replacement, create=True)
@@ -520,6 +533,15 @@ class BridgeTests(unittest.TestCase):
             self.turn()
         self.assertEqual(self.running(), ["t3-main", "next", "newest"])
 
+    def test_mobile_native_skips_the_commits_that_a_merge_brought_in(self):
+        config = {T3CODE: {"branch": "main", "events": {"t3mobile": T3_MOBILE}}}
+        with patch.object(bridge, "REPOSITORIES", config):
+            self.turn()
+            self.services.t3_main += ["next", "merge"]
+            self.services.merged = {"merge": "upstream"}
+            self.turn()
+        self.assertEqual(self.running(), ["t3-main", "next", "merge"])
+
     def test_mobile_native_paths_match_the_forks_rules(self):
         for path in ("apps/mobile/App.swift", "apps/mobile/modules/a/ios/A.swift", "apps/mobile/android/b.gradle.kts",
                      "apps/mobile/.swiftlint.yml", ".github/workflows/fork-ci.yml", ".github/actions/ci-changes/action.yml"):
@@ -704,6 +726,24 @@ class BridgeTests(unittest.TestCase):
         self.turn()
         self.assertIn(("a", "success"), self.services.statuses)
 
+    def test_a_job_learns_its_usual_duration(self):
+        self.services.history = [600, 700.4, 0, 9000, 650]
+        self.services.pulls = [pull(1, "a")]
+        self.turn()
+        self.assertEqual([job["input"]["data"] for job in self.services.jobs.values()], [{"expected": 675}] * 2)
+
+    def test_a_job_starts_without_a_known_duration(self):
+        for history in (None, []):
+            with self.subTest(history=history):
+                bridge.durations.clear()
+                self.services.history = history
+                self.services.pulls = [pull(1, f"a{history}")]
+                before = len(self.services.jobs)
+                self.turn()
+                started = list(self.services.jobs.values())[before:]
+                self.assertTrue(started)
+                self.assertEqual({job["input"]["data"]["expected"] for job in started}, {0})
+
     def test_an_aborted_job_is_still_reported(self):
         self.use_relay()
         self.services.pulls = [pull(1, "a")]
@@ -775,10 +815,11 @@ class JobScriptTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
 
-    def admit(self, cpu, io=None, **options):
+    def admit(self, cpu, io=None, busy=0, **options):
         for name, reading in {"cpu": cpu, "io": io or cpu}.items():
             (self.folder / name).write_text(f"some avg10={reading} avg60=99.00 avg300=99.00 total=1\n")
-        return ci_admit.admit(self.folder / "turn", self.folder, **options)
+        with patch.object(ci_admit, "busy", lambda: busy):
+            return ci_admit.admit(self.folder / "turn", self.folder, **options)
 
     def test_jobs_start_one_after_the_other(self):
         self.assertLess(self.admit("3.00", settle=2), 1)
@@ -787,10 +828,11 @@ class JobScriptTests(unittest.TestCase):
 
     def test_a_job_waits_for_room_but_not_forever(self):
         self.assertGreaterEqual(self.admit("45.00", patience=0.3), 0.3)
+        self.assertGreaterEqual(self.admit("3.00", busy=75, patience=0.3), 0.3)
 
     def test_a_job_starts_as_soon_as_there_is_room(self):
         readings = iter([45.0, 45.0, 3.0])
-        with patch.object(ci_admit, "pressure", lambda _: next(readings)):
+        with patch.object(ci_admit, "pressure", lambda _: next(readings)), patch.object(ci_admit, "busy", lambda: 0):
             self.assertLess(ci_admit.admit(self.folder / "turn", self.folder, settle=0), 10)
         self.assertIsNone(next(readings, None))
 

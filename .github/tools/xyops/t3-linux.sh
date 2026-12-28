@@ -83,15 +83,16 @@ export npm_config_store_dir=$C/pnpm npm_config_cache=$C/npm BAZELISK_HOME=$C/baz
 base=$PATH
 engine() { # Same command as build-engine. The key covers every input file.
   local key; key=$(ImageOS=ubuntu-main node .github/actions/build-engine/key.mjs Linux-X64 ci); local f=$C/engines/$key.node
-  # A failed build can leave external repositories watching absolute paths in
-  # a deleted checkout. Share downloads and actions, but retire the output
-  # base with this job and leave no server holding the engine lock.
-  engine_bazel() { bazel --batch --output_base="$W/bazel-output" "$@" 9>&-; }
+  # Bazel's server outlives a cancelled job. It must not inherit the lock, or every later job waits for it.
+  engine_bazel() { bazel --output_base="$C/bazel-out" "$@" 9>&-; }
   rm -rf bazel-bin bazel-out bazel-src bazel-testlogs; mkdir -p "$(dirname "$TRACEDECAY_ENGINE_ADDON")"
   ( flock 9
     if [[ ! -s $f ]]; then
+      # A failed or cancelled build leaves links to its own checkout, which is gone by now.
+      [[ ! -d $C/bazel-out ]] || engine_bazel clean --expunge
       engine_bazel build --config=ci --jobs=32 --symlink_prefix=/ --disk_cache="$C/bazel-disk" --experimental_disk_cache_gc_max_size=30G --repository_cache="$C/bazel-repo" //crates/tracedecay-engine-node:addon
       cp -L "$(engine_bazel info --config=ci bazel-bin)/crates/tracedecay-engine-node/tracedecay_engine_node.node" "$f.new"; mv "$f.new" "$f"
+      engine_bazel clean --expunge
     else echo "reused $key"; touch "$f"; fi
     cp "$f" "$TRACEDECAY_ENGINE_ADDON"
     ls -t "$C/engines"/*.node | tail -n +6 | xargs -r rm -f ) 9> "$C/engines/lock"
@@ -156,10 +157,13 @@ step pr-lens lens; export T3_PR_LENS_DIST=$W/src/t3-plugins/plugins/pr-lens/dist
 browsers() { dashboard/node_modules/.bin/playwright install --only-shell chromium; "$T3_ROOT/apps/web/node_modules/.bin/playwright" install --only-shell chromium; }
 step chromium browsers
 echo "Ready after $((SECONDS - began)) s"
+# Every test has a time limit. Several suites that start together would all run too slowly.
+if [[ -x /usr/local/bin/ci-admit ]]; then /usr/local/bin/ci-admit 900 || true; fi
 s=$SECONDS; code=0
 TD_SDK_TMPDIR=$sdk_tmp TEST_JOBS=$jobs bash .github/tools/remote-canary/linux-suite.sh host evidence installed native > "$W/temp/suite.log" 2>&1 || code=$?
 sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$W/temp/suite.log" > "$W/temp/suite.txt"
 grep -E '^::error::|^ ?FAIL |^ *(Expected|AssertionError|TimeoutError|Error:)' "$W/temp/suite.txt" | awk '!s[$0]++' | head -60 || true
+grep '^reader timings ' "$W/temp/suite.txt" || true
 grep -A 11 '^Slowest of' "$W/temp/suite.txt" || tail -40 "$W/temp/suite.txt"
 mkdir -p "$HOME/logs"; gzip -c "$W/temp/suite.txt" > "$HOME/logs/$JOB_ID.suite.gz"; ls -t "$HOME/logs"/*.gz | tail -n +21 | xargs -r rm -f
 echo "Tests: $([[ $code == 0 ]] && echo passed || echo FAILED) in $((SECONDS - s)) s. Whole job: $((SECONDS - began)) s."

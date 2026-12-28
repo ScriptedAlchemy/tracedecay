@@ -3,6 +3,7 @@ import type { ProjectWork, RepositorySurvey } from '../model.ts';
 import { useScopedRef, useScopedState } from '../scopedState.ts';
 import { checkoutLandings } from './checkoutLandings.ts';
 import { surveySize, type HomeGate } from './coastalDistrict.ts';
+import { useLinkedWorktrees, worktreeNotice, worktreeTips } from './linkedWorktrees.ts';
 
 function sameRevision(page: RepositorySurvey, survey: RepositorySurvey) {
   return !page.source && page.checkoutId === survey.checkoutId &&
@@ -10,8 +11,10 @@ function sameRevision(page: RepositorySurvey, survey: RepositorySurvey) {
 }
 
 export function useCheckoutLandings(scope: string, directory: RepositorySurvey | undefined, read: ProjectWork['readMap'],
-  homes: readonly HomeGate[]) {
+  readWorktrees: ProjectWork['readWorktrees'], homes: readonly HomeGate[]) {
   const survey = directory?.source ? undefined : directory;
+  const list = useLinkedWorktrees(scope, survey, readWorktrees);
+  const linked = useMemo(() => survey ? worktreeTips(survey, list) : [], [survey, list]);
   const [offset, setOffset] = useScopedState<number | undefined>(scope, () => undefined);
   const request = useMemo(() => survey && read && offset !== undefined ? { survey, read, offset } : undefined,
     [survey, read, offset]);
@@ -34,16 +37,23 @@ export function useCheckoutLandings(scope: string, directory: RepositorySurvey |
   const current = request && result?.request === request ? result : undefined;
   const page = request && result?.page && result.request.offset === offset && result.request.read === read &&
     sameRevision(result.page, request.survey) ? result.page : undefined;
-  const shown = useMemo(() => {
+  const paged = useMemo(() => {
     if (!page || !survey) return survey;
     if (!current) return { ...survey, tips: [...survey.tips, ...page.tips.filter(tip => !tip.checkoutId)] };
     return offset ? { ...page, tips: [...page.tips, ...survey.tips] } : page;
   }, [survey, page, current, offset]);
+  const shown = useMemo(() => {
+    if (!paged || !linked.length) return paged;
+    // A branch that is checked out in a worktree has its gate there.
+    const taken = new Set(linked.map(tip => tip.name));
+    return { ...paged, tips: [...paged.tips.filter(tip => tip.checkoutId || !taken.has(tip.name)), ...linked] };
+  }, [paged, linked]);
   const slots = useScopedRef(scope, () => new Map<string, number>());
   const plan = useMemo(() => checkoutLandings(shown, homes, slots.current), [shown, homes]);
   useLayoutEffect(() => {
     if (survey && (!request || current)) slots.current = plan.slots;
   }, [plan, request, current, survey]);
+  const notice = survey?.repository !== undefined && readWorktrees && worktreeNotice(list, linked.length);
   const navigation = survey && read && <>
     <button type="button" aria-pressed={offset !== undefined}
       onClick={() => setOffset(offset === undefined ? 0 : undefined)}>Local branches</button>
@@ -56,6 +66,7 @@ export function useCheckoutLandings(scope: string, directory: RepositorySurvey |
         <small role="status">{page.tips.length ? 'Choose a branch or worktree in Village footpath.' : 'No tips on this page.'}
           {page.partial && ' Partial survey.'}</small>
       </>)}
+    {notice && <small role="status">{notice}</small>}
   </>;
   return { gates: plan.gates, tips: plan.tips, navigation, shown };
 }

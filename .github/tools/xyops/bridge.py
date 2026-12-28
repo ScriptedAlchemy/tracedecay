@@ -19,6 +19,7 @@ from fnmatch import fnmatchcase
 from functools import lru_cache
 from itertools import takewhile
 from pathlib import Path, PurePosixPath
+from statistics import median
 from typing import NamedTuple
 
 OWNER_ID = 25274700
@@ -390,6 +391,22 @@ def xyops(call: str, body: dict | None = None) -> dict:
     return answer
 
 
+durations: dict[str, tuple[float, int]] = {}
+
+
+def usual_seconds(event: str) -> int:
+    """The median of the last ten passing runs, or 0. xyOps shows progress only if the job reports it."""
+    asked, seconds = durations.get(event, (0.0, 0))
+    if time.time() - asked > 3600:
+        try:
+            rows = xyops(f"search_jobs/v1?query=event:{event}%20tags:_success&limit=10&sort_by=completed&sort_dir=-1")["rows"]
+            seconds = round(median([row["elapsed"] for row in rows if row["elapsed"] >= 10] or [0]))
+        except Exception as error:  # Never hold up a job for its progress bar.
+            print(f"No usual duration for {event}: {error}", file=sys.stderr, flush=True)
+        durations[event] = (time.time(), seconds)
+    return seconds
+
+
 def relayed(repository: str, sha: str) -> bool:
     """Whether GitHub Actions already published a combined result for this commit."""
     context = REPOSITORIES[repository].get("relay_status")
@@ -628,6 +645,15 @@ def reconcile_repository(repository: str, config: dict, jobs: dict[str, dict], s
                 {p["head"]["sha"] for p in pulls})
 
 
+def first_parents(commits: list[dict]) -> list[str]:
+    """The commits that the branch itself had, newest first, without those that a merge brought in."""
+    parents = {commit["sha"]: [parent["sha"] for parent in commit["parents"]] for commit in commits}
+    chain = [commits[0]["sha"]]
+    while (known := parents.get(chain[-1])):
+        chain.append(known[0])
+    return chain
+
+
 def reconcile_event(repository: str, branch: str, event: str, event_config: dict,
                     targets: dict[str, Target], jobs: dict[str, dict], save, open_heads: set[str]) -> None:
     status = event_config["status"]
@@ -644,8 +670,8 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
         recorded = {job["sha"] for job in event_jobs.values()
                     if job["target"] == branch and not job.get("stopped")}
         if recorded:
-            commits = [commit["sha"] for commit in github(repository, f"commits?sha={branch}&per_page=20")]
-            missed = list(takewhile(lambda sha: sha not in recorded, commits))
+            commits = first_parents(github(repository, f"commits?sha={branch}&per_page=100"))
+            missed = list(takewhile(lambda sha: sha not in recorded, commits))[:20]
             launches = [item for item in launches if item[0] != branch]
             launches += [(branch, targets[branch]._replace(sha=sha)) for sha in reversed(missed)]
 
@@ -700,7 +726,9 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
                                  "passed": hosted_passed(run, checks), "manual": True}
                     save()
                     return
-        job_id = xyops("run_event/v1", {"id": event, "params": params})["id"]
+        # xyOps drops undeclared params, but gives a script its input data as data_* variables.
+        job_id = xyops("run_event/v1", {"id": event, "params": params,
+                                        "input": {"data": {"expected": usual_seconds(event)}}})["id"]
         job = {"id": job_id, "event": event, "target": target, "sha": sha, "base": requested.base,
                "done": False, "pending_reported": False}
         if metadata:

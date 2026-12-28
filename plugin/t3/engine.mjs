@@ -30,7 +30,7 @@ import { workerReads } from './src/core/readLimits.ts';
 import { observeCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader, readerIdleTime } from './src/core/standaloneQuerySession.ts';
 import { physicalPath, physicalPathSync } from './src/core/checkoutRoot.ts';
-import { git } from './src/core/git.mjs';
+import { git, worktreeList } from './src/core/git.mjs';
 import { readFileChange, readProposal } from './src/core/fileChange.mjs';
 import { openMentions } from './src/core/mentions.mjs';
 import { capture, captureWalk, digest, extensions, impactPath, largerThanSample, logicalPath, nameScorer, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
@@ -38,7 +38,7 @@ import { capture, captureWalk, digest, extensions, impactPath, largerThanSample,
 import { CitedPaths } from './src/core/impact.ts';
 import { HostedEngineCodeResult, ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
-import { readWordSources } from './src/core/wordIndex.mjs';
+import { readWordSources, searchAhead } from './src/core/wordIndex.mjs';
 import { readSources, sourceHost } from './src/core/sourceReader.mjs';
 import { readSourceRange } from './src/core/sourceRange.ts';
 import { maxSourceBytes } from './src/core/path.ts';
@@ -444,7 +444,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   const home = homeOf(environmentId, land.projectId, commonDirectory);
   // The host says whether this read names a place in the project. A thread's own worktree does not.
   const member = selection?.member === 'repository' ? memberKey(yield* physicalFolder(projectFolder), root) : selection?.member && '';
-  const mark = selection && (yield* folderMark(commonDirectory));
+  const mark = selection || !standalone ? yield* folderMark(commonDirectory) : undefined;
   if (selection?.seek !== undefined) return yield* Effect.fail(new MapAsk({ stands: mark === selection.seek }));
   const bound = yield* HostGit;
   if (bound && standalone) return invalidInput;
@@ -466,7 +466,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   } : undefined;
   const checkouts = host ? Effect.succeed([checkoutName(physicalCheckoutId)]) : Effect.gen(function* () {
     // The project's own checkout, then its worktrees in Git's order.
-    const listed = (yield* git(root, ['worktree', 'list', '--porcelain', '-z'])).split('\0')
+    const listed = (yield* worktreeList(root)).split('\0')
       .filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
     const found = [];
     for (const path of new Set([registeredRoot, ...listed])) {
@@ -494,7 +494,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     'refs/heads',
     'refs/remotes/origin/HEAD',
   );
-  const treesOf = run('worktree', 'list', '--porcelain', '-z');
+  const treesOf = worktreeList(root);
   const listPaths = Effect.all([
     run('ls-files', '--cached', '--others', '--exclude-standard', '-t', '-z'),
     run('ls-files', '--deleted', '-z'),
@@ -732,6 +732,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     return standalone ? staleRead : checkoutChanged;
   const result = {
     checkoutId,
+    ...(!standalone && { repository: mark }),
     branch,
     baseline,
     tips,
@@ -1204,6 +1205,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     }
     const wordsBy = asked + wordMs;
     const sampleWalk = walk => captureWalk(root, walk, { retained, editorDocuments, own, memo, api, wordsBy });
+    const subject = code?.symbol ?? code?.to;
+    if (walk && followed.has(code.operation) && path && subject?.name)
+      yield* Effect.all([largerThanSample(root, memo), searchAhead(root, { name: subject.name, path: subject.filePath ?? path }, wordMs)], { concurrency: 2 });
     let snapshot = walk && (inspect || (yield* largerThanSample(root, memo))) ? yield* sampleWalk(walk) : (walk = undefined, yield* capture(root, path, { other, compare, partial: code?.operation === 'search' && input.partial === true, terms,
       api, wordsBy: followed.has(code?.operation) ? wordsBy : undefined, unfinished: code && unfinishedNames(checkout),
       withParser: code ? withParser : undefined,
@@ -1306,7 +1310,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
             const language = value.files.find(file => file.path === method.path)?.language;
             member = memberPattern(method, language, value.memberCalls.sameNameCount);
             // The sample holds the files that can use this method, not every method of its name.
-            if (member && snapshot.rustDeclarations?.(method.name) > 1) {
+            if (member && snapshot.rustDeclarations && (yield* snapshot.rustDeclarations(method.name)) > 1) {
               member = undefined;
               value = { ...value, memberCalls: { ...value.memberCalls, sameNameCount: 2 } };
             }
@@ -1444,7 +1448,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       if (key && !account.unreadable.length) current.explained = { key, account };
       return account;
     });
-    return yield* openMentions({ root, operation: code.operation, selected: own, used, followed, sample, uses, budget, explain });
+    // T3 waits for the finished answer, so it cannot wait for a slow read of these files.
+    return yield* openMentions({ root, operation: code.operation, selected: own, used, followed, sample, uses, budget, explain }).pipe(
+      Effect.timeoutOrElse({ duration: budget, orElse: () => Effect.succeed(['There was no time to look for other mentions.']) }));
   });
 
   // Ask the engine which declarations the walk has reached, add the files that
@@ -1799,7 +1805,7 @@ function serve() {
     }
     const root = frame.repositoryRoot ?? frame.worktreePath ?? project.workspaceRoot;
     const query = Effect.raceFirst(worker.readWithin(frame), Deferred.await(cancelled));
-    const value = yield* host.during(frame.id, resolve(root), query, frame.checkoutGit).pipe(Effect.catch(error =>
+    const value = yield* host.during(frame.id, resolve(root), query, frame.checkoutGit, frame.checkoutSearch).pipe(Effect.catch(error =>
       Effect.succeed(isQueryFailure(error) ? error : failedRead(frame.input, error))));
     const reply = { id: frame.id, value };
     yield* write(Buffer.byteLength(JSON.stringify(reply)) <= frameBytes ? reply : { id: frame.id, value: tooLarge });

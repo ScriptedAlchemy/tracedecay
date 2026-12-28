@@ -36,15 +36,16 @@ const names = text => text.split('\0').filter(Boolean);
 const list = (root, which, folders) => git(root, [...folders ? ['--literal-pathspecs'] : [], 'ls-files', '-z', ...which,
   ...folders ? ['--', ...folders] : []], fullListing).pipe(Effect.map(names));
 
-/** The index: its names, and which of them are submodules. */
+/** The index: its names, and which of them are submodules or links. */
 const readIndex = root => list(root, ['--stage']).pipe(Effect.map(rows => {
-  const cached = [], modules = new Set();
+  const cached = [], modules = new Set(), links = new Set();
   for (const row of rows) {
     const path = row.slice(row.indexOf('\t') + 1);
     cached.push(path);
     if (row.startsWith('160000')) modules.add(path);
+    if (row.startsWith('120000')) links.add(path);
   }
-  return { cached, modules };
+  return { cached, modules, links };
 }));
 
 const stampsFolders = root => Effect.promise(async () => {

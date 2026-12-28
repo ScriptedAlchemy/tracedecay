@@ -26,10 +26,15 @@ head_ref=${5:-}
 umask 077
 mkdir -p "$HOME/jobs"
 work=$(mktemp -d "$HOME/jobs/$job_id.XXXXXXXX")
-# A process that outlives the job can still write here. That must not change the job's result.
+# Cancelling stops only this shell, so stop the job's processes too. One that
+# still outlives the job must not change the job's result.
 cleanup() {
   local code=$? try
   cd /
+  if pkill -TERM -f "$work"; then
+    sleep 2
+    pkill -KILL -f "$work" || true
+  fi
   for try in 1 2 3; do
     chmod -R u+rwX "$work" 2>/dev/null || true
     rm -rf -- "$work" && exit "$code"

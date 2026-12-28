@@ -154,7 +154,7 @@ export async function withVillageHost(t, visit, { links = {}, claimLinkedWorktre
   const files = await workspaceFiles();
   const { environmentId, workspaceRoot } = host;
   const otherRoot = join(workspaceRoot, '..', 'other');
-  // A worktree claimed by another project is deliberately withheld by T3.
+  // T3 withholds a worktree claimed by another project from this one, and reads verified source in it.
   const otherProjectRoot = claimLinkedWorktree ? otherRoot : join(workspaceRoot, '..', 'other-project');
   if (!claimLinkedWorktree) await mkdir(otherProjectRoot);
   const scope = { environmentId, projectId, threadId };

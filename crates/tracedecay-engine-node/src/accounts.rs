@@ -11,6 +11,9 @@
 //! 4. The file declares the name itself at its top level, and it is a bare use.
 //! 5. It closes a tag, or it is only the type of a function whose calls are asked for.
 //! 6. It is part of the path in an import statement of TypeScript, which names a file.
+//!
+//! In a file that did not parse, only a relation or import that leads to a followed
+//! declaration explains a place. The other forms need a tree that can be trusted.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -485,6 +488,11 @@ impl<'a> Accountant<'a> {
                     &mut fact,
                 );
             }
+            if reading.broken
+                && let Some(file) = file
+            {
+                self.partial_evidence(file, &mut fact);
+            }
             batch.push(fact);
             if batch.len() == 128 {
                 submit(&mut batch, false)?;
@@ -537,6 +545,39 @@ impl<'a> Accountant<'a> {
             });
         }
         Ok(totals[1])
+    }
+
+    // A broken syntax tree cannot identify locals or aliases. Only exact
+    // spans from canonical evidence can establish what the answer shows.
+    fn partial_evidence(&self, file: usize, fact: &mut Mention) {
+        let (name, wanted) = &self.wanted[fact.name];
+        let start = fact.start as u64;
+        let end = start + name.len() as u64;
+        fact.role = 9;
+        fact.home = wanted.homes.contains(&file);
+        for edge in self
+            .relations
+            .get(&(file, end))
+            .into_iter()
+            .flatten()
+            .filter(|edge| edge.evidence_span.start_byte <= start)
+        {
+            if let Some(target) = self.index.ordinal(&edge.to_occurrence)
+                && self
+                    .wanted
+                    .iter()
+                    .any(|(_, group)| group.ids.contains(&target))
+            {
+                fact.related_call |= edge.kind == RelationEdgeKindV1::Calls;
+                fact.related_use = true;
+            }
+        }
+        fact.resolved = self.imports.get(&file).into_iter().flatten().any(|import| {
+            import.local == Some(name.as_str())
+                && import.span.0 <= start
+                && import.span.1 == end
+                && import.symbol.is_some_and(|id| wanted.ids.contains(&id))
+        });
     }
 
     // Preserve separate observations for calls, references and other targets.

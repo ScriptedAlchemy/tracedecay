@@ -1122,6 +1122,78 @@ it('opens one pair of file actions for repeated evidence and guides across both 
   expect(readMap).toHaveBeenCalledOnce();
 });
 
+it.each([['keeps', 'one'], ['ends', 'two']] as const)('%s a pipe trace when a refresh answers with generation %s', async (outcome, generation) => {
+  const readMap = vi.fn(async () => projectMap([entry('guide.ts'), entry('tool.ts')]));
+  const answer = (id: string) => async ({ checkoutId, head }: GraphQuery): Promise<RepositoryGraph> => ({
+    checkoutId, head, generation: id, observedAt: 1, state: 'partial',
+    nodes: ['guide.ts', 'tool.ts'].map(path => ({ id: path, path, kind: 'file' })),
+    edges: [{ id: 'link', source: 'guide.ts', target: 'tool.ts', kind: 'imports', authority: 'module_resolved' }],
+    coverage: { filesIndexed: 2, filesListed: 2, truncated: false, unresolved: 0, limitations: [] },
+  });
+  const view = render(squad({ readMap, readGraph: answer('one') }));
+  const walk = await openWalk();
+  const ui = within(walk);
+  await waitForFootpath(walk, 'guide.ts');
+  chooseFootpath(walk, 'guide.ts');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(await ui.findByText('tool.ts · Code link'));
+  fireEvent.click(ui.getByRole('button', { name: 'Trace outgoing pipe guide.ts → tool.ts' }));
+  const tracing = () => ui.queryByText(/Static pipe trace · guide\.ts → tool\.ts/);
+  expect(tracing()).toBeTruthy();
+
+  let finish!: () => void;
+  const settled = new Promise<void>(resolve => { finish = resolve; });
+  view.rerender(squad({ readMap, readGraph: async query => {
+    await settled;
+    return answer(generation)(query);
+  } }));
+  // The walk claims nothing about the link until the new answer arrives.
+  await waitFor(() => expect(tracing()).toBeNull());
+  await act(async () => finish());
+  await ui.findByText('tool.ts · Code link');
+  expect(!!tracing()).toBe(outcome === 'keeps');
+  if (outcome === 'ends') return;
+  fireEvent.click(ui.getByRole('button', { name: 'Show all pipes' }));
+  expect(tracing()).toBeNull();
+});
+
+it.each([['keeps an open link', 'head'], ['closes a link', 'later']] as const)('%s while a refresh of commit %s is read', async (_, head) => {
+  const survey = projectMap([entry('guide.ts'), entry('tool.ts')]);
+  const readMap = vi.fn(async () => ({ ...survey }));
+  let answered = Promise.resolve();
+  const readGraph = vi.fn(async (query: GraphQuery): Promise<RepositoryGraph> => {
+    await answered;
+    return {
+      checkoutId: query.checkoutId, head: query.head, generation: 'one', observedAt: 1, state: 'partial',
+      nodes: ['guide.ts', 'tool.ts'].map(path => ({ id: path, path, kind: 'file' })),
+      edges: [{ id: 'link', source: 'guide.ts', target: 'tool.ts', kind: 'imports', authority: 'module_resolved' }],
+      coverage: { filesIndexed: 2, filesListed: 2, truncated: false, unresolved: 0, limitations: [] },
+    };
+  });
+  render(squad({ readMap, readGraph }));
+  const walk = await openWalk();
+  const ui = within(walk);
+  await waitForFootpath(walk, 'guide.ts');
+  chooseFootpath(walk, 'guide.ts');
+  walkTo(walk, 'ArrowUp');
+  const summary = await ui.findByText('tool.ts · Code link');
+  fireEvent.click(summary);
+  const pipe = ui.getByRole('button', { name: 'Trace outgoing pipe guide.ts → tool.ts' });
+
+  let finish!: () => void;
+  answered = new Promise<void>(resolve => { finish = resolve; });
+  const reads = readGraph.mock.calls.length;
+  if (head === 'later') readMap.mockImplementation(async () => ({ ...survey, head }));
+  fireEvent(document, new Event('visibilitychange'));
+  await waitFor(() => expect(readGraph.mock.calls.length).toBeGreaterThan(reads));
+  await waitFor(() => expect(pipe.isConnected).toBe(head === 'head'));
+  await act(async () => finish());
+  await ui.findByText('tool.ts · Code link');
+  if (head === 'later') return;
+  expect(pipe.isConnected).toBe(true);
+  expect(summary.closest('details')!.open).toBe(true);
+});
+
 it('walks to the right project among duplicate names and withdraws access when a gate disappears', async () => {
   const visit = vi.fn();
   const places = ['first', 'second'].map(id => ({ id, label: 'Team/Common', group: 'Team' }));
@@ -3716,13 +3788,16 @@ it('offers no way into a worktree from a project that only matches its branch an
   expect(card().queryByRole('button')).toBeNull();
 });
 
-it('walks from a landing into a linked worktree without leaving the spot, and back', async () => {
+it.each(['its survey', 'the host’s list'])('walks from a landing named by %s into a linked worktree without leaving the spot, and back', async source => {
+  const hosted = source !== 'its survey';
   const main = { name: 'main', worktree: 'app', checkoutId: 'project', current: true, primary: true,
     prunable: false, at: null, ahead: 0, behind: 0 };
   const topic = { ...main, current: false, primary: false, checkoutId: 'linked', worktree: 'lib', name: 'topic' };
-  const home = { ...projectMap([entry('one.ts')]), tips: [main, topic] };
-  const away: RepositorySurvey = { ...projectMap([entry('two.ts')]), checkoutId: 'linked', branch: 'topic',
-    tips: [{ ...topic, current: true }, { ...main, current: false }] };
+  const home = { ...projectMap([entry('one.ts')]), repository: 'repository', tips: hosted ? [main] : [main, topic] };
+  const away: RepositorySurvey = { ...projectMap([entry('two.ts')]), repository: 'repository', checkoutId: 'linked', branch: 'topic',
+    tips: [{ ...topic, current: true }, ...(hosted ? [] : [{ ...main, current: false }])] };
+  const readWorktrees = vi.fn<NonNullable<ProjectWork['readWorktrees']>>(async () => ({ state: 'listed', incomplete: false,
+    worktrees: [{ id: 'tree', name: 'lib', branch: 'topic', checkoutId: 'linked' }] }));
   const readHome = vi.fn(async () => home), readAway = vi.fn(async () => away);
   const leave = vi.fn(), enter = vi.fn();
   let answer: 'missing' | 'found' = 'missing';
@@ -3730,7 +3805,7 @@ it('walks from a landing into a linked worktree without leaving the spot, and ba
     answer === 'found' ? { state: 'found', enter } : { state: 'missing' });
   const model = { ...live, actors: [active] };
   const page = (visiting: boolean) => squad({ findWorktree, readMap: visiting ? readAway : readHome,
-    ...(visiting && { selectedRepository: 'tree', worktree: { id: 'tree', leave } }) }, model);
+    ...(hosted && { readWorktrees }), ...(visiting && { selectedRepository: 'tree', worktree: { id: 'tree', leave } }) }, model);
   const view = render(page(false));
   const walk = await openWalk();
   const ui = within(walk);
@@ -3753,6 +3828,8 @@ it('walks from a landing into a linked worktree without leaving the spot, and ba
   view.rerender(page(false));
   await ui.findByRole('option', { name: 'one.ts' });
   expect(walk.dataset.road).toBe(spot);
+  expect(await ui.findByText('Linked worktree · topic')).toBeTruthy();
+  expect(readWorktrees).toHaveBeenCalledTimes(hosted ? 1 : 0);
 });
 
 it('rejects a branch page from another revision without withdrawing the directory', async () => {

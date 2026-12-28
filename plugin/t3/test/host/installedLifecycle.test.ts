@@ -12,7 +12,7 @@ import * as Fiber from 'effect/Fiber';
 import * as Schema from 'effect/Schema';
 import { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
 import { readImpact } from '../../src/impact.ts';
-import { fixtureHost, serverImports } from '../fixtureHost.mjs';
+import { fixtureHost, serverImports, useTemporaryWorkerStages } from '../fixtureHost.mjs';
 import { installedTest } from '../installedRestart.mjs';
 
 const test = installedTest(import.meta.filename);
@@ -132,6 +132,7 @@ test('disable and reload during installed native indexing preserves durable know
     activation: Schema.String, worker: Schema.String, digest: Schema.String,
   }))(observations);
   const host = await fixtureHost(t, projectId, release, root);
+  if (!saved) await useTemporaryWorkerStages(host.cacheRoot);
   const scope = { environmentId: host.environmentId, projectId, threadId: 'lifecycle' };
   const stageParent = join(root, 'staging');
   const { workerStagingRootName } = await serverImports().load('plugins/FeatureWorkerStaging');

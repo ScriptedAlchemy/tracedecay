@@ -3,12 +3,18 @@
 set -eo pipefail
 ci="$HOME/ci-heavy"
 [[ -f $ci/xyops-heavy-ready ]] || { echo "GitHub heavy CI handoff is not configured" >&2; exit 2; }
-# The dedicated canary worker has no GitHub listener or simulator. It
-# uses its own local lock so the two Macs never serialize each other.
-if [[ -f $ci/canary-only ]]; then
-  [[ ${1:-} == /usr/bin/sudo && ${5:-} == /usr/local/libexec/xyops-mac-job &&
-     ${6:-} == tdmac ]] || { echo "Only TraceDecay canaries run here" >&2; exit 2; }
-  exec /usr/bin/lockf -k -t 7200 "$ci/xyops.lock" "$@"
+# Print the share of the usual duration that has passed, as xyOps expects it. bridge.py
+# supplies `data_expected`. This process becomes the job, so its ID lasts until the job ends.
+if [[ ${1:-} != --reserved && ${data_expected:-} =~ ^[1-9][0-9]*$ ]]; then
+  (
+    shown=0
+    while kill -0 $$ 2>/dev/null; do
+      percent=$((100 * SECONDS / data_expected))
+      ((percent <= 95)) || percent=95
+      if ((percent > shown)); then echo "$percent%"; shown=$percent; fi
+      sleep 1
+    done
+  ) &
 fi
 . "$ci/heavy.sh"
 

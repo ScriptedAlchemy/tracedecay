@@ -45,7 +45,7 @@ type Visit = { from: string; destination: string; qualifiedPageId: string; scope
 type Survey = typeof projectSurvey.output.Type;
 type PlacesPage = Extract<typeof projectPlaces.output.Type, { state: 'page' }>;
 type Graph = typeof projectGraph.output.Type;
-type ReadInput = Partial<{ directory: string; offset: number; locate: string; path: string; checkoutId: string; head: string; generation: string; paths: string[] }>;
+type ReadInput = Partial<{ directory: string; offset: number; locate: string; path: string; checkoutId: string; head: string; generation: string; paths: string[]; repository: string }>;
 type ReadValue = Partial<Pick<Survey, 'head' | 'total' | 'checkoutId' | 'partial' | 'entries'>> & { state?: string };
 type ReadResult = ({ ok: true; value: ReadValue; code?: never; reason?: never } |
   { ok: false; value?: never; code: string; retryable: boolean; reason?: string });
@@ -187,7 +187,7 @@ const firstFolder = (paths: string[]) => {
 // Streets keep permanent places hundreds of units inland, and a case walks there from the quay at walking speed.
 // Each case therefore opens the project it is about instead of walking on from the previous one.
 const cases = {
-  worktree: 'a surveyed worktree has a two-way landing independent of the current checkout’s imports',
+  worktree: 'a worktree with its own project opens through that project’s gate and keeps the current checkout’s streets',
   crossing: 'a walk crosses into another project on foot and opens it at its root',
   hall: 'a project hall returns to the folder gate and visits another project',
   refusal: 'a refused visit leaves the walker in place, and a reload keeps only each scope’s resident',
@@ -316,7 +316,6 @@ async function travel(t: TestContext, id: CaseId) {
   const { load } = serverImports();
   const projectStore = await load('orchestration-v2/ProjectStore');
   const calls: OperationCall[] = [];
-  let withheld: { projectId: string; released: Promise<void> } | undefined;
   const visits: Visit[] = [];
   const walks: { road: string | null; ms: number; guided?: boolean; jumped?: boolean }[] = [];
   const covered: { place: string; control: string | null; share: number; center: boolean; under: string }[] = [];
@@ -339,7 +338,6 @@ async function travel(t: TestContext, id: CaseId) {
         assert.deepEqual(plugin, identity);
         const call: OperationCall = { operationId, operationVersion, input: input as ReadInput, scope, ...(route && { route }) };
         calls.push(call);
-        if (operationId === 'project-map' && scope.projectId === withheld?.projectId) await withheld.released;
         try {
           call.result = await execute(runtime.invoke({
             ...binding, scope, operationId, operationVersion, input, requestId: 'tour-' + calls.length,
@@ -1226,41 +1224,22 @@ async function travel(t: TestContext, id: CaseId) {
           const landing = JSON.stringify(['checkout', checkout]);
           const address = JSON.stringify(['path', checkout, '']);
           const source = JSON.stringify(['path', current.checkoutId, 'main.ts']);
-          const card = street$.getByRole('region', { name: 'Checkout landing' });
-          const back = button('Walk back to worktree landing', street$);
-          const into = button('Walk into worktree · Grove', card);
           const refresh = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-
-          /** Leaves a gate and comes back with the arrow keys, without giving the walk focus first. */
-          const strideFrom = async (address: string) => {
-            await renderedGate({ address });
-            assert.ok(await street$.evaluate(node => node === document.activeElement), 'the walk keeps the keyboard');
-            for (const [key, reached] of [['ArrowDown', page.locator('.td-walk:not([data-zone="Gate"])')], ['ArrowUp', zone('Gate')]] as const) {
-              await page.keyboard.down(key);
-              try {
-                await reached.waitFor({ timeout: strideMs });
-              } finally {
-                await page.keyboard.up(key);
-              }
-            }
-            return renderedGate({ address });
+          const noLanding = async () => {
+            assert.ok((await roads()).every(road => road.value !== landing), 'the worktree is reached through its own project');
+            assert.equal(await button('Walk back to worktree landing', street$).count(), 0);
           };
 
-          // Both checkouts still share a commit. Until the other project's own survey arrives, that opens nothing.
+          // Both checkouts share a commit and a repository. T3 leaves the other one out of this project's worktrees.
           assert.equal(primary.head, other.head);
-          const { promise: released, resolve: admit } = Promise.withResolvers<void>();
-          withheld = { projectId: second.id, released };
-          try {
-            await walkTo(landing);
-            await card.getByText('Linked worktree · sprout', { exact: true }).waitFor();
-            // T3 may still offer the worktree itself, inside this project.
-            assert.equal(await into.count(), 0);
-            assert.ok(calls.every(call => call.operationId !== 'project-map' || call.scope.projectId !== second.id || !call.result));
-            await button('Return to square', street$).click();
-          } finally {
-            withheld = undefined;
-            admit();
-          }
+          assert.ok(current.repository);
+          await rs.waitFor(() => {
+            const call = calls.findLast(call => call.operationId === 'project-worktrees' &&
+              call.scope.projectId === origin.id && call.input.repository === current.repository && call.result?.ok);
+            assert.ok(call?.result?.ok, 'T3 lists the worktrees of the surveyed repository');
+            assert.deepEqual(call.result.value, { state: 'listed', incomplete: false, worktrees: [] });
+          }, { timeout: 30_000 });
+          await noLanding();
 
           // Withdraw the import before asking the other project for its own copy of the same street.
           await walkTo(source);
@@ -1282,46 +1261,23 @@ async function travel(t: TestContext, id: CaseId) {
           await walkTo(projectRoad(second));
           const since = calls.length;
           await button('Walk into Grove', gate).click();
-          await back.waitFor({ timeout: strideMs });
+          await page.waitForFunction(address => document.querySelector<HTMLElement>('.td-walk[data-zone="Gate"]')?.dataset.road === address,
+            address, { timeout: strideMs });
           const read = mapReads(since, second, 'project-map', '')[0]!;
           assert.equal(read.route, 'project-navigation');
           const survey = read.result.value;
+          assert.equal(survey.repository, current.repository);
           assert.deepEqual([survey.checkoutId, survey.head, survey.branch], [checkout, other.head, 'sprout']);
-          const entrance = await renderedGate({ address });
-          await back.tap();
-          await into.waitFor({ timeout: strideMs });
-          await card.getByText('Linked worktree · sprout', { exact: true }).waitFor();
-          const shore = await strideFrom(landing);
-          assert.notDeepEqual(shore.foundation, entrance.foundation);
-          await into.click();
-          await back.waitFor({ timeout: strideMs });
-          const entered = await strideFrom(address);
-          await back.click();
-          await into.waitFor({ timeout: strideMs });
-          const returned = await strideFrom(landing);
-          for (const pose of [shore, entered, returned]) {
-            assert.equal(pose.scene, entrance.scene);
-            assert.equal(pose.actor, entrance.actor);
-          }
-          assert.deepEqual(entered.foundation, entrance.foundation);
-          assert.deepEqual(returned.foundation, shore.foundation);
-          assert.equal(visits.length, 0);
-          assert.ok(calls.slice(since).some(call => call.operationId === 'project-graph' &&
-            call.scope.projectId === second.id && call.input.checkoutId === checkout && call.input.head === other.head));
-
-          // A branch rename changes only the linked landing's title. Neither checkout changes revision.
-          git(other.root, ['branch', '-m', 'bloom']);
-          await refresh();
-          await button('Return to square', street$).click();
-          const renamed = footpath.getByRole('option', { name: 'Linked worktree · bloom · grove', exact: true });
-          assert.equal(await renamed.getAttribute('value'), landing);
-          await walkTo(landing);
-          await card.getByText('Linked worktree · bloom', { exact: true }).waitFor();
-          assert.deepEqual((await renderedGate({ address: landing })).foundation, shore.foundation);
+          await renderedGate({ address });
+          await rs.waitFor(() => assert.ok(calls.slice(since).some(call => call.operationId === 'project-graph' &&
+            call.scope.projectId === second.id && call.input.checkoutId === checkout && call.input.head === other.head)), { timeout: 20_000 });
+          // Both surveys are on the map now, and neither moves the other's streets.
+          await noLanding();
           await button('Return to square', street$).click();
           await walkTo(source);
           await street$.getByText('No verified link in this view', { exact: true }).waitFor();
           assert.deepEqual((await renderedGate({ address: source })).foundation, before.foundation);
+          assert.equal(visits.length, 0);
           assert.equal(git(other.root, ['rev-parse', 'HEAD']), other.head);
           assert.equal(git(primary.root, ['rev-parse', 'HEAD']), head);
           return { surveyed: [origin, second], entered: [], withdrawn: { head, checkoutId: current.checkoutId } };

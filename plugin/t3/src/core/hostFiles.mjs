@@ -149,7 +149,13 @@ export const hostExclusions = Effect.fn('TraceDecay.hostCheckoutExclusions')(fun
 });
 
 /** The byte reader for one authorized invocation. */
-/** @type {Context.Reference<undefined | { root: string, read: (query: any) => Effect.Effect<any, Error> }>} */
+/**
+ * `left` says how much of T3's limits for one question remains. A host that can search has `search`, and
+ * `searched` keeps what it said during this question.
+ * @typedef {{ found: Map<string, Set<string>>, unsearched: Set<string>, failed: boolean }} Searched
+ * @type {Context.Reference<undefined | { root: string, read: (query: any) => Effect.Effect<any, Error>, left?: () => { reads: number, bytes: number },
+ *   search?: (terms: string[][]) => Effect.Effect<undefined | { found: Set<string>[], unsearched: string[] }, Error>, searched?: Searched }>}
+ */
 export const HostSources = Context.Reference('TraceDecay.HostSources', { defaultValue: () => undefined });
 export const hostReadRefused = () => Object.assign(new Error('T3 refused the checkout read'), { code: 'EACCES', hostRead: true });
 /**
@@ -160,7 +166,7 @@ export const submoduleSources = (host, base, root) => {
   if (!host || host.root !== base) return host;
   const prefix = relative(physicalPathSync(base), root).split(sep).join('/');
   if (!prefix || prefix === '..' || prefix.startsWith('../') || isAbsolute(prefix)) return host;
-  return { root, read: query => {
+  return { root, left: host.left, read: query => {
     const files = query.files.map(file => ({ ...file, path: prefix + '/' + file.path }));
     return files.some(({ path }) => path.length > 4096) ? Effect.fail(hostReadRefused()) : host.read({ ...query, files });
   } };
@@ -182,9 +188,9 @@ export function hostReader(write) {
     end: () => { ended = true; waiting?.end(); },
     /**
      * Lets `use` read evidence for `root` until it returns. T3 refuses a read after the reply.
-     * @type {(id: number, root: string, use: Effect.Effect<any, any>, checkoutGit?: number) => Effect.Effect<any, any>}
+     * @type {(id: number, root: string, use: Effect.Effect<any, any>, checkoutGit?: number, checkoutSearch?: number) => Effect.Effect<any, any>}
      */
-    during: (id, root, use, checkoutGit) => Effect.scoped(Effect.gen(function* () {
+    during: (id, root, use, checkoutGit, checkoutSearch) => Effect.scoped(Effect.gen(function* () {
       const scope = yield* Effect.scope, turn = Semaphore.makeUnsafe(1);
       let reads = 1024;
       const exchange = (kind, query, collect) => turn.withPermits(1)(Effect.suspend(() => {
@@ -247,11 +253,28 @@ export function hostReader(write) {
           return results;
         });
       };
+      /** The tracked files that can hold each term. Undefined when T3 could not search all of them. */
+      const search = terms => {
+        const found = terms.map(() => new Set()), unsearched = [];
+        return read('checkoutSearch', { terms }, read => {
+          const frame = read.checkoutSearch;
+          if (frame?.state === 'ready') return { value: { found, unsearched } };
+          if (frame?.state === 'unavailable') return { value: undefined };
+          const paths = frame?.unsearched ?? frame?.found?.map(row => row.path);
+          if (frame?.state !== undefined || !paths?.every(path => typeof path === 'string')) throw hostReadRefused();
+          if (frame.unsearched) for (const path of paths) unsearched.push(path);
+          else for (const { path, terms } of frame.found) for (const at of terms) {
+            if (!found[at]) throw hostReadRefused();
+            found[at].add(path);
+          }
+        }).pipe(Effect.map(reply => reply.value));
+      };
       const git = query => read('checkoutGit', query, page => page).pipe(
         Effect.orElseSucceed(() => ({ state: 'unavailable' })));
       return yield* use.pipe(
         Effect.provideService(HostFiles, { root, read: index, readExclusions: exclusions }),
-        Effect.provideService(HostSources, { root, read: bytes }),
+        Effect.provideService(HostSources, { root, read: bytes, left: () => ({ reads, bytes: byteBudget }),
+          ...(checkoutSearch === 1 && { search, searched: { found: new Map(), unsearched: new Set(), failed: false } }) }),
         Effect.provideService(HostGit, { root, read: checkoutGit === 1 ? git : null }),
       );
     })),

@@ -7,6 +7,7 @@ import * as Effect from 'effect/Effect';
 import { createReader } from '../../engine.mjs';
 import { hostCode, symbol } from '../hostCodeFixture.mjs';
 import { nativeAddon } from '../engineResources.mjs';
+import { withHostSearchNote } from '../hostSearchNote.ts';
 
 type Node = { id: string; name: string; path: string; startLine: number; identity?: unknown };
 type Source = { path: string };
@@ -33,7 +34,7 @@ test.skipIf(!process.env.T3_ROOT)('selected host and direct reader agree on chan
         }
         assert.equal(result.index.generation, local.index.generation);
         assert.deepEqual(result.index.changedPaths, local.index.changedPaths);
-        assert.deepEqual(result.coverage, local.coverage);
+        assert.deepEqual(result.coverage, withHostSearchNote(local.coverage));
         assert.deepEqual(result.sourceDigests, local.sourceDigests);
         // T3's result has no field for the logical identity that the engine adds.
         assert.deepEqual(result.nodes, local.nodes.map(({ identity: _identity, ...node }: Node) => node));

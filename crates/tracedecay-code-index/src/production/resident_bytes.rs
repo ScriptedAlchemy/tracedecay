@@ -298,6 +298,12 @@ pub(super) fn typescript_type_heap_bytes(row: &CodeIndexTypeScriptTypeRowV1) -> 
         TypeScriptTypeRowV1::ReceiverCall { receiver, .. } => match receiver {
             TypeScriptReceiverV1::Named { name, .. }
             | TypeScriptReceiverV1::AwaitedFactory { name } => name.capacity(),
+            TypeScriptReceiverV1::ModuleExport {
+                module_specifier,
+                imported_name,
+            } => module_specifier
+                .capacity()
+                .saturating_add(imported_name.capacity()),
         },
     };
     row.occurrence.as_str().len().saturating_add(row_bytes)

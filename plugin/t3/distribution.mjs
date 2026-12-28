@@ -193,7 +193,9 @@ export function workerResources(release) {
   const resources = release.projectWorkers.flatMap(worker => worker.resources ?? []);
   const engine = resources.find(resource => resource.localId === 'engine');
   const addon = resources.find(resource => resource.localId === 'addon');
-  if (resources.length !== 2 || engine?.kind !== 'node-worker' || engine.protocol !== 'query-v3'
+  // A published release keeps the protocol it was built with. An upgrade starts from it.
+  const protocols = release.releaseId === identity.releaseId ? ['query-v3'] : ['query-v1', 'query-v2', 'query-v3'];
+  if (resources.length !== 2 || engine?.kind !== 'node-worker' || !protocols.includes(engine.protocol)
     || engine.path !== 'engine.mjs' || addon?.kind !== 'data' || addon.path !== 'engine.node.gz')
     throw new Error('Expected the query-v3 engine and its compressed addon.');
   if (!addon.gzip) throw new Error('The expanded addon size and SHA-256 pin are required.');

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use napi::Result;
 use napi::bindgen_prelude::Uint32Array;
 use napi_derive::napi;
+use tracedecay_code_index::ImportNamespaceV1;
 use tracedecay_code_index::chunks::{CodeIndexImportEvidenceV1, CodeIndexUnresolvedReferenceV1};
 use tracedecay_code_index::extract::{SyntaxRead, syntax_rows};
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
@@ -266,7 +267,20 @@ pub(crate) fn imports<'a>(
             statement: prepared
                 .get(&row.logical_path)
                 .filter(|_| checked)
-                .and_then(|file| file.import_statement(row.span)),
+                .and_then(|file| {
+                    // A module load inside a function has no top-level statement.
+                    // An unbound import already spans the entire expression.
+                    file.import_statement(row.span).or_else(|| {
+                        (row.namespace == ImportNamespaceV1::SideEffect
+                            && file.file.language.as_ref().is_some_and(|language| {
+                                matches!(
+                                    language.as_str(),
+                                    "typescript" | "tsx" | "javascript" | "astro" | "svelte"
+                                )
+                            }))
+                        .then_some(row.span)
+                    })
+                }),
             target_path: target.as_ref().and_then(|target| target.path),
             target_symbol: target.and_then(|target| target.symbol),
         })

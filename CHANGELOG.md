@@ -5,6 +5,101 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.158](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.157...v1.0.0-beta.158) (2026-12-28)
+
+
+### Features
+
+* **ci:** show progress and time remaining for xyOps jobs ([#5959](https://github.com/ScriptedAlchemy/tracedecay/issues/5959)) ([d0e296a](https://github.com/ScriptedAlchemy/tracedecay/commit/d0e296a1af0e3bfe7740e666d215374bb702dbe6))
+* **t3:** find the users of a declaration in the first answer on large checkouts ([4c4decd](https://github.com/ScriptedAlchemy/tracedecay/commit/4c4decd832aa59bef6852e76fdce9466d01ca870))
+
+
+### Bug Fixes
+
+* **ci:** keep the Electron download between Mac jobs ([1b209fc](https://github.com/ScriptedAlchemy/tracedecay/commit/1b209fc6d7ab5f926ebe13e62ce755e0bf23fde1))
+* **ci:** let Node trust the macOS keychain in Mac jobs ([20fd376](https://github.com/ScriptedAlchemy/tracedecay/commit/20fd37630fac75c467ce388a0e37b0b1e15e1a6f))
+* **ci:** make Mac jobs stop cleanly and download Electron on K3 ([c5f3d54](https://github.com/ScriptedAlchemy/tracedecay/commit/c5f3d5430c9cf34f986394f5f3d9b3d4756da8fb))
+* **ci:** print reader measurements in the xyOps Linux job log ([884bde6](https://github.com/ScriptedAlchemy/tracedecay/commit/884bde63c1850fd3c588a710db7a702e7a20418e))
+* **ci:** stop a cancelled Mac job's test processes ([0ba2216](https://github.com/ScriptedAlchemy/tracedecay/commit/0ba22164c28467d0d01678a6b16bd986a86f88ca))
+* **code-index:** follow literal dynamic imports in TypeScript ([bf118c4](https://github.com/ScriptedAlchemy/tracedecay/commit/bf118c4aae0d5150fdcfcc236438ec665fb5d1bd))
+* **code-index:** follow literal dynamic imports in TypeScript ([b12972a](https://github.com/ScriptedAlchemy/tracedecay/commit/b12972a8e1c439cfade33bc68e9f998be50f27fd))
+* **code-index:** keep one import per source site in test hooks ([34d5337](https://github.com/ScriptedAlchemy/tracedecay/commit/34d5337be0432af51c379e858d7df68be219f236))
+* **code-index:** limit shorthand shadowing to test callbacks ([b6bc0f0](https://github.com/ScriptedAlchemy/tracedecay/commit/b6bc0f02636fbf0bbd68544b2e49df36c1184067))
+* **code-index:** resolve test-local CommonJS calls by scope ([972391a](https://github.com/ScriptedAlchemy/tracedecay/commit/972391a07d1303750d40e9eb4219472ae4712649))
+* **code-index:** resolve test-local CommonJS calls by scope ([556a555](https://github.com/ScriptedAlchemy/tracedecay/commit/556a555e4da45fe8b4161adea321ef37542103a0))
+* **release:** stop missing T3 companion releases ([944816a](https://github.com/ScriptedAlchemy/tracedecay/commit/944816a90e4dcdfcf5ccd17ff93075c62bbfe404))
+* **t3:** bundle one copy of Effect in the worker ([c0ebb20](https://github.com/ScriptedAlchemy/tracedecay/commit/c0ebb204d91b9e70262a7a21c137678354545b06))
+* **t3:** choose config files in a fixed order ([d2a813b](https://github.com/ScriptedAlchemy/tracedecay/commit/d2a813bd0ba74d2182535081d4bc659a0237bd49))
+* **t3:** publish T3 companions again, and follow dynamic imports and test-local requires ([3500579](https://github.com/ScriptedAlchemy/tracedecay/commit/3500579c30b6869d41245851e6a4a1424610f474))
+
+## [1.0.0-beta.157](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.156...v1.0.0-beta.157) (2026-12-28)
+
+
+### Features
+
+* **t3:** broker hosted checkout source reads ([c29efe4](https://github.com/ScriptedAlchemy/tracedecay/commit/c29efe4af90b9e8f8b667b40d1579f2b32db5684))
+* **t3:** expose project summary settings in plugin screens ([6a6aab9](https://github.com/ScriptedAlchemy/tracedecay/commit/6a6aab9d12d173a5aa7b6c47e1a0771aad677a41))
+
+
+### Bug Fixes
+
+* **bramblewick:** keep a pipe trace when a refresh changes nothing ([b6e5067](https://github.com/ScriptedAlchemy/tracedecay/commit/b6e5067b3abf26f491eecaa8fd54fa20c368af08))
+* **bramblewick:** keep links and pipe traces open through a refresh and make a full Mac run pass ([3865379](https://github.com/ScriptedAlchemy/tracedecay/commit/38653792f492a7b1ca763f3079b9cb8c7ec347f0))
+* **bramblewick:** keep links open while the same question is read again ([96b831e](https://github.com/ScriptedAlchemy/tracedecay/commit/96b831efd71a1872c3fef721d0ea57327fe6b9e4))
+* **ci:** admit waiting jobs in order and sooner on a quiet machine ([f81ba40](https://github.com/ScriptedAlchemy/tracedecay/commit/f81ba407c93cbd074877dfe7889e1947a1869a5f))
+* **ci:** cancel the Mac checks of a closed pull request ([#5939](https://github.com/ScriptedAlchemy/tracedecay/issues/5939)) ([9733655](https://github.com/ScriptedAlchemy/tracedecay/commit/9733655785f8af520866b67e93029e59097e0c82))
+* **ci:** count waiting for a CPU fully when admitting Linux jobs ([#5938](https://github.com/ScriptedAlchemy/tracedecay/issues/5938)) ([081b4ab](https://github.com/ScriptedAlchemy/tracedecay/commit/081b4abb0a70ef3b63ce95628d1c62b9a38c80d6))
+* **ci:** keep a fleet job when an old workspace cannot be evicted ([923dd1e](https://github.com/ScriptedAlchemy/tracedecay/commit/923dd1e18faebe080558869d20f450bce2ee46ea))
+* **ci:** keep a Mac job result when its folder cannot be deleted ([7fa5e56](https://github.com/ScriptedAlchemy/tracedecay/commit/7fa5e564f03daf9f0a1fceac8a1746815eda5474))
+* **ci:** keep a Mac job's result when its folder cannot be deleted ([db86011](https://github.com/ScriptedAlchemy/tracedecay/commit/db86011df9dd873d1e0662b1972f7a7dc43d211c))
+* **ci:** keep Bazel from holding the engine lock after a cancelled job ([#5931](https://github.com/ScriptedAlchemy/tracedecay/issues/5931)) ([4adf2af](https://github.com/ScriptedAlchemy/tracedecay/commit/4adf2af815290c8bbaacb4e4f0f2f44e977dce1e))
+* **ci:** leave Linux tests a core each ([#5946](https://github.com/ScriptedAlchemy/tracedecay/issues/5946)) ([ad13c7f](https://github.com/ScriptedAlchemy/tracedecay/commit/ad13c7f76f503a2ce1447bba1c1d0c01a02c8c75))
+* **ci:** let Bazel download crates through the proxy on K3XJYYYX7H ([#5935](https://github.com/ScriptedAlchemy/tracedecay/issues/5935)) ([0e9fa49](https://github.com/ScriptedAlchemy/tracedecay/commit/0e9fa4930ccb5b5a2c2b4262a6c374c481fce858))
+* **ci:** make pnpm use the shared store on fleet workers ([538a298](https://github.com/ScriptedAlchemy/tracedecay/commit/538a298cb569272715c042a7dd33fe36581d3ce1))
+* **pi:** name the signal or code of a silent command ([#5923](https://github.com/ScriptedAlchemy/tracedecay/issues/5923)) ([bbf93f2](https://github.com/ScriptedAlchemy/tracedecay/commit/bbf93f25d211d1249d4b4827d6784a5630db9128))
+* **sdk:** regenerate standalone project code declarations ([f08b691](https://github.com/ScriptedAlchemy/tracedecay/commit/f08b691b974ea89bf7dbefe1b3b7a1c6774cd4a6))
+* **t3:** align project memory watches with the shared host SDK ([6304920](https://github.com/ScriptedAlchemy/tracedecay/commit/63049202fc5502a5f59b77717f270793153437ed))
+* **t3:** combine scoped checkpoints with hosted Git comparisons ([8e26cda](https://github.com/ScriptedAlchemy/tracedecay/commit/8e26cda277c1737a7aaf8307d801007db80c8d0f))
+* **t3:** compare exact bytes when status omits a path ([c3d7c9f](https://github.com/ScriptedAlchemy/tracedecay/commit/c3d7c9f2b005d309f91a49f8238f6ad09df0deeb))
+* **t3:** continue past unreadable project records ([b3e37a8](https://github.com/ScriptedAlchemy/tracedecay/commit/b3e37a891e893b0ec0a4a890d9a928d38385d0c4))
+* **t3:** enforce exact collection record shapes ([da72cd7](https://github.com/ScriptedAlchemy/tracedecay/commit/da72cd716a3abf9cf29204004c413fb20d074cb1))
+* **t3:** find workspace imports in small checkouts and repair release tests ([dd9f6c2](https://github.com/ScriptedAlchemy/tracedecay/commit/dd9f6c2ebad7a49c5b1988a008b5304af5202adb))
+* **t3:** follow the Bramblewick panel document in pop-outs ([a720109](https://github.com/ScriptedAlchemy/tracedecay/commit/a7201097fac6ba4710dd423f51bd1d9dca3424db))
+* **t3:** follow the Bramblewick panel document in pop-outs ([#5896](https://github.com/ScriptedAlchemy/tracedecay/issues/5896)) ([20f0e90](https://github.com/ScriptedAlchemy/tracedecay/commit/20f0e90d16928b64371cd057f49c3d0a66daab0c))
+* **t3:** import the feedback record schema helper ([e10954a](https://github.com/ScriptedAlchemy/tracedecay/commit/e10954a866bec7d6beb363a05226b017971b3e85))
+* **t3:** keep host compaction evidence after the base update ([e6c6c4d](https://github.com/ScriptedAlchemy/tracedecay/commit/e6c6c4d193a2dffffc5fc08ef36a437ae18a1a1e))
+* **t3:** keep the SDK export test off the shared disk ([ed257aa](https://github.com/ScriptedAlchemy/tracedecay/commit/ed257aa1d2dc7fc5641d7ca3b55f3634720a229f))
+* **t3:** keep words T3 sent when a question hits its read limit ([993c01c](https://github.com/ScriptedAlchemy/tracedecay/commit/993c01c0f113582a3f968c5d9960a7eb8c22d30c))
+* **t3:** list every authorized thread repository ([cd563b5](https://github.com/ScriptedAlchemy/tracedecay/commit/cd563b54aeb0f031bd4001edd01849cfffa8a56c))
+* **t3:** list every authorized thread repository ([#5888](https://github.com/ScriptedAlchemy/tracedecay/issues/5888)) ([64d8b31](https://github.com/ScriptedAlchemy/tracedecay/commit/64d8b31a927934b2a875856e245d2b2792a36416))
+* **t3:** list worktrees with Git older than 2.36 ([591dad0](https://github.com/ScriptedAlchemy/tracedecay/commit/591dad008930248986e80828eec4e5e015df0912))
+* **t3:** name the nested subagent that asked for approval ([#5877](https://github.com/ScriptedAlchemy/tracedecay/issues/5877)) ([dc159e7](https://github.com/ScriptedAlchemy/tracedecay/commit/dc159e7df19fcfac2c546fbd976c11ac0bca21dc))
+* **t3:** open submodule code and report deleted files in T3 ([#5924](https://github.com/ScriptedAlchemy/tracedecay/issues/5924)) ([99b7b40](https://github.com/ScriptedAlchemy/tracedecay/commit/99b7b404f361a4b5f5f078c1536b3fece364cbbf))
+* **t3:** pin the compaction SDK revision ([2a42130](https://github.com/ScriptedAlchemy/tracedecay/commit/2a42130f9b47ebd836e40cc7cb2bf44d4560ffa7))
+* **t3:** preserve submodule scope during host exclusion checks ([0e8fc46](https://github.com/ScriptedAlchemy/tracedecay/commit/0e8fc46dfa6f6a838ee813fc10d827b5b1e2d4e0))
+* **t3:** read latest compaction status from the host ([7974bc3](https://github.com/ScriptedAlchemy/tracedecay/commit/7974bc35d8130d679fc08a115996eba2d66b5826))
+* **t3:** read the pinned schema without downloading all of T3 ([27192f3](https://github.com/ScriptedAlchemy/tracedecay/commit/27192f3f2f652027e77991055027459ccccf7bc0))
+* **t3:** refresh project memory across conversations ([8c857a0](https://github.com/ScriptedAlchemy/tracedecay/commit/8c857a00a517de6fe0edce25d4a2b397463c9f2b))
+* **t3:** reject addons without checkout byte inputs ([cbda002](https://github.com/ScriptedAlchemy/tracedecay/commit/cbda002d31ff9f86321a436213db093477460ae9))
+* **t3:** require typed task admission for summaries and reviews ([8a882b6](https://github.com/ScriptedAlchemy/tracedecay/commit/8a882b6f6d512a04bc66a79c26bd199d8a121b66))
+* **t3:** resolve workspace imports in small checkouts ([8d350b1](https://github.com/ScriptedAlchemy/tracedecay/commit/8d350b1d92d5d056ac0034cbf96c939a8ab5e7ab))
+* **t3:** retain exact JSON query fields ([49aeae4](https://github.com/ScriptedAlchemy/tracedecay/commit/49aeae45bb176b2bfe11cb2519e6da13ce562463))
+* **t3:** scope file checkpoint evidence to the host ([f41c8ca](https://github.com/ScriptedAlchemy/tracedecay/commit/f41c8ca508ecd22ee13d294606fe1cc3ef130064))
+* **t3:** serialize project summaries through the host queue ([6db77a4](https://github.com/ScriptedAlchemy/tracedecay/commit/6db77a4ba16e87c735904285c8ff6c5932687e84))
+* **t3:** share companion checks with the feature installer ([194f319](https://github.com/ScriptedAlchemy/tracedecay/commit/194f319fc2289fb0d7fb8268e263fe9e7776c37d))
+* **t3:** share hosted checkout reads with exclusion checks ([28960f1](https://github.com/ScriptedAlchemy/tracedecay/commit/28960f1d6aa48991284b9bc5f380fc3a2008c0c3))
+* **t3:** show a project's linked worktrees on the map again ([#5941](https://github.com/ScriptedAlchemy/tracedecay/issues/5941)) ([54bbf6d](https://github.com/ScriptedAlchemy/tracedecay/commit/54bbf6d073b6ef212a2308d191e99441223dfe0c))
+* **t3:** survey submodules that T3 has no Git evidence for ([abc91a3](https://github.com/ScriptedAlchemy/tracedecay/commit/abc91a37b050f764689ac6b6998292563602400f))
+* **t3:** type project summary plans and command errors ([e48c952](https://github.com/ScriptedAlchemy/tracedecay/commit/e48c95279e8fd164ccfbc6d73ac0441414d6968a))
+* **t3:** use host checkout exclusions for membership ([e0fb14f](https://github.com/ScriptedAlchemy/tracedecay/commit/e0fb14f4ce1fb5ea48123dfe81fa3fb81d9b9aa2))
+* **t3:** use host colors for Bramblewick controls ([961a1e0](https://github.com/ScriptedAlchemy/tracedecay/commit/961a1e0cf00c0c5b4fb9d644c56079f55d233cdb))
+* **t3:** use scoped Git evidence for hosted surveys and changes ([2adcb8d](https://github.com/ScriptedAlchemy/tracedecay/commit/2adcb8d89ea0e5629a3e9ca3d8133f50d30eac77))
+* **t3:** use the pinned dispatch admission service for queued work ([9c050b5](https://github.com/ScriptedAlchemy/tracedecay/commit/9c050b5a60c72291ddff4fe6eb87c769ef34bb4c))
+* **t3:** use the shared project code contracts ([2db9bab](https://github.com/ScriptedAlchemy/tracedecay/commit/2db9bab939736a91a877420a6d0fc0b2848cde3c))
+* **xyops:** keep branch separators out of Linux step log paths ([711d5bc](https://github.com/ScriptedAlchemy/tracedecay/commit/711d5bcf37ab6dfed0cc610bf81ce0f59e46e903))
+* **xyops:** keep package test installs off the shared disk ([af6fbd7](https://github.com/ScriptedAlchemy/tracedecay/commit/af6fbd78223a20db23f0c39d7db7310ec9603c7e))
+* **xyops:** keep package test installs off the shared disk ([#5913](https://github.com/ScriptedAlchemy/tracedecay/issues/5913)) ([bc40af7](https://github.com/ScriptedAlchemy/tracedecay/commit/bc40af72945d7982e830e0c20c700f8027277744))
+
 ## [1.0.0-beta.156](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.155...v1.0.0-beta.156) (2026-12-28)
 
 

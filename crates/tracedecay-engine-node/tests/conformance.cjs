@@ -1067,6 +1067,49 @@ test('partial extraction paths survive reuse and clear after a repair', async t 
   assert.deepEqual(repaired.partialPaths, []);
 });
 
+test('a file that did not parse lists only the uses that the answer does not show', async t => {
+  const engine = new CodeEngine('fixture.partial-account', 'workspace');
+  t.after(() => engine.close());
+  const files = [
+    { path: 'a.ts', source: [
+      'export function other(x: number) { return x; }',
+      'export function used(x: number) { return other(x); }',
+    ].join('\n') },
+    { path: 'b.ts', source: [
+      "import { used } from './a';",
+      "export function f(o: any) { return used(1) + o.used(2) + 'used'.length; }",
+      'export function g(h: any) { return h(used); }',
+      'export const bad = used used(;',
+    ].join('\n') },
+    { path: 'c.ts', source: [
+      "import { used } from './d';",
+      'export function h() { return used(); }',
+      'export const bad = ;',
+    ].join('\n') },
+    { path: 'd.ts', source: 'export function used() {}' },
+    { path: 'e.ts', source: [
+      "import { other as used } from './a';",
+      'export function i() { return used(1); }',
+      'export const bad = ;',
+    ].join('\n') },
+  ];
+  assert.deepEqual((await engine.index(files)).partialPaths, ['b.ts', 'c.ts', 'e.ts']);
+  const open = async (operation, depth, name) => {
+    const { places } = await engine.account(operation, depth, files, tmpdir(), [], 'a.ts', name);
+    assert.ok(places.every(({ form }) => form === 'in code that did not parse'));
+    return places.map(({ path, line, name }) => `${path}:${line} ${name}`);
+  };
+  // The member and the string stay beside the call. The import of c.ts leads elsewhere.
+  const listed = ['b.ts:2 used', 'b.ts:2 used', 'b.ts:4 used', 'b.ts:4 used', 'c.ts:1 used', 'c.ts:2 used'];
+  assert.deepEqual(await open('references', 1, 'used'), [...listed, 'e.ts:1 used', 'e.ts:2 used']);
+  // A function that is handed on is no call.
+  assert.deepEqual(await open('callers', 1, 'used'),
+    [...listed.toSpliced(2, 0, 'b.ts:3 used'), 'e.ts:1 used', 'e.ts:2 used']);
+  // Here `used` calls `other`, which the answer shows. The renamed import stays.
+  assert.deepEqual((await open('callers', 2, 'other')).filter(place => /^e.*(other|used)$/.test(place)),
+    ['e.ts:1 other', 'e.ts:1 used']);
+});
+
 // The full engine includes Lua, which the core code-index test profile deliberately omits.
 test('Lua local functions publish calls on their enclosing function without binding shadows', async t => {
   const engine = new CodeEngine('fixture.lua', 'fixture.local');

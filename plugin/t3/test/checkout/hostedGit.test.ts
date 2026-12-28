@@ -155,6 +155,11 @@ test('scoped surveys and change comparisons consume T3 evidence without worker G
   assert.equal(thread.entries.find((entry: { path: string }) => entry.path === 'conflict.txt').changed, 1);
   assert.equal(thread.entries.find((entry: { path: string }) => entry.path === 'untracked.txt').changed, 1);
   assert.ok(thread.tips.every((entry: { worktree: string | null }) => entry.worktree === null));
+  // T3 names the sibling and binds the read to it. The answer says that both share one repository.
+  const beside = await query({ member: { environmentId: survey.environmentId } }, { repositoryRoot: sibling }, 1, sibling);
+  assert.equal(beside.checkout.repository, thread.repository);
+  assert.equal(beside.checkout.linked, true);
+  assert.notEqual(beside.checkoutId, thread.checkoutId);
   association = { repositoryId: 'registered' };
   const project = await query({ survey }, { repositoryRoot: root });
   assert.deepEqual(project.tips, thread.tips);

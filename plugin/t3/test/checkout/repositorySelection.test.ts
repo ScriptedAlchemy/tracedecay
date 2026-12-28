@@ -13,6 +13,7 @@ import { traceDecayRelease } from '../../src/release.ts';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { createReader } from '../../engine.mjs';
+import { addressWorktrees } from '../../src/projectWorktrees.ts';
 import { createRepositorySelection, repositoryLabels } from '../../src/repositorySelection.ts';
 import { projectGraph, projectPlaces, projectSurvey, threadGraph, threadPlaces, threadSurvey } from '../../src/schema.ts';
 import { featurePlugin } from '../../src/server.ts';
@@ -29,7 +30,8 @@ type Provide = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, 
 type Reply = {
   members: { path?: string }[]; partial: boolean;
   tips: { name: string; checkoutId: string }[]; incomplete?: boolean; pullRequests: { id: string }[];
-  source?: string; head: string; branch: string; checkoutId: string; state: string;
+  source?: string; head: string; branch: string; checkoutId: string; repository?: string; state: string;
+  worktrees: { id: string; name: string; checkoutId?: string }[];
   entries: { path: string }[]; hits: { path: string; name: string }[]; nodes: { path: string }[];
   repositories: { id: string; name: string }[];
 };
@@ -709,6 +711,14 @@ test('a project reads the streets of a linked worktree only through its opaque I
   assert.deepEqual([map.branch, map.checkoutId], ['topic', tipOf(home, 'topic')?.checkoutId]);
   assert.deepEqual(map.entries.map(row => row.path), ['app.ts', 'extra.ts']);
   assert.ok(!JSON.stringify([map, await invoke('project-worktrees', {})]).includes(temp));
+  // The list gives a worktree the address of its own survey, and only beside its own repository.
+  assert.match(home.repository!, /^[a-f0-9]{64}$/);
+  assert.equal(map.repository, home.repository);
+  const beside = await invoke('project-worktrees', { repository: home.repository });
+  assert.deepEqual(beside, { state: 'listed', incomplete: false,
+    worktrees: [{ id, name: 'topic', branch: 'topic', checkoutId: map.checkoutId }] });
+  assert.ok(!JSON.stringify([home, beside]).includes(temp));
+  assert.deepEqual(await invoke('project-worktrees', { repository: digest(['another']) }), { state: 'listed', incomplete: false, worktrees: [] });
   const address = { checkoutId: map.checkoutId, head: map.head, worktree: id };
   assert.equal((await invoke('project-places', { ...address, search: 'extra' })).hits[0]?.path, 'extra.ts');
   assert.equal((await invoke('project-graph', { ...address, paths: ['extra.ts'] })).state, 'partial');
@@ -733,6 +743,58 @@ test('a project reads the streets of a linked worktree only through its opaque I
   assert.deepEqual(await older('project-worktrees', {}), { state: 'unsupported' });
   assert.deepEqual(await older('open-pull-requests', {}), { state: 'unsupported' });
   await assert.rejects(older('project-map', { ...root, worktree: id }), unavailable);
+});
+
+test('a project with a hundred worktrees reads twelve addresses, four at a time', async () => {
+  const own = digest(['own']), foreign = digest(['foreign']);
+  const row = (name: string, repositoryId = 'own', branchUnknown?: true) =>
+    ({ id: treeId(name), repositoryId, name, branch: name, head: null, ...(branchUnknown && { branchUnknown }) });
+  const reads: string[] = [];
+  let running = 0, most = 0;
+  const list = (rows: ReturnType<typeof row>[], answer: (name: string) => Effect.Effect<Json, FeatureServiceError>) => {
+    reads.length = 0;
+    const names = new Map(rows.map(({ id, name }) => [id, name]));
+    return projectReads({
+      scope: project,
+      readProjectWorktrees: Effect.succeed({ worktrees: rows, truncated: false, partial: false, observedAt: '' }),
+      queryProjectWorktree: (_worker: string, _resource: string, input: Json, id: string) => Effect.gen(function* () {
+        assert.deepEqual(input, { member: { environmentId: project.environmentId } });
+        const name = names.get(id)!;
+        reads.push(name);
+        most = Math.max(most, ++running);
+        yield* Effect.sleep('1 millis');
+        return yield* answer(name);
+      }).pipe(Effect.ensuring(Effect.sync(() => { running--; }))),
+    }).then(invoke => invoke('project-worktrees', { repository: own }));
+  };
+  const identity = (name: string, repository = own) => Effect.succeed({ checkoutId: digest(['at', name]), key: '',
+    checkout: { id: digest(['git', name]), repository, linked: true } });
+  const refused = Effect.fail(new FeatureServiceError({ reason: 'unavailable' }));
+
+  const many = Array.from({ length: 120 }, (_, i) => row('tree-' + i));
+  const nested = Array.from({ length: 30 }, (_, i) => row('nested-' + i, 'nested'));
+  const full = await list([...nested, ...many], name => identity(name, name.startsWith('nested') ? foreign : own));
+  assert.equal(full.incomplete, false);
+  assert.deepEqual(full.worktrees.map(tree => tree.name), many.map(tree => tree.name), 'Every worktree is listed, so none looks withdrawn');
+  const addressed = full.worktrees.filter(tree => tree.checkoutId);
+  // Reads that were under way when the twelfth address arrived still count.
+  assert.ok(addressed.length >= 12 && addressed.length <= 15, String(addressed.length));
+  assert.equal(addressed[0]!.checkoutId, digest(['at', 'tree-0']));
+  assert.equal(most, 4);
+  assert.ok(reads.filter(name => name.startsWith('nested')).length <= 4, 'One answer settles a whole repository');
+
+  // A worktree that does not answer stays listed without an address. One without a known branch is not asked.
+  const holes = await list([row('gone'), row('here'), row('vague', 'own', true)], name => name === 'gone' ? refused : identity(name));
+  assert.deepEqual(holes.worktrees.map(tree => [tree.name, !!tree.checkoutId]), [['gone', false], ['here', true], ['vague', false]]);
+  assert.deepEqual(reads, ['gone', 'here']);
+  // When none answers, their repository is unknown. That is not an empty list.
+  assert.deepEqual(await list(many, () => refused), { state: 'listed', incomplete: true, worktrees: [] });
+  assert.ok(reads.length <= 24, String(reads.length));
+  assert.deepEqual(await list([], () => refused), { state: 'listed', incomplete: false, worktrees: [] });
+  // A worker that never answers costs its own address and no other.
+  const stuck = await Effect.runPromise(addressWorktrees([row('slow'), row('quick')], own, 50, id =>
+    id === treeId('quick') ? identity('quick') : Effect.never));
+  assert.deepEqual(stuck.worktrees.map(tree => [tree.name, !!tree.checkoutId]), [['slow', false], ['quick', true]]);
 });
 
 test('the project list and a thread link give one pull request one identity', async () => {

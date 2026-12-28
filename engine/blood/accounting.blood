@@ -38,7 +38,13 @@ pub struct Mention {
 priv enum Explanation { Open, Module, Relation, Binding, Syntax }
 
 priv fn explain(m: Mention, calls: bool) -> Option<Explanation> {
-    if m.role > 8 { return .None }
+    if m.role > 9 { return .None }
+    // Broken files have no trustworthy syntax or local binding information.
+    if m.role == 9 {
+        if m.related_call || (!calls && m.related_use) { return .Some(.Relation) }
+        if m.resolved && (calls || !m.home) { return .Some(.Binding) }
+        return .Some(.Open)
+    }
     if m.module_path { return .Some(.Module) }
     if m.role == 0 || m.renamed { return .Some(.Open) }
     // A reference to the target as a value does not prove it was called.
@@ -114,7 +120,7 @@ pub fn open_places(batch: [Mention], text: [u8], mode: AccountBatch,
         if m.start > text.len() { return false }
         let .Some(reason) = explain(m, mode.calls) else { return false }
         if reason != .Open { continue }
-        retain_place(mut sites, totals[0].to_u64(), OpenSite { start: m.start, name: m.name, line: 0, parsed: m.role != 0 })
+        retain_place(mut sites, totals[0].to_u64(), OpenSite { start: m.start, name: m.name, line: 0, parsed: m.role != 0 && m.role != 9 })
         if totals[0] < 20 { totals[0] += 1 }
         else if totals[1] < std.u32.MAX { totals[1] += 1 }
     }
@@ -179,5 +185,11 @@ test "a use cannot explain a missing call and a renamed import stays visible" {
     assert explain(m, false) == .Some(.Open)
     assert explain(m, true) == .Some(.Binding)
     m.role = 9
+    m.unrelated = true
+    assert explain(m, false) == .Some(.Open)
+    assert explain(m, true) == .Some(.Binding)
+    m.resolved = false
+    assert explain(m, true) == .Some(.Open)
+    m.role = 10
     assert explain(m, true) is .None
 }

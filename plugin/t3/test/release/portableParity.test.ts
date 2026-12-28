@@ -8,6 +8,7 @@ import { test } from '@rstest/core';
 import { AuthOrchestrationReadScope } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
 import { checkCallRemoval, writeCallGraph } from '../callRemoval.ts';
+import { withHostSearchNote } from '../hostSearchNote.ts';
 import { mcpSession } from '../surfaceOverheadProbe.mjs';
 import { currentFixtureHost } from '../fixtureHost.mjs';
 import { cancelParity } from '../portableParityCancellation.mjs';
@@ -164,7 +165,7 @@ test.skipIf(!process.env.T3_ROOT)('isolated standalone and selected host agree o
     });
     const graph = Effect.fn('assertGraphParity')(function* (label: string, bytes: string, options?: ComparisonOptions) {
       const { hosted, local } = yield* codePair(label, affected, options);
-      assert.deepEqual(affectedEvidence(local), affectedEvidence(hosted));
+      assert.deepEqual(affectedEvidence({ ...local, coverage: withHostSearchNote(local.coverage) }), affectedEvidence(hosted));
       assert.equal(local.index.generation, 1);
       assert.equal(hosted.coverage.relationSemantics, 'static-candidates');
       assert.equal(hosted.coverage.state, 'partial');
@@ -254,7 +255,10 @@ test.skipIf(!process.env.T3_ROOT)('isolated standalone and selected host agree o
         current: false, primary: false, prunable: false, at, ahead: 0, behind: 0,
       })),
     ]);
-    const mapEvidence = ({ checkoutId, observedAt, tips, ...value }: typeof Survey.Type) => value;
+    // Only T3 needs the shared Git folder, to match the worktrees it lists to this map.
+    assert.match(hostedMap.repository ?? '', /^[a-f0-9]{64}$/);
+    assert.ok(!('repository' in localMap));
+    const mapEvidence = ({ checkoutId, repository, observedAt, tips, ...value }: typeof Survey.Type) => value;
     const { generation: localGeneration, next, ...localEvidence } = localMap;
     assert.match(localGeneration, /^[0-9a-f]{64}$/);
     assert.equal(next, null);

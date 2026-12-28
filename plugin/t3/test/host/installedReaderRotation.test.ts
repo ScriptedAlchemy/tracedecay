@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { test, type TestContext } from '@rstest/core';
+import type { TestContext } from '@rstest/core';
 import * as Deferred from 'effect/Deferred';
 import * as Fiber from 'effect/Fiber';
 import * as Effect from 'effect/Effect';
@@ -12,6 +12,7 @@ import { identity } from '../../src/schema.ts';
 import { queryResultBytes } from '../../src/core/queryFrame.ts';
 import { engineResourceDirectory, stageFixtureAddon } from '../engineResources.mjs';
 import { installedHostCode, symbol } from '../hostCodeFixture.mjs';
+import { installedTest } from '../installedRestart.mjs';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 
 type Event = { kind: string; path: string; pid: number; engine?: number; ms: number; rss: number; changed: string[]; retained: number };
@@ -22,6 +23,8 @@ type Sample = { label: string; ms: number; opens: number; indexMs: number | unde
 // Counts of source reads and parsed files are asserted. Timings are reported
 // and never asserted, because a shared runner cannot hold a latency limit.
 const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
+const test = installedTest(import.meta.filename);
+const skip = !store || !process.env.T3_ROOT;
 const rounds = 6;
 const definitionPath = symbol.filePath;
 const callerPath = 'src/use.ts';
@@ -66,8 +69,8 @@ async function observeWorker(t: TestContext) {
   return async () => (await readFile(log, 'utf8')).split('\n').filter(Boolean).map((line): Event => JSON.parse(line));
 }
 
-test.skipIf(!store || !process.env.T3_ROOT)('installed reads of three checkouts reparse only saved files and recover exactly after eviction', {
-  timeout: 180_000,
+test('installed reads of three checkouts reparse only saved files and recover exactly after eviction', {
+  timeout: 180_000, skip,
 }, async t => {
   // T3 captures the worker executable when it first builds the project layer.
   const events = await observeWorker(t);
@@ -268,8 +271,8 @@ type Batch = {
 };
 type CheckoutRead = (root: string, input: Batch) => Effect.Effect<readonly { state: string; bytes?: Uint8Array }[]>;
 
-test.skipIf(!store || !process.env.T3_ROOT)('installed checkout batches preserve bytes and reuse the standalone generation', {
-  timeout: 45_000,
+test('installed checkout batches preserve bytes and reuse the standalone generation', {
+  timeout: 45_000, skip,
 }, async t => {
   const events = await observeWorker(t);
   const batches: { query: Batch; sent: number }[] = [];
@@ -333,6 +336,15 @@ test.skipIf(!store || !process.env.T3_ROOT)('installed checkout batches preserve
     assert.ok(batches.length <= 12);
 
     yield* Effect.promise(() => writeFile(join(workspaceRoot, definitionPath), edited));
+    batches.length = 0;
+    const stale = (yield* query({ operation: 'freshness' })) as ProjectCodeAnswer;
+    assert.equal(stale.index.state, 'stale');
+    assert.deepEqual(stale.index.changedPaths, [definitionPath]);
+    assert.equal(stale.index.generation, warm.actual.index.generation);
+    // Invalid UTF-8 has no retained version and may need to cross the channel again.
+    const transferred = batches.reduce((sum, batch) => sum + batch.sent, 0);
+    assert.ok(transferred <= edited.length + nonText.length, `Freshness transferred ${transferred} bytes`);
+
     hold = yield* Deferred.make<void>();
     const validating = crossed = yield* Deferred.make<void>();
     const pending = yield* Effect.forkChild(query(input));

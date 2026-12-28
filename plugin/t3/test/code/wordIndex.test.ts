@@ -9,6 +9,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import * as Effect from 'effect/Effect';
 import { captureWalk, nameScorer, sample, source } from '../../src/core/workerSources.mjs';
 import { gitIndex, openWords, wordIndex } from '../../src/core/wordIndex.mjs';
+import { HostSources } from '../../src/core/hostFiles.mjs';
 import type { NativeEngine } from '../nativeFixture.ts';
 import { nativeAddon } from '../engineResources.mjs';
 
@@ -268,4 +269,49 @@ test('an outline lists the declarations of a graph with the same identities', as
   assert.ok(outline.symbols.length > 10);
   assert.deepEqual(rows(outline.symbols), rows(facts.symbols));
   assert.deepEqual(outline.files.map(file => file.path).sort(), facts.files.map(file => file.path).sort());
+});
+
+test('words that T3 sent are kept when its limit ends a question, and the next question finishes', async () => {
+  const MiB = 1024 * 1024, size = 128 * 1024, paths = Array.from({ length: 100 }, (_, i) => `f${i}.ts`), root = '/hosted-words';
+  type Query = { files: { path: string; version?: string }[]; maxBytes: number };
+  /** One question to a T3 that allows this much. Like T3, it refuses what does not fit. */
+  const ask = async (allowed: { reads: number; bytes: number }, opens = 1) => {
+    const left = { ...allowed }, sent: string[] = [];
+    const read = ({ files, maxBytes }: Query) => Effect.sync(() => {
+      left.reads--;
+      let room = Math.min(maxBytes, left.bytes);
+      return files.map(({ path, version: known }) => {
+        const version = path.padStart(64, '0');
+        if (known === version) return { state: 'unchanged', size, version };
+        if (size > room) return { state: 'oversized', size, reason: 'budget' };
+        room -= size;
+        left.bytes -= size;
+        sent.push(path);
+        return { state: 'read', size, version, bytes: Buffer.from(`word${path.slice(1, -3)} `.padEnd(size, ' ')) };
+      });
+    });
+    const words = await Effect.runPromise(Effect.gen(function* () {
+      for (let i = 1; i < opens; i++) yield* openWords(api, root, paths, undefined, 60_000);
+      return yield* openWords(api, root, paths, undefined, 60_000);
+    }).pipe(Effect.provideService(HostSources, { root, read, left: () => left })));
+    return { words, sent, left };
+  };
+  const found = (words: Awaited<ReturnType<typeof ask>>['words'], name: string) => [...words.holders([name])[0]?.keys() ?? []];
+
+  const first = await ask({ reads: 1024, bytes: 16 * MiB });
+  assert.ok(first.sent.length > 0 && first.words.pending === paths.length - first.sent.length, 'the rest is pending');
+  assert.ok(first.words.pending > 0 && first.left.bytes >= 7 * MiB, 'the files of the answer still fit');
+  assert.deepEqual(first.words.leftOut, [], 'a file that T3 had no room for is not one without words');
+  assert.deepEqual(found(first.words, 'word0'), ['f0.ts']);
+
+  // A second look within one question asks T3 nothing.
+  const second = await ask({ reads: 1024, bytes: 16 * MiB }, 2), once = await ask({ reads: 1024, bytes: 16 * MiB });
+  assert.deepEqual([second.words.pending, second.words.leftOut, once.sent], [0, [], []]);
+  assert.deepEqual([...first.sent, ...second.sent].sort(), [...paths].sort(), 'T3 sends each file once');
+  assert.ok(second.left.reads >= once.left.reads - 32);
+  for (const i of [0, 99]) assert.deepEqual(found(once.words, `word${i}`), [`f${i}.ts`]);
+
+  // No number of questions would complete this, so none of the reads is spent.
+  const few = await ask({ reads: 66, bytes: 64 * MiB });
+  assert.deepEqual([few.words.tooMany, few.words.pending, few.left.reads], [true, paths.length, 66]);
 });

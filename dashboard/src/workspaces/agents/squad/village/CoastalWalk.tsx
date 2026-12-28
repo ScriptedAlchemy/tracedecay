@@ -18,7 +18,7 @@ import { CandidateReview, ReviewToggle } from './CandidateReview.tsx';
 import { EntranceCard } from './EntranceCard.tsx';
 import { folderFacts } from './quarter.ts';
 import { buildingDescription } from './buildingProfile.ts';
-import { useWorldMap } from './useWorldMap.ts';
+import { sameReading, useWorldMap } from './useWorldMap.ts';
 import { graphCoverage, roadNames, type WorldRoute } from './worldmap.ts';
 import { linkOwners, linkState, type FollowedLink, type LinkState } from './linkLanding.ts';
 import type { Loading } from './interiors.ts';
@@ -311,7 +311,8 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
   const focusedPath = focus?.page === graphPage ? focus.path : undefined;
   const housing = useMemo(() => homeGates(people, !replay && journey && owner ? [owner, ...neighbors] : people, discriminators),
     [replay, journey, owner, people, neighbors, discriminators]);
-  const landings = useCheckoutLandings(owned, rechecking || survey?.error ? undefined : value, projectWork?.readMap, housing.homes);
+  const landings = useCheckoutLandings(owned, rechecking || survey?.error ? undefined : value, projectWork?.readMap,
+    projectWork?.readWorktrees, housing.homes);
   // The first census settles the estate. Homes on its shores may extend it later.
   const homeRows = useMemo(() => value ? Math.max(landNeeded({ directory, offset }, value, offset),
     ...[...housing.homes, ...landings.gates].map(({ slot }) => (homeParcel(slot).chunk + 1) * bandLanes)) : 0,
@@ -333,7 +334,7 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
   const sample = useMemo(() => value && focusedPath
     ? focusedGraphSample(value, offset, focusedPath, region.table, projectTravel?.currentId) : entries,
     [value, focusedPath, offset, entries, region.table, projectTravel?.currentId]);
-  const { world: map, graph, graphPending, review } = useWorldMap(scope, graphAddress, value, sample,
+  const { world: map, graph, graphPending, rechecking: rereading, review } = useWorldMap(scope, graphAddress, value, sample,
     replay ? noTraffic : people, readGraph);
   // A gate's links are the whole folder's, so they need their own sample: the folder and what stands beside it.
   const [standing, stand] = useScopedState<string | undefined>(scope, () => undefined);
@@ -679,13 +680,14 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
   // light back up if a later census reuses the same pair of addresses.
   const [trace, setTrace] = useScopedState<{ graph: typeof graph; id: string; from: string } | undefined>(scope, () => undefined);
   const pipes = useMemo(() => {
-    const link = trace && graph && (trace.graph === graph || trace.graph === beyond.graph) && routes.find(r =>
+    const link = trace && graph && (sameReading(trace.graph, graph) || sameReading(trace.graph, beyond.graph)) && routes.find(r =>
       r.id === trace.id && r.origins?.includes(trace.from));
     return link ? [{ ...link, traceFrom: trace!.from }] : routes;
   }, [routes, graph, beyond.graph, trace]);
+  // A refresh reads the same place again. Wait for its answer before the inspection ends.
   useLayoutEffect(() => {
-    if (trace && pipes === routes) setTrace(undefined);
-  }, [pipes, routes, trace]);
+    if (trace && pipes === routes && !rereading) setTrace(undefined);
+  }, [pipes, routes, trace, rereading]);
   useLayoutEffect(() => { if (!holding) underfoot.current = district; }, [holding, district]);
   const roads = useMemo(() => [...civicRoads, ...district.map(districtRoute)], [district]);
   const activeId = projectTravel?.currentId ?? '';
