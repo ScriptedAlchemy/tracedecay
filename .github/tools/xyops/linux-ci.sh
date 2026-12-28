@@ -9,6 +9,11 @@ cache=$HOME/cache
 tools=$HOME/tools
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/tdlinuxci.XXXXXXXX")
 scripts_pid=
+# The package tests limit each npm command to 60 seconds. On the shared disk npm waits for
+# the ext4 journal, which the fsyncs of other jobs keep busy, so those tests write to memory.
+# A killed job cannot clean up. Remove what it left there.
+find /dev/shm -maxdepth 1 -user "$(id -un)" -name 'td-package.*' -mmin +720 -exec rm -rf -- {} +
+package_tmp=$(mktemp -d /dev/shm/td-package.XXXXXX)
 cleanup() {
   if [[ -n $scripts_pid ]]; then
     pkill -P "$scripts_pid" || true
@@ -18,7 +23,7 @@ cleanup() {
     bazel --output_base="$BAZEL_OUTPUT_BASE" shutdown >/dev/null 2>&1 8>&- || true
   fi
   chmod -R u+w "$scratch"
-  rm -rf -- "$scratch"
+  rm -rf -- "$scratch" "$package_tmp"
 }
 trap cleanup EXIT
 trap 'exit 143' TERM
@@ -245,7 +250,7 @@ standalone() {
   mv "$output/$filename" "$output/tracedecay-standalone.tgz"
   node plugin/t3/package-npm.mjs "$output/tracedecay-standalone.tgz" "$output/npm"
   test -z "$(git status --porcelain --untracked-files=normal)"
-  TD_STANDALONE_TARBALL=$output/tracedecay-standalone.tgz TD_NPM_PACKAGES=$output/npm \
+  TMPDIR=$package_tmp TD_STANDALONE_TARBALL=$output/tracedecay-standalone.tgz TD_NPM_PACKAGES=$output/npm \
     TD_STANDALONE_PLATFORM=x86_64-linux TEST_JOBS=1 node .github/tools/remote-canary/run-tests.mjs \
     plugin/t3/test/release/standalonePackage.test.ts plugin/t3/test/release/npmPackages.test.ts
 }
