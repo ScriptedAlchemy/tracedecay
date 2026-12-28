@@ -48,16 +48,31 @@ OWNER_MAC = (
     "github.event.pull_request.head.repo.full_name == github.repository)) && "
     "'tracedecay-m1-pro'"
 )
+# release-please.yml starts the remotes of a new tag as github-actions[bot].
+# Only this repository's workflows can start a run as that user.
+RELEASE_TAG_MAC = (
+    "github.repository == 'ScriptedAlchemy/tracedecay' && "
+    "github.actor_id == '41898282' && "
+    "github.event_name == 'workflow_dispatch' && "
+    "startsWith(github.ref, 'refs/tags/v') && "
+    "'tracedecay-m1-pro'"
+)
 
 # Validate the entire selector. Neither a caller nor a release manifest can
 # supply the private label directly, even for a job that also runs on macOS.
+# A pull request is judged by the checker on master, so a new selector is
+# accepted here before a workflow uses it.
 MAC_JOBS = {
-    ("ci.yml", "macos-test"): OWNER_MAC + " || 'macos-26'",
-    ("td-remote-t3-bazel.yml", "integration"): OWNER_MAC + " || 'macos-26'",
-    ("t3-companion-rehearsal.yml", "rehearse"):
+    ("ci.yml", "macos-test"): (OWNER_MAC + " || 'macos-26'",),
+    ("td-remote-t3-bazel.yml", "integration"): (
+        OWNER_MAC + " || 'macos-26'",
+        RELEASE_TAG_MAC + " || " + OWNER_MAC + " || 'macos-26'",
+    ),
+    ("t3-companion-rehearsal.yml", "rehearse"): (
         "matrix.target == 'darwin-arm64' && " + OWNER_MAC + " || fromJSON(matrix.runner)",
+    ),
     **{
-        (workflow, "build"): "matrix.name == 'aarch64-macos' && " + OWNER_MAC + " || matrix.runner"
+        (workflow, "build"): ("matrix.name == 'aarch64-macos' && " + OWNER_MAC + " || matrix.runner",)
         for workflow in RELEASE_WORKFLOWS
     },
 }
@@ -123,9 +138,8 @@ def validate_workflow(path: Path) -> None:
             raise PolicyViolation(
                 f"{authority} uses runner labels/groups instead of one hosted label"
             )
-        mac = MAC_JOBS.get((path.name, name))
-        if mac and runner == "${{ " + mac + " }}":
-            if "fromJSON(matrix.runner)" in mac:
+        if any(runner == "${{ " + mac + " }}" for mac in MAC_JOBS.get((path.name, name), ())):
+            if "fromJSON(matrix.runner)" in runner:
                 inline_matrix_runners(job, authority)
         elif "${{" not in runner:
             require_hosted_label(runner, authority)
