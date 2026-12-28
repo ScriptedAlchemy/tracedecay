@@ -240,16 +240,16 @@ test('a companion holds one release with distinct, explicit targets', () => {
 test('a pinned companion selects Linux libc and Node-API through the T3 installer API', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'td-companion-selection-'));
   t.onTestFinished(() => rm(directory, { recursive: true, force: true }));
-  const platform = 'linux';
-  const architecture = 'x64';
+  const platform = 'linux' as const;
+  const architecture = 'x64' as const;
   const common = { platforms: [platform] as [typeof platform], architectures: [architecture] as [typeof architecture],
     size: 1, maxInputBytes: 1, maxFrameBytes: 1, sha256: 'a'.repeat(64) };
   const release = traceDecayRelease('http://127.0.0.1:1/unavailable/mf-manifest.json', '/unavailable/mf-manifest.json', [
     { ...common, localId: 'engine', kind: 'node-worker', path: 'engine.mjs', protocol: 'query-v2' },
     { ...common, localId: 'addon', kind: 'data', path: 'engine.node.gz', gzip: { size: 1, sha256: 'b'.repeat(64) } },
   ]);
-  const glibc = { platform, architecture, libc: 'glibc', minNapi: 8, release, inventorySha256: '1'.repeat(64) };
-  const musl = { ...glibc, libc: 'musl', inventorySha256: '2'.repeat(64) };
+  const glibc = { platform, architecture, libc: 'glibc' as const, minNapi: 8, release, inventorySha256: '1'.repeat(64) };
+  const musl = { ...glibc, libc: 'musl' as const, inventorySha256: '2'.repeat(64) };
   const bytes = canonicalArtifactJson(companionManifest([musl, glibc]));
   const input = { directory, pin: sha256(bytes) };
   await writeFile(join(directory, companionName), bytes);

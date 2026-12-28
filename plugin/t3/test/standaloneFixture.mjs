@@ -3,13 +3,14 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { constants, readFileSync } from 'node:fs';
-import { copyFile, cp, mkdir, realpath, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { checkoutAddon, engineResourceDirectory, nativeAddon, stageFixtureAddon } from './engineResources.mjs';
+import { prepareContracts } from '../prepare-contracts.mjs';
 import { stageEffectRuntime } from '../stageEffectRuntime.mjs';
 import { defaultMapFile } from '../src/core/dashboardLand.ts';
 
@@ -24,7 +25,8 @@ import { writeFileSync } from 'node:fs';
 const rejected = [];
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier.startsWith('@t3tools/')) {
+    // The package bundles this one schema. The check below keeps it inside the installation.
+    if (specifier.startsWith('@t3tools/') && specifier !== '@t3tools/contracts/projectCode') {
       rejected.push(specifier);
       throw new Error('portable CLI must not resolve ' + specifier);
     }
@@ -61,11 +63,14 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
   const home = join(scratch, 'standalone-home');
   const cli = join(plugin, 'standalone.mjs');
   const modules = join(plugin, 'node_modules');
+  const contracts = await prepareContracts();
+  // Node does not strip types from files under node_modules, so link the copied source as an install does.
+  const contractSource = join(plugin, 'cache/t3-contracts');
   // The dashboard command settles its map with the same rules the world draws.
   const village = 'dashboard/src/workspaces/agents/squad/village';
   const mapRules = ['dashboard/scripts/bramblewick-index/callLink.mjs', 'dashboard/scripts/bramblewick-index/districts.mjs', village + '/landClaims.ts', village + '/avenue.ts'];
   await Promise.all([mkdir(join(plugin, 'src/lcm'), { recursive: true }), mkdir(modules, { recursive: true }),
-    mkdir(dirname(addon), { recursive: true }), mkdir(home)]);
+    mkdir(dirname(addon), { recursive: true }), mkdir(join(modules, '@t3tools'), { recursive: true }), mkdir(home)]);
   await Promise.all([
     ...['standalone.mjs', 'hook.mjs', 'hookCapture.mjs', 'application.mjs'].map(name => copyFile(join(source, name), join(plugin, name))),
     ...mapRules.map(name => cp(join(source, '../..', name), join(root, name))),
@@ -78,6 +83,8 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
     copyFile(join(resources || source, 'engine.mjs'), join(plugin, 'engine.mjs')),
     cp(join(source, 'src/core'), join(plugin, 'src/core'), { recursive: true, dereference: true }),
     stageEffectRuntime(require.resolve('effect/package.json'), join(modules, 'effect')),
+    cp(contracts.directory, contractSource, { recursive: true })
+      .then(() => symlink(contractSource, join(modules, '@t3tools/contracts'), process.platform === 'win32' ? 'junction' : 'dir')),
     withAddon && (resources
       ? stageFixtureAddon(resources, addon)
       : copyFile(nativeAddon, addon, constants.COPYFILE_FICLONE)),

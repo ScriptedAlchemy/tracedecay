@@ -172,6 +172,7 @@ function fixture({ age = 5_000, phase = 'start', legacyEvidence = false } = {}) 
   const storage = {
     // The project never opted in to automatic recall.
     read: () => Effect.succeed({ revision: 0, record: null }),
+    scan: () => Effect.succeed({ revision: 0, entries: [], nextCursor: null }),
     list: (id: string, { prefix }: { prefix: string }) => state.failNotes
       ? Effect.fail(new FeatureProjectStorageError({ reason: state.failNotes }))
       : Effect.sync(() => {
