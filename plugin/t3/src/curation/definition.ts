@@ -3,6 +3,7 @@ import { defineFeatureCommand } from '@t3tools/plugin-api/feature-domain';
 import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
 import { Decision, FeedbackVerdict, ImpactResult } from '../core/impact.ts';
+import { strictStruct } from '../strictStruct.ts';
 
 const { path, worktree, digest, revision } = Decision.fields;
 const binding = { path, worktree, digest };
@@ -15,7 +16,7 @@ const command = Schema.Struct({
 const review = Schema.Struct({ ...binding, projectRevision: Schema.optionalKey(revision) });
 export const maxFeedbackRows = 4;
 
-export const DecisionFeedback = Schema.Struct({ ...binding, ...receipt.fields });
+export const DecisionFeedback = strictStruct({ ...binding, ...receipt.fields });
 export const decisionFeedbackCollection = {
   localId: 'decision-feedback', schemaVersion: 1, minimumReaderVersion: 1, migrations: [],
 } as const;

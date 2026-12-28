@@ -6,40 +6,33 @@ import type { FeatureProjectCollectionDeclaration } from '@t3tools/plugin-api/fe
 import * as Schema from 'effect/Schema';
 import { generationRefusals, generatorFields, Model, providerFields } from '../generationModel.ts';
 import { Decision } from '../impact.ts';
+import { strictStruct } from '../strictStruct.ts';
 
-function exact<Fields extends Schema.Struct.Fields>(fields: Fields) {
-  const shape = Schema.Struct(fields);
-  return Schema.StructWithRest(shape, [Schema.Record(Schema.String, Schema.Unknown)]).check(
-    Schema.makeFilter(value => Object.keys(value).every(key => Object.hasOwn(fields, key)), {
-      toJsonSchema: () => ({ propertyNames: { enum: Object.keys(fields) } }),
-    }),
-  ).pipe(Schema.decodeTo(shape));
-}
 const { path, worktree, digest, revision } = Decision.fields;
 const selected = revision.check(Schema.isGreaterThan(0));
 const binding = {
   path, worktree, digest, decisionRevision: selected, feedbackRevision: selected,
 };
-export const ReviewBinding = exact(binding);
+export const ReviewBinding = strictStruct(binding);
 const confirmation = { confirmUncertainAttempt: Schema.optionalKey(FeatureDomainIdentifier) };
-const ReviewRequest = exact({ ...binding, ...confirmation, modelSelection: Model });
+const ReviewRequest = strictStruct({ ...binding, ...confirmation, modelSelection: Model });
 
 const recommendation = {
   recommendation: Schema.Literals(['keep', 'revise', 'retire']),
   explanation: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed(), Schema.isMaxLength(360)),
 };
-export const ReviewRecommendation = exact(recommendation);
+export const ReviewRecommendation = strictStruct(recommendation);
 export const ReviewProviderOutput = Schema.Struct(recommendation);
 // Filler that keeps a receipt at the length it had with its answer.
 const cleared = Schema.optionalKey(Schema.String);
 export const ReviewReceipt = Schema.Union([
-  Schema.Struct({
+  strictStruct({
     attempt: FeatureDomainIdentifier, outcome: Schema.Literals(['dispatched', 'not-dispatched']),
     checkpoint: Schema.optionalKey(Schema.Never), cleared,
   }),
-  Schema.Struct({
+  strictStruct({
     attempt: FeatureDomainIdentifier, outcome: Schema.Literal('completed'), cleared,
-    checkpoint: Schema.optionalKey(Schema.Struct({ binding: digest, output: ReviewRecommendation })),
+    checkpoint: Schema.optionalKey(strictStruct({ binding: digest, output: ReviewRecommendation })),
   }),
 ]);
 // Give new reviews their own receipts. A queued task must never replay against an empty dispatch history.
@@ -47,7 +40,7 @@ export const decisionReviewReceiptCollection = {
   localId: 'decision-review-attempts', schemaVersion: 1, minimumReaderVersion: 1, migrations: [],
 } as const satisfies FeatureProjectCollectionDeclaration;
 // Each job names its attempt's receipt. Stop, a later request or a retraction can replace the binding first.
-export const ReviewJob = exact({ key: FeatureDomainIdentifier, receipt: digest });
+export const ReviewJob = strictStruct({ key: FeatureDomainIdentifier, receipt: digest });
 const settled = Schema.Literals(['cancelled', 'stale', 'unavailable']);
 const pending = {
   state: Schema.Literal('pending'), binding: ReviewBinding, key: FeatureDomainIdentifier, expiresAt: Schema.Int,

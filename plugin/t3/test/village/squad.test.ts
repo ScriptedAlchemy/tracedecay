@@ -688,7 +688,8 @@ function workerStore() {
         },
       } as unknown as FeatureProjectWorker['Service']),
       Effect.provideService(FeatureProjectStorage, {
-        // Land and maps have workers of their own, which stop here.
+        // Land, maps and review cleanup use separate collections.
+        scan: () => Effect.fail(new FeatureProjectStorageError({ reason: 'undeclared' })),
         read: (local: string, key: string) => local !== 'execution' ? Effect.fail(new FeatureProjectStorageError({ reason: 'invalid-record' })) : Effect.sync(() => ({
           revision: commits.length, record: records.has(key) ? { value: records.get(key) } : null,
         })),

@@ -1,13 +1,13 @@
 import {
-  FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageWriter, type FeatureProjectStoragePage,
-  type FeatureProjectStorageRecord,
+  FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageWriter, type FeatureProjectStorageScanEntry,
+  type FeatureProjectStorageScanPage,
 } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureProjectWorker } from '@t3tools/plugin-api/feature-project-workers';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { decisions } from '../impact.ts';
 import { decisionKey } from '../impactHost.ts';
-import { ReviewReceipt } from './assistDefinition.ts';
+import { decisionReviewReceiptCollection, ReviewReceipt } from './assistDefinition.ts';
 import { DecisionFeedback, decisionFeedbackCollection } from './definition.ts';
 import { collectionId, receiptKey, storedReceipt, withoutAnswer } from './reviewReceipt.ts';
 
@@ -16,21 +16,20 @@ const pause = Effect.sleep('50 millis');
 const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
 const decodeVote = Schema.decodeUnknownEffect(DecisionFeedback);
 const isConflict = (error: FeatureProjectStorageError) => error.reason === 'conflict';
-const isInvalid = (error: FeatureProjectStorageError) => error.reason === 'invalid-record';
 const decodeReceipt = Schema.decodeUnknownEffect(ReviewReceipt);
 
 // T3 ends a listing when its collection changes. Continue after the last key read.
 const eachPage = Effect.fn('TraceDecay.eachStoredPage')(function* <E, R>(
-  id: string, visit: (records: readonly FeatureProjectStorageRecord[]) => Effect.Effect<boolean, E, R>,
+  id: string, visit: (records: readonly FeatureProjectStorageScanEntry[]) => Effect.Effect<boolean, E, R>,
 ) {
   const storage = yield* FeatureProjectStorage;
-  let cursor: FeatureProjectStoragePage['nextCursor'];
+  let cursor: FeatureProjectStorageScanPage['nextCursor'];
   while (true) {
     const after = cursor;
-    const page: FeatureProjectStoragePage = yield* storage.list(id, { limit: pageSize, ...(after && { cursor: after }) }).pipe(
-      Effect.catchIf(error => after !== undefined && isConflict(error), () => storage.read(id, after!.afterKey).pipe(
-        Effect.flatMap(({ revision }) => storage.list(id, { limit: pageSize, cursor: { ...after!, revision } })))));
-    if (!(yield* visit(page.records)) || page.complete) return;
+    const page: FeatureProjectStorageScanPage = yield* storage.scan(id, { limit: pageSize, ...(after && { cursor: after }) }).pipe(
+      Effect.catchIf(error => after !== undefined && isConflict(error), () => storage.scan(id, { limit: 1 }).pipe(
+        Effect.flatMap(({ revision }) => storage.scan(id, { limit: pageSize, cursor: { ...after!, revision } })))));
+    if (!(yield* visit(page.entries)) || page.complete) return;
     if (!page.nextCursor || page.nextCursor.afterKey === cursor?.afterKey) return yield* invalid();
     cursor = page.nextCursor;
     yield* pause;
@@ -58,8 +57,11 @@ export const clearLeftoverAnswers = Effect.gen(function* () {
 
   const answers = new Set<string>();
   yield* eachPage(collectionId, Effect.fn('TraceDecay.findSavedAnswers')(function* (records) {
-    for (const { key, value } of records)
-      if ((yield* decodeReceipt(value).pipe(Effect.catch(() => skip)))?.checkpoint) answers.add(key);
+    for (const entry of records) {
+      if (entry.type === 'unreadable' || entry.schemaVersion !== decisionReviewReceiptCollection.schemaVersion ||
+        !/^[a-f0-9]{64}$/.test(entry.key)) { yield* skip; continue; }
+      if ((yield* decodeReceipt(entry.value).pipe(Effect.catch(() => skip)))?.checkpoint) answers.add(entry.key);
+    }
     return true;
   }));
   if (!answers.size) return unreadable;
@@ -76,16 +78,22 @@ export const clearLeftoverAnswers = Effect.gen(function* () {
   }).pipe(Effect.retry({ times: 3, while: isConflict }));
 
   yield* eachPage(decisionFeedbackCollection.localId, Effect.fn('TraceDecay.clearRetractedAnswers')(function* (votes) {
-    for (const { key, value } of votes) {
-      const vote = yield* decodeVote(value).pipe(Effect.catch(() => skip));
+    for (const entry of votes) {
+      if (entry.type === 'unreadable' || entry.schemaVersion !== decisionFeedbackCollection.schemaVersion) { yield* skip; continue; }
+      const vote = yield* decodeVote(entry.value).pipe(Effect.catch(() => skip));
       if (!vote) continue;
+      const { key } = entry;
+      if (key !== decisionKey(vote.path, vote.decisionRevision)) { yield* skip; continue; }
       const answer = receiptKey(vote);
-      if (!answers.has(answer) || key !== decisionKey(vote.path, vote.decisionRevision)) continue;
-      // An unreadable decision still exists.
-      const decision = yield* storage.read(decisions.localId, key).pipe(Effect.catchIf(isInvalid, () => skip));
+      if (!answers.has(answer)) continue;
+      // The exact key sorts before any longer key with this prefix. An unreadable decision still occupies its key.
+      const { revision, entries: [decision] } = yield* storage.scan(decisions.localId, { prefix: key, limit: 1 });
+      if (decision?.key === key) {
+        if (decision.type === 'unreadable') yield* skip;
+        continue;
+      }
       // Saving a decision advances its collection to that revision, and no revision is reused.
-      // A missing decision at or below the current revision was therefore saved and retracted.
-      if (!decision || decision.record !== null || vote.decisionRevision > decision.revision) continue;
+      if (vote.decisionRevision > revision) continue;
       yield* clear(answer);
       answers.delete(answer);
     }

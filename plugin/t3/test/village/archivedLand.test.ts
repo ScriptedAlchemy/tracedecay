@@ -36,7 +36,7 @@ async function server(t: TestContext) {
     const owner = { environmentId: EnvironmentId.make('e'), projectId: ProjectId.make(projectId) };
     const generation = 'g' + projectId + servers;
     const run = (name: string, work: typeof announceLand | typeof keepLand) => {
-      const storage: typeof FeatureProjectStorage.Service = { read: () => Effect.die('Unexpected land read'), list: () => Effect.gen(function* () {
+      const storage: typeof FeatureProjectStorage.Service = { read: () => Effect.die('Unexpected land read'), scan: () => Effect.die('Unexpected land scan'), list: () => Effect.gen(function* () {
         used.push([projectId, name, 'list']);
         if (name === 'announce' && answers) yield* Effect.promise(() => Promise.resolve(answers)).pipe(Effect.flatMap(refused => refused
           ? Effect.fail(new FeatureProjectStorageError({ reason: refused })) : Effect.void));
