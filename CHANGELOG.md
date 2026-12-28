@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.158](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.157...v1.0.0-beta.158) (2026-12-28)
+
+
+### Features
+
+* **ci:** show progress and time remaining for xyOps jobs ([#5959](https://github.com/ScriptedAlchemy/tracedecay/issues/5959)) ([d0e296a](https://github.com/ScriptedAlchemy/tracedecay/commit/d0e296a1af0e3bfe7740e666d215374bb702dbe6))
+* **t3:** find the users of a declaration in the first answer on large checkouts ([4c4decd](https://github.com/ScriptedAlchemy/tracedecay/commit/4c4decd832aa59bef6852e76fdce9466d01ca870))
+
+
+### Bug Fixes
+
+* **ci:** keep the Electron download between Mac jobs ([1b209fc](https://github.com/ScriptedAlchemy/tracedecay/commit/1b209fc6d7ab5f926ebe13e62ce755e0bf23fde1))
+* **ci:** let Node trust the macOS keychain in Mac jobs ([20fd376](https://github.com/ScriptedAlchemy/tracedecay/commit/20fd37630fac75c467ce388a0e37b0b1e15e1a6f))
+* **ci:** make Mac jobs stop cleanly and download Electron on K3 ([c5f3d54](https://github.com/ScriptedAlchemy/tracedecay/commit/c5f3d5430c9cf34f986394f5f3d9b3d4756da8fb))
+* **ci:** print reader measurements in the xyOps Linux job log ([884bde6](https://github.com/ScriptedAlchemy/tracedecay/commit/884bde63c1850fd3c588a710db7a702e7a20418e))
+* **ci:** stop a cancelled Mac job's test processes ([0ba2216](https://github.com/ScriptedAlchemy/tracedecay/commit/0ba22164c28467d0d01678a6b16bd986a86f88ca))
+* **code-index:** follow literal dynamic imports in TypeScript ([bf118c4](https://github.com/ScriptedAlchemy/tracedecay/commit/bf118c4aae0d5150fdcfcc236438ec665fb5d1bd))
+* **code-index:** follow literal dynamic imports in TypeScript ([b12972a](https://github.com/ScriptedAlchemy/tracedecay/commit/b12972a8e1c439cfade33bc68e9f998be50f27fd))
+* **code-index:** keep one import per source site in test hooks ([34d5337](https://github.com/ScriptedAlchemy/tracedecay/commit/34d5337be0432af51c379e858d7df68be219f236))
+* **code-index:** limit shorthand shadowing to test callbacks ([b6bc0f0](https://github.com/ScriptedAlchemy/tracedecay/commit/b6bc0f02636fbf0bbd68544b2e49df36c1184067))
+* **code-index:** resolve test-local CommonJS calls by scope ([972391a](https://github.com/ScriptedAlchemy/tracedecay/commit/972391a07d1303750d40e9eb4219472ae4712649))
+* **code-index:** resolve test-local CommonJS calls by scope ([556a555](https://github.com/ScriptedAlchemy/tracedecay/commit/556a555e4da45fe8b4161adea321ef37542103a0))
+* **release:** stop missing T3 companion releases ([944816a](https://github.com/ScriptedAlchemy/tracedecay/commit/944816a90e4dcdfcf5ccd17ff93075c62bbfe404))
+* **t3:** bundle one copy of Effect in the worker ([c0ebb20](https://github.com/ScriptedAlchemy/tracedecay/commit/c0ebb204d91b9e70262a7a21c137678354545b06))
+* **t3:** choose config files in a fixed order ([d2a813b](https://github.com/ScriptedAlchemy/tracedecay/commit/d2a813bd0ba74d2182535081d4bc659a0237bd49))
+* **t3:** publish T3 companions again, and follow dynamic imports and test-local requires ([3500579](https://github.com/ScriptedAlchemy/tracedecay/commit/3500579c30b6869d41245851e6a4a1424610f474))
+
 ## [1.0.0-beta.157](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.156...v1.0.0-beta.157) (2026-12-28)
 
 
