@@ -161,6 +161,13 @@ remaining gates. For overflow the bridge waits for the matching hosted run
 and a successful Fork Check before reporting success and starting optional
 native bundles. Superseded results cannot advance the new revision.
 
+The bridge reuses a running or completed hosted suite for the same PR,
+repository, head and base. It checks both **Checks and build** and **Fork
+Check** before accepting a hosted pass. Only people request the full
+`run-ci` suite. That label starts hosted native builds too, so the bridge
+does not queue a second set of optional bundles. Ignored labels never
+trigger a broader suite.
+
 ## Route TraceDecay Linux CI
 
 Provision `tdlinuxci` as a manually triggered Shell Script event targeting
@@ -290,8 +297,3 @@ The event targets K3XJYYYX7H, the Linux builders group and the MacBook Pro, with
 the algorithm `monitor:cpu_usage` and the load and memory checks above. Its limits match those in `fleet`. The worker
 script also refuses Macs that it does not know. Run the tests with
 `python3 .github/tools/xyops/test-fleet.py`.
-
-Older T3 merge refs may still use the previous Fork CI workflow. For an
-overflow job the bridge reuses an existing hosted suite for the same PR,
-head and base. If the workflow skips the dedicated label, it uses the old
-`run-ci` label once. That legacy trigger can also start other PR workflows.

@@ -188,8 +188,7 @@ REPOSITORIES = {
                 "required": False,
                 "cancel_superseded": False,
                 "verify_head_ref": True,
-                # Fork CI's iOS gate sets this label and removes it when it ends. Linux overflow can add
-                # run-ci by itself, so that label must not start a simulator run.
+                # Only the iOS gate requests simulator time. Linux routing is independent.
                 "pr_label": "t3-ios-ready",
                 "pr_paths": NATIVE_FEDERATION_PATHS,
             },
@@ -262,9 +261,7 @@ def plan(branch: str, targets: dict[str, Target], jobs: dict[str, dict],
     def recorded(job: dict) -> tuple:
         if metadata:
             return (job["sha"], job["scope"], job["draft"])
-        # Jobs started before the bridge recorded a base count for the current one.
-        target = targets.get(job["target"])
-        return (job["sha"], job.get("base", target.base if target else ""))
+        return (job["sha"], job["base"])
 
     stop = [
         key for key, job in jobs.items()
@@ -413,7 +410,27 @@ def report(repository: str, status: str, job: dict, state: str, description: str
         github(repository, "dispatches", event_type=dispatch, **{"client_payload[sha]": job["sha"]})
 
 
-def fork_ci(repository: str, job: dict, target: Target, save) -> None:
+def fork_runs(repository: str, recent: dict, number: int, target: Target) -> list[dict]:
+    """Share one page per turn, including the jobs GitHub hasn't started yet."""
+    path = "actions/workflows/fork-ci.yml/runs?event=pull_request"
+    if not recent:
+        recent.update(github(repository, f"{path}&per_page=100"))
+    rows = recent["workflow_runs"]
+    same_head = [r for r in rows if r["head_sha"] == target.sha]
+    if len(rows) == 100 and not any(r["head_branch"] == target.head_ref for r in same_head):
+        same_head = github(repository, f"{path}&head_sha={target.sha}&per_page=30")["workflow_runs"]
+    return sorted((r for r in same_head if r["head_sha"] == target.sha and r["head_branch"] == target.head_ref
+                   and (r.get("head_repository") or {}).get("full_name") == repository
+                   and any(p["number"] == number and p["base"]["ref"] == target.base and p["head"]["sha"] == target.sha
+                           for p in r.get("pull_requests", []))), key=lambda r: r["id"], reverse=True)
+
+
+def hosted_passed(run: dict, checks: list[dict]) -> bool:
+    successful = {c["name"] for c in checks if c["conclusion"] == "success"}
+    return run["conclusion"] == "success" and {"Checks and build", "Fork Check"} <= successful
+
+
+def fork_ci(repository: str, job: dict, target: Target, save, recent: dict) -> None:
     """Hand one current revision to Fork CI. The label wakes GitHub, never authorizes a skip."""
     number = int(job["target"][1:])
     hosted = job["route"] == "github"
@@ -428,44 +445,30 @@ def fork_ci(repository: str, job: dict, target: Target, save) -> None:
         job["route_time"] = result["created_at"]
         save()
 
-    # A PR's merge ref can still carry the pre-overflow workflow. Reuse a real
-    # run for this exact PR before touching any labels or opening another matrix.
-    run = None
-    if hosted:
-        rows = github(repository, f"actions/workflows/fork-ci.yml/runs?event=pull_request&head_sha={target.sha}&per_page=30")
-        matching = [r for r in rows["workflow_runs"]
-                    if r["head_sha"] == target.sha and r["head_branch"] == target.head_ref
-                    and (r.get("head_repository") or {}).get("full_name") == repository
-                    and any(p["number"] == number and p["base"]["ref"] == target.base and p["head"]["sha"] == target.sha
-                            for p in r.get("pull_requests", []))]
-        run = next((r for r in matching if r["display_title"] == f"T3 Linux PR {number}"
-                    and r["created_at"] >= job["route_time"]), None)
-        if not run:
-            # Older hosted runs used the PR title. Ignored label events and
-            # workflows which skip Linux are not proof of a hosted run.
-            for candidate in matching:
-                if candidate.get("conclusion") in ("skipped", "cancelled"):
-                    continue
-                if candidate.get("display_title") == f"T3 Linux PR {number}":
-                    continue
-                if candidate.get("status") == "completed" and candidate.get("id") != job.get("hosted_run"):
-                    if job.get("retry") and candidate["created_at"] < job["route_time"]:
-                        continue
-                checks = github(repository, f"actions/runs/{candidate['id']}/jobs?per_page=100")["jobs"]
-                if any(c["name"] == "Checks and build" and c.get("conclusion") != "skipped" for c in checks):
-                    run = candidate
-                    break
-            if not run and not job.get("legacy") and job.get("dispatched") and any(
-                    r.get("conclusion") == "skipped" and r["created_at"] >= job["route_time"]
-                    for r in matching):
-                # Only the old workflow ignores our dedicated label. Its
-                # existing run-ci trigger is the only way to start Fork Check.
-                job.update(legacy=True, dispatched=False, armed=False)
-                save()
-        if run:
-            job.update(dispatched=True, hosted_run=run["id"])
+    # An ignored label creates a skipped run. The next real run owns the
+    # result, even while GitHub has listed no jobs, or just the Changes job.
+    matching = fork_runs(repository, recent, number, target)
+    run = next((r for r in matching if r.get("conclusion") != "skipped"
+                and (r.get("conclusion") != "cancelled" or job.get("dispatched"))
+                and not (r["status"] == "completed" and r["created_at"] < job["route_time"]
+                         and (job.get("retry") or r["display_title"] == f"T3 Linux PR {number}")
+                         and r["id"] != job.get("hosted_run"))), None)
+    if run:
+        job["hosted_run"] = run["id"]
+        job["manual"] = run["display_title"] != f"T3 Linux PR {number}"
+        if run["status"] != "completed":
+            return
+        if hosted:
+            checks = github(repository, f"actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
+            passed = hosted_passed(run, checks)
+            status = REPOSITORIES[repository]["events"][job["event"]]["status"]
+            report(repository, status, job, "success" if passed else "failure",
+                   f"GitHub hosted Linux {'passed' if passed else 'failed'} (run {run['id']})")
+            job["passed"] = passed
+        job["done"] = True
+        return
 
-    label = "run-ci" if job.get("legacy") else "t3-linux-ready"
+    label = "t3-linux-ready"
     if not job.get("dispatched"):
         # Re-arm once per revision. If the POST response was lost, an attached label
         # after this checkpoint means GitHub already received the event.
@@ -485,24 +488,6 @@ def fork_ci(repository: str, job: dict, target: Target, save) -> None:
         job["dispatched"] = True
         save()
         print(f"Fork CI #{number} {target.sha[:10]} via {job['route']}", flush=True)
-        if not hosted:
-            job["done"] = True
-        return
-
-    if not hosted:
-        job["done"] = True
-        return
-    # The route is not a test result. Only mirror the new run of the exact workflow,
-    # repository, PR and head, and require its final gate to have actually passed.
-    if not run or run["status"] != "completed":
-        return
-    checks = github(repository, f"actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
-    passed = run["conclusion"] == "success" and any(
-        c["name"] == "Fork Check" and c["conclusion"] == "success" for c in checks)
-    status = REPOSITORIES[repository]["events"][job["event"]]["status"]
-    report(repository, status, job, "success" if passed else "failure",
-           f"GitHub hosted Linux {'passed' if passed else 'failed'} (run {run['id']})")
-    job.update(done=True, passed=passed)
 
 
 def settle(repository: str, status: str, job: dict) -> None:
@@ -569,11 +554,17 @@ def turn(state: Path) -> None:
 
 def reconcile_repository(repository: str, config: dict, jobs: dict[str, dict], save) -> None:
     events = config["events"]
+    branch = config["branch"]
+    # Persist the original default base before reconciling retargeted PRs.
+    unscoped = [job for job in jobs.values() if job["event"] in events and "base" not in job]
+    if unscoped:
+        for job in unscoped:
+            job["base"] = branch if job["target"].startswith("#") else ""
+        save()
     for job in jobs.values():
         if not job["done"] and not job.get("route") and job["event"] in events:
             attempt(settle, repository, events[job["event"]]["status"], job)
             save()
-    branch = config["branch"]
     pulls = open_pulls(repository)
     targets = wanted(repository, branch, pulls, github(repository, f"commits/{branch}")["sha"])
     for event, event_config in events.items():
@@ -604,8 +595,9 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
             launches += [(branch, targets[branch]._replace(sha=sha)) for sha in reversed(missed)]
 
     if after := event_config.get("after"):
-        passed = {(job["target"], job["sha"], job.get("base")) for job in jobs.values()
-                  if job["event"] == after and job.get("passed")}
+        passed = {(job["target"], job["sha"], job["base"]) for job in jobs.values()
+                  if job["event"] == after and job.get("passed") and not job.get("stopped")
+                  and not job.get("manual")}
         launches = [(name, target) for name, target in launches if (name, target.sha, target.base) in passed]
 
     def halt(job: dict) -> None:
@@ -616,6 +608,8 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
         if job["sha"] not in {target.sha for target in targets.values()}:
             report(repository, status, job, "error", "Stopped: a newer commit replaced this one, or the pull request closed",
                    relay=False)
+
+    recent = {}
 
     def launch(target: str, requested: Target) -> None:
         if patterns and target.startswith("#"):
@@ -630,6 +624,25 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
         if event_config.get("verify_head_ref") and requested.base:
             params["head_ref"] = requested.head_ref
         sha = requested.sha
+        if event == "t3forklinux":
+            # Manual run-ci can arrive before the first bridge turn. Wait for
+            # it even when only Changes exists. Remember its terminal result
+            # so neither a pass nor a failure launches a duplicate suite.
+            matching = fork_runs(repository, recent, int(target[1:]), requested)
+            run = next((r for r in matching if r.get("conclusion") != "skipped"), None)
+            if run and run["status"] != "completed":
+                return
+            retry = any(old["target"] == target and old["sha"] == sha and old.get("stopped")
+                        and old["base"] == requested.base for old in event_jobs.values())
+            if run and not retry and run["conclusion"] != "cancelled":
+                checks = github(repository, f"actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
+                if any(c["name"] == "Checks and build" and c["conclusion"] != "skipped" for c in checks):
+                    key = f"github-{run['id']}"
+                    jobs[key] = {"id": key, "event": event, "target": target, "sha": sha,
+                                 "base": requested.base, "done": True, "hosted_run": run["id"],
+                                 "passed": hosted_passed(run, checks), "manual": True}
+                    save()
+                    return
         job_id = xyops("run_event/v1", {"id": event, "params": params})["id"]
         job = {"id": job_id, "event": event, "target": target, "sha": sha, "base": requested.base,
                "done": False, "pending_reported": False}
@@ -660,9 +673,13 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
     for key in stop:
         attempt(halt, jobs[key])
     for key, job in event_jobs.items():
-        if key not in stop and job.get("route") and not job["done"]:
-            attempt(fork_ci, repository, job, targets[job["target"]], save)
-            save()
+        if job["done"] or not job.get("route"):
+            continue
+        current = targets.get(job["target"])
+        if not current or (current.sha, current.base) != (job["sha"], job["base"]):
+            continue
+        attempt(fork_ci, repository, job, current, save, recent)
+        save()
     for target, requested in launches:
         attempt(launch, target, requested)
 

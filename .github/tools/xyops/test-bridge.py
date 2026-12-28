@@ -42,12 +42,14 @@ class Services:
         self.combined = {}
         self.labels = []
         self.runs = []
+        self.run_queries = 0
         self.checks = []
 
     def github(self, repository, path, **fields):
         if repository in self.unavailable_repos:
             raise RuntimeError("Repository is down")
         if path.startswith("actions/workflows/fork-ci.yml/runs?"):
+            self.run_queries += 1
             return {"workflow_runs": self.runs}
         if path.startswith("actions/runs/"):
             return {"jobs": self.checks}
@@ -192,7 +194,8 @@ class BridgeTests(unittest.TestCase):
         self.turn()
         self.assertFalse(json.loads(self.state.read_text())["j1"]["done"])
         self.services.runs = [run]
-        self.services.checks = [{"name": "Fork Check", "conclusion": "success"}]
+        self.services.checks = [{"name": "Fork Check", "conclusion": "success"},
+                                {"name": "Checks and build", "conclusion": "success"}]
         self.turn()
         self.assertEqual(self.services.reported[-1], (T3CODE, "a", "Linux", "success"))
         self.assertTrue(json.loads(self.state.read_text())["j1"]["passed"])
@@ -222,7 +225,7 @@ class BridgeTests(unittest.TestCase):
         self.turn()
         self.assertTrue(json.loads(self.state.read_text())["j1"]["passed"])
 
-    def test_t3_old_workflow_ignored_label_gets_one_legacy_trigger(self):
+    def test_t3_ignored_label_never_dispatches_the_full_suite(self):
         self.t3_run(code="abort", description="Maximum queue wait time exceeded (90 seconds).")
         self.turn()
         run = dict(id=123, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
@@ -231,9 +234,52 @@ class BridgeTests(unittest.TestCase):
         self.services.runs = [run]
         self.turn()
         self.turn()
-        self.assertEqual(self.services.labels[-1], ("issues/3/labels", {"labels[]": "run-ci"}))
-        self.assertEqual(len(self.services.labels), 3)
+        self.assertEqual(self.services.labels[-1], ("issues/3/labels", {"labels[]": "t3-linux-ready"}))
+        self.assertEqual(len(self.services.labels), 2)
         self.assertFalse(json.loads(self.state.read_text())["j1"]["done"])
+
+    def test_t3_manual_suite_preempts_private_launch_through_completion(self):
+        config = {"status": "Linux", "required": True, "pull_requests_only": True}
+        pr = pull(3, "a", repository=T3CODE, base="main")
+        pr["head"]["ref"] = "work"
+        self.services.t3_pulls = [pr, pull(4, "b", repository=T3CODE, base="main")]
+        run = dict(id=101, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
+                   status="queued", conclusion=None, display_title="Manual", pull_requests=[pr])
+        self.services.runs = [run]
+        with patch.object(bridge, "REPOSITORIES", {T3CODE: {"branch": "main", "events": {"t3forklinux": config}}}):
+            self.turn()
+            self.assertEqual(self.services.run_queries, 1)
+            self.assertEqual(self.running(), ["b"])
+            run.update(status="completed", conclusion="success")
+            self.services.checks = [{"name": name, "conclusion": "success"} for name in ("Checks and build", "Fork Check")]
+            self.turn()
+            self.turn()
+            self.assertEqual(self.running(), ["b"])
+            self.assertEqual(self.services.labels, [])
+            self.assertTrue(json.loads(self.state.read_text())["github-101"]["passed"])
+
+    def test_t3_pending_replacement_wins_over_cancelled_run_without_relabeling(self):
+        self.t3_run(code="abort", description="Job queue is maxed out")
+        run = dict(id=101, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
+                   created_at="2026-12-01T00:00:01Z", status="pending", conclusion=None,
+                   display_title="Manual", pull_requests=[pull(3, "a", repository=T3CODE, base="main")])
+        self.services.runs = [dict(run, id=100, status="completed", conclusion="cancelled"), run]
+        self.services.checks = [{"name": "Changes", "conclusion": None}]
+        self.turn()
+        self.assertEqual(self.services.labels, [])
+        self.assertEqual(json.loads(self.state.read_text())["j1"]["hosted_run"], 101)
+        run.update(status="completed", conclusion="success")
+        self.services.checks = [{"name": "Fork Check", "conclusion": "success"}]
+        self.turn()
+        self.assertEqual(self.services.reported[-1][-1], "failure")
+
+    def test_t3_unassociated_or_other_base_runs_do_not_suppress_ci(self):
+        self.t3_run(code=0, server="ubuntu")
+        run = dict(id=101, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
+                   status="pending", conclusion=None, display_title="Manual", pull_requests=[])
+        self.services.runs = [run, dict(run, pull_requests=[pull(3, "a", repository=T3CODE, base="other")])]
+        self.turn()
+        self.assertEqual(self.services.labels[-1][1], {"labels[]": "t3-linux-ready"})
 
     def test_t3_local_pass_only_requests_remaining_checks(self):
         self.t3_run(code=0, server="ubuntu")
@@ -333,10 +379,12 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.running(), ["a"])
         self.assertEqual(list(retry.iterdir()), [])
 
-    def test_a_job_recorded_without_a_base_is_not_repeated(self):
-        targets = {"#1": bridge.Target("same", "master", "feature")}
-        jobs = {"old": {"event": "t3linux", "target": "#1", "sha": "same", "done": True}}
-        self.assertEqual(bridge.plan("master", targets, jobs), ([], []))
+    def test_retargeting_a_pr_cannot_reuse_an_unscoped_result(self):
+        self.services.pulls = [pull(1, "a", base="integration")]
+        self.state.write_text(json.dumps({"old": {"event": "t3linux", "target": "#1", "sha": "a", "done": True}}))
+        self.turn()
+        self.assertEqual(json.loads(self.state.read_text())["old"]["base"], "master")
+        self.assertIn("a", self.running())
 
     def test_closing_a_pull_request_stops_its_job(self):
         self.services.pulls = [pull(1, "a")]
