@@ -330,6 +330,26 @@ test('a TypeScript import by emitted .js name is evidence without a reaching cal
   assert.deepEqual(groupNames(await run({ operation: 'tests', symbol }), 'tests'), []);
 });
 
+test('a literal dynamic import links files without claiming a call and disappears on edit', async t => {
+  const { root, run } = await fixture(t);
+  const page = 'src/page.tsx';
+  const route = 'src/routes.tsx';
+  await writeFile(join(root, page), 'export default function Screen() { return <div /> }\n');
+  await writeFile(join(root, route), [
+    "import { lazy } from 'react'",
+    "const Screen = lazy(() => import('./page'))",
+    'export function Route() { return <Screen /> }',
+  ].join('\n'));
+  const incoming = { operation: 'dependencies', filePath: page, direction: 'imported-by' };
+  const outgoing = { operation: 'dependencies', filePath: route, direction: 'imports' };
+  assert.deepEqual((await run(incoming)).files.map(row => row.path), [page, route]);
+  assert.deepEqual((await run(outgoing)).files.map(row => row.path), [route, page]);
+  const callers = await run({ operation: 'callers', symbol: { name: 'Screen', filePath: page } });
+  assert.deepEqual(callers.edges, []);
+  await writeFile(join(root, route), "const path = './page'; export const load = () => import(path)\n");
+  assert.deepEqual((await run(incoming)).files.map(row => row.path), [page]);
+});
+
 test('multiline module statements and binding sites have separate verified UTF-16 spans', async t => {
   const { root, run } = await fixture(t);
   const prefix = '/* 😀 */ ';
