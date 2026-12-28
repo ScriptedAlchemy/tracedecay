@@ -97,6 +97,27 @@ class GitHubHostedRunnerPolicyTests(unittest.TestCase):
             with self.subTest(condition=condition):
                 self.assert_rejected(job + selector.replace(condition, "true"))
 
+    def test_release_tag_run_may_use_the_mac_only_from_this_repository(self) -> None:
+        name = "td-remote-t3-bazel.yml"
+        selector = "${{ " + self.policy.MAC_JOBS[(name, "integration")] + " }}"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / name
+            path.write_text("jobs:\n  integration:\n    runs-on: " + selector)
+            self.policy.validate_workflow(path)
+            for condition in (
+                "github.repository == 'ScriptedAlchemy/tracedecay'",
+                "github.actor_id == '41898282'",
+                "github.event_name == 'workflow_dispatch'",
+                "startsWith(github.ref, 'refs/tags/v')",
+            ):
+                with self.subTest(condition=condition):
+                    path.write_text(
+                        "jobs:\n  integration:\n    runs-on: "
+                        + selector.replace(condition, "true", 1)
+                    )
+                    with self.assertRaises(self.policy.PolicyViolation):
+                        self.policy.validate_workflow(path)
+
     def test_mac_rehearsal_still_checks_the_other_matrix_runners(self) -> None:
         route = self.policy.MAC_JOBS[("t3-companion-rehearsal.yml", "rehearse")]
         workflow = """jobs:

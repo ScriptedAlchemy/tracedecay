@@ -23,10 +23,10 @@ async function world(t) {
   const tarballs = new Map();
   const attested = new Set();
   const remotesRun = (id, change = {}) => ({ id, path: '.github/workflows/td-remote-t3-bazel.yml', event: 'workflow_dispatch',
-    head_sha: commit, head_branch: tag, head_repository: { full_name: 'ScriptedAlchemy/tracedecay' }, run_attempt: 1, ...change });
+    head_sha: commit, head_branch: tag, head_repository: { full_name: 'ScriptedAlchemy/tracedecay' }, run_attempt: 1, status: 'completed', ...change });
   const state = { ancestry: 'ahead', version: '1.0.0-beta.10', release: { assets: [] }, runs: [remotesRun(7)],
     // `run/attempt` to its uploaded targets and to jobs that did not succeed.
-    uploads: { '7/1': advertisedTargets }, failed: {}, expired: false };
+    uploads: { '7/1': advertisedTargets }, failed: {}, unfinished: {}, expired: false };
 
   // Publish `version` for some targets. `targets` is what the release advertises.
   const publish = async (version, { targets = advertisedTargets, only = targets, runId = '7', attempt = '1', revision = commit,
@@ -62,7 +62,9 @@ async function world(t) {
       if (rest.startsWith('/artifacts')) return { artifacts: Object.entries(state.uploads).filter(([key]) => key.startsWith(`${id}/`))
         .flatMap(([key, targets]) => targets.map(target => ({ name: `companion-${key.split('/')[1]}-${target}`, expired: state.expired }))) };
       const attempt = rest.match(/^\/attempts\/(\d+)\/jobs/)[1];
-      return { jobs: requiredJobs.map(name => ({ name, conclusion: state.failed[`${id}/${attempt}`]?.includes(name) ? 'failure' : 'success' })) };
+      const conclusion = name => state.unfinished[`${id}/${attempt}`]?.includes(name) ? null
+        : state.failed[`${id}/${attempt}`]?.includes(name) ? 'failure' : 'success';
+      return { jobs: requiredJobs.map(name => ({ name, conclusion: conclusion(name) })) };
     },
     document: async target => documents.get(target),
     download: async (releaseId, target) => tarballs.get(`${releaseId} ${target}`),
@@ -80,21 +82,37 @@ test('publication starts only when the standalone release is public and the remo
   state.release = undefined;
   assert.equal((await resolve()).state, 'waiting');
   Object.assign(state, { release, runs: [] });
-  assert.equal((await resolve()).state, 'waiting');
+  await assert.rejects(resolve(), /is not published/);
   state.runs = runs;
   for (const job of requiredJobs) {
     state.failed = { '7/1': [job] };
-    assert.equal((await resolve()).state, 'waiting', job);
+    await assert.rejects(resolve(), /is not published/, job);
     await assert.rejects(resolve('7'), /not a qualified companion run/);
   }
   state.failed = {};
   state.expired = true;
-  assert.equal((await resolve()).state, 'waiting');
+  await assert.rejects(resolve(), /is not published/);
   state.expired = false;
   state.release = { assets: [{ name: companionAsset, state: 'starter' }] };
   assert.equal((await resolve()).state, 'ready');
   state.release = { assets: [{ name: companionAsset, state: 'uploaded' }] };
   assert.equal((await resolve()).state, 'done');
+});
+
+test('it waits only while a remotes run can still qualify the tag', async t => {
+  const { state, resolve, remotesRun } = await world(t);
+  const [assembly] = requiredJobs;
+  state.uploads = {};
+  state.runs = [remotesRun(7, { status: 'in_progress' })];
+  state.unfinished = { '7/1': [assembly] };
+  assert.equal((await resolve()).state, 'waiting');
+  // The run that starts this workflow is still in progress, but its assembly has ended.
+  Object.assign(state, { unfinished: {}, failed: { '7/1': [assembly] } });
+  await assert.rejects(resolve(), /is not published/);
+  // A fresh run can replace the failed one.
+  state.runs = [remotesRun(7), remotesRun(9, { status: 'queued' })];
+  state.unfinished = { '9/1': [assembly] };
+  assert.equal((await resolve()).state, 'waiting');
 });
 
 test('a tag must name its own version on master', async t => {
@@ -113,7 +131,7 @@ test('only a dispatched remotes run of the same commit in this repository can su
   for (const change of [{ path: '.github/workflows/ci.yml' }, { event: 'pull_request' }, { head_sha: 'b'.repeat(40) },
     { head_branch: 'feature' }, { head_repository: { full_name: 'fork/tracedecay' } }]) {
     state.runs = [remotesRun(7, change)];
-    assert.equal((await resolve()).state, 'waiting', JSON.stringify(change));
+    await assert.rejects(resolve(), /is not published/, JSON.stringify(change));
     await assert.rejects(resolve('7'), /not a qualified companion run/);
   }
 });
