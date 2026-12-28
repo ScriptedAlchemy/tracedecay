@@ -1,0 +1,180 @@
+import assert from 'node:assert/strict';
+import { test } from '@rstest/core';
+import { AuthOrchestrationReadScope } from '@t3tools/contracts';
+import { PluginCommandError } from '@t3tools/contracts/plugins';
+import type { PluginScreenItem, PluginScreenParameters, PluginScreenView } from '@t3tools/contracts/pluginScreens';
+import { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
+import * as Deferred from 'effect/Deferred';
+import * as Effect from 'effect/Effect';
+import * as Fiber from 'effect/Fiber';
+import * as Schema from 'effect/Schema';
+import {
+  conversationSummariesScreen, deleteProjectSummaries, projectSummaryDomain, readConversationSummariesScreen, saveConversationSummaries,
+} from '../../src/lcm/projectDefinition.ts';
+import { traceDecayRelease } from '../../src/release.ts';
+import { projectSummaryHost } from '../projectSummaryFixture.mjs';
+
+const hostTest = test.skipIf(!process.env.T3_ROOT);
+const options = { timeout: 30_000 };
+const { localId: screenId } = conversationSummariesScreen;
+type App = Awaited<ReturnType<typeof projectSummaryHost>>;
+type SectionItem<Kind extends PluginScreenItem['kind']> = Extract<PluginScreenItem, { kind: Kind }>;
+const items = <Kind extends PluginScreenItem['kind']>(view: PluginScreenView, kind: Kind) =>
+  view.sections.flatMap(section => section.items).filter((item): item is SectionItem<Kind> => item.kind === kind);
+
+function command(view: PluginScreenView, label: string) {
+  const entry = items(view, 'command').find(item => item.label === label);
+  assert.ok(entry?.parameters, label);
+  assert.equal(entry.domainId, projectSummaryDomain.localId);
+  return { screenId, parameters: entry.parameters };
+}
+
+function modelChoice(view: PluginScreenView, name: string) {
+  const choice = items(view, 'choice').find(item => item.label === 'Summary model');
+  const value = choice?.options.find(option => option.label.endsWith(' / ' + name))?.value;
+  assert.ok(value, name);
+  return value;
+}
+
+const read = (app: App, parameters: PluginScreenParameters = {}, project = app.project) =>
+  Effect.map(app.invoke(readConversationSummariesScreen, project, { screenId, parameters }),
+    Schema.decodeUnknownSync(readConversationSummariesScreen.output));
+const review = (app: App, model: string, hourlyLimit: string) => read(app, { model, hourlyLimit, review: true });
+const commandFailure = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.map(Effect.flip(effect), error => {
+  assert.ok(error instanceof PluginCommandError);
+  return error;
+});
+const settings = (app: App) => Effect.map(app.settings, report => {
+  assert.equal(report.state, 'ready');
+  return report.settings;
+});
+
+test('the hosted release declares one project summary screen and a destructive cleanup command', () => {
+  const release = Schema.decodeUnknownSync(FeaturePluginRelease)(
+    traceDecayRelease('http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json'));
+  assert.deepEqual(release.screens, [conversationSummariesScreen]);
+  assert.ok(!release.contributions?.some(entry => entry.kind === 'settings.page' && entry.localId === screenId));
+  assert.deepEqual(release.operations?.find(entry => entry.localId === conversationSummariesScreen.operationId), {
+    localId: readConversationSummariesScreen.localId, version: '1', scope: 'project', access: 'read',
+  });
+  assert.deepEqual(release.domains?.find(domain => domain.localId === projectSummaryDomain.localId)?.commands
+    .find(entry => entry.localId === deleteProjectSummaries.localId)?.confirm, deleteProjectSummaries.confirm);
+});
+
+hostTest('review, save, retry and pause summaries in the addressed project', options, async t => {
+  let account = 'first@example.com';
+  const app = await projectSummaryHost(t, 'summary-screen-a', {
+    otherModels: ['second-model'], account: () => account,
+  });
+  const second = { ...app.project, projectId: 'summary-screen-b' };
+  await app.run(Effect.gen(function* () {
+    yield* app.start('screen-a-thread');
+    yield* app.host.createProjectAt(second.projectId, app.host.workspaceRoot);
+    const initial = yield* read(app);
+    assert.match(items(initial, 'text')[0]?.text ?? '', /Summaries are off/);
+    assert.ok(items(initial, 'text-input').some(item => item.label === 'Requests per hour (1–50)'));
+    const old = modelChoice(initial, 'small-model');
+    const badLimit = yield* review(app, old, '51');
+    assert.match(items(badLimit, 'text').find(item => item.tone === 'danger')?.text ?? '', /whole number/);
+    assert.equal(items(badLimit, 'command').length, 0);
+    const unknown = yield* review(app, 'unoffered', '7');
+    assert.equal(items(unknown, 'command').length, 0);
+    account = 'second@example.com';
+    const stale = yield* review(app, old, '7');
+    assert.match(items(stale, 'text').find(item => item.tone === 'danger')?.text ?? '', /changed or is unavailable/);
+    assert.equal(items(stale, 'command').length, 0);
+    assert.equal(yield* settings(app), null);
+
+    const newChoice = modelChoice(stale, 'second-model');
+    const enable = command(yield* review(app, newChoice, '7'), 'Enable summaries');
+    const save = (input: typeof enable, scope = app.project, opts?: Parameters<App['command']>[3]) =>
+      app.command(scope, saveConversationSummaries.localId, input, opts);
+    const denied = yield* commandFailure(save(enable, app.project, {
+      principal: { ...app.host.principal, scopes: [AuthOrchestrationReadScope] },
+    }));
+    assert.equal(denied.code, 'forbidden');
+    const wrongProject = yield* commandFailure(save(enable, second));
+    assert.equal(wrongProject.code, 'refused');
+    const malformed = yield* commandFailure(save({
+      ...enable, parameters: { ...enable.parameters, change: '{"enabled":true,"hourlyLimit":7}' },
+    }));
+    assert.equal(malformed.code, 'refused');
+    assert.equal(yield* settings(app), null);
+
+    yield* save(enable);
+    const first = yield* settings(app);
+    assert.equal(first?.modelSelection.model, 'second-model');
+    assert.equal(first?.hourlyLimit, 7);
+    assert.match(items(yield* read(app, {}, second), 'text')[0]?.text ?? '', /Summaries are off/);
+    // T3 applies its own background permission at dispatch and the plugin records why it stopped.
+    yield* app.modelUse({ enabled: false });
+    yield* app.say('screen-a-thread', 1);
+    yield* app.settle;
+    assert.equal((yield* settings(app))?.stopped?.reason, 'model-use-off');
+    assert.equal(app.requests.length, 0);
+    yield* app.modelUse({ enabled: true });
+    yield* save(command(yield* review(app, newChoice, '8'), 'Retry summaries'));
+    const retried = yield* settings(app);
+    assert.equal(retried?.stopped, undefined);
+    assert.equal(retried?.optIn, first?.optIn);
+    assert.equal(retried?.hourlyLimit, 8);
+
+    const changed = modelChoice(yield* read(app), 'small-model');
+    yield* save(command(yield* review(app, changed, '9'), 'Save changes'));
+    assert.equal((yield* settings(app))?.modelSelection.model, 'small-model');
+    assert.notEqual((yield* settings(app))?.optIn, retried?.optIn);
+    yield* save(command(yield* read(app), 'Pause summaries'));
+    assert.equal((yield* settings(app))?.enabled, false);
+    assert.match(items(yield* read(app), 'text')[0]?.text ?? '', /Summaries are paused/);
+  }));
+});
+
+hostTest('cleanup keeps saved summaries when confirmation is absent and commits once when confirmed', options, async t => {
+  const app = await projectSummaryHost(t, 'summary-cleanup');
+  await app.run(Effect.gen(function* () {
+    yield* app.start('deleted-thread', 'kept-thread');
+    yield* app.on();
+    yield* app.say('deleted-thread', 1);
+    yield* app.say('kept-thread', 1);
+    yield* app.settle;
+    yield* app.end('deleted-thread', 'deleted');
+    const cleanup = 'Delete summaries from deleted threads';
+    const input = command(yield* read(app), cleanup);
+    const remove = (confirmed?: boolean) => app.command(app.project, deleteProjectSummaries.localId, input, {
+      version: deleteProjectSummaries.version, commandId: 'screen-cleanup',
+      ...(confirmed !== undefined && { confirmed }),
+    });
+    const denied = yield* commandFailure(remove());
+    assert.equal(denied.confirmationRequired, true);
+    const unconfirmed = yield* commandFailure(remove(false));
+    assert.equal(unconfirmed.code, 'invalid-input');
+    assert.deepEqual(command(yield* read(app), cleanup), input);
+    assert.equal((yield* remove(true)).replayed, false);
+    assert.equal((yield* remove()).replayed, true);
+    assert.ok(!items(yield* read(app), 'command').some(item => item.label === cleanup));
+    const report = yield* app.settings;
+    assert.equal(report.state, 'ready');
+    assert.equal(report.saved, 1);
+  }));
+});
+
+hostTest('interrupting a pending screen read releases it and leaves project settings untouched', options, async t => {
+  const started = Deferred.makeUnsafe<void>();
+  const interrupted = Deferred.makeUnsafe<void>();
+  let wait = true;
+  const app = await projectSummaryHost(t, 'summary-screen-cancel', {
+    beforeScreenModelRead: Effect.suspend(() => wait
+      ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never), Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)))
+      : Effect.void),
+  });
+  await app.run(Effect.gen(function* () {
+    yield* app.start();
+    const pending = yield* Effect.forkChild(read(app));
+    yield* Deferred.await(started);
+    yield* Fiber.interrupt(pending);
+    yield* Deferred.await(interrupted);
+    wait = false;
+    assert.equal(yield* settings(app), null);
+    assert.ok(modelChoice(yield* read(app), 'small-model'));
+  }));
+});

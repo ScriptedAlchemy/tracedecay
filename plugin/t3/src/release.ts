@@ -5,8 +5,8 @@ import { decisionReviewDomain, decisionReviewReceiptCollection, readModelReview 
 import { decisionCurationDomain, decisionFeedbackCollection, readDecisionCuration } from './curation/definition.ts';
 import { factsCollection, factsDomain, factTools, searchMemory } from './facts/definition.ts';
 import {
-  projectSummaryCollection, projectSummaryDomain, projectSummaryFinalization, projectSummaryTools, readEarlierTurns, readProjectSummary,
-  readProjectSummarySettings, searchProjectSummaries,
+  conversationSummariesScreen, projectSummaryCollection, projectSummaryDomain, projectSummaryFinalization, projectSummaryTools, readEarlierTurns, readProjectSummary,
+  readConversationSummariesScreen, readProjectSummarySettings, searchProjectSummaries,
 } from './lcm/projectDefinition.ts';
 import { landCollection } from './land.ts';
 import { mapCollection } from './savedMaps.ts';
@@ -79,13 +79,13 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       projectRepositories, projectWorktrees, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, openPullRequests, boatChecks, readSquad, readImpact, readCode, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
       readActivity, comparePeerActivity, readDecisionCuration, readModelReview, generationModels,
       searchMemory,
-      readProjectSummarySettings, searchProjectSummaries, readProjectSummary, readEarlierTurns,
+      readConversationSummariesScreen, readProjectSummarySettings, searchProjectSummaries, readProjectSummary, readEarlierTurns,
     ].map(({ localId, version, scope, access }) => ({ localId, version, scope, access })),
+    screens: [conversationSummariesScreen],
     contributions: [
       { kind: 'workspace.panel', localId: 'agents', title: 'TraceDecay Agents', order: 30 },
       { kind: 'view.contribution', surface: 'file.preview.actions', localId: 'file-relationships', order: 30 },
       { kind: 'navigation.page', localId: 'squad', title: 'TraceDecay Squad', order: 30 },
-      { kind: 'settings.page', localId: 'summaries', title: 'Conversation summaries', order: 30, searchTerms: ['summary', 'handoff', 'model', 'quota'] },
       { kind: 'search.source', localId: 'decision-search', order: 40 },
     ],
     artifacts: {
