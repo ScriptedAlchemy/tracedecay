@@ -407,6 +407,7 @@ export type SurveyResult = {
         behind: number | null;
         checkoutId: string | null;
         current: boolean;
+        divergenceRef?: string | undefined;
         name: string | null;
         primary: boolean;
         prunable: boolean;
