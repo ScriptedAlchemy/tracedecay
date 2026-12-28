@@ -5,7 +5,7 @@ import {
 } from '@t3tools/plugin-api/feature-domain';
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import {
-  FeatureProjectStorage, FeatureProjectStorageError, type FeatureProjectStorageJson, type FeatureProjectStoragePage,
+  FeatureProjectStorage, FeatureProjectStorageError, type FeatureProjectStorageJson, type FeatureProjectStorageScanPage,
   type FeatureProjectStorageWrite,
 } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
@@ -22,7 +22,7 @@ import { readMessage } from '../messageRecord.ts';
 import { decisionCandidates, indexTerms, wordTerms } from '../recall/rank.ts';
 import { activeWorkspace, sameScope } from '../workspaceScope.ts';
 import {
-  editFact, FactRecord, type FactRefusal, factsCollection, factsDomain, forgetFact, MemoryItem, rateFact, restoreFact, saveFact, searchMemory,
+  editFact, FactId, FactRecord, type FactRefusal, factsCollection, factsDomain, forgetFact, ForgottenRecord, MemoryItem, rateFact, restoreFact, saveFact, searchMemory,
   SettingsRecord, settingsKey, supersedeFact, SupersededRecord, setRecall, VoteRecord,
 } from './definition.ts';
 
@@ -35,12 +35,14 @@ const voteKey = (id: string, threadId: string) => `vote/${id}/${threadId}`;
 export const factSourceId = (id: string) => 'facts/' + id;
 
 export const factsStorage = {
-  // T3 fails a whole page if this schema rejects one record. The reader decodes each record it uses.
-  declaration: factsCollection, schema: Schema.Json, migrations: [],
+  declaration: factsCollection,
+  schema: Schema.Union([FactRecord, SupersededRecord, VoteRecord, SettingsRecord, ForgottenRecord]),
+  migrations: [],
 };
 
 const decodeFact = Schema.decodeUnknownOption(FactRecord);
 const decodeSuperseded = Schema.decodeUnknownOption(SupersededRecord);
+const validId = Schema.is(FactId);
 
 type Changes = FeatureProjectStorageWrite['changes'];
 const put = (key: string, value: FeatureProjectStorageJson) => ({ type: 'put', key, value } as const);
@@ -131,12 +133,16 @@ export type Fact = typeof FactRecord.Type & {
 };
 const decodeVote = Schema.decodeUnknownOption(VoteRecord);
 const decodeSettings = Schema.decodeUnknownOption(SettingsRecord);
+const decodeForgotten = Schema.decodeUnknownOption(ForgottenRecord);
 const maxPages = 256;
 
 /** Automatic recall is off until someone turns it on, and stays off if the record cannot be read. */
 const readSettings = Effect.fn('TraceDecay.readFactSettings')(function* () {
-  const { revision, record } = yield* (yield* FeatureProjectStorage).read(collectionId, settingsKey);
-  return { revision, recall: Option.exists(decodeSettings(record?.value), ({ recall }) => recall) };
+  const { revision, entries } = yield* (yield* FeatureProjectStorage).scan(collectionId, { prefix: settingsKey, limit: 1 });
+  const entry = entries[0];
+  const recall = entry?.type === 'record' && entry.key === settingsKey &&
+    entry.schemaVersion === factsCollection.schemaVersion && Option.exists(decodeSettings(entry.value), settings => settings.recall);
+  return { revision, recall };
 });
 export const readRecallSetting = () => Effect.map(readSettings(), ({ recall }) => recall);
 
@@ -144,13 +150,18 @@ export const readRecallSetting = () => Effect.map(readSettings(), ({ recall }) =
 export const loadFacts = Effect.fn('TraceDecay.loadFacts')(function* () {
   const storage = yield* FeatureProjectStorage;
   const records = new Map<string, unknown>();
-  let cursor: FeatureProjectStoragePage['nextCursor'];
+  let cursor: FeatureProjectStorageScanPage['nextCursor'];
   let revision = 0;
   let complete = false;
+  let unreadable = 0;
   for (let pages = 0; pages < maxPages && !complete; pages++) {
-    const page: FeatureProjectStoragePage = yield* storage.list(collectionId, { limit: 64, ...(cursor && { cursor }) });
+    const page: FeatureProjectStorageScanPage = yield* storage.scan(collectionId, { limit: 64, ...(cursor && { cursor }) });
     revision = page.revision;
-    for (const { key, value } of page.records) records.set(key, value);
+    for (const entry of page.entries) {
+      // Keep the key even when T3 cannot read the row. A broken supersession still withholds its fact.
+      if (entry.type === 'record' && entry.schemaVersion === factsCollection.schemaVersion) records.set(entry.key, entry.value);
+      else { records.set(entry.key, undefined); unreadable++; }
+    }
     cursor = page.nextCursor;
     complete = page.complete;
     if (!complete && !cursor) return yield* new FeatureProjectStorageError({ reason: 'invalid-record' });
@@ -158,14 +169,25 @@ export const loadFacts = Effect.fn('TraceDecay.loadFacts')(function* () {
   // Keys sort facts before the links that supersede them. A list cut short cannot say which facts still stand.
   if (!complete) return yield* new FeatureProjectStorageError({ reason: 'unavailable' });
 
-  let unreadable = 0;
   const votes = new Map<string, (typeof VoteRecord.Type)[]>();
   for (const [key, value] of records) {
-    if (!key.startsWith('vote/')) continue;
-    const vote = decodeVote(value);
-    if (Option.isNone(vote)) { unreadable++; continue; }
-    const id = key.split('/', 2)[1]!;
-    votes.set(id, [...votes.get(id) ?? [], vote.value]);
+    if (value === undefined) continue; // Already counted by the scan.
+    const [kind, id, ...rest] = key.split('/');
+    const factId = validId(id);
+    if (kind === 'vote' && factId && rest.join('/').trim()) {
+      const vote = decodeVote(value);
+      if (Option.isSome(vote) && vote.value.revision <= revision) {
+        votes.set(id, [...votes.get(id) ?? [], vote.value]);
+        continue;
+      }
+    } else if (
+      (key === settingsKey && Option.isSome(decodeSettings(value))) ||
+      (kind === 'superseded' && factId && !rest.length && Option.isSome(decodeSuperseded(value))) ||
+      (kind === 'forgotten' && factId && !rest.length && Option.isSome(decodeForgotten(value))) ||
+      (kind === 'fact' && factId && !rest.length && Option.exists(decodeFact(value), fact => fact.revision <= revision))
+    ) continue;
+    records.set(key, undefined);
+    unreadable++;
   }
   const items: Fact[] = [];
   for (const [key, value] of records) {
@@ -173,8 +195,7 @@ export const loadFacts = Effect.fn('TraceDecay.loadFacts')(function* () {
     const id = key.slice('fact/'.length);
     const fact = decodeFact(value);
     const superseded = records.has(supersededKey(id)) ? decodeSuperseded(records.get(supersededKey(id))) : undefined;
-    // An unreadable link still means superseded. Leave the fact out instead of recalling it.
-    if (Option.isNone(fact) || (superseded && Option.isNone(superseded))) { unreadable++; continue; }
+    if (Option.isNone(fact) || (superseded && Option.isNone(superseded))) continue;
     const feedback = { helpful: 0, unhelpful: 0, irrelevant: 0 };
     // A vote judged the text it was given for. An edit starts over.
     for (const vote of votes.get(id) ?? []) if (vote.revision === fact.value.revision) feedback[vote.verdict]++;
@@ -235,7 +256,7 @@ export const memorySearch = implementFeatureOperation(searchMemory, Effect.fn('T
       return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
 
     const memory = yield* loadFacts();
-    const decided = yield* scan(undefined, undefined);
+    const decided = yield* scan(undefined, undefined, true);
     const known = memory.items.filter(fact => id === undefined ? superseded || !fact.supersededBy : fact.id === id);
     const all = [
       ...known.map(fact => ({ note: fact.statement, path: fact.tags.join(' '), authoredAt: fact.savedAt, fact })),
@@ -262,8 +283,8 @@ export const memorySearch = implementFeatureOperation(searchMemory, Effect.fn('T
     const answer = () => {
       const end = offset + items.length;
       return {
-        memoryRevision: memory.revision, recall: memory.recall, unreadable: memory.unreadable,
-        coverage: decided.complete && !memory.unreadable ? 'complete' as const : 'partial' as const,
+        memoryRevision: memory.revision, recall: memory.recall, unreadable: memory.unreadable + decided.unreadable,
+        coverage: decided.complete && !memory.unreadable && !decided.unreadable ? 'complete' as const : 'partial' as const,
         next: end < matches.length ? end : null, items,
         decisionRevision: decided.revision,
       };
@@ -272,7 +293,8 @@ export const memorySearch = implementFeatureOperation(searchMemory, Effect.fn('T
 
     // Checking citations takes time. Never return a fact that was forgotten, or a decision retracted, meanwhile.
     const storage = yield* FeatureProjectStorage;
-    const [facts, saved] = [yield* storage.read(collectionId, settingsKey), yield* storage.list(decisions.localId, { limit: 1 })];
+    const facts = yield* readSettings();
+    const saved = yield* storage.scan(decisions.localId, { limit: 1 });
     if (facts.revision !== memory.revision || saved.revision !== decided.revision)
       return yield* new FeatureProjectStorageError({ reason: 'conflict' });
     if (!activeWorkspace(yield* evidence.readWorkspace, scope, before)) return yield* new FeatureEvidenceError({ reason: 'stale' });

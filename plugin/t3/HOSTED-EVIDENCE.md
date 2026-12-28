@@ -83,7 +83,7 @@ that conclusion separate from who ran the tool.
    Try an unfiltered read if the display roster omitted the path or the edit
    belongs to a secondary checkout.
 2. Call `expand-delegation` with `{"threadId":"…","read":"repositories","input":{}}`.
-   The child’s registered repository IDs apply only in its own scope. Omit
+   The reply lists all authorized checkouts. Use the child’s IDs only in its own scope. Omit
    `repository` for its primary checkout. A provider’s temporary checkout
    grant cannot authorize another thread.
 3. With the same thread, use `"read":"lineage"` and
@@ -114,8 +114,11 @@ revoked or unrelated thread cannot be expanded. The
 a grandchild, a sibling repository, a stale edit and a refused reverse read.
 
 [Conversation summaries](src/lcm/turnEvidence.ts) require the project’s
-opt-in. A message that no person typed is labeled as an agent’s.
-Progress between tool calls is excluded.
+opt-in and a T3 host with `messageTurnItems` support. T3 selects user and
+assistant items before pagination, so tool calls and reasoning do not count
+against the 512-item limit. The summary reader checks each selected item's
+text against the original message. It excludes progress between tool calls
+and labels messages that no person typed as an agent’s.
 
 ### Interpreting native hook events
 
@@ -128,7 +131,7 @@ below group those events by what they can establish.
 | --- | --- |
 | Session start and end | Inspect the thread, run and provider thread for recorded lifecycle and lineage. A completed run can trigger a summary if the project has them on. It does not prove the provider session ended. |
 | Submitted prompt | A direct user message can request Scout or recall at turn start or steer. T3 revalidates the selected sources before delivery. There is no automatic injection on every prompt. |
-| Tool activity | Match the turn item with its node, subagent and run. Open a pending request in its owning thread. Only T3 can approve it. Tool labels alone do not establish ownership or completion. |
+| Tool activity | Match the turn item with its node, subagent and run. Open a pending request in its owning thread. If T3 recorded which nested subagent asked, and its delegations lead back to that thread, the request names it. Otherwise it names the owning thread’s own child. Only T3 can approve it. Tool labels alone do not establish ownership or completion. |
 | Saved edit | [Scout](src/scout.ts) checks file-change items. Impact and caller queries use saved bytes from the authorized checkout. A tool name cannot prove a write. |
 | Test run | Inspect recorded tool activity for observed execution. A candidate returned by the code engine only describes static relationships. It cannot establish a test result. |
 
@@ -155,12 +158,12 @@ The [canonical feed test](test/history/canonicalFeedCoverage.test.ts) replays
 T3's recorded provider transcripts through T3's own adapters. It then
 reads them through the project worker. CI runs it against the built plugin
 and again against the installed package. No live provider is contacted. The
-roster status must match the newest canonical compaction row, and no provider
-summary text may appear in derived records. The panel names the current provider
-only when the change history places the run and item after the last provider
-switch. A restart can reuse a run ID. If the history is incomplete or tied
-items disagree on attribution, the provider stays unconfirmed. An unreadable
-thread shows no compaction status until its next successful read.
+roster status must match the host's bounded latest-compaction read, and no provider
+summary text may appear in derived records. The panel shows status only for its
+own thread. The provider stays unconfirmed unless T3 can identify the originating
+provider instance. The current host does not persist that identity on the item,
+and a restart on a different provider can reuse the run ID. An unreadable thread
+shows no compaction status until its next successful read.
 
 | Provider | Recorded inputs | Roster result |
 | --- | --- | --- |
@@ -185,10 +188,10 @@ T3 revision pinned in the [remotes workflow](../../.github/workflows/td-remote-t
 | ACP registry | Uses the shared ACP adapter. Copilot reports its own `session.compaction_complete` event instead. | One session per agent. A recording from one agent says nothing about another. |
 
 Each case also archives, restores and deletes the replayed thread. An
-archived or deleted thread leaves the derived roster; the roster is not a
-history archive. More than one page of compaction rows withholds the
-status with a coverage gap. A host that cannot filter compactions reports
-that the status is unavailable instead of leaving it blank. T3's evidence
+archived or deleted thread leaves the derived roster. T3 can find the latest
+status even when a thread has more than 100 compaction items. Conflicting statuses
+at the latest timestamp or unavailable metadata leave a coverage gap. The release
+requires T3's latest-compaction capability. T3's evidence
 API has no redaction event, so TraceDecay cannot tell a redacted record
 from any other edit. A record that changes during a read fails as stale.
 Oversized records and history beyond the display budget are omitted with

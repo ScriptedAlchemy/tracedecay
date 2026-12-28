@@ -72,7 +72,9 @@ export type SourceResult = {
     state: "unavailable";
 };
 export type ProjectCodeInput = {
-    operation: "freshness" | "status";
+    operation: "status";
+} | {
+    operation: "freshness";
 } | {
     filePath: string;
     limit?: number | undefined;
@@ -94,7 +96,34 @@ export type ProjectCodeInput = {
 } | {
     depth?: number | undefined;
     limit?: number | undefined;
-    operation: "callees" | "callers" | "impact" | "tests";
+    operation: "callers";
+    symbol: {
+        filePath?: string | undefined;
+        line?: number | undefined;
+        name: string;
+    };
+} | {
+    depth?: number | undefined;
+    limit?: number | undefined;
+    operation: "callees";
+    symbol: {
+        filePath?: string | undefined;
+        line?: number | undefined;
+        name: string;
+    };
+} | {
+    depth?: number | undefined;
+    limit?: number | undefined;
+    operation: "impact";
+    symbol: {
+        filePath?: string | undefined;
+        line?: number | undefined;
+        name: string;
+    };
+} | {
+    depth?: number | undefined;
+    limit?: number | undefined;
+    operation: "tests";
     symbol: {
         filePath?: string | undefined;
         line?: number | undefined;
@@ -212,7 +241,7 @@ export type ProjectCodeResult = {
         startColumn: number;
         startLine: number;
     }>;
-    operation: "freshness" | "status" | "dead-code" | "search" | "symbols" | "symbols" | "callees" | "callers" | "impact" | "tests" | "references" | "dependencies" | "affected" | "path";
+    operation: "affected" | "callees" | "callers" | "dead-code" | "dependencies" | "freshness" | "impact" | "path" | "references" | "search" | "status" | "symbols" | "tests";
     pathSearch?: {
         found: boolean;
         maxDepth: number;
@@ -378,6 +407,7 @@ export type SurveyResult = {
         behind: number | null;
         checkoutId: string | null;
         current: boolean;
+        divergenceRef?: string | undefined;
         name: string | null;
         primary: boolean;
         prunable: boolean;

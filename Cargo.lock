@@ -1246,7 +1246,7 @@ dependencies = [
 
 [[package]]
 name = "tracedecay-engine-node"
-version = "1.0.0-beta.155"
+version = "1.0.0-beta.156"
 dependencies = [
  "napi",
  "napi-build",

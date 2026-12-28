@@ -95,6 +95,8 @@ const request = Schema.Struct({
   }),
   implicated: Schema.NullOr(Schema.Struct({
     actorId: Schema.String, precision: Schema.Literals(['exact', 'ancestor']),
+    // Saved when the actor belongs to another thread's row. If that thread leaves the project, the ancestor stands in.
+    childThreadId: Schema.optionalKey(Schema.String), ancestorId: Schema.optionalKey(Schema.String),
   })),
   kind: Schema.String, reason: nullable,
   response: Schema.Union([
@@ -130,7 +132,7 @@ const ReplayGap = Schema.Struct({ afterSequence: sequence, throughSequence: sequ
 export type ReplayGap = typeof ReplayGap.Type;
 
 /** Raise this when saved rows need a rebuild. The worker's version would also delete its cache. */
-export const rowFormat = 2;
+export const rowFormat = 3;
 export const Checkpoint = Schema.Struct({
   type: Schema.Literal('checkpoint'),
   cache: Schema.String,
@@ -155,7 +157,7 @@ export const Checkpoint = Schema.Struct({
 export const identity = {
   pluginId: 'tracedecay/workspace',
   // Release Please writes the product version here. Nobody edits it by hand.
-  releaseId: 'tracedecay-v1.0.0-beta.155', // x-release-please-version
+  releaseId: 'tracedecay-v1.0.0-beta.156', // x-release-please-version
   hostApiVersion: '1',
 } as const;
 

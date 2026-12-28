@@ -9,9 +9,9 @@ import * as Layer from 'effect/Layer';
 import * as Option from 'effect/Option';
 import * as Stream from 'effect/Stream';
 import { MemoryItem, editFact, factsCollection, factsDomain, factTools, forgetFact, recalledCommand, saveFact, setRecall } from '../../src/facts/definition.ts';
+import { identity } from '../../src/schema.ts';
 import { traceDecayRelease } from '../../src/release.ts';
 import { decisions, readImpact, remember, retract } from '../../src/impact.ts';
-import { identity } from '../../src/schema.ts';
 import { featurePlugin } from '../../src/server.ts';
 import { path, setupContext } from '../contextFixture.mjs';
 import { agents, database, items as rawItems, panel } from '../factsFixture.mjs';
@@ -360,6 +360,45 @@ testInstalled('search joins facts and decisions, shows each citation state and f
     const page = yield* author('memory-search', { limit: 2 });
     assert.equal(page.value.next, 2);
     assert.equal(items(yield* author('memory-search', { limit: 2, offset: 2 })).length, 2);
+  }));
+});
+
+testInstalled('fact search keeps healthy evidence and unreadable settings keep recall off', options, async (t, { root }) => {
+  const host = await setup(t, { root });
+  const db = database(host);
+  await host.run(Effect.gen(function* () {
+    const { scope } = host;
+    yield* host.request('open-damaged-store', 'Start');
+    const write = (yield* agents(host))(scope.threadId);
+    const first = yield* write('fact-save', { kind: 'note', statement, memoryRevision: 0 }, 'save');
+    assert.ok(first.value, JSON.stringify(first));
+    const old = first.value.id;
+    const replacement = yield* write('fact-supersede', {
+      id: old, kind: 'note', statement: edited, tags: [], citations: [], memoryRevision: 1,
+    }, 'replace');
+    assert.ok(replacement.value, JSON.stringify(replacement));
+    const current = replacement.value.id;
+    yield* panel(host, scope)(setRecall, { recall: true, memoryRevision: 2 }, 'opt-in');
+    const deliver = deliverer(host);
+    assert.match(yield* deliver('opted-in'), /SYNTHETIC-42988/);
+
+    const put = (key: string, raw: string) => db.write(
+      'INSERT OR REPLACE INTO plugin_project_records VALUES (?,?,?,?,?,?)', identity.pluginId, 'facts', scope.projectId, key, 1, raw);
+    put('fact/' + '0'.repeat(20), '{');
+    put('superseded/' + old, '{');
+    put('vote/' + current + '/broken', JSON.stringify({ revision: 2, verdict: 7 }));
+    put('vote/' + current + '/healthy', JSON.stringify({ revision: 2, verdict: 'helpful' }));
+    put('settings', '{');
+    const found = yield* write('memory-search', { superseded: true });
+    assert.equal(found.value.coverage, 'partial');
+    assert.equal(found.value.unreadable, 4);
+    assert.equal(found.value.recall, false);
+    const [healthy] = items(found);
+    assert.deepEqual(items(found).map(item => item.text), [edited]);
+    assert.ok(healthy?.type === 'fact');
+    assert.deepEqual(healthy.feedback, { helpful: 1, unhelpful: 0, irrelevant: 0 });
+    assert.deepEqual(items(yield* write('memory-search', { id: old })), []);
+    assert.equal(yield* deliver('settings-damaged'), '');
   }));
 });
 

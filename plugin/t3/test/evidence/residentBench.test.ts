@@ -51,8 +51,8 @@ test('only the actorâ€™s own latest edit of the file is read, through the panelâ
   const actorId = JSON.stringify(['thread', threadId]), calls: unknown[] = [];
   const unused = () => assert.fail('the bench only invokes operations');
   const client: FeatureClient = {
-    subscriptionAvailability: unused, watch: unused, commandAvailability: unused, command: unused,
-    projectCollectionAvailability: unused, watchProjectCollection: unused,
+    subscriptionAvailability: unused, watch: unused, projectCollectionAvailability: unused, watchProjectCollection: unused,
+    commandAvailability: unused, command: unused,
     threadPolicy: { availability: unused, read: unused, rebind: unused, recover: unused },
     availability: () => ({ available: true }),
     async invoke(_identity, operation, input, options) {

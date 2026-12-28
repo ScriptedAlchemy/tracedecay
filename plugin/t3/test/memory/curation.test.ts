@@ -91,6 +91,10 @@ test('curation reads past newer decisions from another worktree', async () => {
       assert.equal(collection, feedbackId);
       return { revision: 1, record: key === saved.key ? saved : null };
     }),
+    scan: (collection: string) => Effect.sync(() => {
+      assert.equal(collection, feedbackId);
+      return { revision: 1, entries: [{ ...saved, type: 'record' as const }], complete: true };
+    }),
     list: (collection: string, { prefix, limit, cursor }: { prefix: string; limit: number; cursor?: { afterKey: string } }) => Effect.sync(() => {
       const feedback = collection === feedbackId;
       assert(feedback || collection === decisions.localId);

@@ -118,7 +118,7 @@ function activity(threadId, requestId) {
   };
 }
 
-export async function withVillageHost(t, visit, links = {}) {
+export async function withVillageHost(t, visit, { links = {}, claimLinkedWorktree = false } = {}) {
   const { T3_ROOT, TD_BUILD_DIST } = process.env;
   assert.ok(T3_ROOT && TD_BUILD_DIST, 'Set T3_ROOT and TD_BUILD_DIST to the paired host and native build');
   const root = await mkdtemp(join(tmpdir(), 'td-journey-'));
@@ -154,6 +154,9 @@ export async function withVillageHost(t, visit, links = {}) {
   const files = await workspaceFiles();
   const { environmentId, workspaceRoot } = host;
   const otherRoot = join(workspaceRoot, '..', 'other');
+  // A worktree claimed by another project is deliberately withheld by T3.
+  const otherProjectRoot = claimLinkedWorktree ? otherRoot : join(workspaceRoot, '..', 'other-project');
+  if (!claimLinkedWorktree) await mkdir(otherProjectRoot);
   const scope = { environmentId, projectId, threadId };
   const request = { kind: 'runtime-request', environmentId, threadId, requestId: 'library-review' };
   const events = activity(threadId, request.requestId);
@@ -185,7 +188,7 @@ export async function withVillageHost(t, visit, links = {}) {
     const source = yield* files.WorkspaceFileSystem;
     const sink = yield* host.Sink.EventSinkV2;
     yield* host.createProject;
-    yield* host.createProjectAt('other', otherRoot);
+    yield* host.createProjectAt('other', otherProjectRoot);
     yield* sink.write({ events: [host.threadCreated(scope, { title: 'Lead', ...links }), ...events.initial] });
     const runtime = yield* host.Runtime.FeatureRuntime;
     const active = runtime.catalog.find(row => row.pluginId === pluginId);
@@ -284,7 +287,7 @@ export async function withVillageHost(t, visit, links = {}) {
       assert.equal(analysis.selection, 'symbol');
       assert.deepEqual(analysis.symbols, [{ path, line: target.line, name: target.name, sha256: target.sha256 }]);
       return visit({
-        scope, workspaceRoot, otherRoot, destination, release, entry: active, read, advance, expire,
+        scope, workspaceRoot, otherRoot, otherProjectRoot, destination, release, entry: active, read, advance, expire,
         addNeighbour, renameNeighbour, archiveNeighbour,
         target, planted, request, requestStatus, readProjection, moveToLinkedWorktree, permissions: host.principal.scopes,
         readFileAt: input => execute(source.readFile(input)),

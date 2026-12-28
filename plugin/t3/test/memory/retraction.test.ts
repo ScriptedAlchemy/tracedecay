@@ -4,13 +4,17 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync, type SQLInputValue, type SQLOutputValue } from 'node:sqlite';
 import { test } from '@rstest/core';
 import { pathToFileURL } from 'node:url';
-import type { PluginCommandError, PluginCommandResult, PluginOperationError, PluginOperationResult } from '@t3tools/contracts';
+import { PluginOperationScope, type PluginCommandError, type PluginCommandResult, type PluginOperationError, type PluginOperationResult } from '@t3tools/contracts';
+import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Layer from 'effect/Layer';
 import * as Schema from 'effect/Schema';
 import * as Result from 'effect/Result';
+import { decisionReviewReceiptStorage } from '../../src/curation/assist.ts';
+import { decisionFeedbackStorage } from '../../src/curation/host.ts';
+import { factsStorage } from '../../src/facts/host.ts';
 import { decisionCurationDomain, recordDecisionFeedback } from '../../src/curation/definition.ts';
 import { decisionSearch, readDecisions } from '../../src/decisionSearch.ts';
 import { readImpact, remember, retract } from '../../src/impact.ts';
@@ -131,6 +135,28 @@ if (!process.env.TD_INSTALLED_PHASE) {
     }));
   });
 }
+
+test.skipIf(options.skip)('host writes reject malformed feedback, receipts and facts', { timeout: options.timeout }, async t => {
+  const host = await setupContext(t, undefined, { phase: 0 });
+  await host.run(Effect.gen(function* () {
+    const collections = [decisionFeedbackStorage, decisionReviewReceiptStorage, factsStorage];
+    const { writer } = (yield* host.Storage.FeatureProjectStorageStore).bind({
+      pluginId: identity.pluginId, environmentId: host.environmentId, collections, isCurrent: () => true,
+    });
+    for (const { declaration: { localId } } of collections) {
+      const failure: unknown = yield* Effect.flip(writer.commit(localId, {
+        mutationId: 'bad-record', expectedRevision: 0,
+        changes: [{ type: 'put', key: 'invalid', value: { recall: true, unexpected: true } }],
+      }).pipe(Effect.provideService(FeatureServiceInvocation, {
+        scope: { type: 'thread', ...Schema.decodeUnknownSync(PluginOperationScope)(host.scope) },
+        principal: { sessionId: host.principal.sessionId },
+        pluginId: identity.pluginId, consumerPluginId: identity.pluginId,
+      })));
+      expectRecord(failure);
+      assert.equal(failure.reason, 'invalid-record', localId);
+    }
+  }));
+});
 
 testInstalled('a retracted decision stays erased across delivery, reopen and exact retries', {
   ...options, phases: 3, timeout: options.timeout / 3,

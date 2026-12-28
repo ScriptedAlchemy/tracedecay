@@ -281,7 +281,7 @@ export function Village({
   const pins = new Map(tags.map((t) => [t.key, { left: t.x, top: t.y }]));
   const [historyAt, rewind] = useScopedState<{ actor: string; id: string | null; path: string | null } | null>(scope ?? '', () => null);
   const orchard = useOrchard(stale, scope ?? '');
-  const openPullRequests = useOpenPullRequests(projectWork?.readPullRequests, scope ?? '');
+  const openPullRequests = useOpenPullRequests(projectWork?.readPullRequests, scope ?? '', town);
   const harborState = harborNotice(openPullRequests);
   const places = useMemo(
     () => (replay ? new Map<string, Destination>() : destinations(streets, orchard.value?.issues, openPullRequests.pullRequests)),
@@ -819,7 +819,7 @@ export function Village({
           <div ref={canvasSlot} style={{ display: 'contents' }} />
           {awaitingDeparture ? openingStreet : <Suspense fallback={stance ? null : openingStreet}>
             {onFoot && !ready && !stance && <span className="td-town-loading">Opening streets…</span>}
-            <CoastalWalk key={stage} world={loaded} bridge={bridge} stance={stance} unavailable={unavailableGraphics} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
+            <CoastalWalk key={stage} town={town} world={loaded} bridge={bridge} stance={stance} unavailable={unavailableGraphics} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
               partialRoster={partialRoster} partialLinks={partialLinks} requestCount={requestCount} partialRequests={partialRequests} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
               outing={outing} returnGate={outing?.gate} overview={!onFoot}
               mapTags={live && !replay && !stale && !drawerOpen && !exploring ? tags : []}

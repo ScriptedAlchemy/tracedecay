@@ -93,7 +93,7 @@ test.skipIf(!process.env.T3_ROOT)('a worker that was stopped during provider tra
       yield* write(events.slice(0, transfer));
       return yield* edits(1, primary);
     }));
-    assert.equal(before.compaction.provider, primary);
+    assert.equal(before.compaction.provider, undefined);
     assert.ok(!Object.hasOwn(before.files.get('src/replaced.ts') ?? assert.fail(), 'provider'));
 
     // T3 can stop after it records the transfer and before the new provider does any work.

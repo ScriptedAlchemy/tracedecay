@@ -23,6 +23,19 @@ step() {
   fi
 }
 
+# Launch both in subshells so failure cannot tear down the other checkout.
+# Test only wait's status. Calling a whole function inside "if" disables errexit.
+run_pair() {
+  local first second failed=0
+  ( "$1" ) &
+  first=$!
+  ( "$2" ) &
+  second=$!
+  wait "$first" || failed=1
+  wait "$second" || failed=1
+  return "$failed"
+}
+
 checkout_t3() {
   git init -q "$T3_ROOT"
   git -C "$T3_ROOT" fetch -q --no-tags --depth=1 https://github.com/ScriptedAlchemy/t3code.git "$T3_PIN_SHA"
@@ -57,19 +70,22 @@ pnpm_tools() {
   npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/td-tools" "pnpm@$td_pnpm"
   npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/t3-tools" "pnpm@$t3_pnpm"
 }
-step setup-pnpm pnpm_tools
 install_bazelisk() {
   cd "$RUNNER_TEMP"
   curl -fsSL -o bazel https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-darwin-arm64
   echo "c3e737c6728970d967a9b0a06d1314fe1b829224f13ffc2360b9b97dae8db0d8  bazel" | shasum -a 256 -c -
   chmod 755 bazel
 }
-step setup-bazelisk install_bazelisk
+setup_pnpm() { step setup-pnpm pnpm_tools; }
+setup_bazelisk() { step setup-bazelisk install_bazelisk; }
+run_pair setup_pnpm setup_bazelisk
 export PATH="$RUNNER_TEMP:$RUNNER_TEMP/td-tools/node_modules/.bin:$PATH"
 
 engine() {
   local bazel=(bazel --batch --output_user_root="$HOME/bazel")
-  local options=(--config=ci --jobs=4 --local_resources=cpu=4 --local_resources=memory=10240
+  local cpus
+  cpus=$(/usr/sbin/sysctl -n hw.logicalcpu)
+  local options=(--config=ci --jobs="$cpus" --local_resources=cpu="$cpus" --local_resources=memory=10240
     --disk_cache="$XYOPS_CACHE/bazel-disk" --experimental_disk_cache_gc_max_size=24G
     --repository_cache="$XYOPS_CACHE/bazel-repo")
   "${bazel[@]}" build "${options[@]}" --symlink_prefix=/ //crates/tracedecay-engine-node:addon
@@ -80,17 +96,18 @@ engine() {
   mkdir -p "$(dirname "$TRACEDECAY_ENGINE_ADDON")"
   cp -L "$bin/crates/tracedecay-engine-node/tracedecay_engine_node.node" "$TRACEDECAY_ENGINE_ADDON"
 }
-step build-engine engine
-bash .github/tools/remote-canary/node-test.sh crates/tracedecay-engine-node/tests/*.cjs
-step install-tracedecay pnpm install --frozen-lockfile
-export PATH="$RUNNER_TEMP/t3-tools/node_modules/.bin:$PATH"
+prepare_tracedecay() {
+  step build-engine engine
+  bash .github/tools/remote-canary/node-test.sh crates/tracedecay-engine-node/tests/*.cjs
+  step install-tracedecay pnpm install --frozen-lockfile
+}
+
 host_dependencies() {
   cd "$T3_ROOT"
   pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \
     --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context... \
     --filter @t3tools/desktop
 }
-step install-t3 host_dependencies
 
 export FEATURE_SDK="$RUNNER_TEMP/feature-sdk/package"
 feature_sdk() {
@@ -102,7 +119,13 @@ feature_sdk() {
   mkdir "$RUNNER_TEMP/feature-sdk"
   tar -xzf "$RUNNER_TEMP"/feature-sdk-archive/*.tgz -C "$RUNNER_TEMP/feature-sdk"
 }
-step pack-feature-sdk feature_sdk
+prepare_t3() {
+  export PATH="$RUNNER_TEMP/t3-tools/node_modules/.bin:$PATH"
+  step install-t3 host_dependencies
+  step pack-feature-sdk feature_sdk
+}
+run_pair prepare_tracedecay prepare_t3
+export PATH="$RUNNER_TEMP/t3-tools/node_modules/.bin:$PATH"
 step build-remotes node plugin/t3/build.mjs "$FEATURE_SDK" --engine
 step typecheck-remotes dashboard/node_modules/.bin/tsc --noEmit -p plugin/t3
 node -e 'const resources = require("./plugin/t3/dist/resources.json");
@@ -110,17 +133,24 @@ node -e 'const resources = require("./plugin/t3/dist/resources.json");
     if (!resources.some(r => r.localId === id && r.size > 0)) throw Error("Missing " + id);
   }'
 step prepare-host-imports node plugin/t3/build.mjs "$T3_ROOT" --prepare
-bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release/release-candidate.test.ts \
-  plugin/t3/test/code/nativeSelector.test.ts plugin/t3/test/release/nativeStaging.test.ts \
-  plugin/t3/test/code/projectCode.test.ts plugin/t3/test/release/distribution.test.ts \
-  plugin/t3/test/release/portableParity.test.ts
-step package-lifecycle node .github/tools/remote-canary/package-lifecycle.mjs
+check_package() {
+  bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release/release-candidate.test.ts \
+    plugin/t3/test/code/nativeSelector.test.ts plugin/t3/test/release/nativeStaging.test.ts \
+    plugin/t3/test/code/projectCode.test.ts plugin/t3/test/release/distribution.test.ts \
+    plugin/t3/test/release/portableParity.test.ts
+  step package-lifecycle node .github/tools/remote-canary/package-lifecycle.mjs
+}
 export PLAYWRIGHT_BROWSERS_PATH="$XYOPS_CACHE/playwright"
-step install-dashboard-chromium dashboard/node_modules/.bin/playwright install --only-shell chromium
-step install-t3-chromium "$T3_ROOT/apps/web/node_modules/.bin/playwright" install --only-shell chromium
+check_village() {
+  step install-dashboard-chromium dashboard/node_modules/.bin/playwright install --only-shell chromium
+  step install-t3-chromium "$T3_ROOT/apps/web/node_modules/.bin/playwright" install --only-shell chromium
+  bash .github/tools/remote-canary/node-test.sh \
+    TOUCH=@plugin/t3/test/journeys/installedVillage.test.ts TOUCH=1@plugin/t3/test/journeys/installedVillage.test.ts
+}
+# Both read the completed build and write separate temporary artifacts.
+# Finish both before starting the packaged graphics and travel checks.
 export TD_BUILD_DIST="$GITHUB_WORKSPACE/plugin/t3/dist"
 export TD_MAP_SHOTS="$RUNNER_TEMP/village"
-bash .github/tools/remote-canary/node-test.sh \
-  TOUCH=@plugin/t3/test/journeys/installedVillage.test.ts TOUCH=1@plugin/t3/test/journeys/installedVillage.test.ts
+run_pair check_package check_village
 export TRACEDECAY_WALK_EVIDENCE="$RUNNER_TEMP/world-walk"
 bash .github/tools/remote-canary/pack.sh "$RUNNER_TEMP/canary"

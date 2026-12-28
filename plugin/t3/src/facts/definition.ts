@@ -4,6 +4,7 @@ import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-
 import type { FeatureToolDeclaration } from '@t3tools/plugin-api/feature-release';
 import * as Schema from 'effect/Schema';
 import { CitationSource, Decision, FeedbackVerdict } from '../core/impact.ts';
+import { strictStruct } from '../strictStruct.ts';
 import { DecisionQuery } from '../recall/rank.ts';
 
 const text = (max: number) => Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(max),
@@ -20,7 +21,7 @@ const FileCitation = Schema.Struct({
 });
 const message = { type: Schema.Literal('message'), messageId: identifier, quote: text(500) };
 const MessageCitation = Schema.Struct({ ...message, threadId: identifier });
-const Citation = Schema.Union([FileCitation, MessageCitation]);
+const Citation = Schema.Union([strictStruct(FileCitation.fields), strictStruct(MessageCitation.fields)]);
 // A message without a thread belongs to the thread that saves the fact.
 const CitationInput = Schema.Union([FileCitation, Schema.Struct({ ...message, threadId: Schema.optionalKey(identifier) })]);
 
@@ -33,14 +34,15 @@ const fits = Schema.makeFilter((value: unknown) =>
   new TextEncoder().encode(JSON.stringify(value)).length <= maxFactBytes || `A fact is limited to ${maxFactBytes} bytes.`);
 
 /** What the collection holds. The record keys carry the identity. */
-export const FactRecord = Schema.Struct({
+export const FactRecord = strictStruct({
   ...content, citations: Schema.Array(Citation).check(Schema.isMaxLength(8)),
   /** The collection revision that wrote this text, the thread it came from and when. */
   revision: savedRevision, threadId: Schema.String, savedAt: Schema.String,
 });
-export const SupersededRecord = Schema.Struct({ by: FactId });
-export const VoteRecord = Schema.Struct({ revision: savedRevision, verdict: FeedbackVerdict });
-export const SettingsRecord = Schema.Struct({ recall: Schema.Boolean });
+export const SupersededRecord = strictStruct({ by: FactId });
+export const VoteRecord = strictStruct({ revision: savedRevision, verdict: FeedbackVerdict });
+export const SettingsRecord = strictStruct({ recall: Schema.Boolean });
+export const ForgottenRecord = strictStruct({});
 export const settingsKey = 'settings';
 /** Sent as a whole message. Shows which facts automatic recall sent in the conversation. */
 export const recalledCommand = 'tracedecay recalled';

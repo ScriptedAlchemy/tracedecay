@@ -5,6 +5,7 @@ import { avenueDistance, avenueX } from './streetDistance.ts';
 import { landTable } from './landTable.testHelper.ts';
 import { departingLane, districtPlaces, districtRoute, regionStreet, laneBend, laneSpacing, setback, streetHeight, surveySize, terraceBend } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
+import { hillsideRay } from './hillsideRay.testHelper.ts';
 import { dispose, v, walkableLayer } from './models.ts';
 import { river } from './springRoutes.ts';
 import { advance } from './walkRoad.ts';
@@ -523,32 +524,6 @@ it('stands nested folders on the ground they share, however deep they lie', () =
   }
 });
 
-// A vertical ray can hit only triangles spanning its world z. The hillsides
-// are static during this sweep. Keep a conservative span of the original
-// draw order per metre, including both sides of a seam and any bent rows.
-function hillsideSpans(hill: T.Mesh) {
-  const { geometry } = hill;
-  const { index, drawRange: { start, count } } = geometry;
-  const positions = geometry.getAttribute('position');
-  const end = Math.min(index?.count ?? positions.count, start + count);
-  const rows = new Map<number, { start: number; end: number }>();
-  const point = v();
-  for (let i = start; i + 2 < end; i += 3) {
-    let low = Infinity, high = -Infinity;
-    for (let j = i; j < i + 3; j++) {
-      const z = point.fromBufferAttribute(positions, index ? index.getX(j) : j).applyMatrix4(hill.matrixWorld).z;
-      low = Math.min(low, z);
-      high = Math.max(high, z);
-    }
-    for (let z = Math.floor(low - 1e-6); z <= Math.floor(high + 1e-6); z++) {
-      const row = rows.get(z);
-      if (row) row.end = i + 3;
-      else rows.set(z, { start: i, end: i + 3 });
-    }
-  }
-  return { geometry, start, count, rows };
-}
-
 it.each([{ band: 1, at: 'mid-section' }, { band: 2, at: 'a tile seam' }])(
   'carries the creek under a single bridge from its spring down to the western sea at $at', ({ band }) => {
   const { scene, streets, site, focus, down: cast, close } = walk(0);
@@ -566,18 +541,8 @@ it.each([{ band: 1, at: 'mid-section' }, { band: 2, at: 'a tile seam' }])(
     });
     expect(water).toHaveLength(1);
     expect(bridges).toHaveLength(1);
-    const slopes = hills.map(hillsideSpans);
-    const down = (x: number, z: number, meshes: T.Mesh[]) => {
-      try {
-        for (const { geometry, rows } of slopes) {
-          const row = rows.get(Math.floor(z));
-          geometry.setDrawRange(row?.start ?? 0, row ? row.end - row.start : 0);
-        }
-        return cast(x, z, meshes);
-      } finally {
-        for (const { geometry, start, count } of slopes) geometry.setDrawRange(start, count);
-      }
-    };
+    const castAtZ = hillsideRay(hills);
+    const down = (x: number, z: number, meshes: T.Mesh[]) => castAtZ(z, () => cast(x, z, meshes));
     const channel = water[0]!;
     const edges = channel.geometry.getAttribute('position');
     const bank = [...hills, ...sea];

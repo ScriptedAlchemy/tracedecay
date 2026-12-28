@@ -116,7 +116,7 @@ export const proveMember = Effect.fn('TraceDecay.proveMember')(function* (root, 
   return (yield* drain(() => physicalPath(named))) === folder ? { checkout } : { closed: 'unproven' };
 }, Effect.catch(error => error.code === 'ETIMEDOUT' ? Effect.fail(error) : Effect.succeed({ closed: 'unreadable' })));
 
-const readIndex = root => git(root, ['ls-files', '--stage', '-z']).pipe(Effect.map(listed => {
+export const checkoutIndex = root => git(root, ['ls-files', '--stage', '-z']).pipe(Effect.map(listed => {
   const modules = new Set(), tracked = [];
   for (const row of listed.split('\0')) if (row) {
     const path = row.slice(row.indexOf('\t') + 1);
@@ -126,7 +126,7 @@ const readIndex = root => git(root, ['ls-files', '--stage', '-z']).pipe(Effect.m
   return { modules, tracked };
 }));
 /** Submodule paths come from the index, so they are known even when nothing is checked out. */
-export const submodulePaths = root => Effect.map(readIndex(root), index => index.modules);
+export const submodulePaths = root => Effect.map(checkoutIndex(root), index => index.modules);
 
 /** Follow submodules of submodules. Every step must be recorded by the checkout before it. */
 export const submoduleCheckout = Effect.fn('TraceDecay.submoduleCheckout')(function* (root, steps, withheld) {
@@ -194,7 +194,7 @@ const prove = Effect.fn('TraceDecay.proveMembers')(function* (root, candidates, 
 });
 
 /** Every checkout directly inside a Git checkout. `untracked` is what Git lists as such. */
-export const checkoutMembers = Effect.fn('TraceDecay.checkoutMembers')(function* (root, withheld, untracked) {
+export const checkoutMembers = Effect.fn('TraceDecay.checkoutMembers')(function* (root, withheld, untracked, index) {
   untracked = [...untracked ?? (yield* git(root, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0')];
   const nested = [];
   for (const path of untracked) {
@@ -202,7 +202,7 @@ export const checkoutMembers = Effect.fn('TraceDecay.checkoutMembers')(function*
     if (path.endsWith('/')) nested.push(path.slice(0, -1));
     else if (path.endsWith('/HEAD') && (yield* isBare(join(root, path.slice(0, -5))))) nested.push(path.slice(0, -5));
   }
-  const { modules, tracked } = yield* readIndex(root);
+  const { modules, tracked } = index ?? (yield* checkoutIndex(root));
   const { found, partial } = yield* scanRepositories(root);
   found.push(...yield* trackedRepositories(root, [...tracked, ...untracked.filter(path => !path.endsWith('/'))], withheld));
   const outer = [...modules, ...nested, ...found];

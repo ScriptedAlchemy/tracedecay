@@ -29,10 +29,11 @@ const t3Root = path.resolve(positionals[0]);
 const dist = values.dist === undefined ? path.join(packageRoot, "dist") : path.resolve(values.dist);
 const modules = path.join(packageRoot, "node_modules");
 
-const { modules: hostLinkedNodeModules } = await featureSdk(t3Root);
+const { modules: hostLinkedNodeModules, shared: hostShared } = await featureSdk(t3Root);
 const hostPackages = [
   "@t3tools/contracts",
   "@t3tools/plugin-api",
+  "@t3tools/shared",
   "@module-federation/rsbuild-plugin",
   "@rslib/core",
   "effect",
@@ -68,7 +69,7 @@ async function prepare() {
   for (const specifier of hostPackages) {
     let target;
     try {
-      target = await realpath(path.join(hostLinkedNodeModules, specifier));
+      target = await realpath(specifier === "@t3tools/shared" ? hostShared : path.join(hostLinkedNodeModules, specifier));
     } catch (error) {
       if (error.code === "ENOENT" || error.code === "MODULE_NOT_FOUND")
         throw new Error(`T3 build root at ${t3Root} has not installed ${specifier}.`);
@@ -80,6 +81,8 @@ async function prepare() {
     const manifest = JSON.parse(await readFile(path.join(modules, specifier, "package.json"), "utf8"));
     if (manifest.name !== specifier)
       throw new Error(`Linked '${specifier}' resolves to package '${manifest.name}'.`);
+    if (specifier === "@t3tools/contracts" && !manifest.exports?.["./projectCode"])
+      throw new Error("This plugin requires a T3 SDK that exports @t3tools/contracts/projectCode.");
   }
 }
 

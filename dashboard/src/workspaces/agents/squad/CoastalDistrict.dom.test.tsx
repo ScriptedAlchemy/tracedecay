@@ -2677,16 +2677,17 @@ it.each([
     ...rowan, checkout: { id: 'project', branch: 'main', name: 'Example', ...(current && { digest: current }) },
   }] }, rowan.id);
   let finish!: (page: RepositorySurvey) => void;
-  let lookup: AbortSignal | undefined;
+  let started!: (signal: AbortSignal) => void;
+  const lookup = new Promise<AbortSignal>(resolve => { started = resolve; });
   const readMap = vi.fn(async ({ locate }: MapQuery, signal: AbortSignal) => {
     if (!locate) return projectMap([entry('child', true)]);
-    lookup = signal;
+    started(signal);
     return new Promise<RepositorySurvey>(resolve => { finish = resolve; });
   });
   const work = { readMap, currentActorId: active.id };
   const view = render(viewFor(original));
   const walk = await followResident();
-  await waitFor(() => expect(lookup).toBeDefined());
+  const signal = await lookup;
   const page = projectMap([{ ...entry(path), ordinal: 0 }]);
 
   if (stage === 'approach') {
@@ -2697,7 +2698,7 @@ it.each([
   }
 
   view.rerender(viewFor(digest));
-  expect(lookup!.aborted).toBe(true);
+  expect(signal.aborted).toBe(true);
   expect(walk.dataset.follow).toBe('unknown');
   if (stage === 'lookup') await act(async () => finish(page));
   runFrames(260);

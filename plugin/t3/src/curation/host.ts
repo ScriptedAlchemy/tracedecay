@@ -33,8 +33,8 @@ function active(workspace: FeatureEvidenceWorkspace, scope: PluginOperationScope
 }
 
 export const decisionFeedbackStorage = {
-  // T3 fails a whole page if this schema rejects one record. Every reader decodes the votes it uses.
-  declaration: decisionFeedbackCollection, schema: Schema.Json, migrations: [],
+  declaration: decisionFeedbackCollection,
+  schema: DecisionFeedback, migrations: [],
 };
 
 export const decisionCuration: FeatureDomainImplementation = {
@@ -103,7 +103,7 @@ export const decisionCurationReader = implementFeatureOperation(readDecisionCura
       Effect.provideService(DecisionHistory, { read: () => Effect.succeed(decided) }),
     );
     const revisionQuery = { prefix: prefix(input.path), limit: 1 };
-    const { revision: currentFeedbackRevision } = yield* storage.list(collectionId, revisionQuery);
+    const { revision: currentFeedbackRevision } = yield* storage.scan(collectionId, revisionQuery);
     const { revision: currentDecisionRevision } = yield* storage.list(decisions.localId, revisionQuery);
     if (!validRevision(currentFeedbackRevision) || !validRevision(currentDecisionRevision)) return yield* invalid();
     const after = yield* evidence.readWorkspace;

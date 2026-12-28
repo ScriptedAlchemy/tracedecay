@@ -8,17 +8,19 @@
 }
 
 .td-project-navigation-shell {
+  --td-host-focus: var(--contrast-ring, var(--ring));
   height: 100%;
   overflow: hidden;
-  background: #14161d;
-  color: #f3f0e9;
+  background: var(--background);
+  color: var(--contrast-foreground, var(--foreground));
 }
 
 .td-project-map-notice {
   flex: none;
   margin: 0;
   padding: 0.5rem 0.75rem;
-  background: #4a3414;
+  background: var(--warning-surface);
+  color: var(--warning-foreground);
   font-size: 0.8125rem;
 }
 
@@ -32,7 +34,7 @@
   align-items: center;
   gap: 0.5rem;
   padding: 0.5rem 0.75rem;
-  border-bottom: 1px solid #ffffff26;
+  border-bottom: 1px solid var(--contrast-toolbar-border, var(--toolbar-border));
   font: 0.8125rem/1.5 system-ui, sans-serif;
 }
 
@@ -51,19 +53,10 @@
 
 .td-project-navigation-controls :is(select, button) {
   padding: 0.4rem 0.6rem;
-  border: 1px solid #ffffff26;
-  border-radius: 0.5rem;
-  background: #1a1c23;
-  color: inherit;
   font: inherit;
+  border-radius: 0.5rem;
 }
 
-.td-project-navigation-controls :is(select, button):focus-visible {
-  outline: 2px solid #edc98b;
-  outline-offset: 2px;
-}
-
-.td-project-navigation-controls :is(select, button):disabled { opacity: 0.6; }
 .td-project-navigation-controls button:not(:disabled) { cursor: pointer; }
 .td-project-navigation-controls p { flex-basis: 100%; margin: 0; }
 
@@ -102,8 +95,13 @@
   justify-content: flex-end;
   gap: 0.35rem;
   padding: 0.4rem 0.75rem;
-  color-scheme: dark;
   font: 0.8125rem/1.5 system-ui, sans-serif;
+}
+
+.td-project-navigation-controls,
+.td-world-toolbar {
+  background: var(--toolbar-background);
+  color: var(--contrast-toolbar-foreground, var(--toolbar-foreground));
 }
 
 .td-world-toolbar * { box-sizing: border-box; }
@@ -155,25 +153,18 @@
   max-width: calc(100% - 1.5rem);
   margin: 0;
   padding: 0.5rem 0.7rem;
-  border: 1px solid #ffffff26;
   border-radius: 0.5rem;
-  background: #1a1c23ed;
-  color: #f3f0e9;
   font: 0.75rem/1.5 system-ui, sans-serif;
 }
 
 .td-world-tools {
   position: relative;
-  color: #f3f0e9;
 }
 
 .td-world-toolbar > button,
 .td-world-tools > summary {
   padding: 0.4rem 0.65rem;
-  border: 1px solid #ffffff26;
   border-radius: 0.5rem;
-  background: #1a1c23ed;
-  color: #f3f0e9;
   font: inherit;
   font-weight: 600;
   list-style: none;
@@ -181,11 +172,31 @@
 }
 
 .td-world-tools > summary::-webkit-details-marker { display: none; }
-.td-world-toolbar > button:hover,
-.td-world-tools > summary:hover { background: #30323d; }
-.td-world-toolbar > button:focus-visible,
-.td-world-tools > summary:focus-visible { outline: 2px solid #edc98b; outline-offset: 3px; }
-.td-world-tools[open] > summary { border-color: #edc98b; }
+
+:is(.td-project-navigation-controls > button, .td-project-navigation-controls select,
+    .td-world-toolbar > button, .td-world-tools > summary) {
+  border: 1px solid var(--contrast-toolbar-border, var(--toolbar-border));
+  background: var(--toolbar-control);
+  color: var(--contrast-toolbar-control-foreground, var(--toolbar-control-foreground));
+}
+
+:is(.td-project-navigation-controls > button, .td-project-navigation-controls select,
+    .td-world-toolbar > button, .td-world-tools > summary):hover:not(:disabled) {
+  background: var(--toolbar-control-hover);
+}
+
+:is(.td-project-navigation-controls > button, .td-project-navigation-controls select,
+    .td-world-toolbar > button, .td-world-tools summary,
+    .td-world-tools-content :is(input, textarea, select, button, a)):focus-visible {
+  outline: 2px solid var(--td-host-focus);
+  outline-offset: 2px;
+}
+
+.td-world-tools[open] > summary { border-color: var(--td-host-focus); }
+
+:is(.td-project-navigation-controls, .td-world-tools-content) :is(button, input, select, textarea):disabled {
+  opacity: 0.6;
+}
 
 .td-world-tools-content {
   position: absolute;
@@ -196,12 +207,32 @@
   overflow: auto;
   overscroll-behavior: contain;
   padding: 0.25rem;
-  border: 1px solid #ffffff26;
   border-radius: 0.75rem;
-  background: #171820f5;
   box-shadow: 0 0.75rem 2.5rem #0005;
+}
+
+.td-project-world-notice,
+.td-world-tools-content {
+  border: 1px solid var(--contrast-border, var(--border));
+}
+
+.td-project-world-notice,
+.td-world-tools-content,
+:is(.td-project-navigation-controls, .td-world-tools-content) option {
+  background: var(--popover);
+  color: var(--contrast-popover-foreground, var(--popover-foreground));
 }
 
 .td-world-tools-content .td-impact { margin: 0; }
 .td-world-tools-content .td-impact:last-child { border-bottom: 0; }
 .td-world-compaction { padding: 0.5rem 0.75rem; font-size: 0.75rem; }
+
+@media (forced-colors: active) {
+  .td-project-navigation-shell { --td-host-focus: Highlight; }
+
+  :is(.td-project-navigation-controls, .td-world-tools-content) :is(button, input, select, textarea):disabled {
+    opacity: 1;
+    color: GrayText;
+    border-color: GrayText;
+  }
+}

@@ -10,8 +10,9 @@ A host maintainer can export the feature SDK from an installed T3 checkout with
 `node scripts/export-feature-sdk.ts /path/to/new-sdk`. Transfer the directory with
 relative symlinks intact. Use a trusted export from the host revision you intend
 to run. The SDK contains executable build tools. Its descriptor checks the host
-API, platform, CPU and installed React and Effect versions. It does not authenticate
-the producer. Use the same build platform and Linux libc as the exporter.
+API, platform, CPU, Linux libc and installed React and Effect versions before
+loading platform-specific tools. It does not authenticate the producer. Use
+the same build platform and Linux libc as the exporter.
 
 For a single archive, run these commands in a T3 checkout that includes
 the feature SDK packer. Use a clean checkout of the intended host revision
@@ -102,7 +103,9 @@ registration expands the addon again.
 ```
 
 The file is canonical JSON: keys sorted, no whitespace, variants ordered by target.
-The pin is the SHA-256 of its exact bytes. Each variant's release hashes to the
+The pin is the SHA-256 of its exact bytes. Offline packaging and installation
+use T3's public companion checks. TraceDecay additionally requires a canonical
+manifest and the exact `query-v2` worker and addon declarations. Each variant's release hashes to the
 `descriptorSha256` that T3's lock expects. Each inventory hashes to its directory
 name.
 
@@ -198,7 +201,10 @@ the worker protocol `query-v2` for it. A T3 without that protocol refuses the wh
 manifest, whether it comes through `plugins feature enable`, the companion catalog or
 the `install` command above. There is no build or fallback for such a host, and no
 command rewrites a manifest to fit one. Update T3 first, or keep the
-TraceDecay release that is installed. The standalone CLI and server need no T3.
+TraceDecay release that is installed. Hosted review cleanup and project fact reads
+also require T3's project storage scan API. Use the host revision pinned by the
+[qualification workflow](../../.github/workflows/td-remote-t3-bazel.yml) or a
+newer host with both APIs. The standalone CLI and server need no T3.
 
 Project Memory also requires a host that supports project collection revision
 notifications (`projectStorageWatch: "1"`). The host and companion installer

@@ -33,8 +33,8 @@ for (const method of ['index', 'indexRetained', 'facts', 'selectProjectCodeV1', 
 const { refresh } = WordIndex.prototype;
 WordIndex.prototype.refresh = function (...args) {
   const at = now(), job = refresh.apply(this, args);
-  const done = () => record({ kind: 'words', at, ms: now() - at });
-  job.then(done, done);
+  const done = view => record({ kind: 'words', at, ms: now() - at, listed: args[1].length, read: view?.changed, fromGit: view?.fromGit, pending: view?.pending });
+  job.then(done, () => done());
   return job;
 };
 

@@ -263,7 +263,7 @@ test.skipIf(!process.env.T3_ROOT)('the hosted worker bounds thread reads to chan
       const sink = yield* host.Sink.EventSinkV2;
       // The worker reads batches when the host has them. This reads one record at a time, and both must agree.
       const bound: typeof FeatureEvidence.Service = (yield* host.Evidence.FeatureEvidenceHost).bind({
-        scope: scope(project, busy), version: '3', isCurrent: Effect.succeed(true),
+        scope: scope(project, busy), version: '3', latestCompaction: true, isCurrent: Effect.succeed(true),
       });
       const { readRecords: _batches, ...evidence } = bound;
       const busyScope: object = scope(project, busy);

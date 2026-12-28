@@ -9,7 +9,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify, stripVTControlCharacters } from 'node:util';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
-import { companionName, hostTarget, selectVariant, workerResources } from '../distribution.mjs';
+import { readPinnedCompanionVariant } from '@t3tools/plugin-api/feature-installation';
+import * as Digest from 'effect/crypto/Digest';
+import * as Effect from 'effect/Effect';
+import { companionName, hostTarget, workerResources } from '../distribution.mjs';
 
 const windows = process.platform === 'win32';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -29,9 +32,8 @@ export async function checkInstalled(home, store, state, options = {}) {
 async function source(directory, pin) {
   assert.ok(directory && pin, 'Provide both distribution paths and their trusted SHA-256 pins.');
   const bytes = await readFile(join(directory, companionName));
-  assert.equal(sha256(bytes), pin);
-  const manifest = JSON.parse(bytes);
-  const { inventorySha256, release } = selectVariant(manifest.variants, hostTarget());
+  const { inventorySha256, release } = await Effect.runPromise(
+    readPinnedCompanionVariant(bytes, pin).pipe(Effect.provide(Digest.layerWebCrypto)));
   const base = '/plugin-artifacts/installed/' + inventorySha256 + '/';
   const inventory = await readFile(join(directory, base, 'inventory.json'));
   assert.equal(sha256(inventory), inventorySha256);
@@ -115,7 +117,7 @@ async function pinnedInstaller(t) {
     if (fault === 'bad-pin') pin = before || !old ? '0'.repeat(64) : old.pin;
     if (['os', 'cpu', 'libc', 'abi'].includes(fault)) {
       const data = JSON.parse(manifest);
-      const item = selectVariant(data.variants, hostTarget());
+      const item = data.variants.find(variant => variant.inventorySha256 === source.inventorySha256);
       data.variants = [item];
       if (fault === 'os') {
         item.platform = process.platform === 'linux' ? 'darwin' : 'linux';
@@ -136,7 +138,10 @@ async function pinnedInstaller(t) {
     const start = performance.now();
     const action = fault === 'rollback' || fault === 'disable' ? [fault]
       : [fault === 'offline' ? 'stage' : 'enable', url, '--manifest-sha256', pin];
-    const child = spawn(process.execPath, [join(T3_ROOT, 'apps/server/src/bin.ts'),
+    const reportOverride = fault === 'unknown-libc'
+      ? ['--import', 'data:text/javascript,process.report.getReport=()=>({header:{},sharedObjects:[]})']
+      : [];
+    const child = spawn(process.execPath, [...reportOverride, join(T3_ROOT, 'apps/server/src/bin.ts'),
       'plugins', 'feature', ...action, '--base-dir', home], {
       env: { HOME: root, ...(windows && { USERPROFILE: root }), PATH: process.env.PATH, NODE_EXTRA_CA_CERTS: cert,
         NODE_COMPILE_CACHE: join(root, 'compile-cache') },
@@ -167,7 +172,6 @@ async function pinnedInstaller(t) {
         if (fault === 'offline') assert.deepEqual(await readActivation(), before);
         const lock = await readFile(join(cache, 'locks', pin + '.json'));
         assert.deepEqual(lock, source.bytes);
-        assert.deepEqual(selectVariant(JSON.parse(lock).variants, hostTarget()).release, source.release);
         const inventory = await readFile(join(cache, 'installed', source.inventorySha256, 'inventory.json'));
         assert.equal(sha256(inventory), source.inventorySha256);
       }
@@ -232,7 +236,10 @@ export async function pinnedUpgrade(t) {
   await acquire(next, 'mixed', /Inventory SHA-256 differs from the companion manifest/);
   await acquire(next, 'os', /No companion variant supports/);
   await acquire(next, 'cpu', /No companion variant supports/);
-  if (process.platform === 'linux') await acquire(next, 'libc', /No companion variant supports/);
+  if (process.platform === 'linux') {
+    await acquire(next, 'libc', /No companion variant supports/);
+    await acquire(next, 'unknown-libc', /Cannot tell whether this Linux host uses glibc or musl/);
+  }
   await acquire(next, 'abi', /No companion variant supports/);
   await restart(old);
   await acquire(next);
