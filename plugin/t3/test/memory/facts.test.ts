@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { FeatureProjectCollectionUpdate } from '@t3tools/plugin-api/feature-client';
 import type { TestContext } from '@rstest/core';
 import * as Schema from 'effect/Schema';
 import * as Effect from 'effect/Effect';
@@ -228,7 +229,8 @@ testInstalled('project memory follows real decision commits from another thread 
     yield* host.request('watcher', 'Start', {}, 'start', scope);
     const runtime = yield* Runtime.FeatureRuntime;
     const generation = runtime.catalog[0].generation;
-    const watch = (collectionId: string, requestId: string, target = scope, cursor?: string) =>
+    const watch = (collectionId: string, requestId: string, target = scope, cursor?: string):
+    Stream.Stream<FeatureProjectCollectionUpdate, unknown> =>
       runtime.watchProjectCollection({ ...identity, generation, collectionId, requestId, scope: target,
         ...(cursor === undefined ? {} : { cursor }) }, principal);
     const facts = yield* Stream.toPull(watch(factsCollection.localId, 'facts'));
@@ -236,7 +238,7 @@ testInstalled('project memory follows real decision commits from another thread 
     const other = yield* Stream.toPull(watch(decisions.localId, 'other', foreign));
     for (const next of [facts, local, other]) {
       const [frame] = yield* next;
-      assert.equal(frame.type, 'snapshot');
+      assert.ok(frame?.type === 'snapshot');
       assert.equal(frame.revision, 0);
     }
 
@@ -244,7 +246,7 @@ testInstalled('project memory follows real decision commits from another thread 
     const saved = yield* commands(saveFact, { kind: 'note', statement, memoryRevision: 0 }, 'draft-base');
     assert.equal(saved.value.memoryRevision, 1);
     const [factFrame] = yield* facts;
-    assert.equal(factFrame.type, 'update');
+    assert.ok(factFrame?.type === 'update');
     assert.equal(factFrame.revision, 1);
 
     const reader = (yield* agents(host))('reader');
@@ -252,7 +254,7 @@ testInstalled('project memory follows real decision commits from another thread 
     assert.deepEqual([initial.value.memoryRevision, initial.value.decisionRevision], [1, 0]);
     const decision = yield* host.save(0, note);
     const [update] = yield* local;
-    assert.equal(update.type, 'update');
+    assert.ok(update?.type === 'update');
     assert.equal(update.revision, 1);
     const found = yield* reader('memory-search', { query: 'parser' });
     assert.deepEqual([found.value.memoryRevision, found.value.decisionRevision, items(found).map(item => item.text)], [1, 1, [note]]);
@@ -263,7 +265,7 @@ testInstalled('project memory follows real decision commits from another thread 
       input: { path, worktree: decision.worktree, digest: decision.digest, note: 'Foreign parser decision', projectRevision: 0 },
     }, principal);
     const [foreignUpdate] = yield* other;
-    assert.equal(foreignUpdate.type, 'update');
+    assert.ok(foreignUpdate?.type === 'update');
     assert.equal(foreignUpdate.revision, 1);
 
     yield* commits.execute({ ...identity, generation, scope: author, domainId: 'knowledge',
@@ -271,10 +273,10 @@ testInstalled('project memory follows real decision commits from another thread 
       input: { path, revision: 1, projectRevision: 1 },
     }, principal);
     const [retraction] = yield* local;
-    assert.equal(retraction.type, 'update');
+    assert.ok(retraction?.type === 'update');
     assert.equal(retraction.revision, 2);
     const resumed = Option.getOrThrow(yield* Stream.runHead(watch(decisions.localId, 'resume', scope, update.cursor)));
-    assert.equal(resumed.type, 'resume');
+    assert.ok(resumed.type === 'resume');
     assert.equal(resumed.revision, 2);
     const gone = yield* reader('memory-search', { query: 'parser' });
     assert.deepEqual([gone.value.memoryRevision, gone.value.decisionRevision, items(gone)], [1, 2, []]);
@@ -282,7 +284,7 @@ testInstalled('project memory follows real decision commits from another thread 
       citations: [], memoryRevision: initial.value.memoryRevision }, 'write-open-draft');
     assert.equal(editedFact.value.memoryRevision, 2);
     const [editedFrame] = yield* facts;
-    assert.equal(editedFrame.type, 'update');
+    assert.ok(editedFrame?.type === 'update');
     assert.equal(editedFrame.revision, 2);
   })));
 });

@@ -52,6 +52,7 @@ test('only the actorâ€™s own latest edit of the file is read, through the panelâ
   const unused = () => assert.fail('the bench only invokes operations');
   const client: FeatureClient = {
     subscriptionAvailability: unused, watch: unused, commandAvailability: unused, command: unused,
+    projectCollectionAvailability: unused, watchProjectCollection: unused,
     threadPolicy: { availability: unused, read: unused, rebind: unused, recover: unused },
     availability: () => ({ available: true }),
     async invoke(_identity, operation, input, options) {
