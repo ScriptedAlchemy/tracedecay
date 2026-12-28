@@ -24,6 +24,7 @@ mod accounts;
 mod blobs;
 mod blood;
 mod capture;
+mod declarations;
 mod facts;
 mod generation;
 mod ranking;

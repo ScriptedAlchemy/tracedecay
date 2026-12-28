@@ -49,6 +49,12 @@ reports potential tests and lends no confirmed roots to route selection.
 - [Index planning](index.blood) uses canonical scope and file comparisons to
   decide which files need extraction. The Rust index provider captures and
   seals snapshots, resolves references and stores parsed documents.
+- [Declaration selection](declarations.blood) sorts anchored declarations by
+  path rank, line, byte offset and ordinal once when sealing. Blood retains
+  16 bytes per declaration, charged to the generation. Queries filter files,
+  lines and ranges in that order and count matches beyond the display limit.
+  The extraction provider compares names in batches and checks cancellation.
+  File impact uses all matches, even when its display rows are truncated.
 - [Parsing](parser.blood) calls the grammar and Tree-sitter C APIs directly.
   Blood creates and destroys each parser, installs the grammar and included
   range, resumes admitted quanta and discards rejected trees. Rust supplies
@@ -78,6 +84,8 @@ subset and depths zero through three. Its oracle enumerates paths in order
 of length, seed and neighbor. It checks the production graph constructor,
 traversal and every hop of each reconstructed route.
 Separate examples exercise interruption, truncation and early termination.
+The declaration property compares the ordered prefix and total against
+a line-by-line scan on generated cases. This is sampled evidence.
 
 The parser model checks the production settlement decision for every combination
 of tree availability, fuel exhaustion, interruption, expiry and caller control.

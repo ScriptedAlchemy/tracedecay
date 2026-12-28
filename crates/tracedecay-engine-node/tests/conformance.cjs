@@ -638,6 +638,26 @@ test('a line that holds a credential is indexed like any other and survives rete
   assert.deepEqual(matches.symbols.map(row => row.path), [path, 'ahead.ts']);
 });
 
+test('candidate limits preserve ambiguity across batches and distinguish empty ranges', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  const path = 'first.rs';
+  const source = ['fn duplicate() {}', ...Array.from({ length: 260 }, (_, i) => `fn f${i}() {}`)].join('\n');
+  await engine.index([
+    { path: 'last.rs', pathRank: 2, source: 'fn duplicate() {}' },
+    { path, pathRank: 1, source },
+  ]);
+  const choice = await engine.selectProjectCodeV1('callers', 1, 1, undefined, 'duplicate');
+  assert.deepEqual([choice.state, choice.truncated, choice.symbols.map(row => row.path)], ['ambiguous', true, [path]]);
+  const last = await engine.selectProjectCodeV1('symbols', 1, 1, path, undefined, { line: 261 });
+  assert.deepEqual(last.symbols.map(row => row.name), ['f259']);
+  const none = await engine.selectProjectCodeV1('affected', 1, 1, path, undefined, { ranges: [] });
+  assert.deepEqual([none.symbolGroups, none.nodes, none.truncated], [undefined, [], false]);
+  const all = await engine.selectProjectCodeV1('affected', 1, 1, path);
+  assert.equal(all.truncated, true);
+  assert.equal(all.symbolGroups.length, 1);
+});
+
 test('Python imports survive call removal and rebind only to a current declaration', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   t.after(() => engine.close());

@@ -1,0 +1,127 @@
+namespace engine
+
+// Sort keys live only while sealing. Query rows keep the canonical symbol
+// ordinal so the provider can lend names without copying source text.
+@repr(C) @derive(Copy)
+pub struct Declaration {
+    id: u32
+    file: u32
+    start: u32
+    span: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct Positioned {
+    row: Declaration
+    rank: u32
+    offset: u64
+}
+
+extern service DeclarationMemory {
+    priv fn allocate(size: u64) -> Option<std.ffi.MutPtr<Declaration>> = "malloc";
+    priv fn release(address: std.ffi.MutPtr<Declaration>) = "free";
+}
+
+extern service Declarations {
+    @indirect priv fn names(callback: u64, context: u64, mut ids: [u32]) -> u32;
+    @indirect priv fn emit(callback: u64, context: u64, ids: [u32], total: u64) -> u32;
+}
+
+priv fn order_declarations(mut rows: [Positioned]) {
+    rows.sort_by { a, b =>
+        if a.rank != b.rank { a.rank.cmp(b.rank) }
+        else if a.row.start != b.row.start { a.row.start.cmp(b.row.start) }
+        else if a.offset != b.offset { a.offset.cmp(b.offset) }
+        else { a.row.id.cmp(b.row.id) }
+    }
+}
+
+@export("td_declarations")
+pub fn declarations(mut rows: [Positioned]) -> u64 {
+    if rows.len() == 0 || rows.len() > std.u32.MAX.to_u64() { return 0 }
+    order_declarations(mut rows)
+    provide { std.Unsafe } {
+        provide { DeclarationMemory } {
+            let .Some(table) = DeclarationMemory.allocate(rows.len() * std.mem.size_of<Declaration>()) else { return 0 }
+            for i in 0..rows.len() { table.write_at(i, rows[i].row) }
+            table.raw()
+        }
+    }
+}
+
+@export("td_release_declarations")
+pub fn release_declarations(table: std.ffi.MutPtr<Declaration>) {
+    provide { DeclarationMemory } { DeclarationMemory.release(table) }
+}
+
+@repr(C) @derive(Copy)
+pub struct QueryWindow {
+    file: u32
+    line: u32
+    limit: u64
+    restricted: bool
+}
+
+@repr(C) @derive(Copy)
+pub struct Lines {
+    start: u32
+    end: u32
+}
+
+priv fn includes(row: Declaration, query: QueryWindow, ranges: [Lines]) -> bool {
+    if query.file != std.u32.MAX && query.file != row.file { return false }
+    let first = row.start.to_u64() + 1
+    let last = row.start.to_u64() + row.span.to_u64()
+    if query.line != 0 && (query.line.to_u64() < first || query.line.to_u64() > last) { return false }
+    if !query.restricted { return true }
+    for range in ranges {
+        if first <= range.end.to_u64() && last >= range.start.to_u64() { return true }
+    }
+    false
+}
+
+priv struct Matches {
+    ids: Vec<u32>
+    total: u64
+}
+
+// The name provider erases non-matches in place. Empty batches still poll
+// cancellation. A display limit never changes the ambiguity decision.
+priv fn select_declarations(rows: [Declaration], query: QueryWindow, ranges: [Lines],
+                            names: (mut [u32]) -> u32) -> Option<Matches> {
+    let ids = Vec.new<u32>()
+    let total = 0u64
+    let batch = [0u32; 256]
+    let start = 0u64
+    while start < rows.len() {
+        let end = std.num.min(start + 256, rows.len())
+        let count = 0u64
+        for i in start..end {
+            if includes(rows[i], query, ranges) {
+                batch[count] = rows[i].id
+                count += 1
+            }
+        }
+        if names(mut batch[0..count]) != 1 { return .None }
+        for i in 0..count {
+            if batch[i] == std.u32.MAX { continue }
+            if total < query.limit { ids.push(batch[i]) }
+            total += 1
+        }
+        start = end
+    }
+    .Some(Matches { ids: move ids, total })
+}
+
+@export("td_candidates")
+pub fn candidates(rows: [Declaration], query: QueryWindow, ranges: [Lines],
+                  context: u64, names: u64, emit: u64) -> u32 {
+    provide { std.Unsafe } {
+        provide { Declarations } {
+            let .Some(found) = select_declarations(rows, query, ranges, { mut ids =>
+                Declarations.names(names, context, mut ids)
+            }) else { return 0 }
+            Declarations.emit(emit, context, found.ids, found.total)
+        }
+    }
+}

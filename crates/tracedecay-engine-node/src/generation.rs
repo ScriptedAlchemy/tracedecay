@@ -555,15 +555,14 @@ impl Generation {
             }
         };
         let mut selected = BTreeSet::new();
-        let mut targets = Vec::new();
-        for ordinal in 0..symbols.len() {
+        let (ids, _) =
+            index.declaration_matches(Some(path), name, None, None, usize::MAX, control)?;
+        let mut targets = Vec::with_capacity(ids.len());
+        for ordinal in ids {
             control.checkpoint()?;
-            if index.declares(ordinal, Some(path), name)
-                && let Some(row) = entry(ordinal)
-            {
-                targets.push(Node::Symbol(ordinal));
-                keep(&mut selected, row);
-            }
+            let node = Node::Symbol(ordinal);
+            keep(&mut selected, related(node)?);
+            targets.push(node);
         }
         result.symbols = entries(selected);
         result.selection = match (name, targets.len()) {

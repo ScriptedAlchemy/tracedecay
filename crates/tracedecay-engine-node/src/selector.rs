@@ -17,6 +17,7 @@ use tracedecay_domain::{
 };
 
 use crate::capture::PreparedFile;
+use crate::declarations::{Directory, Positioned, QueryWindow};
 use crate::facts::{self, File, Reference, Relation, Symbol};
 use crate::traversal::{Direction, Edge, Evidence, Follow, Graph, Node, Routes, Rows};
 use crate::{Control, blood::Attribution, native_error, production_error};
@@ -45,6 +46,7 @@ pub(crate) struct Selector {
     pub line: Option<u32>,
 }
 
+#[repr(C)]
 #[napi(object)]
 pub struct LineRange {
     pub start: u32,
@@ -231,6 +233,7 @@ pub(crate) struct GenerationIndex {
     pub(crate) tests: TestRoots,
     files: Vec<(u32, bool)>,
     anchors: Vec<Option<AnchoredSymbol>>,
+    declarations: Directory,
     bound: Vec<bool>,
     summary: Summary,
 }
@@ -375,6 +378,23 @@ impl GenerationIndex {
         drop(sources);
         drop(spans);
         drop(paths);
+        let mut positions = Vec::new();
+        for (id, (row, anchor)) in symbols.iter().zip(&anchors).enumerate() {
+            control.checkpoint()?;
+            if let Some(anchor) = anchor
+                && is_declaration_kind(&row.kind)
+            {
+                positions.push(Positioned::new(
+                    id,
+                    row,
+                    anchor.file,
+                    files[anchor.file].0,
+                    anchor.span.start_byte,
+                )?);
+            }
+        }
+        let declarations = Directory::seal(positions)?;
+        control.checkpoint()?;
         let mut bound_keys = HashSet::new();
         for edge in sealed.edges() {
             control.checkpoint()?;
@@ -438,6 +458,7 @@ impl GenerationIndex {
             sealed,
             files,
             anchors,
+            declarations,
             bound,
             summary,
         })
@@ -447,6 +468,7 @@ impl GenerationIndex {
         self.sealed.retained_bytes().saturating_add(
             (self.files.capacity() * std::mem::size_of::<(u32, bool)>()
                 + self.anchors.capacity() * std::mem::size_of::<Option<AnchoredSymbol>>()
+                + self.declarations.bytes()
                 + self.bound.capacity()
                 + self.tests.bytes()
                 + self.summary.indexed_languages.capacity() * std::mem::size_of::<String>()
@@ -540,16 +562,6 @@ impl GenerationIndex {
             .files
             .iter()
             .position(|row| row.logical_path == path)
-    }
-
-    /// Whether an anchored declaration answers to a file and name.
-    pub(crate) fn declares(&self, id: usize, path: Option<&str>, name: Option<&str>) -> bool {
-        let row = &self.sealed.symbols().symbols[id];
-        is_declaration_kind(&row.kind)
-            && name.is_none_or(|name| row.simple_name == name || row.qualified_name == name)
-            && self
-                .location(id)
-                .is_some_and(|(file, _)| path.is_none_or(|path| path == file))
     }
 
     pub(crate) fn select(
@@ -672,39 +684,46 @@ impl GenerationIndex {
         limit: usize,
         control: &Control,
     ) -> Result<(Vec<usize>, usize)> {
-        let symbols = &self.sealed.symbols().symbols;
-        let mut top = BTreeSet::new();
-        let mut total = 0;
-        for (id, row) in symbols.iter().enumerate() {
-            control.checkpoint()?;
-            let Some(anchor) = self.selectable(id) else {
-                continue;
-            };
-            let (first, last) = (row.start_line + 1, row.start_line + row.line_span);
-            if !self.declares(id, selector.path.as_deref(), selector.name.as_deref())
-                || selector
-                    .line
-                    .is_some_and(|line| line < first || line > last)
-                || ranges.is_some_and(|ranges| {
-                    !ranges
-                        .iter()
-                        .any(|range| first <= range.end && last >= range.start)
-                })
-            {
-                continue;
+        self.declaration_matches(
+            selector.path.as_deref(),
+            selector.name.as_deref(),
+            selector.line,
+            ranges,
+            limit,
+            control,
+        )
+    }
+
+    pub(crate) fn declaration_matches(
+        &self,
+        path: Option<&str>,
+        name: Option<&str>,
+        line: Option<u32>,
+        ranges: Option<&[LineRange]>,
+        limit: usize,
+        control: &Control,
+    ) -> Result<(Vec<usize>, usize)> {
+        let file = match path {
+            Some(path) => {
+                let Some(file) = self.file(path) else {
+                    return Ok((Vec::new(), 0));
+                };
+                u32::try_from(file).map_err(native_error)?
             }
-            total += 1;
-            top.insert((
-                self.files[anchor.file].0,
-                row.start_line,
-                anchor.span.start_byte,
-                id,
-            ));
-            if top.len() > limit {
-                top.pop_last();
-            }
-        }
-        Ok((top.into_iter().map(|(_, _, _, id)| id).collect(), total))
+            None => u32::MAX,
+        };
+        self.declarations.select(
+            &self.sealed.symbols().symbols,
+            name,
+            QueryWindow {
+                file,
+                line: line.unwrap_or(0),
+                limit,
+                restricted: ranges.is_some(),
+            },
+            ranges.unwrap_or_default(),
+            control,
+        )
     }
 }
 
