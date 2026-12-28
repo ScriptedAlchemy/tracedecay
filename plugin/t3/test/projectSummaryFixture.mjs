@@ -8,7 +8,7 @@ import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import {
-  projectSummaryDomain, readConversationSummariesScreen, readEarlierTurns, readProjectSummary, readProjectSummarySettings, searchProjectSummaries,
+  projectSummaryDomain, readConversationSummariesScreen, readEarlierTurns, readProjectSummary, readProjectSummarySettings, saveConversationSummaries, searchProjectSummaries,
 } from '../src/lcm/projectDefinition.ts';
 import { traceDecayRelease } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
@@ -84,9 +84,9 @@ export const setSummaries = (host, projectId, input) => Effect.gen(function* () 
  * scripted, and this fixture counts what the plugin reads from threads. `modelLists: false` omits the project model read.
  * @param {import('@rstest/core').TestContext} t
  * @param {string} projectId
- * @param {{ root?: string, answer?: ScriptAnswer, modelLists?: boolean, otherModels?: string[], account?: () => string, beforeScreenModelRead?: Effect.Effect<void> }} [options]
+ * @param {{ root?: string, answer?: ScriptAnswer, modelLists?: boolean, otherModels?: string[], account?: () => string, beforeScreenModelRead?: Effect.Effect<void>, onSettingsDecision?: () => void }} [options]
  */
-export async function projectSummaryHost(t, projectId, { root, answer = scripted(), modelLists = true, otherModels, account, beforeScreenModelRead = Effect.void } = {}) {
+export async function projectSummaryHost(t, projectId, { root, answer = scripted(), modelLists = true, otherModels, account, beforeScreenModelRead = Effect.void, onSettingsDecision } = {}) {
   const manifest = traceDecayRelease('http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json');
   const host = await fixtureHost(t, projectId, manifest, root);
   const { featurePlugin } = await import('../src/server.ts');
@@ -123,7 +123,10 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
   }));
   const plugin = {
     ...source,
-    domains: source.domains.map(domain => ({ ...domain, tasks: domain.tasks.map(task => ({ ...task,
+    domains: source.domains.map(domain => ({ ...domain, commands: domain.commands.map(command =>
+      onSettingsDecision && command.localId === saveConversationSummaries.localId
+        ? { ...command, decideProject: input => { onSettingsDecision(); return command.decideProject(input); } } : command),
+    tasks: domain.tasks.map(task => ({ ...task,
       run: payload => Effect.gen(function* () {
         const { claim, snapshot } = yield* FeatureTaskContext;
         starts.push({ thread: claim.scope.threadId, task: task.localId, attempt: claim.attempt, revision: snapshot.revision });
