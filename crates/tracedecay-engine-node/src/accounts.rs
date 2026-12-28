@@ -24,6 +24,7 @@ use tracedecay_domain::{CanonicalRelationEdgeV1, RelationEdgeKindV1};
 
 use crate::capture::Roster;
 use crate::selector::{GenerationIndex, Operation, Query};
+use crate::traversal::Node;
 use crate::words::{CheckoutSource, Contents, decode, is_minified, read};
 use crate::{Control, blood, facts, native_error};
 
@@ -52,7 +53,26 @@ pub struct Account {
     pub unreadable: Vec<String>,
 }
 
-const MOST_IN_FILE: usize = 20;
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct OpenSite {
+    ordinal: usize,
+    line: u32,
+}
+
+unsafe extern "C" {
+    fn td_open_places(
+        starts: *const usize,
+        count: usize,
+        text: *const u8,
+        bytes: usize,
+        data: bool,
+        sites: *mut OpenSite,
+        capacity: usize,
+        totals: *mut u32,
+        totals_len: usize,
+    ) -> bool;
+}
 const MAX_PARSED: usize = 1024 * 1024;
 
 struct Wanted {
@@ -109,7 +129,8 @@ pub(crate) fn account(
     hosted: Option<&[CheckoutSource]>,
     control: &Control,
 ) -> Result<Account> {
-    let (rows, truncated) = index.reached(query, control)?;
+    let walk = index.reached_walk(query, control, true)?;
+    let truncated = walk.truncated;
     let mut account = Account {
         truncated,
         ..Account::default()
@@ -125,23 +146,28 @@ pub(crate) fn account(
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect::<HashMap<_, _>>();
     let mut wanted = BTreeMap::<String, Wanted>::new();
-    for (id, row) in rows.iter().filter(|(_, row)| row.hop < query.depth.max(1)) {
-        let record = &symbols[*id];
-        // The title of a test is no name that code could use.
-        if is_test_framework_callback(record) {
+    for (node, _) in walk.visited {
+        control.checkpoint()?;
+        let Node::Symbol(id) = node else {
+            return Err(native_error("unexpected accounting file node"));
+        };
+        let Some(file) = index.file_of(id) else {
+            continue;
+        };
+        let record = &symbols[id];
+        if is_test_framework_callback(record) || !is_name(&record.simple_name) {
             continue;
         }
-        if !is_name(&row.name) {
-            continue;
-        }
-        let entry = wanted.entry(row.name.clone()).or_insert_with(|| Wanted {
-            callable: true,
-            ids: HashSet::new(),
-            homes: HashSet::new(),
-        });
-        entry.callable &= row.kind.contains("function") || row.kind.contains("method");
-        entry.ids.insert(*id);
-        entry.homes.extend(index.file_of(*id));
+        let entry = wanted
+            .entry(record.simple_name.clone())
+            .or_insert_with(|| Wanted {
+                callable: true,
+                ids: HashSet::new(),
+                homes: HashSet::new(),
+            });
+        entry.callable &= record.kind.contains("function") || record.kind.contains("method");
+        entry.ids.insert(id);
+        entry.homes.insert(file);
     }
 
     let names = wanted.keys().map(String::as_str).collect::<BTreeSet<_>>();
@@ -177,7 +203,12 @@ pub(crate) fn account(
             FileReading::Found(reading) => reading,
         };
         let file = (at < sources.len()).then(|| index.file(path)).flatten();
-        account.more_places += accountant.judge(path, file, reading, &mut account.places);
+        account.more_places = account.more_places.saturating_add(accountant.judge(
+            path,
+            file,
+            reading,
+            &mut account.places,
+        )?);
     }
     Ok(account)
 }
@@ -362,7 +393,7 @@ impl<'a> Accountant<'a> {
         file: Option<usize>,
         reading: &Reading,
         places: &mut Vec<OpenPlace>,
-    ) -> u32 {
+    ) -> Result<u32> {
         let sites = reading
             .sites
             .iter()
@@ -404,24 +435,43 @@ impl<'a> Accountant<'a> {
                 open.push((site.span.start, name, Some(site)));
             }
         }
-        open.sort_by_key(|(start, ..)| *start);
-        let more = open.len().saturating_sub(MOST_IN_FILE);
-        open.truncate(MOST_IN_FILE);
-        let (mut line, mut seen) = (1, 0);
-        for (start, name, site) in open {
-            line += reading.text.as_bytes()[seen..start]
-                .iter()
-                .filter(|byte| **byte == b'\n')
-                .count() as u32;
-            seen = start;
+        if open.is_empty() {
+            return Ok(0);
+        }
+        let starts = open.iter().map(|row| row.0).collect::<Vec<_>>();
+        let mut selected = [OpenSite::default(); 20];
+        let mut totals = [0u32; 2];
+        // SAFETY: inputs remain pinned while Blood fills the disjoint result buffers.
+        if !blood::checked(unsafe {
+            td_open_places(
+                starts.as_ptr(),
+                starts.len(),
+                reading.text.as_ptr(),
+                reading.text.len(),
+                reading.data,
+                selected.as_mut_ptr(),
+                selected.len(),
+                totals.as_mut_ptr(),
+                totals.len(),
+            )
+        })? {
+            return Err(native_error("invalid accounting positions"));
+        }
+        for hit in selected
+            .get(..totals[0] as usize)
+            .ok_or_else(|| native_error("invalid accounting count"))?
+        {
+            let &(start, name, site) = open
+                .get(hit.ordinal)
+                .ok_or_else(|| native_error("invalid accounting ordinal"))?;
             places.push(OpenPlace {
                 path: path.to_owned(),
-                line: if reading.data { 0 } else { line },
+                line: hit.line,
                 name: name.clone(),
                 form: form(reading, site, start).to_owned(),
             });
         }
-        u32::try_from(more).unwrap_or(u32::MAX)
+        Ok(totals[1])
     }
 
     fn explained(

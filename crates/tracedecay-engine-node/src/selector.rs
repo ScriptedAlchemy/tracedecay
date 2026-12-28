@@ -547,16 +547,14 @@ impl GenerationIndex {
         Ok(render.result)
     }
 
-    /// Every declaration a query's walk arrives at, starting declarations
-    /// included. An answer shows at most 200 rows, and the next names to look
-    /// for must not depend on which ones fit.
-    /// Each comes with its ordinal. Also says whether the walk stopped at its limit.
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn reached(
+    // Accounting needs only ordinals inside the frontier. The public query
+    // also returns boundary declarations, independently of the display limit.
+    pub(crate) fn reached_walk(
         &self,
         query: &Query,
         control: &Control,
-    ) -> Result<(Vec<(usize, Reached)>, bool)> {
+        accounting: bool,
+    ) -> Result<crate::traversal::Walk> {
         // A route is searched from its end, where few declarations lead.
         let selector = query.to.as_ref().unwrap_or(&query.selector);
         let (seeds, seeds_total) =
@@ -574,15 +572,22 @@ impl GenerationIndex {
             GraphScope::Anchored,
             control,
         )?;
-        let walk = graph.with_rows(control, |rows| {
+        graph.with_rows(control, |rows| {
             rows.walk(
                 seeds.into_iter().map(Node::Symbol),
                 query.depth,
                 VISIT_LIMIT,
-                Routes::None,
+                Routes::Reached {
+                    accounting,
+                    total: seeds_total,
+                },
                 control,
             )
-        })?;
+        })
+    }
+
+    pub(crate) fn reached(&self, query: &Query, control: &Control) -> Result<Vec<Reached>> {
+        let walk = self.reached_walk(query, control, false)?;
         let mut rows = Vec::with_capacity(walk.visited.len());
         for &(node, hop) in &walk.visited {
             control.checkpoint()?;
@@ -591,19 +596,16 @@ impl GenerationIndex {
                 continue;
             };
             let row = &self.sealed.symbols().symbols[id];
-            rows.push((
-                id,
-                Reached {
-                    path: path.to_owned(),
-                    name: row.simple_name.clone(),
-                    qualified_name: row.qualified_name.clone(),
-                    kind: row.kind.clone(),
-                    visibility: row.visibility.clone(),
-                    hop,
-                },
-            ));
+            rows.push(Reached {
+                path: path.to_owned(),
+                name: row.simple_name.clone(),
+                qualified_name: row.qualified_name.clone(),
+                kind: row.kind.clone(),
+                visibility: row.visibility.clone(),
+                hop,
+            });
         }
-        Ok((rows, walk.truncated || seeds_total > VISIT_LIMIT))
+        Ok(rows)
     }
 
     /// The first `limit` matching declarations in source order, and the total.

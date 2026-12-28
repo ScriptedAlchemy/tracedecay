@@ -145,6 +145,14 @@ lends no confirmed roots to route selection.
   predecessor and hop count, reconstructs requested routes in seed order
   and emits only complete routes. The bridge retains followed evidence and
   result rows without duplicating the predecessor map.
+- [Reach and accounting](accounting.blood) distinguish the public walk from
+  the names whose uses still need explaining. Both count the full traversal
+  against the budget. Accounting withholds truncated walks and omits names
+  at the last hop. Neither needs a list of followed edges. Rust joins source
+  evidence and supplies unresolved positions. Blood selects the first 20 per
+  file, preserving ties, and counts lines and omissions. A bounded model
+  compares the selection with independent ordinal ranks for up to three
+  positions and two output slots. Node exercises the production cap and CRLF.
 - [Ranking](ranking.blood) requests MAP-C similarities from Rust in candidate
   order, then computes score components and rounded millionths.
 - [Source readers](readers.blood) schedule checkout reads, name accounting

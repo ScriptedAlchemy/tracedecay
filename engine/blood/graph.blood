@@ -160,9 +160,15 @@ ensures { r => r <= 2 }
 }
 
 @export("td_walk")
-pub fn walk(seeds: [u64], depth: u32, budget: u64, stop: u64,
+pub fn walk(seeds: [u64], mode: u32, total: u64, depth: u32, budget: u64, stop: u64,
             tests: [u64], base: u64, offsets: [u64], context: u64, prepare: u64, inspect: u64,
             check: u64, emit: u64, path: u64) -> u32 {
+    let output: WalkOutput = match mode {
+        0 => .All,
+        1 => .Reached,
+        2 => .Account,
+        _ => return 0,
+    }
     provide { std.Unsafe } {
         provide { Graph } {
             let seen = Map.new<u64, Discovery>()
@@ -171,18 +177,21 @@ pub fn walk(seeds: [u64], depth: u32, budget: u64, stop: u64,
                 { position, mut evidence => Graph.edge(inspect, context, position, mut evidence) },
                 { => Graph.check(check, context) }, mut seen)
             if state == 0 { return 0 }
+            let truncated = state == 2 || total > budget
+            if output == .Account && truncated { return 2 }
             let count = 0u64
             for node in seen.keys_view() {
                 if count % 256 == 0 && Graph.check(check, context) == 0 { return 0 }
                 count += 1
                 let .Some(step) = seen.lookup(node) else { return 0 }
+                if !emit_node(output, node, step.hops, depth) { continue }
                 if Graph.visit(emit, context, node, step.hops) != 1 { return 0 }
                 if node != stop && !test_route(tests, node, step.hops) { continue }
                 let ids = Vec.filled(step.hops.to_u64(), 0u64)
                 if !route(seen, node, mut ids) { return 0 }
                 if Graph.route(path, context, node, ids) != 1 { return 0 }
             }
-            state
+            if truncated { 2 } else { 1 }
         }
     }
 }

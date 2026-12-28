@@ -1153,3 +1153,24 @@ test('accounting follows transitive overrides and forgets removed base links', a
   assert.deepEqual(await read('extends Middle'), [[4, 'run']]);
   assert.deepEqual(await read(''), []);
 });
+
+test('reach includes the frontier while accounting only follows names inside it', async t => {
+  const engine = new CodeEngine('fixture.reach', 'checkout');
+  t.after(() => engine.close());
+  const path = 'src/lib.rs';
+  const sources = [{ path, source: 'pub fn target() {}\npub fn caller() { target(); }' }];
+  await engine.index(sources);
+  const rows = await engine.reached('callers', 1, 1, path, 'target');
+  assert.deepEqual(rows.map(row => [row.name, row.hop]), [['target', 0], ['caller', 1]]);
+  const text = 'caller\r\n' + 'target\r\n'.repeat(25);
+  const hosted = [{ path: 'notes.txt', bytes: Buffer.from(text), size: text.length, missing: false }];
+  const account = depth => engine.account('callers', depth, sources, 'unused', ['notes.txt'],
+    path, 'target', undefined, hosted);
+  const shallow = await account(1);
+  assert.deepEqual(shallow.places.map(row => row.line), Array.from({ length: 20 }, (_, i) => i + 2));
+  assert.equal(shallow.morePlaces, 5);
+  const deep = await account(2);
+  assert.deepEqual(deep.places.map(row => row.line), Array.from({ length: 20 }, (_, i) => i + 1));
+  assert.equal(deep.places[0].name, 'caller');
+  assert.equal(deep.morePlaces, 6);
+});

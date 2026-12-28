@@ -48,6 +48,8 @@ unsafe extern "C" {
     fn td_walk(
         seeds: *const u64,
         seeds_len: usize,
+        mode: u32,
+        total: usize,
         depth: u32,
         budget: u64,
         stop: u64,
@@ -166,6 +168,7 @@ impl Direction {
 pub(crate) enum Routes<'a> {
     None,
     To(Node),
+    Reached { accounting: bool, total: usize },
     Tests(&'a [u64]),
 }
 
@@ -347,7 +350,12 @@ impl Rows<'_, '_> {
             Routes::Tests(bits) => bits,
             _ => &[],
         };
+        let (mode, total) = match routes {
+            Routes::Reached { accounting, total } => (if accounting { 2 } else { 1 }, total),
+            _ => (0, 0),
+        };
         let mut cursor = Cursor {
+            collect_edges: mode == 0,
             graph: self.graph,
             ids: self.ids,
             checkpoint: Checkpoint {
@@ -367,6 +375,8 @@ impl Rows<'_, '_> {
             td_walk(
                 seeds.as_ptr(),
                 seeds.len(),
+                mode,
+                total,
                 depth,
                 budget as u64,
                 match routes {
@@ -460,6 +470,7 @@ impl Checkpoint<'_> {
 }
 
 struct Cursor<'g, 'a> {
+    collect_edges: bool,
     graph: &'g Graph<'a>,
     ids: &'g mut [usize],
     checkpoint: Checkpoint<'g>,
@@ -566,7 +577,9 @@ unsafe extern "C" fn inspect(context: u64, position: u64, out: *mut u64, len: us
         return 2;
     }
     let edge = cursor.graph.edge(id);
-    cursor.walk.edges.push(id);
+    if cursor.collect_edges {
+        cursor.walk.edges.push(id);
+    }
     // SAFETY: The output has two words as checked above.
     unsafe {
         out.cast::<[u64; 2]>()

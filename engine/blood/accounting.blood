@@ -1,0 +1,99 @@
+namespace engine
+
+@derive(Copy, Eq)
+priv enum WalkOutput { All, Reached, Account }
+
+// Reached declarations include the boundary. Only names with another
+// hop available can explain uses. File nodes still count against the walk.
+priv fn emit_node(output: WalkOutput, key: u64, hop: u32, depth: u32) -> bool {
+    match output {
+        .All => true,
+        .Reached => key & 1 == 0,
+        .Account => key & 1 == 0 && hop < std.num.max(depth, 1u32),
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct OpenSite {
+    ordinal: u64
+    line: u32
+}
+
+// Hold a stable source-order prefix. Equal starts retain provider order,
+// including distinct names for an alias. Count omissions even past the cap.
+priv fn place_prefix(starts: [u64], text: [u8], data: bool, mut sites: [OpenSite]) -> bool {
+    let count = 0u64
+    for id in 0..starts.len() {
+        let start = starts[id]
+        if start > text.len() { return false }
+        let at = count
+        while at > 0 && starts[sites[at - 1].ordinal] > start {
+            if at < sites.len() { sites[at] = sites[at - 1] }
+            at -= 1
+        }
+        if at < sites.len() { sites[at] = OpenSite { ordinal: id, line: 0 } }
+        if count < sites.len() { count += 1 }
+    }
+    if data { return true }
+    let seen = 0u64
+    let line = 1u32
+    for i in 0..count {
+        let start = starts[sites[i].ordinal]
+        while seen < start {
+            if text[seen] == 10 {
+                if line == std.u32.MAX { return false }
+                line += 1
+            }
+            seen += 1
+        }
+        sites[i].line = line
+    }
+    true
+}
+
+@export("td_open_places")
+pub fn open_places(starts: [u64], text: [u8], data: bool, mut sites: [OpenSite], mut totals: [u32]) -> bool {
+    if sites.len() != 20 || totals.len() != 2 { return false }
+    if !place_prefix(starts, text, data, mut sites) { return false }
+    let kept = std.num.min(starts.len(), sites.len())
+    totals[0] = kept.to_u32()
+    totals[1] = std.num.min(starts.len() - kept, std.u32.MAX.to_u64()).to_u32()
+    true
+}
+
+@derive(Copy)
+priv struct PlaceOrders {}
+
+impl verify.Model<u64, u64> for PlaceOrders {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(1) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        if state < 27 { for pos in 0..3 { out.push(pos) } }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state * 3 + action) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        let code = state
+        let starts = Vec.new<u64>()
+        while code > 1 {
+            starts.push(code % 3)
+            code = code / 3
+        }
+        let sites = [OpenSite { ordinal: 99, line: 0 }; 2]
+        let valid = place_prefix(starts, [10u8, 10u8], false, mut sites)
+        for i in 0..starts.len() {
+            let rank = 0u64
+            for j in 0..starts.len() {
+                if starts[j] < starts[i] || (starts[j] == starts[i] && j < i) { rank += 1 }
+            }
+            if rank < sites.len() && (sites[rank].ordinal != i || sites[rank].line.to_u64() != starts[i] + 1) { valid = false }
+        }
+        if !valid { broken.push(verify.FailureId.invariant("places", .Custom("incorrect stable prefix or line"))) }
+    }
+}
+
+test "accounting preserves source order and ties when the file overflows" {
+    let space = verify.spec<PlaceOrders, u64, u64>(PlaceOrders {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 40
+    let sites = [OpenSite { ordinal: 1, line: 9 }; 1]
+    assert place_prefix([1u64], [10u8], true, mut sites) && sites[0].line == 0
+    assert !place_prefix([2u64], [10u8], false, mut sites)
+}

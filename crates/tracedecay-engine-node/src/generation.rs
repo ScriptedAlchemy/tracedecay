@@ -417,13 +417,7 @@ impl Generation {
 
     pub(crate) fn reached(&self, query: &Query, control: &Control) -> Result<Vec<Reached>> {
         match &self.sealed {
-            Some(sealed) => Ok(sealed
-                .index()
-                .reached(query, control)?
-                .0
-                .into_iter()
-                .map(|(_, row)| row)
-                .collect()),
+            Some(sealed) => sealed.index().reached(query, control),
             None => Ok(Vec::new()),
         }
     }
