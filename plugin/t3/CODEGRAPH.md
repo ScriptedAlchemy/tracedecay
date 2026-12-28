@@ -398,19 +398,21 @@ node plugin/t3/test/searchSpeed.mjs /path/to/large/checkout \
 
 [installedReaderRotation.test.ts](test/host/installedReaderRotation.test.ts) reads
 three worktrees through T3 and the installed worker, which retains two. It runs
-in the packaged macOS check. Each checkout has 60 TypeScript files. Saves keep
+in the installed Linux suite. Each checkout has 60 TypeScript files. Saves keep
 the file size and modification time, and HEAD does not move.
 
-| Read | Files parsed | Source opens |
+| Read | Files parsed | Direct worker source opens |
 | --- | --- | --- |
-| First read, or a return after eviction | 60 | 120 |
-| Unchanged bytes, same or different query | 0 | 60 |
-| One saved file in a retained checkout | 1 | 61 |
+| First read, or a return after eviction | 60 | 0 |
+| Unchanged bytes, same or different query | 0 | 0 |
+| One saved file in a retained checkout | 1 | 0 |
 
-The test asserts these counts. It also requires a rebuild after eviction to
-return the same nodes, edges and digests as the last incremental answer. The
-job log has a `reader timings` line for each kind of read. Timings have no limit
-and describe this small fixture on a shared runner, not a large repository.
+T3 supplies the file bytes. The probe checks that the worker never opens or
+stats the TypeScript sources directly. It does not count reads by T3.
+The test also requires a rebuild after eviction to return the same nodes,
+edges and digests as the last incremental answer. The job log has a
+`reader timings` line for each kind of read and a worker memory summary.
+The timings describe this small fixture on a shared runner.
 
 ## Review unused functions
 
