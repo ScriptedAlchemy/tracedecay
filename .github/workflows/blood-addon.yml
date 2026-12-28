@@ -26,9 +26,11 @@ jobs:
           - runner: '"windows-latest"'
             profile: ci-windows
             target: win32-x64
+            seed-cache: ci-windows-test-v2
           - runner: '"ubuntu-24.04"'
             profile: ci
             target: linux-x64-glibc
+            seed-cache: ci-linux-test-v2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -37,12 +39,19 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      # Windows must bootstrap the patched cargo-bazel for drive-letter paths.
+      # Avoid optimizing that one-use generator. Bazel compiles the addon itself.
+      - name: Configure Windows repository bootstrap
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo 'CARGO_PROFILE_RELEASE_OPT_LEVEL=0' >> "$GITHUB_ENV"
       - uses: ./.github/actions/build-engine
         id: engine
         with:
           profile: ${{ matrix.profile }}
-          jobs: "2"
+          jobs: auto
           setup-bazel-key: td-remote-t3-search-${{ matrix.target }}
+          setup-bazel-restore-keys: ${{ matrix.seed-cache }}
           windows-redirect-temp: ${{ runner.os == 'Windows' }}
           release-download-token: ${{ github.token }}
       - name: Load the addon and exercise native queries
