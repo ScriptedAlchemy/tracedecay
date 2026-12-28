@@ -50,6 +50,7 @@ class Services:
         self.cancelled_runs = []
         self.checks = []
         self.history = []
+        self.merged = {}
 
     def github(self, repository, path, **fields):
         if repository in self.unavailable_repos:
@@ -81,7 +82,12 @@ class Services:
         if "/files?" in path:
             return self.files.get(int(path.split("/")[1]), [])
         if path.startswith("commits?"):
-            return [{"sha": sha} for sha in reversed(self.t3_main)]
+            commits = []
+            for before, sha in zip([None, *self.t3_main], self.t3_main):
+                merged = self.merged.get(sha)
+                commits += [{"sha": merged, "parents": []}] if merged else []
+                commits.append({"sha": sha, "parents": [{"sha": parent} for parent in (before, merged) if parent]})
+            return commits[::-1]
         if repository == T3CODE:
             return self.t3_pulls if path.startswith("pulls") else {"sha": self.t3_main[-1]}
         return self.pulls if path.startswith("pulls") else {"sha": self.master}
@@ -526,6 +532,15 @@ class BridgeTests(unittest.TestCase):
             self.turn()
             self.turn()
         self.assertEqual(self.running(), ["t3-main", "next", "newest"])
+
+    def test_mobile_native_skips_the_commits_that_a_merge_brought_in(self):
+        config = {T3CODE: {"branch": "main", "events": {"t3mobile": T3_MOBILE}}}
+        with patch.object(bridge, "REPOSITORIES", config):
+            self.turn()
+            self.services.t3_main += ["next", "merge"]
+            self.services.merged = {"merge": "upstream"}
+            self.turn()
+        self.assertEqual(self.running(), ["t3-main", "next", "merge"])
 
     def test_mobile_native_paths_match_the_forks_rules(self):
         for path in ("apps/mobile/App.swift", "apps/mobile/modules/a/ios/A.swift", "apps/mobile/android/b.gradle.kts",

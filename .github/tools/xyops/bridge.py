@@ -644,6 +644,15 @@ def reconcile_repository(repository: str, config: dict, jobs: dict[str, dict], s
                 {p["head"]["sha"] for p in pulls})
 
 
+def first_parents(commits: list[dict]) -> list[str]:
+    """The commits that the branch itself had, newest first, without those that a merge brought in."""
+    parents = {commit["sha"]: [parent["sha"] for parent in commit["parents"]] for commit in commits}
+    chain = [commits[0]["sha"]]
+    while (known := parents.get(chain[-1])):
+        chain.append(known[0])
+    return chain
+
+
 def reconcile_event(repository: str, branch: str, event: str, event_config: dict,
                     targets: dict[str, Target], jobs: dict[str, dict], save, open_heads: set[str]) -> None:
     status = event_config["status"]
@@ -660,8 +669,8 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
         recorded = {job["sha"] for job in event_jobs.values()
                     if job["target"] == branch and not job.get("stopped")}
         if recorded:
-            commits = [commit["sha"] for commit in github(repository, f"commits?sha={branch}&per_page=20")]
-            missed = list(takewhile(lambda sha: sha not in recorded, commits))
+            commits = first_parents(github(repository, f"commits?sha={branch}&per_page=100"))
+            missed = list(takewhile(lambda sha: sha not in recorded, commits))[:20]
             launches = [item for item in launches if item[0] != branch]
             launches += [(branch, targets[branch]._replace(sha=sha)) for sha in reversed(missed)]
 
