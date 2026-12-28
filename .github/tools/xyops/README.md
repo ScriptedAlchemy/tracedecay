@@ -104,15 +104,20 @@ an empty string. Target the `linux` group. The script requires the
 `ubuntu-main` hostname. Keep log annotation off. The terrain check attaches
 its captures and report to the job.
 
-## Schedule Linux jobs by load
+## Schedule commands and Linux jobs by load
 
-The conductor chooses an eligible server using `monitor:cpu_usage`. Keep
-the existing targets for each event. Only ubuntu-main runs Linux CI.
-Set Max Jobs on that server to 22 weighted slots. Give Linux CI events
-independent queues with Max Jobs 16, Max Queue 50 and six hours of queue
-wait, except for the 90-second queue wait on `t3forklinux`. That leaves room for a six-slot server suite even when 16 one-slot
-jobs from a single event are running. Keep each job's execution timeout. Leave the shared capacity key
-empty so a large build cannot block an unrelated job that fits.
+Use `monitor:cpu_usage` to choose the least busy eligible worker. Set
+server Max Jobs to 0 on ubuntu-main and both Macs. Only ubuntu-main
+runs Linux CI. Keep the exclusive Mac simulator and build locks.
+Keep the high load average and high job count alerts informational by
+turning off `limit_jobs` for both. Keep the low-memory block enabled.
+
+Leave job weights and shared capacity keys off Linux CI events. Set
+the event job amount to 9999999. In this version of xyOps the queue
+loop requires a positive amount to resume waiting jobs. This value
+lets CPU and memory decide when work starts. Keep Max Queue 50 and
+six hours of queue wait, except for the 90-second wait on `t3forklinux`.
+Keep each execution timeout.
 
 Create a Linux monitor plugin named `ci_headroom` using `/bin/sh`, text
 output and [ci-headroom.sh](ci-headroom.sh). Create a bytes monitor with
@@ -121,28 +126,29 @@ value before installing the target expressions. It measures how much
 more memory the worker can use before systemd starts throttling it.
 The worker has its own memory budget even when the host has free RAM.
 
-| Event | Weight | CPU below | Available host GiB | Worker headroom GiB |
-| --- | ---: | ---: | ---: | ---: |
-| `t3forklinux` | 6 | 70% | 56 | 48 |
-| `tdlinuxci`, `t3linux` | 4 | 70% | 36 | 28 |
-| `tdsdkconformance`, `tdupstreamcompat` | 1 | 70% | 18 | 10 |
-| `t3nativebundles` | 1 | 85% | 16 | 8 |
-| Plugin, hermetic, terrain and Blender | 1 | 85% | 12 | 4 |
-| `fleetrun` | 1 | 85% | 8 | 8 on Linux |
+| Event | Available host GiB | Worker headroom GiB |
+| --- | ---: | ---: |
+| `t3forklinux` | 56 | 48 |
+| `tdlinuxci`, `t3linux` | 36 | 28 |
+| `tdsdkconformance`, `tdupstreamcompat` | 18 | 10 |
+| `t3nativebundles` | 16 | 8 |
+| Plugin, hermetic, terrain and Blender | 12 | 4 |
+| `fleetrun` | 8 | 8 on Linux |
 
-Use the following target expression for `tdlinuxci` and `t3linux`.
-Substitute the CPU and memory thresholds above for the other events.
-Memory values in the expression are bytes.
+Use this expression for `tdlinuxci` and `t3linux`. Substitute the memory
+thresholds above in bytes for other events. Load average includes tasks
+waiting on I/O, so it can stay high while CPUs are idle.
 
 ```js
-info.monitors.cpu_usage < 70 && info.memory.available >= 38654705664 && info.monitors.load_avg < info.cpu.cores && info.monitors.ci_headroom >= 30064771072
+info.monitors.cpu_usage < 100 && info.memory.available >= 38654705664 && info.monitors.ci_headroom >= 30064771072
 ```
 
 For `fleetrun`, use `(info.platform != 'linux' || info.monitors.ci_headroom >= 8589934592)`
-as the last condition. The client supplies its own concurrency and queue limits.
-For the events in the first four rows, set the start rate to one per event
-per minute. This spreads starts across monitor samples. Already running jobs
-keep their allocations when load rises.
+as the last condition. The client groups waiting commands by target set
+and spaces starts within each group by one second. This lets portable work
+use a free Mac while Linux-only work waits. For events in the first four
+rows, start one job per event per minute so memory measurements can catch
+up. Running jobs stay on their original worker.
 
 ## T3 Code Linux overflow
 
@@ -166,7 +172,9 @@ repository, head and base. It checks both **Checks and build** and **Fork
 Check** before accepting a hosted pass. Only people request the full
 `run-ci` suite. That label starts hosted native builds too, so the bridge
 does not queue a second set of optional bundles. Ignored labels never
-trigger a broader suite.
+trigger a broader suite. When a newer run is pending, the bridge can
+release an older manual run on the same branch if its only unfinished job
+is a queued **Fork Check** and no open PR uses its commit.
 
 ## Route TraceDecay Linux CI
 
@@ -221,7 +229,7 @@ fleet --on K3XJYYYX7H -- sh -c 'pnpm build && pnpm test'
 
 | Option | Effect |
 | --- | --- |
-| `--on` | `any` (default), `linux`, `mac` or a worker's name |
+| `--on` | `any` (default), `linux`, `mac` or a worker (use `100.92.175.123` for the MacBook) |
 | `--timeout` | Minutes the job may run, 60 at most and by default |
 | `--setup` | Install dependencies even if nothing changed |
 | `--no-setup` | Do not install dependencies |
@@ -231,7 +239,8 @@ fleet --on K3XJYYYX7H -- sh -c 'pnpm build && pnpm test'
 **Machines.** `any` can use ubuntu-main, K3XJYYYX7H or the MacBook Pro.
 `mac` selects between the two Macs. xyOps picks the eligible worker with
 the lowest measured CPU usage. When all are busy or offline the request
-can wait up to an hour. At most 8 fleet jobs run and 50 wait. K3XJYYYX7H takes no CI jobs. It must not start
+can wait up to an hour. Up to 50 commands can wait per target set.
+K3XJYYYX7H takes no CI jobs. It must not start
 headless browsers, so Playwright and Puppeteer find none there. Use `--on linux`
 for browser tests. Windows and the Mac Studio take no fleet jobs.
 
@@ -259,13 +268,16 @@ also work by name. Other tools must come from the setup.
 **Workspaces.** Clones and worktrees with the same `origin` share warm workspaces,
 one job at a time each. Every run resets tracked and untracked files and keeps
 ignored ones such as `node_modules`. If a reused workspace may be the problem, use
-`--clean`. A worker keeps up to 12 workspaces, drops those idle for seven days, and
-drops more if less than 20 GiB of disk space is free.
+`--clean`. The worker can create extra workspaces when all are busy. As new
+jobs arrive, it removes idle workspaces to bring the cache back to 12. It also
+drops workspaces idle for seven days and frees more space if less than 20 GiB
+is available. It never evicts a running job.
 
 **Accounts.** The MacBook Pro requires the root-owned launcher
-`/usr/local/libexec/xyops-mac-fleet` and runs jobs as `xyops-ci`. Set its system
-hostname to `MacBook-pro` so a Bonjour conflict cannot change the name used
-by the worker. K3XJYYYX7H runs
+`/usr/local/libexec/xyops-mac-fleet` and runs jobs as `xyops-ci`. Use
+`fleet --on 100.92.175.123 -- …` to select it directly. The worker checks
+that this Tailscale IP is assigned locally, so Bonjour name changes have no
+effect. K3XJYYYX7H runs
 local work as its owner unless the launcher is installed there too.
 
 To install it on a Mac that has the `xyops-ci` account, copy
@@ -294,6 +306,6 @@ and the event's script depend on each other, so update both together:
    `fleetrun`, a manual Shell Script event with log timestamps off.
 
 The event targets K3XJYYYX7H, the Linux builders group and the MacBook Pro, with
-the algorithm `monitor:cpu_usage` and the load and memory checks above. Its limits match those in `fleet`. The worker
+the algorithm `monitor:cpu_usage` and the CPU and memory checks above. Its limits match those in `fleet`. The worker
 script also refuses Macs that it does not know. Run the tests with
 `python3 .github/tools/xyops/test-fleet.py`.

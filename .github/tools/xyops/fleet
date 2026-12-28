@@ -24,13 +24,16 @@ from pathlib import Path
 EVENT = "fleetrun"
 STOP_SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}  # Ctrl-C, a caller's timeout, a closed terminal
 K3X = "smy6eptos9ttbpr9"  # K3XJYYYX7H: 18 cores, only fleet runs, no browsers, at home only
+MACBOOK_IP = "100.92.175.123"
 MACBOOK = "smy69j4d5ozw958h"  # MacBook Pro, which also runs the Mac CI jobs
-TARGETS = {  # In order of preference. xyOps skips a machine that is offline or full.
+TARGETS = {  # xyOps selects the eligible worker with the lowest CPU usage.
     "any": ["linux", K3X, MACBOOK],
     "linux": ["linux"],
     "mac": [K3X, MACBOOK],
 }
-MAX_RUNNING = 8
+# xyOps only revisits queued work when job.amount is positive. Use its
+# unlimited rate sentinel so server telemetry controls running work.
+UNBOUNDED = 9_999_999
 MAX_QUEUED = 50
 MAX_PACK = 256 * 1024 * 1024
 MAX_COMMITS = 500
@@ -223,12 +226,16 @@ class Snapshot:
 def targets(selector, servers):
     if selector in TARGETS:
         return TARGETS[selector]
+    if selector == MACBOOK_IP and MACBOOK in servers:
+        return [MACBOOK]
     for key, server in servers.items():
+        if key == MACBOOK:
+            continue
         names = [key, server.get("hostname", ""), server.get("title", "")]
         if selector.casefold() in [name.casefold() for name in names]:
             if key in TARGETS["mac"] or "linux" in server.get("groups", []):
                 return [key]
-    raise FleetError(f"no fleet worker {selector!r} is online. Use any, linux, mac or a worker's name")
+    raise FleetError(f"no fleet worker {selector!r} is online. Use any, linux, mac, the MacBook IP or another worker's name")
 
 
 class XyOps:
@@ -307,6 +314,14 @@ def emit(line, escaped):
     sys.stdout.flush()
 
 
+def job_limit(selected):
+    # xyOps stops at the first ineligible job in each queue. A Linux-only
+    # command must never hold a portable command behind it.
+    group = next((name for name, ids in TARGETS.items() if set(ids) == set(selected)), selected[0])
+    return {"type": "job", "enabled": True, "amount": UNBOUNDED,
+            "cap_key": "fleet_" + group, "rate": 1, "window": 1}
+
+
 def remote_run(xy, selected, servers, snapshot, command, options):
     nonce = uuid.uuid4().hex
     filename = f"fleet-{nonce}.pack"
@@ -333,9 +348,9 @@ def remote_run(xy, selected, servers, snapshot, command, options):
         try:
             job = xy.call("run_event", {
                 "id": EVENT, "targets": selected, "label": f"fleet {nonce[:8]}",
-                "limits": [{"type": "job", "enabled": True, "amount": MAX_RUNNING, "weight": 1},
+                "limits": [job_limit(selected),
                            {"type": "queue", "enabled": True, "amount": MAX_QUEUED, "duration": 3600},
-                           {"type": "time", "enabled": True, "duration": options.timeout * 60}],
+                           {"type": "time", "enabled": True, "abort": True, "duration": options.timeout * 60}],
                 "input": {"data": {"fleet": base64.b64encode(json.dumps(manifest).encode()).decode()}},
             })["id"]
         finally:
@@ -403,7 +418,7 @@ def remote_run(xy, selected, servers, snapshot, command, options):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, usage="fleet [options] -- command [argument ...]")
-    parser.add_argument("--on", default="any", metavar="WORKER", help="any (default), linux, mac or a worker's name")
+    parser.add_argument("--on", default="any", metavar="WORKER", help="any (default), linux, mac, the MacBook IP or another worker's name")
     parser.add_argument("--timeout", type=int, default=60, metavar="MINUTES")
     parser.add_argument("--clean", action="store_true", help="use an empty workspace")
     parser.add_argument("--setup", dest="setup", action="store_const", const="force", default="auto",
