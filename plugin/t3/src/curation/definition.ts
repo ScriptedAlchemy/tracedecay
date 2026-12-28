@@ -3,6 +3,7 @@ import { defineFeatureCommand } from '@t3tools/plugin-api/feature-domain';
 import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
 import { Decision, FeedbackVerdict, ImpactResult } from '../core/impact.ts';
+import { strictStruct } from '../strictStruct.ts';
 
 const { path, worktree, digest, revision } = Decision.fields;
 const binding = { path, worktree, digest };
