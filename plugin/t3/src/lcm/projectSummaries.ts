@@ -13,23 +13,22 @@ import {
 } from '@t3tools/plugin-api/feature-project-storage';
 import * as Clock from 'effect/Clock';
 import * as DateTime from 'effect/DateTime';
-import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import * as SchemaTransformation from 'effect/SchemaTransformation';
+import * as Semaphore from 'effect/Semaphore';
 import { providerIsAvailable, runHostedAutomationGeneration } from '../automation/hostedGeneration.ts';
 import { sameProviderChoice } from '../generationModel.ts';
 import { digest, readRunSources, readSummaryRun, scopeKey, threadActivity, workspaceFor } from './turnEvidence.ts';
 import { halveSummarySources, promptMessage, selectSummarySources, summaryExcerpt } from './turnSelection.ts';
 import { readCited } from './projectEvidence.ts';
 import {
-  deleteProjectSummaries, maxFailuresInRow, prepareProjectSummary, projectSummaryCollection, projectSummaryDomain, ProjectSummaryRecord,
+  deleteProjectSummaries, maxFailuresInRow, prepareProjectSummary, projectSummaryCollection, projectSummaryDomain, projectSummaryFinalization, ProjectSummaryRecord,
   ProjectSummarySettings, ProjectSummaryState, ProjectSummaryUsage, setProjectSummaries, type StopReason, SummaryId, SummaryOutput,
   summarizeEarlierTurns, writeProjectSummary,
 } from './projectDefinition.ts';
-import { inThreadTurn } from './threadTurn.ts';
 
 type Settings = typeof ProjectSummarySettings.Type;
 type Usage = typeof ProjectSummaryUsage.Type;
@@ -112,8 +111,8 @@ const commit = Effect.fn('TraceDecay.commitProjectSummary')(function* (id: strin
   return yield* new FeatureProjectStorageError({ reason: 'conflict' });
 });
 
-// T3 runs every task in one process. This is the only place that sends a request for project summaries.
-let sending: Deferred.Deferred<void> | undefined;
+// The host can admit two generation tasks across threads. Project summaries share one model slot.
+const modelSlot = Semaphore.makeUnsafe(1);
 
 const plan = (state: State, jobs: readonly FeatureTaskRequest[] = []): FeatureDomainPlan => ({ state, events: [], intents: [], jobs, result: null });
 const without = ({ waiting }: State, id: string): State => ({ waiting: waiting.filter(other => other.id !== id) });
@@ -124,39 +123,33 @@ export const isQueued = ({ queuedAt }: State['waiting'][number], now: number) =>
 const taskKey = (prefix: string, ...cause: readonly unknown[]) => prefix + digest(cause);
 const prepareJob = (run: { readonly runId: RunId; readonly completedAt: string }, optIn: number, cause: unknown): FeatureTaskRequest => ({
   localId: prepareProjectSummary.localId, version: prepareProjectSummary.version,
-  key: taskKey('earlier-', run.runId, cause), serializationKey: 'project-summary',
+  key: taskKey('earlier-', run.runId, cause), serializationKey: projectSummaryFinalization.serializationKey,
   payload: { phase: 'terminal', status: 'completed', runId: run.runId, completedAt: run.completedAt, checkpointId: null,
     resultText: '', resultTruncated: false, resultOmitted: true, earlier: optIn },
 });
 /** T3 allows one model request for each task, so every further try needs a task of its own. */
 const writeJob = (id: string, cause: unknown, again?: true): FeatureTaskRequest => ({
   localId: writeProjectSummary.localId, version: writeProjectSummary.version,
-  key: taskKey('write-', id, cause), serializationKey: 'project-summary', payload: { id, ...(again && { again }) },
+  key: taskKey('write-', id, cause), serializationKey: projectSummaryFinalization.serializationKey, payload: { id, ...(again && { again }) },
 });
 const stale = () => new FeatureEvidenceError({ reason: 'stale' });
 const taskErrors = Schema.Union([FeatureEvidenceError, FeatureProjectStorageError, FeatureGenerationError]);
 
-/**
- * An unrelated result for this thread would make T3 discard an answer that is on its way, so tasks take turns.
- * The settings are read after that wait, and while summaries are off a task reads nothing else.
- */
-const inTurn = <E, R>(subject: string, task: (state: State, settings: Settings) => Effect.Effect<FeatureDomainPlan, E, R>) => Effect.gen(function* () {
-  const { claim, snapshot } = yield* FeatureTaskContext;
+/** T3 claims this task after the previous result commits. Check consent before reading the thread. */
+const withSummarySettings = <E, R>(subject: string, task: (state: State, settings: Settings) => Effect.Effect<FeatureDomainPlan, E, R>) => Effect.gen(function* () {
+  const { snapshot } = yield* FeatureTaskContext;
   const state = stateIs(snapshot.state) ? snapshot.state : noneWaiting;
-  return yield* inThreadTurn({ thread: scopeKey(claim.scope), runId: subject,
-    activation: claim.generation, revision: snapshot.revision, attempt: claim.attempt, retries: claim.attempt < prepareProjectSummary.maxAttempts },
-  readProjectSettings().pipe(
-    // A task that ends here was the last one for its turn.
+  return yield* readProjectSettings().pipe(
     Effect.flatMap(settings => runs(settings) ? task(state, settings) : Effect.succeed(plan(held(state, subject)))),
     // An archived or deleted thread has nothing to summarize.
-    Effect.catchIf(error => error instanceof FeatureEvidenceError && error.reason === 'invalid-scope', () => Effect.succeed(plan(state)))));
+    Effect.catchIf(error => error instanceof FeatureEvidenceError && error.reason === 'invalid-scope', () => Effect.succeed(plan(state))));
 });
 
 /** Chooses the messages of a finished turn. The request gets a task of its own, with nearly all of its 30 seconds. */
 const prepareTurn = defineFeatureTask({
   ...prepareProjectSummary, error: taskErrors,
   payload: Schema.Struct({ ...FeatureFinalizationInput.fields, earlier: Schema.optionalKey(Schema.Int) }),
-  run: ({ runId, completedAt, earlier }) => inTurn(runId, Effect.fn('TraceDecay.prepareProjectSummary')(function* (state, settings) {
+  run: ({ runId, completedAt, earlier }) => withSummarySettings(runId, Effect.fn('TraceDecay.prepareProjectSummary')(function* (state, settings) {
     const { claim } = yield* FeatureTaskContext;
     const id = summaryId(claim.scope, runId);
     const { optIn, modelSelection } = settings;
@@ -217,7 +210,7 @@ const writeTurn = defineFeatureTask({
     const { claim } = yield* FeatureTaskContext;
     const mutation = (purpose: string) => taskKey(purpose, claim.taskId, claim.attempt);
     const lastAttempt = claim.attempt >= writeProjectSummary.maxAttempts;
-    return yield* inTurn(id, Effect.fnUntraced(function* (state, settings) {
+    return yield* withSummarySettings(id, Effect.fnUntraced(function* (state, settings) {
       const { optIn, modelSelection } = settings;
       const done = without(state, id);
       /** Nothing was sent. The turn waits until this thread completes another one or the user starts it. */
@@ -263,13 +256,6 @@ const writeTurn = defineFeatureTask({
       // An earlier attempt sent this request and its answer never arrived. It may have been charged.
       if (record.sentBy !== undefined) return yield* skip('no-answer', { inRow: 'model-failed' });
       if (sentLastHour(yield* readProjectUsage(), now) >= settings.hourlyLimit) return wait;
-      const other = sending;
-      if (other) {
-        if (lastAttempt) return wait;
-        // The retry starts with a full 30 seconds of its own.
-        yield* Deferred.await(other).pipe(Effect.timeoutOption(writeProjectSummary.timeoutMs - 5_000));
-        return yield* stale();
-      }
 
       const workspace = yield* workspaceFor(claim.scope);
       // T3 refuses a request while the thread is being written to.
@@ -311,16 +297,12 @@ const writeTurn = defineFeatureTask({
         });
       });
       const elapsed = (yield* Clock.currentTimeMillis) - startedAt;
-      const mine = Deferred.makeUnsafe<void>();
-      const outcome = yield* Effect.acquireUseRelease(
-        Effect.sync(() => { sending ??= mine; return sending === mine; }),
-        free => free ? runHostedAutomationGeneration({
-          route: 'provider', binding, readBinding, reserve, checkpoint, receipt: { state: 'ready' },
-          accepts: ({ statements }) => statements.every(row => validSummary(row.text, row.sourceKeys, keys, 'subset')),
-          request: { purpose: 'tracedecay.project-summary', prompt, output: answerFor(keys),
-            modelSelection, timeoutMs: Math.max(1, writeProjectSummary.timeoutMs - savingMs - elapsed) },
-        }) : Effect.succeed({ state: 'stale', dispatched: false } as const),
-        free => free ? Effect.suspend(() => { sending = undefined; return Effect.asVoid(Deferred.succeed(mine, undefined)); }) : Effect.void);
+      const outcome = yield* runHostedAutomationGeneration({
+        route: 'provider', binding, readBinding, reserve, checkpoint, receipt: { state: 'ready' },
+        accepts: ({ statements }) => statements.every(row => validSummary(row.text, row.sourceKeys, keys, 'subset')),
+        request: { purpose: 'tracedecay.project-summary', prompt, output: answerFor(keys),
+          modelSelection, timeoutMs: Math.max(1, writeProjectSummary.timeoutMs - savingMs - elapsed) },
+      });
 
       if (outcome.state === 'ready' || (outcome.state === 'stale' && outcome.dispatched)) return next();
       if (outcome.state === 'invalid-output') return yield* skip('bad-answer', { inRow: 'bad-answers' });
@@ -367,7 +349,7 @@ const writeTurn = defineFeatureTask({
         return retry === 'retry' ? once(true) : wait;
       }
       return lastAttempt || outcome.state === 'uncertain' ? wait : yield* stale();
-    }));
+    })).pipe(modelSlot.withPermits(1));
   }),
 });
 
@@ -401,11 +383,13 @@ export const projectSummaries = {
         collectionId, mutationId: 'delete-project-summaries', expectedRevision: records?.[0]?.revision ?? 0, changes: [first!, ...others],
       }] });
     }, undefined, { reads: ({ ids }) => keys(summaryKey(ids[0])) }),
-    implementFeatureDomainCommand(summarizeEarlierTurns, ({ command: { optIn, turns }, snapshot, records }) => {
+    implementFeatureDomainCommand(summarizeEarlierTurns, ({ command: { optIn, turns }, snapshot, allocatedIds, records }) => {
       const settings = settingsOf(records?.[0]);
       if (!runs(settings)) return Result.fail('off' as const);
       if (settings.optIn !== optIn || !stateIs(snapshot.state)) return Result.fail('changed' as const);
-      return Result.succeed({ ...plan(snapshot.state, turns.map(turn => prepareJob(turn, optIn, snapshot.revision))), result: { queued: turns.length } });
+      // Enqueuing does not change the revision. Use a command-stable ID for a fresh request.
+      const jobs = turns.map(turn => prepareJob(turn, optIn, allocatedIds[0]));
+      return Result.succeed({ ...plan(snapshot.state, jobs), enqueueOnly: true, result: { queued: turns.length } });
     }, { reads: () => keys(settingsKey) }),
   ],
 } satisfies FeatureDomainImplementation;

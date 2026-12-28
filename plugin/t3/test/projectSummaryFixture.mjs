@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
+import { FeatureTaskContext } from '@t3tools/plugin-api/feature-domain';
 import { FeatureEvidence, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as DateTime from 'effect/DateTime';
@@ -99,6 +100,8 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
   const reads = [];
   /** @type {string[]} */
   const itemReads = [];
+  /** @type {{ thread: string, task: string, attempt: number, revision: number }[]} */
+  const starts = [];
   const script = { answer, handoffReadMs: 0 };
   const counted = evidence => ({
     ...evidence,
@@ -120,7 +123,11 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
   const plugin = {
     ...source,
     domains: source.domains.map(domain => ({ ...domain, tasks: domain.tasks.map(task => ({ ...task,
-      run: payload => Effect.flatMap(FeatureEvidence, evidence => task.run(payload).pipe(Effect.provideService(FeatureEvidence, counted(evidence)))) })) })),
+      run: payload => Effect.gen(function* () {
+        const { claim, snapshot } = yield* FeatureTaskContext;
+        starts.push({ thread: claim.scope.threadId, task: task.localId, attempt: claim.attempt, revision: snapshot.revision });
+        return yield* task.run(payload).pipe(Effect.updateService(FeatureEvidence, counted));
+      }) })) })),
     // A busy machine: each handoff answer first waits this long for its evidence.
     contexts: source.contexts.map(context => ({ ...context, summarizeHandoff: request => Effect.flatMap(FeatureEvidence, evidence =>
       context.summarizeHandoff(request).pipe(countProject, Effect.provideService(FeatureEvidence, counted(
@@ -164,7 +171,7 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
   const write = events => Effect.flatMap(host.Sink.EventSinkV2, sink => sink.write({ events }));
   const file = join(host.workspaceRoot, '..', 'host.sqlite');
   return {
-    host, requests, reads, itemReads, script, drain, thread, project, write, command,
+    host, requests, reads, itemReads, starts, script, drain, thread, project, write, command,
     run: program => host.run(program, services),
     start: (...threads) => Effect.gen(function* () {
       yield* host.createProject;
