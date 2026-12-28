@@ -81,6 +81,10 @@ for path, config in (
         raise SystemExit(
             f"{path}: release PRs must remain draft while the generated lockfile is updated"
         )
+    # Without these, the release commit fails every build until a second commit.
+    bumped = {item["path"] for item in config["packages"]["."]["extra-files"]}
+    if not {"Cargo.toml", "Cargo.lock", "crates/tracedecay-engine-node/BUILD.bazel"} <= bumped:
+        raise SystemExit(f"{path}: the release commit must bump every copy of the crate version")
 sdk_paths = [
     item.get("path", "")
     for item in beta["packages"]["."]["extra-files"]
