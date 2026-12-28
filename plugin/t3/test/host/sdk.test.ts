@@ -34,12 +34,22 @@ test('an incompatible SDK never falls back to the development checkout', async t
 });
 
 test.skipIf(!process.env.TD_TEST_SDK_EXPORT)('a clean consumer builds, packages and installs both remotes after the SDK moves', { timeout: 120000 }, async t => {
-  const directory = await realpath(await mkdtemp(join(tmpdir(), 'td-sdk-')));
-  t.onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const directory = await realpath(await mkdtemp(join(process.env.TD_SDK_TMPDIR ?? tmpdir(), 'td-sdk-')));
+  // A timeout stops the running command. Remove its files only after it has stopped writing.
+  let writing: Promise<unknown> | undefined;
+  t.onTestFinished(async () => {
+    await Promise.allSettled([writing]);
+    await rm(directory, { recursive: true, force: true });
+  });
+  const node = (args: string[], options = {}) => {
+    const result = run(process.execPath, args, { ...options, signal: t.signal });
+    writing = new Promise(resolve => result.child.once('close', resolve));
+    return result;
+  };
   const sdk = join(directory, 'relocated');
   assert.ok(host, 'T3_ROOT is required');
   const exporter = join(await realpath(host), 'scripts/export-feature-sdk.ts');
-  await run(process.execPath, [exporter, join(directory, 'export')]);
+  await node([exporter, join(directory, 'export')]);
   await rename(join(directory, 'export'), sdk);
   const descriptor = join(sdk, 'feature-sdk.json');
   const text = await readFile(descriptor, 'utf8');
@@ -51,11 +61,13 @@ test.skipIf(!process.env.TD_TEST_SDK_EXPORT)('a clean consumer builds, packages 
   }
   await writeFile(descriptor, text);
   const cwd = join(directory, 'consumer');
-  const plugin = await copyPluginSource(cwd);
+  const copying = copyPluginSource(cwd);
+  writing = copying;
+  const plugin = await copying;
   const addon = await realpath(nativeAddon);
   const pin = createHash('sha256').update(await readFile(addon)).digest('hex');
-  const invoke = (file: string, ...args: string[]) => run(process.execPath, [join(plugin, file), ...args], {
-    cwd, env: { PATH: process.env.PATH, HOME: directory },
+  const invoke = (file: string, ...args: string[]) => node([join(plugin, file), ...args], {
+    cwd, env: { PATH: process.env.PATH, HOME: directory, TMPDIR: directory },
   });
   await invoke('build.mjs', sdk, '--engine', '--addon', addon, '--addon-sha256', pin);
   const { stdout } = await invoke('package.mjs', sdk, 'release');
