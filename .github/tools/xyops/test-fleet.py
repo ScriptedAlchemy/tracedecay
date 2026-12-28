@@ -310,10 +310,10 @@ exec(compile(job["script"], "fleet-worker", "exec"), {{"__name__": "__main__"}})
         script = self.root / "job.py"
         source = Path(worker.__file__).read_text().replace('"/usr/local/libexec/xyops-mac-fleet"', repr(str(sudo)))
         script.write_text(source.replace("def execute():", f"""def execute():
-    print(os.environ["data_fleet"], os.getpid(), flush=True)
     if os.environ["data_fleet"] == "quick":
         return 7
     try:
+        print(os.environ["data_fleet"], os.getpid(), flush=True)
         time.sleep(30)
     finally:
         Path({str(self.root / "stopped")!r}).touch()
