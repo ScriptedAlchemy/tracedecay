@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from '@rstest/core';
 import { AuthOrchestrationReadScope } from '@t3tools/contracts';
+import { PluginCommandError } from '@t3tools/contracts/plugins';
 import type { PluginScreenItem, PluginScreenParameters, PluginScreenView } from '@t3tools/contracts/pluginScreens';
 import { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
 import * as Deferred from 'effect/Deferred';
@@ -39,6 +40,10 @@ const read = (app: App, parameters: PluginScreenParameters = {}, project = app.p
   Effect.map(app.invoke(readConversationSummariesScreen, project, { screenId, parameters }),
     Schema.decodeUnknownSync(readConversationSummariesScreen.output));
 const review = (app: App, model: string, hourlyLimit: string) => read(app, { model, hourlyLimit, review: true });
+const commandFailure = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.map(Effect.flip(effect), error => {
+  assert.ok(error instanceof PluginCommandError);
+  return error;
+});
 const settings = (app: App) => Effect.map(app.settings, report => {
   assert.equal(report.state, 'ready');
   return report.settings;
@@ -84,13 +89,13 @@ hostTest('review, save, retry and pause summaries in the addressed project', opt
     const enable = command(yield* review(app, newChoice, '7'), 'Enable summaries');
     const save = (input: typeof enable, scope = app.project, opts?: Parameters<App['command']>[3]) =>
       app.command(scope, saveConversationSummaries.localId, input, opts);
-    const denied = yield* Effect.flip(save(enable, app.project, {
+    const denied = yield* commandFailure(save(enable, app.project, {
       principal: { ...app.host.principal, scopes: [AuthOrchestrationReadScope] },
     }));
     assert.equal(denied.code, 'forbidden');
-    const wrongProject = yield* Effect.flip(save(enable, second));
+    const wrongProject = yield* commandFailure(save(enable, second));
     assert.equal(wrongProject.code, 'refused');
-    const malformed = yield* Effect.flip(save({
+    const malformed = yield* commandFailure(save({
       ...enable, parameters: { ...enable.parameters, change: '{"enabled":true,"hourlyLimit":7}' },
     }));
     assert.equal(malformed.code, 'refused');
@@ -139,9 +144,9 @@ hostTest('cleanup keeps saved summaries when confirmation is absent and commits 
       version: deleteProjectSummaries.version, commandId: 'screen-cleanup',
       ...(confirmed !== undefined && { confirmed }),
     });
-    const denied = yield* Effect.flip(remove());
+    const denied = yield* commandFailure(remove());
     assert.equal(denied.confirmationRequired, true);
-    const unconfirmed = yield* Effect.flip(remove(false));
+    const unconfirmed = yield* commandFailure(remove(false));
     assert.equal(unconfirmed.code, 'invalid-input');
     assert.deepEqual(command(yield* read(app), cleanup), input);
     assert.equal((yield* remove(true)).replayed, false);

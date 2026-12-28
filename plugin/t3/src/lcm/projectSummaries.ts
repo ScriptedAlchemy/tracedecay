@@ -2,7 +2,7 @@ import { summaryPrompt, summaryRetry, validSummary } from '../automation/summary
 import type { PluginOperationScope, RunId } from '@t3tools/contracts';
 import {
   defineFeatureTask, FeatureTaskContext, implementFeatureDomainCommand, implementFeatureProjectCommand,
-  type FeatureDomainImplementation, type FeatureDomainPlan, type FeatureProjectDecisionInput, type FeatureStoredRecord, type FeatureTaskRequest,
+  type FeatureDomainImplementation, type FeatureDomainPlan, type FeatureProjectDecisionInput, type FeatureProjectPlan, type FeatureStoredRecord, type FeatureTaskRequest,
 } from '@t3tools/plugin-api/feature-domain';
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureFinalizationInput } from '@t3tools/plugin-api/feature-finalization';
@@ -373,16 +373,19 @@ const writeTurn = defineFeatureTask({
 });
 
 const keys = (...names: readonly string[]) => names.map(key => ({ collectionId, key }));
-const settingsWrites = ({ command, records, logicalTime }: FeatureProjectDecisionInput<typeof ProjectSummaryChange.Type>) => {
+const settingsPlan = (
+  { command, records, logicalTime }: FeatureProjectDecisionInput<typeof ProjectSummaryChange.Type>,
+  result: FeatureProjectPlan['result'],
+): FeatureProjectPlan => {
   const [row, usageRow] = records ?? [];
   const previous = settingsOf(row);
-  const save = (settings: Settings) => [{
+  const save = (settings: Settings): FeatureProjectPlan => ({ result, projectWrites: [{
     collectionId, mutationId: 'set-project-summaries', expectedRevision: row?.revision ?? 0,
     changes: [{ type: 'put', key: settingsKey, value: settings }, { type: 'put', key: usageKey,
       value: { ...Option.getOrElse(decodeUsage(usageRow?.record?.value), () => noUsage), failedInRow: 0 } }],
-  }] as const;
+  }] });
   if (!command.enabled) {
-    if (!previous) return [];
+    if (!previous) return { result };
     const { stopped: _stopped, ...rest } = previous;
     return save({ ...rest, enabled: false, changedAt: logicalTime });
   }
@@ -404,17 +407,16 @@ const readSettingsRows = { reads: () => keys(settingsKey, usageKey) };
 export const projectSummaries = {
   declaration: projectSummaryDomain, state: ProjectSummaryState, initialState: noneWaiting, events: [], tasks: [prepareTurn, writeTurn],
   commands: [
-    implementFeatureProjectCommand(setProjectSummaries, input => Result.succeed({
-      result: { enabled: input.command.enabled }, projectWrites: settingsWrites(input),
-    }), undefined, readSettingsRows),
+    implementFeatureProjectCommand(setProjectSummaries, input => Result.succeed(
+      settingsPlan(input, { enabled: input.command.enabled }),
+    ), undefined, readSettingsRows),
     implementFeatureProjectCommand(saveConversationSummaries, input => {
       if (!screenMatchesProject(input)) return Result.fail(wrongScreen);
       const command = Option.getOrUndefined(decodeScreenChange(input.command.parameters.change));
       if (command === undefined) return Result.fail({ message: 'Review your model and hourly limit and try again.' });
-      return Result.succeed({
-        result: { message: command.enabled ? 'Summary settings saved.' : 'Summaries paused.' },
-        projectWrites: settingsWrites({ ...input, command }),
-      });
+      return Result.succeed(settingsPlan({ ...input, command }, {
+        message: command.enabled ? 'Summary settings saved.' : 'Summaries paused.',
+      }));
     }, undefined, readSettingsRows),
     implementFeatureProjectCommand(deleteProjectSummaries, input => {
       if (!screenMatchesProject(input)) return Result.fail(wrongScreen);
