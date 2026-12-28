@@ -1,9 +1,7 @@
 import { isQueryFailure } from './core/queryFailure.ts';
-import { realpath } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureDomainReadError, FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
-import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { ProjectCodeQueryResult } from './core/projectCode.ts';
@@ -19,13 +17,6 @@ type CodeSymbol = typeof ProjectCodeQueryResult.Type['nodes'][number];
 const hostSymbol = ({ identity: _identity, ...symbol }: CodeSymbol) => symbol;
 const unavailable = () => new FeatureDomainReadError({ reason: 'unavailable' });
 
-// T3 gives one reason for every worker failure. A checkout that is gone gets the reason the CLI gives for it.
-const workerFailure = Effect.fn('TraceDecay.codeWorkerFailure')(function* (checkout: string) {
-  const missing = yield* Effect.promise(() => realpath(checkout).then(() => false,
-    error => ['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)));
-  return yield* missing ? new FeatureProjectStorageError({ reason: 'invalid-input' }) : unavailable();
-});
-
 export const codeQuery = implementFeatureOperation(readCode, Effect.fn('TraceDecay.codeQuery')(function* ({ repository, ...projectCode }) {
   const { queryProjectWorker, scope } = yield* FeatureInvocation;
   if (!queryProjectWorker) return yield* unavailable();
@@ -37,8 +28,9 @@ export const codeQuery = implementFeatureOperation(readCode, Effect.fn('TraceDec
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   const checkout = repositoryRoot(before, repository);
   if (!checkout || !isAbsolute(checkout)) return yield* unavailable();
+  // T3 owns checkout admission. Probing the path after a refusal would disclose its existence.
   const value = yield* queryProjectWorker('project', 'engine', { projectCode }, repository)
-    .pipe(Effect.catch(() => workerFailure(checkout)));
+    .pipe(Effect.mapError(unavailable));
   const after = yield* readWorkspace;
   if (!activeWorkspace(after, scope, before) || repositoryRoot(after, repository) !== checkout)
     return yield* new FeatureEvidenceError({ reason: 'stale' });

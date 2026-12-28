@@ -7,6 +7,7 @@ import { test, type TestContext } from '@rstest/core';
 import { ProjectCodeQueryResult } from '@t3tools/contracts';
 import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
+import { FeatureProjectWorkerError } from '@t3tools/plugin-api/feature-project-workers';
 import { EnvironmentId, ProjectId, ThreadId, PluginOperationJson } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
@@ -134,6 +135,16 @@ test('a worker cannot return evidence from another checkout, operation or invali
     { ...result, coverage: { ...result.coverage, state: 'stale' } },
     { ...result, nodes: Array(200).fill({ ...result.nodes[0]!, signature: 'a'.repeat(512) }) },
   ]) await assert.rejects(invoke(query, () => Effect.succeed(reply as Json)), denied);
+});
+
+test('a refused worker query does not distinguish an existing checkout from a missing one', async t => {
+  const { workspace, invoke } = await fixture(t);
+  const refused: Worker = () => Effect.fail(new FeatureProjectWorkerError({ reason: 'unavailable' }));
+  for (const cwd of [workspace.cwd, join(workspace.cwd, 'gone')]) {
+    const snapshot = Effect.succeed({ ...workspace, cwd, worktreePath: cwd });
+    await assert.rejects(invoke({ operation: 'status' }, refused, snapshot),
+      { _tag: 'FeatureDomainReadError', reason: 'unavailable' });
+  }
 });
 
 test('a thread must still own the same live checkout when the worker returns', async t => {

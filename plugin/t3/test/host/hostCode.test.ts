@@ -107,7 +107,7 @@ test.skipIf(!process.env.T3_ROOT)('a thread bound to a linked worktree reads tha
     assert.equal(digest(result.mainAgain), digest(result.main));
   });
 
-test.skipIf(!process.env.T3_ROOT)('a failed worker and a removed worktree keep the reasons that other reads and the CLI give',
+test.skipIf(!process.env.T3_ROOT)('a refused checkout stays opaque when the worktree directory disappears',
   hostTest, async t => {
     const { host, workspaceRoot, scratch, git, scope, query, createThread } = await hostCode(t);
     const linked = join(scratch, 'linked');
@@ -123,7 +123,7 @@ test.skipIf(!process.env.T3_ROOT)('a failed worker and a removed worktree keep t
       assert.deepEqual([failed.code, failed.pluginError], ['unavailable', undefined]);
       yield* Effect.promise(() => rm(linked, { recursive: true }));
       const removed = yield* failure(query(outline, { scope: other }));
-      assert.deepEqual([removed.code, removed.pluginError?.reason], ['plugin-error', 'invalid-input']);
+      assert.deepEqual([removed.code, removed.pluginError], ['unavailable', undefined]);
       assert.equal(JSON.stringify(removed).includes(scratch), false);
       // Without file access the caller learns nothing about the checkout.
       const denied = yield* failure(query(outline, { scope: other,
@@ -200,8 +200,10 @@ test.skipIf(!process.env.T3_ROOT)('scope and filesystem denials reveal no checko
         [input, { scope: { ...scope, threadId: 'missing' } }, 'invalid-scope'],
         [input, { scope: { ...scope, environmentId: 'different' } }, 'invalid-scope'],
         [{ ...input, worktreePath: foreign }, {}, 'invalid-input'],
-        [{ ...input, filePath: 'private.ts' }, { scope: unrelated }, 'plugin-error', missing],
-        [{ ...input, filePath: 'absent.ts' }, { scope: unrelated }, 'plugin-error', missing],
+        [{ ...input, filePath: 'private.ts' }, { scope: unrelated }, 'unavailable'],
+        [{ ...input, filePath: 'absent.ts' }, { scope: unrelated }, 'unavailable'],
+        // Only a worker in an admitted checkout can report a missing file.
+        [{ ...input, filePath: 'absent.ts' }, {}, 'plugin-error', missing],
       ] as const) {
         const error = yield* failure(query(request, options));
         assert.equal(error.code, expected);
