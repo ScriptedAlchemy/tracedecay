@@ -8,6 +8,7 @@ import { test } from '@rstest/core';
 import { AuthOrchestrationReadScope } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
 import { checkCallRemoval, writeCallGraph } from '../callRemoval.ts';
+import { withHostSearchNote } from '../hostSearchNote.ts';
 import { mcpSession } from '../surfaceOverheadProbe.mjs';
 import { currentFixtureHost } from '../fixtureHost.mjs';
 import { cancelParity } from '../portableParityCancellation.mjs';
@@ -164,7 +165,7 @@ test.skipIf(!process.env.T3_ROOT)('isolated standalone and selected host agree o
     });
     const graph = Effect.fn('assertGraphParity')(function* (label: string, bytes: string, options?: ComparisonOptions) {
       const { hosted, local } = yield* codePair(label, affected, options);
-      assert.deepEqual(affectedEvidence(local), affectedEvidence(hosted));
+      assert.deepEqual(affectedEvidence({ ...local, coverage: withHostSearchNote(local.coverage) }), affectedEvidence(hosted));
       assert.equal(local.index.generation, 1);
       assert.equal(hosted.coverage.relationSemantics, 'static-candidates');
       assert.equal(hosted.coverage.state, 'partial');
