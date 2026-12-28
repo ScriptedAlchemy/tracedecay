@@ -22,7 +22,7 @@ import { folderMark, holdsCommit, isLinked, isShallow, markCommits, memberKey } 
 import { seekCheckout } from './src/core/seekCheckout.mjs';
 import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { argumentBatches, listNames } from './src/core/checkoutListing.mjs';
-import { CheckoutExclusionsUnavailable, HostFiles, hostReader } from './src/core/hostFiles.mjs';
+import { CheckoutExclusionsUnavailable, HostFiles, HostSources, hostReader, submoduleSources } from './src/core/hostFiles.mjs';
 import { HostGit, readHostGit, submoduleHost } from './src/core/hostGit.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { DeadlineExceeded } from './src/core/deadline.ts';
@@ -148,7 +148,7 @@ function sameCheckout(a, b) {
 const unavailableImpact = Effect.fn('TraceDecay.unavailableImpact')(function* (root, path) {
   if (yield* sourceHost(root)) {
     const observed = yield* Effect.result(readSource(root, path, { raw: true }));
-    return observed.failure?.code === 'ENOENT' ? missingFile : observed.success ? { state: 'unindexed' } : unreadable;
+    return observed.failure?.code === 'ENOENT' ? { state: 'missing' } : observed.success ? { state: 'unindexed' } : unreadable;
   }
   const file = join(root, path);
   const stat = yield* Effect.tryPromise({ try: async () =>
@@ -1729,8 +1729,9 @@ export function createWorker(project, api, cache, limits = workerReads, { standa
     const before = yield* resolveSubmodule;
     if (!before) return missingFile;
     const host = submoduleHost(yield* HostGit, resolve(base));
+    const sources = submoduleSources(yield* HostSources, resolve(base), before.root);
     const answer = yield* (inspect ? inspect(before.root) : readCheckout({ repositoryRoot: before.root, input }))
-      .pipe(Effect.provideService(HostGit, host));
+      .pipe(Effect.provideService(HostGit, host), Effect.provideService(HostSources, sources));
     return sameCheckout(before, yield* resolveSubmodule) ? answer : checkoutChanged;
   });
   const readCheckout = Effect.fn('TraceDecay.readSelectedCheckout')(function* ({ repositoryRoot: root, worktreePath, input }, editorDocuments) {

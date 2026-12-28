@@ -2,6 +2,6 @@
  * @param {ReturnType<typeof import('../src/release.ts').traceDecayRelease>} manifest
  */
 export function withoutWorkers(manifest) {
-  const { projectWorkers: _workers, evidence: { projectWorktrees: _worktrees, projectFolder: _folder, ...evidence } = {}, ...release } = manifest;
+  const { projectWorkers: _workers, evidence: { projectWorktrees: _worktrees, projectFolder: _folder, checkoutExclusions: _exclusions, ...evidence } = {}, ...release } = manifest;
   return { ...release, evidence };
 }

@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from '@rstest/core';
 import { checkoutAddon } from '../engineResources.mjs';
+import { hostReadFrames } from '../hostGitFixture.mjs';
 import { installStandalone, runCli } from '../standaloneFixture.mjs';
 
 // Hosted startup composes only T3 and the project worker. This hook records any
@@ -128,17 +129,22 @@ function startWorker(install: Install, scratch: string, label: string, env: Node
   child.stderr.on('data', chunk => { stderr += chunk; });
   const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   let id = 0;
+  let workspaceRoot = scratch;
   return {
     async open(project: { projectId: string; workspaceRoot: string }) {
+      ({ workspaceRoot } = project);
       child.stdin.write(JSON.stringify({ format: 1, project }) + '\n');
     },
     async ask(input: object): Promise<WorkerAnswer> {
-      child.stdin.write(JSON.stringify({ id: ++id, worktreePath: null, input }) + '\n');
-      const { value, done } = await replies.next();
-      assert.equal(done, false, stderr);
-      const reply = JSON.parse(value);
-      assert.equal(reply.id, id);
-      return reply.value;
+      child.stdin.write(JSON.stringify({ id: ++id, worktreePath: null, checkoutGit: 1, input }) + '\n');
+      while (true) {
+        const { value, done } = await replies.next();
+        assert.equal(done, false, stderr);
+        const reply = JSON.parse(value);
+        assert.equal(reply.id, id);
+        if (!reply.read) return reply.value;
+        for (const read of hostReadFrames(reply.read, workspaceRoot, env)) child.stdin.write(JSON.stringify({ id, read }) + '\n');
+      }
     },
     async stop() {
       child.kill('SIGTERM');

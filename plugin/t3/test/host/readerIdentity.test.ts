@@ -9,7 +9,7 @@ import { afterAll, beforeAll, test, type TestContext } from '@rstest/core';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
 import { identity } from '../../src/schema.ts';
 import { engineResourceDirectory, stageFixtureAddon } from '../engineResources.mjs';
-import { gitSnapshot } from '../hostGitFixture.mjs';
+import { hostReadFrames } from '../hostGitFixture.mjs';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 
 // The members of the worker's replies that these tests read. Each query kind fills its own.
@@ -80,8 +80,8 @@ async function fixture(t: TestContext) {
     createInterface({ input: child.stdout }).on('line', line => {
       const frame = JSON.parse(line);
       if (frame.read) {
-        const read = frame.read.checkoutGit?.kind === 'snapshot' ? gitSnapshot(roots.get(frame.id) ?? workspaceRoot, env) : { state: 'unavailable' };
-        child.stdin.write(JSON.stringify({ id: frame.id, read }) + '\n');
+        for (const read of hostReadFrames(frame.read, roots.get(frame.id) ?? workspaceRoot, env))
+          child.stdin.write(JSON.stringify({ id: frame.id, read }) + '\n');
       } else replies.get(frame.id)?.(frame.value);
     });
     const exit = new Promise<Exit>(done => child.once('exit', (code, signal) => done({ code, signal, stderr })));
