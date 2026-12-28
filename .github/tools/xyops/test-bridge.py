@@ -211,6 +211,22 @@ class BridgeTests(unittest.TestCase):
         jobs = [job for job in self.services.jobs.values() if job["params"]["ref"] == "a"]
         self.assertEqual([(job["event"], job["final"]) for job in jobs], [("plain", False), ("tdlinuxci", False)])
 
+    def test_a_retry_request_runs_a_finished_job_once_more(self):
+        self.services.pulls = [pull(1, "a"), pull(2, "b")]
+        self.turn()
+        for job in self.services.jobs.values():
+            job.update(final=True, code=1)
+        self.turn()
+        failed, = [key for key, job in self.services.jobs.items() if job["params"]["ref"] == "a"]
+        retry = self.state.parent / "retry"
+        retry.mkdir()
+        (retry / failed).touch()
+        (retry / "unknown").touch()
+        self.turn()
+        self.turn()
+        self.assertEqual(self.running(), ["a"])
+        self.assertEqual(list(retry.iterdir()), [])
+
     def test_a_job_recorded_without_a_base_is_not_repeated(self):
         targets = {"#1": bridge.Target("same", "master", "feature")}
         jobs = {"old": {"event": "t3linux", "target": "#1", "sha": "same", "done": True}}

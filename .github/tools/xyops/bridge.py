@@ -428,6 +428,14 @@ def turn(state: Path) -> None:
         temporary.write_text(json.dumps(kept))
         temporary.replace(state)
 
+    # Someone fixed the machine or the job script, so the same commit deserves another run.
+    for request in state.parent.glob("retry/*"):
+        job = jobs.get(request.name, {})
+        if job.get("done"):
+            job["stopped"] = True
+            save()
+        request.unlink()
+
     for repository, config in REPOSITORIES.items():
         attempt(reconcile_repository, repository, config, jobs, save)
 
