@@ -7,8 +7,7 @@ use napi_derive::napi;
 use tracedecay_code_index::extract::ParseOutcomeV1;
 use tracedecay_code_index::production::{
     CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexGenerationScopeV1,
-    CodeIndexProductionConfigV1, CodeIndexProductionErrorV1, CodeIndexProductionOwnerV1,
-    CodeIndexRepositoryParseIdentityV1,
+    CodeIndexProductionConfigV1, CodeIndexProductionOwnerV1, CodeIndexRepositoryParseIdentityV1,
 };
 use tracedecay_code_index::{is_test_file, is_test_marker};
 use tracedecay_domain::{
@@ -345,14 +344,8 @@ pub(crate) fn build_generation(
         .map_err(production_error)?;
     drop(owner);
     control.checkpoint()?;
-    let mut index = GenerationIndex::prepare(sealed, &prepared, control)?;
-    match index.sealed.prepare_test_attribution(control) {
-        Ok(_) => index.limited_test_roots = None,
-        // Keep the conservative candidates in place of the full attribution.
-        Err(CodeIndexProductionErrorV1::TestAttributionLimit) => {}
-        Err(error) => return Err(production_error(error)),
-    }
-    let test_attribution_limited = index.limited_test_roots.is_some();
+    let index = GenerationIndex::prepare(sealed, &prepared, control)?;
+    let test_attribution_limited = index.tests.limited();
     let resident_bytes = NonZeroU64::new(
         index.retained_bytes().saturating_add(
             prepared
@@ -591,7 +584,6 @@ impl Generation {
             |_| true,
             control,
         )?;
-        let known = index.tests(control)?;
         let mut callers = BTreeSet::new();
         let walk = calls.with_rows(control, |rows| {
             let walk = rows.walk(
@@ -612,7 +604,7 @@ impl Generation {
         result.callers = entries(callers);
         let mut tests = BTreeSet::new();
         for &(node, _) in &walk.visited {
-            if matches!(node, Node::Symbol(ordinal) if known.contains(&ordinal)) {
+            if matches!(node, Node::Symbol(ordinal) if index.tests.confirmed(ordinal)) {
                 keep(&mut tests, related(node)?);
             }
         }

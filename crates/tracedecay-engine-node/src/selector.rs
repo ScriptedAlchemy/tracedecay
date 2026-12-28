@@ -7,7 +7,9 @@ use napi_derive::napi;
 use tracedecay_code_index::chunks::CodeIndexUnresolvedReferenceV1;
 use tracedecay_code_index::extract::{ParseOutcomeV1, is_declaration_kind};
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
-use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
+use tracedecay_code_index::production::{
+    CodeIndexProductionErrorV1, CodeIndexPublishedGenerationV1,
+};
 use tracedecay_code_index::test_attribution::GenerationTestJoinDispositionV1;
 use tracedecay_code_index::{ImportNamespaceV1, is_test_file, is_test_marker};
 use tracedecay_domain::{
@@ -17,7 +19,7 @@ use tracedecay_domain::{
 use crate::capture::PreparedFile;
 use crate::facts::{self, File, Reference, Relation, Symbol};
 use crate::traversal::{Direction, Edge, Evidence, Follow, Graph, Node, Routes, Rows};
-use crate::{Control, native_error};
+use crate::{Control, blood::Attribution, native_error, production_error};
 
 const VISIT_LIMIT: usize = 2000;
 const MEMBER_CALL_LIMIT: usize = 200;
@@ -226,13 +228,46 @@ impl AnchoredSymbol {
 pub(crate) struct GenerationIndex {
     // Keep file, symbol and reference ordinals with the generation they address.
     pub(crate) sealed: CodeIndexPublishedGenerationV1,
-    // Conservative candidates, until full attribution replaces them. A generation whose tests
-    // reach too much keeps them.
-    pub(crate) limited_test_roots: Option<Vec<bool>>,
+    pub(crate) tests: TestRoots,
     files: Vec<(u32, bool)>,
     anchors: Vec<Option<AnchoredSymbol>>,
     bound: Vec<bool>,
     summary: Summary,
+}
+
+pub(crate) enum TestRoots {
+    Current(Attribution),
+    Limited(Attribution),
+}
+
+impl TestRoots {
+    pub(crate) fn limited(&self) -> bool {
+        matches!(self, Self::Limited(_))
+    }
+
+    pub(crate) fn confirmed(&self, id: usize) -> bool {
+        matches!(self, Self::Current(bits) if bits.contains(id))
+    }
+
+    pub(crate) fn potential(&self, id: usize) -> Option<bool> {
+        match self {
+            Self::Limited(bits) => Some(bits.contains(id)),
+            Self::Current(_) => None,
+        }
+    }
+
+    fn routes(&self) -> &[u64] {
+        match self {
+            Self::Current(bits) => bits.words(),
+            Self::Limited(_) => &[],
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Current(bits) | Self::Limited(bits) => std::mem::size_of_val(bits.words()),
+        }
+    }
 }
 
 impl GenerationIndex {
@@ -247,6 +282,12 @@ impl GenerationIndex {
                 "sealed file count differs from the prepared roster",
             ));
         }
+        // Finish attribution before allocating per-line source offsets.
+        let limited = match sealed.prepare_test_attribution(control) {
+            Ok(_) => false,
+            Err(CodeIndexProductionErrorV1::TestAttributionLimit) => true,
+            Err(error) => return Err(production_error(error)),
+        };
         let mut paths = HashMap::new();
         let mut sources = Vec::with_capacity(snapshot.len());
         let mut files = Vec::with_capacity(snapshot.len());
@@ -275,7 +316,7 @@ impl GenerationIndex {
                 indexed_languages.insert(language.to_string());
                 paths.insert(
                     &row.file_occurrence_id,
-                    (index, is_test_file(&row.logical_path)),
+                    (index, limited && is_test_file(&row.logical_path)),
                 );
                 let bytes = view
                     .captured
@@ -317,7 +358,7 @@ impl GenerationIndex {
         let mut markers = HashSet::new();
         for symbol in symbols {
             control.checkpoint()?;
-            if is_test_marker(symbol) {
+            if limited && is_test_marker(symbol) {
                 markers.insert(&symbol.occurrence);
             }
             anchors.push(spans.get(&symbol.occurrence).map(|&(file, span)| {
@@ -353,11 +394,38 @@ impl GenerationIndex {
             bound.push(is_bound);
         }
         drop(bound_keys);
-        let mut test_roots = Vec::with_capacity(symbols.len());
-        for symbol in symbols {
-            control.checkpoint()?;
-            test_roots.push(roots.contains(&symbol.occurrence));
-        }
+        let mut ids = Vec::new();
+        let tests = if limited {
+            for (id, symbol) in symbols.iter().enumerate() {
+                control.checkpoint()?;
+                if roots.contains(&symbol.occurrence) {
+                    ids.push(id);
+                }
+            }
+            TestRoots::Limited(Attribution::new(symbols.len(), &ids)?)
+        } else {
+            let read = sealed.test_attribution_read();
+            let evidence = read
+                .evidence
+                .as_ref()
+                .ok_or_else(|| native_error("generation test attribution unavailable"))?;
+            for record in &evidence.records {
+                control.checkpoint()?;
+                if matches!(
+                    record.disposition,
+                    GenerationTestJoinDispositionV1::Current { .. }
+                ) {
+                    ids.push(
+                        symbols
+                            .binary_search_by(|row| {
+                                row.occurrence.cmp(&record.attribution.test_occurrence)
+                            })
+                            .map_err(|_| native_error("test attribution names a missing symbol"))?,
+                    );
+                }
+            }
+            TestRoots::Current(Attribution::new(symbols.len(), &ids)?)
+        };
         let summary = Summary {
             nodes: u32::try_from(symbols.len()).map_err(native_error)?,
             edges: u32::try_from(sealed.edges().len()).map_err(native_error)?,
@@ -366,7 +434,7 @@ impl GenerationIndex {
             indexed_languages: indexed_languages.into_iter().collect(),
         };
         Ok(Self {
-            limited_test_roots: Some(test_roots),
+            tests,
             sealed,
             files,
             anchors,
@@ -380,7 +448,7 @@ impl GenerationIndex {
             (self.files.capacity() * std::mem::size_of::<(u32, bool)>()
                 + self.anchors.capacity() * std::mem::size_of::<Option<AnchoredSymbol>>()
                 + self.bound.capacity()
-                + self.limited_test_roots.as_ref().map_or(0, Vec::capacity)
+                + self.tests.bytes()
                 + self.summary.indexed_languages.capacity() * std::mem::size_of::<String>()
                 + self
                     .summary
@@ -484,33 +552,6 @@ impl GenerationIndex {
                 .is_some_and(|(file, _)| path.is_none_or(|path| path == file))
     }
 
-    /// Declarations that attribution identified as tests. The set is empty when
-    /// the generation exceeded the attribution work budget.
-    pub(crate) fn tests(&self, control: &Control) -> Result<HashSet<usize>> {
-        let read = self.sealed.test_attribution_read();
-        let Some(evidence) = &read.evidence else {
-            return if self.limited_test_roots.is_some() {
-                Ok(HashSet::new())
-            } else {
-                Err(native_error("generation test attribution unavailable"))
-            };
-        };
-        let mut tests = HashSet::new();
-        for record in &evidence.records {
-            control.checkpoint()?;
-            if matches!(
-                record.disposition,
-                GenerationTestJoinDispositionV1::Current { .. }
-            ) {
-                tests.insert(
-                    self.ordinal(&record.attribution.test_occurrence)
-                        .ok_or_else(|| native_error("test attribution names a missing symbol"))?,
-                );
-            }
-        }
-        Ok(tests)
-    }
-
     pub(crate) fn select(
         &self,
         prepared: &BTreeMap<String, PreparedFile>,
@@ -542,7 +583,7 @@ impl GenerationIndex {
         if !self.files.iter().any(|&(_, admitted)| admitted)
             || !admitted(&query.selector)
             || !query.to.as_ref().is_none_or(admitted)
-            || query.operation == Operation::Tests && self.limited_test_roots.is_some()
+            || query.operation == Operation::Tests && self.tests.limited()
         {
             return Ok(render.result);
         }
@@ -958,8 +999,7 @@ impl<'a> Render<'a> {
             self.add_imports(&mut graph, operation == Operation::Impact)?;
         }
         if operation == Operation::Tests {
-            let tests = self.index.tests(self.control)?;
-            graph.with_rows(self.control, |rows| self.group(rows, id, &tests, false))?;
+            graph.with_rows(self.control, |rows| self.group(rows, id, false))?;
         } else {
             let (walk, contained) = graph.with_rows(self.control, |rows| {
                 let walk = rows.walk(
@@ -1076,13 +1116,7 @@ impl<'a> Render<'a> {
         Ok(())
     }
 
-    fn group(
-        &mut self,
-        rows: &mut Rows<'_, 'a>,
-        id: usize,
-        tests: &HashSet<usize>,
-        direct: bool,
-    ) -> Result<()> {
+    fn group(&mut self, rows: &mut Rows<'_, 'a>, id: usize, direct: bool) -> Result<()> {
         let seed = Node::Symbol(id);
         let graph = rows.graph;
         let walk = rows.walk(
@@ -1090,7 +1124,7 @@ impl<'a> Render<'a> {
             Follow::Calls,
             self.query.depth,
             VISIT_LIMIT,
-            Routes::Tests(tests),
+            Routes::Tests(self.index.tests.routes()),
             self.control,
         )?;
         self.result.truncated |= walk.truncated;
@@ -1155,10 +1189,9 @@ impl<'a> Render<'a> {
         }
         let mut graph = self.collect(Direction::Incoming, Follow::Calls, None)?;
         self.add_imports(&mut graph, false)?;
-        let tests = self.index.tests(self.control)?;
         graph.with_rows(self.control, |rows| {
             for &id in &selected {
-                self.group(rows, id, &tests, true)?;
+                self.group(rows, id, true)?;
             }
             // Keep import context separate from the direct caller and test lists.
             for id in selected {

@@ -4,7 +4,6 @@
 //! module, so they agree on which evidence is verified and in what order it
 //! is visited.
 
-use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
 
@@ -26,6 +25,8 @@ unsafe extern "C" {
         depth: u32,
         budget: u64,
         stop: u64,
+        tests: *const u64,
+        tests_len: usize,
         base: u64,
         offsets: *const usize,
         offsets_len: usize,
@@ -166,7 +167,7 @@ impl Direction {
 pub(crate) enum Routes<'a> {
     None,
     To(Node),
-    Tests(&'a HashSet<usize>),
+    Tests(&'a [u64]),
 }
 
 pub(crate) struct Walk {
@@ -291,6 +292,10 @@ impl Rows<'_, '_> {
     ) -> Result<Walk> {
         let seeds = seeds.into_iter().map(Node::key).collect::<Vec<_>>();
         let follow = follow.relations()?;
+        let tests = match routes {
+            Routes::Tests(bits) => bits,
+            _ => &[],
+        };
         let mut cursor = Cursor {
             index: self.graph.index,
             direction: self.graph.direction,
@@ -301,7 +306,6 @@ impl Rows<'_, '_> {
                 error: None,
             },
             follow,
-            routes,
             walk: Walk {
                 visited: Vec::new(),
                 edges: Vec::new(),
@@ -321,6 +325,8 @@ impl Rows<'_, '_> {
                     Routes::To(node) => node.key(),
                     _ => u64::MAX,
                 },
+                tests.as_ptr(),
+                tests.len(),
                 self.base,
                 self.offsets.as_ptr(),
                 self.offsets.len(),
@@ -412,7 +418,6 @@ struct Cursor<'g, 'a> {
     ids: &'g mut [usize],
     checkpoint: Checkpoint<'g>,
     follow: Relations,
-    routes: Routes<'g>,
     walk: Walk,
 }
 
@@ -530,14 +535,7 @@ unsafe extern "C" fn visit(context: u64, key: u64, hops: u32) -> u32 {
     let cursor = unsafe { &mut *(context as *mut Cursor<'_, '_>) };
     let node = Node::from_key(key);
     cursor.walk.visited.push((node, hops));
-    let wanted = match cursor.routes {
-        Routes::None => false,
-        Routes::To(stop) => stop == node,
-        Routes::Tests(tests) => {
-            hops != 0 && matches!(node, Node::Symbol(id) if tests.contains(&id))
-        }
-    };
-    if wanted { 2 } else { 1 }
+    1
 }
 
 unsafe extern "C" fn path(context: u64, key: u64, ids: *const usize, len: usize) -> u32 {

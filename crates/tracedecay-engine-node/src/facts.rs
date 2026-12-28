@@ -389,7 +389,6 @@ pub(crate) fn read(
             });
         }
     }
-    let tests = index.tests(control)?;
     for (ordinal, row) in sealed.symbols().symbols.iter().enumerate() {
         control.checkpoint()?;
         if !index.file_of(ordinal).is_some_and(|file| fits[file]) {
@@ -398,11 +397,8 @@ pub(crate) fn read(
         let (path, span) = index
             .location(ordinal)
             .ok_or_else(|| native_error("missing sealed symbol span"))?;
-        let mut entry = symbol(row, path, span, tests.contains(&ordinal));
-        entry.potential_test = index
-            .limited_test_roots
-            .as_ref()
-            .map(|flags| flags[ordinal]);
+        let mut entry = symbol(row, path, span, index.tests.confirmed(ordinal));
+        entry.potential_test = index.tests.potential(ordinal);
         facts.symbols.push(entry);
     }
     for (edge, source, target) in edges {

@@ -259,3 +259,61 @@ pub(crate) fn readers(
     }
     Ok(completed)
 }
+
+// Blood owns the immutable words. The handle is moved with its generation
+// and never cloned or shared outside that generation's lifetime.
+pub(crate) struct Attribution {
+    address: usize,
+    words: usize,
+}
+
+unsafe extern "C" {
+    fn td_attribution(
+        symbols: usize,
+        ids: *const usize,
+        len: usize,
+        result: *mut usize,
+        size: usize,
+    ) -> u32;
+    fn td_release_attribution(bits: *mut u64);
+}
+
+impl Attribution {
+    pub(crate) fn new(symbols: usize, ids: &[usize]) -> Result<Self> {
+        let mut result = [0; 2];
+        // SAFETY: both disjoint slices live until the export returns.
+        match checked(unsafe {
+            td_attribution(
+                symbols,
+                ids.as_ptr(),
+                ids.len(),
+                result.as_mut_ptr(),
+                result.len(),
+            )
+        })? {
+            1 if result[0] != 0 && result[1] == symbols.div_ceil(64).max(1) => Ok(Self {
+                address: result[0],
+                words: result[1],
+            }),
+            2 => Err(native_error("test attribution names a missing symbol")),
+            3 => Err(native_error("cannot allocate test attribution")),
+            _ => Err(native_error("invalid Blood test attribution")),
+        }
+    }
+
+    pub(crate) fn words(&self) -> &[u64] {
+        // SAFETY: Blood initialized every word and never writes after publication.
+        unsafe { std::slice::from_raw_parts(self.address as *const u64, self.words) }
+    }
+
+    pub(crate) fn contains(&self, id: usize) -> bool {
+        self.words()[id / 64] & (1 << (id % 64)) != 0
+    }
+}
+
+impl Drop for Attribution {
+    fn drop(&mut self) {
+        // SAFETY: the generation's last borrow ended before its destructor.
+        unsafe { td_release_attribution(self.address as *mut u64) }
+    }
+}

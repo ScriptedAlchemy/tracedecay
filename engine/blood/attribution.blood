@@ -1,0 +1,76 @@
+namespace engine
+
+extern service AttributionMemory {
+    priv fn zeroed(count: u64, size: u64) -> Option<std.ffi.MutPtr<u64>> = "calloc";
+    priv fn release(address: std.ffi.MutPtr<u64>) = "free";
+}
+
+@derive(Copy)
+priv enum AttributionError { MissingSymbol, Allocation }
+
+priv fn word_count(symbols: u64) -> u64
+ensures { n => n > 0 && n <= 1 + symbols / 64 }
+{
+    if symbols == 0 { 1 } else { 1 + (symbols - 1) / 64 }
+}
+
+priv fn mark(word: u64, id: u64) -> u64
+ensures { updated => (updated & word) == word }
+{
+    word | (1u64 << (id % 64))
+}
+
+// Validate before allocating. The generation keeps the words immutable until
+// retirement. Empty generations still have a non-null, releasable handle.
+priv fn attribution(symbols: u64, ids: [u64]) -> std.ffi.MutPtr<u64>
+needs { std.Unsafe, AttributionMemory } fails { AttributionError } {
+    for id in ids {
+        if id >= symbols { fail .MissingSymbol }
+    }
+    let .Some(bits) = AttributionMemory.zeroed(word_count(symbols), 8) else { fail .Allocation }
+    for id in ids {
+        let slot = bits.add(id / 64)
+        slot.write(mark(slot.read(), id))
+    }
+    bits
+}
+
+@export("td_attribution")
+pub fn build_attribution(symbols: u64, ids: [u64], mut result: [u64]) -> u32 {
+    if result.len() != 2 { return 0 }
+    provide { std.Unsafe } {
+        provide { AttributionMemory } {
+            let bits = attribution(symbols, ids) catch {
+                AttributionError.MissingSymbol => return 2,
+                AttributionError.Allocation => return 3,
+            }
+            result[0] = bits.raw()
+            result[1] = word_count(symbols)
+            1
+        }
+    }
+}
+
+@export("td_release_attribution")
+pub fn release_attribution(bits: std.ffi.MutPtr<u64>) {
+    provide { AttributionMemory } { AttributionMemory.release(bits) }
+}
+
+priv fn test_route(bits: [u64], node: u64, hops: u32) -> bool {
+    if hops == 0 || node & 1 != 0 { return false }
+    let id = node >> 1
+    id / 64 < bits.len() && bits[id / 64] & (1u64 << (id % 64)) != 0
+}
+
+test "only non-seed attributed symbols receive routes across word boundaries" {
+    for id in 0..130 {
+        let bits = [0u64; 3]
+        bits[id / 64] = mark(0, id)
+        for other in 0..130 {
+            assert test_route(bits, other * 2, 1) == (other == id)
+        }
+        assert !test_route(bits, id * 2 + 1, 1) && !test_route(bits, id * 2, 0)
+    }
+    let result = [0u64; 2]
+    assert build_attribution(64, [0, 64], mut result) == 2 && result[0] == 0
+}

@@ -393,6 +393,31 @@ test('a scoped sample on the same engine restores its sealed generation even aft
   assert.throws(() => engine.endSample());
 });
 
+test('test routes follow the active generation across sample replacement and restoration', async t => {
+  const engine = new CodeEngine('project', 'checkout');
+  t.after(() => engine.close());
+  const path = 'lib.rs';
+  const index = marker => engine.index([{ path, source: `fn target() {}\n${marker}fn caller() { target(); }` }]);
+  const check = async expected => {
+    const facts = await engine.facts();
+    assert.equal(facts.symbols.find(row => row.name === 'caller').test, expected);
+    const impact = await engine.impact(path, 'target');
+    assert.deepEqual(impact.tests.map(row => row.name), expected ? ['caller'] : []);
+    const selection = await engine.selectProjectCodeV1('tests', 50, 3, path, 'target');
+    assert.equal(selection.symbolGroups[0].tests.length, Number(expected));
+  };
+  await index('#[test]\n');
+  await check(true);
+  engine.beginSample();
+  await index('');
+  await check(false);
+  await index('#[test]\n');
+  await check(true);
+  await index('');
+  engine.endSample();
+  await check(true);
+});
+
 test('closing a sample releases its engine without disturbing another checkout', async t => {
   const first = new CodeEngine('project', 'first');
   const second = new CodeEngine('project', 'second');

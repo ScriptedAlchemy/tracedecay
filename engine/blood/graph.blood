@@ -151,7 +151,7 @@ ensures { r => r <= 2 }
 
 @export("td_walk")
 pub fn walk(seeds: [u64], depth: u32, budget: u64, stop: u64,
-            base: u64, offsets: [u64], context: u64, prepare: u64, inspect: u64,
+            tests: [u64], base: u64, offsets: [u64], context: u64, prepare: u64, inspect: u64,
             check: u64, emit: u64, path: u64) -> u32 {
     provide { std.Unsafe } {
         provide { Graph } {
@@ -166,9 +166,8 @@ pub fn walk(seeds: [u64], depth: u32, budget: u64, stop: u64,
                 if count % 256 == 0 && Graph.check(check, context) == 0 { return 0 }
                 count += 1
                 let .Some(step) = seen.lookup(node) else { return 0 }
-                let request = Graph.visit(emit, context, node, step.hops)
-                if request == 1 { continue }
-                if request != 2 { return 0 }
+                if Graph.visit(emit, context, node, step.hops) != 1 { return 0 }
+                if node != stop && !test_route(tests, node, step.hops) { continue }
                 let ids = Vec.filled(step.hops.to_u64(), 0u64)
                 if !route(seen, node, mut ids) { return 0 }
                 if Graph.route(path, context, node, ids) != 1 { return 0 }

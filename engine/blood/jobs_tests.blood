@@ -4,7 +4,25 @@ namespace engine
 // Cancellation may lose to completion. Expiry can happen between the CAS
 // and the final clock read. A staged candidate is private until settlement.
 @derive(Copy)
-priv struct Publication {}
+priv struct Publication { fair: bool = true }
+
+priv const WAIT: u64 = 0
+
+// A worker may stall between any two events. Weak fairness rules out
+// indefinitely ignoring a continuously enabled build, claim or settlement.
+impl verify.Temporal<u64, u64, u64, u64> for Publication {
+    fn holds(_m: Self, predicate: u64, s: u64) -> bool { s & predicate != 0 }
+    fn law(_m: Self, event: u64) -> Option<u64> {
+        if event == BUILT || event == FAILED || event == CLAIMED || event == SETTLED {
+            return .Some(1)
+        }
+        .None
+    }
+    fn properties(m: Self, mut props: Vec<verify.Property<u64>>, mut laws: Vec<verify.Fairness<u64>>) {
+        props.push(.Eventually { pred: SETTLED })
+        if m.fair { laws.push(.Weak { law: 1 }) }
+    }
+}
 
 priv const BUILT: u64 = 1
 priv const FAILED: u64 = 2
@@ -18,6 +36,7 @@ impl verify.Model<u64, u64> for Publication {
     fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
 
     fn actions(_m: Self, s: u64, mut out: Vec<u64>) {
+        out.push(WAIT)
         if s & SETTLED != 0 { return }
         if s & (BUILT | FAILED) == 0 {
             out.push(BUILT)
@@ -63,8 +82,20 @@ priv fn publication_step(s: u64) -> Option<u64> {
 }
 
 test "all settlement interleavings preserve the incumbent on refusal" {
-    let space = verify.spec<Publication, u64, u64>(Publication {}).explore(.{})
+    let spec = verify.spec<Publication, u64, u64>(Publication {})
+    let space = spec.explore(.{})
     assert space.is_exhausted() && space.states_len() > 1
+    spec.liveness(space, .{})
+}
+
+test "an unscheduled worker can leave a job unsettled" {
+    let spec = verify.spec<Publication, u64, u64>(Publication { fair: false })
+    let space = spec.explore(.{})
+    let .Violated { id, .. } = spec.try_liveness(space, .{}) else {
+        assert false
+        return
+    }
+    assert id.kind is .Liveness
 }
 
 test "capacity and candidate bounds are independent" {

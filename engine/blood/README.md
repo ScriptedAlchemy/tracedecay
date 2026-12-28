@@ -40,6 +40,12 @@ releasing the sample. Closing the last owner releases both generations before
 the worker runtime and allocator pages. Rust owns the host mutex, cancellation
 atomic, and the collections inside each extraction payload.
 
+[Attribution](attribution.blood) validates symbol ordinals before allocating
+an immutable bitmap per sealed generation. The extraction provider resolves
+occurrence IDs once. The bridge borrows the bits for facts and impact and
+releases them through Blood when the generation retires. A limited generation
+reports potential tests and lends no confirmed roots to route selection.
+
 - [Index planning](index.blood) uses canonical scope and file comparisons to
   decide which files need extraction. The Rust index provider captures and
   seals snapshots, resolves references and stores parsed documents.
@@ -82,7 +88,9 @@ The publication model explores build failure, successful preparation,
 cancellation, deadline expiry, atomic claim and settlement. It assumes the
 host's compare-exchange has one winner. It checks refusal precedence,
 publication, and which allocation needs destruction or uninitialized storage
-release. Separate tests cover allocation refusal and closing during a sample.
+release. The temporal check permits stuttering and proves eventual settlement
+assuming a continuously enabled worker eventually runs. Removing this fairness
+assumption must produce a liveness counterexample. Separate tests cover allocation refusal and closing during a sample.
 The verifier requires exhaustive exploration of these finite models.
 The tests also enumerate three-file invalidation decisions and exercise
 sample restoration and floating-point boundaries.
