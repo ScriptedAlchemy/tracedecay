@@ -153,7 +153,7 @@ function bounded(thread: ThreadSummary) {
     const work = [...(root?.work ?? [])];
     if (root?.work) actors[0] = { ...root, work };
     const priority = new Set([
-      actors[0]?.id, ...requests.map(request => request.implicated?.actorId),
+      actors[0]?.id, ...requests.flatMap(({ implicated }) => [implicated?.actorId, implicated?.ancestorId]),
       ...operations.map(operation => operation.actorId),
     ]);
     const keep = (actor: ThreadSummary['actors'][number]) =>
@@ -773,8 +773,8 @@ const readSquadPage = Effect.fn('TraceDecay.squadPage')(function* (input: typeof
     const thread = yield* decodeThread(entry.value).pipe(Effect.mapError(invalid));
     if (entry.key !== PREFIX + thread.threadId) return yield* invalid();
     const candidates = new Set(references);
-    // Check live operations before historical actors if one row exceeds the read budget.
-    for (const row of [...thread.operations, ...thread.actors]) {
+    // Check requests and live operations before historical actors if one row exceeds the read budget.
+    for (const row of [...thread.requests.flatMap(({ implicated }) => implicated ?? []), ...thread.operations, ...thread.actors]) {
       if (row.childThreadId !== undefined) candidates.add(row.childThreadId);
     }
     for (const { senderThreadId, recipientThreadId } of thread.deliveries ?? []) {
@@ -826,8 +826,13 @@ const readSquadPage = Effect.fn('TraceDecay.squadPage')(function* (input: typeof
     if ([...thread.actors, ...thread.operations].some(row =>
       row.childThreadId !== undefined && !present(row) && !absent.has(row.childThreadId)))
       gaps.push('Delegations without verified project membership were omitted.');
-    const requests = thread.requests.map(row => row.implicated && !actorIds.has(row.implicated.actorId)
-      ? { ...row, implicated: null } : row);
+    const requests = thread.requests.map(row => {
+      if (!row.implicated) return row;
+      const { childThreadId, ancestorId, ...named } = row.implicated;
+      if (childThreadId !== undefined && members.has(childThreadId)) return { ...row, implicated: named };
+      const implicated = ancestorId === undefined ? named : { actorId: ancestorId, precision: 'ancestor' as const };
+      return { ...row, implicated: actorIds.has(implicated.actorId) ? implicated : null };
+    });
     const deliveries = thread.deliveries?.filter(row => row.recipientThreadId === thread.threadId &&
       row.senderThreadId !== thread.threadId && members.has(row.senderThreadId));
     if (deliveries?.length !== thread.deliveries?.length)

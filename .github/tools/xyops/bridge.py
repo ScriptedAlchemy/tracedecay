@@ -450,6 +450,33 @@ def retire_fork_run(repository: str, job: dict, recent: dict) -> None:
         print(f"Retired obsolete Fork CI {run['id']} for {job['target']}", flush=True)
 
 
+def release_blocked_gates(repository: str, recent: dict, targets: dict, open_heads: set[str]) -> None:
+    """A manual suite may precede the bridge and have no local job record."""
+    runs = [r for r in recent.get("workflow_runs", [])
+            if (r.get("head_repository") or {}).get("full_name") == repository]
+    pending = {}
+    for run in runs:
+        if run["status"] != "pending":
+            continue
+        for pr in run.get("pull_requests", []):
+            current = targets.get(f"#{pr['number']}")
+            if current and (current.head_ref, current.sha, current.base) == (
+                    run["head_branch"], run["head_sha"], pr["base"]["ref"]):
+                pending[run["head_branch"]] = run["id"]
+    for run in runs:
+        if (run["status"] != "queued" or run["head_sha"] in open_heads
+                or run["id"] >= pending.get(run["head_branch"], 0)):
+            continue
+        page = github(repository, f"actions/runs/{run['id']}/jobs?per_page=100")
+        checks = page["jobs"]
+        if len(checks) != page.get("total_count", len(checks)):
+            continue
+        unfinished = [(c["name"], c["status"]) for c in checks if c["status"] != "completed"]
+        if unfinished == [("Fork Check", "queued")]:
+            github(repository, f"actions/runs/{run['id']}/force-cancel", method="POST")
+            print(f"Released stale Fork Check for run {run['id']}", flush=True)
+
+
 def hosted_passed(run: dict, checks: list[dict]) -> bool:
     successful = {c["name"] for c in checks if c["conclusion"] == "success"}
     return run["conclusion"] == "success" and {"Checks and build", "Fork Check"} <= successful
@@ -712,6 +739,8 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
         save()
     for target, requested in launches:
         attempt(launch, target, requested)
+    if event == "t3forklinux":
+        attempt(release_blocked_gates, repository, recent, targets, open_heads)
 
 
 def main() -> None:
