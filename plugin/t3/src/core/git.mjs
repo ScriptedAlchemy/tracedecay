@@ -124,8 +124,18 @@ export const git = (cwd, args, { patterns, bytes, timeoutMs = 5000, maxBuffer = 
 // Whole records of `git worktree list --porcelain`, with each line ended by NUL.
 const worktreeRecords = /^(?:worktree [^\0]+\0(?:bare\0|HEAD [0-9a-f]+\0(?:detached\0|branch refs\/[^\0]+\0)?)(?:locked(?: [^\0]*)?\0)?(?:prunable [^\0]*\0)?\0)+$/;
 
+/** Git lists the main worktree of a submodule as its Git folder. That repository's settings name the real one. */
+const namedMain = Effect.fnUntraced(function* (listing) {
+  const end = listing.indexOf('\0'), folder = listing.slice('worktree '.length, end);
+  if (!isFile(join(folder, 'HEAD'))) return listing;
+  const top = yield* git(folder, ['--git-dir', folder, 'rev-parse', '--show-toplevel']).pipe(
+    // A bare repository has no checkout, and a project can hold a file of that name.
+    Effect.catchIf(error => error.code === 128, () => Effect.succeed('')));
+  return top ? 'worktree ' + gitLines(top).join('\n') + listing.slice(end) : listing;
+});
+
 /**
- * The repository's worktrees as `git worktree list --porcelain -z` prints them.
+ * The repository's worktrees as `git worktree list --porcelain -z` prints them, except that a submodule has its own folder.
  * Git before 2.36 has no `-z` there and prints each path as it is, never quoted.
  * A line break in a path makes that output ambiguous, so the list then fails as unsupported.
  */
@@ -133,7 +143,8 @@ export const worktreeList = cwd => git(cwd, ['worktree', 'list', '--porcelain', 
   Effect.catchIf(error => error.code === 129 && error.stderr.includes("unknown switch `z'"), unsupported =>
     git(cwd, ['worktree', 'list', '--porcelain']).pipe(
       Effect.map(stdout => gitLines(stdout).map(line => line + '\0').join('')),
-      Effect.filterOrFail(listing => worktreeRecords.test(listing), () => unsupported))));
+      Effect.filterOrFail(listing => worktreeRecords.test(listing), () => unsupported))),
+  Effect.flatMap(namedMain));
 
 export async function runGit(cwd, args, { signal, ...options } = {}) {
   signal?.throwIfAborted();

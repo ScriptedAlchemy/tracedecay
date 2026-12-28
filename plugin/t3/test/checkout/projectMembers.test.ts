@@ -24,6 +24,7 @@ import { listMembers } from '../../src/projectMembers.ts';
 import type { MemberIdentity, Members, Places, StandaloneSurvey, Survey } from '../../src/core/survey.ts';
 import { checkoutSessions as openSessions } from '../../standalone.mjs';
 import { nativeAddon } from '../engineResources.mjs';
+import { hostReadFrames } from '../hostGitFixture.mjs';
 
 type Target = { repositoryRoot?: string; submodule?: string[] };
 type Page = typeof Survey.Type & { state?: 'unavailable' };
@@ -166,6 +167,41 @@ test('submodules are walked through the checkout that records them, or say why n
   // Dropping the record withdraws the submodule even though its folder is still there.
   git(root, 'rm', '-q', '--cached', 'vendor/library');
   assert.equal((await survey({}, { submodule: ['vendor/library'] })).state, 'unavailable');
+});
+
+test('a submodule is the current checkout of its own repository, also beside a linked worktree', async t => {
+  const temp = await scratch(t), library = await repository(join(temp, 'library'), 'library');
+  const root = await repository(join(temp, 'host'), 'host');
+  git(root, 'submodule', '--quiet', 'add', library, 'vendor/library');
+  const { survey } = open(t, root), at = { submodule: ['vendor/library'] };
+  const tips = (page: Page) => page.tips.map(({ name, checkoutId, worktree, current }) => ({ name, checkoutId, worktree, current }));
+  const alone = await survey({}, at), own = { name: 'main', checkoutId: alone.checkoutId, worktree: 'library' };
+  assert.deepEqual(tips(alone), [{ ...own, current: true }]);
+
+  const linked = join(temp, 'linked');
+  git(join(root, 'vendor/library'), 'worktree', 'add', '-q', '-b', 'other', linked);
+  const beside = await survey({}, { repositoryRoot: linked }), other = { name: 'other', checkoutId: beside.checkoutId, worktree: 'linked' };
+  assert.notEqual(other.checkoutId, own.checkoutId);
+  assert.deepEqual(tips(await survey({}, at)), [{ ...own, current: true }, { ...other, current: false }]);
+  assert.deepEqual(tips(beside), [{ ...other, current: true }, { ...own, current: false }]);
+});
+
+test('an answer read through T3 says that a submodule was not searched, and that a refused file could not be read', async t => {
+  const temp = await scratch(t), library = await repository(join(temp, 'library'), 'library');
+  const root = await repository(join(temp, 'host'), 'host', { 'refused.txt': 'run\n' });
+  git(root, 'submodule', '--quiet', 'add', library, 'vendor/library');
+  const { worker } = open(t, root);
+  // T3 refuses a folder and a file it withholds in the same way.
+  const refuse = (file: { path: string }) => file.path === 'refused.txt' ? { ...file, path: 'src' } : file;
+  const host = hostReader(({ id, read }) => Effect.sync(() => {
+    const query = read.checkoutBytes ? { checkoutBytes: { ...read.checkoutBytes, files: read.checkoutBytes.files.map(refuse) } } : read;
+    for (const reply of hostReadFrames(query, root, env)) host.receive({ id, read: reply });
+  }));
+  const projectCode = { operation: 'callers', symbol: { name: 'run', filePath: 'src/app.ts' } };
+  const answer = await Effect.runPromise(host.during(1, root,
+    worker.read({ worktreePath: null, input: { projectCode } }) as Effect.Effect<any, unknown>, 1));
+  assert.equal(answer.coverage.limitations.find((row: string) => row.startsWith('Not searched')),
+    'Not searched: all files that Git ignores; submodules and other repositories: vendor/library; files that could not be read: refused.txt.');
 });
 
 test('a checkout keeps its key when the project moves or records it, and another repository there is noticed', async t => {
