@@ -141,7 +141,7 @@ test.skipIf(!process.env.T3_ROOT)('host palette updates both Bramblewick surface
     await window.mount(client, props, 'navigation.page');
     window.mountThemePanel = () => window.mount(client, props);
   });
-  const project = page.getByLabel('Project', { exact: true });
+  const project = page.locator('.td-project-navigation-controls').getByRole('combobox');
   const visit = page.getByRole('button', { name: 'Visit project' });
   await project.waitFor();
   assert.equal(await visit.isDisabled(), true);
