@@ -50,7 +50,9 @@ Choose **Code warnings** in the square to check the surveyed buildings. A gold s
 
 Code links at a gate identify both endpoints and the evidence for each direction. **Guide me** traces a route to the other building. The native engine checks the checkout, HEAD, source digests and graph generation. It withholds stale, conflicting and guessed links. Coverage remains partial. Traffic counts come from recorded work. Walking around the world adds no traffic.
 
-A survey can include up to twelve worktrees for matching homes. Branch wear uses the observed age and the distance from the locally known base branch. Missing distance stays unknown.
+The coast has gates for up to twelve checkouts of one repository. Inside T3 a survey reads only its own checkout, and T3 lists the linked worktrees beside it. Their gates can therefore appear a little after the streets. **Walk into worktree** opens one, and **Return to the project’s checkout** leads back. If the list is late, incomplete or could not be read, the walk says so and keeps the gates it already has. A worktree that T3 has registered as another project has no gate here. Use that project’s own gate.
+
+Branch wear uses the observed age and the distance from the locally known base branch. Missing distance stays unknown. T3 gives neither for a linked worktree, so its gate shows no wear until you walk in.
 
 | Visible wear | Age at observation | Commits behind |
 | --- | --- | --- |

@@ -46,6 +46,7 @@ import { projectSummaryScreen } from './lcm/projectSummaryScreen.ts';
 import { projectSummaries, projectSummaryStorage } from './lcm/projectSummaries.ts';
 import { peerActivity, threadActivity } from './peerActivity.ts';
 import { listMembers } from './projectMembers.ts';
+import { addressWorktrees, worktreeBudgetMs } from './projectWorktrees.ts';
 import { FileCheckpointInput, MappedPage, MemberIdentity, type surveyInput } from './core/survey.ts';
 import { Checkpoint, ThreadSummary, rowFormat, generationModels, identity, openIssues, openPullRequests, readSquad, projectRepositories, projectWorktrees, projectMembers, projectLand, projectSurvey, threadSurvey, Survey, FileAccessRefusal, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
 import { heldAfter, rememberAnswer, rosterDifference } from './heldRosters.ts';
@@ -952,12 +953,17 @@ const listProjectMembers = implementFeatureOperation(projectMembers, Effect.fn('
     invocation.readProjectFolder, partial);
 }));
 
-const listWorktrees = implementFeatureOperation(projectWorktrees, Effect.fn('TraceDecay.projectWorktrees')(function* () {
-  const { readProjectWorktrees, queryProjectWorktree }: ProjectInvocation = yield* FeatureServiceInvocation;
+const listWorktrees = implementFeatureOperation(projectWorktrees, Effect.fn('TraceDecay.projectWorktrees')(function* ({ repository }) {
+  const invocation: ProjectInvocation = yield* FeatureServiceInvocation;
+  const { scope: { environmentId }, readProjectWorktrees, queryProjectWorktree } = invocation;
   if (!readProjectWorktrees || !queryProjectWorktree) return { state: 'unsupported' as const };
+  const started = yield* nowMs;
   const { worktrees, truncated, partial } = yield* readProjectWorktrees.pipe(Effect.mapError(unavailableMap));
-  return { state: 'listed' as const, incomplete: truncated || partial,
+  if (repository === undefined) return { state: 'listed' as const, incomplete: truncated || partial,
     worktrees: worktrees.map(({ id, name, branch }) => ({ id, name, branch })) };
+  const found = yield* addressWorktrees(worktrees, repository, started + worktreeBudgetMs - (yield* nowMs), worktree =>
+    queryProjectEngine(invocation, { worktree }, { member: { environmentId } }).pipe(Effect.flatMap(decodeIdentity)));
+  return { state: 'listed' as const, incomplete: truncated || partial || found.incomplete, worktrees: found.worktrees };
 }));
 
 function queryProjectEngine(invocation: ProjectInvocation, { repository, submodule, worktree }: MemberSelection, request: { readonly [key: string]: typeof PluginOperationJson.Type }) {

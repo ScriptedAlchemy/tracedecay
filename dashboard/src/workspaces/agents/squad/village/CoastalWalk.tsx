@@ -311,7 +311,8 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
   const focusedPath = focus?.page === graphPage ? focus.path : undefined;
   const housing = useMemo(() => homeGates(people, !replay && journey && owner ? [owner, ...neighbors] : people, discriminators),
     [replay, journey, owner, people, neighbors, discriminators]);
-  const landings = useCheckoutLandings(owned, rechecking || survey?.error ? undefined : value, projectWork?.readMap, housing.homes);
+  const landings = useCheckoutLandings(owned, rechecking || survey?.error ? undefined : value, projectWork?.readMap,
+    projectWork?.readWorktrees, housing.homes);
   // The first census settles the estate. Homes on its shores may extend it later.
   const homeRows = useMemo(() => value ? Math.max(landNeeded({ directory, offset }, value, offset),
     ...[...housing.homes, ...landings.gates].map(({ slot }) => (homeParcel(slot).chunk + 1) * bandLanes)) : 0,

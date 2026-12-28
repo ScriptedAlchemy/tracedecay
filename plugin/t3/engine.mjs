@@ -444,7 +444,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   const home = homeOf(environmentId, land.projectId, commonDirectory);
   // The host says whether this read names a place in the project. A thread's own worktree does not.
   const member = selection?.member === 'repository' ? memberKey(yield* physicalFolder(projectFolder), root) : selection?.member && '';
-  const mark = selection && (yield* folderMark(commonDirectory));
+  const mark = selection || !standalone ? yield* folderMark(commonDirectory) : undefined;
   if (selection?.seek !== undefined) return yield* Effect.fail(new MapAsk({ stands: mark === selection.seek }));
   const bound = yield* HostGit;
   if (bound && standalone) return invalidInput;
@@ -732,6 +732,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     return standalone ? staleRead : checkoutChanged;
   const result = {
     checkoutId,
+    ...(!standalone && { repository: mark }),
     branch,
     baseline,
     tips,
