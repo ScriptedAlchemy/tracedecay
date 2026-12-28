@@ -301,7 +301,7 @@ testInstalled('fact search keeps healthy evidence and unreadable settings keep r
     assert.ok(first.value, JSON.stringify(first));
     const old = first.value.id;
     const replacement = yield* write('fact-supersede', {
-      id: old, kind: 'note', statement: edited, memoryRevision: 1,
+      id: old, kind: 'note', statement: edited, tags: [], citations: [], memoryRevision: 1,
     }, 'replace');
     assert.ok(replacement.value, JSON.stringify(replacement));
     const current = replacement.value.id;
