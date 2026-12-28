@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
+import { FeatureEvidence, type FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureDomainReadError, FeatureInvocation, validateFeatureOperationHandlers } from '@t3tools/plugin-api/feature-server';
 import { EnvironmentId, PluginOperationJson, ProjectId, ThreadId } from '@t3tools/contracts';
 import { type FeatureOpenPullRequests, FeatureServiceError, FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
@@ -345,6 +346,73 @@ function host(listing: Listing) {
 }
 const offered = (...repositories: { id: string; name: string }[]) => () => ({ ok: true, value: { repositories, partial: false } });
 const settled = () => new Promise(resolve => setImmediate(resolve));
+
+test('direct and delegated repository lists reach the last authorized checkout', async () => {
+  const operations = await Effect.runPromise(featurePlugin.activate);
+  const child = { ...scope, threadId: ThreadId.make('child') };
+  const list = handler(operations, 'code-repositories');
+  const expand = handler(operations, 'expand-delegation');
+  for (const count of [65, 128, 129]) {
+    const rows = Array.from({ length: count }, (_, i) => ({
+      id: token(String(i), 'child'), name: '界'.repeat(256), root: '/private/' + i,
+    }));
+    const evidence = double<typeof FeatureEvidence.Service>({
+      readWorkspaceWithRepositories: Effect.sync(() => double<FeatureEvidenceWorkspace>({
+        scope: child, workspaceRoot: '/workspace', cwd: '/workspace', worktreePath: null, repositories: rows,
+      })),
+    });
+    const direct = list.handle({}).pipe(
+      Effect.provideService(FeatureInvocation, double<Invocation>({ scope: child })),
+      Effect.provideService(FeatureEvidence, evidence),
+      Effect.map(Schema.decodeUnknownSync(list.definition.output, { onExcessProperty: 'error' })),
+      Effect.map(Schema.decodeUnknownSync(PluginOperationJson)),
+    ) as Effect.Effect<Json, FeatureDomainReadError>;
+    const delegated = expand.handle({ threadId: child.threadId, read: 'repositories', input: {} }).pipe(
+      Effect.provideService(FeatureInvocation, double<Invocation>({
+        scope, readDescendantTool: request => {
+          assert.deepEqual(request, { threadId: child.threadId, toolId: 'code-repositories', input: {} });
+          return direct;
+        },
+      })),
+      Effect.map(Schema.decodeUnknownSync(expand.definition.output, { onExcessProperty: 'error' })),
+      Effect.map(Schema.decodeUnknownSync(PluginOperationJson)),
+    ) as Effect.Effect<Json, unknown>;
+    const reply = await Effect.runPromise(delegated);
+    assert.deepEqual(reply, await Effect.runPromise(direct));
+    assert.deepEqual(reply, { repositories: rows.map(({ id }) => ({ id, name: '界'.repeat(96) })), partial: false });
+
+    const listing: Listing = { current: () => ({ ok: true, value: reply }) };
+    const { selection, last, signal } = host(listing);
+    selection.refresh();
+    await settled();
+    const choices = selection.getSnapshot().offered;
+    assert.equal(new Set(repositoryLabels(choices).values()).size, count);
+    const assertRefused = (repository: string) => assert.rejects(Effect.runPromise(
+      handler(operations, 'code-query').handle({ operation: 'status', repository }).pipe(
+        Effect.provideService(FeatureInvocation, double<Invocation>({
+          scope: child, queryProjectWorker: () => assert.fail('An unlisted checkout reached the worker'),
+        })),
+        Effect.provideService(FeatureEvidence, evidence),
+      ) as Effect.Effect<unknown, unknown>), { _tag: 'FeatureDomainReadError', reason: 'unavailable' });
+    const parentId = token(String(count - 1), 'parent');
+    await assertRefused(parentId);
+    selection.choose(parentId);
+    assert.equal(selection.getSnapshot().selected, undefined);
+    selection.choose(choices.at(-1)!.id);
+    const map = selection.readers(selection.getSnapshot().selected).readMap(root, signal);
+    assert.equal(last().input.repository, rows.at(-1)!.id);
+    last().resolve({ ok: true, value: survey('2'.repeat(64)) });
+    await map;
+    const removed = rows.pop()!;
+    await assertRefused(removed.id);
+    const updated = await Effect.runPromise(direct);
+    listing.current = () => ({ ok: true, value: updated });
+    selection.refresh();
+    await settled();
+    assert.equal(selection.getSnapshot().withdrawn, 'repository');
+    assert.equal(selection.getSnapshot().selected, undefined);
+  }
+});
 
 test('repositories are listed for a plain folder and chosen only by the user', async () => {
   const listing: Listing = { current: offered(api) };

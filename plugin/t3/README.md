@@ -166,7 +166,7 @@ In a T3 conversation, open **Code impact and decisions** in the Agents panel. Su
 | --- | --- |
 | `impact` | Inspects a path and optional symbol in the admitted checkout. Reading source requires filesystem read permission. |
 | `code-query` | Runs a bounded code query through the native worker with filesystem read permission. Use `dead-code` with a file path for conservative [review hints](CODEGRAPH.md). |
-| `code-repositories` | Returns repository IDs and names authorized for this thread. Pass the selected ID as `repository`. |
+| `code-repositories` | Returns all authorized checkout IDs and display names for this thread in one call. Names can repeat. Pass the selected ID as `repository`. |
 | `code-lineage` | Checks recorded tool edits against saved lines and declaration ranges for a file and optional symbol. |
 | `discover-delegation` | Finds local delegated threads. Follow `next` even when a path filter gives an empty page. |
 | `expand-delegation` | Reads one authorized descendant’s repository list or edit evidence. [Follow an edit to its run](HOSTED-EVIDENCE.md). |

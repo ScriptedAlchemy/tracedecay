@@ -1,3 +1,4 @@
+import { RepositoryChoices } from './repositoryChoices.ts';
 import { QueryFailure } from './core/queryFailure.ts';
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
@@ -24,8 +25,7 @@ export const readRepositories = defineFeatureOperation({
   localId: 'code-repositories', version: '1', scope: 'thread', access: 'read',
   input: Schema.Record(Schema.String, Schema.Never),
   output: Schema.Struct({
-    repositories: Schema.Array(Schema.Struct({ id: repository, name: Schema.String.check(Schema.isMaxLength(256)) }))
-      .check(Schema.isMaxLength(64)),
+    repositories: RepositoryChoices,
     partial: Schema.Boolean,
   }),
   error: Schema.Never,

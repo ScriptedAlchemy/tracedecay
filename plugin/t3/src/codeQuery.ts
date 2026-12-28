@@ -1,3 +1,4 @@
+import { repositoryChoices } from './repositoryChoices.ts';
 import { isQueryFailure } from './core/queryFailure.ts';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
@@ -61,7 +62,7 @@ export const codeRepositories = implementFeatureOperation(readRepositories, Effe
   const workspace = yield* (evidence.readWorkspaceWithRepositories ?? evidence.readWorkspace);
   if (!activeWorkspace(workspace, scope) || !workspace.repositories) return yield* unavailable();
   return {
-    repositories: workspace.repositories.slice(0, 64).map(({ id, name }) => ({ id, name: name.slice(0, 256) })),
-    partial: workspace.repositories.length > 64,
+    repositories: repositoryChoices(workspace.repositories),
+    partial: false,
   };
 }));

@@ -82,7 +82,11 @@ test.skipIf(!process.env.T3_ROOT)('T3 discovers delegated work and proves only s
       const childFolders = yield* expand('repositories', {});
       const repository = childFolders.repositories.find((row: Value['repositories'][number]) => row.name === 'Sibling')?.id;
       assert.ok(repository);
+      const parentFolders = yield* invoke('code-repositories', {});
+      const parentId = parentFolders.repositories.find((row: Value['repositories'][number]) => row.name === 'Sibling')?.id;
+      assert.ok(parentId);
       const query = { repository, filePath, operation: 'symbols' };
+      assert.equal((yield* failure(invoke('code-query', { ...query, repository: parentId }, threadId))).code, 'unavailable');
       assert.equal((yield* failure(invoke('code-query', query))).code, 'unavailable');
       assert.equal((yield* invoke('code-query', query, threadId)).nodes[0].name, 'check');
       const hints = yield* invoke('code-query', { repository, filePath, operation: 'dead-code' }, threadId);

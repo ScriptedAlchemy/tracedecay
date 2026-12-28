@@ -1,3 +1,4 @@
+import { repositoryChoices } from './repositoryChoices.ts';
 import { isQueryFailure, queryFailure } from './core/queryFailure.ts';
 import type { PluginOperationJson, ThreadId } from '@t3tools/contracts';
 import { FeatureEvidence, FeatureEvidenceError, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
@@ -929,9 +930,7 @@ function projectSelection({ scope, readProjectRepositories, queryProjectReposito
 }
 
 const readRepositories = (selection: NonNullable<ReturnType<typeof projectSelection>>) =>
-  selection.readProjectRepositories.pipe(Effect.map(rows => rows.map(({ id, name }) => ({
-    id, name: /[/\\]/.test(name) ? 'Repository' : name.slice(0, 96).replace(/[\u0000-\u001f\ud800-\udfff]/gu, ' '),
-  }))));
+  selection.readProjectRepositories.pipe(Effect.map(repositoryChoices));
 const listProjectRepositories = implementFeatureOperation(projectRepositories, Effect.fn('TraceDecay.projectRepositories')(function* () {
   const selection = projectSelection(yield* FeatureServiceInvocation);
   if (!selection) return yield* unavailableMap();
