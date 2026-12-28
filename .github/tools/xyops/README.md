@@ -82,6 +82,9 @@ the GitHub release and publication paths available for their artifacts.
 `t3ios` runs T3 Code's iOS simulator interactions from that repository's
 `xyops-ios.sh`. Configure it like `tdmac`, with `set -- t3ios` and the same
 capacity key. It takes the same heavy slot, so only one of the two runs at a time.
+It runs for the owner's pull requests that have the `run-ci` label and change the
+paths in `native-federation-build.yml`. While the label stays, each new head runs
+again. To repeat a finished commit, start the event by hand.
 
 While GitHub still uses the Mac, install [mac-heavy-gate.sh](mac-heavy-gate.sh)
 in the worker's `~/ci-heavy`. The gate holds `xyops.lock` with macOS `lockf`.
