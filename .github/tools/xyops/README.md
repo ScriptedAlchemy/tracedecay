@@ -79,6 +79,10 @@ the job limit to one with the shared capacity key `macbookproheavy`, queue
 depth 50, six hours of queue wait, and three hours of execution time. Keep
 the GitHub release and publication paths available for their artifacts.
 
+`t3ios` runs T3 Code's iOS simulator interactions from that repository's
+`xyops-ios.sh`. Configure it like `tdmac`, with `set -- t3ios` and the same
+capacity key. It takes the same heavy slot, so only one of the two runs at a time.
+
 While GitHub still uses the Mac, install [mac-heavy-gate.sh](mac-heavy-gate.sh)
 in the worker's `~/ci-heavy`. The gate holds `xyops.lock` with macOS `lockf`.
 In the existing `heavy.sh`, make `td_yields` true while that lock is held
