@@ -753,23 +753,24 @@ class JobScriptTests(unittest.TestCase):
                                             "full avg10=98.00 avg60=98.00 avg300=98.00 total=1\n")
         return subprocess.run(["sh", self.scripts / "ci-pressure.sh", self.folder], capture_output=True, text=True)
 
-    def test_pressure_is_the_worst_recent_wait_for_cpu_or_disk(self):
+    def test_pressure_is_the_worst_recent_wait_and_cpu_counts_half(self):
         self.assertEqual(self.pressure(cpu=("3.10", "4.20"), io=("9.00", "37.80")).stdout, "37.80\n")
-        self.assertEqual(self.pressure(cpu=("41.50", "4.20"), io=("9.00", "7.80")).stdout, "41.50\n")
+        self.assertEqual(self.pressure(cpu=("41.50", "4.20"), io=("9.00", "7.80")).stdout, "20.75\n")
 
     def test_pressure_without_both_readings_reports_nothing(self):
         result = self.pressure(cpu=("3.10", "4.20"))
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
 
-    def admit(self, reading, **options):
-        for name in ("cpu", "io"):
+    def admit(self, cpu, io=None, **options):
+        for name, reading in {"cpu": cpu, "io": io or cpu}.items():
             (self.folder / name).write_text(f"some avg10={reading} avg60=99.00 avg300=99.00 total=1\n")
         return ci_admit.admit(self.folder / "turn", self.folder, **options)
 
     def test_jobs_start_one_after_the_other(self):
         self.assertLess(self.admit("3.00", settle=2), 1)
         self.assertGreater(self.admit("3.00", settle=0), 1)
+        self.assertLess(self.admit("38.00", io="3.00", settle=0), 1)
 
     def test_a_job_waits_for_room_but_not_forever(self):
         self.assertGreaterEqual(self.admit("45.00", patience=0.3), 0.3)

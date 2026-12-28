@@ -141,7 +141,7 @@ The worker has its own memory budget even when the host has free RAM.
 
 Add `ci_pressure` the same way as a float monitor, using
 [ci-pressure.sh](ci-pressure.sh). It reports the percentage of recent time in
-which work on ubuntu-main waited for CPU or disk. Checkouts and package
+which work on ubuntu-main waited for the disk, or half of it for CPU. Checkouts and package
 installs can saturate the disk while most CPUs are idle. On 2026-12-27 CPU
 usage alone admitted 14 to 18 heavy jobs at once. Steps then took two to six
 times as long, and 18 of 20 runs failed, mostly on test timeouts. New jobs
@@ -155,8 +155,9 @@ each job starts:
 sudo install -o root -g root -m 755 ci-admit.py /usr/local/bin/ci-admit
 ```
 
-The TraceDecay events and `fleetrun` call it first. It starts one job at a time,
-ten seconds apart, while the last ten seconds of pressure are below 20. A CI
+The TraceDecay events and `fleetrun` call it first. It starts one job at a time
+in order of arrival, while the last ten seconds of pressure are below 20. The next
+start follows 1 to 6 seconds later, depending on the pressure. A CI
 job that has waited 30 minutes starts anyway, and a `fleet` command after 15. The wait counts toward its
 time limit. T3 Code's own events do not call it.
 
