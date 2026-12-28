@@ -264,7 +264,7 @@ stock_hosts() {
   echo "47eb8813c42fd0e45d2e90b41b9972b851d5cc396be0c19b1ef001539ce2e8a2  $archive" | sha256sum -c -
   mkdir "$rust_cli"
   tar -xzf "$archive" -C "$rust_cli"
-  TD_STANDALONE_TARBALL=$package TD_RUST_CLI=$rust_cli/tracedecay node --test scripts/test-stock-pi.test.mjs
+  TD_STANDALONE_TARBALL=$package TD_RUST_CLI=$rust_cli/tracedecay node --test plugin/pi/index.test.ts scripts/test-stock-pi.test.mjs
 }
 
 dashboard() {
