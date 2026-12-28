@@ -6,7 +6,8 @@ use std::{
     time::Instant,
 };
 
-use tree_sitter::{Node as TsNode, Parser, Point, Range, Tree};
+use crate::incremental::{ParseGrammar, native};
+use tree_sitter::{Node as TsNode, Point, Range, Tree};
 
 use crate::common::local_node_id;
 use crate::complexity::{RUST_COMPLEXITY, count_complexity};
@@ -161,8 +162,6 @@ struct ExtractionState<'s> {
     file_path: String,
     source: &'s [u8],
     timestamp: u64,
-    /// Created on the first item-position macro body; most files have none.
-    macro_body_parser: Option<Parser>,
 }
 
 /// What an item-position macro's delimited body holds once re-parsed.
@@ -204,7 +203,6 @@ impl<'s> ExtractionState<'s> {
             file_path: file_path.to_string(),
             source: source.as_bytes(),
             timestamp,
-            macro_body_parser: None,
         }
     }
 
@@ -1393,33 +1391,20 @@ impl RustExtractor {
         if open.end_byte() >= close.start_byte() {
             return MacroItemBody::Empty;
         }
-        if state.macro_body_parser.is_none() {
-            let mut parser = Parser::new();
-            if parser
-                .set_language(&crate::ts_provider::rust_grammar::LANGUAGE.into())
-                .is_err()
-            {
-                return MacroItemBody::Unparsed;
-            }
-            state.macro_body_parser = Some(parser);
-        }
-        let Some(parser) = state.macro_body_parser.as_mut() else {
-            return MacroItemBody::Unparsed;
-        };
         let range = Range {
             start_byte: open.end_byte(),
             end_byte: close.start_byte(),
             start_point: open.end_position(),
             end_point: close.start_position(),
         };
-        if parser.set_included_ranges(&[range]).is_err() {
-            return MacroItemBody::Unparsed;
-        }
-        let Some(tree) = parser
-            .parse(state.source, None)
-            .filter(|tree| !crate::depth::is_too_deep(tree))
-        else {
-            return MacroItemBody::Unparsed;
+        let grammar = ParseGrammar::new("rust", crate::ts_provider::rust_grammar::LANGUAGE);
+        let tree = match native::parse_fragment(grammar, state.source, Some(range), None) {
+            Ok(tree) if !crate::depth::is_too_deep(&tree) => tree,
+            Ok(_) => return MacroItemBody::Unparsed,
+            Err(error) => {
+                state.errors.push(error.to_string());
+                return MacroItemBody::Unparsed;
+            }
         };
         let items_only = {
             let root = tree.root_node();

@@ -4,11 +4,11 @@
 //! consumer never carries a second parser.
 
 use std::collections::HashMap;
-use std::ops::ControlFlow;
 
-use tree_sitter::{ParseOptions, Parser, TreeCursor};
+use tree_sitter::TreeCursor;
 
-use crate::ts_provider::try_language;
+use crate::incremental::{ParseGrammar, native};
+use crate::ts_provider::try_grammar;
 
 /// Numbers per node: kind, field, start byte, end byte, next sibling row.
 pub const SYNTAX_COLUMNS: usize = 5;
@@ -63,27 +63,10 @@ pub fn syntax_rows(
     let recovery = crate::incremental::recovery::Grammar::for_key(language_key);
     let fitted = crate::grammar_limits::fit(recovery, source);
     let source = fitted.as_ref().map_or(source, |fit| fit.text.as_str());
-    let mut parser = Parser::new();
-    let grammar = try_language(language_key)?;
-    parser
-        .set_language(&grammar)
-        .map_err(|error| format!("failed to load {language_key} grammar: {error}"))?;
-    let mut parse = |text: &str| {
-        let mut progress = |_: &tree_sitter::ParseState| {
-            if proceed() {
-                ControlFlow::Continue(())
-            } else {
-                ControlFlow::Break(())
-            }
-        };
-        let bytes = text.as_bytes();
-        parser
-            .parse_with_options(
-                &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
-                None,
-                Some(ParseOptions::new().progress_callback(&mut progress)),
-            )
-            .ok_or_else(|| "tree-sitter parse returned None".to_string())
+    let grammar = ParseGrammar::new(language_key, try_grammar(language_key)?);
+    let parse = |text: &str| {
+        native::parse_fragment(grammar, text.as_bytes(), None, Some(proceed))
+            .map_err(|error| error.to_string())
     };
     let parsed = parse(source).and_then(|tree| recovery.retry(source, tree, parse));
     let (tree, _) = match parsed {
@@ -115,10 +98,7 @@ pub fn syntax_rows(
                 node.kind()
             };
             let kind = names.id(kind) * 2 + u32::from(node.is_named());
-            let field = cursor
-                .field_id()
-                .and_then(|id| grammar.field_name_for_id(id.get()))
-                .map_or(0, |name| names.id(name));
+            let field = cursor.field_name().map_or(0, |name| names.id(name));
             let end = node.end_byte() as u32;
             nodes.extend([kind, field, node.start_byte() as u32, end, 0]);
             open.push(Some(row));

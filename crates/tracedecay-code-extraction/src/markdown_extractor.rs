@@ -5,7 +5,7 @@
 //!   * `block::LANGUAGE` parses block-level structure (sections, headings,
 //!     paragraphs, lists). Inline content is left as opaque `(inline)` nodes.
 //!   * `inline::LANGUAGE` is run over each `(inline)` node's byte range to
-//!     produce links, emphasis, etc. We use `Parser::set_included_ranges`
+//!     produce links, emphasis, etc. Blood sets an included range
 //!     so the inline tree's byte/row positions stay in the original source.
 //!
 //! `atx_heading` / `setext_heading` nodes become `Module` nodes; `inline_link`
@@ -15,7 +15,8 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use tree_sitter::{Node as TsNode, Parser, Range, Tree};
+use crate::incremental::{ParseGrammar, native};
+use tree_sitter::{Node as TsNode, Range, Tree};
 
 use crate::common::local_node_id;
 use crate::traversal::find_direct_child_by_kind;
@@ -62,9 +63,7 @@ struct ExtractionState<'s> {
     /// going *down* the stack. Headings of equal or shallower level pop
     /// the stack so we always parent to the nearest ancestor heading.
     node_stack: Vec<(String, String, usize)>,
-    /// One inline parser, lazily initialised, reused for every `(inline)`
-    /// node we encounter to avoid re-creating it per heading/paragraph.
-    inline_parser: Option<Parser>,
+    errors: Vec<String>,
     /// `(index into nodes, heading level, heading start line)` in document
     /// order. Section end lines are resolved in one post-pass once every
     /// heading is known. A heading owns everything up to the next heading of
@@ -99,7 +98,7 @@ impl<'s> ExtractionState<'s> {
             source: source.as_bytes(),
             timestamp,
             node_stack: Vec::new(),
-            inline_parser: None,
+            errors: Vec::new(),
             headings: Vec::new(),
             extract_inline_links,
             reference_defs: HashMap::new(),
@@ -119,23 +118,23 @@ impl<'s> ExtractionState<'s> {
         if !self.extract_inline_links {
             return None;
         }
-        let parser = self.inline_parser.get_or_insert_with(|| {
-            let mut p = Parser::new();
-            let _ = p.set_language(&crate::ts_provider::markdown_grammar::INLINE_LANGUAGE.into());
-            p
-        });
         let range = Range {
             start_byte: inline_node.start_byte(),
             end_byte: inline_node.end_byte(),
             start_point: inline_node.start_position(),
             end_point: inline_node.end_position(),
         };
-        if parser.set_included_ranges(&[range]).is_err() {
-            return None;
+        let grammar = ParseGrammar::new(
+            "markdown inline",
+            crate::ts_provider::markdown_grammar::INLINE_LANGUAGE,
+        );
+        match native::parse_fragment(grammar, self.source, Some(range), None) {
+            Ok(tree) => Some(tree).filter(|tree| !crate::depth::is_too_deep(tree)),
+            Err(error) => {
+                self.errors.push(error.to_string());
+                None
+            }
         }
-        parser
-            .parse(self.source, None)
-            .filter(|tree| !crate::depth::is_too_deep(tree))
     }
 }
 
@@ -257,7 +256,7 @@ impl MarkdownExtractor {
                 nodes: state.nodes,
                 edges: state.edges,
                 unresolved_refs: Vec::new(),
-                errors: Vec::new(),
+                errors: state.errors,
                 duration_ms: start.elapsed().as_millis() as u64,
             }
         })

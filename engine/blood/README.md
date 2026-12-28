@@ -39,9 +39,11 @@ The Rust bridge owns the mutex and the compare-exchange against cancellation.
 - [Index planning](index.blood) uses canonical scope and file comparisons to
   decide which files need extraction. The Rust index provider captures and
   seals snapshots, resolves references and stores parsed documents.
-- [Grammar setup](parser.blood) calls the selected C grammar entry point,
-  checks ABI and parseability and installs it through Tree-sitter. Rust drives
-  parsing with the established fuel, deadline and cancellation callbacks.
+- [Parsing](parser.blood) calls the grammar and Tree-sitter C APIs directly.
+  Blood creates and destroys each parser, installs the grammar and included
+  range, resumes admitted quanta and discards rejected trees. Rust supplies
+  source bytes, fuel and clock observations, cancellation and the borrowed
+  prior tree. Only an accepted tree transfers to the extraction provider.
 - [Graph construction and traversal](graph.blood) group edge identifiers into
   compressed rows in bridge-owned buffers. Blood visits rows breadth first.
   Rust provides source-order comparisons and the typed evidence for each
@@ -59,6 +61,11 @@ model explores all directed three-node graphs including loops, every seed
 subset and depths zero through three. Its oracle enumerates paths in order
 of length, seed and neighbor. It checks the same graph constructor and traversal used by Node.
 Separate examples exercise interruption, truncation and early termination.
+
+The parser model checks the production settlement decision for every combination
+of tree availability, fuel exhaustion, interruption, expiry and caller control.
+It covers synthetic EOF even when the scanner returns a tree. Extraction tests
+exercise real suspended parses, incremental reuse and included ranges.
 
 The publication model explores build failure, successful preparation,
 cancellation, deadline expiry, atomic claim and settlement. It assumes the

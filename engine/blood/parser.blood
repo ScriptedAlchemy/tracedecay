@@ -1,33 +1,94 @@
 namespace engine
 
 @repr(transparent) @derive(Copy)
-pub struct Grammar { priv raw: u64 }
+priv struct Grammar { priv raw: u64 }
 @repr(transparent) @derive(Copy)
-pub struct Parser { priv raw: u64 }
+priv struct Parser { priv raw: u64 }
+
+// Tree-sitter passes both records by value. The callback addresses and payload
+// borrow the extraction provider's stack for the duration of this call.
+@repr(C) @derive(Copy)
+priv struct Input {
+    payload: u64
+    read: u64
+    encoding: u32
+    decode: u64
+}
+@repr(C) @derive(Copy)
+priv struct Options {
+    payload: u64
+    progress: u64
+}
 
 extern service TreeSitter {
     @indirect priv fn language(entry: u64) -> Grammar;
     priv fn version(language: Grammar) -> u32 = "ts_language_abi_version";
     priv fn parseable(language: Grammar) -> bool = "ts_language_is_parseable";
+    priv fn create() -> Option<Parser> = "ts_parser_new";
+    priv fn destroy(parser: Parser) = "ts_parser_delete";
     priv fn install(parser: Parser, language: Grammar) -> bool = "ts_parser_set_language";
+    priv fn ranges(parser: Parser, ranges: u64, count: u32) -> bool = "ts_parser_set_included_ranges";
+    priv fn parse(parser: Parser, old: u64, move input: Input, move options: Options) -> u64 = "ts_parser_parse_with_options";
+    priv fn discard(tree: u64) = "ts_tree_delete";
+    @indirect priv fn begin(callback: u64, context: u64, resume: bool) -> bool;
+    @indirect priv fn observe(callback: u64, context: u64) -> u32;
 }
 
-// The entry point returns the grammar's static C parse table. The caller
-// retains ownership of the parser and the ABI version output.
-@export("td_set_grammar")
-pub fn set_grammar(parser: Parser, entry: u64, minimum: u32, maximum: u32,
-                   mut rejected_version: [u32]) -> u32 {
+@derive(Copy, Eq)
+priv enum ParseDecision { Accept, Exhausted, Resume, Timeout, Failed }
+
+// A scanner may have seen synthetic EOF and returned a partial tree. Fuel
+// therefore outranks even a non-null result. Only a controlled parse can
+// resume a suspended quantum, and it must obtain fresh admission first.
+priv fn decide_parse(tree: bool, exhausted: bool, interrupted: bool, expired: bool, controlled: bool) -> ParseDecision
+ensures { d => (d == .Accept) == (tree && !exhausted && !interrupted) }
+ensures { d => d != .Resume || (controlled && expired && !tree && !exhausted && !interrupted) }
+{
+    if exhausted { return .Exhausted }
+    if interrupted { return .Timeout }
+    if tree { return .Accept }
+    if !expired { return .Failed }
+    if controlled { .Resume } else { .Timeout }
+}
+
+@export("td_parse")
+pub fn parse_document(entry: u64, minimum: u32, maximum: u32, old: u64, ranges: u64, count: u32,
+                      context: u64, read: u64, progress: u64, begin: u64, observe: u64,
+                      controlled: bool, mut result: [u64]) -> u32 {
+    if result.len() != 1 { return 0 }
     provide { std.Unsafe } {
         provide { TreeSitter } {
             let language = TreeSitter.language(entry)
             let version = TreeSitter.version(language)
             if version < minimum || version > maximum {
-                rejected_version[0] = version
+                result[0] = version.to_u64()
                 return 2
             }
             if !TreeSitter.parseable(language) { return 3 }
+            let .Some(parser) = TreeSitter.create() else { return 4 }
+            defer TreeSitter.destroy(parser)
             if !TreeSitter.install(parser, language) { return 4 }
-            1
+            if count != 0 && !TreeSitter.ranges(parser, ranges, count) { return 5 }
+            let resume = false
+            loop {
+                if !TreeSitter.begin(begin, context, resume) { return 6 }
+                let input = Input { payload: context, read, encoding: 0, decode: 0 }
+                let options = Options { payload: context, progress }
+                let tree = TreeSitter.parse(parser, old, move input, move options)
+                let flags = TreeSitter.observe(observe, context)
+                let decision = decide_parse(tree != 0, flags & 1 != 0, flags & 2 != 0, flags & 4 != 0, controlled)
+                if decision == .Accept {
+                    result[0] = tree
+                    return 1
+                }
+                if tree != 0 { TreeSitter.discard(tree) }
+                match decision {
+                    .Exhausted => return 7,
+                    .Timeout => return 6,
+                    .Resume => resume = true,
+                    _ => return 5,
+                }
+            }
         }
     }
 }

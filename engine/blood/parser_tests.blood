@@ -1,0 +1,33 @@
+namespace engine
+
+@derive(Copy)
+priv struct ParseSignals {}
+
+impl verify.Model<u64, u64> for ParseSignals {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        for i in 0..5 {
+            let bit = 1u64 << i
+            if state & bit == 0 { out.push(bit) }
+        }
+    }
+    fn step(_m: Self, state: u64, bit: u64) -> Option<u64> { .Some(state | bit) }
+    fn check(_m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
+        let actual = decide_parse(s & 1 != 0, s & 2 != 0, s & 4 != 0, s & 8 != 0, s & 16 != 0)
+        let valid = match actual {
+            .Accept => s & 7 == 1,
+            .Exhausted => s & 2 != 0,
+            .Timeout => s & 2 == 0 && (s & 4 != 0 || s == 8),
+            .Resume => s == 24,
+            .Failed => s & 15 == 0,
+        }
+        if !valid {
+            broken.push(verify.FailureId.invariant("parse", .Custom("unsafe parse outcome")))
+        }
+    }
+}
+
+test "parser settlement covers every combination of scanner and admission signals" {
+    let space = verify.spec<ParseSignals, u64, u64>(ParseSignals {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 32
+}

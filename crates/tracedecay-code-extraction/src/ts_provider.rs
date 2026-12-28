@@ -6,65 +6,10 @@
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
-use thiserror::Error;
-use tree_sitter::ffi::TSParser;
-use tree_sitter::{
-    LANGUAGE_VERSION, Language, LanguageError, MIN_COMPATIBLE_LANGUAGE_VERSION, Parser, Tree,
-};
+use tree_sitter::{Language, Tree};
 use tree_sitter_language::LanguageFn;
 
-unsafe extern "C" {
-    fn td_set_grammar(
-        parser: *mut TSParser,
-        entry: u64,
-        min: u32,
-        max: u32,
-        rejected_version: *mut u32,
-        rejected_version_len: usize,
-    ) -> u32;
-    fn blood_last_trap_code() -> i32;
-}
-
-#[derive(Debug, Error)]
-pub(crate) enum GrammarSetupError {
-    #[error(transparent)]
-    Language(#[from] LanguageError),
-    #[error("Blood grammar setup trapped ({0})")]
-    Trap(i32),
-    #[error("Tree-sitter refused grammar installation")]
-    Refused,
-    #[error("invalid Blood grammar setup status ({0})")]
-    InvalidStatus(u32),
-}
-
-pub(crate) fn configured_parser(language: LanguageFn) -> Result<Parser, GrammarSetupError> {
-    let parser = Parser::new().into_raw();
-    let mut rejected_version = [0];
-    // SAFETY: the entry point returns the static grammar from the linked
-    // provider. Blood borrows the parser and the one-element output only
-    // during this call. Reclaim the parser even when installation fails.
-    let (status, trap, parser) = unsafe {
-        let status = td_set_grammar(
-            parser,
-            language.into_raw() as *const () as u64,
-            MIN_COMPATIBLE_LANGUAGE_VERSION as u32,
-            LANGUAGE_VERSION as u32,
-            rejected_version.as_mut_ptr(),
-            rejected_version.len(),
-        );
-        (status, blood_last_trap_code(), Parser::from_raw(parser))
-    };
-    if trap != 0 {
-        return Err(GrammarSetupError::Trap(trap));
-    }
-    match status {
-        1 => Ok(parser),
-        2 => Err(LanguageError::Version(rejected_version[0] as usize).into()),
-        3 => Err(LanguageError::NotParseable.into()),
-        4 => Err(GrammarSetupError::Refused),
-        _ => Err(GrammarSetupError::InvalidStatus(status)),
-    }
-}
+use crate::incremental::{ParseError, ParseGrammar};
 
 /// Patched Rust grammar.
 pub mod rust_grammar {
@@ -324,7 +269,7 @@ pub(crate) fn try_grammar(key: &str) -> Result<LanguageFn, String> {
 
 /// Parse one file with the shared grammar table.
 ///
-/// Language load and `set_language` are the `code_extraction.language` phase.
+/// Grammar lookup runs in `code_extraction.language`. Blood installs it when parsing.
 /// The tree-sitter parse itself is the existing `code_extraction.parse_file`
 /// span. Callers keep their grammar-key and error-label strings so failure
 /// text stays byte-identical.
@@ -350,19 +295,26 @@ fn parse_extractor_source_inner(
     source: &str,
     label_lookup_error: bool,
 ) -> Result<Tree, String> {
-    let mut parser = crate::observe::measure_language(|| {
-        let language = try_grammar(language_key).map_err(|error| {
+    let language = crate::observe::measure_language(|| {
+        try_grammar(language_key).map_err(|error| {
             if label_lookup_error {
                 format!("failed to load {grammar_label} grammar: {error}")
             } else {
                 error
             }
-        })?;
-        configured_parser(language)
-            .map_err(|e| format!("failed to load {grammar_label} grammar: {e}"))
+        })
     })?;
-    crate::incremental::parse_fresh(&mut parser, language_key, source)
-        .map_err(|error| error.to_string())
+    crate::incremental::parse_fresh(
+        ParseGrammar::new(grammar_label, language),
+        language_key,
+        source,
+    )
+    .map_err(|error| match error {
+        ParseError::GrammarRejected { detail, .. } => {
+            format!("failed to load {grammar_label} grammar: {detail}")
+        }
+        other => other.to_string(),
+    })
 }
 
 #[cfg(test)]
