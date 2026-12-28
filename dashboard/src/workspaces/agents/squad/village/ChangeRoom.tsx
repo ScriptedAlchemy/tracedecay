@@ -218,7 +218,7 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
     const touched = new Map<string, boolean | null>();
     async function touches(report: BoatReport | undefined) {
       if (report?.state !== 'observed' || !report.headSha || !holds.has(report.headSha)) return undefined;
-      const query = { proposal: report.headSha, base: report.checksBase, baseRef: report.baseRef ?? null };
+      const query = { proposal: report.headSha, base: report.checksBase };
       const key = JSON.stringify(query);
       if (!touched.has(key)) {
         const result = await read({ checkoutId, head, path, ...query }, signal).catch(() => undefined);
