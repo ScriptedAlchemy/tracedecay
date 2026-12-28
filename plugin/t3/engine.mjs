@@ -22,7 +22,7 @@ import { folderMark, holdsCommit, isLinked, isShallow, markCommits, memberKey } 
 import { seekCheckout } from './src/core/seekCheckout.mjs';
 import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { argumentBatches, listNames } from './src/core/checkoutListing.mjs';
-import { HostFiles, hostReader } from './src/core/hostFiles.mjs';
+import { CheckoutExclusionsUnavailable, HostFiles, hostReader } from './src/core/hostFiles.mjs';
 import { HostGit, readHostGit, submoduleHost } from './src/core/hostGit.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { DeadlineExceeded } from './src/core/deadline.ts';
@@ -40,7 +40,7 @@ import { HostedEngineCodeResult, ProjectCodeQuery, ProjectCodeQueryResult, untra
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
 import { maxSourceBytes } from './src/core/path.ts';
-import { checkoutIndex, checkoutMark, checkoutMembers, dropMemberFiles, insideMember, folderCensus, maxFolderFiles, maxMembers, ownSample, submoduleCheckout, withheldCheckouts } from './src/core/memberCheckouts.mjs';
+import { checkoutIndex, checkoutMark, checkoutMembers, dropMemberFiles, insideMember, folderCensus, maxFolderFiles, maxMembers, ownSample, submoduleCheckout, localExclusions } from './src/core/memberCheckouts.mjs';
 import { surveyCursor } from './src/core/surveyCursor.mjs';
 import { maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, StandaloneSurvey, Survey,
   submoduleSteps, workerGraphInput, workerMapSelection, workerMemberInput, workerMembersInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
@@ -70,6 +70,7 @@ function failedRead(input, error) {
   const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
   let failure;
   if (slowPlace(cause) || slowPlace(error)) failure = timedOut;
+  else if (cause instanceof CheckoutExclusionsUnavailable) failure = unavailable;
   else if (cause?.reason === 'out-of-range' || cause?.reason === 'invalid-input') failure = invalidInput;
   else if (['ENOENT', 'ENOTDIR'].includes(cause?.code)) failure = missingFile;
   else if (['EACCES', 'EPERM', 'EILSEQ'].includes(cause?.code) ||
@@ -1074,7 +1075,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     if (!registered) {
       if (!folder || !input?.survey ||
           (worktreePath != null && worktreePath !== workspaceRoot)) return missingFile;
-      return yield* withheldCheckouts(projectFolder).pipe(
+      return yield* localExclusions(projectFolder).pipe(
         Effect.flatMap(withheld => workspacePage({ root: workspaceRoot, identity: folder, land, withheld }, input.survey)),
         Effect.catch(error => Effect.succeed(failedRead(input, error))));
     }
@@ -1116,7 +1117,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
   const readCheckout = Effect.fn('TraceDecay.readCheckout')(function* (checkout, checkoutPath, input, confirmSample, registeredRoot, editorDocuments) {
     // A linked worktree of the project has the same repositories inside it.
     const asked = yield* Clock.currentTimeMillis;
-    const withheld = yield* withheldCheckouts(projectFolder,
+    const withheld = yield* localExclusions(projectFolder,
       projectFolder === workspaceRoot && checkout.root !== registeredRoot ? checkout.root : undefined);
     const own = files => ownSample(checkout.root, files, withheld);
     if (input.survey) {
@@ -1663,7 +1664,7 @@ export function createWorker(project, api, cache, limits = workerReads, { standa
   // T3 can register the project by a link. Keys compare physical folders.
   const projectFolder = project.projectFolder ?? project.workspaceRoot;
   const projectRoot = physicalFolder(projectFolder);
-  const readWithheld = withheldCheckouts(projectFolder);
+  const readWithheld = localExclusions(projectFolder);
   const identifyMember = Effect.fn('TraceDecay.identifyMember')(function* (root, { environmentId }) {
     const checkout = yield* repository(root).pipe(Effect.orElseSucceed(() => null));
     if (!checkout && !folderBinding(root)) return missingFile;
@@ -1691,12 +1692,14 @@ export function createWorker(project, api, cache, limits = workerReads, { standa
         (members !== undefined && !validMembersInput(members)) || (member !== undefined && !validMemberInput(member)) ||
         (submodule !== undefined && !validSubmodule(submodule))) return invalidInput;
     const inspect = members ? root => listMembers(root, members) : member && (root => identifyMember(root, member));
-    const base = frame.repositoryRoot ?? project.workspaceRoot;
+    const base = frame.repositoryRoot ?? frame.worktreePath ?? project.workspaceRoot;
     if (submodule === undefined) return yield* inspect ? inspect(base) : readCheckout({ ...frame, input }, editorDocuments);
     // The project's own checkout records the submodule. Nothing the caller
     // sends is a location, and the record must still hold after the read.
-    const resolveSubmodule = readWithheld.pipe(Effect.flatMap(withheld => submoduleCheckout(base, submodule, withheld)),
-      Effect.orElseSucceed(() => null));
+    const resolveSubmodule = Effect.gen(function* () {
+      const root = yield* physicalFolder(base);
+      return yield* submoduleCheckout(root, submodule, yield* readWithheld);
+    }).pipe(Effect.catchIf(error => !(error instanceof CheckoutExclusionsUnavailable), () => Effect.succeed(null)));
     const before = yield* resolveSubmodule;
     if (!before) return missingFile;
     const host = submoduleHost(yield* HostGit, resolve(base));

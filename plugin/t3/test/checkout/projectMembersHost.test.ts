@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from '@rstest/core';
@@ -161,6 +161,71 @@ if (process.env.TD_MEMBERS_RESTART) test(restarted, { timeout: 170000 }, async t
     assert.deepEqual(yield* patient(invoke('project-land', select(web))), before.land.web);
   }));
 });
+
+if (!process.env.TD_MEMBERS_RESTART) test.skipIf(!process.env.T3_ROOT)('host exclusions follow aliases, submodule chains and linked worktrees',
+  { timeout: 60000 }, async t => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'td-members-exclusions-')));
+    t.onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const host = await fixtureHost(t, 'alpha', undefined, join(root, 'host'));
+    const folder = host.workspaceRoot, linked = join(root, 'linked');
+    const deepest = await repository(join(root, 'leaf'), 'leaf');
+    const library = await repository(join(root, 'library'), 'library');
+    git(library, 'submodule', '--quiet', 'add', deepest, 'internal/leaf');
+    git(library, 'commit', '-qm', 'leaf');
+    await repository(folder, 'town');
+    await repository(join(folder, 'manual'), 'manual');
+    git(folder, 'submodule', '--quiet', 'add', library, 'vendor/library');
+    git(folder, 'submodule', '--quiet', 'update', '--init', '--recursive');
+    git(folder, 'init', '-q', '--bare', 'fixture.git');
+    await writeFile(join(folder, 'fixture.git/hooks/example.ts'), 'export const bareFixture = true;\n');
+    git(folder, 'add', 'fixture.git');
+    git(folder, 'commit', '-qm', 'library and tracked fixture');
+    git(folder, 'worktree', 'add', '-qb', 'linked', linked);
+    git(linked, 'submodule', '--quiet', 'update', '--init', '--recursive');
+    await symlink(join(folder, 'vendor/library/internal'), join(folder, 'alias'), 'junction');
+    const configuration = join(folder, 't3.json');
+    await writeFile(configuration, '{ // aliases and ancestors\n "ignoreRepositories": ["alias", "manual", "fixture.git",], }');
+    await host.run(host.createProjectAt('alpha', folder, [{ path: join(folder, 'manual'), name: 'Manual' }]), host.infrastructure);
+
+    const { invoke, patient, listing } = client(host);
+    await host.run(Effect.gen(function* () {
+      const member = (members: Member[], path: string) => {
+        const row = members.find(row => row.path === path);
+        assert.ok(row, path);
+        return row;
+      };
+      const { members } = yield* listing;
+      assert.equal(member(members, 'internal/leaf').closed, 'not-listed');
+      assert.equal(member(members, 'fixture.git').closed, 'not-listed');
+      assert.ok(member(members, 'manual').repository, 'An explicit registration is included');
+      const home = yield* patient(invoke('project-map', top));
+      const bareSource = { checkoutId: home.checkoutId, head: home.head, path: 'fixture.git/hooks/example.ts' };
+      assert.equal((yield* invoke('project-places', bareSource, '2')).state, 'unavailable');
+      const selection = { submodule: ['vendor/library', 'internal/leaf'] };
+      assert.equal((yield* Effect.result(invoke('project-map', { ...top, ...selection })))._tag, 'Failure');
+      const linkedWorktree = ({ name }: { name: string }) => name === 'linked';
+      const { worktrees } = yield* patient(invoke('project-worktrees').pipe(
+        Effect.filterOrFail(value => value.state === 'listed' && !value.incomplete && value.worktrees.some(linkedWorktree))));
+      const worktree = worktrees.find(linkedWorktree).id;
+      const libraryEntrance = ({ path }: { path: string }) => path === 'vendor/library';
+      const map = yield* patient(invoke('project-map', { ...top, worktree, directory: 'vendor' }));
+      assert.ok(map.entries.find(libraryEntrance)?.checkoutId);
+
+      // A new ignore rule applies to the linked checkout and the old nested listing is discarded.
+      yield* Effect.promise(() => writeFile(configuration, '{"ignoreRepositories":["vendor"]}'));
+      const changed = yield* patient(invoke('project-map', { ...top, worktree, directory: 'vendor' }));
+      assert.equal(changed.entries.find(libraryEntrance)?.closed, 'not-listed');
+      assert.equal(member((yield* listing).members, 'vendor/library').closed, 'not-listed');
+
+      yield* Effect.promise(() => writeFile(configuration, '{"ignoreRepositories":[]}'));
+      const current = yield* listing;
+      assert.ok(member(current.members, 'internal/leaf').checkoutId);
+      assert.ok(!current.members.some(({ path }: Member) => path === 'fixture.git'));
+      assert.equal((yield* invoke('project-places', bareSource, '2')).state, 'page');
+      const opened = yield* patient(invoke('project-map', { ...top, directory: 'src', ...selection }));
+      assert.deepEqual(opened.entries.map(({ path }: { path: string }) => path), ['src/app.ts']);
+    }));
+  });
 
 if (!process.env.TD_MEMBERS_RESTART) test.skipIf(!process.env.T3_ROOT)('T3 opens the repositories of a project folder that is not a checkout itself',
   { timeout: 170000 }, async t => {

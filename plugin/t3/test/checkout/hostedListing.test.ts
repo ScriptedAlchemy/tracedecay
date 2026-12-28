@@ -10,7 +10,8 @@ import { afterAll, test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import { listHinted, listNames } from '../../src/core/checkoutListing.mjs';
-import { HostFiles, hostReader } from '../../src/core/hostFiles.mjs';
+import { HostFiles, hostExclusions, hostReader } from '../../src/core/hostFiles.mjs';
+import { queryFrameBytes } from '../../src/core/queryFrame.ts';
 
 type Query = { cursor?: string; since?: string };
 type Page = { state: string; [field: string]: unknown };
@@ -272,4 +273,32 @@ test('reads go out one at a time, and none after the reply', async () => {
   })));
   reader.receive({ id: 7, read: page('c') });
   assert.equal(await Effect.runPromise(HostFiles), undefined);
+});
+
+test('checkout exclusion reads batch relative candidates in order', async t => {
+  const root = await checkout(t), nested = join(root, 'submodule');
+  mkdirSync(nested);
+  const paths = Array.from({ length: 259 }, (_, index) => 'folder-' + index);
+  const batches: string[][] = [];
+  const host = hostReader(({ id, read }) => Effect.sync(() => {
+    assert.ok(Buffer.byteLength(JSON.stringify({ id, read }) + '\n') <= queryFrameBytes);
+    const paths: string[] = read.checkoutExclusions.paths;
+    batches.push(paths);
+    host.receive({ id, read: { state: 'ready', decisions: paths.map(path =>
+      path.endsWith('-128') || path.endsWith('-258') ? 'excluded' : 'included') } });
+  }));
+  const excluded = await Effect.runPromise(host.during(1, root, Effect.gen(function* () {
+    return yield* hostExclusions(yield* HostFiles, nested, paths);
+  })).pipe(Effect.timeout('5 seconds')));
+  assert.deepEqual(batches.map(batch => batch.length), [128, 128, 3]);
+  assert.deepEqual(batches.flat(), paths.map(path => 'submodule/' + path));
+  assert.deepEqual([...excluded], ['folder-128', 'folder-258']);
+
+  batches.length = 0;
+  const longPaths = paths.slice(0, 64).map(path => '山'.repeat(1000) + '/' + path);
+  await Effect.runPromise(host.during(2, root, Effect.gen(function* () {
+    return yield* hostExclusions(yield* HostFiles, nested, longPaths);
+  })).pipe(Effect.timeout('5 seconds')));
+  assert.ok(batches.length > 1);
+  assert.deepEqual(batches.flat(), longPaths.map(path => 'submodule/' + path));
 });

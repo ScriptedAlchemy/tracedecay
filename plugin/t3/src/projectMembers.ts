@@ -17,10 +17,6 @@ const decode = Schema.decodeUnknownEffect(Members);
 const maxMembers = 128;
 /** Leaves room for the reply inside the deadline of a client read. */
 const listingBudgetMs = 10_000;
-const keptFor = 60_000;
-type Reading = { readonly at: number; readonly value: typeof Members.Type };
-const readings = new Map<string, Reading>();
-const maxReadings = 1024;
 
 /**
  * T3 decides which repositories belong to a project, and the project's worker
@@ -31,26 +27,19 @@ export const listMembers = Effect.fn('TraceDecay.listMembers')(function* (
   scope: { readonly environmentId: string; readonly projectId: string }, repositories: readonly Repository[], query: Query,
   readFolder?: FeatureServiceInvocation['Service']['readProjectFolder'], incomplete = false,
 ) {
-  const { environmentId, projectId } = scope;
+  const { environmentId } = scope;
   const started = yield* Clock.currentTimeMillis;
   let partial = incomplete;
-  const read = Effect.fn('TraceDecay.readMembers')(function* (selection: Selection, checkout: string) {
-    const key = JSON.stringify([environmentId, projectId, selection, checkout]);
-    const now = yield* Clock.currentTimeMillis;
-    const held = readings.get(key);
-    if (held && now - held.at < keptFor) return held.value;
-    if (now - started > listingBudgetMs) {
+  const read = Effect.fn('TraceDecay.readMembers')(function* (selection: Selection) {
+    if ((yield* Clock.currentTimeMillis) - started > listingBudgetMs) {
       partial = true;
-      return held?.value;
+      return;
     }
     const answer = yield* query(selection, { members: { environmentId } }).pipe(Effect.flatMap(decode), Effect.option);
-    readings.delete(key);
     if (Option.isNone(answer)) {
       partial = true;
       return;
     }
-    if (readings.size >= maxReadings) readings.delete(readings.keys().next().value!);
-    readings.set(key, { at: now, value: answer.value });
     return answer.value;
   });
 
@@ -75,7 +64,7 @@ export const listMembers = Effect.fn('TraceDecay.listMembers')(function* (
   const containers: Container[] = home ? [{ selection: {}, listing: home }] : [];
   const listed = new Map<string, Member>();
   for (const { id, name } of repositories) {
-    const listing = yield* read({ repository: id }, id);
+    const listing = yield* read({ repository: id });
     // The project's own checkout is the town itself.
     if (!listing?.key) continue;
     const { key } = listing;
@@ -96,8 +85,8 @@ export const listMembers = Effect.fn('TraceDecay.listMembers')(function* (
       const known = listed.get(key);
       if (placed.has(key)) continue;
       placed.add(key);
-      // The worker leaves out what t3.json ignores. T3 lists such a repository only when someone added it by hand.
-      if (known && (!closed || closed === 'not-listed')) {
+      // The worker's exclusion decision is newer than the repository roster.
+      if (known && !closed) {
         members.set(key, { ...known, ...entrance });
         continue;
       }
@@ -111,9 +100,13 @@ export const listMembers = Effect.fn('TraceDecay.listMembers')(function* (
         continue;
       }
       const inner = { ...selection, submodule };
+      const nested = yield* read(inner);
+      if (nested?.checkoutId !== checkoutId) {
+        partial = true;
+        continue;
+      }
       members.set(key, { key, name, ...entrance, ...inner, generation, checkoutId });
-      const nested = yield* read(inner, generation);
-      if (nested?.checkoutId === checkoutId) containers.push({ key, selection: inner, listing: nested });
+      containers.push({ key, selection: inner, listing: nested });
     }
   }
   // A repository someone added to the project from elsewhere has no entrance in its folder.
