@@ -74,8 +74,9 @@ commit selected for testing.
 
 `tdmac` runs the native-engine and packaged-T3 canary for the owner's pull
 requests that change the paths in `td-remote-t3-bazel.yml`. Use the same fields and
-Shell Script with `set -- tdmac`. Target the MacBook and K3XJYYYX7H by
-their exact xyOps IDs. Select `monitor:cpu_usage` and require
+Shell Script with `set -- tdmac`. Target the MacBook by its exact xyOps ID.
+Add K3XJYYYX7H once a build passes there. Its SealSuite proxy re-signs
+`static.crates.io`, and Bazel's Java does not trust that certificate. Select `monitor:cpu_usage` and require
 `info.monitors.mac_canary_ready == 1 && info.monitors.cpu_usage < 100 && info.memory.available >= 17179869184`.
 Install [mac-canary-ready.sh](mac-canary-ready.sh) as the Mac group's
 `/bin/sh` text monitor plugin. Its integer monitor reads

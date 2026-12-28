@@ -747,6 +747,16 @@ class JobScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("conflict", result.stdout)
 
+    def test_bazel_does_not_inherit_the_engine_lock(self):
+        source = (self.scripts / "t3-linux.sh").read_text()
+        function = re.search(r"^  engine_bazel\(\) .*$", source, re.M).group()
+        bazel = self.folder / "bazel"
+        bazel.write_text('#!/bin/sh\nif (: >&9) 2>/dev/null; then echo inherited; else echo closed; fi\n')
+        bazel.chmod(0o755)
+        script = f'C=$1; PATH=$1:$PATH\n{function}\n( engine_bazel build ) 9>"$C/lock"'
+        result = subprocess.run(["bash", "-c", script, "bash", self.folder], capture_output=True, text=True)
+        self.assertEqual(result.stdout, "closed\n")
+
     def pressure(self, **readings):
         for name, (short, long) in readings.items():
             (self.folder / name).write_text(f"some avg10={short} avg60={long} avg300=99.00 total=1\n"
