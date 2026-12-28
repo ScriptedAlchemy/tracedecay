@@ -198,6 +198,19 @@ class BridgeTests(unittest.TestCase):
         second = [job["params"]["ref"] for job in self.services.jobs.values() if job["event"] == "second"]
         self.assertEqual(second, ["good"])
 
+    def test_merges_into_the_base_do_not_restart_a_pull_request(self):
+        event = {"status": "Linux", "required": True}
+        catalog = {TRACEDECAY: {"branch": "master", "events": {
+            "plain": event, "tdlinuxci": {**event, "pull_metadata": True}}}}
+        with patch.object(bridge, "REPOSITORIES", catalog):
+            request = pull(1, "a")
+            self.services.pulls = [request]
+            for merge in range(5):
+                request["base"]["sha"] = self.services.master = f"m{merge}"
+                self.turn()
+        jobs = [job for job in self.services.jobs.values() if job["params"]["ref"] == "a"]
+        self.assertEqual([(job["event"], job["final"]) for job in jobs], [("plain", False), ("tdlinuxci", False)])
+
     def test_a_job_recorded_without_a_base_is_not_repeated(self):
         targets = {"#1": bridge.Target("same", "master", "feature")}
         jobs = {"old": {"event": "t3linux", "target": "#1", "sha": "same", "done": True}}
