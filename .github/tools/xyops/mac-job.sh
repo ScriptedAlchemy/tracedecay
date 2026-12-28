@@ -2,7 +2,9 @@
 # A root-owned sudo target that runs as the unprivileged xyops-ci user.
 set -euo pipefail
 [[ $(id -un) == xyops-ci && $(uname -s)/$(uname -m) == Darwin/arm64 ]] || exit 2
-exec /usr/bin/env -i HOME=/Users/xyops-ci USER=xyops-ci LANG=en_US.UTF-8 CI=true \
+# K3XJYYYX7H's proxy signs downloads with a certificate from the macOS keychain.
+# Node reads that keychain only when asked.
+exec /usr/bin/env -i HOME=/Users/xyops-ci USER=xyops-ci LANG=en_US.UTF-8 CI=true NODE_USE_SYSTEM_CA=1 \
   PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
   GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 CSC_IDENTITY_AUTO_DISCOVERY=false \
   /bin/bash -s -- "$@" <<'XYOPS_MAC_JOB'
