@@ -2,6 +2,7 @@ name: Blood addon runtime
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "engine/blood/**"
       - ".github/workflows/blood-addon.yml"
@@ -16,16 +17,16 @@ concurrency:
 jobs:
   addon:
     # Exercise the final Node link on drafts before companion qualification.
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ fromJSON(matrix.runner) }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: windows-latest
+          - runner: '"windows-latest"'
             profile: ci-windows
             target: win32-x64
-          - runner: ubuntu-24.04
+          - runner: '"ubuntu-24.04"'
             profile: ci
             target: linux-x64-glibc
     steps:
