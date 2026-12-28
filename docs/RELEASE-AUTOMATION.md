@@ -43,10 +43,11 @@ release PR merged
    [the companion's release steps](../plugin/t3/DISTRIBUTION.md#publish-a-release).
 
 GitHub runs automatic releases as `github-actions[bot]`. The runner policy gives
-the restricted M1 Pro only to runs that the owner starts, so automatic releases
-build on the hosted `macos-26` runner. A release that the owner dispatches by
-hand uses the M1 Pro. These dispatches use the job's own token with
-`actions: write`, and no other secret.
+the restricted M1 Pro to runs that the owner starts, and to the bot only for the
+Mac build of a release on `master` and the T3 remotes of a `v*` tag. If the M1 Pro
+is off, those jobs wait for it. The companion's Mac rehearsal still uses the hosted
+`macos-26` runner when the bot starts it. These dispatches use the job's own token
+with `actions: write`, and no other secret.
 
 Release packaging decision (owner, 2026-08-07, extended to npm 2026-12-21): the
 application ships through GitHub Release assets and npm; the TypeScript SDK
@@ -303,8 +304,8 @@ A failed build leaves the release as a draft. The public release list, the
 installer and `releases/latest` do not show it. The tag exists, so
 `Release Please` can already propose the next version. As `ScriptedAlchemy`, use
 **Re-run failed jobs**, or start the failed workflow again for the same tag.
-GitHub keeps the original actor on a rerun, so only a fresh run moves the Mac
-build to the M1 Pro. Every command is safe to repeat:
+GitHub keeps the original actor on a rerun, so only a fresh run moves the
+companion's Mac rehearsal to the M1 Pro. Every command is safe to repeat:
 
 ```sh
 gh workflow run release-beta.yml         --ref master -f release_tag=vX.Y.Z-beta.N
