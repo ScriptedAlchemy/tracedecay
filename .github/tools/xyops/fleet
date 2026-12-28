@@ -24,6 +24,7 @@ from pathlib import Path
 EVENT = "fleetrun"
 STOP_SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}  # Ctrl-C, a caller's timeout, a closed terminal
 K3X = "smy6eptos9ttbpr9"  # K3XJYYYX7H: 18 cores, only fleet runs, no browsers, at home only
+MACBOOK_IP = "100.92.175.123"
 MACBOOK = "smy69j4d5ozw958h"  # MacBook Pro, which also runs the Mac CI jobs
 TARGETS = {  # xyOps selects the eligible worker with the lowest CPU usage.
     "any": ["linux", K3X, MACBOOK],
@@ -225,12 +226,16 @@ class Snapshot:
 def targets(selector, servers):
     if selector in TARGETS:
         return TARGETS[selector]
+    if selector == MACBOOK_IP and MACBOOK in servers:
+        return [MACBOOK]
     for key, server in servers.items():
+        if key == MACBOOK:
+            continue
         names = [key, server.get("hostname", ""), server.get("title", "")]
         if selector.casefold() in [name.casefold() for name in names]:
             if key in TARGETS["mac"] or "linux" in server.get("groups", []):
                 return [key]
-    raise FleetError(f"no fleet worker {selector!r} is online. Use any, linux, mac or a worker's name")
+    raise FleetError(f"no fleet worker {selector!r} is online. Use any, linux, mac, the MacBook IP or another worker's name")
 
 
 class XyOps:
@@ -345,7 +350,7 @@ def remote_run(xy, selected, servers, snapshot, command, options):
                 "id": EVENT, "targets": selected, "label": f"fleet {nonce[:8]}",
                 "limits": [job_limit(selected),
                            {"type": "queue", "enabled": True, "amount": MAX_QUEUED, "duration": 3600},
-                           {"type": "time", "enabled": True, "duration": options.timeout * 60}],
+                           {"type": "time", "enabled": True, "abort": True, "duration": options.timeout * 60}],
                 "input": {"data": {"fleet": base64.b64encode(json.dumps(manifest).encode()).decode()}},
             })["id"]
         finally:
@@ -413,7 +418,7 @@ def remote_run(xy, selected, servers, snapshot, command, options):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, usage="fleet [options] -- command [argument ...]")
-    parser.add_argument("--on", default="any", metavar="WORKER", help="any (default), linux, mac or a worker's name")
+    parser.add_argument("--on", default="any", metavar="WORKER", help="any (default), linux, mac, the MacBook IP or another worker's name")
     parser.add_argument("--timeout", type=int, default=60, metavar="MINUTES")
     parser.add_argument("--clean", action="store_true", help="use an empty workspace")
     parser.add_argument("--setup", dest="setup", action="store_const", const="force", default="auto",
