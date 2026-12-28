@@ -109,6 +109,8 @@ its captures and report to the job.
 Use `monitor:cpu_usage` to choose the least busy eligible worker. Set
 server Max Jobs to 0 on ubuntu-main and both Macs. Only ubuntu-main
 runs Linux CI. Keep the exclusive Mac simulator and build locks.
+Keep the high load average and high job count alerts informational by
+turning off `limit_jobs` for both. Keep the low-memory block enabled.
 
 Leave job weights and shared capacity keys off Linux CI events. Set
 the event job amount to 9999999. In this version of xyOps the queue
@@ -170,7 +172,9 @@ repository, head and base. It checks both **Checks and build** and **Fork
 Check** before accepting a hosted pass. Only people request the full
 `run-ci` suite. That label starts hosted native builds too, so the bridge
 does not queue a second set of optional bundles. Ignored labels never
-trigger a broader suite.
+trigger a broader suite. When a newer run is pending, the bridge can
+release an older manual run on the same branch if its only unfinished job
+is a queued **Fork Check** and no open PR uses its commit.
 
 ## Route TraceDecay Linux CI
 
