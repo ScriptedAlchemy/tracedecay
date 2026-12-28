@@ -71,3 +71,28 @@ test('sampling and publication bound concurrent opens and withhold a changed sou
   assert.equal(await check(), null);
   assert.equal(active.size, 0);
 });
+
+test('manifests follow the sampled sources, take unsaved text and share the byte limit', async t => {
+  const root = await checkout(t);
+  const write = (name: string, content: string) => writeFile(join(root, name), content);
+  await write('a.ts', 'export const a = 1;');
+  await write('b.ts', 'export const b = 1;');
+  await write('package.json', '{ "name": "saved" }');
+  await write('tsconfig.json', '{}');
+  type Snapshot = { files: { path: string; source: string; size: number }[]; omitted: number };
+  const sampled = async (options: object = {}) => {
+    const snapshot = await Effect.runPromise(capture(root, 'b.ts', { api, ...options }) as Effect.Effect<Snapshot | null, unknown>, { signal: t.signal });
+    assert.ok(snapshot);
+    return snapshot;
+  };
+  const paths = ({ files }: Snapshot) => files.map(file => file.path);
+  assert.deepEqual(paths(await sampled()), ['b.ts', 'a.ts', 'package.json', 'tsconfig.json']);
+  const text = '{ "name": "unsaved" }';
+  const edited = await sampled({ editorDocuments: new Map([['package.json', { text, size: text.length, digest: 'unsaved' }], ['tsconfig.json', null]]) });
+  assert.deepEqual(paths(edited), ['b.ts', 'a.ts', 'package.json']);
+  assert.equal(edited.files.at(-1)?.source, text);
+  await write('package.json', JSON.stringify({ name: 'x'.repeat(sample.relevant.bytes - 30) }));
+  const limited = await sampled();
+  assert.deepEqual(paths(limited), ['b.ts', 'a.ts', 'tsconfig.json']);
+  assert.equal(limited.omitted, 1);
+});

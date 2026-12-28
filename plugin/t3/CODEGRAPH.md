@@ -130,6 +130,10 @@ which nearby files matter. It asks the word index, and goes on step by step:
    `package.json`, `tsconfig.json`, `Cargo.toml` and `go.mod`. Index the result,
    and repeat from step 2 until the depth is reached or no name is new.
 
+A checkout that fits in one sample is read whole. The manifests from step 4
+come after its sources, within 256 files and 1 MiB in all. A name search and a
+map leave them out, because their keys would show up as declarations.
+
 One walk reads at most 400 files and 2,560 KiB. Once it is full it takes no
 further step. It also stops growing 11 seconds after the question, because T3 waits 18 seconds for a reply. The word index stops reading
 files after 14 seconds and keeps what it read. If no step was taken by then, the answer is a retryable timeout, unless

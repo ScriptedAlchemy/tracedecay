@@ -1297,6 +1297,46 @@ async function monorepo(t: TestContext, files: Record<string, string>) {
   return made;
 }
 
+test('a checkout that fits in one sample resolves other packages and aliases by its own manifests', async t => {
+  const { root, run, git } = await fixture(t);
+  const manifest = 'packages/shared/package.json', shared = (name: string) => JSON.stringify({ name, exports: { './limits': './src/limits.ts' } }, null, 2);
+  const files = {
+    [manifest]: shared('@acme/shared'),
+    'packages/shared/src/limits.ts': 'export const maxRows = 5;\n',
+    'apps/web/package.json': '{ "name": "web", "dependencies": { "@acme/shared": "workspace:*" } }\n',
+    'apps/web/tsconfig.json': '{ "compilerOptions": { "paths": { "~limits": ["../../packages/shared/src/limits.ts"] } } }\n',
+    'apps/web/src/byPackage.ts': "import { maxRows } from '@acme/shared/limits';\nexport const rows = [maxRows];\n",
+    'apps/web/src/byAlias.ts': "import { maxRows } from '~limits';\nexport const rows = [maxRows];\n",
+    'apps/web/src/elsewhere.ts': "import { maxRows } from '@other/shared/limits';\nexport const rows = [maxRows];\n",
+  };
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(join(root, path, '..'), { recursive: true });
+    await writeFile(join(root, path), text);
+  }
+  git('-C', root, 'add', '.');
+  git('-C', root, 'commit', '-qm', 'packages');
+  const linked = join(root, '../linked');
+  git('-C', root, 'worktree', 'add', '-q', '-b', 'linked', linked);
+  await writeFile(join(linked, manifest), shared('@acme/renamed'));
+  const at = { filePath: 'packages/shared/src/limits.ts' }, both = ['apps/web/src/byAlias.ts', 'apps/web/src/byPackage.ts'];
+  const users = async (selector: object, path: string | null = null) => {
+    const { nodes, edges } = await run({ operation: 'references', symbol: { name: 'maxRows', ...selector } }, path);
+    const paths = new Map(nodes.map(node => [node.id, node.path]));
+    return [...new Set(edges.map(edge => paths.get(edge.source)))].filter(source => source !== at.filePath).sort();
+  };
+  assert.deepEqual(await users(at), both);
+  assert.deepEqual(await users({}), both);
+  // Each worktree is resolved by the manifests it holds itself.
+  assert.deepEqual(await users(at, linked), ['apps/web/src/byAlias.ts']);
+  assert.deepEqual(await users(at), both);
+  await writeFile(join(root, manifest), shared('@acme/renamed'));
+  assert.deepEqual((await run({ operation: 'freshness' })).index.changedPaths, [manifest]);
+  assert.deepEqual(await users(at), ['apps/web/src/byAlias.ts']);
+  // The keys of a manifest are no declarations that anyone looks for by name.
+  assert.deepEqual((await run({ operation: 'search', text: 'dependencies' })).matches, []);
+  assert.deepEqual((await run({ operation: 'symbols', name: 'dependencies' })).nodes, []);
+});
+
 test('a walk crosses packages, barrels and several hops', async t => {
   const exports = { '.': './src/index.ts', './deep/thing-name': './src/deep/thingName.ts',
     ...Object.fromEntries(Array.from({ length: 900 }, (_, i) => [`./unused/${i}`, `./src/unused/${i}.ts`])) };
