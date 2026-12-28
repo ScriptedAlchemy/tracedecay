@@ -1811,7 +1811,14 @@ impl TypeScriptExtractor {
                     });
                 }
                 let callee = match child.kind() {
-                    "call_expression" => child.named_child(0).map(|callee| (callee, child)),
+                    "call_expression" => child.child_by_field_name("function").and_then(|callee| {
+                        if callee.kind() == "import" {
+                            imports::visit_dynamic_import(state, child);
+                            None
+                        } else {
+                            Some((callee, child))
+                        }
+                    }),
                     // `new Foo()` is a constructor call site of `Foo`. Omitting
                     // it left callers of a class empty while the disk still
                     // had `new` invocations. The name is the site, as for a call.

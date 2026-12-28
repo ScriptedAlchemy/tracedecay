@@ -519,6 +519,31 @@ fn binding_name(state: &mut ExtractionState<'_>, node: TsNode<'_>) -> Option<Str
     }
 }
 
+/// The literal proves a file dependency even when the promise is never awaited.
+pub(super) fn visit_dynamic_import(state: &mut ExtractionState<'_>, call: TsNode<'_>) {
+    let Some((TypeScriptModuleReferenceKind::DynamicImport, Some(argument))) =
+        module_call(state.source, call)
+    else {
+        return;
+    };
+    let Some(specifier) = import_literal_value(state, argument).filter(|value| !value.is_empty())
+    else {
+        return;
+    };
+    let Some(kind) = import_module_kind("typescript", &specifier) else {
+        return;
+    };
+    push_evidence(
+        state,
+        &specifier,
+        (None, None),
+        BindingShape::IMPORT,
+        ImportNamespaceV1::SideEffect,
+        kind,
+        call,
+    );
+}
+
 /// Only a declarator at module top level introduces a file-scope binding:
 /// `lexical_declaration`/`variable_declaration` directly under `program`
 /// (or under `export`). A `statement_block`, `internal_module`, or any

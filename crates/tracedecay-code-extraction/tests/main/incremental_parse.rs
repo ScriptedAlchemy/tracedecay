@@ -162,6 +162,42 @@ fn typescript_module_edits_invalidate_receiver_proof_in_unchanged_functions() {
 }
 
 #[test]
+fn dynamic_imports_keep_only_literal_module_paths_after_edits() {
+    let before = "export function load() { return import('./page'); }\n";
+    let (mut document, opened) = RetainedParseDocument::open(
+        typescript_identity("commit-a", "tree-a", RepositoryDirtyStateV1::Clean),
+        "typescript",
+        before,
+        ParseLimits::default(),
+    )
+    .unwrap();
+    let initial = document
+        .extract_canonical_artifact(&TypeScriptExtractor, &opened, None)
+        .unwrap();
+    let [row] = initial.artifact.imports.as_slice() else {
+        panic!("expected one module dependency");
+    };
+    assert_eq!(row.module_specifier, "./page");
+    assert_eq!(row.namespace, ImportNamespaceV1::SideEffect);
+    assert_eq!(
+        &before[row.span.start_byte as usize..row.span.end_byte as usize],
+        "import('./page')"
+    );
+    let after = "export function load() { router.import('./page'); return import(`./${page}`); }\n";
+    let report = document
+        .reparse(
+            typescript_identity("commit-b", "tree-b", RepositoryDirtyStateV1::Dirty),
+            after,
+        )
+        .unwrap();
+    assert_eq!(report.reuse, ParseReuse::Incremental);
+    let changed = document
+        .extract_canonical_artifact(&TypeScriptExtractor, &report, Some(&initial.artifact))
+        .unwrap();
+    assert!(changed.artifact.imports.is_empty());
+}
+
+#[test]
 fn typescript_alias_initializer_edits_replace_and_remove_receiver_proof() {
     let before = "import { Worker, Other } from './workers';\nfunction run(first: Worker, second: Other) { const local = first; const alias = local; alias.execute(); }\n";
     let (mut document, opened) = RetainedParseDocument::open(
