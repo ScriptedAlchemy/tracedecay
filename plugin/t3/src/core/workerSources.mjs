@@ -8,7 +8,7 @@ import { git } from './git.mjs';
 import { manifestsFor, usesOf } from './nameUses.mjs';
 import { codePath, maxSourceBytes, relativePath } from './path.ts';
 import { checkSources, digest, readSource, readSources, sourceHost, sourceSizes } from './sourceReader.mjs';
-import { findWords, openWords, wordParts } from './wordIndex.mjs';
+import { declarationFiles, findWords, openWords, wordParts } from './wordIndex.mjs';
 
 export { digest, readSource, sourceStamps } from './sourceReader.mjs';
 export const placeSuffix = path => (posix.extname(path).slice(1) || posix.basename(path)).toLowerCase();
@@ -262,7 +262,8 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   const include = placeExtensions ? name => name === path || placeExtensions.has(placeSuffix(name)) : source;
   // HEAD comes first, so a branch that changes during the listing shows up in the last check.
   const head = yield* readHead(root);
-  const { cached, others, note } = yield* listNames(root, [path, other]);
+  const listing = yield* listNames(root, [path, other]);
+  const { cached, others, note } = listing;
   const listed = new Set([...cached, ...others]);
   for (const [name, document] of editorDocuments ?? []) {
     if (document) listed.add(name);
@@ -290,8 +291,15 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   }
   const scan = (candidates, enough, phase) => parse =>
     discover(root, candidates, retained?.declarations, editorDocuments, parse, parse && unfinished, enough, phase, own);
-  const words = terms?.literals?.length && !visiblePaths && paths.size > sample.context.files
-    ? yield* completeWords(api, root, paths, editorDocuments, wordsBy) : undefined;
+  let words;
+  if (terms?.literals?.length && !visiblePaths && paths.size > sample.context.files) {
+    const name = terms.literals[0];
+    const candidates = wordsBy !== undefined && !path && !other && terms.literals.length === 1 && terms.identifiers.includes(name)
+      ? yield* declarationFiles(root, paths, name, trackedFiles(listing), editorDocuments,
+        Math.max(0, wordsBy - (yield* Clock.currentTimeMillis)))
+      : paths;
+    words = yield* completeWords(api, root, candidates, editorDocuments, wordsBy);
+  }
   const hints = words ? findFiles(words, terms, Boolean(placeExtensions)) : {};
   const tier = yield* readTiers(root, hints.mentions, [path, other], listed, words);
   const directory = path ? dirname(path).split('/') : [];
@@ -516,12 +524,15 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     leftOut: words?.leftOut.length, rustDeclarations: words?.rustDeclarations };
 });
 
+const trackedFiles = ({ cached, modules, links }) => new Set(cached).difference(modules).difference(links);
+
 // Every question proves its listing. One that still holds is the same object, so its names are sorted out once.
 const sorted = new WeakMap();
-function sortNames({ cached, others, note, modules, links }) {
+function sortNames(listing) {
+  const { cached, others, note } = listing;
   const plain = names => names.filter(name => logicalPath(name));
   const names = { note, cached: plain(cached), others: plain(others),
-    tracked: new Set(cached).difference(modules).difference(links),
+    tracked: trackedFiles(listing),
     // Git lists another repository in this folder as one name.
     nested: others.filter(name => name.endsWith('/')),
     odd: [...cached, ...others].filter(name => !name.endsWith('/') && !logicalPath(name)) };

@@ -147,6 +147,14 @@ const askHost = Effect.fnUntraced(function* ({ search, searched }, names, budget
   return !searched.failed;
 });
 
+/** Before a walk has a starting file, only files that can contain the exact name need indexing. */
+export const declarationFiles = Effect.fn('TraceDecay.declarationFiles')(function* (root, paths, name, tracked, documents, budget) {
+  const host = yield* sourceHost(root);
+  if (!host?.search || !(yield* askHost(host, [name], budget))) return paths;
+  const { found, unsearched } = host.searched, matches = found.get(name);
+  return [...paths].filter(path => matches.has(path) || unsearched.has(path) || !tracked.has(path) || documents?.has(path));
+});
+
 /** Asks for what every question about this declaration needs, while the checkout is still being listed. */
 export const searchAhead = Effect.fn('TraceDecay.searchAhead')(function* (root, { name, path }, budget) {
   const host = yield* sourceHost(root);

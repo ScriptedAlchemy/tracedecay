@@ -137,7 +137,7 @@ test('a cancelled question leaves its search, and the late reply reaches no othe
   assert.deepEqual([sent, value.found], [[1, 2], [new Set(['own.ts'])]]);
 });
 
-test('a worker finds every user of a declaration in its first answer and reads no unrelated file', async t => {
+test('a worker finds callers with or without a path without indexing the whole checkout', async t => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-hosted-search-')));
   t.onTestFinished(() => rm(scratch, { recursive: true, force: true }));
   const staged = await installStandalone(scratch), plugin = join(staged.root, 'plugin/t3'), workspaceRoot = join(scratch, 'repository');
@@ -147,17 +147,18 @@ test('a worker finds every user of a declaration in its first answer and reads n
   const put = (path: string, text: string) => writeFile(join(workspaceRoot, path), text);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: workspaceRoot, env });
   const user = "import { target } from './lib';\nexport const use = () => target();\n";
-  await Promise.all(Array.from({ length: 70 }, (_, i) => put(`pad${i}.ts`, `export const pad${i} = 1;\n`)));
+  const padding = 100;
+  await Promise.all(Array.from({ length: padding }, (_, i) => put(`pad${i}.ts`, `export const pad${i} = 1;\n`)));
   await Promise.all([put('lib.ts', 'export function target() {}\n'), put('clean.ts', user), put('edited.ts', '\n'), put('dropped.ts', user)]);
   git('init', '-q');
   git('add', '-A');
   await Promise.all([put('edited.ts', user), put('untracked.ts', user), put('dropped.ts', '\n')]);
 
-  const callers = async (offer: object) => {
+  const callers = async (offer: object, filePath: string | undefined) => {
     const child = spawn(process.execPath, [join(plugin, 'engine.mjs')], { cwd: scratch, env, stdio: ['pipe', 'pipe', 'inherit'] });
     const kinds = new Set<string>(), read = new Set<string>(), send = (frame: object) => child.stdin.write(JSON.stringify(frame) + '\n');
     send({ format: 1, project: { projectId: 'hosted-search', workspaceRoot } });
-    send({ id: 1, worktreePath: null, checkoutGit: 1, ...offer, input: { projectCode: { operation: 'callers', symbol: { name: 'target', filePath: 'lib.ts' } } } });
+    send({ id: 1, worktreePath: null, checkoutGit: 1, ...offer, input: { projectCode: { operation: 'callers', symbol: { name: 'target', filePath } } } });
     for await (const line of createInterface({ input: child.stdout })) {
       const frame = JSON.parse(line);
       if (!frame.read) {
@@ -173,10 +174,13 @@ test('a worker finds every user of a declaration in its first answer and reads n
     }
     throw new Error('The worker ended without an answer');
   };
-  const [searched, old] = await Promise.all([callers({ checkoutSearch: 1 }), callers({})]);
+  const [searched, old, bare] = await Promise.all([
+    callers({ checkoutSearch: 1 }, 'lib.ts'), callers({}, 'lib.ts'), callers({ checkoutSearch: 1 }, undefined),
+  ]);
   const users = ['clean.ts', 'edited.ts', 'lib.ts', 'untracked.ts'];
-  assert.deepEqual([searched.paths, old.paths], [users, users]);
+  assert.deepEqual([searched.paths, old.paths, bare.paths], [users, users, users]);
+  assert.ok([...bare.read].filter(path => path.startsWith('pad')).length < padding, 'bare name read every unrelated file');
   assert.deepEqual([searched.kinds.has('checkoutSearch'), old.kinds.has('checkoutSearch')], [true, false]);
   assert.deepEqual([...searched.read].filter(path => path.startsWith('pad')), []);
-  assert.equal([...old.read].filter(path => path.startsWith('pad')).length, 70);
+  assert.equal([...old.read].filter(path => path.startsWith('pad')).length, padding);
 });
