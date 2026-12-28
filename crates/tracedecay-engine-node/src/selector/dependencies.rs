@@ -7,26 +7,8 @@ use tracedecay_code_index::ImportNamespaceV1;
 
 use super::Render;
 use crate::declarations::Anchor;
-use crate::traversal::{Edge, Evidence, Graph, Node};
+use crate::traversal::{Evidence, Graph, ImportFact, Node};
 use crate::{Control, blood, facts, native_error};
-
-#[repr(C)]
-#[derive(Default)]
-struct ImportFact {
-    source: usize,
-    file: usize,
-    symbol: usize,
-    start: u64,
-    units: usize,
-    module_units: usize,
-    statement: bool,
-    public_binding: bool,
-    type_only: bool,
-    binding: bool,
-    module: bool,
-    forwards: bool,
-    show_module: bool,
-}
 
 #[repr(C)]
 struct Dependency {
@@ -37,15 +19,6 @@ struct Dependency {
 }
 
 unsafe extern "C" {
-    fn td_join_imports(
-        rows: *mut ImportFact,
-        len: usize,
-        anchors: *const Anchor,
-        symbols: usize,
-        modules: bool,
-        context: u64,
-        check: u64,
-    ) -> bool;
     fn td_dependency_order(
         seed: u64,
         rows: *const Dependency,
@@ -104,50 +77,7 @@ impl<'a> Render<'a> {
                 ..ImportFact::default()
             });
         }
-        let anchors = index.layout.anchor_slots();
-        // SAFETY: the mutable rows are disjoint from retained generation data.
-        let valid = blood::checked(unsafe {
-            td_join_imports(
-                rows.as_mut_ptr(),
-                rows.len(),
-                anchors.as_ptr(),
-                anchors.len(),
-                modules,
-                self.control as *const Control as u64,
-                blood::check_control as *const () as u64,
-            )
-        })?;
-        self.control.checkpoint()?;
-        if !valid {
-            return Err(native_error("invalid import projection"));
-        }
-        for (fact, row) in rows.into_iter().zip(imports) {
-            if fact.binding {
-                graph.insert(Edge {
-                    source: Node::File(fact.source - 1),
-                    target: Node::Symbol(fact.symbol - 1),
-                    evidence: Evidence::Import {
-                        start: row.span.start_byte,
-                        name: row.imported_name.as_deref(),
-                        module: false,
-                        forwards: fact.forwards,
-                    },
-                });
-            }
-            if fact.module {
-                graph.insert(Edge {
-                    source: Node::File(fact.source - 1),
-                    target: Node::File(fact.file - 1),
-                    evidence: Evidence::Import {
-                        start: fact.start,
-                        name: fact.show_module.then_some(row.module_specifier.as_str()),
-                        module: true,
-                        forwards: false,
-                    },
-                });
-            }
-        }
-        Ok(())
+        graph.join_imports(&mut rows, modules, self.control)
     }
 
     pub(super) fn dependency_order(

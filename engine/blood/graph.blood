@@ -1,7 +1,6 @@
 namespace engine
 
 extern service Graph {
-    @indirect priv fn keys(callback: u64, context: u64, mut keys: [u64]) -> u32;
     @indirect priv fn query(callback: u64, context: u64, base: u64, offsets: [u64], mut ids: [u64]) -> u32;
     @indirect priv fn check(callback: u64, context: u64) -> u32;
     @indirect priv fn order(callback: u64, context: u64, start: u64, end: u64) -> u32;
@@ -72,10 +71,10 @@ priv fn build_rows(count: u64, supply: (mut [u64]) -> u32, check: () -> u32) -> 
 }
 
 @export("td_graph_query")
-pub fn graph_query(pairs: [u64], selected: [u32], incoming: bool, extra: u64, context: u64, supply: u64, check: u64, query: u64) -> u32 {
+pub fn graph_query(pairs: [u64], selected: [u32], incoming: bool, imports: [ImportLink], context: u64, check: u64, query: u64) -> u32 {
     provide { std.Unsafe } {
         provide { Graph } {
-            let count = selected.len() + extra
+            let count = selected.len() + imports.len()
             let .Some(rows) = build_rows(count,
                 { mut keys =>
                     for i in 0..selected.len() {
@@ -84,8 +83,11 @@ pub fn graph_query(pairs: [u64], selected: [u32], incoming: bool, extra: u64, co
                         let slot = if incoming { pair >> 32 } else { pair & 0xffffffffu64 }
                         keys[i] = (slot - 1) << 1
                     }
-                    if extra == 0 { return 1 }
-                    Graph.keys(supply, context, mut keys[selected.len()..count])
+                    for i in 0..imports.len() {
+                        if i % 1024 == 0 && Graph.check(check, context) == 0 { return 0 }
+                        keys[selected.len() + i] = if incoming { imports[i].target } else { imports[i].source }
+                    }
+                    1
                 },
                 { => Graph.check(check, context) }) else { return 0 }
             Graph.query(query, context, rows.base, rows.offsets, mut rows.ids)

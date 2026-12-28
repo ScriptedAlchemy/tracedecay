@@ -8,6 +8,7 @@ extern service ProjectionMemory {
 @repr(C) @derive(Copy)
 pub struct GraphView {
     near: u64
+    reference: u64
     kind: u32
     incoming: bool
     anchored: bool
@@ -19,10 +20,15 @@ priv enum ProjectionError { InvalidView, InvalidEndpoint, Interrupted }
 // A near slot of zero means unrestricted. File impact can cross published
 // symbols without source sites, but project-code queries require both anchors.
 priv fn select_relations(view: GraphView, pairs: [u64], classes: [u8], anchors: [Anchor],
-                         check: () -> u32) -> Vec<u32> fails { ProjectionError } {
+                         mut membership: [u64], check: () -> u32) -> Vec<u32> fails { ProjectionError } {
     let mask = relations(view.kind)
     if mask == 0 || pairs.len() != classes.len() || pairs.len() > std.u32.MAX.to_u64() ||
-        view.near > anchors.len() { fail .InvalidView }
+        view.near > anchors.len() || membership.len() != 1 || view.reference > anchors.len() { fail .InvalidView }
+    // File membership is display evidence only. It never enters the walk.
+    membership[0] = 0
+    if view.reference != 0 && view.kind == 3 && view.incoming && view.anchored {
+        membership[0] = anchors[view.reference - 1].file_slot.to_u64()
+    }
     let ids = Vec.new<u32>()
     for i in 0..pairs.len() {
         if i % 1024 == 0 && check() == 0 { fail .Interrupted }
@@ -34,6 +40,7 @@ priv fn select_relations(view: GraphView, pairs: [u64], classes: [u8], anchors: 
         let start = if view.incoming { target } else { source }
         if view.near != 0 && view.near != start { continue }
         if view.anchored && (anchors[source - 1].file_slot == 0 || anchors[target - 1].file_slot == 0) { continue }
+        if classes[i] == 4 && target == view.reference { membership[0] = 0 }
         ids.push(i.to_u32())
     }
     move ids
@@ -42,10 +49,10 @@ priv fn select_relations(view: GraphView, pairs: [u64], classes: [u8], anchors: 
 @export("td_select_relations")
 pub fn project(view: [GraphView], pairs: [u64], classes: [u8], anchors: [Anchor],
                context: u64, check: u64, mut result: [u64]) -> u32 {
-    if view.len() != 1 || result.len() != 3 { return 0 }
+    if view.len() != 1 || result.len() != 4 { return 0 }
     provide { std.Unsafe } {
         provide { Graph, ProjectionMemory } {
-            let ids = select_relations(view[0], pairs, classes, anchors,
+            let ids = select_relations(view[0], pairs, classes, anchors, mut result[3..4],
                 { => Graph.check(check, context) }) catch {
                 ProjectionError.InvalidView => return 0,
                 ProjectionError.InvalidEndpoint => return 2,

@@ -852,7 +852,7 @@ impl<'a> Render<'a> {
             1 | 9 => (Direction::Incoming, Follow::Calls),
             5 => (Direction::Outgoing, Follow::Calls),
             2 => (Direction::Incoming, Follow::Dependencies),
-            3 => (Direction::Incoming, Follow::Everything),
+            3 => (Direction::Incoming, Follow::References(id)),
             _ => return Err(native_error("invalid Blood traversal mode")),
         };
         let mut graph = self.collect(direction, follow, (depth == 1).then_some(id))?;
@@ -862,20 +862,14 @@ impl<'a> Render<'a> {
         if mode == 9 {
             graph.with_rows(self.control, |rows| self.group(rows, id, false))?;
         } else {
-            let (walk, contained) = graph.with_rows(self.control, |rows| {
-                let walk = rows.walk(
+            let walk = graph.with_rows(self.control, |rows| {
+                rows.walk(
                     [Node::Symbol(id)],
                     depth,
                     VISIT_LIMIT,
                     Routes::None,
                     self.control,
-                )?;
-                let contained = follow == Follow::Everything
-                    && rows.at(Node::Symbol(id)).any(|edge| {
-                        matches!(graph.edge(edge).evidence, Evidence::Relation(row)
-                        if row.kind == RelationEdgeKindV1::Contains)
-                    });
-                Ok((walk, contained))
+                )
             })?;
             self.result.truncated |= walk.truncated;
             let edges = if follow == Follow::Dependencies {
@@ -886,26 +880,11 @@ impl<'a> Render<'a> {
             for edge in edges {
                 self.connect(&graph, edge)?;
             }
-            if follow == Follow::Everything && !contained {
-                self.membership(&mut graph, id)?;
+            if let Some(edge) = graph.membership() {
+                self.connect(&graph, edge)?;
             }
         }
         Ok(true)
-    }
-
-    // A top-level declaration has no containing symbol. Its file is the place
-    // that holds it.
-    fn membership(&mut self, graph: &mut Graph<'a>, id: usize) -> Result<()> {
-        let Some(anchor) = self.index.selectable(id) else {
-            return Ok(());
-        };
-        let edge = graph.insert(Edge {
-            source: Node::File(anchor.file()),
-            target: Node::Symbol(id),
-            evidence: Evidence::Membership,
-        });
-        self.connect(graph, edge)?;
-        Ok(())
     }
 
     fn group(&mut self, rows: &mut Rows<'_, 'a>, id: usize, direct: bool) -> Result<()> {

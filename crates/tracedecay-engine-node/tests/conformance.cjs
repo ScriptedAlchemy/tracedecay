@@ -1278,3 +1278,17 @@ test('impact follows module imports after bindings and excludes function-local u
   assert.deepEqual(imports(await select('impact')), [...bindings, ['file:d.ts', './c', 'module_resolved']]);
   assert.deepEqual(imports(await select('references')), bindings);
 });
+
+test('references show the file only when there is no enclosing declaration', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  await engine.index([{ path: 'a.ts', source: 'export class Container { method() {} }' }]);
+  for (const depth of [1, 3]) {
+    const references = name => engine.selectProjectCodeV1('references', 50, depth, 'a.ts', name);
+    const outer = await references('Container');
+    const inner = await references('method');
+    const parents = result => result.relations.map(row => [row.kind, row.authority, row.source]);
+    assert.deepEqual(parents(outer), [['contains', 'file_membership', 'file:a.ts']]);
+    assert.deepEqual(parents(inner), [['contains', 'syntax_exact', outer.symbols[0].id]]);
+  }
+});

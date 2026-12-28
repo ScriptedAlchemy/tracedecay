@@ -135,14 +135,21 @@ lends no confirmed roots to route selection.
   endpoint, and anchor availability. Blood stores a four-byte canonical ID
   per selected relation and builds row keys directly from generation slots.
   File impact may cross published symbols without anchors. Project queries
-  require both anchors.
+  require both anchors. During relation selection, an admitted containment
+  edge suppresses file membership for the requested declaration. Otherwise
+  Blood returns its anchored file for display after traversal. Membership
+  consumes no walk budget.
 - [Dependency projection](dependencies.blood) joins resolved bindings to
   anchors, deduplicates module statements, and orders direct uses before
   transitive module imports. A local use, type import, or re-export cannot
   alone propagate impact to a whole module. Rust supplies resolved paths,
-  statement spans, UTF-16 lengths, membership edges and temporary FFI rows.
+  statement spans, UTF-16 lengths and temporary FFI rows. Blood allocates
+  an exact-size table of selected import edges and builds adjacency keys
+  directly from it. Rust borrows names by import ordinal and calls the Blood
+  release function when the graph drops, including after cancellation.
   The 32-state import model varies anchor presence, binding length,
-  re-export, type and module flags for a repeated statement. It assumes
+  re-export, type and module flags for a repeated statement. It checks
+  edge keys, source ordinals and ordering before allocation. It assumes
   correct input from language resolution. Eight cases check propagation
   through one intermediate file.
 - [Graph construction and traversal](graph.blood) allocate compressed rows
@@ -195,7 +202,8 @@ with new input one file over the budget and at exactly eight MiB.
 
 The projection model checks 32 combinations of endpoint anchors, scope,
 direction and near restriction across three views. Its fixed rows include
-unpublished endpoints, an annotation and an observed call.
+unpublished endpoints, an annotation and an observed call. The same model
+checks when containment suppresses the file membership result.
 
 The binding model checks all 64 subsets of six reference sites against the
 production join, including two targets per site, unpublished occurrences and

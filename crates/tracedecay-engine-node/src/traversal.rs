@@ -33,15 +33,27 @@ unsafe extern "C" {
         result_len: usize,
     ) -> u32;
     fn td_release_projection(table: *mut u32);
+    fn td_join_imports(
+        rows: *mut ImportFact,
+        len: usize,
+        anchors: *const Anchor,
+        symbols: usize,
+        modules: bool,
+        context: u64,
+        check: u64,
+        result: *mut usize,
+        result_len: usize,
+    ) -> u32;
+    fn td_release_imports(table: *mut ImportLink);
     fn td_graph_query(
         pairs: *const u64,
         pairs_len: usize,
         selected: *const u32,
         selected_len: usize,
         incoming: bool,
-        extra: usize,
+        imports: *const ImportLink,
+        imports_len: usize,
         context: u64,
-        supply: u64,
         check: u64,
         query: u64,
     ) -> u32;
@@ -85,7 +97,7 @@ pub(crate) enum Direction {
 pub(crate) enum Follow {
     Calls,
     Dependencies,
-    Everything,
+    References(usize),
 }
 
 pub(crate) enum GraphScope {
@@ -96,6 +108,7 @@ pub(crate) enum GraphScope {
 #[repr(C)]
 struct GraphView {
     near: usize,
+    reference: usize,
     kind: u32,
     incoming: bool,
     anchored: bool,
@@ -123,6 +136,34 @@ pub(crate) struct Edge<'a> {
     pub evidence: Evidence<'a>,
 }
 
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct ImportFact {
+    pub(crate) source: usize,
+    pub(crate) file: usize,
+    pub(crate) symbol: usize,
+    pub(crate) start: u64,
+    pub(crate) units: usize,
+    pub(crate) module_units: usize,
+    pub(crate) statement: bool,
+    pub(crate) public_binding: bool,
+    pub(crate) type_only: bool,
+    pub(crate) binding: bool,
+    pub(crate) module: bool,
+    pub(crate) forwards: bool,
+    pub(crate) show_module: bool,
+}
+
+#[repr(C)]
+struct ImportLink {
+    source: u64,
+    target: u64,
+    ordinal: usize,
+    start: u64,
+    forwards: bool,
+    named: bool,
+}
+
 pub(crate) struct Graph<'a> {
     index: &'a GenerationIndex,
     direction: Direction,
@@ -130,7 +171,9 @@ pub(crate) struct Graph<'a> {
     selected: usize,
     count: usize,
     follow_imports: bool,
-    extra: Vec<Edge<'a>>,
+    imports: usize,
+    imports_len: usize,
+    membership: Option<Edge<'a>>,
 }
 
 // Blood owns both slices. Their borrow ends before the query callback returns.
@@ -149,13 +192,6 @@ struct Query<'g, 'a, F, T> {
 }
 
 impl Direction {
-    fn near(self, edge: Edge<'_>) -> Node {
-        match self {
-            Self::Incoming => edge.target,
-            Self::Outgoing => edge.source,
-        }
-    }
-
     fn far(self, edge: Edge<'_>) -> Node {
         match self {
             Self::Incoming => edge.source,
@@ -196,15 +232,19 @@ impl<'a> Graph<'a> {
         let (pairs, classes, anchors) = index.graph_inputs();
         let view = GraphView {
             near: near.map_or(0, |id| id + 1),
+            reference: match follow {
+                Follow::References(id) => id + 1,
+                _ => 0,
+            },
             kind: match follow {
                 Follow::Calls => 1,
                 Follow::Dependencies => 2,
-                Follow::Everything => 3,
+                Follow::References(_) => 3,
             },
             incoming: direction == Direction::Incoming,
             anchored: matches!(scope, GraphScope::Anchored),
         };
-        let mut result = [0; 3];
+        let mut result = [0; 4];
         // SAFETY: all inputs belong to the borrowed generation. Blood transfers
         // an immutable array of canonical relation IDs only on success.
         let status = blood::checked(unsafe {
@@ -231,7 +271,13 @@ impl<'a> Graph<'a> {
                 selected: result[0],
                 count: result[1],
                 follow_imports: result[2] == 1,
-                extra: Vec::new(),
+                imports: 0,
+                imports_len: 0,
+                membership: result[3].checked_sub(1).map(|file| Edge {
+                    source: Node::File(file),
+                    target: Node::Symbol(view.reference - 1),
+                    evidence: Evidence::Membership,
+                }),
             }),
             2 => Err(native_error("invalid generation relation endpoint")),
             3 => {
@@ -252,18 +298,89 @@ impl<'a> Graph<'a> {
     }
 
     fn len(&self) -> usize {
-        self.count + self.extra.len()
+        self.count + self.imports_len
     }
 
-    pub(crate) fn insert(&mut self, edge: Edge<'a>) -> usize {
-        let id = self.len();
-        self.extra.push(edge);
-        id
+    pub(crate) fn join_imports(
+        &mut self,
+        rows: &mut [ImportFact],
+        modules: bool,
+        control: &Control,
+    ) -> Result<()> {
+        if self.imports != 0 {
+            return Err(native_error("duplicate import projection"));
+        }
+        let (_, _, anchors) = self.index.graph_inputs();
+        let mut result = [0; 2];
+        // SAFETY: rows and result are exclusive. The graph adopts the table
+        // before checking cancellation so that unwinding always releases it.
+        let status = blood::checked(unsafe {
+            td_join_imports(
+                rows.as_mut_ptr(),
+                rows.len(),
+                anchors.as_ptr(),
+                anchors.len(),
+                modules,
+                control as *const Control as u64,
+                blood::check_control as *const () as u64,
+                result.as_mut_ptr(),
+                result.len(),
+            )
+        })?;
+        if status == 1 {
+            self.imports = result[0];
+            self.imports_len = result[1];
+        }
+        control.checkpoint()?;
+        match status {
+            1 => Ok(()),
+            2 => Err(native_error("cannot allocate import projection")),
+            _ => Err(native_error("invalid import projection")),
+        }
+    }
+
+    fn imports(&self) -> &[ImportLink] {
+        if self.imports_len == 0 {
+            return &[];
+        }
+        // SAFETY: Blood initialized the full table and releases it only on Drop.
+        unsafe { slice::from_raw_parts(self.imports as *const ImportLink, self.imports_len) }
+    }
+
+    // Membership follows all walk evidence and never consumes a visit.
+    pub(crate) fn membership(&self) -> Option<usize> {
+        self.membership.map(|_| self.len())
     }
 
     pub(crate) fn edge(&self, id: usize) -> Edge<'a> {
+        if id == self.len()
+            && let Some(edge) = self.membership
+        {
+            return edge;
+        }
         if id >= self.count {
-            return self.extra[id - self.count];
+            let link = &self.imports()[id - self.count];
+            let row = &self.index.sealed.imports()[link.ordinal];
+            let target = Node::from_key(link.target);
+            let module = matches!(target, Node::File(_));
+            return Edge {
+                source: Node::from_key(link.source),
+                target,
+                evidence: Evidence::Import {
+                    start: if module {
+                        link.start
+                    } else {
+                        row.span.start_byte
+                    },
+                    name: if module {
+                        link.named.then_some(row.module_specifier.as_str())
+                    } else {
+                        row.imported_name.as_deref()
+                    },
+                    module,
+                    forwards: link.forwards,
+                },
+            };
         }
         let ordinal = self.selected()[id] as usize;
         let pair = self.pairs[ordinal];
@@ -297,9 +414,9 @@ impl<'a> Graph<'a> {
                 self.selected().as_ptr(),
                 self.count,
                 self.direction == Direction::Incoming,
-                self.extra.len(),
+                self.imports().as_ptr(),
+                self.imports_len,
                 std::ptr::from_mut(&mut query) as u64,
-                supply_keys::<F, T> as *const () as u64,
                 check_build::<F, T> as *const () as u64,
                 run_query::<F, T> as *const () as u64,
             )
@@ -317,6 +434,10 @@ impl<'a> Graph<'a> {
 
 impl Drop for Graph<'_> {
     fn drop(&mut self) {
+        if self.imports != 0 {
+            // SAFETY: all row and evidence borrows end before graph destruction.
+            unsafe { td_release_imports(self.imports as *mut ImportLink) }
+        }
         if self.selected != 0 {
             // SAFETY: the query and all walks ended before the graph is dropped.
             unsafe { td_release_projection(self.selected as *mut u32) }
@@ -481,24 +602,6 @@ unsafe extern "C" fn check_build<F, T>(context: u64) -> u32 {
     // SAFETY: with_rows keeps the matching query alive through construction.
     let query = unsafe { &mut *(context as *mut Query<'_, '_, F, T>) };
     u32::from(query.checkpoint.check())
-}
-
-unsafe extern "C" fn supply_keys<F, T>(context: u64, keys: *mut u64, len: usize) -> u32 {
-    // SAFETY: Blood lends its initialized key buffer exclusively for this call.
-    let query = unsafe { &mut *(context as *mut Query<'_, '_, F, T>) };
-    if keys.is_null() || len != query.graph.extra.len() {
-        return 0;
-    }
-    let keys = unsafe { slice::from_raw_parts_mut(keys, len) };
-    for (block, edges) in keys.chunks_mut(1024).zip(query.graph.extra.chunks(1024)) {
-        if !query.checkpoint.check() {
-            return 0;
-        }
-        for (key, &edge) in block.iter_mut().zip(edges) {
-            *key = query.graph.direction.near(edge).key();
-        }
-    }
-    1
 }
 
 unsafe extern "C" fn run_query<'a, F, T>(

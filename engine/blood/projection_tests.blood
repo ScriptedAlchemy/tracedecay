@@ -32,12 +32,16 @@ priv fn correct_projection(state: u64) -> bool {
     let classes = [relation_class(1, 1), relation_class(2, 4), relation_class(3, 2),
                    relation_class(1, 3), relation_class(4, 1), 1u8, 1u8]
     for kind in 1..4 {
-        let view = GraphView { near: if restricted { 1 } else { 0 }, kind: kind.to_u32(), incoming, anchored }
-        let ids = select_relations(view, pairs, classes, anchors, { => 1u32 }) catch {
+        let view = GraphView { reference: if restricted { 1 } else { 2 }, near: if restricted { 1 } else { 0 }, kind: kind.to_u32(), incoming, anchored }
+        let membership = [99u64]
+        let ids = select_relations(view, pairs, classes, anchors, mut membership, { => 1u32 }) catch {
             ProjectionError.InvalidEndpoint => return false,
             ProjectionError.InvalidView => return false,
             ProjectionError.Interrupted => return false,
         }
+        let visible = kind == 3 && incoming && anchored && present(state, if restricted { 0 } else { 1 })
+        let parent = !restricted && present(state, 0)
+        if membership[0] != (if visible && !parent { 1u64 } else { 0 }) { return false }
         let expected = Vec.new<u32>()
         if eligible && (!restricted || !incoming) { expected.push(0) }
         if eligible && (!restricted || incoming) && kind >= 2 { expected.push(1) }
@@ -97,7 +101,15 @@ impl verify.Model<u64, u64> for ImportChoices {
         let valid = join_imports(mut rows, anchors, present(state, 4), { => 1u32 })
         let binding = present(state, 0) && !present(state, 1)
         let module = present(state, 0) && present(state, 4)
-        if !valid || rows[0].binding != binding || rows[1].binding != binding ||
+        let expected = (if binding { 2u64 } else { 0 }) + (if module { 1u64 } else { 0 })
+        let written = import_links(rows, { i, link =>
+            if link.source != 1 { return false }
+            if module && i == (if binding { 1u64 } else { 0 }) {
+                return link.target == 3 && link.ordinal == 0 && !link.named && !link.forwards
+            }
+            link.target == 0 && link.named && link.ordinal == (if i == 0 { 0u64 } else { 1 })
+        }, { => 1u32 })
+        if written != .Some(expected) || !valid || rows[0].binding != binding || rows[1].binding != binding ||
             rows[0].module != module || rows[1].module || rows[0].show_module ||
             rows[0].forwards != (present(state, 2) || present(state, 3)) {
             broken.push(verify.FailureId.invariant("imports", .Custom("binding or module mismatch")))
