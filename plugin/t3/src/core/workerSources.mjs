@@ -484,8 +484,10 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
       .slice(0, Math.max(0, Math.min(sample.relevant.files - files.length, sample.opens - opens)));
     for (let at = 0; at < wanted.length && size < sample.relevant.bytes; at += 32) {
       const budget = sample.relevant.bytes - size;
-      const reads = yield* readSources(root, wanted.slice(at, at + 32).map(path => ({ path, budget, cached: cachedSource(path) })));
-      for (const { _tag, success: file } of reads.values()) {
+      const batch = wanted.slice(at, at + 32);
+      const reads = yield* readSources(root, batch.map(path => ({ path, budget, cached: cachedSource(path) })));
+      // Reads finish in any order. Which files fit must not depend on it.
+      for (const { _tag, success: file } of batch.map(path => reads.get(path))) {
         if (_tag === 'Failure') failed++;
         if (!file || size + file.size > sample.relevant.bytes) continue;
         size += file.size;
