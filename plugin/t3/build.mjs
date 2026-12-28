@@ -131,7 +131,7 @@ verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]));
     resources.push({
       localId, kind, path: name, size: bytes.length, sha256: sha256(bytes),
       platforms: [target.platform], architectures: [target.architecture], maxInputBytes: 65536, maxFrameBytes: 65536,
-      ...(kind === "node-worker" && { protocol: "query-v2" }),
+      ...(kind === "node-worker" && { protocol: "query-v3" }),
       ...(kind === "data" && { gzip: { size: binary.length, sha256: binarySha256 } }),
     });
   }

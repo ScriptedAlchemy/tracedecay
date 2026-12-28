@@ -10,7 +10,8 @@ import { afterAll, test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import { listHinted, listNames } from '../../src/core/checkoutListing.mjs';
-import { HostFiles, hostReader } from '../../src/core/hostFiles.mjs';
+import { readSources, checkSources, digest } from '../../src/core/sourceReader.mjs';
+import { HostFiles, HostSources, hostReader } from '../../src/core/hostFiles.mjs';
 
 type Query = { cursor?: string; since?: string };
 type Page = { state: string; [field: string]: unknown };
@@ -272,4 +273,43 @@ test('reads go out one at a time, and none after the reply', async () => {
   })));
   reader.receive({ id: 7, read: page('c') });
   assert.equal(await Effect.runPromise(HostFiles), undefined);
+});
+
+test('a hosted batch exposes exact bytes only after a valid terminal frame and refuses withdrawn access', async () => {
+  const root = '/test-checkout';
+  const bytes = Buffer.from([0xef, 0xbb, 0xbf, 0xff, 0x00, 0x42]);
+  const version = '1'.repeat(64);
+  let calls = 0;
+  let mode = 'read';
+  const reader = hostReader((frame: { id: number; read: { checkoutBytes: { files: { path: string; version?: string }[] } } }) =>
+    Effect.sync(() => {
+      calls++;
+      const { id, read: { checkoutBytes: query } } = frame;
+      const receive = (checkoutBytes: object) => reader.receive({ id, read: { checkoutBytes } });
+      if (mode === 'withdrawn') {
+        receive({ state: 'denied' });
+        return;
+      }
+      if (mode === 'read') {
+        receive({ data: bytes.subarray(0, 2).toString('base64') });
+        receive({ data: bytes.subarray(2).toString('base64') });
+      }
+      receive({ state: 'ready', results: query.files.map(file => mode === 'read'
+        ? { state: 'read', version, sha256: digest(bytes), size: bytes.length }
+        : { state: 'unchanged', version: file.version, size: bytes.length }) });
+    }));
+  await Effect.runPromise(reader.during(1, root, Effect.gen(function* () {
+    assert.ok(yield* HostSources);
+    const result = yield* readSources(root, [{ path: 'file.ts' }], { raw: true });
+    const file = result.get('file.ts')?.success;
+    assert.ok(file);
+    assert.deepEqual(file.source, bytes);
+    assert.equal(file.sha, digest(bytes));
+    mode = 'validate';
+    assert.equal(yield* checkSources(root, [file]), true);
+    mode = 'withdrawn';
+    const denied = yield* Effect.result(checkSources(root, [file]));
+    assert.equal(denied._tag, 'Failure');
+    assert.equal(calls, 3);
+  })));
 });

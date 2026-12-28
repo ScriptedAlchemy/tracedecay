@@ -387,7 +387,7 @@ impl CodeEngine {
     /// holds the text of the indexed files, and `others` names the other files
     /// below `root` that can hold a followed name.
     #[napi(
-        ts_args_type = "operation: string, depth: number, sources: Array<{ path: string; source: string }>, root: string, others: Array<string>, path?: string, name?: string, filter?: { line?: number; ranges?: Array<{ start: number; end: number }>; to?: { path?: string; name: string; line?: number } }"
+        ts_args_type = "operation: string, depth: number, sources: Array<{ path: string; source: string }>, root: string, others: Array<string>, path?: string, name?: string, filter?: { line?: number; ranges?: Array<{ start: number; end: number }>; to?: { path?: string; name: string; line?: number } }, hosted?: Array<CheckoutSource>"
     )]
     #[allow(clippy::too_many_arguments)]
     pub fn account(
@@ -400,6 +400,7 @@ impl CodeEngine {
         path: Option<JsString<'_>>,
         name: Option<JsString<'_>>,
         filter: Option<Object<'_>>,
+        hosted: Option<Vec<words::CheckoutSource>>,
     ) -> Result<AsyncTask<AccountJob>> {
         let query = project_query(operation, 1, depth, path, name, filter)?;
         Ok(AsyncTask::new(AccountJob {
@@ -411,6 +412,7 @@ impl CodeEngine {
                 .collect(),
             root,
             others,
+            hosted,
         }))
     }
 
@@ -814,6 +816,7 @@ pub struct AccountJob {
     sources: Vec<(String, String)>,
     root: String,
     others: Vec<String>,
+    hosted: Option<Vec<words::CheckoutSource>>,
 }
 
 impl Task for AccountJob {
@@ -823,7 +826,14 @@ impl Task for AccountJob {
     fn compute(&mut self) -> Result<Self::Output> {
         self.job.read(|generation, control| {
             let sources = std::mem::take(&mut self.sources);
-            generation.account(&self.query, sources, &self.root, &self.others, control)
+            generation.account(
+                &self.query,
+                sources,
+                &self.root,
+                &self.others,
+                self.hosted.as_deref(),
+                control,
+            )
         })
     }
 

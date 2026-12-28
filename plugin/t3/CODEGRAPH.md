@@ -171,9 +171,14 @@ files and `git rm --cached`. T3 picks the checkout, so a worker cannot ask for
 another one, and a submodule has no index of its own. If T3's index is not ready
 either, the answer is a timeout that can be retried.
 
-The plugin declares the worker protocol `query-v2` for these reads. A T3 host without
-them refuses the release, so there is no fallback for one. The Bramblewick survey does
-not use `listNames` and still has Git list the checkout.
+The Bramblewick survey still has Git list the checkout. The plugin declares
+`query-v3` for T3's file index and its authorized checkout byte reads. The host
+schedules byte reads in batches of up to 32 paths and 1 MiB, with a shared limit of
+64 MiB per invocation. It returns exact bytes, a SHA-256 digest and a version that
+the worker can validate without receiving the bytes again. The worker uses the
+same reader for capture, verification, word discovery and working-file evidence.
+A refused or changed file stays unavailable. Older T3 hosts refuse the release.
+Standalone readers keep the local source reader.
 
 When T3 cancels a query, it sends `{"id":<request id>,"cancel":true}`. The
 worker interrupts the matching read and stops its Git subprocess before

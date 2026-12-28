@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { test, type TestContext } from '@rstest/core';
+import * as Deferred from 'effect/Deferred';
+import * as Fiber from 'effect/Fiber';
 import * as Effect from 'effect/Effect';
 import { queryResultBytes } from '../../src/core/queryFrame.ts';
+import { engineResourceDirectory, stageFixtureAddon } from '../engineResources.mjs';
 import { installedHostCode, symbol } from '../hostCodeFixture.mjs';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 
@@ -113,9 +117,9 @@ test.skipIf(!store || !process.env.T3_ROOT)('installed reads of three checkouts 
     assert.equal(value.checkoutPath, checkout.directory, label);
     assert.equal(value.index.headCommit, head, label);
     widest = Math.max(widest, Buffer.byteLength(JSON.stringify(value)));
-    const opened = rows.filter(row => row.kind === 'open' && row.path.startsWith(scratch) && row.path.endsWith('.ts'));
-    // One checkout's read never touches another checkout's sources.
-    assert.ok(opened.every(row => row.path.startsWith(checkout.directory + '/')), label);
+    const opened = rows.filter(row => ['open', 'lstat', 'stat'].includes(row.kind) &&
+      row.path.startsWith(scratch) && row.path.endsWith('.ts'));
+    assert.deepEqual(opened, [], label);
     const jobs = rows.filter(row => row.kind === 'index');
     const [indexed] = rows.filter(row => row.kind === 'indexed');
     samples.push({ label, ms, opens: opened.length, indexMs: indexed?.ms, rss: indexed?.rss,
@@ -139,7 +143,7 @@ test.skipIf(!store || !process.env.T3_ROOT)('installed reads of three checkouts 
     assert.ok(job);
     assert.equal(job.changed.length, fileCount, label);
     assert.equal(job.retained, 0, label);
-    assert.equal(opens, 2 * fileCount, label);
+    assert.equal(opens, 0, label);
     // The least recently used engine closes before its replacement indexes.
     assert.deepEqual(engineRows.map(row => [row.kind, row.engine]),
       [...(evicts ? [['close', evicts.engine]] : []), ['index', job.engine]], label);
@@ -154,14 +158,14 @@ test.skipIf(!store || !process.env.T3_ROOT)('installed reads of three checkouts 
     assert.deepEqual(engineRows.map(row => [row.kind, row.engine]), [['index', checkout.engine]], label);
     assert.deepEqual(jobs[0]?.changed, [path], label);
     assert.equal(jobs[0]?.retained, fileCount - 1, label);
-    assert.equal(opens, fileCount + 1, label);
+    assert.equal(opens, 0, label);
     yield* checkAnswer(checkout, value, expected);
     return value;
   });
   const reuse = (label: string, checkout: Checkout, generation: number, input: object) => Effect.gen(function* () {
     const { value, opens, engineRows } = yield* read(label, checkout, input);
     assert.deepEqual(engineRows, [], label);
-    assert.equal(opens, fileCount, label);
+    assert.equal(opens, 0, label);
     assert.equal(value.index.generation, generation, label);
     return value;
   });
@@ -254,4 +258,111 @@ test.skipIf(!store || !process.env.T3_ROOT)('installed reads of three checkouts 
   const rss = samples.flatMap(row => row.rss ? [round(row.rss / 1024 / 1024)] : []);
   console.log('reader timings ' + JSON.stringify({ label: 'worker', largestReplyBytes: widest,
     rssMiB: { first: rss[0], last: rss.at(-1), max: Math.max(...rss) } }));
+});
+
+type Batch = {
+  files: readonly { path: string; version?: string }[];
+  maxBytes: number;
+  validateOnly?: true;
+};
+type CheckoutRead = (root: string, input: Batch) => Effect.Effect<readonly { state: string; bytes?: Uint8Array }[]>;
+
+test.skipIf(!store || !process.env.T3_ROOT)('installed checkout batches preserve bytes and reuse the standalone generation', {
+  timeout: 45_000,
+}, async t => {
+  const events = await observeWorker(t);
+  const batches: { query: Batch; sent: number }[] = [];
+  let hold: Deferred.Deferred<void> | undefined;
+  let crossed: Deferred.Deferred<void> | undefined;
+  const observe = (read: CheckoutRead): CheckoutRead => (root, query) => Effect.gen(function* () {
+    assert.ok(query.files.length <= 32 && query.maxBytes <= 1024 * 1024);
+    if (query.validateOnly && hold && crossed) {
+      yield* Deferred.succeed(crossed, undefined);
+      yield* Deferred.await(hold);
+    }
+    const rows = yield* read(root, query);
+    batches.push({ query, sent: rows.reduce((size, row) => size + (row.bytes?.byteLength ?? 0), 0) });
+    return rows;
+  });
+  const { host, workspaceRoot, scratch, query, git } = await installedHostCode(t, undefined, observe);
+  const bom = Buffer.from('\ufeffexport function greet() { return "a"; }\n');
+  const edited = Buffer.from('\ufeffexport function greet() { return "b"; }\n');
+  const nonText = Buffer.from([0x65, 0, 0xff, 0xc0]);
+  await writeFile(join(workspaceRoot, definitionPath), bom);
+  await writeFile(join(workspaceRoot, 'src/nontext.ts'), nonText);
+  for (let i = 0; i < 49; i++)
+    await writeFile(join(workspaceRoot, `src/data${i}.ts`), `export const datum${i} = ${i};\n`);
+  git(workspaceRoot, 'add', '.');
+  git(workspaceRoot, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'batch');
+  const resources = engineResourceDirectory();
+  assert.ok(resources);
+  const addon = join(scratch, 'standalone.node');
+  await stageFixtureAddon(resources, addon);
+  const { createReader } = await import(pathToFileURL(join(resources, 'engine.mjs')).href);
+  const standalone = createReader({ projectId: 'standalone', workspaceRoot }, addon);
+  t.onTestFinished(() => standalone.close());
+  await standalone.ready;
+
+  const input = { operation: 'symbols', filePath: definitionPath };
+  const pair = Effect.fnUntraced(function* (bytes: Buffer) {
+    const actual: ProjectCodeAnswer = yield* query(input);
+    const expected: ProjectCodeAnswer = yield* Effect.promise(() => standalone.query(null, { projectCode: input }));
+    assert.deepEqual(actual.coverage, expected.coverage);
+    assert.deepEqual(actual.sourceDigests, expected.sourceDigests);
+    assert.deepEqual(actual.nodes.map(({ name, path }) => ({ name, path })),
+      expected.nodes.map(({ name, path }) => ({ name, path })));
+    assert.ok(actual.coverage.filesFailed, 'Invalid UTF-8 is partial coverage in both readers');
+    assert.deepEqual(actual.sourceDigests.find(row => row.path === definitionPath),
+      { path: definitionPath, digest: digest(bytes), verified: true });
+    return { actual, expected };
+  });
+  await host.run(Effect.gen(function* () {
+    const cold = yield* pair(bom);
+    assert.ok(batches.filter(batch => !batch.query.validateOnly && batch.query.files.length > 1).length >= 2);
+    assert.ok(batches.some(batch => batch.query.files.some(file => file.path === 'src/nontext.ts')));
+    assert.ok(batches.length <= 12, 'Cold reads are bounded by batches, not paths');
+
+    batches.length = 0;
+    const warm = yield* pair(bom);
+    assert.equal(warm.actual.index.generation, cold.actual.index.generation);
+    assert.equal(warm.expected.index.generation, cold.expected.index.generation);
+    assert.ok(batches.some(batch => batch.query.files.some(file => file.version)));
+    assert.ok(batches.reduce((sum, batch) => sum + batch.sent, 0) <= nonText.length);
+    assert.ok(batches.length <= 12);
+
+    yield* Effect.promise(() => writeFile(join(workspaceRoot, definitionPath), edited));
+    hold = yield* Deferred.make();
+    crossed = yield* Deferred.make();
+    const pending = yield* Effect.forkChild(query(input));
+    yield* Deferred.await(crossed);
+    yield* Fiber.interrupt(pending);
+    hold = undefined;
+    crossed = undefined;
+    const indexes = () => Effect.promise(async () => (await events()).filter(row => row.kind === 'index'));
+    assert.equal((yield* indexes()).length, 1, 'Cancellation during validation cannot promote a generation');
+
+    const release = hold = yield* Deferred.make<void>();
+    crossed = yield* Deferred.make();
+    const revoked = yield* Effect.forkChild(Effect.result(query(input)));
+    yield* Deferred.await(crossed);
+    const metadata = join(workspaceRoot, '.git'), withheld = join(scratch, 'withheld-git');
+    yield* Effect.promise(() => rename(metadata, withheld));
+    const withheldReply = yield* Effect.gen(function* () {
+      yield* Deferred.succeed(release, undefined);
+      return yield* Fiber.join(revoked);
+    }).pipe(Effect.ensuring(Effect.promise(() => rename(withheld, metadata))));
+    hold = undefined;
+    crossed = undefined;
+    assert.equal(withheldReply._tag, 'Failure', 'T3 withdraws checkout authorization during the verification batch');
+    assert.equal((yield* indexes()).length, 1, 'Loss of access cannot promote a generation');
+
+    batches.length = 0;
+    const changed = yield* pair(edited);
+    assert.ok(changed.actual.index.generation > warm.actual.index.generation);
+    assert.ok(changed.expected.index.generation > warm.expected.index.generation);
+    assert.deepEqual((yield* Effect.promise(events)).filter(row => row.kind === 'index').at(-1)?.changed, [definitionPath]);
+    assert.ok(batches.length <= 12);
+  }));
+  assert.deepEqual((await events()).filter(row =>
+    ['open', 'stat', 'lstat'].includes(row.kind) && row.path.startsWith(workspaceRoot) && row.path.endsWith('.ts')), []);
 });

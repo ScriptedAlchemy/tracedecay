@@ -193,8 +193,8 @@ node plugin/t3/distribution.mjs install "$T3_ROOT" "$OUT/installed" "$PIN" "$SOU
 
 ### The T3 that a release needs
 
-TraceDecay needs a T3 that shares its file index with plugins. The engine declares
-the worker protocol `query-v2` for it. A T3 without that protocol refuses the whole
+TraceDecay needs a T3 that shares its file index and bounded checkout byte reader
+with plugins. The engine declares the worker protocol `query-v3` for both. A T3 without that protocol refuses the whole
 manifest, whether it comes through `plugins feature enable`, the companion catalog or
 the `install` command above. There is no build or fallback for such a host, and no
 command rewrites a manifest to fit one. Update T3 first, or keep the
@@ -290,7 +290,7 @@ and the addon header against the target. It then starts the shipped `engine.mjs`
 with a temporary home and no global Git configuration. POSIX runs use
 `PATH=/usr/bin:/bin`. Windows uses the Git executable's directory from the
 runner's PATH. The smoke submits symbol and search queries to two
-synthetic Git repositories concurrently over `query-v2`. The workers
+synthetic Git repositories concurrently over `query-v3`. The workers
 share a read-only stage and use separate homes. The receipt records the
 inventory, descriptor, companion pin, runtime versions and both verified source
 digests. In the checkout fixture, an impact query for `total` must also find

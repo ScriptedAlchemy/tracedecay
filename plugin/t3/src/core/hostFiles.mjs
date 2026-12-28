@@ -5,9 +5,10 @@
 // They are never proof. On macOS the watcher reports no event for `.git/info/exclude`, a
 // force-added file or `git rm --cached`, comes late for others, and does not say when it stops.
 //
-// This needs the `query-v2` reads of our T3 fork. Keep it when either side is brought
+// This needs the `query-v3` reads of our T3 fork. Keep it when either side is brought
 // in line with upstream T3. It can go once upstream gives workers a file index of its
 // own. The standalone server and CLI have no host, so they keep the listing by Git.
+import { createHash } from 'node:crypto';
 import * as Context from 'effect/Context';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
@@ -87,35 +88,82 @@ export const hostNames = Effect.fn('TraceDecay.hostNames')(function* (host) {
   }
 }, Effect.timeoutOrElse({ duration: patienceMs, orElse: () => Effect.fail(slow()) }));
 
-/**
- * Sends the reads of one request at a time and hands each its page.
- * @param {(frame: any) => Effect.Effect<void, any>} write
- */
+/** The byte reader for one authorized invocation. */
+export const HostSources = Context.Reference('TraceDecay.HostSources', { defaultValue: () => undefined });
+export const hostReadRefused = () => Object.assign(new Error('T3 refused the checkout read'), { code: 'EACCES', hostRead: true });
+
+/** Keep all host read kinds on the same serialized request channel. */
 export function hostReader(write) {
   let waiting;
   let ended = false;
-  const deliver = page => { if (waiting) Deferred.doneUnsafe(waiting.page, Effect.succeed(page)); };
   return {
-    /** Takes a line that T3 sent in answer to a read. One for an earlier request came too late. */
-    receive: ({ id, read }) => { if (waiting?.id === id) deliver(read); },
-    /** T3 sends no more pages. */
-    end: () => { ended = true; deliver({ state: 'unavailable' }); },
-    /**
-     * Lets `use` read the index of `root` until it returns. T3 refuses a read after the reply.
-     * @type {(id: number, root: string, use: Effect.Effect<any, any>) => Effect.Effect<any, any>}
-     */
+    receive: ({ id, read }) => {
+      if (waiting?.id === id) waiting.receive(read);
+    },
+    end: () => { ended = true; waiting?.end(); },
     during: (id, root, use) => Effect.scoped(Effect.gen(function* () {
       const scope = yield* Effect.scope, turn = Semaphore.makeUnsafe(1);
-      const exchange = query => turn.withPermits(1)(Effect.suspend(() => {
-        if (ended) return Effect.succeed({ state: 'unavailable' });
-        const page = Deferred.makeUnsafe();
-        waiting = { id, page };
-        return write({ id, read: { checkoutFiles: query } }).pipe(Effect.andThen(Deferred.await(page)),
+      let reads = 1024;
+      const exchange = (kind, query, collect) => turn.withPermits(1)(Effect.suspend(() => {
+        if (ended || reads-- <= 0) return Effect.fail(hostReadRefused());
+        const reply = Deferred.makeUnsafe();
+        waiting = {
+          id,
+          end: () => Deferred.doneUnsafe(reply, Effect.fail(hostReadRefused())),
+          receive: read => {
+            try {
+              const value = collect(read);
+              if (value !== undefined) Deferred.doneUnsafe(reply, Effect.succeed(value));
+            } catch (error) {
+              Deferred.doneUnsafe(reply, Effect.fail(error));
+            }
+          },
+        };
+        return write({ id, read: { [kind]: query } }).pipe(Effect.andThen(Deferred.await(reply)),
           Effect.ensuring(Effect.sync(() => { waiting = undefined; })));
       }));
-      // T3 answers a read whose caller was cancelled too, and the next one has to wait for that.
-      const read = query => Effect.flatMap(Effect.forkIn(exchange(query), scope), Fiber.join);
-      return yield* Effect.provideService(use, HostFiles, { root, read });
+      // Let an abandoned read drain before another kind sends a request.
+      const read = (kind, query, collect) => Effect.flatMap(Effect.forkIn(exchange(kind, query, collect), scope), Fiber.join);
+      const index = query => read('checkoutFiles', query, page => page).pipe(
+        Effect.orElseSucceed(() => ({ state: 'unavailable' })));
+      let byteBudget = 64 * 1024 * 1024;
+      const bytes = query => {
+        query = { ...query, maxBytes: Math.min(query.maxBytes, byteBudget) };
+        const chunks = [];
+        let size = 0;
+        return read('checkoutBytes', query, read => {
+          const frame = read.checkoutBytes;
+          if (!frame || frame.state === 'denied') throw hostReadRefused();
+          if (typeof frame.data === 'string') {
+            const chunk = Buffer.from(frame.data, 'base64');
+            if (chunk.toString('base64') !== frame.data || !chunk.length || (size += chunk.length) > query.maxBytes)
+              throw hostReadRefused();
+            chunks.push(chunk);
+            return undefined;
+          }
+          if (frame.state !== 'ready' || frame.results?.length !== query.files.length) throw hostReadRefused();
+          const bytes = Buffer.concat(chunks, size);
+          let offset = 0;
+          const results = frame.results.map((result, at) => {
+            const { state, size, version, sha256, reason } = result;
+            const sized = Number.isSafeInteger(size) && size >= 0;
+            if (state === 'unchanged' && sized && size <= 1024 * 1024 && version && version === query.files[at].version)
+              return result;
+            if (state === 'oversized' && sized && (reason === 'file' || reason === 'budget')) return result;
+            if (['missing', 'denied', 'changed', 'unavailable'].includes(state)) return result;
+            if (state !== 'read' || query.validateOnly || !sized || offset + size > bytes.length ||
+                !/^[a-f0-9]{64}$/.test(version)) throw hostReadRefused();
+            const part = bytes.subarray(offset, offset += size);
+            if (createHash('sha256').update(part).digest('hex') !== sha256) throw hostReadRefused();
+            return { ...result, bytes: part };
+          });
+          if (offset !== size) throw hostReadRefused();
+          byteBudget -= size;
+          return results;
+        });
+      };
+      return yield* use.pipe(Effect.provideService(HostFiles, { root, read: index }),
+        Effect.provideService(HostSources, { root, read: bytes }));
     })),
   };
 }

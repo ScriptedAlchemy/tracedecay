@@ -56,8 +56,9 @@ T3 grant.
 | Stop native work | Effect owns the decision to cancel. Interrupting a read calls `cancel()`, waits for the job to settle, then closes the engine. Rust owns the checkpoints inside a job, its 30-second work budget and the rule that a cancelled build never replaces the sealed generation. Only the running job can stop its own parser safely. | [Addon conformance](../../crates/tracedecay-engine-node/tests/conformance.cjs) cancels indexing and discovery. [Portable cancellation](test/release/portableCancellation.test.ts) interrupts T3 and the CLI while Git lists the checkout, before native work starts, then queries both again. |
 | Score project-memory candidates | [Decision search](src/decisionSearch.ts) selects candidates in Effect and sends batches of up to 32 to `rankBatch`. The addon computes MAP-C scores off the event loop and opens no store. | [Addon conformance](../../crates/tracedecay-engine-node/tests/conformance.cjs) checks the score components, bounded admission, cancellation and event-loop progress during a full batch. |
 
-The hosted addon builds without Rust live-source discovery and scanning. The
-reader uses Git and the filesystem to discover and verify saved source. Project
+The hosted addon receives saved source bytes through T3's checkout reader.
+Git supplies listings and stored objects. For standalone reads, the reader
+opens working files directly. Project
 code search scores symbol names in JavaScript. Search, file dependencies and
 unused-code hints still send facts to JavaScript, which ranks or lists them
 without following edges. World maps also read facts for display.

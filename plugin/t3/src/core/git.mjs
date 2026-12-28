@@ -96,12 +96,12 @@ export function gitLines(stdout) {
 }
 
 // Set `requireUtf8` when stdout names a path. Decoding other bytes would name a different one.
-export const git = (cwd, args, { patterns, timeoutMs = 5000, maxBuffer = maxOutputBytes, requireUtf8 } = {}) => Effect.suspend(() => {
+export const git = (cwd, args, { patterns, bytes, timeoutMs = 5000, maxBuffer = maxOutputBytes, requireUtf8 } = {}) => Effect.suspend(() => {
   const env = {
     ...(windows && { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }),
     GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: windows ? 'NUL' : '/dev/null',
   };
-  const input = patterns === undefined ? undefined : patterns.join('\n') + '\n';
+  const input = patterns === undefined ? bytes : patterns.join('\n') + '\n';
   return Effect.try(() => findGit()).pipe(
     Effect.flatMap(executable => captureProcess(executable, ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
       cwd, env, input, timeoutMs, maxBuffer, requireUtf8,

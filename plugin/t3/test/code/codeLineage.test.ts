@@ -307,7 +307,7 @@ async function lineageHost(t: TestContext, projectId: string) {
   const compressed = gzipSync(native, { level: 1 });
   const resources: Resource[] = [];
   const staged: [localId: string, kind: string, path: string, contents: string | Buffer, options: object][] = [
-    ['engine', 'node-worker', 'engine.mjs', engine, { protocol: 'query-v2' }],
+    ['engine', 'node-worker', 'engine.mjs', engine, { protocol: 'query-v3' }],
     ['addon', 'data', 'engine.node.gz', compressed, { gzip: { size: native.length, sha256: digest(native) } }],
   ];
   for (const [localId, kind, path, contents, options] of staged) {

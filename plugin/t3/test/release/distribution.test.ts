@@ -10,7 +10,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
 import { boundedFile, buildSnapshot, companionManifest, companionName, hostTarget, installDistribution, mergeDistributions,
-  nativeTarget, pinnedVariants, publish, releaseSnapshot, requireFileIndex, selectVariant, stagingPrefix, supportedTarget, targetKey as keyForTarget } from '../../distribution.mjs';
+  nativeTarget, pinnedVariants, publish, releaseSnapshot, requireCheckoutReads, selectVariant, stagingPrefix, supportedTarget, targetKey as keyForTarget } from '../../distribution.mjs';
 import { packageRelease as packRelease } from '../../package.mjs';
 import { identity } from '../../src/schema.ts';
 import { elf, machO, pe, syntheticBuild } from '../syntheticTargets.mjs';
@@ -171,34 +171,34 @@ test('companion inspection checks SDK versions without activating the release', 
   await assert.rejects(inspect({ effectVersion: '9.5.4' }), /different version of T3 Code \(Effect\)/);
 });
 
-test('a T3 host that does not share its file index refuses the release, which is never rewritten for it', async t => {
-  // T3 before the file index knew one protocol.
-  assert.throws(() => requireFileIndex(Schema.optionalKey(Schema.Literal('query-v1'))), /query-v2.*Update T3 first/);
-  requireFileIndex();
+test('a T3 host without checkout byte reads refuses the release', async t => {
+  // The prior host protocol shared the file index alone.
+  assert.throws(() => requireCheckoutReads(Schema.optionalKey(Schema.Literal('query-v2'))), /query-v3.*Update T3 first/);
+  requireCheckoutReads();
   const directory = await mkdtemp(join(tmpdir(), 'td-companion-host-'));
   t.onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const { napi: _, ...host } = hostTarget();
   const shared: Pick<Resource, 'size' | 'platforms' | 'architectures' | 'maxInputBytes' | 'maxFrameBytes'> = { size: 1,
-    platforms: [host.platform as 'linux'], architectures: [host.architecture as 'x64'], maxInputBytes: 1, maxFrameBytes: 1 };
+    platforms: [host.platform as 'linux'], architectures: [host.architecture as 'x64'], maxInputBytes: 65536, maxFrameBytes: 65536 };
   const read = async (protocol: string) => {
     const release = traceDecayRelease('http://127.0.0.1:1/unavailable/mf-manifest.json', '/unavailable/mf-manifest.json', [
-      { ...shared, localId: 'engine', kind: 'node-worker', path: 'engine.mjs', sha256: '1'.repeat(64), protocol: protocol as 'query-v2' },
+      { ...shared, localId: 'engine', kind: 'node-worker', path: 'engine.mjs', sha256: '1'.repeat(64), protocol: protocol as 'query-v3' },
       { ...shared, localId: 'addon', kind: 'data', path: 'engine.node.gz', sha256: '0'.repeat(64), gzip: { size: 1, sha256: '2'.repeat(64) } }]);
     const bytes = canonicalArtifactJson(companionManifest([{ ...host, minNapi: 8, release, inventorySha256: 'a'.repeat(64) }]));
     await writeFile(join(directory, companionName), bytes);
     return { release, variants: await pinnedVariants({ directory, pin: sha256(bytes) }) };
   };
-  const { release, variants } = await read('query-v2');
+  const { release, variants } = await read('query-v3');
   assert.deepEqual(variants[0]?.release, release);
-  await assert.rejects(read('query-v1'), /query-v2/);
-  await assert.rejects(read('query-v3'), /query-v2/);
+  await assert.rejects(read('query-v1'), /query-v3/);
+  await assert.rejects(read('query-v2'), /query-v3/);
 });
 
 test('a companion holds one release with distinct, explicit targets', () => {
   const resource = (platform: 'linux' | 'darwin' | 'win32', architecture: 'x64' | 'arm64'): [MutableResource, MutableResource] => [{ localId: 'engine', kind: 'node-worker', path: 'engine.mjs',
-    protocol: 'query-v2', size: 1, sha256: '1'.repeat(64), platforms: [platform], architectures: [architecture],
-    maxInputBytes: 1, maxFrameBytes: 1 }, { localId: 'addon', kind: 'data', path: 'engine.node.gz', size: 1,
-    sha256: '0'.repeat(64), platforms: [platform], architectures: [architecture], maxInputBytes: 1, maxFrameBytes: 1,
+    protocol: 'query-v3', size: 1, sha256: '1'.repeat(64), platforms: [platform], architectures: [architecture],
+    maxInputBytes: 65536, maxFrameBytes: 65536 }, { localId: 'addon', kind: 'data', path: 'engine.node.gz', size: 1,
+    sha256: '0'.repeat(64), platforms: [platform], architectures: [architecture], maxInputBytes: 65536, maxFrameBytes: 65536,
     gzip: { size: 1, sha256: '2'.repeat(64) } }];
   const variant = (platform: 'linux' | 'darwin' | 'win32', architecture: 'x64' | 'arm64', libc?: string, release: unknown = traceDecayRelease('n', 'w', resource(platform, architecture))) =>
     ({ platform, architecture, libc, minNapi: 8, release, inventorySha256: 'a'.repeat(64) });
@@ -402,7 +402,7 @@ test.skipIf(!t3 || !realResources.length)('the package carries a pinned server-o
       await changed((_, variant) => { variant.release.tools[0].title = 'Changed'; }, /different releases/);
       await changed((_, variant) => { variant.libc = 'musl'; }, /companion target/);
       await changed((_, variant) => { variant.minNapi = 7; }, /Node-API/);
-      await changed((_, variant) => { variant.release.projectWorkers[0].resources[0].protocol = 'other'; }, /query-v2/);
+      await changed((_, variant) => { variant.release.projectWorkers[0].resources[0].protocol = 'other'; }, /query-v3/);
       const helper = join(other, 'plugin-artifacts/installed', otherDigest, 'files/resources', resourceDirectory, 'engine.mjs');
       await rm(helper);
       await writeFile(helper, 'throw new Error("unexpected execution");', { mode: 0o444 });

@@ -5,7 +5,7 @@ import * as Effect from 'effect/Effect';
 import { git } from './git.mjs';
 import { diffLines, hunksOf } from './lineDiff.ts';
 import { maxSourceBytes } from './path.ts';
-import { digest, readSource } from './workerSources.mjs';
+import { digest, readSource, sourceHost } from './sourceReader.mjs';
 
 const changeRowBytes = 36_000;
 const maxDeclarations = 64;
@@ -271,7 +271,14 @@ export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (
     .split('\0').includes(path);
   const headEntry = yield* entryAt(root, head, path);
   if (!listed && !headEntry) return null;
-  const stat = yield* Effect.promise(() => lstat(join(root, path)).catch(error => ({ missing: error.code === 'ENOENT' || error.code === 'ENOTDIR' })));
+  const hosted = yield* sourceHost(root);
+  const observed = hosted ? yield* Effect.result(readSource(root, path, { raw: true })) : undefined;
+  if (observed?.failure?.hostRead) return stale;
+  const stat = hosted ? observed.success ? { size: observed.success.size, isFile: () => true } :
+    observed.failure?.code === 'ENOENT' ? { missing: true } :
+    observed.failure?.code === 'EFBIG' ? { size: observed.failure.size, isFile: () => true } : null
+    : yield* Effect.promise(() => lstat(join(root, path)).catch(error => ({ missing: error.code === 'ENOENT' || error.code === 'ENOTDIR' })));
+  if (!stat) return stale;
   if (!listed && !stat.missing) return null;
   // Git stores another form of a filtered file. Running the filter would run the checkout's own command.
   const attribute = (yield* git(root, ['check-attr', '-z', 'filter', '--', path])).split('\0')[2];
@@ -282,7 +289,7 @@ export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (
     const regular = !!stat.isFile?.();
     let raw;
     if (regular && stat.size <= maxSourceBytes) {
-      file = yield* readSource(root, path, { raw: true }).pipe(Effect.orElseSucceed(() => null));
+      file = hosted ? observed.success : yield* readSource(root, path, { raw: true }).pipe(Effect.orElseSucceed(() => null));
       if (!file) return stale;
       raw = blobId(file.source, head);
     }
@@ -291,7 +298,11 @@ export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (
       if (!target) return stale;
       working = { path, blob: blobId(target, head), size: 0, regular };
     } else {
-      const blob = yield* storedBlob(root, path, entries, raw, filtered && attribute).pipe(Effect.orElseSucceed(() => undefined));
+      const blob = hosted
+        ? filtered || !file ? null
+          : raw === entries.find(row => row.stage === '0')?.blob ? raw
+            : (yield* git(root, ['hash-object', '--path=' + path, '--stdin'], { bytes: file.source })).trim()
+        : yield* storedBlob(root, path, entries, raw, filtered && attribute).pipe(Effect.orElseSucceed(() => undefined));
       if (blob === undefined) return stale;
       working = { path, blob, size: regular ? stat.size : 0, regular, ...(file && { digest: file.sha }) };
       if (file) workingBytes = filtered ? file.source : storedText(file.source, blob, head);
@@ -329,7 +340,9 @@ export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (
   // Large files have no content identity here, so their size and time stand in only to notice an edit.
   const revision = digest(JSON.stringify([path, head, side(before), side(after), facts,
     file?.stamp ?? (stat.missing ? null : [stat.size, stat.mtimeMs])]));
-  if (request.known === revision) return { ...address, state: 'unchanged', revision };
+  const checkedFiles = file ? [file] : hosted && stat.missing ? [{ path, missing: true }] : [];
+  if (request.known === revision) return !hosted || (yield* confirm(checkedFiles))
+    ? { ...address, state: 'unchanged', revision } : stale;
   if (request.revision !== undefined && request.revision !== revision) return stale;
 
   const beforeBytes = yield* blobBytes(root, before, head);
@@ -337,7 +350,7 @@ export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (
   else if (!after) afterBytes = Buffer.alloc(0);
   const plain = { rows: [], total: 0, hunks: 0, offset: 0, next: null, added: null, removed: null,
     declarations: null, declarationsOmitted: 0, outside: null, endings: false };
-  const finish = body => Effect.map(confirm(file ? [file] : []), still => still
+  const finish = body => Effect.map(confirm(checkedFiles), still => still
     ? { ...address, state: 'change', revision, before: side(before), after: side(after), ...facts, ...body } : stale);
   if ([before, after].some(entry => entry && !entry.regular)) return yield* finish({ ...plain, shape: 'special' });
   if (filtered && comparison === 'working') return yield* finish({ ...plain, shape: 'filtered' });
