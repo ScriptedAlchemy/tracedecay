@@ -43,8 +43,10 @@ export async function standalone(t, { root, repo, env, phase, time, automation: 
       options.TD_INGESTION_SAMPLE = join(root, 'profile-' + profiles.length);
       profiles.push({ name: args.find(arg => arg.startsWith('--') && arg !== '--history'), file: options.TD_INGESTION_SAMPLE });
     }
+    // Hosts stop a hook after five seconds. A crash probe ends only at its own COMMIT, or with the test.
     const child = spawn(cli, args, {
-      cwd: repo, env: options, signal: t.signal, timeout: args.includes('--hook') ? 5000 : undefined,
+      cwd: repo, env: options, signal: t.signal,
+      timeout: args.includes('--hook') && !extra.TD_CRASH_AT ? 5000 : undefined,
     });
     children.add(child);
     child.stderr.setEncoding('utf8');
