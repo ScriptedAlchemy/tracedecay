@@ -73,7 +73,7 @@ export function DecisionSearchResult({ scope, resultKey, actions }: {
     <h3>{hit.path} · revision {hit.revision}</h3>
     <p style={{ whiteSpace: 'pre-wrap' }}>{hit.note}</p>
     <p>Source unverified. Check the file in the workspace before relying on this decision.</p>
-    {actions?.openSource && selected && <button type="button" disabled={opening}
+    {actions?.openSource && selected && <button type="button" aria-disabled={opening}
       onClick={() => void openCitation(hit, selected.signal)}>Open cited file</button>}
     {notice && <p role="status">{notice}</p>}
   </section>;

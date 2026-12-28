@@ -3,6 +3,7 @@ import { test } from '@rstest/core';
 import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import type { FeatureClient, FeatureReadScope } from '@t3tools/plugin-api/feature-client';
 import { identity } from '../../src/schema.ts';
+import { FileAccessError } from '../../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { bindWorldReaders } from '../../src/worldReaders.ts';
 
 const project = { type: 'project', environmentId: 'environment', projectId: 'project' } as const;
@@ -85,6 +86,17 @@ test('world readers preserve host failures and typed stale results', async () =>
   }, thread);
   assert.deepEqual(await stale.readGraph(graphQuery, signal), staleGraph);
   assert.deepEqual(await stale.readPlaces(placeQuery, signal), stalePlaces);
+});
+
+test('only a file access refusal is reported as one', async () => {
+  const signal = new AbortController().signal;
+  const failed = (pluginError: object) => ({ ok: false, code: 'plugin-error', retryable: false, pluginError });
+  const read = (result: object) => readers({ invoke: async () => result }, project).readMap(mapQuery, signal).catch((error: unknown) => error);
+  for (const result of [failed({ state: 'forbidden' }), { ok: false, code: 'forbidden', retryable: false }])
+    assert.ok(await read(result) instanceof FileAccessError);
+  for (const result of [failed(new FeatureProjectStorageError({ reason: 'unavailable' })),
+    failed({ state: 'unavailable', cause: 'internal', retryable: false }), { ok: false, code: 'unavailable', retryable: false }])
+    assert.ok(!(await read(result) instanceof FileAccessError));
 });
 
 test('aborted reads cannot deliver late evidence after another thread opens with the same client', async () => {
