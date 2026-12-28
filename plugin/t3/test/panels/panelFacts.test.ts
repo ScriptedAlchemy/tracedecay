@@ -255,6 +255,8 @@ test.skipIf(!process.env.T3_ROOT)('emitted panel adds, finds, edits and forgets 
     assert.equal(await editor.count(), 0);
     await page.getByText('Project memory', { exact: true }).click();
     await results.waitFor({ state: 'detached' });
+    // React can remove the panel before it runs the subscription effect's cleanup.
+    await page.waitForFunction(() => [...window.memory.watches.values()].every(watch => watch.signal?.aborted));
     assert.deepEqual(await page.evaluate(() => [...window.memory.watches.values()].map(watch => watch.signal?.aborted)), [true, true]);
     assert.deepEqual(errors, []);
   }, 60000);
