@@ -97,14 +97,48 @@ in the same directory. A heavy xyOps run refuses to start without that file.
 Create a manually triggered Shell Script event in the General category. Use
 `pr-event.sh` as its source with `MODE=<check>` set immediately after the
 shebang. Declare the `ref` and `merge` text fields with defaults `master` and
-an empty string. Target the `linux` group with `fewest_jobs`. The script
-requires the `ubuntu-main` hostname. Keep log annotation off. The terrain check attaches
+an empty string. Target the `linux` group. The script requires the
+`ubuntu-main` hostname. Keep log annotation off. The terrain check attaches
 its captures and report to the job.
 
-Set a queue limit of 20 with a one-hour wait and a time limit for each event.
-Plugin validation, hermetic evaluation, Bramblewick terrain, and the Blender
-round trip use weight one. The Bazel compatibility build and installed SDK
-conformance use weight two and the shared capacity key `ubuntu-heavy`.
+## Schedule Linux jobs by load
+
+The conductor chooses an eligible server using `monitor:cpu_usage`. Keep
+the existing targets for each event. Only ubuntu-main runs Linux CI.
+Set Max Jobs on that server to 16 weighted slots. Give Linux CI events
+independent queues with Max Jobs 16, Max Queue 50 and six hours of queue
+wait. Keep each job's execution timeout. Leave the shared capacity key
+empty so a large build cannot block an unrelated job that fits.
+
+Create a Linux monitor plugin named `ci_headroom` using `/bin/sh`, text
+output and [ci-headroom.sh](ci-headroom.sh). Create a bytes monitor with
+the same ID and source `commands.ci_headroom`. Check that it reports a
+value before installing the target expressions. It measures how much
+more memory the worker can use before systemd starts throttling it.
+The worker has its own memory budget even when the host has free RAM.
+
+| Event | Weight | CPU below | Available host GiB | Worker headroom GiB |
+| --- | ---: | ---: | ---: | ---: |
+| `t3forklinux` | 6 | 70% | 56 | 48 |
+| `tdlinuxci`, `t3linux` | 4 | 70% | 36 | 28 |
+| `tdsdkconformance`, `tdupstreamcompat` | 1 | 70% | 18 | 10 |
+| `t3nativebundles` | 1 | 85% | 16 | 8 |
+| Plugin, hermetic, terrain and Blender | 1 | 85% | 12 | 4 |
+| `fleetrun` | 1 | 85% | 8 | 8 on Linux |
+
+Use the following target expression for `tdlinuxci` and `t3linux`.
+Substitute the CPU and memory thresholds above for the other events.
+Memory values in the expression are bytes.
+
+```js
+info.monitors.cpu_usage < 70 && info.memory.available >= 38654705664 && info.monitors.load_avg < info.cpu.cores && info.monitors.ci_headroom >= 30064771072
+```
+
+For `fleetrun`, use `(info.platform != 'linux' || info.monitors.ci_headroom >= 8589934592)`
+as the last condition. The client supplies its own concurrency and queue limits.
+For the events in the first four rows, set the start rate to one per event
+per minute. This spreads starts across monitor samples. Already running jobs
+keep their allocations when load rises.
 
 ## Route TraceDecay Linux CI
 
@@ -112,10 +146,8 @@ Provision `tdlinuxci` as a manually triggered Shell Script event targeting
 ubuntu-main. Use `ci-event.sh` verbatim and declare six text fields in the
 event's user-defined fields. xyOps exports the bridge's arguments only for
 declared fields. Leave `ref`, `merge`, and `base_sha` empty by default. Set
-`head_ref` to `master` and `draft` and `benchmarks` to `false`. Use the shared
-`ubuntu-heavy` cap of
-three concurrent jobs with weight two. At the worker's weighted limit of ten,
-that leaves four slots for small checks and interactive fleet requests.
+`head_ref` to `master` and `draft` and `benchmarks` to `false`. Use the Linux scheduling
+settings above.
 Core jobs share a Bazel server within a checkout and read from the NativeLink
 action cache. The master job also uploads compiled outputs. Set
 `benchmarks=true` on a manual event to exercise the engine benchmark inputs.
@@ -160,10 +192,10 @@ fleet --on K3XJYYYX7H -- sh -c 'pnpm build && pnpm test'
 | `--clean` | Use an empty workspace |
 | `--allow-secrets` | Send new files that look like secrets |
 
-**Machines.** `any` tries ubuntu-main, then K3XJYYYX7H, then the MacBook Pro. `mac`
-tries K3XJYYYX7H, then the MacBook Pro, which also runs CI jobs. A machine that is
-offline, full or under heavy load is skipped, and the job waits up to an hour if none is
-free. At most 8 fleet jobs run and 50 wait. K3XJYYYX7H takes no CI jobs. It must not start
+**Machines.** `any` can use ubuntu-main, K3XJYYYX7H or the MacBook Pro.
+`mac` selects between the two Macs. xyOps picks the eligible worker with
+the lowest measured CPU usage. When all are busy or offline the request
+can wait up to an hour. At most 8 fleet jobs run and 50 wait. K3XJYYYX7H takes no CI jobs. It must not start
 headless browsers, so Playwright and Puppeteer find none there. Use `--on linux`
 for browser tests. Windows and the Mac Studio take no fleet jobs.
 
@@ -224,6 +256,6 @@ and the event's script depend on each other, so update both together:
    `fleetrun`, a manual Shell Script event with log timestamps off.
 
 The event targets K3XJYYYX7H, the Linux builders group and the MacBook Pro, with
-the algorithm `prefer_first_natural`. Its limits match those in `fleet`. The worker
+the algorithm `monitor:cpu_usage` and the load and memory checks above. Its limits match those in `fleet`. The worker
 script also refuses Macs that it does not know. Run the tests with
 `python3 .github/tools/xyops/test-fleet.py`.
