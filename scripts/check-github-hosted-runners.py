@@ -48,14 +48,18 @@ OWNER_MAC = (
     "github.event.pull_request.head.repo.full_name == github.repository)) && "
     "'tracedecay-m1-pro'"
 )
-# release-please.yml starts the remotes of a new tag as github-actions[bot].
-# Only this repository's workflows can start a run as that user.
+# release-please.yml starts the remotes of a new tag as github-actions[bot], and
+# the standalone release of that tag on master. Only this repository's workflows
+# can start a run as that user.
 RELEASE_TAG_MAC = (
     "github.repository == 'ScriptedAlchemy/tracedecay' && "
     "github.actor_id == '41898282' && "
     "github.event_name == 'workflow_dispatch' && "
     "startsWith(github.ref, 'refs/tags/v') && "
     "'tracedecay-m1-pro'"
+)
+RELEASE_BUILD_MAC = RELEASE_TAG_MAC.replace(
+    "startsWith(github.ref, 'refs/tags/v')", "github.ref == 'refs/heads/master'"
 )
 
 # Validate the entire selector. Neither a caller nor a release manifest can
@@ -72,7 +76,11 @@ MAC_JOBS = {
         "matrix.target == 'darwin-arm64' && " + OWNER_MAC + " || fromJSON(matrix.runner)",
     ),
     **{
-        (workflow, "build"): ("matrix.name == 'aarch64-macos' && " + OWNER_MAC + " || matrix.runner",)
+        (workflow, "build"): (
+            "matrix.name == 'aarch64-macos' && " + OWNER_MAC + " || matrix.runner",
+            "matrix.name == 'aarch64-macos' && " + RELEASE_BUILD_MAC
+            + " || matrix.name == 'aarch64-macos' && " + OWNER_MAC + " || matrix.runner",
+        )
         for workflow in RELEASE_WORKFLOWS
     },
 }
