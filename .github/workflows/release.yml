@@ -163,8 +163,16 @@ jobs:
       BAZEL_LINKOPTS: ${{ matrix.name == 'aarch64-linux' && '-fuse-ld=bfd' || '' }}
     needs: validate-release
     if: needs.validate-release.outputs.build_required == 'true'
+    # release-please.yml starts this as github-actions[bot] (41898282). GitHub drops a
+    # job when it has no hosted Mac for 15 minutes. The owner's Mac keeps it queued.
     runs-on: >-
       ${{ matrix.name == 'aarch64-macos' &&
+      github.repository == 'ScriptedAlchemy/tracedecay' &&
+      github.actor_id == '41898282' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/master' &&
+      'tracedecay-m1-pro' ||
+      matrix.name == 'aarch64-macos' &&
       github.repository == 'ScriptedAlchemy/tracedecay' &&
       github.actor_id == github.repository_owner_id &&
       (github.event_name == 'workflow_dispatch' ||
