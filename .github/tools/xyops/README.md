@@ -72,9 +72,9 @@ mobile job. The launcher uses an empty environment and an isolated job home.
 The job script comes from T3 Code's main branch, independently of the
 commit selected for testing.
 
-`tdmac` runs the native-engine and packaged-T3 canary. Start it by hand until
-the installed launcher accepts pull request commits and the bridge has its row.
-Use the same MacBook target, fields and Shell Script with `set -- tdmac`. Set
+`tdmac` runs the native-engine and packaged-T3 canary for the owner's pull
+requests that change the paths in `td-remote-t3-bazel.yml`. Use the same MacBook
+target, fields and Shell Script with `set -- tdmac`. Set
 the job limit to one with the shared capacity key `macbookproheavy`, queue
 depth 50, six hours of queue wait, and three hours of execution time. Keep
 the GitHub release and publication paths available for their artifacts.
