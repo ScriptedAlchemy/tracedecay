@@ -4,6 +4,10 @@ import type { Resident } from './residents.ts';
 import { observedTravel } from './travel.ts';
 import { warningsByPlot, worldMap } from './worldmap.ts';
 
+/** Whether two answers describe the same bytes. A generation is the fingerprint of the sources it read. */
+export const sameReading = (a: RepositoryGraph | undefined, b: RepositoryGraph | undefined) => a === b ||
+  (!!a?.generation && a.generation === b?.generation && a.checkoutId === b.checkoutId && a.head === b.head);
+
 export function useWorldMap(
   scope: string, address: string, value: RepositorySurvey | undefined,
   entries: readonly RepositoryEntry[], people: readonly Resident[], readGraph: ProjectWork['readGraph'],
