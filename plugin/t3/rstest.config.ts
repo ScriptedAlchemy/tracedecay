@@ -26,7 +26,8 @@ export default defineConfig({
   include: ['test/*/*.test.ts'],
   reporters: ['default', {
     onTestRunEnd({ summary: { tests } }) {
-      if (process.env.TD_TEST_CASE && (tests.total !== 1 || tests.passed !== 1)) {
+      // A failed test already fails the run. A second error here would bury its message.
+      if (process.env.TD_TEST_CASE && !tests.failed && (tests.total !== 1 || tests.passed !== 1)) {
         throw new Error('Expected one passing test in the isolated host process.');
       }
       if (process.env.CI && (tests.total === 0 || tests.skipped || tests.todo)) {

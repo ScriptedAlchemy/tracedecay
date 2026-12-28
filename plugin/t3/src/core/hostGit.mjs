@@ -6,6 +6,10 @@ import { queryFailure } from './queryFailure.ts';
 // host, while standalone runs without the service.
 export const HostGit = Context.Reference('TraceDecay.HostGit', { defaultValue: () => undefined });
 
+/** T3 has no Git evidence for a submodule. The worker reads one itself, but only
+ * when T3 bound this request to the checkout that records the submodule. */
+export const submoduleHost = (host, base) => host?.read && host.root === base ? { ...host, submodule: true } : host;
+
 const refused = queryFailure('internal');
 const stale = queryFailure('stale');
 const snapshotQuery = { version: 1, kind: 'snapshot' };

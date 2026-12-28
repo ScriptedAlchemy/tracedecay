@@ -25,9 +25,11 @@ from pathlib import Path
 
 ROOT = Path.home() / ".cache" / "xyops-fleet"
 WORKSPACES = ROOT / "workspaces"
-WORKSPACE_CACHE_SIZE = 12
+WORKSPACE_CACHE_SIZE = 2 if sys.platform == "darwin" else 12  # One can take 13 GB, and the Macs are small.
 MAX_AGE = 7 * 86400
 MIN_FREE = 20 * 2**30
+# Evict well before MIN_FREE. xyOps sends no job to a Mac below that, so no job could clean it up.
+TRIM_BELOW = 80 * 2**30
 MAX_PACK = 256 * 2**20
 MAX_KNOWN = 15000  # The list of known objects must fit in a 1 MiB log tail.
 KEPT_SNAPSHOTS = 20
@@ -36,6 +38,7 @@ MACBOOK_IP = "100.92.175.123"
 # On a Mac with this account, jobs run as it and cannot read the owner's keys and logins.
 JOB_ACCOUNT = "xyops-ci"
 SWITCH_ACCOUNT = "/usr/local/libexec/xyops-mac-fleet"
+ADMIT = "/usr/local/bin/ci-admit"  # ci-admit.py, on ubuntu-main only
 SETUP_FILE = ".fleet-setup"
 JS_SETUPS = {
     "pnpm-lock.yaml": "pnpm install --frozen-lockfile",
@@ -146,63 +149,102 @@ def discard(path):
         shutil.rmtree(path)
 
 
-def low_space():
-    return shutil.disk_usage(WORKSPACES).free < MIN_FREE
+def low_space(minimum):
+    return shutil.disk_usage(WORKSPACES).free < minimum
+
+
+def package_store():
+    """Return the pnpm store that all workspaces share, so an install links files instead of writing them.
+
+    A new store each week bounds its size. The last one stays for jobs that began before the change.
+    """
+    stores = ROOT / "pnpm-stores"
+    current = stores / time.strftime("%G-%V")
+    current.mkdir(parents=True, exist_ok=True)
+    for old in sorted(stores.iterdir())[:-2]:
+        with contextlib.suppress(OSError):  # Another job may have moved it.
+            old.rename(ROOT / "retired" / f"store-{old.name}")
+    return current
+
+
+def by_age():
+    return sorted(WORKSPACES.iterdir(), key=lambda p: p.stat().st_mtime)
+
+
+def retire(keep, spare=None):
+    """Move idle workspaces out of the cache, oldest first. The caller holds workspace.lock."""
+    retired = ROOT / "retired"
+    retired.mkdir(exist_ok=True)
+    slots = by_age()
+    remaining = len(slots)
+    for old in slots:
+        expired = time.time() - old.stat().st_mtime > MAX_AGE
+        if old == spare or not (expired or low_space(TRIM_BELOW) or remaining > keep):
+            continue
+        idle = lock(old / "lock", wait=False)
+        if idle:
+            # WSL1 cannot rename a directory with an open lease file.
+            # The global lock still prevents anyone acquiring this slot.
+            idle.close()
+            # It also refuses while a stopped job's process has a file open.
+            # Leave that workspace for a later run. This job does not need it.
+            with contextlib.suppress(OSError):
+                old.rename(retired / old.name)
+                remaining -= 1
+
+
+def delete_retired():
+    """Delete in the background, because a large checkout takes minutes and no job should wait."""
+    cleaner = lock(ROOT / "cleanup.lock", wait=False)
+    if cleaner:
+        with cleaner:
+            # The child keeps the lock. If it is stopped, the next job continues its work.
+            # Bazel leaves read-only directories, which need a second try.
+            return subprocess.Popen(
+                ["nice", "sh", "-c", 'for old in "$1"/*; do rm -rf "$old" || '
+                 '{ chmod -R u+rwX "$old"; rm -rf "$old"; }; done', "cleanup", str(ROOT / "retired")],
+                pass_fds=[cleaner.fileno()], start_new_session=True,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 @contextlib.contextmanager
 def workspace(repo, clean):
     WORKSPACES.mkdir(parents=True, exist_ok=True)
-    retired = ROOT / "retired"
-    retired.mkdir(exist_ok=True)
     with lock(ROOT / "workspace.lock"):
-        slots = sorted(WORKSPACES.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
         lease = None
-        for slot in slots:
+        for slot in reversed(by_age()):
             if slot.name.startswith(repo + "-"):
                 lease = lock(slot / "lock", wait=False)
                 if lease:
                     break
         # Keep the warm cache small, but never reject a dispatch because
-        # every existing checkout is leased. Trim bursts on the next use.
-        keep = WORKSPACE_CACHE_SIZE if lease else WORKSPACE_CACHE_SIZE - 1
-        remaining = len(slots)
-        for old in reversed(slots):
-            if lease and old == slot:
-                continue
-            expired = time.time() - old.stat().st_mtime > MAX_AGE
-            if expired or low_space() or remaining > keep:
-                idle = lock(old / "lock", wait=False)
-                if idle:
-                    # WSL1 cannot rename a directory with an open lease file.
-                    # The global lock still prevents anyone acquiring this slot.
-                    idle.close()
-                    old.rename(retired / old.name)
-                    remaining -= 1
+        # every existing checkout is leased. Each job trims the burst as it ends.
+        retire(WORKSPACE_CACHE_SIZE if lease else WORKSPACE_CACHE_SIZE - 1, slot if lease else None)
         if not lease:
             slot = Path(tempfile.mkdtemp(prefix=repo + "-", dir=WORKSPACES))
             lease = lock(slot / "lock")
-    with lease:
-        # A stopped cleaner leaves its work for the next dispatch. Other jobs
-        # can acquire workspaces and start immediately while it runs.
-        cleaner = lock(ROOT / "cleanup.lock", wait=False)
-        if cleaner:
-            with cleaner:
-                for old in retired.iterdir():
-                    discard(old)
-        if low_space():
-            raise WorkerError(f"worker has less than {MIN_FREE // 2**30} GiB free")
-        os.utime(slot)
-        if clean:
-            for path in slot.iterdir():
-                if path.is_dir():
-                    discard(path)
-                elif path.name != "lock":
-                    path.unlink()
-        try:
-            yield slot
-        finally:
+    delete_retired()
+    try:
+        with lease:
+            if low_space(MIN_FREE):
+                raise WorkerError(f"worker has less than {MIN_FREE // 2**30} GiB free")
             os.utime(slot)
+            if clean:
+                for path in slot.iterdir():
+                    if path.is_dir():
+                        discard(path)
+                    elif path.name != "lock":
+                        path.unlink()
+            try:
+                yield slot
+            finally:
+                os.utime(slot)
+                # Bazel and other servers outlive their command. Their paths name the workspace.
+                subprocess.run(["pkill", "-f", slot.name], check=False)
+    finally:
+        with lock(ROOT / "workspace.lock"):
+            retire(WORKSPACE_CACHE_SIZE)
+        delete_retired()
 
 
 @contextlib.contextmanager
@@ -498,6 +540,8 @@ def setup(manifest, stamp, src, cwd, env):
 def execute():
     manifest, system, arch, host = load_manifest()
     os.umask(0o077)
+    if os.path.exists(ADMIT):
+        subprocess.run([ADMIT], check=False)
     with workspace(manifest["repo"], manifest["clean"]) as slot, temporary_folder(slot) as job_dir:
         src = slot / "src"
         home = slot / "home"
@@ -508,7 +552,7 @@ def execute():
             "TMPDIR": str(job_dir), "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
             "BAZELISK_HOME": str(home / "bazelisk"),
-            "npm_config_store_dir": str(home / "pnpm-store"),
+            "pnpm_config_store_dir": str(package_store()),  # pnpm 11 and later ignore npm_config_ names.
             "PYTHONUNBUFFERED": "1",
         }
         if host == NO_BROWSER:

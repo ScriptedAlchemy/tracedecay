@@ -67,6 +67,7 @@ class FleetTests(TestCase):
         self.installs.touch()
         for name, value in {
             "ROOT": self.root / "fleet", "WORKSPACES": self.root / "fleet" / "workspaces", "MIN_FREE": 0,
+            "TRIM_BELOW": 0,
             "toolchain": lambda *_: None,
             "JS_SETUPS": {"pnpm-lock.yaml": f"echo run >> {self.installs}; test ! -e fail && "
                                             "mkdir -p node_modules && cp pnpm-lock.yaml node_modules/lock"},
@@ -172,27 +173,58 @@ class FleetTests(TestCase):
                 self.assertIn(reused, (first, second))
                 self.assertEqual(list(worker.WORKSPACES.iterdir()), [reused])
 
-    def test_eviction_does_not_block_dispatch_or_remove_a_busy_checkout(self):
-        discard = worker.discard
+    def finish_cleanup(self):
+        """Wait until the background cleaner has let go of its lock."""
+        worker.lock(worker.ROOT / "cleanup.lock").close()
+        self.assertEqual(list((worker.ROOT / "retired").iterdir()), [])
 
-        def during_cleanup(path):
-            available = worker.lock(worker.ROOT / "workspace.lock", wait=False)
-            self.assertIsNotNone(available)
-            available.close()
-            self.assertEqual(path.parent, worker.ROOT / "retired")
-            with worker.workspace("parallel", False):
-                self.assertTrue(active.exists())
-            discard(path)
-
+    def test_a_job_removes_extra_idle_checkouts_as_it_ends_but_no_busy_one(self):
         with patch.object(worker, "WORKSPACE_CACHE_SIZE", 1):
             with worker.workspace("busy", False) as active:
                 with worker.workspace("idle", False) as idle:
-                    pass
-                with patch.object(worker, "discard", side_effect=during_cleanup) as cleanup:
-                    with worker.workspace("new", False):
-                        self.assertFalse(idle.exists())
-                        self.assertTrue(active.exists())
-                    cleanup.assert_called_once()
+                    (idle / "read-only").mkdir(mode=0o500)
+                self.assertFalse(idle.exists())
+                self.assertTrue(active.exists())
+            self.assertTrue(active.exists())
+        self.finish_cleanup()
+
+    def test_a_job_does_not_leave_processes_behind(self):
+        with worker.workspace("repo", False) as slot:
+            server = subprocess.Popen(["sh", "-c", "sleep 60; :", str(slot)], start_new_session=True)
+        self.assertNotEqual(server.wait(timeout=10), 0)
+
+    def test_pnpm_uses_the_shared_package_store(self):
+        code, log = self.run_fleet('printf "store=%s\\n" "$pnpm_config_store_dir"')
+        self.assertEqual(code, 0, log)
+        self.assertIn(f"store={worker.package_store()}\n", log)
+
+    def test_workspaces_share_one_package_store_and_old_stores_go(self):
+        with worker.workspace("repo", False):
+            for week in ("2020-01", "2020-02"):
+                (worker.ROOT / "pnpm-stores" / week).mkdir(parents=True)
+            store = worker.package_store()
+            self.assertEqual(worker.package_store(), store)
+            self.assertEqual([path.name for path in sorted(store.parent.iterdir())], ["2020-02", store.name])
+        self.finish_cleanup()
+
+    def test_idle_workspaces_go_before_the_disk_is_too_full_for_new_jobs(self):
+        with worker.workspace("old", False) as old:
+            pass
+        with patch.object(worker, "TRIM_BELOW", float("inf")), worker.workspace("new", False) as new:
+            self.assertEqual(list(worker.WORKSPACES.iterdir()), [new])
+        self.assertFalse(old.exists())
+
+    def test_a_workspace_that_cannot_be_evicted_does_not_fail_the_job(self):
+        with patch.object(worker, "WORKSPACE_CACHE_SIZE", 1):
+            with worker.workspace("old", False) as old:
+                pass
+            with patch.object(Path, "rename", side_effect=PermissionError):
+                with worker.workspace("new", False) as new:
+                    self.assertTrue(new.exists())
+            self.assertTrue(old.exists())
+            with worker.workspace("new", False):
+                self.assertFalse(old.exists())
+        self.finish_cleanup()
 
     def test_commands_can_compare_with_the_base_branch(self):
         def commit(name):
@@ -431,8 +463,8 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
             "windows-id": {"title": "MINI", "groups": ["windows"]},
             fleet.MINI_LINUX: {"title": "mini-linux", "groups": ["main"]},
         }
-        self.assertEqual(fleet.targets("any", workers), ["linux", fleet.MINI_LINUX, fleet.K3X, fleet.MACBOOK])
-        self.assertEqual(fleet.targets("linux", workers), ["linux", fleet.MINI_LINUX])
+        self.assertEqual(fleet.targets("any", workers), ["linux", fleet.K3X, fleet.MACBOOK])
+        self.assertEqual(fleet.targets("linux", workers), ["linux"])
         self.assertEqual(fleet.targets("mini-linux", workers), [fleet.MINI_LINUX])
         self.assertEqual(fleet.targets("mac", workers), [fleet.K3X, fleet.MACBOOK])
         self.assertEqual(fleet.targets("UBUNTU-MAIN", workers), ["linux-id"])

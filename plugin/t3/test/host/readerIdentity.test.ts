@@ -9,6 +9,7 @@ import { afterAll, beforeAll, test, type TestContext } from '@rstest/core';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
 import { identity } from '../../src/schema.ts';
 import { engineResourceDirectory, stageFixtureAddon } from '../engineResources.mjs';
+import { gitSnapshot } from '../hostGitFixture.mjs';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 
 // The members of the worker's replies that these tests read. Each query kind fills its own.
@@ -75,9 +76,13 @@ async function fixture(t: TestContext) {
     let stderr = '';
     child.stderr.on('data', chunk => stderr += chunk);
     const replies = new Map<number, (value: Reply) => void>();
+    const roots = new Map<number, string>();
     createInterface({ input: child.stdout }).on('line', line => {
       const frame = JSON.parse(line);
-      replies.get(frame.id)?.(frame.value);
+      if (frame.read) {
+        const read = frame.read.checkoutGit?.kind === 'snapshot' ? gitSnapshot(roots.get(frame.id) ?? workspaceRoot, env) : { state: 'unavailable' };
+        child.stdin.write(JSON.stringify({ id: frame.id, read }) + '\n');
+      } else replies.get(frame.id)?.(frame.value);
     });
     const exit = new Promise<Exit>(done => child.once('exit', (code, signal) => done({ code, signal, stderr })));
     child.stdin.write(JSON.stringify({ format: 1, project: { projectId: 'reader-identity', workspaceRoot } }) + '\n');
@@ -88,7 +93,8 @@ async function fixture(t: TestContext) {
         const request = ++id;
         const timer = setTimeout(() => fail(new Error('No reply to request ' + request)), timeoutMs);
         replies.set(request, value => { clearTimeout(timer); done(value); });
-        child.stdin.write(JSON.stringify({ id: request, worktreePath, repositoryRoot, input }) + '\n');
+        roots.set(request, repositoryRoot ?? worktreePath ?? workspaceRoot);
+        child.stdin.write(JSON.stringify({ id: request, worktreePath, repositoryRoot, checkoutGit: 1, input }) + '\n');
       }),
       async close() {
         child.stdin.end();
