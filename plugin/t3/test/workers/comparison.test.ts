@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import { createReader } from '../../engine.mjs';
-import { hostCode, symbol } from '../hostCodeFixture.mjs';
+import { hostCode, installedRelease, symbol } from '../hostCodeFixture.mjs';
 import { nativeAddon } from '../engineResources.mjs';
 import { withHostSearchNote } from '../hostSearchNote.ts';
 
@@ -14,7 +14,9 @@ type Source = { path: string };
 
 test.skipIf(!process.env.T3_ROOT)('selected host and direct reader agree on changed declarations, callers and reaching tests across a saved edit',
   { timeout: 120000 }, async t => {
-    const { projectId, host, workspaceRoot, head, edit, query, workerRunning } = await hostCode(t);
+    const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
+    const release = store ? await installedRelease(store) : undefined;
+    const { projectId, host, workspaceRoot, head, edit, query, workerRunning } = await hostCode(t, undefined, false, release);
     assert.ok(edit, 'Expected a writable fixture checkout');
     const reader = createReader({ projectId, workspaceRoot }, nativeAddon);
     t.onTestFinished(() => reader.close());

@@ -14,6 +14,7 @@ import { ProjectCodeQueryResult, untracedTests } from '../../src/core/projectCod
 import { identity } from '../../src/schema.ts';
 import { note, recordPrompt, providerJournal, recoveryHost, turnInput } from '../deliveryRecoveryFixture.mjs';
 import { currentFixtureHost } from '../fixtureHost.mjs';
+import { withHostSearchNote } from '../hostSearchNote.ts';
 import { installedTest } from '../installedRestart.mjs';
 import { cancelParity } from '../portableParityCancellation.mjs';
 import { checkInstalledEffect } from '../portableParityRuntime.mjs';
@@ -103,6 +104,12 @@ function escapePattern(value: string): string {
 
 function queryValue(answer: Answer) {
   return checked(ProjectCodeQueryResult, answer.value);
+}
+
+// T3 names what its own search leaves out. Everything else must match.
+function asHosted(answer: Answer) {
+  const value = queryValue(answer);
+  return comparable({ ...value, coverage: withHostSearchNote(value.coverage) });
 }
 
 function json(value: string): unknown {
@@ -362,7 +369,7 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
           if (surface === 'cli') assert.equal(sample.generation, 1);
         }
         const reference = comparable(answers.hosted.value);
-        for (const surface of ['mcp', 'cli'] as const) assert.deepEqual(comparable(answers[surface].value), reference);
+        for (const surface of ['mcp', 'cli'] as const) assert.deepEqual(asHosted(answers[surface]), reference);
         return requireSurfaces(samples);
       };
       const atCheckout = async (name: Checkout) => {
@@ -594,7 +601,7 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
           const verdicts = { hosted: verdict(answer, expected), cli: verdict(local, expected) };
           const sample = graph(answer, 'symbols', expected);
           graph(local, 'symbols', expected);
-          assert.deepEqual(comparable(answer.value), comparable(local.value));
+          assert.deepEqual(comparable(answer.value), asHosted(local));
           row.alternation.push({ round, checkout: name, seenBefore: seen.has(name), retained: index.state,
             verdicts, hostedMs: answer.ms, cliMs: local.ms, load: answer.load, generation: sample.generation, digest: sample.digest, usage: answer.usage });
           seen.add(name);

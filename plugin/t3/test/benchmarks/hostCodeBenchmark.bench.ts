@@ -1,14 +1,14 @@
 // Measure warm project reads against a real checkout. CI does not run this.
 // T3_ROOT=<host> TRACEDECAY_BENCH_REPO=<checkout> TRACEDECAY_BENCH_PATH=<file> \
-//   pnpm exec rstest run --root plugin/t3 --include test/benchmarks/hostCodeBenchmark.bench.ts
+//   [T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE=<installed>/plugin-artifacts] pnpm exec rstest run --root plugin/t3 --include test/benchmarks/hostCodeBenchmark.bench.ts
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import { test } from '@rstest/core';
 import * as Effect from 'effect/Effect';
-import { hostCode } from '../hostCodeFixture.mjs';
+import { hostCode, installedRelease } from '../hostCodeFixture.mjs';
+import { processSnapshot } from '../surfaceOverheadProbe.mjs';
 
 for (const name of ['T3_ROOT', 'TRACEDECAY_BENCH_REPO', 'TRACEDECAY_BENCH_PATH'])
   assert.ok(process.env[name], `Set ${name} to measure warm project reads.`);
@@ -37,18 +37,20 @@ const round = (value: number) => Math.round(value * 10) / 10;
 test('benchmark repeated warm project reads against a real checkout',
   { timeout: 600000 }, async t => {
     const benchRoot = await realpath(process.env.TRACEDECAY_BENCH_REPO!);
-    const { host, query } = await hostCode(t, benchRoot);
+    // An installed companion replaces the local build in dist.
+    const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
+    const release = store ? await installedRelease(store) : undefined;
+    const { host, query } = await hostCode(t, benchRoot, false, release);
     const probePath = process.env.TRACEDECAY_BENCH_PATH!;
     const repetitions = Number(process.env.TRACEDECAY_BENCH_READS ?? 40);
     const sample = () => ({ rss: process.memoryUsage().rss, cpu: process.cpuUsage() });
     assert.ok(Number.isSafeInteger(repetitions) && repetitions > 0);
-    // Filter to this test process's Node worker. Counting ps itself would inflate RSS.
-    const childrenRss = () => execFileSync('ps', ['-axo', 'ppid=,rss=,comm='], { encoding: 'utf8' })
-      .split('\n').map(row => row.trim().split(/\s+/))
-      .filter(([ppid, , command]) => ppid === String(process.pid) && /(^|\/)node$/.test(command!))
-      .reduce((sum, [, rss]) => sum + Number(rss), 0) * 1024 || null;
+    // Only the Node worker counts, not Git. Linux names it after its main thread, `node-MainThread`.
+    const childrenRss = () => (processSnapshot(process.pid)?.children ?? [])
+      .filter(({ name }) => /^node\b/.test(name)).reduce((sum, { rssKiB }) => sum + rssKiB, 0) * 1024 || null;
     const measured: Measured = await host.run(Effect.gen(function* () {
-      const input = { operation: 'status' };
+      // `status` indexes nothing, so ask for the file's name. The symbols read below is the changed question.
+      const input = { operation: 'search', text: basename(probePath, extname(probePath)) };
       const coldStart = performance.now();
       const cold: Answer = yield* query(input);
       const coldMs = performance.now() - coldStart;
@@ -57,7 +59,7 @@ test('benchmark repeated warm project reads against a real checkout',
         const start = performance.now();
         const result: Answer = yield* query(input);
         warm.push(performance.now() - start);
-        assert.equal(unavailable(result), false);
+        assert.equal(unavailable(result), false, JSON.stringify(result));
         assert.equal(result.index.generation, cold.index.generation);
       }
       // Sample a separate read so running ps does not perturb the warm latencies.
@@ -94,6 +96,7 @@ test('benchmark repeated warm project reads against a real checkout',
     const coverage = measured.cold.coverage;
     console.log(JSON.stringify({
       repository: benchRoot,
+      release: release?.releaseId ?? 'local build',
       reads: { cold: { ms: round(measured.coldMs), state: coverage.state },
         warm: { count: measured.warm.length, medianMs: round(percentile(measured.warm, 0.5)),
           p95Ms: round(percentile(measured.warm, 0.95)), maxMs: round(Math.max(...measured.warm)) } },
