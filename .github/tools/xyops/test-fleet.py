@@ -446,11 +446,12 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
             account.return_value.pw_name = "Apple"
             with self.assertRaises(worker.WorkerError):
                 worker.worker_host("darwin")
-            node.return_value = "K3XJYYYX7H.local"
+            node.return_value = "other-mac.local"
             with self.assertRaises(worker.WorkerError):
                 worker.worker_host("darwin")
             interfaces.return_value = f"\tinet 100.92.175.12 --> {fleet.MACBOOK_IP} netmask 0xffffffff\n"
-            self.assertEqual(worker.worker_host("darwin"), worker.NO_BROWSER)
+            with self.assertRaises(worker.WorkerError):
+                worker.worker_host("darwin")
             account.return_value.pw_name = worker.JOB_ACCOUNT
             node.return_value = "macbook-pro"
             with self.assertRaises(worker.WorkerError):
@@ -463,20 +464,18 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
             "windows-id": {"title": "MINI", "groups": ["windows"]},
             fleet.MINI_LINUX: {"title": "mini-linux", "groups": ["main"]},
         }
-        self.assertEqual(fleet.targets("any", workers), ["linux", fleet.K3X, fleet.MACBOOK])
+        self.assertEqual(fleet.targets("any", workers), ["linux", fleet.MACBOOK])
         self.assertEqual(fleet.targets("linux", workers), ["linux"])
         self.assertEqual(fleet.targets("mini-linux", workers), [fleet.MINI_LINUX])
-        self.assertEqual(fleet.targets("mac", workers), [fleet.K3X, fleet.MACBOOK])
+        self.assertEqual(fleet.targets("mac", workers), [fleet.MACBOOK])
         self.assertEqual(fleet.targets("UBUNTU-MAIN", workers), ["linux-id"])
         self.assertEqual(fleet.targets("100.92.175.123", workers), [fleet.MACBOOK])
-        for selector in ("K3XJYYYX7H", "windows", "MINI", "unknown", "macbook-pro"):  # K3X is offline here.
+        for selector in ("windows", "MINI", "unknown", "macbook-pro"):
             with self.assertRaises(fleet.FleetError):
                 fleet.targets(selector, workers)
-        workers[fleet.K3X] = {"title": "K3XJYYYX7H", "groups": ["mac"]}
-        self.assertEqual(fleet.targets("k3xjyyyx7h", workers), [fleet.K3X])
 
     def test_portable_commands_do_not_wait_for_a_specific_worker(self):
-        policies = [fleet.job_limit(t) for t in [*fleet.TARGETS.values(), [fleet.K3X], [fleet.MACBOOK], [fleet.MINI_LINUX]]]
+        policies = [fleet.job_limit(t) for t in [*fleet.TARGETS.values(), [fleet.MINI_LINUX]]]
         self.assertEqual(len({p["cap_key"] for p in policies}), len(policies))
         self.assertEqual(fleet.job_limit(list(reversed(fleet.TARGETS["any"]))), policies[0])
         for policy in policies:

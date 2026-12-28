@@ -74,8 +74,8 @@ commit selected for testing.
 
 `tdmac` runs the native-engine and packaged-T3 canary for the owner's pull
 requests that change the paths in `td-remote-t3-bazel.yml`. Use the same fields and
-Shell Script with `set -- tdmac`. Target the MacBook and K3XJYYYX7H by
-their exact xyOps IDs. Select `monitor:cpu_usage` and require
+Shell Script with `set -- tdmac`. Target the MacBook by
+its exact xyOps ID. Select `monitor:cpu_usage` and require
 `info.monitors.mac_canary_ready == 1 && info.monitors.cpu_usage < 100 && info.memory.available >= 17179869184`.
 Install [mac-canary-ready.sh](mac-canary-ready.sh) as the Mac group's
 `/bin/sh` text monitor plugin. Its integer monitor reads
@@ -84,13 +84,6 @@ disk space are required. Space starts one minute apart for a fresh sample.
 Use job amount 9999999 without a shared capacity key, queue depth 50,
 six hours of queue wait and three hours of execution time. Keep the GitHub
 release and publication paths available for their artifacts.
-
-On K3XJYYYX7H install the same root-owned job launcher and allow only
-`tdmac` through sudo as the login-disabled `xyops-ci` account. Install
-[mac-heavy-gate.sh](mac-heavy-gate.sh) in the worker's private
-`~/ci-heavy` directory and create `canary-only` and `xyops-heavy-ready`
-there. This machine runs headless browser tests in the isolated account.
-Do not register it as a GitHub runner.
 
 `t3ios` runs T3 Code's iOS simulator interactions from that repository's
 `xyops-ios.sh`. Keep it on the MacBook alone, with `set -- t3ios` and one
@@ -281,7 +274,7 @@ uncommitted and new files. It streams the output and returns the exit status.
 ```sh
 fleet -- pnpm test
 fleet --on linux --timeout 20 -- bazel test //scripts:unused_tool_context_measure_test
-fleet --on K3XJYYYX7H -- sh -c 'pnpm build && pnpm test'
+fleet --on mac -- sh -c 'pnpm build && pnpm test'
 ```
 
 | Option | Effect |
@@ -293,13 +286,11 @@ fleet --on K3XJYYYX7H -- sh -c 'pnpm build && pnpm test'
 | `--clean` | Use an empty workspace |
 | `--allow-secrets` | Send new files that look like secrets |
 
-**Machines.** `any` can use ubuntu-main, K3XJYYYX7H or the MacBook Pro.
-`linux` selects ubuntu-main.
-`mac` selects between the two Macs. xyOps picks the eligible worker with
+**Machines.** `any` can use ubuntu-main or the MacBook Pro.
+`linux` selects ubuntu-main and `mac` the MacBook Pro. xyOps picks the eligible worker with
 the lowest measured CPU usage. When all are busy or offline the request
 can wait up to an hour. Up to 50 commands can wait per target set.
-Local commands on K3XJYYYX7H still exclude headless browsers. Use
-`--on ubuntu-main` for local browser tests. The isolated Mac CI launcher has
+Use `--on ubuntu-main` for local browser tests. The isolated Mac CI launcher has
 its own browser cache. Windows and the Mac Studio take no fleet jobs.
 
 **MINI.** Fleet uses MINI only when you name it. On 2026-12-27 one
@@ -349,8 +340,7 @@ new store each week and keeps the previous one.
 `/usr/local/libexec/xyops-mac-fleet` and runs jobs as `xyops-ci`. Use
 `fleet --on 100.92.175.123 -- …` to select it directly. The worker checks
 that this Tailscale IP is assigned locally, so Bonjour name changes have no
-effect. K3XJYYYX7H runs
-local work as its owner unless the launcher is installed there too.
+effect.
 
 To install it on a Mac that has the `xyops-ci` account, copy
 [xyops-mac-fleet](xyops-mac-fleet) there and run this as an administrator. Replace
@@ -377,7 +367,7 @@ and the event's script depend on each other, so update both together:
 2. Paste [fleet-worker.py](fleet-worker.py) into the script of the xyOps event
    `fleetrun`, a manual Shell Script event with log timestamps off.
 
-The event targets K3XJYYYX7H, the Linux builders group and the MacBook Pro, with
+The event targets the Linux builders group and the MacBook Pro, with
 the algorithm `monitor:cpu_usage` and the CPU and memory checks above. Its limits match those in `fleet`. The worker
 script also refuses Macs that it does not know. Run the tests with
 `python3 .github/tools/xyops/test-fleet.py`.

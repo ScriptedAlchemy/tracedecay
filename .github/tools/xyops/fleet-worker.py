@@ -33,7 +33,6 @@ TRIM_BELOW = 80 * 2**30
 MAX_PACK = 256 * 2**20
 MAX_KNOWN = 15000  # The list of known objects must fit in a 1 MiB log tail.
 KEPT_SNAPSHOTS = 20
-NO_BROWSER = "k3xjyyyx7h"
 MACBOOK_IP = "100.92.175.123"
 # On a Mac with this account, jobs run as it and cannot read the owner's keys and logins.
 JOB_ACCOUNT = "xyops-ci"
@@ -381,15 +380,12 @@ def worker_host(system):
     if system == "linux":
         return platform.node().lower().split(".", 1)[0]
     if system == "darwin":
-        # Bonjour can rename the MacBook. Match a local IPv4 address before
-        # considering any hostname, including the other Mac's name.
+        # Bonjour can rename the MacBook, so match its local IPv4 address.
         interfaces = subprocess.check_output(["/sbin/ifconfig"], text=True, timeout=5)
         if MACBOOK_IP in re.findall(r"^\s*inet\s+(\S+)", interfaces, re.MULTILINE):
             if pwd.getpwuid(os.geteuid()).pw_name != JOB_ACCOUNT or not os.path.isfile(SWITCH_ACCOUNT):
                 raise WorkerError("the MacBook requires the isolated fleet launcher")
             return MACBOOK_IP
-        if platform.node().lower().split(".", 1)[0] == NO_BROWSER:
-            return NO_BROWSER
     raise WorkerError("this host is unavailable for fleet")
 
 
@@ -555,9 +551,6 @@ def execute():
             "pnpm_config_store_dir": str(package_store()),  # pnpm 11 and later ignore npm_config_ names.
             "PYTHONUNBUFFERED": "1",
         }
-        if host == NO_BROWSER:
-            env.update(PLAYWRIGHT_BROWSERS_PATH="/var/empty", PUPPETEER_SKIP_DOWNLOAD="1",
-                       PUPPETEER_EXECUTABLE_PATH="/usr/bin/false", CHROME_PATH="/usr/bin/false")
         reused = (src / ".git").is_dir()
         try:
             if not reused:

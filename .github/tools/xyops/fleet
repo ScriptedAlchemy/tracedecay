@@ -23,14 +23,13 @@ from pathlib import Path
 
 EVENT = "fleetrun"
 STOP_SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}  # Ctrl-C, a caller's timeout, a closed terminal
-K3X = "smy6eptos9ttbpr9"  # K3XJYYYX7H: local commands and isolated TraceDecay CI
 MACBOOK_IP = "100.92.175.123"
 MACBOOK = "smy69j4d5ozw958h"  # MacBook Pro, which also runs the Mac CI jobs
 MINI_LINUX = "smy6tmeqgb9ncsr2"  # WSL builder only. The Windows relay is a separate worker.
 TARGETS = {  # xyOps selects the eligible worker with the lowest CPU usage.
-    "any": ["linux", K3X, MACBOOK],
+    "any": ["linux", MACBOOK],
     "linux": ["linux"],
-    "mac": [K3X, MACBOOK],
+    "mac": [MACBOOK],
 }
 # xyOps only revisits queued work when job.amount is positive. Use its
 # unlimited rate sentinel so server telemetry controls running work.

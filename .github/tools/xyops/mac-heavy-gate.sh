@@ -16,13 +16,6 @@ if [[ ${1:-} != --reserved && ${data_expected:-} =~ ^[1-9][0-9]*$ ]]; then
     done
   ) &
 fi
-# The dedicated canary worker has no GitHub listener or simulator. It
-# uses its own local lock so the two Macs never serialize each other.
-if [[ -f $ci/canary-only ]]; then
-  [[ ${1:-} == /usr/bin/sudo && ${5:-} == /usr/local/libexec/xyops-mac-job &&
-     ${6:-} == tdmac ]] || { echo "Only TraceDecay canaries run here" >&2; exit 2; }
-  exec /usr/bin/lockf -k -t 7200 "$ci/xyops.lock" "$@"
-fi
 . "$ci/heavy.sh"
 
 if [[ ${1:-} != --reserved ]]; then

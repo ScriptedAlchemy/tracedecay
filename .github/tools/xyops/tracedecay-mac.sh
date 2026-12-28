@@ -82,25 +82,8 @@ setup_bazelisk() { step setup-bazelisk install_bazelisk; }
 run_pair setup_pnpm setup_bazelisk
 export PATH="$RUNNER_TEMP:$RUNNER_TEMP/td-tools/node_modules/.bin:$PATH"
 
-# SealSuite on K3XJYYYX7H re-signs static.crates.io. macOS trusts its certificate, but Bazel's
-# Java has its own list. Give Java one file with the system roots and that certificate.
-# Bazel still checks every download against its pinned hash.
-bazel_trust=()
-trust_proxy() {
-  local certificates=$RUNNER_TEMP/roots.pem store=$RUNNER_TEMP/roots.p12
-  security find-certificate -a -p -c SealSuite /Library/Keychains/System.keychain >"$certificates" 2>/dev/null || true
-  [[ -s $certificates ]] || return 0
-  security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain >>"$certificates"
-  /opt/homebrew/opt/openssl@3/bin/openssl pkcs12 -export -nokeys -in "$certificates" \
-    -jdktrust anyExtendedKeyUsage -passout pass:changeit -out "$store"
-  bazel_trust=(--host_jvm_args=-Djavax.net.ssl.trustStore="$store"
-    --host_jvm_args=-Djavax.net.ssl.trustStoreType=PKCS12
-    --host_jvm_args=-Djavax.net.ssl.trustStorePassword=changeit)
-}
-
 engine() {
-  trust_proxy
-  local bazel=(bazel --batch --output_user_root="$HOME/bazel" ${bazel_trust[@]+"${bazel_trust[@]}"})
+  local bazel=(bazel --batch --output_user_root="$HOME/bazel")
   local cpus
   cpus=$(/usr/sbin/sysctl -n hw.logicalcpu)
   local options=(--config=ci --jobs="$cpus" --local_resources=cpu="$cpus" --local_resources=memory=10240
