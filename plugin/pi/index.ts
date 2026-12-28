@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, type ExecFileException } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { dirname, sep } from "node:path";
@@ -12,15 +12,23 @@ const commands = new Map([
   ["--survey", "tracedecay_survey"],
 ]);
 
+// Without output, the signal or code is all that is known. The error's own message holds the arguments.
+function silentFailure({ signal, code }: ExecFileException): string {
+  return `TraceDecay unavailable: ${signal ?? (typeof code === "number" ? `exit code ${code}` : code)}`;
+}
+
 function run(cwd: string, args: string[], signal?: AbortSignal, input?: string): Promise<string> {
   return new Promise((resolve, reject) => {
+    let inputError: Error | undefined;
     const child = execFile("tracedecay", [cwd, ...args], {
       cwd, signal, timeout: input === undefined ? 120_000 : 10_000, maxBuffer: 8 * 1024 * 1024,
     }, (error, stdout, stderr) => {
-      if (error) reject(new Error((stderr || stdout).trim() || "TraceDecay unavailable"));
+      if (error) reject(new Error((stderr || stdout).trim() || silentFailure(error)));
+      else if (inputError) reject(inputError);
       else resolve(stdout.trim());
     });
-    child.stdin?.on("error", reject);
+    // A command that ends early also breaks this pipe. How it ended says more, so wait for that.
+    child.stdin?.on("error", (error) => { inputError = error; });
     child.stdin?.end(input);
   });
 }

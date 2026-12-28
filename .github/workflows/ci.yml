@@ -674,7 +674,7 @@ jobs:
         env:
           TD_STANDALONE_TARBALL: ${{ runner.temp }}/tracedecay-standalone.tgz
           TD_RUST_CLI: ${{ runner.temp }}/rust-cli/tracedecay
-        run: node --test scripts/test-stock-pi.test.mjs
+        run: node --test plugin/pi/index.test.ts scripts/test-stock-pi.test.mjs
 
   # Build, install and package the release application on the same changes that
   # previously exercised the shipped binary.
