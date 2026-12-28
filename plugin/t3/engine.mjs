@@ -1222,7 +1222,14 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     if (compare) return snapshot && (yield* confirmSample(snapshot.head, snapshot.files))
       ? projectReport(checkoutPath, code.operation, languages, snapshot, retained?.agent ? retained : undefined) : checkoutChanged;
     if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) {
-      return graph ? unavailableGraph(graph, missingFile, snapshot?.listed, snapshot?.candidates === 0) : code ? missingFile : yield* unavailableImpact(root, path);
+      if (graph) return unavailableGraph(graph, missingFile, snapshot?.listed, snapshot?.candidates === 0);
+      if (!code) return yield* unavailableImpact(root, path);
+      const unread = [path, other].filter(name => name && !source(name));
+      if (!unread.length) return missingFile;
+      yield* largerThanSample(root, memo);
+      const { head, cached, others } = memo.get('listing'), listed = new Set([...cached, ...others]);
+      return unread.every(name => listed.has(name)) ? projectReport(checkoutPath, code.operation, languages, { listed: listed.size, failed: 0, head,
+        unsupported: `TraceDecay cannot read code in this type of file: ${unread.map(name => posix.basename(name)).join(', ')}.` }) : missingFile;
     }
     if (graph && retained?.agent && (retained.outline || retained.fingerprint !== snapshot.fingerprint)) {
       return yield* readMapSample(checkout, graph, snapshot, retained, confirmSample);
@@ -2131,7 +2138,7 @@ function projectReport(checkoutPath, operation, languages, snapshot, current, de
   }
   const stale = indexed && snapshot.fingerprint !== current.fingerprint;
   const relevant = stale ? current.relevant : snapshot.relevant;
-  const limitations = !indexed ? ['Nothing is indexed yet. The first question about this checkout reads the files that it needs.'] : [
+  const limitations = snapshot.unsupported ? [snapshot.unsupported] : !indexed ? ['Nothing is indexed yet. The first question about this checkout reads the files that it needs.'] : [
     (relevant?.alone ? 'Only the named file is analyzed. Freshness compares that file and HEAD.' :
       relevant?.rounds ? 'Only files that can use the selected declaration are analyzed. Freshness compares those files and HEAD.' :
       'Only a bounded sample of Git-listed source files is analyzed. Freshness compares the sampled roster and HEAD.') +
