@@ -9,10 +9,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, BuildHasherDefault, Hasher, RandomState};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use napi::bindgen_prelude::{AsyncTask, Uint8Array, Uint32Array};
@@ -37,8 +36,6 @@ const MAX_CHECKOUTS: usize = 16;
 /// A file changed this recently may change again within one clock tick.
 const SETTLING: Duration = Duration::from_secs(2);
 const LONGEST_WORD: usize = 512;
-/// How many files a thread takes at once.
-const CHUNK: usize = 32;
 
 /// One of the first lines says that the file is generated.
 const HEADER: &str = "generated header";
@@ -311,7 +308,6 @@ fn whole_modules(path: &str, source: &str) -> Vec<String> {
 
 unsafe extern "C" {
     fn td_header(source: *const u8, len: usize, callback: u64) -> u32;
-    fn td_readers(files: u64, available: u64, context: u64, callback: u64) -> u64;
 }
 
 unsafe extern "C" fn matches_header(line: *const u8, len: usize) -> u32 {
@@ -439,129 +435,105 @@ struct Reader<'a> {
     buffers: &'a HashMap<&'a str, &'a str>,
     clean: Option<&'a CleanFiles<'a>>,
     hosted: Option<&'a HashMap<&'a str, &'a CheckoutSource>>,
-    next: &'a AtomicUsize,
     stop: &'a AtomicBool,
     /// When to go on with what there is.
     until: Option<Instant>,
     now: SystemTime,
 }
 
-struct Lanes<'a> {
-    reader: &'a Reader<'a>,
-    batches: [OnceLock<Result<Batch>>; 8],
-}
-
-unsafe extern "C" fn read_lane(context: u64, lane: u64) -> u32 {
-    // SAFETY: Blood joins the complete scope before returning. All shared
-    // inputs are Sync, and only this lane writes its result cell.
-    let lanes = unsafe { &*(context as *const Lanes<'_>) };
-    let Some(output) = lanes.batches.get(lane as usize) else {
-        return 0;
-    };
-    let result = catch_unwind(AssertUnwindSafe(|| lanes.reader.run()))
-        .unwrap_or_else(|_| Err(native_error("word index worker panicked")));
-    u32::from(output.set(result).is_ok())
-}
-
-fn shared_context<T: Sync>(value: &T) -> u64 {
-    std::ptr::from_ref(value) as u64
+struct Lane<'a> {
+    batch: Batch,
+    blobs: Option<Blobs<'a>>,
+    // The file ordinal distinguishes reused word positions across chunks.
+    places: Vec<(usize, usize)>,
+    file: usize,
 }
 
 impl Reader<'_> {
-    fn batches(&self) -> Result<Vec<Batch>> {
-        let lanes = Lanes {
-            reader: self,
-            batches: std::array::from_fn(|_| OnceLock::new()),
-        };
-        let available = std::thread::available_parallelism().map_err(native_error)?;
-        // SAFETY: the shared reference survives all scoped callbacks.
-        let count = blood::checked(unsafe {
-            td_readers(
-                self.paths.len() as u64,
-                available.get() as u64,
-                shared_context(&lanes),
-                read_lane as *const () as u64,
-            )
-        })? as usize;
-        if count == 0 || count > lanes.batches.len() {
-            return Err(native_error("invalid Blood reader count"));
-        }
-        lanes
-            .batches
-            .into_iter()
-            .take(count)
-            .map(|cell| {
-                cell.into_inner()
-                    .ok_or_else(|| native_error("missing word index batch"))?
+    fn batches(&self) -> Result<(usize, Vec<Batch>)> {
+        let lanes: [_; 8] = std::array::from_fn(|_| {
+            Mutex::new(Lane {
+                batch: Batch::default(),
+                blobs: self.clean.map(|files| Blobs::new(files, self.root)),
+                places: Vec::new(),
+                file: 0,
             })
-            .collect()
+        });
+        let checked = blood::readers(
+            self.paths.len(),
+            true,
+            || {
+                Ok(!self.stop.load(Ordering::Relaxed)
+                    && self.until.is_none_or(|until| Instant::now() < until))
+            },
+            |lane, range| {
+                let mut state = lanes[lane].lock().map_err(native_error)?;
+                self.read_chunk(&mut state, &self.paths[range])
+            },
+        )?;
+        let mut batches = Vec::new();
+        for lane in lanes {
+            let batch = lane.into_inner().map_err(native_error)?.batch;
+            if !batch.files.is_empty() {
+                batches.push(batch);
+            }
+        }
+        Ok((checked, batches))
     }
 
-    fn run(&self) -> Result<Batch> {
-        let mut batch = Batch::default();
-        let mut blobs = self.clean.map(|files| Blobs::new(files, self.root));
-        // For each word, where the current file's list has it. `places` says
-        // which file wrote that, so nothing has to be cleared between files.
-        let mut places = Vec::<(usize, usize)>::new();
-        let mut file = 0;
-        loop {
-            // Stop only before taking files, so every file that was taken was checked.
-            if self.until.is_some_and(|until| Instant::now() >= until)
-                || self.stop.load(Ordering::Relaxed)
-            {
-                return Ok(batch);
-            }
-            // Take a few at a time, so threads rarely meet.
-            let from = self.next.fetch_add(CHUNK, Ordering::Relaxed);
-            if from >= self.paths.len() {
-                return Ok(batch);
-            }
-            for path in self.paths.iter().skip(from).take(CHUNK) {
-                let key = self.keys.hash_one(path);
-                let Some((row, source)) = self.source(path, key, &mut blobs) else {
-                    continue;
-                };
-                let words = source
-                    .map(|source| -> Result<Vec<u32>> {
-                        file += 1;
-                        let mut words = Vec::new();
-                        let mut record = |word: &str, evidence: u32| {
-                            let number = batch.vocabulary.number(word);
-                            if number == NO_ROOM {
-                                words.push(NO_ROOM << 3);
-                                return;
-                            }
-                            if number as usize == places.len() {
-                                places.push((0, 0));
-                            }
-                            let place = &mut places[number as usize];
-                            if place.0 == file {
-                                let seen: &mut u32 = &mut words[place.1];
-                                *seen |= evidence;
-                            } else {
-                                *place = (file, words.len());
-                                words.push(number << 3 | evidence);
-                            }
-                        };
-                        identifiers(path, &source, &mut record);
-                        every_word(&source, |word| {
-                            if !word.is_empty() && word.len() <= LONGEST_WORD {
-                                record(word, USES);
-                            }
-                        });
-                        for module in whole_modules(path, &source) {
-                            record(&module, USES);
+    fn read_chunk(&self, lane: &mut Lane<'_>, paths: &[String]) -> Result<()> {
+        let Lane {
+            batch,
+            blobs,
+            places,
+            file,
+        } = lane;
+        for path in paths {
+            let key = self.keys.hash_one(path);
+            let Some((row, source)) = self.source(path, key, blobs) else {
+                continue;
+            };
+            let words = source
+                .map(|source| -> Result<Vec<u32>> {
+                    *file += 1;
+                    let mut words = Vec::new();
+                    let mut record = |word: &str, evidence: u32| {
+                        let number = batch.vocabulary.number(word);
+                        if number == NO_ROOM {
+                            words.push(NO_ROOM << 3);
+                            return;
                         }
-                        if is_generated(&source)? {
-                            record(HEADER, USES);
+                        if number as usize == places.len() {
+                            places.push((0, 0));
                         }
-                        Ok(words)
-                    })
-                    .transpose()?;
-                batch.files.push((key, row, words));
-            }
-            batch.from_git = blobs.as_ref().map_or(0, |blobs| blobs.taken);
+                        let place = &mut places[number as usize];
+                        if place.0 == *file {
+                            let seen: &mut u32 = &mut words[place.1];
+                            *seen |= evidence;
+                        } else {
+                            *place = (*file, words.len());
+                            words.push(number << 3 | evidence);
+                        }
+                    };
+                    identifiers(path, &source, &mut record);
+                    every_word(&source, |word| {
+                        if !word.is_empty() && word.len() <= LONGEST_WORD {
+                            record(word, USES);
+                        }
+                    });
+                    for module in whole_modules(path, &source) {
+                        record(&module, USES);
+                    }
+                    if is_generated(&source)? {
+                        record(HEADER, USES);
+                    }
+                    Ok(words)
+                })
+                .transpose()?;
+            batch.files.push((key, row, words));
         }
+        batch.from_git = blobs.as_ref().map_or(0, |blobs| blobs.taken);
+        Ok(())
     }
 
     /// The text of a file whose words are not known, and a row for it. The
@@ -681,7 +653,6 @@ impl Words {
                 .map(|file| (file.path.as_str(), file))
                 .collect()
         });
-        let next = AtomicUsize::new(0);
         let reader = Reader {
             root: Path::new(root),
             paths,
@@ -690,22 +661,27 @@ impl Words {
             buffers: &buffers,
             clean: clean.as_ref(),
             hosted: hosted.as_ref(),
-            next: &next,
             stop,
             until,
             now: SystemTime::now(),
         };
-        let batches = match reader.batches() {
+        let (checked, batches) = match reader.batches() {
             Ok(batches) => batches,
             Err(error) => {
                 self.checkouts.insert(root.to_owned(), checkout);
                 return Err(error);
             }
         };
-        let checked = next.load(Ordering::Relaxed);
         let changed = batches.iter().map(|batch| batch.files.len()).sum::<usize>();
         let from_git = batches.iter().map(|batch| batch.from_git).sum::<usize>();
-        for (key, mut row, words) in self.number(batches) {
+        let numbered = match self.number(batches) {
+            Ok(files) => files,
+            Err(error) => {
+                self.checkouts.insert(root.to_owned(), checkout);
+                return Err(error);
+            }
+        };
+        for (key, mut row, words) in numbered {
             row.words = words.and_then(|words| self.share(words));
             checkout.files.insert(key, row);
         }
@@ -765,10 +741,8 @@ impl Words {
 
     /// Replaces each thread's own word numbers by the shared ones.
     #[allow(clippy::type_complexity)]
-    fn number(&self, batches: Vec<Batch>) -> Vec<(u64, FileRow, Option<Vec<u32>>)> {
-        let Ok(mut vocabulary) = self.vocabulary.lock() else {
-            return Vec::new();
-        };
+    fn number(&self, batches: Vec<Batch>) -> Result<Vec<(u64, FileRow, Option<Vec<u32>>)>> {
+        let mut vocabulary = self.vocabulary.lock().map_err(native_error)?;
         let numbered = batches
             .into_iter()
             .map(|batch| {
@@ -778,36 +752,38 @@ impl Words {
                     .map(|text| vocabulary.number(text))
                     .collect::<Vec<_>>();
                 let files = batch.files;
-                (numbers, files)
+                (numbers, Mutex::new(files))
             })
             .collect::<Vec<_>>();
         drop(vocabulary);
-        std::thread::scope(|scope| {
-            numbered
-                .into_iter()
-                .map(|(numbers, mut files)| {
-                    scope.spawn(move || {
-                        for (_, _, list) in &mut files {
-                            let Some(words) = list else { continue };
-                            for word in words.iter_mut() {
-                                let number = numbers.get((*word >> 3) as usize).copied();
-                                *word = number.unwrap_or(NO_ROOM) << 3 | (*word & 7);
-                            }
-                            words.sort_unstable();
-                            // Part of a file's words would hide a name without a trace.
-                            if words.last().is_some_and(|word| word >> 3 == NO_ROOM) {
-                                *list = None;
-                            }
+        blood::readers(
+            numbered.len(),
+            false,
+            || Ok(true),
+            |_, range| {
+                for (numbers, files) in &numbered[range] {
+                    let mut files = files.lock().map_err(native_error)?;
+                    for (_, _, list) in files.iter_mut() {
+                        let Some(words) = list else { continue };
+                        for word in words.iter_mut() {
+                            let number = numbers.get((*word >> 3) as usize).copied();
+                            *word = number.unwrap_or(NO_ROOM) << 3 | (*word & 7);
                         }
-                        files
-                    })
-                })
-                .collect::<Vec<_>>()
-                .into_iter()
-                .filter_map(|thread| thread.join().ok())
-                .flatten()
-                .collect()
-        })
+                        words.sort_unstable();
+                        // Part of a file's words would hide a name without a trace.
+                        if words.last().is_some_and(|word| word >> 3 == NO_ROOM) {
+                            *list = None;
+                        }
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        let mut rows = Vec::new();
+        for (_, files) in numbered {
+            rows.extend(files.into_inner().map_err(native_error)?);
+        }
+        Ok(rows)
     }
 
     /// The one stored list equal to `words`, or nothing when the index is full.
@@ -911,7 +887,7 @@ impl Task for RefreshJob {
             .remove(&self.ticket);
         let view = view?;
         if view.changed > 1000 {
-            // The threads that read so much are gone. So is the text they held.
+            // The checkout tasks have joined and released their source buffers.
             let _ = release_process_allocator_memory_v1();
         }
         if self.stop.load(Ordering::Relaxed) {

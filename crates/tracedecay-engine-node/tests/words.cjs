@@ -125,3 +125,18 @@ test('parallel source batches preserve complete rows and bound generated header 
   assert.deepEqual([...header.files], [0, 32]);
   names.forEach((held, i) => assert.deepEqual([...held.files], [i]));
 });
+
+test('a stopped refresh hides cached words until their files are checked again', async () => {
+  const index = new WordIndex();
+  const buffers = Array.from({ length: 65 }, (_, i) => ({ path: i + '.ts', text: 'export const prior = 1;' }));
+  const paths = buffers.map(row => row.path);
+  await index.refresh('test', paths, 1, buffers);
+  const edited = paths.map(path => ({ path, text: 'export const updated = 2;' }));
+  const stopped = await index.refresh('test', paths, 2, edited, 0);
+  assert.equal(stopped.pending, paths.length);
+  assert.equal(stopped.changed, 0);
+  assert.deepEqual([...stopped.holders(['prior'])[0].files], []);
+  const resumed = await index.refresh('test', paths, 3, edited);
+  assert.equal(resumed.pending, 0);
+  assert.deepEqual([...resumed.holders(['updated'])[0].files], paths.map((_, i) => i));
+});

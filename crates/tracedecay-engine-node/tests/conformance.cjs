@@ -1003,3 +1003,17 @@ test('Python direct instance calls bind within a class and abstain after self is
   assert.deepEqual(calls.filter(([, name]) => name.endsWith('::_peek') || name.endsWith('::_rebound')),
     [['reader.py::Reader::start', 'reader.py::Reader::_peek']]);
 });
+
+test('parallel name accounting keeps withheld files in request order', async t => {
+  const engine = new CodeEngine('fixture.account', 'checkout');
+  t.after(() => engine.close());
+  const path = 'src/lib.rs';
+  const sources = [{ path, source: 'pub fn target() {}' }];
+  await engine.index(sources);
+  const others = Array.from({ length: 33 }, (_, i) => 'src/other' + i + '.rs');
+  const hosted = others.filter((_, i) => i % 2 === 0).map(path => ({
+    path, bytes: Buffer.from('fn unrelated() {}'), size: 17, missing: false,
+  }));
+  const account = await engine.account('callers', 1, sources, 'unused', others, path, 'target', undefined, hosted);
+  assert.deepEqual(account.unreadable, others.filter((_, i) => i % 2 === 1));
+});

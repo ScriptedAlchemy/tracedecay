@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 use napi::Result;
 use napi_derive::napi;
@@ -25,7 +25,7 @@ use tracedecay_domain::{CanonicalRelationEdgeV1, RelationEdgeKindV1};
 use crate::capture::PreparedFile;
 use crate::selector::{GenerationIndex, Operation, Query};
 use crate::words::{CheckoutSource, Contents, decode, is_minified, read};
-use crate::{Control, facts};
+use crate::{Control, blood, facts, native_error};
 
 /// A place that holds a followed name and that nothing explains.
 #[derive(Clone)]
@@ -168,10 +168,13 @@ pub(crate) fn account(
     let accountant = Accountant::new(index, prepared, query, wanted, control)?;
     for (at, (path, reading)) in files.iter().zip(&found).enumerate() {
         control.checkpoint()?;
-        let Some(reading) = reading else { continue };
-        let Some(reading) = reading else {
-            account.unreadable.push(path.clone());
-            continue;
+        let reading = match reading {
+            FileReading::NoMention => continue,
+            FileReading::Unreadable => {
+                account.unreadable.push(path.clone());
+                continue;
+            }
+            FileReading::Found(reading) => reading,
         };
         let file = (at < sources.len()).then(|| index.file(path)).flatten();
         account.more_places += accountant.judge(path, file, reading, &mut account.places);
@@ -179,9 +182,13 @@ pub(crate) fn account(
     Ok(account)
 }
 
-/// Reads the files side by side. Nothing for a file without a mention, and an empty
-/// reading for one that cannot be read.
-#[allow(clippy::option_option)]
+enum FileReading {
+    NoMention,
+    Unreadable,
+    Found(Reading),
+}
+
+/// Each completed read fills one row. An unfilled cell is a scheduler error.
 fn read_all(
     parsers: &ParserRegistry,
     root: &Path,
@@ -190,86 +197,81 @@ fn read_all(
     names: &BTreeSet<&str>,
     hosted: Option<&HashMap<&str, &CheckoutSource>>,
     control: &Control,
-) -> Result<Vec<Option<Option<Reading>>>> {
+) -> Result<Vec<FileReading>> {
     let holds = |text: &str| {
         names
             .iter()
             .any(|name| mentions(text, name).next().is_some())
     };
-    let next = AtomicUsize::new(0);
-    let work = || {
-        let mut found = Vec::new();
-        loop {
-            let at = next.fetch_add(1, Ordering::Relaxed);
-            let Some(path) = files.get(at) else {
-                return found;
-            };
-            if control.checkpoint().is_err() {
-                return found;
-            }
-            let (text, data) = match texts.get(path.as_str()) {
-                Some(text) => ((*text).to_owned(), false),
-                None => match match hosted {
-                    None => read(&root.join(path)),
-                    Some(files) => files
-                        .get(path.as_str())
-                        .and_then(|file| file.bytes.as_ref())
-                        .map_or(Contents::Unreadable, |bytes| decode(bytes.to_vec())),
-                } {
-                    Contents::Text(text) => (text, false),
-                    Contents::Data(bytes) => {
-                        // UTF-16 without a mark, or source with a stray NUL.
-                        let bytes = bytes
-                            .into_iter()
-                            .filter(|byte| *byte != 0)
-                            .collect::<Vec<_>>();
-                        (String::from_utf8_lossy(&bytes).into_owned(), true)
-                    }
-                    Contents::Unreadable => {
-                        found.push((at, None));
-                        continue;
-                    }
-                },
-            };
-            if holds(&text) {
-                // The graph reads neither, so nothing there could be explained.
-                let sites = if data || text.len() > MAX_PARSED || is_minified(&text) {
-                    None
-                } else {
-                    name_sites(parsers, path, &text, names)
+    let rows = (0..files.len())
+        .map(|_| OnceLock::new())
+        .collect::<Vec<_>>();
+    blood::readers(
+        files.len(),
+        false,
+        || control.checkpoint().map(|()| true),
+        |_, range| {
+            for at in range {
+                let path = &files[at];
+                let (text, data) = match texts.get(path.as_str()) {
+                    Some(text) => ((*text).to_owned(), false),
+                    None => match match hosted {
+                        None => read(&root.join(path)),
+                        Some(files) => files
+                            .get(path.as_str())
+                            .and_then(|file| file.bytes.as_ref())
+                            .map_or(Contents::Unreadable, |bytes| decode(bytes.to_vec())),
+                    } {
+                        Contents::Text(text) => (text, false),
+                        Contents::Data(bytes) => {
+                            // UTF-16 without a mark, or source with a stray NUL.
+                            let bytes = bytes
+                                .into_iter()
+                                .filter(|byte| *byte != 0)
+                                .collect::<Vec<_>>();
+                            (String::from_utf8_lossy(&bytes).into_owned(), true)
+                        }
+                        Contents::Unreadable => {
+                            rows[at]
+                                .set(FileReading::Unreadable)
+                                .map_err(|_| native_error("duplicate checkout read"))?;
+                            continue;
+                        }
+                    },
                 };
-                let broken = sites.as_ref().is_some_and(|sites| sites.broken);
-                let sites = sites.filter(|_| !broken);
-                found.push((
-                    at,
-                    Some(Reading {
-                        text,
-                        sites,
-                        data,
-                        broken,
-                    }),
-                ));
+                if holds(&text) {
+                    // The graph reads neither, so nothing there could be explained.
+                    let sites = if data || text.len() > MAX_PARSED || is_minified(&text) {
+                        None
+                    } else {
+                        name_sites(parsers, path, &text, names)
+                    };
+                    let broken = sites.as_ref().is_some_and(|sites| sites.broken);
+                    let sites = sites.filter(|_| !broken);
+                    rows[at]
+                        .set(FileReading::Found(Reading {
+                            text,
+                            sites,
+                            data,
+                            broken,
+                        }))
+                        .map_err(|_| native_error("duplicate checkout read"))?;
+                } else {
+                    rows[at]
+                        .set(FileReading::NoMention)
+                        .map_err(|_| native_error("duplicate checkout read"))?;
+                }
             }
-        }
-    };
-    let threads = std::thread::available_parallelism()
-        .map_or(4, usize::from)
-        .min(8)
-        .min(files.len().max(1));
-    let mut rows = Vec::new();
-    rows.resize_with(files.len(), || None);
-    std::thread::scope(|scope| {
-        let running = (1..threads).map(|_| scope.spawn(work)).collect::<Vec<_>>();
-        let mut done = work();
-        for thread in running {
-            done.extend(thread.join().unwrap_or_default());
-        }
-        for (at, reading) in done {
-            rows[at] = Some(reading);
-        }
-    });
+            Ok(())
+        },
+    )?;
     control.checkpoint()?;
-    Ok(rows)
+    rows.into_iter()
+        .map(|row| {
+            row.into_inner()
+                .ok_or_else(|| native_error("missing checkout read"))
+        })
+        .collect()
 }
 
 impl<'a> Accountant<'a> {

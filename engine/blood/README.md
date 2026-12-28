@@ -56,9 +56,11 @@ atomic, and the collections inside each extraction payload.
   followed edge and the first predecessor.
 - [Ranking](ranking.blood) requests MAP-C similarities from Rust in candidate
   order, then computes score components and rounded millionths.
-- [Source readers](readers.blood) schedule and join bounded parallel tasks.
-  The Rust provider claims whole file chunks and stores one batch per task.
-  Blood bounds header scanning and delegates regex matching to Rust.
+- [Source readers](readers.blood) schedule checkout reads, name accounting
+  and vocabulary translation. A Blood atomic assigns disjoint ranges after
+  admission. Each admitted range finishes before the join, so a soft stop
+  exposes only the completed prefix. A worker error rejects the operation.
+  Rust supplies source bytes, name-site extraction, regex and result storage.
 
 ## Verification boundary
 
