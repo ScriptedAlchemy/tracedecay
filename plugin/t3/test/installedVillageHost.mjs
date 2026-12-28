@@ -203,7 +203,7 @@ export async function withVillageHost(t, visit, links = {}) {
     const denied = yield* runtime.invoke({ ...checkout, requestId: 'denied' },
       { sessionId: 'viewer', scopes: [AuthOrchestrationReadScope] }).pipe(Effect.flip);
     assert.equal(denied.code, 'plugin-error');
-    assert.equal(denied.pluginError.reason, 'unavailable');
+    assert.deepEqual(denied.pluginError, { state: 'forbidden' });
     const projection = yield* host.Projection.ProjectionStoreV2;
     const execute = Effect.runPromiseWith(yield* Effect.context());
     let reads = 0;
