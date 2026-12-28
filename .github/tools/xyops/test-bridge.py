@@ -43,6 +43,7 @@ class Services:
         self.labels = []
         self.runs = []
         self.run_queries = 0
+        self.cancelled_runs = []
         self.checks = []
 
     def github(self, repository, path, **fields):
@@ -51,6 +52,9 @@ class Services:
         if path.startswith("actions/workflows/fork-ci.yml/runs?"):
             self.run_queries += 1
             return {"workflow_runs": self.runs}
+        if path.endswith("/force-cancel"):
+            self.cancelled_runs.append((path, fields))
+            return {}
         if path.startswith("actions/runs/"):
             return {"jobs": self.checks}
         if path.startswith("issues/"):
@@ -287,6 +291,32 @@ class BridgeTests(unittest.TestCase):
         self.turn()
         self.assertEqual(len(self.services.labels), 2)
         self.assertEqual(json.loads(self.state.read_text())["j1"]["route"], "local")
+
+    def test_t3_closed_pr_releases_only_its_own_unfinished_fork_check(self):
+        self.t3_run(code="abort", description="Job queue is maxed out")
+        self.turn()
+        run = dict(id=42, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
+                   created_at="2026-12-01T00:00:01Z", status="queued", conclusion=None,
+                   display_title="T3 Linux PR 3", pull_requests=[self.services.t3_pulls[0]])
+        self.services.runs = [run]
+        self.turn()
+        self.services.t3_pulls = []
+        run["pull_requests"] = []
+        self.services.runs += [dict(run, id=43, head_sha="b"), dict(run, id=44, status="completed"),
+                               dict(run, id=45, head_repository={"full_name": "other/repo"}),
+                               dict(run, id=46, head_branch="other")]
+        self.turn()
+        self.turn()
+        self.assertEqual(self.services.cancelled_runs, [("actions/runs/42/force-cancel", {"method": "POST"})])
+
+    def test_t3_shared_commit_keeps_its_hosted_run(self):
+        self.t3_run(code=0, server="ubuntu")
+        self.turn()
+        self.services.runs = [dict(id=77, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
+                                   status="queued", display_title="T3 Linux PR 3", pull_requests=[])]
+        self.services.t3_pulls = [pull(7, "a", user=7, repository="other/repo", base="main")]
+        self.turn()
+        self.assertEqual(self.services.cancelled_runs, [])
 
     def test_t3_failed_tests_never_overflow(self):
         self.t3_run(code=1, server="ubuntu")
