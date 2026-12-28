@@ -149,8 +149,11 @@ lends no confirmed roots to route selection.
   the names whose uses still need explaining. Both count the full traversal
   against the budget. Accounting withholds truncated walks and omits names
   at the last hop. Neither needs a list of followed edges. Rust joins source
-  evidence and supplies unresolved positions. Blood selects the first 20 per
-  file, preserving ties, and counts lines and omissions. A bounded model
+  evidence and supplies at most 128 observations at a time. Blood decides
+  whether a use is explained by a call, another relation, a binding,
+  a module path or syntax. Only the first 20 unresolved positions survive
+  each batch. Equal offsets retain input order. The final batch computes
+  lines once, and the omitted count includes displaced results. A bounded model
   compares the selection with independent ordinal ranks for up to three
   positions and two output slots. Node exercises the production cap and CRLF.
 - [Ranking](ranking.blood) requests MAP-C similarities from Rust in candidate

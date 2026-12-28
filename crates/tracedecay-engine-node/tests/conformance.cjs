@@ -1174,3 +1174,47 @@ test('reach includes the frontier while accounting only follows names inside it'
   assert.equal(deep.places[0].name, 'caller');
   assert.equal(deep.morePlaces, 6);
 });
+
+test('later accounting batches can displace earlier names without losing omissions', async t => {
+  const engine = new CodeEngine('fixture.batches', 'checkout');
+  t.after(() => engine.close());
+  const path = 'src/lib.rs';
+  const sources = [{ path, source: 'pub fn zebra() {}\npub fn alpha() { zebra(); }' }];
+  await engine.index(sources);
+  // Names arrive alphabetically, but every zebra precedes every alpha.
+  const text = 'zebra\r\n'.repeat(18) + 'alpha\r\n'.repeat(300);
+  const hosted = [{ path: 'notes.txt', bytes: Buffer.from(text), size: text.length, missing: false }];
+  const result = await engine.account('callers', 2, sources, 'unused', ['notes.txt'],
+    path, 'zebra', undefined, hosted);
+  assert.deepEqual(result.places.map(row => row.name), [...Array(18).fill('zebra'), 'alpha', 'alpha']);
+  assert.deepEqual(result.places.map(row => row.line), Array.from({ length: 20 }, (_, i) => i + 1));
+  assert.equal(result.morePlaces, 298);
+});
+
+test('accounting distinguishes type references from calls without hiding unresolved values', async t => {
+  const engine = new CodeEngine('fixture.judge', 'checkout');
+  t.after(() => engine.close());
+  const path = 'src/main.ts';
+  const sources = [{ path, source: 'export function target() {}\nconst ref = target;\ntarget();' }];
+  await engine.index(sources);
+  const text = [
+    'const alias = target;',
+    'function local(target: string) { return target; }',
+    'type N = typeof target;',
+    '// target',
+    'const value = "target";',
+    'obj.target();',
+  ].join('\n');
+  const hosted = [{ path: 'other.ts', bytes: Buffer.from(text), size: text.length, missing: false }];
+  for (const op of ['callers', 'references', 'impact']) {
+    const answer = await engine.account(op, 1, sources, 'unused', ['other.ts'], path, 'target', undefined, hosted);
+    assert.deepEqual(answer.places.map(row => [row.path, row.line, row.form]), [
+      [path, 2, 'a use that is no resolved call'],
+      ['other.ts', 1, 'a use that is no resolved call'],
+      ...(op === 'callers' ? [] : [['other.ts', 3, 'a type']]),
+      ['other.ts', 4, 'a comment'],
+      ['other.ts', 5, 'a string or comment'],
+      ['other.ts', 6, 'a member of something'],
+    ]);
+  }
+});

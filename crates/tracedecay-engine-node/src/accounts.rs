@@ -56,17 +56,48 @@ pub struct Account {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct OpenSite {
-    ordinal: usize,
+    start: usize,
+    name: usize,
     line: u32,
+    parsed: bool,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Mention {
+    start: usize,
+    name: usize,
+    role: u8,
+    module_path: bool,
+    renamed: bool,
+    home: bool,
+    callable: bool,
+    scoped: bool,
+    original: bool,
+    default_export: bool,
+    top: bool,
+    related_call: bool,
+    related_use: bool,
+    unrelated: bool,
+    resolved: bool,
+    other: bool,
+    declared_here: bool,
+}
+
+#[repr(C)]
+struct AccountBatch {
+    calls: bool,
+    data: bool,
+    last: bool,
 }
 
 unsafe extern "C" {
     fn td_open_places(
-        starts: *const usize,
+        batch: *const Mention,
         count: usize,
         text: *const u8,
         bytes: usize,
-        data: bool,
+        mode: *const AccountBatch,
         sites: *mut OpenSite,
         capacity: usize,
         totals: *mut u32,
@@ -109,7 +140,7 @@ struct Reading {
 struct Accountant<'a> {
     index: &'a GenerationIndex,
     calls_only: bool,
-    wanted: BTreeMap<String, Wanted>,
+    wanted: Vec<(String, Wanted)>,
     /// The same methods in the interfaces and base classes of their types. A call of
     /// one can run a followed method.
     inherited: blood::OrdinalSet,
@@ -208,6 +239,7 @@ pub(crate) fn account(
             file,
             reading,
             &mut account.places,
+            control,
         )?);
     }
     Ok(account)
@@ -379,7 +411,7 @@ impl<'a> Accountant<'a> {
             )?,
             index,
             calls_only: !matches!(query.operation, Operation::References | Operation::Impact),
-            wanted,
+            wanted: wanted.into_iter().collect(),
             relations,
             imports,
         })
@@ -393,6 +425,7 @@ impl<'a> Accountant<'a> {
         file: Option<usize>,
         reading: &Reading,
         places: &mut Vec<OpenPlace>,
+        control: &Control,
     ) -> Result<u32> {
         let sites = reading
             .sites
@@ -400,171 +433,191 @@ impl<'a> Accountant<'a> {
             .flat_map(|sites| &sites.sites)
             .map(|site| (site.span.start, site))
             .collect::<HashMap<_, _>>();
-        let mut open = Vec::new();
-        for (name, wanted) in &self.wanted {
+        let mut selected = [OpenSite::default(); 20];
+        let mut totals = [0u32; 2];
+        let mut batch = Vec::<Mention>::with_capacity(128);
+        let mut submit = |batch: &mut Vec<Mention>, last: bool| -> Result<()> {
+            control.checkpoint()?;
+            // SAFETY: Blood borrows this batch synchronously. Only the bounded
+            // prefix and counts survive, with no pointers into the batch.
+            if !blood::checked(unsafe {
+                td_open_places(
+                    batch.as_ptr(),
+                    batch.len(),
+                    reading.text.as_ptr(),
+                    reading.text.len(),
+                    &AccountBatch {
+                        calls: self.calls_only,
+                        data: reading.data,
+                        last,
+                    },
+                    selected.as_mut_ptr(),
+                    selected.len(),
+                    totals.as_mut_ptr(),
+                    totals.len(),
+                )
+            })? {
+                return Err(native_error("invalid accounting evidence"));
+            }
+            batch.clear();
+            Ok(())
+        };
+        let mut record = |name: usize,
+                          start: usize,
+                          site: Option<&NameSite>,
+                          module_path: bool,
+                          renamed: bool|
+         -> Result<()> {
+            let mut fact = Mention {
+                start,
+                name,
+                module_path,
+                renamed,
+                ..Mention::default()
+            };
+            if let Some(site) = site {
+                self.evidence(
+                    file,
+                    path,
+                    site,
+                    reading.sites.as_ref(),
+                    &self.wanted[name].1,
+                    &mut fact,
+                );
+            }
+            batch.push(fact);
+            if batch.len() == 128 {
+                submit(&mut batch, false)?;
+            }
+            Ok(())
+        };
+        for (id, (name, _)) in self.wanted.iter().enumerate() {
             for place in mentions(&reading.text, name) {
-                // `from './name'` names a file. What it takes from there stands beside it.
-                if reading
+                let module_path = reading
                     .sites
                     .iter()
                     .flat_map(|sites| &sites.modules)
-                    .any(|module| module.start <= place.start && place.end <= module.end)
-                {
-                    continue;
-                }
-                let site = sites.get(&place.start).filter(|site| site.span == place);
-                // Only a module of JavaScript keeps another name to itself.
+                    .any(|module| module.start <= place.start && place.end <= module.end);
+                let site = sites
+                    .get(&place.start)
+                    .copied()
+                    .filter(|site| site.span == place);
                 let renamed = !is_script(path)
                     && site.is_some_and(|site| site.role == NameRole::Import)
                     && reading.text[place.end..].trim_start().starts_with("as ");
-                let explained = !renamed
-                    && site.is_some_and(|site| {
-                        self.explained(file, path, site, reading.sites.as_ref(), wanted)
-                    });
-                if !explained {
-                    open.push((place.start, name, site.copied()));
-                }
+                record(id, place.start, site, module_path, renamed)?;
             }
         }
-        // What an import calls by another name here.
-        for site in sites.values().filter(|site| site.original.is_some()) {
-            let name = site.original.as_deref().unwrap_or(&site.name);
-            if let Some((name, wanted)) = self.wanted.get_key_value(name)
-                && !self.explained(file, path, site, reading.sites.as_ref(), wanted)
+        for site in sites.values() {
+            if let Some(original) = &site.original
+                && let Ok(id) = self.wanted.binary_search_by(|(name, _)| name.cmp(original))
             {
-                open.push((site.span.start, name, Some(site)));
+                record(id, site.span.start, Some(site), false, false)?;
             }
         }
-        if open.is_empty() {
-            return Ok(0);
-        }
-        let starts = open.iter().map(|row| row.0).collect::<Vec<_>>();
-        let mut selected = [OpenSite::default(); 20];
-        let mut totals = [0u32; 2];
-        // SAFETY: inputs remain pinned while Blood fills the disjoint result buffers.
-        if !blood::checked(unsafe {
-            td_open_places(
-                starts.as_ptr(),
-                starts.len(),
-                reading.text.as_ptr(),
-                reading.text.len(),
-                reading.data,
-                selected.as_mut_ptr(),
-                selected.len(),
-                totals.as_mut_ptr(),
-                totals.len(),
-            )
-        })? {
-            return Err(native_error("invalid accounting positions"));
-        }
+        submit(&mut batch, true)?;
         for hit in selected
             .get(..totals[0] as usize)
             .ok_or_else(|| native_error("invalid accounting count"))?
         {
-            let &(start, name, site) = open
-                .get(hit.ordinal)
-                .ok_or_else(|| native_error("invalid accounting ordinal"))?;
+            let (name, _) = self
+                .wanted
+                .get(hit.name)
+                .ok_or_else(|| native_error("invalid accounting name"))?;
+            let site = if hit.parsed {
+                sites.get(&hit.start).copied()
+            } else {
+                None
+            };
             places.push(OpenPlace {
                 path: path.to_owned(),
                 line: hit.line,
                 name: name.clone(),
-                form: form(reading, site, start).to_owned(),
+                form: form(reading, site, hit.start).to_owned(),
             });
         }
         Ok(totals[1])
     }
 
-    fn explained(
+    // Preserve separate observations for calls, references and other targets.
+    // The provider never suppresses a mention based on the query mode.
+    fn evidence(
         &self,
         file: Option<usize>,
         path: &str,
         site: &NameSite,
         sites: Option<&NameSites>,
         wanted: &Wanted,
-    ) -> bool {
-        if let Some(file) = file {
-            if self.related(file, site, wanted) {
-                return true;
+        fact: &mut Mention,
+    ) {
+        fact.callable = wanted.callable;
+        fact.scoped = is_script(path) || path.ends_with(".rs");
+        fact.original = site.original.is_some();
+        fact.role = match &site.role {
+            NameRole::Declaration { default, top } => {
+                fact.default_export = *default;
+                fact.top = *top;
+                1
             }
-            if site.role == NameRole::Import {
-                return self.imported(file, site, wanted);
-            }
-        }
-        let home = file.is_some_and(|file| wanted.homes.contains(&file));
-        match &site.role {
-            // `export default name` hands it on under any name.
-            NameRole::Declaration { default, top } => !default || (*top && !home),
-            NameRole::Local => is_script(path) || path.ends_with(".rs"),
-            NameRole::Closing => true,
-            // Whoever imports it from here names it there.
-            NameRole::Export => {
-                site.original.is_none()
-                    && (home || file.is_some_and(|file| self.takes(file, site, |_| true)))
-            }
-            NameRole::Type => {
-                self.calls_only && wanted.callable && (is_script(path) || path.ends_with(".rs"))
-            }
-            NameRole::Value => {
-                !home
-                    && (declares_itself(path, site, sites)
-                        || file.is_some_and(|file| {
-                            self.takes(file, site, |symbol| !wanted.ids.contains(symbol))
-                        }))
-            }
-            NameRole::Member { .. } | NameRole::Path | NameRole::Import | NameRole::Renamed => {
-                false
-            }
-        }
-    }
-
-    /// Whether a relation stands at this place that the answer shows, or one to
-    /// another declaration.
-    fn related(&self, file: usize, site: &NameSite, wanted: &Wanted) -> bool {
-        let start = site.span.start as u64;
-        self.relations
-            .get(&(file, site.span.end as u64))
-            .into_iter()
-            .flatten()
-            .filter(|edge| edge.evidence_span.start_byte <= start)
-            .any(|edge| {
-                // Whoever gets a function as a value can call it.
-                self.index
-                    .ordinal(&edge.to_occurrence)
-                    .is_some_and(|target| {
-                        !wanted.ids.contains(&target) && !self.inherited.contains(target)
-                            || wanted.ids.contains(&target)
-                                && (!self.calls_only || edge.kind == RelationEdgeKindV1::Calls)
-                    })
-            })
-    }
-
-    /// The file takes the name from a declaration, and `right` for each it can be.
-    fn takes(&self, file: usize, site: &NameSite, right: impl Fn(&usize) -> bool) -> bool {
-        let rows = self.imports.get(&file).into_iter().flatten();
-        let mut rows = rows
-            .filter(|import| import.local == Some(site.name.as_str()))
-            .peekable();
-        rows.peek().is_some() && rows.all(|import| import.symbol.as_ref().is_some_and(&right))
-    }
-
-    fn imported(&self, file: usize, site: &NameSite, wanted: &Wanted) -> bool {
-        let start = site.span.start as u64;
-        let Some(symbol) = self
-            .imports
-            .get(&file)
-            .into_iter()
-            .flatten()
-            .find(|import| import.span.0 <= start && start < import.span.1)
-            .and_then(|import| import.symbol)
-        else {
-            return false;
+            NameRole::Local => 2,
+            NameRole::Closing => 3,
+            NameRole::Export => 4,
+            NameRole::Type => 5,
+            NameRole::Value => 6,
+            NameRole::Import => 7,
+            NameRole::Member { .. } | NameRole::Path | NameRole::Renamed => 8,
         };
-        if !wanted.ids.contains(&symbol) {
-            return true;
+        fact.home = file.is_some_and(|id| wanted.homes.contains(&id));
+        let start = site.span.start as u64;
+        if let Some(file) = file {
+            for edge in self
+                .relations
+                .get(&(file, site.span.end as u64))
+                .into_iter()
+                .flatten()
+                .filter(|edge| edge.evidence_span.start_byte <= start)
+            {
+                if let Some(target) = self.index.ordinal(&edge.to_occurrence) {
+                    if wanted.ids.contains(&target) {
+                        fact.related_call |= edge.kind == RelationEdgeKindV1::Calls;
+                        fact.related_use = true;
+                    } else {
+                        fact.unrelated |= !self.inherited.contains(target);
+                    }
+                }
+            }
+            let mut imports = self.imports.get(&file).into_iter().flatten();
+            match site.role {
+                NameRole::Import => {
+                    if let Some(target) = imports
+                        .find(|row| row.span.0 <= start && start < row.span.1)
+                        .and_then(|row| row.symbol)
+                    {
+                        fact.resolved = true;
+                        fact.other = !wanted.ids.contains(&target);
+                    }
+                }
+                NameRole::Export | NameRole::Value => {
+                    let mut local = imports
+                        .filter(|row| row.local == Some(site.name.as_str()))
+                        .peekable();
+                    fact.other = true;
+                    fact.resolved = local.peek().is_some()
+                        && local.all(|row| {
+                            if let Some(symbol) = row.symbol {
+                                fact.other &= !wanted.ids.contains(&symbol);
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                }
+                _ => {}
+            }
         }
-        // An answer lists the files that import a declaration, but not that its own
-        // file does.
-        self.calls_only || !wanted.homes.contains(&file)
+        if site.role == NameRole::Value && !fact.home && !fact.related_call && !fact.unrelated {
+            fact.declared_here = declares_itself(path, site, sites);
+        }
     }
 }
 
