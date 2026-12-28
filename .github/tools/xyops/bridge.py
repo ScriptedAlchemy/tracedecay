@@ -29,6 +29,37 @@ REPOSITORIES = {
         "relay_status": "TraceDecay CI",
         "events": {
             "t3linux": {"status": "xyOps / T3 Linux tests", "required": False},
+            "tdmac": {
+                "status": "xyOps / TraceDecay macOS",
+                "required": False,
+                "cancel_superseded": False,
+                "verify_head_ref": True,
+                # Same paths as td-remote-t3-bazel.yml.
+                "pr_paths": (
+                    ".github/workflows/td-remote-t3-bazel.yml",
+                    ".github/tools/remote-canary/**",
+                    ".github/actions/package-t3-companion/**",
+                    ".github/actions/test-installed-t3-companion/**",
+                    ".release-please-manifest.json",
+                    ".github/actions/setup-bazel/**",
+                    ".github/actions/setup-pnpm/**",
+                    "crates/tracedecay-engine-node/**",
+                    "crates/tracedecay-memory-ranking/**",
+                    "crates/tracedecay-process-resources/**",
+                    "crates/tracedecay-code-index/**",
+                    "crates/tracedecay-code-extraction/**",
+                    "dashboard/src/workspaces/agents/**",
+                    "dashboard/scripts/bramblewick-*/**",
+                    "dashboard/package.json",
+                    "plugin/t3/**",
+                    "MODULE.bazel*",
+                    "Cargo.*",
+                    ".bazel*",
+                    "rust-toolchain.toml",
+                    "package.json",
+                    "pnpm-*.yaml",
+                ),
+            },
             "tdhermeticevals": {
                 "status": "xyOps / Hermetic evaluation regressions", "required": False,
                 "pr_paths": (
@@ -296,7 +327,7 @@ def pull_paths(repository: str, number: int, head: str, base: str) -> tuple[str,
 def matches_paths(paths: tuple[str, ...], patterns: tuple[str, ...]) -> bool:
     for pattern in patterns:
         if pattern.endswith("/**"):
-            if any(path.startswith(pattern[:-2]) for path in paths):
+            if any(fnmatchcase(path, pattern[:-1]) for path in paths):
                 return True
             continue
         folder, recursive, name = pattern.partition("/**/")
