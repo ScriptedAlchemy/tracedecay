@@ -9,9 +9,10 @@ import * as Clock from 'effect/Clock';
 import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
-import { drain } from './codeEngines.mjs';
+import { drain, retainedCheckouts } from './codeEngines.mjs';
 import { git, gitCommand, gitLines } from './git.mjs';
-import { hostSourceBatches, sourceHost } from './sourceReader.mjs';
+import { queryFailure } from './queryFailure.ts';
+import { hostSourceBatches, localStamps, sourceHost } from './sourceReader.mjs';
 import { readerIdleTime } from './standaloneQuerySession.ts';
 
 let shared, idle, tickets = 0;
@@ -25,14 +26,16 @@ export function wordIndex({ WordIndex }) {
   clearTimeout(idle);
   idle = setTimeout(() => {
     shared?.clear();
-    held = undefined;
+    held.clear();
+    answers.clear();
     known.clear();
   }, Duration.toMillis(readerIdleTime)).unref();
   return shared ??= new WordIndex();
 }
 
+export const nameParts = text => text.split(/[^\w$\u0080-\uffff]+/).filter(Boolean);
 /** The identifiers in a text, or its parts between other characters. */
-export const wordParts = text => text.toLowerCase().split(/[^\w$\u0080-\uffff]+/).filter(Boolean);
+export const wordParts = text => nameParts(text.toLowerCase());
 
 /**
  * What the addon needs to read unchanged files from Git's objects, or undefined.
@@ -61,12 +64,16 @@ export const gitIndex = Effect.fn('TraceDecay.gitIndex')(function* (root, paths)
     before: Math.floor(mtimeMs) - 100, converted: [...converted] };
 }, Effect.orElseSucceed(() => undefined));
 
+/** Fails for an index that lacks files. The next question reads the rest, unless T3's limits never let one finish. */
+export const wholeIndex = words => !words.pending ? Effect.succeed(words) :
+  Effect.fail(words.stuck ? queryFailure('limit') : new Cause.TimeoutError('The word index is not complete'));
+
 /** Brings the index up to date with these files and answers about them. */
 export const openWords = Effect.fn('TraceDecay.openWords')(function* (api, root, names, documents, budget, many = manyFiles) {
   const index = wordIndex(api), requested = [...names], ticket = tickets = (tickets + 1) % 2 ** 32;
   const buffers = [...documents ?? []].filter(([, document]) => document).map(([path, { text }]) => ({ path, text }));
   const started = yield* Clock.currentTimeMillis;
-  const hosted = yield* readWordSources(root, requested.filter(path => !documents?.get(path)), budget);
+  const hosted = yield* readWordSources(root, requested.filter(path => !documents?.get(path)), budget && started + budget);
   const supplied = hosted && new Set(hosted.files.map(file => file.path));
   const paths = supplied ? requested.filter(path => supplied.has(path) || documents?.get(path)) : requested;
   let fromGit, left = budget;
@@ -79,18 +86,18 @@ export const openWords = Effect.fn('TraceDecay.openWords')(function* (api, root,
   // The budget is for reading. What T3 already sent is always indexed, or the next question would ask for it again.
   const view = yield* drain(() => index.refresh(root, paths, ticket, buffers, hosted ? undefined : left, fromGit, hosted?.files),
     Effect.sync(() => index.cancel(ticket)));
-  if (hosted) held = hosted.held;
+  hosted?.keep();
   if (!hosted) known.set(root, Math.max(known.get(root) ?? 0, paths.length - view.pending));
   const leftOut = Array.from(view.leftOut(), at => paths[at]);
   // T3 refuses the folder of a submodule like a file that it withholds.
   const folders = new Set(hosted ? yield* Effect.filter(leftOut, path =>
     Effect.promise(() => lstat(join(root, path)).then(entry => entry.isDirectory(), () => false)), { concurrency: 16 }) : []);
-  const holders = names => view.holders(names).map(({ files, evidence }) => new Map(Array.from(files, (at, i) => [paths[at], evidence[i]])));
+  const holders = names => view.holders(names.map(name => name.startsWith(packageText) ? longestWord(posix.basename(name)) : name)).map(({ files, evidence }) => new Map(Array.from(files, (at, i) => [paths[at], evidence[i]])));
   return {
     /** How many files there was no time for. */
     pending: view.pending + (hosted?.pending ?? 0),
-    /** Whether T3 lets no single question check this many files. */
-    tooMany: hosted?.tooMany ?? false,
+    /** Whether asking again cannot complete the index either. */
+    stuck: hosted?.stuck ?? false,
     /** Files that are too large, cannot be read or found no room in the index. */
     leftOut: leftOut.filter(path => !folders.has(path)),
     /** Files with NUL bytes, whose words are not known. */
@@ -120,16 +127,50 @@ export const openWords = Effect.fn('TraceDecay.openWords')(function* (api, root,
 
 /** Files with `export * from`, and files that can pass on a whole module of this name. The addon's index has both as words. */
 export const starExport = 'export *', wholeModule = 'whole module ';
-const special = name => name === starExport || name.startsWith(wholeModule);
+/** Files that can import from the package of this name. T3 looks for the start of a quoted path, and the index for the longest word. */
+export const packageText = 'package/';
+const special = name => name === starExport || name.startsWith(wholeModule) || name.startsWith(packageText);
 /** What T3 looks for in one line in place of a word of the index. A module's name ends the path of its import. */
 const termsOf = name => name.startsWith(wholeModule)
-  ? ['"', "'", '.', '/index', '/"', "/'"].map(end => ['* as', 'from', name.slice(wholeModule.length) + end]) : [[name]];
+  ? ['"', "'", '.', '/index', '/"', "/'"].map(end => ['* as', 'from', name.slice(wholeModule.length) + end])
+  : name.startsWith(packageText) ? ['"', "'"].flatMap(quote => [quote, '/'].map(end => [quote + name.slice(packageText.length) + end])) : [[name]];
 const searchable = text => text.length <= 256 && /[^\t ]/.test(text) && !/[\0\r\n]/.test(text);
 export const longestWord = text => text.split(/[^\w$]+/).reduce((a, b) => b.length > a.length ? b : a);
 const mostTerms = 32;
 
-/** Asks T3 for the names that this question has not asked for. False when T3 cannot answer for all of its files. */
-const askHost = Effect.fnUntraced(function* ({ search, searched }, names, budget) {
+/**
+ * What T3 said about the tracked files of each checkout, and the stamp that each had before T3 searched for the first
+ * of these names. T3 needs seconds to search a large checkout. For a file that still has its stamp, what it said still holds.
+ */
+const answers = new Map();
+// So many changes can be another branch, and one search costs less than reading them.
+const mostChanged = 256;
+const recall = Effect.fnUntraced(function* ({ root, searched }) {
+  const now = yield* Clock.currentTimeMillis;
+  // Without these names nothing is kept, and T3 searches again next time.
+  const paths = (yield* git(root, ['ls-files', '-z']).pipe(Effect.orElseSucceed(() => ''))).split('\0').filter(Boolean);
+  const stamps = yield* localStamps(root, paths), last = answers.get(root);
+  // A folder that T3 stops excluding shows up in a new search only.
+  if (last && paths.length && now - last.since < Duration.toMillis(readerIdleTime)) {
+    const changed = paths.filter((path, at) => !last.unsearched.has(path) && (!stamps[at] || last.stamps.get(path) !== stamps[at]));
+    if (changed.length <= mostChanged) {
+      for (const path of changed) last.unsearched.add(path);
+      // Whoever reads this question's answers already holds these two.
+      for (const path of last.unsearched) searched.unsearched.add(path);
+      for (const [name, found] of last.found) searched.found.set(name, found);
+      Object.assign(searched, { stamps: last.stamps, since: last.since });
+      return;
+    }
+  }
+  answers.delete(root);
+  // A file without a stamp counts as changed in the next question.
+  Object.assign(searched, { stamps: new Map(paths.map((path, at) => [path, stamps[at]])), since: now });
+});
+
+/** Asks T3 for the names that nobody has asked for. False when T3 cannot answer for all of its files. */
+const askHost = Effect.fnUntraced(function* (host, names, budget) {
+  const { root, search, searched } = host;
+  if (!searched.stamps && !searched.failed) yield* recall(host);
   const found = new Map(names.filter(name => !searched.found.has(name)).map(name => [name, new Set()]));
   const terms = [...found].flatMap(([name, paths]) => termsOf(name).map(term => ({ term, paths })));
   if (!terms.every(({ term }) => term.every(searchable))) searched.failed = true;
@@ -140,20 +181,42 @@ const askHost = Effect.fnUntraced(function* ({ search, searched }, names, budget
       reply?.unsearched.forEach(path => searched.unsearched.add(path));
       reply?.found.forEach((held, i) => held.forEach(path => batch[i].paths.add(path)));
     }
-    if (!searched.failed) for (const [name, paths] of found) searched.found.set(name, paths);
+    if (searched.failed) return;
+    for (const [name, paths] of found) searched.found.set(name, paths);
+    const { stamps, since, unsearched } = searched;
+    answers.delete(root);
+    answers.set(root, { stamps, since, unsearched, found: searched.found });
+    if (answers.size > retainedCheckouts) answers.delete(answers.keys().next().value);
   });
   if (budget === undefined) yield* ask;
   else if (Option.isNone(yield* Effect.timeoutOption(ask, budget))) searched.failed = true;
   return !searched.failed;
 });
 
-/** Asks for what every question about this declaration needs, while the checkout is still being listed. */
-export const searchAhead = Effect.fn('TraceDecay.searchAhead')(function* (root, { name, path }, budget) {
+/**
+ * Of these files, those whose words can matter to a question about whole names: the ones T3 names for every part of
+ * one of them, and the ones that it did not search. All of them without that search.
+ */
+export const canHold = Effect.fn('TraceDecay.canHold')(function* (root, names, paths, documents, budget, tracked) {
   const host = yield* sourceHost(root);
-  if (!host?.search) return;
-  const module = posix.basename(path.replace(/\.[^./]+$/, '').replace(/\/(?:index|__init__|mod)$/, ''));
-  yield* askHost(host, [starExport, name, wholeModule + module, longestWord(module)].filter(Boolean), budget);
+  if (!host?.search) return paths;
+  const parts = names.map(nameParts).filter(parts => parts.length);
+  if (!(yield* askHost(host, [...new Set(parts.flat())], budget))) return paths;
+  const { found, unsearched } = host.searched;
+  return new Set([...paths].filter(path => !tracked.has(path) || unsearched.has(path) || documents?.has(path) ||
+    parts.some(parts => parts.every(part => found.get(part).has(path)))));
 });
+
+/** Asks for these names while the checkout is still being listed. */
+export const searchAhead = Effect.fn('TraceDecay.searchAhead')(function* (root, names, budget) {
+  const host = yield* sourceHost(root);
+  if (host?.search && names.length) yield* askHost(host, names, budget);
+});
+/** What every question about the uses of this declaration looks for. */
+export const walkNames = ({ name, path }) => {
+  const module = posix.basename(path.replace(/\.[^./]+$/, '').replace(/\/(?:index|__init__|mod)$/, ''));
+  return [starExport, name, wholeModule + module, longestWord(module)].filter(Boolean);
+};
 
 /**
  * The words of these files for a question about uses. T3 can search the `tracked` files as Git stored them, and
@@ -176,13 +239,12 @@ export const findWords = Effect.fn('TraceDecay.findWords')(function* (api, root,
     return view;
   });
   // Another search can name more files to read, and there can be no time for them.
-  const complete = names => Effect.flatMap(look(names), view => view.pending
-    ? Effect.fail(new Cause.TimeoutError('The word index is not complete')) : Effect.succeed(view));
+  const complete = names => Effect.flatMap(look(names), wholeIndex);
   yield* look(found.size ? [] : [starExport]);
   const byHost = name => known === Infinity ? [] : [...found.get(name)].filter(path => requested.has(path) && !local.has(path));
   return {
     get pending() { return view.pending; },
-    get tooMany() { return view.tooMany; },
+    get stuck() { return view.stuck; },
     /** Whether T3 searched. It says nothing about files that are not plain text. */
     get searched() { return known !== Infinity; },
     get leftOut() { return [...new Set([...view.leftOut, ...[...unread].filter(path => requested.has(path))])]; },
@@ -203,42 +265,53 @@ export const findWords = Effect.fn('TraceDecay.findWords')(function* (api, root,
   };
 });
 
-/** The files of the last hosted checkout whose words the index has, and the question that last checked them. */
-let held;
+/**
+ * For each hosted checkout, the files whose words the index has: the version T3 gave, the local stamp from just before
+ * T3 read the file, and the last refresh that listed it. A file that still has its stamp needs no read, so each
+ * question goes on where the last one stopped.
+ */
+const held = new Map();
+// The addon keeps 16 checkouts, and forgets a file that 32 refreshes in a row did not list.
+const heldCheckouts = 8, heldTurns = 31;
 // T3 limits the reads and bytes of one question. The files of the answer still have to be read and checked.
 const reserve = { reads: 64, bytes: 8 * 1024 * 1024 }, batchFiles = 32;
-export const readWordSources = Effect.fnUntraced(function* (root, paths, budget, retain = true) {
+export const readWordSources = Effect.fnUntraced(function* (root, paths, until, retain = true) {
   const host = yield* sourceHost(root);
   if (!host) return undefined;
-  const previous = retain && held?.root === root ? held : undefined;
-  const files = [], versions = new Map();
-  const add = file => {
-    files.push(file);
-    if (file.version) versions.set(file.path, { path: file.path, size: file.size, version: file.version, missing: false });
-  };
-  const wanted = [];
-  for (const path of paths) {
-    const file = previous?.host === host && previous.versions.get(path);
-    if (file) add(file);
-    else wanted.push(path);
-  }
+  const entry = retain && held.get(root) || { versions: new Map(), turn: 0, idle: 0 }, { versions } = entry, turn = entry.turn++;
+  const files = [], wanted = [], read = new Map();
+  // T3 sends no text for a version that it is told, so what the addon forgot must be forgotten here too.
+  for (const [path, file] of versions) if (turn - file.turn >= heldTurns) versions.delete(path);
+  const known = paths.filter(path => versions.has(path)), stamps = yield* localStamps(root, known);
+  const same = new Set(known.filter((path, at) => versions.get(path).host === host || stamps[at] && stamps[at] === versions.get(path).stamp));
+  for (const path of paths) same.has(path) ? files.push(versions.get(path)) : wanted.push(path);
   const left = () => host.left?.() ?? { reads: Infinity, bytes: Infinity };
-  // Every question checks every file, so asking again would not complete these either.
-  const tooMany = wanted.length / batchFiles > left().reads - reserve.reads;
-  const load = Effect.gen(function* () {
-    for (let at = 0; !tooMany && at < wanted.length && left().reads > reserve.reads && left().bytes > reserve.bytes; at += batchFiles) {
-      const batch = wanted.slice(at, at + batchFiles).map(path => ({ path, stamp: previous?.versions.get(path)?.version }));
-      yield* hostSourceBatches(host, batch, (path, row) => Effect.sync(() => {
-        // T3 had no bytes left for this file. It stays pending.
-        if (row.state === 'oversized' && row.reason === 'budget') return;
-        const known = previous?.versions.get(path);
-        add(row.state === 'unchanged' && known?.size === row.size ? known :
-          row.state === 'read' ? { path, size: row.size, bytes: Buffer.from(row.bytes), version: row.version, missing: false } :
-          { path, size: Math.min(row.size ?? 0, 0xffffffff), missing: row.state === 'missing' });
-      }));
+  for (let at = 0; at < wanted.length && left().reads > reserve.reads && left().bytes > reserve.bytes; at += batchFiles) {
+    if (until !== undefined && (yield* Clock.currentTimeMillis) >= until) break;
+    const batch = wanted.slice(at, at + batchFiles), before = yield* localStamps(root, batch);
+    batch.forEach((path, i) => read.set(path, before[i]));
+    yield* hostSourceBatches(host, batch.map(path => ({ path, stamp: versions.get(path)?.version })), (path, row) => Effect.sync(() => {
+      // T3 had no bytes left for this file. It stays pending.
+      if (row.state === 'oversized' && row.reason === 'budget') return;
+      const last = versions.get(path);
+      files.push(row.state === 'unchanged' && last?.size === row.size ? { ...last, stamp: read.get(path) } :
+        row.state === 'read' ? { path, size: row.size, bytes: Buffer.from(row.bytes), version: row.version, missing: false, stamp: read.get(path) } :
+        { path, size: Math.min(row.size ?? 0, 0xffffffff), missing: row.state === 'missing' });
+    }));
+  }
+  /** Call this once the index has the words of `files`. */
+  const keep = () => {
+    for (const { path, size, version, stamp } of files) {
+      if (version) versions.set(path, { path, size, version, missing: false, stamp, host, turn });
+      else versions.delete(path);
     }
-  });
-  if (budget === undefined) yield* load;
-  else if (budget > 0) yield* Effect.timeoutOption(load, budget);
-  return { files, pending: paths.length - files.length, tooMany, held: { root, host, versions } };
+    held.delete(root);
+    held.set(root, entry);
+    if (held.size > heldCheckouts) held.delete(held.keys().next().value);
+  };
+  // On a file system without lasting stamps nothing is kept. A file that was just written has none for two seconds,
+  // so only the third question in a row that ends like this gives up.
+  const pending = paths.length - files.length;
+  entry.idle = pending && read.size && !files.some(file => read.get(file.path)) ? entry.idle + 1 : 0;
+  return { files, pending, stuck: entry.idle > 2, keep };
 });

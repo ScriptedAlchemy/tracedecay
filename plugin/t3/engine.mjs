@@ -38,7 +38,7 @@ import { capture, captureWalk, digest, extensions, impactPath, largerThanSample,
 import { CitedPaths } from './src/core/impact.ts';
 import { HostedEngineCodeResult, ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
-import { readWordSources, searchAhead } from './src/core/wordIndex.mjs';
+import { readWordSources, searchAhead, walkNames } from './src/core/wordIndex.mjs';
 import { readSources, sourceHost } from './src/core/sourceReader.mjs';
 import { readSourceRange } from './src/core/sourceRange.ts';
 import { maxSourceBytes } from './src/core/path.ts';
@@ -94,9 +94,8 @@ const walkDepths = new Map([['symbols', 1], ['callers', 1], ['callees', 1], ['re
 // Walks that follow uses outward from a declaration, round by round.
 const followed = new Set(['callers', 'references', 'impact', 'tests', 'affected', 'path']);
 // One round looks for at most this many names. A walk plans to finish in time
-// for the reply, which T3 awaits for 18 seconds. The word index stops reading
-// files a little later, so that a slow first question leaves less to the next.
-const roundNames = 400, walkMs = 11_000, wordMs = 14_000;
+// for the reply, which T3 awaits for 18 seconds.
+const roundNames = 400, walkMs = 11_000, { wordMs } = sample;
 // Citations are checked while a list of facts waits for 5 seconds, which can include starting this reader.
 // The engine cannot stop inside a file, and hostile text takes it 1 second at this size and 4 at twice the size.
 const citedMs = 3000, citedParseBytes = 64 * 1024;
@@ -1182,7 +1181,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       identifiers: [...words, ...joined, !code?.filePath && code?.name,
         ...[code?.symbol, code?.from, code?.to].map(selector => !selector?.filePath && selector?.name)]
         .filter(name => name && /^[A-Za-z_$][\w$]*$/.test(name)),
-      search: code?.operation === 'search', limit: code?.limit ?? 50, only: code?.operation === 'symbols',
+      search: code?.operation === 'search', limit: code?.limit ?? 50,
+      // A walk only needs to find where it starts.
+      only: code?.operation === 'symbols' || followed.has(code?.operation),
     };
     const withParser = use => {
       const scan = native => use(files => native(engine => engine.declarationNames(files)));
@@ -1206,8 +1207,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const wordsBy = asked + wordMs;
     const sampleWalk = walk => captureWalk(root, walk, { retained, editorDocuments, own, memo, api, wordsBy });
     const subject = code?.symbol ?? code?.to;
-    if (walk && followed.has(code.operation) && path && subject?.name)
-      yield* Effect.all([largerThanSample(root, memo), searchAhead(root, { name: subject.name, path: subject.filePath ?? path }, wordMs)], { concurrency: 2 });
+    if (walk && followed.has(code.operation) && path)
+      yield* Effect.all([largerThanSample(root, memo), searchAhead(root, walkNames({ name: subject?.name, path: subject?.filePath ?? path }), wordMs)], { concurrency: 2 });
     let snapshot = walk && (inspect || (yield* largerThanSample(root, memo))) ? yield* sampleWalk(walk) : (walk = undefined, yield* capture(root, path, { other, compare, partial: code?.operation === 'search' && input.partial === true, terms,
       api, wordsBy: followed.has(code?.operation) ? wordsBy : undefined, unfinished: code && unfinishedNames(checkout),
       withParser: code ? withParser : undefined,
@@ -1243,7 +1244,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const outlined = Boolean(inspect ? retained?.outline : code?.operation === 'search' && snapshot.omitted > 0);
     const reused = retained?.fingerprint === snapshot.fingerprint && Boolean(retained.outline) === outlined;
     const hosted = yield* sourceHost(root);
-    if (hosted && !(yield* confirmSample(snapshot.head, snapshot.files))) return checkoutChanged;
+    // The last check covers a sample that the engine already holds.
+    if (hosted && !reused && !(yield* confirmSample(snapshot.head, snapshot.files))) return checkoutChanged;
     let slot = reused ? previous : yield* (outlined ? engines.outline : engines.index)(checkout, snapshot, sampleSelector);
     // The retained sample holds these names from here on.
     if (code) unfinishedNames(checkout).clear();
@@ -1804,8 +1806,8 @@ function serve() {
       return;
     }
     const root = frame.repositoryRoot ?? frame.worktreePath ?? project.workspaceRoot;
-    const query = Effect.raceFirst(worker.readWithin(frame), Deferred.await(cancelled));
-    const value = yield* host.during(frame.id, resolve(root), query, frame.checkoutGit, frame.checkoutSearch).pipe(Effect.catch(error =>
+    const query = host.during(frame.id, resolve(root), worker.readWithin(frame), frame.checkoutGit, frame.checkoutSearch);
+    const value = yield* Effect.raceFirst(query, Deferred.await(cancelled)).pipe(Effect.catch(error =>
       Effect.succeed(isQueryFailure(error) ? error : failedRead(frame.input, error))));
     const reply = { id: frame.id, value };
     yield* write(Buffer.byteLength(JSON.stringify(reply)) <= frameBytes ? reply : { id: frame.id, value: tooLarge });
@@ -2139,6 +2141,9 @@ function projectReport(checkoutPath, operation, languages, snapshot, current, de
     'Declaration spans use TraceDecay symbol anchors. Export flags reflect extractor public visibility.',
   ];
   if (snapshot.note) limitations.push(snapshot.note);
+  if (snapshot.waiting?.count) limitations.push(`${snapshot.waiting.count} files in vendored folders ` + (snapshot.waiting.stuck
+    ? 'were not searched, because T3 limits how many files one question can read.' : 'have not been searched yet. Ask again to include them.'));
+  if (snapshot.searched) limitations.push('T3 searched the tracked files for the name. Folders that T3 excludes were not searched.');
   if (stale) limitations.push('The checkout differs from the retained generation.');
   if (coverage?.filesPartial) limitations.push(partialExtraction(coverage.filesPartial, indexed.partialPaths, current));
   if (coverage?.edgeAbstentions) limitations.push(coverage.edgeAbstentions + ' parser relations could not be bound.');

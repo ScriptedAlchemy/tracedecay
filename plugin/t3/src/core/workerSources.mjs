@@ -1,5 +1,4 @@
 import { basename, dirname, extname, posix } from 'node:path';
-import * as Cause from 'effect/Cause';
 import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
@@ -8,7 +7,7 @@ import { git } from './git.mjs';
 import { manifestsFor, usesOf } from './nameUses.mjs';
 import { codePath, maxSourceBytes, relativePath } from './path.ts';
 import { checkSources, digest, readSource, readSources, sourceHost, sourceSizes } from './sourceReader.mjs';
-import { findWords, openWords, wordParts } from './wordIndex.mjs';
+import { canHold, findWords, nameParts, openWords, searchAhead, wholeIndex, wordParts } from './wordIndex.mjs';
 
 export { digest, readSource, sourceStamps } from './sourceReader.mjs';
 export const placeSuffix = path => (posix.extname(path).slice(1) || posix.basename(path)).toLowerCase();
@@ -23,6 +22,9 @@ export const sample = Object.freeze({
   // One handoff must be large enough to keep every engine worker busy, but the
   // scan can only stop between two of them.
   declarations: { files: 32768, bytes: 128 * 1024 * 1024, batch: { few: 8, files: 512, bytes: 1024 * 1024 } },
+  // The word index stops reading files a little after a walk stops growing, so a slow first question leaves less
+  // to the next. T3 awaits the whole answer for 18 seconds.
+  wordMs: 14_000,
   opens: 512,
   concurrency: 4,
   discoveryFiles: 4096,
@@ -74,7 +76,7 @@ const readTiers = Effect.fn('TraceDecay.readTiers')(function* (root, paths, home
 const completeWords = Effect.fn('TraceDecay.completeWords')(function* (api, root, paths, documents, wordsBy, uses) {
   const budget = wordsBy && Math.max(0, wordsBy - (yield* Clock.currentTimeMillis));
   const words = yield* uses ? findWords(api, root, paths, documents, budget, uses) : openWords(api, root, paths, documents, budget);
-  return words.pending ? yield* Effect.fail(new Cause.TimeoutError('The word index is not complete')) : words;
+  return yield* wholeIndex(words);
 });
 
 const maxSearchTerms = 8;
@@ -262,7 +264,10 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   const include = placeExtensions ? name => name === path || placeExtensions.has(placeSuffix(name)) : source;
   // HEAD comes first, so a branch that changes during the listing shows up in the last check.
   const head = yield* readHead(root);
-  const { cached, others, note } = yield* listNames(root, [path, other]);
+  const hosted = yield* sourceHost(root), freeText = terms?.search || placeExtensions;
+  // T3 searches for whole names. Free text can be any part of one.
+  const [{ cached, others, note, modules, links }] = yield* Effect.all([listNames(root, [path, other]),
+    freeText || visiblePaths ? Effect.void : searchAhead(root, (terms?.literals ?? []).flatMap(nameParts), sample.wordMs)], { concurrency: 2 });
   const listed = new Set([...cached, ...others]);
   for (const [name, document] of editorDocuments ?? []) {
     if (document) listed.add(name);
@@ -290,8 +295,24 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   }
   const scan = (candidates, enough, phase) => parse =>
     discover(root, candidates, retained?.declarations, editorDocuments, parse, parse && unfinished, enough, phase, own);
-  const words = terms?.literals?.length && !visiblePaths && paths.size > sample.context.files
-    ? yield* completeWords(api, root, paths, editorDocuments, wordsBy) : undefined;
+  let words, searched = false, waiting;
+  if (terms?.literals?.length && !visiblePaths && paths.size > sample.context.files) {
+    // A question that T3 cancels loses what it read. One that ends by itself keeps it.
+    const by = wordsBy ?? (hosted && asked + sample.wordMs);
+    const left = by => Effect.map(Clock.currentTimeMillis, now => by && Math.max(0, by - now));
+    const holders = freeText ? paths : yield* canHold(root, terms.literals, paths, editorDocuments, yield* left(by),
+      new Set(cached).difference(modules).difference(links));
+    searched = holders !== paths;
+    // T3 limits what one question reads. The project's own files come first, and the answer says how many
+    // vendored ones are still to come.
+    const home = path && copiedPackage(path, listed), vendored = name => ![undefined, home].includes(copiedPackage(name, listed));
+    const { true: last = [], false: first = [] } = freeText && hosted ? Object.groupBy(holders, vendored) : { false: holders };
+    words = yield* completeWords(api, root, first, editorDocuments, by);
+    if (last.length) {
+      words = yield* openWords(api, root, [...first, ...last], editorDocuments, yield* left(Math.min(by, asked + sample.scanMs)));
+      waiting = { count: words.pending, stuck: words.stuck };
+    }
+  }
   const hints = words ? findFiles(words, terms, Boolean(placeExtensions)) : {};
   const tier = yield* readTiers(root, hints.mentions, [path, other], listed, words);
   const directory = path ? dirname(path).split('/') : [];
@@ -428,11 +449,12 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     omittedTiers[tier]++;
     unread ||= scores.get(name) === best;
   };
-  const hosted = yield* sourceHost(root);
   // T3 reopens each file and checks its version. Standalone freshness reads the bytes again.
   const cachedSource = name => (compare && !hosted) || (terms?.search && paths.size > sample.context.files) || retained?.outline
     ? undefined : retained?.sourceStamps?.get(name);
   let prefetched = new Map(), holding = -1;
+  // Files that do not hold the name are only read when no other declares it.
+  const filler = terms?.only ? candidates.findIndex(row => row.priority === 4) : -1;
   for (const [at, { name, priority, tier }] of candidates.entries()) {
     if (editorDocuments?.has(name)) { yield* noteDeclaration(name); continue; }
     const relevant = priority < 4;
@@ -449,7 +471,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     let file;
     if (hosted) {
       if (at >= holding) {
-        holding = at + Math.min(32, sample.opens - opens + 1);
+        holding = at + Math.min(32, sample.opens - opens + 1, filler > at ? filler - at : Infinity);
         const next = candidates.slice(at, holding).filter(row => !editorDocuments?.has(row.name) &&
           (!needed || !row.priority || row.priority === 4 || needed.has(row.name)));
         prefetched = yield* readSources(root, next.map(({ name }) => ({ path: name, cached: cachedSource(name) })),
@@ -509,7 +531,8 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   // The index can still name files of a folder that became another checkout.
   if (own) files = yield* own(files);
   if (own && !compare && [path, other].some(name => name && !files.some(file => file.path === name))) return null;
-  return { files, head, fingerprint: fingerprint(root, head, files), declarations, limited, note,
+  return { files, head, fingerprint: fingerprint(root, head, files), declarations, limited, note, searched,
+    waiting,
     omitted: paths.size - files.length, listed: listed.size, candidates: candidates.length, failed,
     tier, relevant: { matched, omitted: relevantOmitted, generated: omittedTiers[1], vendored: omittedTiers[2],
       full: Boolean(needed), named: Boolean(hints.bound) && !unread, seems: doubtful.some(name => uses.has(name)), timedOut },
