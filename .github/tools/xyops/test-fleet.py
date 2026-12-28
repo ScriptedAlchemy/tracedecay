@@ -172,6 +172,28 @@ class FleetTests(TestCase):
                 self.assertIn(reused, (first, second))
                 self.assertEqual(list(worker.WORKSPACES.iterdir()), [reused])
 
+    def test_eviction_does_not_block_dispatch_or_remove_a_busy_checkout(self):
+        discard = worker.discard
+
+        def during_cleanup(path):
+            available = worker.lock(worker.ROOT / "workspace.lock", wait=False)
+            self.assertIsNotNone(available)
+            available.close()
+            self.assertEqual(path.parent, worker.ROOT / "retired")
+            with worker.workspace("parallel", False):
+                self.assertTrue(active.exists())
+            discard(path)
+
+        with patch.object(worker, "WORKSPACE_CACHE_SIZE", 1):
+            with worker.workspace("busy", False) as active:
+                with worker.workspace("idle", False) as idle:
+                    pass
+                with patch.object(worker, "discard", side_effect=during_cleanup) as cleanup:
+                    with worker.workspace("new", False):
+                        self.assertFalse(idle.exists())
+                        self.assertTrue(active.exists())
+                    cleanup.assert_called_once()
+
     def test_commands_can_compare_with_the_base_branch(self):
         def commit(name):
             (self.src / name).write_text(name)
