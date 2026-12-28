@@ -55,6 +55,16 @@ export const isolatedHome = home => ({
   XDG_STATE_HOME: join(home, '.local', 'state'), XDG_CACHE_HOME: join(home, '.cache'),
 });
 
+/** Copies the one T3 schema that the packed CLI bundles into a source installation. */
+export async function stageContracts(plugin) {
+  const { directory } = await prepareContracts();
+  // Node does not strip types under node_modules, so link to a copy outside it, as the repository does.
+  const copy = join(plugin, 'cache/t3-contracts');
+  const link = join(plugin, 'node_modules/@t3tools/contracts');
+  await Promise.all([cp(directory, copy, { recursive: true }), mkdir(dirname(link), { recursive: true })]);
+  await symlink(copy, link, process.platform === 'win32' ? 'junction' : 'dir');
+}
+
 export async function installStandalone(scratch, { withAddon = true } = {}) {
   const resources = withAddon && engineResourceDirectory();
   const root = join(scratch, 'standalone');
@@ -63,14 +73,11 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
   const home = join(scratch, 'standalone-home');
   const cli = join(plugin, 'standalone.mjs');
   const modules = join(plugin, 'node_modules');
-  const contracts = await prepareContracts();
-  // Node does not strip types from files under node_modules, so link the copied source as an install does.
-  const contractSource = join(plugin, 'cache/t3-contracts');
   // The dashboard command settles its map with the same rules the world draws.
   const village = 'dashboard/src/workspaces/agents/squad/village';
   const mapRules = ['dashboard/scripts/bramblewick-index/callLink.mjs', 'dashboard/scripts/bramblewick-index/districts.mjs', village + '/landClaims.ts', village + '/avenue.ts'];
   await Promise.all([mkdir(join(plugin, 'src/lcm'), { recursive: true }), mkdir(modules, { recursive: true }),
-    mkdir(dirname(addon), { recursive: true }), mkdir(join(modules, '@t3tools'), { recursive: true }), mkdir(home)]);
+    mkdir(dirname(addon), { recursive: true }), mkdir(home)]);
   await Promise.all([
     ...['standalone.mjs', 'hook.mjs', 'hookCapture.mjs', 'application.mjs'].map(name => copyFile(join(source, name), join(plugin, name))),
     ...mapRules.map(name => cp(join(source, '../..', name), join(root, name))),
@@ -83,8 +90,7 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
     copyFile(join(resources || source, 'engine.mjs'), join(plugin, 'engine.mjs')),
     cp(join(source, 'src/core'), join(plugin, 'src/core'), { recursive: true, dereference: true }),
     stageEffectRuntime(require.resolve('effect/package.json'), join(modules, 'effect')),
-    cp(contracts.directory, contractSource, { recursive: true })
-      .then(() => symlink(contractSource, join(modules, '@t3tools/contracts'), process.platform === 'win32' ? 'junction' : 'dir')),
+    stageContracts(plugin),
     withAddon && (resources
       ? stageFixtureAddon(resources, addon)
       : copyFile(nativeAddon, addon, constants.COPYFILE_FICLONE)),

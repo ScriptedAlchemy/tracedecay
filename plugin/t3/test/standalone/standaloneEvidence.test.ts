@@ -14,6 +14,7 @@ import { untracedTests } from '../../src/core/projectCode.ts';
 import { openStandaloneQueries as openQueries } from '../../standalone.mjs';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 import { nativeAddon } from '../engineResources.mjs';
+import { stageContracts } from '../standaloneFixture.mjs';
 
 // Caller-level checks for the standalone code reader: the CLI and the scoped
 // API bind one named Git root and withhold answers whose cited files changed.
@@ -259,6 +260,7 @@ test('a missing or broken code engine says how to get it, not to check the path 
   const effect = dirname(createRequire(import.meta.url).resolve('effect/package.json'));
   await mkdir(join(application, 'node_modules'));
   await symlink(effect, join(application, 'node_modules/effect'), 'junction');
+  await stageContracts(join(application, 'plugin/t3'));
   await symlink(join(source, 'dashboard'), join(application, 'dashboard'), 'junction');
   const engine = join(application, 'bazel-bin/crates/tracedecay-engine-node');
   await mkdir(engine, { recursive: true });
