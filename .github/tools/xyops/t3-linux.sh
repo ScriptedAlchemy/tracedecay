@@ -39,7 +39,11 @@ mkdir -p "$C/engines" "$TOOLS/bin" "$HOME/jobs"
 # A job that was killed cannot clean up after itself. None runs longer than an hour.
 find "$HOME/jobs" -mindepth 1 -maxdepth 1 -mmin +180 -exec chmod -R u+w {} + -exec rm -rf {} + 2>/dev/null || true
 W=$(mktemp -d "$HOME/jobs/$JOB_ID.XXXX"); mkdir "$W/temp"
-cleanup() { cd /; chmod -R u+w "$W" 2>/dev/null || true; rm -rf -- "$W"; }
+# The SDK test has 120 seconds and copies 20,000 small files. On the shared disk each one can
+# wait for the ext4 journal, which other jobs keep busy, so that test writes to memory.
+find /dev/shm -maxdepth 1 -user "$(id -un)" -name 'td-sdk-job.*' -mmin +180 -exec rm -rf -- {} + 2>/dev/null || true
+sdk_tmp=$(mktemp -d /dev/shm/td-sdk-job.XXXXXX)
+cleanup() { cd /; chmod -R u+w "$W" 2>/dev/null || true; rm -rf -- "$W" "$sdk_tmp"; }
 trap cleanup EXIT
 began=$SECONDS
 # Each step has its own shell, so its folder stays its own and its first error stops it.
@@ -151,7 +155,7 @@ browsers() { dashboard/node_modules/.bin/playwright install --only-shell chromiu
 step chromium browsers
 echo "Ready after $((SECONDS - began)) s"
 s=$SECONDS; code=0
-TEST_JOBS=$jobs bash .github/tools/remote-canary/linux-suite.sh host evidence installed native > "$W/temp/suite.log" 2>&1 || code=$?
+TD_SDK_TMPDIR=$sdk_tmp TEST_JOBS=$jobs bash .github/tools/remote-canary/linux-suite.sh host evidence installed native > "$W/temp/suite.log" 2>&1 || code=$?
 sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$W/temp/suite.log" > "$W/temp/suite.txt"
 grep -E '^::error::|^ ?FAIL |^ *(Expected|AssertionError|TimeoutError|Error:)' "$W/temp/suite.txt" | awk '!s[$0]++' | head -60 || true
 grep -A 11 '^Slowest of' "$W/temp/suite.txt" || tail -40 "$W/temp/suite.txt"
