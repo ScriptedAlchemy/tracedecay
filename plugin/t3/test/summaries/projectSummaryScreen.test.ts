@@ -157,6 +157,24 @@ hostTest('a model that changes between review and save is never asked', options,
   }));
 });
 
+hostTest('a project without models offers a refresh that keeps the choices', options, async t => {
+  let offered = true;
+  const app = await projectSummaryHost(t, 'summary-screen-empty', { offersModels: () => offered });
+  await app.run(Effect.gen(function* () {
+    yield* app.start();
+    const model = modelChoice(yield* read(app), 'small-model');
+    offered = false;
+    const empty = yield* review(app, model, '7');
+    assert.ok(items(empty, 'text').some(item => /no models available/.test(item.text)));
+    const refresh = items(empty, 'submit').find(item => item.label === 'Refresh models');
+    assert.ok(refresh);
+    offered = true;
+    const back = yield* read(app, refresh.parameters);
+    assert.equal(items(back, 'choice')[0]?.value, model);
+    assert.equal(items(back, 'text-input')[0]?.value, '7');
+  }));
+});
+
 hostTest('a cancelled save changes nothing and its retry cannot undo a later pause', options, async t => {
   let cancel: (() => void) | undefined;
   const app = await projectSummaryHost(t, 'summary-save-cancel', { onSettingsDecision: () => cancel?.() });
