@@ -437,6 +437,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   const mark = selection && (yield* folderMark(commonDirectory));
   if (selection?.seek !== undefined) return yield* Effect.fail(new MapAsk({ stands: mark === selection.seek }));
   const host = yield* HostGit;
+  if (host && standalone) return invalidInput;
   const hostSnapshot = host ? yield* Effect.cached(readHostGit(host, checkoutPath).pipe(Effect.map(evidence => evidence.snapshot))) : null;
   const checkout = placed && selection ? {
     id: mark,

@@ -43,7 +43,7 @@ test('scoped surveys and change comparisons consume T3 evidence without worker G
   const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', ...args],
     { cwd: root, encoding: 'utf8', env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).trim();
   git('init', '-qb', 'main', '--template=');
-  for (const path of ['old.txt', 'gone.txt', 'conflict.txt']) await writeFile(join(root, path), 'base\n');
+  for (const path of ['old.txt', 'gone.txt', 'conflict.txt', 'skip.txt']) await writeFile(join(root, path), 'base\n');
   git('add', '.');
   git('commit', '-qm', 'base');
   const base = git('rev-parse', 'HEAD');
@@ -57,11 +57,14 @@ test('scoped surveys and change comparisons consume T3 evidence without worker G
   const after = { ...before, blob: git('rev-parse', tip + ':conflict.txt') };
   const old = { path: 'old.txt', blob: git('rev-parse', tip + ':old.txt'), mode: '100644' };
   const gone = { path: 'gone.txt', blob: git('rev-parse', tip + ':gone.txt'), mode: '100644' };
+  const skipped = { path: 'skip.txt', blob: git('rev-parse', tip + ':skip.txt'), mode: '100644' };
   git('worktree', 'add', '-qb', 'private-branch', sibling);
   git('checkout', '-q', '--detach', tip);
   git('mv', 'old.txt', 'new.txt');
   git('rm', '-q', 'gone.txt');
   await writeFile(join(root, 'untracked.txt'), 'untracked\n');
+  git('update-index', '--skip-worktree', 'skip.txt');
+  await writeFile(join(root, 'skip.txt'), 'changed despite the index hint\n');
   // Put a real unmerged index entry on the path independently of the worker.
   childProcess.execFileSync('git', ['update-index', '--index-info'], {
     cwd: root, input: `0 ${'0'.repeat(40)}\tconflict.txt\n100644 ${before.blob} 1\tconflict.txt\n100644 ${after.blob} 2\tconflict.txt\n100644 ${before.blob} 3\tconflict.txt\n`,
@@ -107,9 +110,10 @@ test('scoped surveys and change comparisons consume T3 evidence without worker G
       else if (![base, tip].includes(query.base)) reply = { state: 'unavailable' };
       else {
         const entry = (commit: string) => query.path === 'conflict.txt' ? (commit === base ? before : after)
-          : [old, gone].find(row => row.path === query.path) ?? null;
+          : [old, gone, skipped].find(row => row.path === query.path) ?? null;
         const index = query.path === 'conflict.txt' ? [{ ...before, stage: 1 }, { ...after, stage: 2 }, { ...before, stage: 3 }]
-          : query.path === 'new.txt' ? [{ ...old, path: query.path, stage: 0 }] : [];
+          : query.path === 'new.txt' ? [{ ...old, path: query.path, stage: 0 }]
+          : query.path === 'skip.txt' ? [{ ...skipped, stage: 0 }] : [];
         reply = { state: 'ready', kind: 'compare', base: query.base, tip: query.tip,
           mergeBase: query.base, before: entry(query.base), after: entry(query.tip),
           directBase: entry(query.base), rename: null, partial, index };
@@ -163,6 +167,10 @@ test('scoped surveys and change comparisons consume T3 evidence without worker G
   assert.equal(untracked.state, 'change');
   assert.equal(untracked.before, null);
   assert.ok(untracked.after.blob);
+  const edited = await place({ change: true, path: 'skip.txt' });
+  assert.equal(edited.state, 'change');
+  assert.equal(edited.dirty, true);
+  assert.notEqual(edited.after.blob, skipped.blob);
   const touches = async (base: string | null) => (await place({ proposal: tip, base })).touches;
   assert.equal(await touches(base), true);
   assert.equal(await touches('e'.repeat(40)), null);

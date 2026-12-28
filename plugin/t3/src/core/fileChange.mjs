@@ -328,7 +328,6 @@ export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (
   const attribute = (yield* git(root, ['check-attr', '-z', 'filter', '--', path])).split('\0')[2];
   const filtered = !!attribute && attribute !== 'unspecified' && attribute !== 'unset';
   const entries = evidence ? (pinned?.index ?? []).map(row => ({ ...row, stage: String(row.stage) })) : yield* indexed(root, path);
-  const hostSaysClean = evidence && !evidence.snapshot.partial && (!status || status.working === '.');
   let working = null, workingBytes = null, file;
   if (!stat.missing) {
     const regular = !!stat.isFile?.();
@@ -344,9 +343,7 @@ export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (
       working = { path, blob: blobId(target, head), size: 0, regular };
     } else {
       const blob = yield* storedBlob(root, path, entries, raw, filtered && attribute, !!evidence).pipe(Effect.orElseSucceed(() => undefined));
-      const staged = hostSaysClean && entries.find(row => row.stage === '0');
-      // Status may have been collected before these bytes were edited.
-      if (blob === undefined || (blob !== null && staged && staged.blob !== blob)) return stale;
+      if (blob === undefined) return stale;
       working = { path, blob, size: regular ? stat.size : 0, regular, ...(file && { digest: file.sha }) };
       if (file) workingBytes = filtered ? file.source : storedText(file.source, blob, head);
     }
