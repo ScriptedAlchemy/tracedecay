@@ -775,10 +775,11 @@ class JobScriptTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
 
-    def admit(self, cpu, io=None, **options):
+    def admit(self, cpu, io=None, busy=0, **options):
         for name, reading in {"cpu": cpu, "io": io or cpu}.items():
             (self.folder / name).write_text(f"some avg10={reading} avg60=99.00 avg300=99.00 total=1\n")
-        return ci_admit.admit(self.folder / "turn", self.folder, **options)
+        with patch.object(ci_admit, "busy", lambda: busy):
+            return ci_admit.admit(self.folder / "turn", self.folder, **options)
 
     def test_jobs_start_one_after_the_other(self):
         self.assertLess(self.admit("3.00", settle=2), 1)
@@ -787,10 +788,11 @@ class JobScriptTests(unittest.TestCase):
 
     def test_a_job_waits_for_room_but_not_forever(self):
         self.assertGreaterEqual(self.admit("45.00", patience=0.3), 0.3)
+        self.assertGreaterEqual(self.admit("3.00", busy=75, patience=0.3), 0.3)
 
     def test_a_job_starts_as_soon_as_there_is_room(self):
         readings = iter([45.0, 45.0, 3.0])
-        with patch.object(ci_admit, "pressure", lambda _: next(readings)):
+        with patch.object(ci_admit, "pressure", lambda _: next(readings)), patch.object(ci_admit, "busy", lambda: 0):
             self.assertLess(ci_admit.admit(self.folder / "turn", self.folder, settle=0), 10)
         self.assertIsNone(next(readings, None))
 
