@@ -185,11 +185,14 @@ test.skipIf(!process.env.T3_ROOT)('emitted T3 workspace serves project evidence 
       assert.equal(map.branch, 'main');
       assert.equal((yield* invokeRead('checkout-map', scope, query)).checkoutId, map.checkoutId);
       assert.equal(JSON.stringify(map).includes(workspaceRoot), false);
-      const deniedMap = yield* runtime.invoke({ ...identity, generation: runtime.catalog[0].generation,
-        operationId: 'project-map', operationVersion: '1', requestId: 'denied-map', scope: rootScope, input: query },
-      { ...principal, scopes: [AuthOrchestrationReadScope] }).pipe(Effect.flip);
-      assert.equal(deniedMap.code, 'plugin-error');
-      assert.deepEqual(deniedMap.pluginError, { state: 'forbidden' });
+      // Without file access both maps refuse by type, so the page can tell it from a checkout it could not read.
+      for (const [operationId, mapScope] of [['project-map', rootScope], ['checkout-map', scope]] as const) {
+        const denied = yield* runtime.invoke({ ...identity, generation: runtime.catalog[0].generation,
+          operationId, operationVersion: '1', requestId: 'denied-' + operationId, scope: mapScope, input: query },
+        { ...principal, scopes: [AuthOrchestrationReadScope] }).pipe(Effect.flip);
+        assert.equal(denied.code, 'plugin-error');
+        assert.deepEqual(denied.pluginError, { state: 'forbidden' });
+      }
       const checks = yield* invokeRead('boat-checks', scope, linkKey);
       assert.deepEqual(checks.attention, [
         { name: 'unit', status: 'failure' }, { name: 'publish', status: 'action-required' },
