@@ -174,6 +174,20 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.running(), ["m1", "b"])
         self.assertIn(("a", "error"), self.services.statuses)
 
+    def test_moving_a_pull_request_to_another_base_tests_it_again(self):
+        self.services.pulls = [pull(1, "same", base="parent")]
+        self.turn()
+        self.services.pulls = [pull(1, "same", base="master")]
+        self.turn()
+        runs = [(job["params"]["merge"], job.get("code"))
+                for job in self.services.jobs.values() if job["event"] == "t3linux" and job["params"]["ref"] == "same"]
+        self.assertEqual(runs, [("parent", "abort"), ("master", None)])
+
+    def test_a_job_recorded_without_a_base_is_not_repeated(self):
+        targets = {"#1": bridge.Target("same", "master", "feature")}
+        jobs = {"old": {"event": "t3linux", "target": "#1", "sha": "same", "done": True}}
+        self.assertEqual(bridge.plan("master", targets, jobs), ([], []))
+
     def test_closing_a_pull_request_stops_its_job(self):
         self.services.pulls = [pull(1, "a")]
         self.turn()
