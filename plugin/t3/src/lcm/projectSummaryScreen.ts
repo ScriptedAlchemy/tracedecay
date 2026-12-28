@@ -46,9 +46,12 @@ function status({ settings, models, saved, sentLastHour, skipped, medianMs, call
 }
 
 function controls({ models, settings }: Report, projectId: string, parameters: PluginScreenParameters): PluginScreenItem[] {
-  if (models === null) return [text('T3 could not list its models. Try again.', 'danger'),
-    { kind: 'submit', label: 'Refresh models' }];
-  if (!models.length) return [text('T3 has no models available for summary requests in this project.')];
+  if (!models?.length) return [
+    models ? text('T3 has no models available for summary requests in this project.')
+      : text('T3 could not list its models. Try again.', 'danger'),
+    // T3 also lists none while it reconnects to a provider. Keep what the user chose for the next try.
+    { kind: 'submit', label: 'Refresh models', parameters: { ...parameters, review: false } },
+  ];
 
   const requested = parameters.model;
   const current = settings && modelKey(settings.modelSelection);

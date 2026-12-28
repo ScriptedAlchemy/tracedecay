@@ -13,11 +13,15 @@ const reaching = 'import { caller } from "./use";\nexport function reaches() { c
 export const symbol = { name: 'greet', filePath: 'src/defs.ts' };
 const gitEnv = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 
-export async function installedHostCode(t, restart, observeCheckoutReads) {
-  const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
+export async function installedRelease(store) {
   const { environment } = JSON.parse(await readFile(join(store, 'selection.json'), 'utf8'));
   const { release } = JSON.parse(environment.T3CODE_FEATURE_PLUGINS).plugins.find(row => row.release.pluginId === identity.pluginId);
   assert.equal(release.releaseId, identity.releaseId);
+  return release;
+}
+
+export async function installedHostCode(t, restart, observeCheckoutReads) {
+  const release = await installedRelease(process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE);
   return hostCode(t, undefined, false, release, restart, observeCheckoutReads);
 }
 

@@ -1,4 +1,4 @@
-import { lazy, Suspense, type RefCallback, type ReactNode, useCallback, useEffect, useId, useMemo, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, type Ref, type RefCallback, type ReactNode, useCallback, useEffect, useId, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { actorLabel, actorStatus } from '../model.ts';
 import { residentStatus, residentThread } from './walkPeople.ts';
 import { operatorLabels } from './operatorVisit.ts';
@@ -37,6 +37,8 @@ interface VillageProps {
   onShowRequests?: ShowRequests;
   pendingRequests?: boolean;
   requestTriggerRef?: RefCallback<HTMLButtonElement>;
+  /** The control that opens the requests, on the map or on foot. A closed drawer gives focus back to it. */
+  requestsControl?: Ref<HTMLButtonElement> | undefined;
   controls?: ReactNode;
   drawerOpen?: boolean;
   onDismissDrawer?: () => void;
@@ -153,6 +155,7 @@ export function Village({
   onReplayChange,
   renderEvidence,
   requestTriggerRef,
+  requestsControl,
   onUnavailable,
   stale,
   subtitle,
@@ -188,8 +191,8 @@ export function Village({
     gate?: ProjectWork['returnGate'];
   }) | null>(scope ?? '', before => {
     const onFoot = before !== undefined ? !!before && !mapped
-      : live && projectWork?.startOnFoot && !projectWork.sourceReturn && (projectWork.returnOnFoot ??
-        (!stale && !drawerOpen && (stance ? !stance.overview : !selectedId || projectWork.journey?.switched)));
+      : live && projectWork?.startOnFoot && (projectWork.returnOnFoot ??
+        (!projectWork.sourceReturn && !stale && !drawerOpen && (stance ? !stance.overview : !selectedId || projectWork.journey?.switched)));
     return onFoot ? { owner: projectWork?.currentActorId, gate: projectWork?.returnGate, file: projectWork?.startFile } : null;
   });
   const overview = mapped ?? !outing;
@@ -840,7 +843,7 @@ export function Village({
                 visit(id);
               }} inspect={inspect}
               openPullRequests={openPullRequests}
-              requests={onShowRequests} discriminators={discriminators} />
+              requests={onShowRequests} requestsControl={requestsControl} discriminators={discriminators} />
           </Suspense>}
           {onFoot && ready && (action === 'sent' || action === 'approved') && targetActor &&
             <span className="td-town-operator td-walk-action" role="status">{operatorLabels[action]} · {actorLabel(targetActor, discriminators)}</span>}

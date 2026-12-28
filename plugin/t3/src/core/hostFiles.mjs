@@ -271,12 +271,15 @@ export function hostReader(write) {
       };
       const git = query => read('checkoutGit', query, page => page).pipe(
         Effect.orElseSucceed(() => ({ state: 'unavailable' })));
-      return yield* use.pipe(
+      const result = yield* use.pipe(Effect.exit,
         Effect.provideService(HostFiles, { root, read: index, readExclusions: exclusions }),
         Effect.provideService(HostSources, { root, read: bytes, left: () => ({ reads, bytes: byteBudget }),
           ...(checkoutSearch === 1 && { search, searched: { found: new Map(), unsearched: new Set(), failed: false } }) }),
         Effect.provideService(HostGit, { root, read: checkoutGit === 1 ? git : null }),
       );
+      // T3 ends a worker that replies while T3 still answers one of its reads, and the index goes with it.
+      yield* turn.withPermits(1)(Effect.void);
+      return yield* result;
     })),
   };
 }

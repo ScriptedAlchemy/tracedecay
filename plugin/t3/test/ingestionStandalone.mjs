@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { readFile, realpath, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
@@ -27,9 +28,14 @@ function rows(file, sql) {
 // `automation` replaces the default configuration, which refuses paid generation.
 export async function standalone(t, { root, repo, env, phase, time, automation: generation }) {
   const entry = await realpath(cli);
-  const manifest = JSON.parse(await readFile(join(dirname(entry), '../../package.json'), 'utf8'));
+  const file = join(dirname(entry), '../../package.json');
+  const manifest = JSON.parse(await readFile(file, 'utf8'));
   assert.equal(manifest.name, '@tracedecay/standalone');
-  assert.ok(manifest.tracedecayStandalone.addonSha256);
+  // The npm package is a launcher. Its platform package holds the engine.
+  const platform = manifest.tracedecayStandalone ? manifest
+    : createRequire(file)(`${manifest.name}-${process.platform}-${process.arch}-gnu/package.json`);
+  assert.equal(platform.version, manifest.version);
+  assert.ok(platform.tracedecayStandalone.addonSha256);
   const history = join(root, 'history.sqlite');
   const store = join(root, 'jobs.sqlite');
   const config = join(root, 'config.json');

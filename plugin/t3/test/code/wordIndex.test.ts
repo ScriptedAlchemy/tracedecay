@@ -311,7 +311,12 @@ test('words that T3 sent are kept when its limit ends a question, and the next q
   assert.ok(second.left.reads >= once.left.reads - 32);
   for (const i of [0, 99]) assert.deepEqual(found(once.words, `word${i}`), [`f${i}.ts`]);
 
-  // No number of questions would complete this, so none of the reads is spent.
+  // These files are not on disk, so only T3 can say that they are the same. Two batches cannot do that for all.
   const few = await ask({ reads: 66, bytes: 64 * MiB });
-  assert.deepEqual([few.words.tooMany, few.words.pending, few.left.reads], [true, paths.length, 66]);
+  assert.deepEqual([few.sent, few.words.pending, few.left.reads], [[], 36, 64]);
+  // Nothing on disk vouches for what was read, so more questions never complete this. The third one says so.
+  const more = [few, await ask({ reads: 66, bytes: 64 * MiB }), await ask({ reads: 66, bytes: 64 * MiB })];
+  assert.deepEqual(more.map(({ words }) => words.stuck), [false, false, true]);
+  const enough = await ask({ reads: 1024, bytes: 64 * MiB });
+  assert.deepEqual([enough.words.pending, enough.words.stuck], [0, false]);
 });

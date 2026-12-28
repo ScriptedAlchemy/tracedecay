@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
+import { constants, lstatSync } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { setImmediate as breathe } from 'node:timers/promises';
 import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
@@ -51,12 +52,19 @@ function readLocalSource(root, path, { budget = maxSourceBytes, cached, raw = fa
 // A file changed this recently may change again within one clock tick.
 const settlingMs = 2000;
 
-/** What the metadata of these files says, or null when one of them could change without a new stamp. */
-const localStamps = Effect.fn('TraceDecay.sourceStamps')(function* (root, paths) {
-  const settled = BigInt((yield* Clock.currentTimeMillis) - settlingMs) * 1_000_000n;
-  const stamps = yield* Effect.forEach(paths, path => Effect.promise(() => lstat(join(root, path), { bigint: true }).then(
-    stat => stat.ctimeNs < settled ? sourceStamp(stat) : null, () => null)), { concurrency: 4 });
-  return stamps.includes(null) ? null : stamps;
+/** What the metadata of each file says, or null for one that could change without a new stamp. Synchronous calls take a third of the time here. */
+export const localStamps = Effect.fn('TraceDecay.sourceStamps')(function* (root, paths) {
+  const settled = BigInt((yield* Clock.currentTimeMillis) - settlingMs) * 1_000_000n, base = root + '/';
+  return yield* Effect.promise(async signal => {
+    const stamps = [];
+    for (const path of paths) {
+      if (stamps.length % 1024 === 1023) { await breathe(); if (signal.aborted) return stamps; }
+      let stat;
+      try { stat = lstatSync(base + path, { bigint: true, throwIfNoEntry: false }); } catch { /* A folder on the way is closed to us. */ }
+      stamps.push(stat && stat.ctimeNs < settled ? sourceStamp(stat) : null);
+    }
+    return stamps;
+  });
 });
 
 async function retainedSourceHint(root, path, budget, cached) {
@@ -199,5 +207,7 @@ export const sourceSizes = Effect.fnUntraced(function* (root, paths) {
 });
 
 export const sourceStamps = Effect.fnUntraced(function* (root, paths) {
-  return (yield* sourceHost(root)) ? null : yield* localStamps(root, paths);
+  if (yield* sourceHost(root)) return null;
+  const stamps = yield* localStamps(root, paths);
+  return stamps.includes(null) ? null : stamps;
 });

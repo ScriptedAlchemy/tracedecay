@@ -81,12 +81,12 @@ export const setSummaries = (host, projectId, input) => Effect.gen(function* () 
 
 /**
  * T3's own stores, outbox, task fences, provider route and handoff coordinator. Only the provider's answer is
- * scripted, and this fixture counts what the plugin reads from threads. `modelLists: false` omits the project model read.
+ * scripted, and this fixture counts what the plugin reads from threads. `modelLists: false` omits the project model read. While `offersModels` is false the screen reads an empty list.
  * @param {import('@rstest/core').TestContext} t
  * @param {string} projectId
- * @param {{ root?: string, answer?: ScriptAnswer, modelLists?: boolean, otherModels?: string[], account?: () => string, beforeScreenModelRead?: Effect.Effect<void>, onSettingsDecision?: () => void }} [options]
+ * @param {{ root?: string, answer?: ScriptAnswer, modelLists?: boolean, offersModels?: () => boolean, otherModels?: string[], account?: () => string, beforeScreenModelRead?: Effect.Effect<void>, onSettingsDecision?: () => void }} [options]
  */
-export async function projectSummaryHost(t, projectId, { root, answer = scripted(), modelLists = true, otherModels, account, beforeScreenModelRead = Effect.void, onSettingsDecision } = {}) {
+export async function projectSummaryHost(t, projectId, { root, answer = scripted(), modelLists = true, offersModels = () => true, otherModels, account, beforeScreenModelRead = Effect.void, onSettingsDecision } = {}) {
   const manifest = traceDecayRelease('http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json');
   const host = await fixtureHost(t, projectId, manifest, root);
   const { featurePlugin } = await import('../src/server.ts');
@@ -142,7 +142,7 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
         ...handler, handle: input => Effect.flatMap(FeatureServiceInvocation, ({ generationModels, ...invocation }) =>
           handler.handle(input).pipe(countProject, Effect.provideService(FeatureServiceInvocation, modelLists ? {
             ...invocation, generationModels: id === readConversationSummariesScreen.localId && generationModels
-              ? beforeScreenModelRead.pipe(Effect.andThen(generationModels)) : generationModels,
+              ? beforeScreenModelRead.pipe(Effect.andThen(generationModels), Effect.map(models => offersModels() ? models : [])) : generationModels,
           } : invocation))),
       };
       if (![readEarlierTurns, readProjectSummary, searchProjectSummaries].some(operation => operation.localId === id)) return handler;

@@ -1859,6 +1859,30 @@ it('returns from a request to the walk or the map that the user left, even from 
   }
 });
 
+it('returns from a request to the walk after a source was opened there', async () => {
+  const owner = { environmentId: 'env', projectId: 'here', threadId: 'thread', requestId: 'one' };
+  const request: Squad['requests'][number] = { owner, implicated: null, kind: 'approval', reason: null, response: { type: 'live' } };
+  const rememberView = vi.fn();
+  render(<SquadView model={{ ...live, requests: [request] }} selectedId={null} onSelect={vi.fn()} returnToRequest={owner}
+    projectWork={{ startOnFoot: true, readMap: async () => projectMap([entry('one.ts')]), returnOnFoot: true, rememberView,
+      sourceReturn: { actorId: 'actor', checkoutDigest: 'digest', path: 'one.ts' } }} />);
+  await standingWalk();
+  expect(rememberView).toHaveBeenLastCalledWith(true);
+});
+
+it('closing the drawer of a returned request on foot leaves focus on the walk’s Requests button', async () => {
+  const owner = { environmentId: 'env', projectId: 'here', threadId: 'thread', requestId: 'one' };
+  const request: Squad['requests'][number] = { owner, implicated: null, kind: 'approval', reason: null, response: { type: 'live' } };
+  render(<SquadView model={{ ...live, requests: [request] }} selectedId={null} onSelect={vi.fn()} onOpenRequest={vi.fn()} returnToRequest={owner}
+    projectWork={{ startOnFoot: true, readMap: async () => projectMap([entry('one.ts')]), returnOnFoot: true }} />);
+  const walk = await standingWalk();
+  const open = screen.getByRole('button', { name: 'Open request' });
+  await waitFor(() => expect(document.activeElement).toBe(open));
+  fireEvent.keyDown(open, { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Attention' })).toBeNull());
+  expect(document.activeElement).toBe(within(walk).getByRole('button', { name: 'Requests' }));
+});
+
 // A checkout with real lots: a folder with a subfolder, and a chain that holds no files on the way.
 const garden = surveyPages('garden', ['README.ts', 'garden/rose.ts', 'garden/shed/spade.ts', 'maps/old/north/sea.ts']);
 const gardenDoor = (path: string) => JSON.stringify(['path', 'garden-tree', path]);

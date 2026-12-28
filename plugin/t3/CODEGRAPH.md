@@ -76,7 +76,8 @@ parser.
 ### Which files a list of symbols reads
 
 In a checkout with more than 64 source files, the symbols of one file are read from
-that file alone. A bare name is looked up in the files that hold it. When none of
+that file alone. A bare name is looked up in the files that hold it. A question about
+its uses goes on from the declaration found there. When none of
 them seems to declare the name, other files fill the sample up to 64. `coverage` and
 a later `status` describe that sample, so they can report a single file.
 
@@ -197,17 +198,24 @@ A refused or changed file stays unavailable. Older T3 hosts refuse the release.
 Standalone readers keep the local source reader.
 
 The word index leaves 64 reads and 8 MiB of that limit for the files of the answer.
-When it needs more, the question ends in a retryable timeout and the next one goes on
-from there. The index keeps the words, so T3 only confirms the versions of files that
-it sent before. When a checkout has more text files than one question may read, the
-answer says that other mentions were not looked for.
+When it needs more, or runs out of time, the question ends in a retryable timeout and
+the next one goes on from there. The reader notes the size, times and inode of each file
+just before T3 reads it. While they are the same, T3 is not asked about the file again,
+so a few questions complete an index of any size. T3 proves the checkout around every
+batch, which made it as slow to confirm a file as to send it. Each file of an answer is
+still read and checked through T3. `tla/heldWords.tla.ts` checks this rule. On a file
+system without lasting times nothing is kept. After three questions without progress there,
+the answer is a limit instead of a timeout, because a retry would not help.
+
+T3 ends a worker that replies while T3 still answers one of its reads, and the index is
+lost with it. A question that runs out of time therefore waits for that read to end.
 
 #### When T3 can search
 
 A T3 host that sends `checkoutSearch: 1` with a question can search the tracked files as Git
-stored them. A question about the uses of a declaration then sends T3 the names instead of
-asking for the text of every file. `findWords` in `src/core/wordIndex.mjs` does this. A
-search takes up to 32 terms, and a question asks for each name once.
+stored them. A question about whole names then sends T3 the names instead of asking for the
+text of every file. `canHold` in `src/core/wordIndex.mjs` finds the files for a bare name this
+way, and `findWords` those that can use a declaration. A search takes up to 32 terms.
 
 - T3 names files that can hold a name. The reader still reads each one through
   `checkoutBytes`, and the engine resolves every use in it.
@@ -219,14 +227,23 @@ search takes up to 32 terms, and a question asks for each name once.
   not recognized as passing on a whole module. The notes also say that binary files, UTF-16
   text and folders that T3 excludes were not searched.
 
-A search by name, or a question that gives a name without its file, still uses the index.
+One search of 40,000 files takes seconds, so the reader keeps for 15 minutes what T3 said. It
+notes the size, times and inode of every tracked file before the first search. A file where
+they differ later is read instead of trusted. After more than 256 such changes, T3 searches
+again. `tla/heldSearch.tla.ts` checks this rule.
+
+Free text can be any part of a name, which T3 cannot search for. The first such search reads
+every source file once, over as many questions as T3's limits require. The project's own files
+come first. Once they are complete the search answers, and a note says how many vendored files
+are still to come.
 
 When T3 cancels a query, it sends `{"id":<request id>,"cancel":true}`. The
 worker interrupts the matching read and stops its Git subprocess before
 replying with a null value. A late cancellation cannot stop the next query.
 
 `test/checkout/checkoutListing.test.ts` compares both kinds of listing with Git after
-random changes. `test/checkout/hostedListing.test.ts` covers T3's index, and `test/code/hostedSearch.test.ts` its search.
+random changes. `test/checkout/hostedListing.test.ts` covers T3's index, and `test/code/hostedSearch.test.ts` its search
+and `test/code/largeCheckout.test.ts` what a question reads.
 
 ### What an answer does not show
 
