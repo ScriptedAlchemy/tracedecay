@@ -49,7 +49,7 @@ function watch(work, parked) {
 
 export async function hosted(t, { root, phase, time }, backlog, run) {
   const work = { pages: 0, changes: 0, commits: 0, waits: 0 };
-  const receipts = { checks: 0 };
+  const receipts = { checks: 0, behind: 0 };
   let parked = Promise.withResolvers();
   const host = await currentFixtureHost(t, projectId, root, watch(work, () => parked.resolve(performance.now())));
   const scope = threadId => ({ projectId, environmentId: host.environmentId, threadId });
@@ -78,11 +78,19 @@ export async function hosted(t, { root, phase, time }, backlog, run) {
     const execute = Effect.runPromiseWith(yield* Effect.context());
     yield* Effect.promise(() => run({
       host, execute, scope, write, work, receipts, readyMs,
-      workers: () => workers.statuses().filter(row => row.projectId === projectId && row.status === 'running').length,
+      // The release declares several workers. Each may run once.
+      workers: () => Math.max(0, ...Object.values(Object.groupBy(workers.statuses().filter(row =>
+        row.projectId === projectId && row.status === 'running'), row => row.workerId)).map(rows => rows.length)),
       firstWait: parked.promise.then(at => at - start),
       // The roster keeps the newest receipts that fit its metadata limit.
       async validate(items, recent = items) {
-        const { outcome } = await execute(host.readRoster());
+        // Until the worker has caught up, T3 serves the saved threads and says so.
+        let { outcome } = await execute(host.readRoster());
+        for (const until = performance.now() + 10_000; ['busy', 'saved'].includes(outcome.status) && performance.now() < until;) {
+          receipts.behind++;
+          await new Promise(done => setTimeout(done, 25));
+          ({ outcome } = await execute(host.readRoster()));
+        }
         assert.equal(outcome.status, 'complete');
         assert.doesNotMatch(JSON.stringify(outcome), /IngestionMarker/);
         for (const threadId of providers) {

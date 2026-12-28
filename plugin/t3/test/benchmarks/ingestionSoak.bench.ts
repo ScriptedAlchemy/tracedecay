@@ -24,7 +24,7 @@ type Host = {
   validate(items: Delivery[], recent?: Delivery[]): Promise<void>;
   ingest(items: Delivery[]): Promise<void>;
   query(source: Source): Promise<void>;
-  receipts: { checks: number };
+  receipts: { checks: number; behind: number };
   workers(): number;
   // Passed through to `contextSends`.
   host: unknown;
