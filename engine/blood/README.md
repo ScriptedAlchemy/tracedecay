@@ -49,6 +49,11 @@ reports potential tests and lends no confirmed roots to route selection.
 - [Index planning](index.blood) uses canonical scope and file comparisons to
   decide which files need extraction. The Rust index provider captures and
   seals snapshots, resolves references and stores parsed documents.
+- [Query dispatch](query.blood) validates bounded selectors and filters, checks
+  generation availability, resolves path endpoints in order and selects the
+  traversal view. Ambiguous or missing endpoints stop the search. A withheld
+  candidate or incomplete route makes the result unavailable. The synchronous
+  Rust provider supplies symbol evidence, graph rows and Node result values.
 - [Declaration selection](declarations.blood) sorts anchored declarations by
   path rank, line, byte offset and ordinal once when sealing. Blood retains
   16 bytes per declaration, charged to the generation. Queries filter files,
@@ -86,6 +91,11 @@ traversal and every hop of each reconstructed route.
 Separate examples exercise interruption, truncation and early termination.
 The declaration property compares the ordered prefix and total against
 a line-by-line scan on generated cases. This is sampled evidence.
+
+The query model checks all 32 combinations of source and target outcomes
+(missing, unique, ambiguous or withheld) and route budget sufficiency.
+It exercises the production dispatcher with modeled provider replies. Node
+tests cover actual name resolution, absent files and bounded route rendering.
 
 The parser model checks the production settlement decision for every combination
 of tree availability, fuel exhaustion, interruption, expiry and caller control.

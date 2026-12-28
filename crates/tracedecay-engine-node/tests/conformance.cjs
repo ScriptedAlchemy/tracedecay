@@ -505,7 +505,18 @@ test('one native walk serves impact and every graph selection with verified call
   const missing = await select('path', 'inner', { to: { name: 'absent' } });
   assert.deepEqual([missing.state, missing.pathSearch.unresolvedEndpoint, missing.names], ['not-found', 'to', []]);
 
+  const missingStart = await select('path', 'absent', { to: { name: 'inner' } });
+  assert.deepEqual([missingStart.state, missingStart.pathSearch.unresolvedEndpoint, missingStart.names], ['not-found', 'from', []]);
+  const withheld = await select('path', 'inner', { to: { path: 'other.rs', name: 'outer' } });
+  assert.deepEqual([withheld.state, withheld.pathSearch, withheld.candidates], ['unavailable', undefined, []]);
+  const narrow = await engine.selectProjectCodeV1('path', 2, 3, path, 'calls_outer', { to: { name: 'inner' } });
+  assert.deepEqual([narrow.state, narrow.pathSearch], ['unavailable', undefined]);
+  const maxName = '😀'.repeat(256);
+  assert.equal((await select('callers', maxName)).state, 'not-found');
+
   const rejected = [
+    ['status', 1, 1, path], ['symbols', 201, 1, path], ['callers', 50, 1, path, maxName + 'x'],
+    ['callers', 50, 1, path, 'inner', { line: 0 }], ['path', 1, 1, path, 'inner', { to: { name: '' } }],
     ['path', 50, 6, path, 'inner'], ['path', 50, 9, path, 'inner', { to: { name: 'outer' } }],
     ['callers', 50, 1, path, 'inner', { to: { name: 'outer' } }], ['impact', 50, 5, path, 'inner'],
     ['tests', 50, 3, path], ['affected', 50, 3], ['affected', 50, 3, path, undefined, { ranges: [{ start: 3, end: 2 }] }],

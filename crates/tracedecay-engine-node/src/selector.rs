@@ -24,11 +24,13 @@ use crate::{Control, blood::Attribution, native_error, production_error};
 
 const VISIT_LIMIT: usize = 2000;
 const MEMBER_CALL_LIMIT: usize = 200;
-const GROUP_LIMIT: usize = 20;
+
+mod dispatch;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
 pub(crate) enum Operation {
-    Status,
+    Status = 1,
     Symbols,
     Callers,
     Callees,
@@ -130,6 +132,7 @@ pub struct SymbolGroup {
 }
 
 #[napi(object, object_from_js = false)]
+#[derive(Default)]
 pub struct PathSearch {
     pub found: bool,
     pub visited_symbols: u32,
@@ -582,37 +585,7 @@ impl GenerationIndex {
             edges: HashSet::new(),
             paths: HashSet::new(),
         };
-        if query.operation == Operation::Status {
-            return Ok(render.result);
-        }
-        let admitted = |selector: &Selector| {
-            selector
-                .path
-                .as_ref()
-                .is_none_or(|path| self.admitted(path))
-        };
-        // Reachability is unknown, not empty, once attribution was skipped.
-        if !self.files.iter().any(|&(_, admitted)| admitted)
-            || !admitted(&query.selector)
-            || !query.to.as_ref().is_none_or(admitted)
-            || query.operation == Operation::Tests && self.tests.limited()
-        {
-            return Ok(render.result);
-        }
-        let complete = match query.operation {
-            Operation::Status => true,
-            Operation::Symbols => render.symbols()?,
-            Operation::Affected => render.affected()?,
-            Operation::Path => render.path()?,
-            Operation::Callers
-            | Operation::Callees
-            | Operation::References
-            | Operation::Impact
-            | Operation::Tests => render.related()?,
-        };
-        if !complete {
-            render.result.state = "unavailable".to_owned();
-        }
+        render.execute()?;
         Ok(render.result)
     }
 
@@ -856,7 +829,6 @@ impl<'a> Render<'a> {
         let (ids, total) = self
             .index
             .candidates(selector, None, self.limit, self.control)?;
-        self.result.state = "not-required".to_owned();
         self.result.truncated = total > self.limit;
         if let Some(file) = selector
             .path
@@ -871,9 +843,9 @@ impl<'a> Render<'a> {
         Ok(true)
     }
 
-    /// Resolve one selector. `None` withholds the answer because a candidate
-    /// cannot be displayed, and dropping it could make the selector look unique.
-    fn resolve(&mut self, selector: &Selector) -> Result<Option<Option<usize>>> {
+    // Keep the uncapped count separate from the visible prefix. Withhold
+    // unrenderable candidates so they cannot create a false unique match.
+    fn resolve(&mut self, selector: &Selector, reply: &mut [usize; 2]) -> Result<bool> {
         let (ids, total) = self
             .index
             .candidates(selector, None, self.limit, self.control)?;
@@ -883,7 +855,7 @@ impl<'a> Render<'a> {
                 .selectable(id)
                 .is_some_and(AnchoredSymbol::renderable)
         }) {
-            return Ok(None);
+            return Ok(false);
         }
         self.result.candidates.clear();
         for &id in &ids {
@@ -891,17 +863,13 @@ impl<'a> Render<'a> {
             let candidate = self.identifier(Node::Symbol(id));
             self.result.candidates.push(candidate);
         }
-        self.result.state = match total {
-            0 => "not-found",
-            1 => "matched",
-            _ => "ambiguous",
+        reply[0] = total;
+        if total != 0 {
+            reply[1] = *ids
+                .first()
+                .ok_or_else(|| native_error("missing declaration prefix"))?;
         }
-        .to_owned();
-        Ok(Some(if total == 1 {
-            ids.first().copied()
-        } else {
-            None
-        }))
+        Ok(true)
     }
 
     fn collect(
@@ -999,25 +967,21 @@ impl<'a> Render<'a> {
         Ok(())
     }
 
-    fn related(&mut self) -> Result<bool> {
-        let (operation, depth) = (self.query.operation, self.query.depth);
-        let id = match self.resolve(&self.query.selector)? {
-            None => return Ok(false),
-            Some(None) => return Ok(true),
-            Some(Some(id)) => id,
-        };
+    fn related(&mut self, id: usize, mode: usize) -> Result<bool> {
+        let depth = self.query.depth;
         self.add(Node::Symbol(id))?;
-        let (direction, follow) = match operation {
-            Operation::Callees => (Direction::Outgoing, Follow::Calls),
-            Operation::References => (Direction::Incoming, Follow::Everything),
-            Operation::Impact => (Direction::Incoming, Follow::Dependencies),
-            _ => (Direction::Incoming, Follow::Calls),
+        let (direction, follow) = match mode {
+            1 | 9 => (Direction::Incoming, Follow::Calls),
+            5 => (Direction::Outgoing, Follow::Calls),
+            2 => (Direction::Incoming, Follow::Dependencies),
+            3 => (Direction::Incoming, Follow::Everything),
+            _ => return Err(native_error("invalid Blood traversal mode")),
         };
         let mut graph = self.collect(direction, follow, (depth == 1).then_some(id))?;
-        if matches!(operation, Operation::References | Operation::Impact) {
-            self.add_imports(&mut graph, operation == Operation::Impact)?;
+        if follow != Follow::Calls {
+            self.add_imports(&mut graph, follow == Follow::Dependencies)?;
         }
-        if operation == Operation::Tests {
+        if mode == 9 {
             graph.with_rows(self.control, |rows| self.group(rows, id, false))?;
         } else {
             let (walk, contained) = graph.with_rows(self.control, |rows| {
@@ -1029,7 +993,7 @@ impl<'a> Render<'a> {
                     Routes::None,
                     self.control,
                 )?;
-                let contained = operation == Operation::References
+                let contained = follow == Follow::Everything
                     && rows.at(Node::Symbol(id)).any(|edge| {
                         matches!(graph.edge(edge).evidence, Evidence::Relation(row)
                         if row.kind == RelationEdgeKindV1::Contains)
@@ -1045,7 +1009,7 @@ impl<'a> Render<'a> {
                     Evidence::Import { module: true, .. }
                 )
             };
-            let edges = if operation == Operation::Impact {
+            let edges = if follow == Follow::Dependencies {
                 self.top_level(&graph, id, walk.edges)
             } else {
                 walk.edges
@@ -1054,11 +1018,10 @@ impl<'a> Render<'a> {
             for edge in uses.into_iter().chain(modules) {
                 self.connect(&graph, edge)?;
             }
-            if operation == Operation::References && !contained {
+            if follow == Follow::Everything && !contained {
                 self.membership(&mut graph, id)?;
             }
         }
-        self.references(id)?;
         Ok(true)
     }
 
@@ -1185,13 +1148,12 @@ impl<'a> Render<'a> {
         Ok(())
     }
 
-    fn affected(&mut self) -> Result<bool> {
+    fn affected(&mut self, group_limit: usize) -> Result<bool> {
         let selector = &self.query.selector;
-        let limit = self.limit.min(GROUP_LIMIT);
+        let limit = self.limit.min(group_limit);
         let (ids, total) =
             self.index
                 .candidates(selector, self.query.ranges.as_deref(), limit, self.control)?;
-        self.result.state = "not-required".to_owned();
         self.result.truncated = total > limit;
         if let Some(file) = selector
             .path
@@ -1224,78 +1186,55 @@ impl<'a> Render<'a> {
         })
     }
 
-    fn path(&mut self) -> Result<bool> {
-        let to = self
-            .query
-            .to
-            .as_ref()
-            .ok_or_else(|| native_error("missing path destination"))?;
-        let mut search = PathSearch {
-            found: false,
-            visited_symbols: 0,
-            walk_truncated: false,
-            unresolved_endpoint: None,
-        };
-        let mut ends = Vec::with_capacity(2);
-        for (endpoint, selector) in [("from", &self.query.selector), ("to", to)] {
-            let Some(selected) = self.resolve(selector)? else {
+    fn path(&mut self, from: usize, to: usize) -> Result<bool> {
+        let mut search = PathSearch::default();
+        let ends = [from, to];
+        self.result.candidates = ends
+            .iter()
+            .map(|&id| self.identifier(Node::Symbol(id)))
+            .collect();
+        let (seed, stop) = (Node::Symbol(from), Node::Symbol(to));
+        let graph = self.collect(Direction::Outgoing, Follow::Calls, None)?;
+        let walk = graph.with_rows(self.control, |rows| {
+            rows.walk(
+                [seed],
+                Follow::Calls,
+                self.query.depth,
+                VISIT_LIMIT,
+                Routes::To(stop),
+                self.control,
+            )
+        })?;
+        search.visited_symbols = u32::try_from(walk.visited.len()).map_err(native_error)?;
+        search.walk_truncated = walk.truncated;
+        self.result.truncated |= walk.truncated;
+        if let Some((_, route)) = walk.routes.into_iter().next() {
+            // Never split a route to fit the requested bounds.
+            if !self.add(seed)? {
                 return Ok(false);
-            };
-            let Some(id) = selected else {
-                search.unresolved_endpoint = Some(endpoint.to_owned());
-                break;
-            };
-            ends.push(id);
-        }
-        if let &[from, to] = ends.as_slice() {
-            self.result.candidates = ends
-                .iter()
-                .map(|&id| self.identifier(Node::Symbol(id)))
-                .collect();
-            let (seed, stop) = (Node::Symbol(from), Node::Symbol(to));
-            let graph = self.collect(Direction::Outgoing, Follow::Calls, None)?;
-            let walk = graph.with_rows(self.control, |rows| {
-                rows.walk(
-                    [seed],
-                    Follow::Calls,
-                    self.query.depth,
-                    VISIT_LIMIT,
-                    Routes::To(stop),
-                    self.control,
-                )
-            })?;
-            search.visited_symbols = u32::try_from(walk.visited.len()).map_err(native_error)?;
-            search.walk_truncated = walk.truncated;
-            self.result.truncated |= walk.truncated;
-            if let Some((_, route)) = walk.routes.into_iter().next() {
-                // Never split a route to fit the requested bounds.
-                if !self.add(seed)? {
+            }
+            for edge in route {
+                if !self.connect(&graph, edge)? {
                     return Ok(false);
                 }
-                for edge in route {
-                    if !self.connect(&graph, edge)? {
-                        return Ok(false);
-                    }
-                }
-                search.found = true;
             }
+            search.found = true;
         }
         self.result.path_search = Some(search);
         Ok(true)
     }
 
-    fn member_calls(&mut self, id: usize) -> Result<(HashSet<usize>, HashSet<usize>)> {
+    fn member_calls(
+        &mut self,
+        id: usize,
+        members: bool,
+    ) -> Result<(HashSet<usize>, HashSet<usize>)> {
         let (index, control) = (self.index, self.control);
         let symbols = &index.sealed.symbols().symbols;
         let selected = &symbols[id];
         let mut sources = HashSet::new();
         let mut sites = HashSet::new();
-        if selected.kind != "method"
-            || !matches!(
-                self.query.operation,
-                Operation::Callers | Operation::References
-            )
-        {
+        if selected.kind != "method" || !members {
             return Ok((sources, sites));
         }
         let mut calls = MemberCalls {
@@ -1344,8 +1283,8 @@ impl<'a> Render<'a> {
         Ok((sources, sites))
     }
 
-    fn references(&mut self, id: usize) -> Result<()> {
-        let (sources, sites) = self.member_calls(id)?;
+    fn references(&mut self, id: usize, members: bool) -> Result<()> {
+        let (sources, sites) = self.member_calls(id, members)?;
         let (index, control) = (self.index, self.control);
         // Sealed rows follow digests, which differ between projects. Readers of the
         // same files have to cut the same rows, so take them in source order.

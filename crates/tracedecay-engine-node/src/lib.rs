@@ -735,52 +735,10 @@ fn project_query(
             })
             .transpose()?;
     }
-    if !valid_query(&query) {
+    if !query.valid()? {
         return Err(invalid_input("invalid bounded project-code selector"));
     }
     Ok(query)
-}
-
-fn valid_query(query: &Query) -> bool {
-    let Query {
-        operation,
-        selector,
-        to,
-        ranges,
-        member,
-        limit,
-        depth,
-    } = query;
-    let valid = |selector: &Selector| {
-        selector.line != Some(0)
-            && selector
-                .name
-                .as_ref()
-                .is_none_or(|name| !name.is_empty() && name.encode_utf16().count() <= 512)
-    };
-    let named = |selector: &Selector| selector.name.is_some();
-    let shape = match operation {
-        Operation::Status => {
-            selector.path.is_none() && selector.name.is_none() && selector.line.is_none()
-        }
-        Operation::Symbols => selector.path.is_some() || named(selector),
-        Operation::Affected => {
-            selector.path.is_some() && selector.name.is_none() && selector.line.is_none()
-        }
-        _ => named(selector),
-    };
-    let deepest = if *operation == Operation::Path { 8 } else { 4 };
-    shape
-        && valid(selector)
-        && to.as_ref().is_none_or(|to| valid(to) && named(to))
-        && to.is_some() == (*operation == Operation::Path)
-        && (ranges.is_none() || *operation == Operation::Affected)
-        && ranges.as_ref().is_none_or(|rows| {
-            rows.len() <= 200 && rows.iter().all(|row| 0 < row.start && row.start <= row.end)
-        })
-        && (member.is_none() || matches!(operation, Operation::Callers | Operation::References))
-        && (1..=200).contains(limit)
-        && (1..=deepest).contains(depth)
 }
 
 pub struct SelectJob {

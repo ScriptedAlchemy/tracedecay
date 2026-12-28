@@ -1,0 +1,173 @@
+namespace engine
+
+@derive(Copy, Eq)
+priv enum Operation { Status, Symbols, Callers, Callees, References, Impact, Tests, Affected, Path }
+
+priv fn operation(code: u32) -> Option<Operation> {
+    match code {
+        1 => .Some(.Status),
+        2 => .Some(.Symbols),
+        3 => .Some(.Callers),
+        4 => .Some(.Callees),
+        5 => .Some(.References),
+        6 => .Some(.Impact),
+        7 => .Some(.Tests),
+        8 => .Some(.Affected),
+        9 => .Some(.Path),
+        _ => .None,
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct SelectorShape {
+    has_path: bool
+    has_name: bool
+    has_line: bool
+    name_units: u64
+    line: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct QueryShape {
+    source: SelectorShape
+    target: SelectorShape
+    operation: u32
+    limit: u32
+    depth: u32
+    has_target: bool
+    has_ranges: bool
+    has_member: bool
+}
+
+priv fn valid_endpoint(s: SelectorShape) -> bool {
+    (!s.has_line || s.line != 0) && (!s.has_name || (s.name_units > 0 && s.name_units <= 512))
+}
+
+@export("td_valid_query")
+pub fn valid_query(q: QueryShape, ranges: [Lines]) -> bool {
+    let .Some(op) = operation(q.operation) else { return false }
+    if q.limit == 0 || q.limit > 200 || q.depth == 0 || q.depth > 8 { return false }
+    if op != .Path && q.depth > 4 { return false }
+    if (op == .Path) != q.has_target { return false }
+    if q.has_target && (!q.target.has_name || !valid_endpoint(q.target)) { return false }
+    if q.has_member && op != .Callers && op != .References { return false }
+    if q.has_ranges && op != .Affected { return false }
+    if ranges.len() > 200 || (!q.has_ranges && ranges.len() != 0) { return false }
+    for r in ranges {
+        if r.start == 0 || r.end < r.start { return false }
+    }
+    let s = q.source
+    if !valid_endpoint(s) { return false }
+    match op {
+        .Status => !s.has_path && !s.has_name && !s.has_line,
+        .Symbols => s.has_path || s.has_name,
+        .Affected => s.has_path && !s.has_name && !s.has_line,
+        _ => s.has_name,
+    }
+}
+
+// A resolver reports the uncapped match count and the first visible ordinal.
+// Only a unique, renderable declaration can become a graph seed.
+@derive(Copy, Eq)
+priv enum Answer { Unavailable, Census, Missing, Matched, Ambiguous }
+@derive(Copy)
+priv enum Endpoint { Selected(u64), Refused(Answer) }
+@derive(Copy)
+priv enum QueryError { Provider, InvalidReply }
+
+priv const SOURCE: u32 = 1
+priv const TARGET: u32 = 2
+priv const LIST: u32 = 3
+priv const GROUPS: u32 = 4
+priv const WALK: u32 = 5
+priv const PATH: u32 = 6
+priv const REFERENCES: u32 = 7
+priv const UNRESOLVED: u32 = 8
+
+extern service QueryProvider {
+    @indirect priv fn run(callback: u64, context: u64, action: u32, first: u64, second: u64, mut reply: [u64]) -> u32;
+}
+
+priv fn endpoint(status: u32, total: u64, id: u64) -> Endpoint fails { QueryError } {
+    if status == 0 { fail .Provider }
+    if status == 2 { return .Refused(.Unavailable) }
+    if status != 1 { fail .InvalidReply }
+    if total == 0 { return .Refused(.Missing) }
+    if total != 1 { return .Refused(.Ambiguous) }
+    .Selected(id)
+}
+
+priv fn rendered(status: u32, answer: Answer) -> Answer fails { QueryError } {
+    match status {
+        0 => fail .Provider,
+        1 => answer,
+        2 => .Unavailable,
+        _ => fail .InvalidReply,
+    }
+}
+
+priv fn execute_query(op: Operation, admitted: bool, limited: bool,
+                      run: (u32, u64, u64, mut [u64]) -> u32) -> Answer fails { QueryError } {
+    if op == .Status { return .Census }
+    if !admitted || (op == .Tests && limited) { return .Unavailable }
+    let reply = [0u64; 2]
+    if op == .Symbols { return rendered(run(LIST, 0, 0, mut reply), .Census)? }
+    if op == .Affected { return rendered(run(GROUPS, 20, 0, mut reply), .Census)? }
+    let start = run(SOURCE, 0, 0, mut reply)
+    let seed = match endpoint(start, reply[0], reply[1])? {
+        .Selected(id) => id,
+        .Refused(reason) => {
+            if op == .Path && reason != .Unavailable {
+                return rendered(run(UNRESOLVED, 1, 0, mut reply), reason)?
+            }
+            return reason
+        },
+    }
+    if op == .Path {
+        let end = run(TARGET, 0, 0, mut reply)
+        match endpoint(end, reply[0], reply[1])? {
+            .Selected(stop) => return rendered(run(PATH, seed, stop, mut reply), .Matched)?,
+            .Refused(reason) => {
+                if reason == .Unavailable { return reason }
+                return rendered(run(UNRESOLVED, 2, 0, mut reply), reason)?
+            },
+        }
+    }
+    // The graph provider uses the same view numbers as td_relations.
+    let view = if op == .References { 3u64 } else if op == .Impact { 2 } else { 1 }
+    let mode = if op == .Callees { 4u64 } else if op == .Tests { 8 } else { 0 }
+    let walk = rendered(run(WALK, seed, view | mode, mut reply), .Matched)?
+    if walk != .Matched { return walk }
+    let members = if op == .Callers || op == .References { 1u64 } else { 0 }
+    rendered(run(REFERENCES, seed, members, mut reply), .Matched)?
+}
+
+@repr(C) @derive(Copy)
+pub struct Availability {
+    indexed: bool
+    source: bool
+    target: bool
+    limited: bool
+}
+
+@export("td_select")
+pub fn select(code: u32, files: Availability, context: u64, callback: u64) -> u32 {
+    let .Some(op) = operation(code) else { return 0 }
+    provide { std.Unsafe } {
+        provide { QueryProvider } {
+            let answer = execute_query(op, files.indexed && files.source && files.target, files.limited, { step, first, second, mut reply =>
+                QueryProvider.run(callback, context, step, first, second, mut reply)
+            }) catch {
+                QueryError.Provider => return 0,
+                QueryError.InvalidReply => return 0,
+            }
+            match answer {
+                .Unavailable => 1,
+                .Census => 2,
+                .Missing => 3,
+                .Matched => 4,
+                .Ambiguous => 5,
+            }
+        }
+    }
+}

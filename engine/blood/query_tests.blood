@@ -1,0 +1,83 @@
+namespace engine
+
+// Two bits per endpoint encode missing, unique, ambiguous or withheld.
+// Independently vary whether the route can fit in the output budget.
+@derive(Copy)
+priv struct Routes {}
+
+impl verify.Model<u64, u64> for Routes {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        for i in 0..5 {
+            let bit = 1u64 << i
+            if state & bit == 0 { out.push(bit) }
+        }
+    }
+    fn step(_m: Self, state: u64, bit: u64) -> Option<u64> { .Some(state | bit) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !valid_route(state & 3, (state >> 2) & 3, state & 16 != 0) {
+            broken.push(verify.FailureId.invariant("endpoints", .Custom("wrong route or endpoint refusal")))
+        }
+    }
+}
+
+priv fn valid_route(source: u64, target: u64, fits: bool) -> bool {
+    let calls = Vec.new<u32>()
+    let answer = execute_query(.Path, true, false, { step, first, second, mut reply =>
+        calls.push(step)
+        if step == SOURCE || step == TARGET {
+            let count = if step == SOURCE { source } else { target }
+            reply[0] = count
+            reply[1] = if step == SOURCE { 41 } else { 17 }
+            if count == 3 { return 2 }
+        } else if step == PATH {
+            if first != 41 || second != 17 { return 0 }
+            if !fits { return 2 }
+        } else if step == UNRESOLVED {
+            if first != (if source == 1 { 2u64 } else { 1 }) { return 0 }
+        } else { return 0 }
+        1
+    }) catch { QueryError.Provider => return false, QueryError.InvalidReply => return false }
+    if source == 1 && target == 1 {
+        return calls == [SOURCE, TARGET, PATH] && answer == (if fits { Answer.Matched } else { Answer.Unavailable })
+    }
+    let count = if source == 1 { target } else { source }
+    if count == 3 {
+        return answer == .Unavailable && (if source == 1 { calls == [SOURCE, TARGET] } else { calls == [SOURCE] })
+    }
+    (if source == 1 { calls == [SOURCE, TARGET, UNRESOLVED] } else { calls == [SOURCE, UNRESOLVED] }) &&
+        answer == (if count == 0 { Answer.Missing } else { Answer.Ambiguous })
+}
+
+test "only unique endpoints enter a route and partial routes stay unavailable" {
+    let space = verify.spec<Routes, u64, u64>(Routes {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 32
+}
+
+test "unavailable queries never invoke the provider and a failed walk stops before references" {
+    let calls = 0u32
+    let answer = execute_query(.Tests, true, true, { _, _, _, mut _reply =>
+        calls += 1
+        1
+    })?
+    assert calls == 0 && answer == .Unavailable
+    let _answer = execute_query(.Callers, true, false, { step, _, _, mut reply =>
+        calls += 1
+        if step == SOURCE {
+            reply[0] = 1
+            reply[1] = 0
+            return 1
+        }
+        0
+    }) catch {
+        QueryError.Provider => {
+            assert calls == 2
+            return
+        },
+        QueryError.InvalidReply => {
+            assert false
+            return
+        },
+    }
+    assert false
+}
