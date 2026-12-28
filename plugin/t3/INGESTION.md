@@ -30,6 +30,8 @@ TD_INGESTION_MODE=both bash "$runner" "$test_file"
 ```
 
 The hosted case submits authorized T3 message events to the event sink while the plugin is offline.
+After activation the fixture keeps one roster panel open, including during idle measurement.
+Its reads renew the project's demand for updates. The worker must stay parked between changes.
 It checks delivery receipts from the installed project worker and reads the authorized message bytes.
 Standalone delivers the same text through Claude and Codex Stop hooks with explicit history receipts.
 The CLI has no provider archive to replay.
