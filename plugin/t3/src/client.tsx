@@ -23,6 +23,7 @@ import { createRepositorySelection, projectFolderLabel, repositoryLabels } from 
 import { boatChecks } from './impact.ts';
 import { identity, openIssues, openPullRequests, readSquad } from './schema.ts';
 import { DecisionSearchResult } from './DecisionSearchResult.tsx';
+import { decisionThreadKey } from './decisionSearchSource.ts';
 import './client.css';
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
@@ -55,7 +56,7 @@ const panelStates = restorePanelStates();
 const evidenceLifetimeMs = 60_000;
 const projectGates = new Map<string, FileGate>();
 
-type RequestIntent = { readonly owner: RequestOwner; completed: boolean; onComplete?: () => void };
+type RequestIntent = { readonly owner: RequestOwner; readonly onFoot: boolean | undefined; completed: boolean; onComplete?: () => void };
 const requests = new Map<string, RequestIntent>();
 
 function rememberPanelValue<T>(values: Map<string, T>, panel: string, value: T | null) {
@@ -164,12 +165,14 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
   useLayoutEffect(() => { visit?.activate(); }, [visit]);
   const [sourceReturn, setSourceReturn] = useScopedState(panel, () => panelStates.get(panel)?.source);
   const [inspection, setInspection] = useScopedState(panel, () => sourceReturn);
-  const [returning, setReturning] = useScopedState<RequestOwner | undefined>(panel, () => undefined);
+  const [returning, setReturning] = useScopedState<RequestIntent | undefined>(panel, () => undefined);
   const [selectedId, select] = useScopedState<string | null>(panel, () => panelStates.get(panel)?.selectedId ?? null);
   // The walk goes on while this project's first roster is read. An explicit return waits for its resident instead.
   const staged = useRef(false);
   // A project page can survey streets after the first successful page. A thread still needs its checkout.
   const canStart = !!bridge.stance || (!workspace && paging);
+  const resumed = returning ?? requests.get(panel);
+  const onFoot = useRef<boolean>(undefined);
   const arriving = !model && !refused && (staged.current || (canStart && !sourceReturn && !returning && !requests.has(panel)));
   const shown = model ?? (arriving ? unreadSquad(squadScope) : undefined);
   useLayoutEffect(() => { staged.current = !!shown; });
@@ -205,7 +208,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
     if (!request) return;
     const restore = () => {
       requests.delete(panel);
-      setReturning(request.owner);
+      setReturning(request);
     };
     if (request.completed) {
       restore();
@@ -376,7 +379,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
     if (!currentChoice()) return;
     // T3 shows another project's request over this world and gives focus back itself.
     if (owner.projectId !== projectId && projectTravel?.openRequest) return projectTravel.openRequest(owner);
-    const request: RequestIntent = { owner, completed: false };
+    const request: RequestIntent = { owner, onFoot: onFoot.current, completed: false };
     setReturning(undefined);
     rememberPanelValue(requests, panel, request);
     try {
@@ -485,6 +488,8 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
         pageBridge: pageBridge ?? (bridge.shared ? bridge : undefined),
         ...(!workspace && { continuous: true }),
         ...(settling && { settling }),
+        returnOnFoot: resumed?.onFoot,
+        rememberView: walking => { onFoot.current = walking; },
         ...(arriving && { arriving, ...(workspace && { currentActorId: threadKey(workspace.scope.threadId) }) }),
         ...(actorActions && sourceReturn && sourceAction && { sourceReturn: sourceReturn.origin }),
         ...(projectTravel && model && !notice && !model.coverage.stale && {
@@ -492,7 +497,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
             if (currentChoice()) rememberPanelValue(projectGates, gateKey(gate.checkoutId), gate);
           },
         }),
-        ...(!workspace && (arriving || projectTravel) && (arriving || (!notice && !model?.coverage.stale)) && {
+        ...(!workspace && (arriving || projectTravel) && (arriving || resumed || (!notice && !model?.coverage.stale)) && {
           returnGate: (checkoutId: string) => currentChoice() ? projectGates.get(gateKey(checkoutId)) : undefined,
         }),
         // A thread's roster names its checkout. Its readers wait for that, so its streets are read once.
@@ -550,7 +555,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
       {...(inspectSelected && actorActions && !notice && !model?.coverage.stale && {
         onInspectFile: (actor: Actor, path: string, camera?: VillageViewpoint) => { if (currentChoice() && actor.id === selectedId) void inspectSelected(path, camera); },
       })}
-      {...(returning && !arriving && { returnToRequest: returning })}
+      {...(returning && !arriving && { returnToRequest: returning.owner })}
       onSelect={id => {
         if (!currentChoice()) return;
         const next = selectedId === id ? null : id;
@@ -591,7 +596,9 @@ export function ProjectPage({ pageInstance, presentation, scope: { environmentId
     {resultKey?.startsWith('decision:') ? threadId
       ? <DecisionSearchResult key={JSON.stringify([environmentId, projectId, threadId, resultKey])}
         scope={{ environmentId, projectId, threadId }} resultKey={resultKey} actions={actions} />
-      : <p role="status">Open this decision from a thread.</p>
+      : <p role="status">{resultKey === decisionThreadKey
+        ? 'Saved decisions are searched from a thread. Open a thread in this project, then search again.'
+        : 'Open this decision from a thread.'}</p>
       : <ProjectPanel environmentId={environmentId} projectId={projectId} pageActions={actions} bridge={bridge}
         pageBridge={projectNavigation ? bridge : undefined} />}
   </ProjectNavigation>;

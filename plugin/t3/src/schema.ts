@@ -217,8 +217,11 @@ export const readSquad = defineFeatureOperation({
   error: FeatureProjectStorageError,
 });
 
+/** T3 left its file reads out of this invocation, as it does for a connection without file access. */
+export const FileAccessRefusal = Schema.Struct({ state: Schema.Literal('forbidden') });
 const survey = {
-  version: '1', access: 'read', input: surveyInput, output: Survey, error: Schema.Union([FeatureProjectStorageError, QueryFailure]),
+  version: '1', access: 'read', input: surveyInput, output: Survey,
+  error: Schema.Union([FeatureProjectStorageError, QueryFailure, FileAccessRefusal]),
 } as const;
 const projectRepositoryId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}\.[a-f0-9]{64}$/));
 /** A checkout inside the project: a repository T3 lists, then submodules that it or the project's own checkout records. */

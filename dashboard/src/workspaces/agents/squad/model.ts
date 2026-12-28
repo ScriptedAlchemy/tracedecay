@@ -269,6 +269,10 @@ export class SourceVerificationError extends Error {
 export class SupersededReadError extends Error {
   override name = 'SupersededReadError';
 }
+/** The host gives this connection no access to project files. Repairing the checkout cannot help. */
+export class FileAccessError extends Error {
+  override name = 'FileAccessError';
+}
 export interface VerifiedSource {
   readonly path: string;
   readonly digest: string;
@@ -402,6 +406,9 @@ export interface ProjectWork {
   rememberGate?: (gate: FileGate) => void;
   /** The host is opening the playable village, with its own project or thread checkout. */
   readonly startOnFoot?: boolean;
+  /** Whether the walker was on foot when the user left for a request. Set only while returning from it. */
+  readonly returnOnFoot?: boolean | undefined;
+  rememberView?: (onFoot: boolean) => void;
   readonly startFile?: string;
   /** The host keeps this page mounted when its project changes, so the scene and the walker stay. */
   readonly continuous?: boolean;
