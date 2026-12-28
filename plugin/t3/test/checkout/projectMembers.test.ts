@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, cp, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import fs, { chmod, cp, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
@@ -17,6 +17,7 @@ import { dashboardProjectMethods } from '../../src/core/dashboardProjectData.mjs
 import { openDashboardProjects } from '../../src/core/dashboardProjects.ts';
 import { memberKey } from '../../src/core/repositoryMark.mjs';
 import { readFolders, seekCheckout } from '../../src/core/seekCheckout.mjs';
+import { hostReader } from '../../src/core/hostFiles.mjs';
 import { makeReadPolicy } from '../../src/core/readPolicy.ts';
 import { checkoutMembers, folderCensus, maxMembers, proveMember, withheldCheckouts } from '../../src/core/memberCheckouts.mjs';
 import { listMembers } from '../../src/projectMembers.ts';
@@ -555,6 +556,55 @@ test('adding or removing a repository moves no door that already stands', async 
   assert.deepEqual([...(await walk()).files].sort(), [...added.files].sort());
 });
 
+test('a hosted worker trusts complete decisions only and isolates successive reads', async t => {
+  const temp = await scratch(t), root = await repository(join(temp, 'project'), 'town');
+  const library = await repository(join(temp, 'library'), 'library');
+  git(root, 'submodule', '--quiet', 'add', library, 'vendor/library');
+  // The host includes this path, despite what the local file would say.
+  await write(root, { 't3.json': '{"ignoreRepositories":["vendor"]}' });
+  const { readFile } = fs;
+  let configurationReads = 0;
+  fs.readFile = new Proxy(readFile, {
+    apply(target, receiver, args) {
+      if (args[0] === join(root, 't3.json')) configurationReads++;
+      return Reflect.apply(target, receiver, args);
+    },
+  });
+  syncBuiltinESMExports();
+  t.onTestFinished(() => {
+    fs.readFile = readFile;
+    syncBuiltinESMExports();
+  });
+  const { worker } = open(t, root);
+  let id = 0;
+  let response: unknown;
+  const sent: string[][] = [];
+  const host = hostReader(frame => Effect.sync(() => {
+    assert.equal(frame.id, id);
+    sent.push(frame.read.checkoutExclusions.paths);
+    host.receive({ id: id - 1, read: { state: 'ready', decisions: ['included'] } });
+    host.receive({ id, read: response });
+  }));
+  const read = (reply: unknown) => {
+    response = reply;
+    id++;
+    return Effect.runPromise(Effect.scoped(host.during(id, root,
+      worker.readWithin({ input: { members: { environmentId } } }))).pipe(Effect.timeout('5 seconds')));
+  };
+  const included = await read({ state: 'ready', decisions: ['included'] });
+  assert.deepEqual(included.members.map(({ path, closed }: { path: string; closed?: string }) => [path, closed]),
+    [['vendor/library', undefined]]);
+  for (const reply of [{ state: 'ready', decisions: [] }, { state: 'ready', decisions: ['unknown'] },
+    { state: 'unavailable' }, null]) {
+    await assert.rejects(read(reply), /checkout exclusions are unavailable/);
+  }
+  const excluded = await read({ state: 'ready', decisions: ['excluded'] });
+  assert.deepEqual(excluded.members.map(({ path, closed }: { path: string; closed?: string }) => [path, closed]),
+    [['vendor/library', 'not-listed']]);
+  assert.deepEqual(sent, Array.from({ length: 6 }, () => ['vendor/library']));
+  assert.equal(configurationReads, 0);
+});
+
 test('a member claims land of its own without taking a gate on the quay', () => {
   const coast = landCoast();
   const settle = (id: string, files: number, inner = false) => {
@@ -602,10 +652,11 @@ test('T3 decides which repositories belong, and equal names never join', async t
   git(two, 'add', 'nested');
   assert.deepEqual(await twice('fourth'), [loose]);
   assert.equal(required(loose).repository, id(4));
-  // T3 finds nothing that t3.json ignores, but keeps what someone added to the project by hand.
+  // A stale positive roster cannot override a more recent exclusion from the worker.
   await write(root, { 't3.json': '{ "ignoreRepositories": ["one/app", "left-out"] }' });
   const chosen = await list('fifth');
-  assert.deepEqual(['one/app', 'left-out'].map(path => required(chosen.members.find(row => row.path === path), path).repository), [id(2), undefined]);
+  assert.deepEqual(['one/app', 'left-out'].map(path => required(chosen.members.find(row => row.path === path), path).repository), [undefined, undefined]);
+  assert.equal(required(chosen.members.find(row => row.path === 'one/app')).closed, 'not-listed');
   await rm(join(root, 't3.json'));
   offered.delete(id(1));
   assert.equal(required((await list('second')).members.find(row => row.path === 'two/app')).closed, 'not-listed');

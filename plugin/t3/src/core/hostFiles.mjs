@@ -8,16 +8,19 @@
 // This needs the `query-v2` reads of our T3 fork. Keep it when either side is brought
 // in line with upstream T3. It can go once upstream gives workers a file index of its
 // own. The standalone server and CLI have no host, so they keep the listing by Git.
+import { isAbsolute, relative, sep } from 'node:path';
 import * as Context from 'effect/Context';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Semaphore from 'effect/Semaphore';
+import { physicalPath } from './checkoutRoot.ts';
 import { retainedCheckouts } from './codeEngines.mjs';
+import { queryResultBytes } from './queryFrame.ts';
 
 /**
  * The index of the checkout that T3 authorized for this request, or undefined without a host.
- * @type {Context.Reference<undefined | { root: string, read: (query: { since?: string, cursor?: string }) => Effect.Effect<any> }>}
+ * @type {Context.Reference<undefined | { root: string, read: (query: { since?: string, cursor?: string }) => Effect.Effect<any>, readExclusions?: (paths: string[]) => Effect.Effect<unknown, Error> }>}
  */
 export const HostFiles = Context.Reference('TraceDecay.HostFiles', { defaultValue: () => undefined });
 
@@ -87,6 +90,55 @@ export const hostNames = Effect.fn('TraceDecay.hostNames')(function* (host) {
   }
 }, Effect.timeoutOrElse({ duration: patienceMs, orElse: () => Effect.fail(slow()) }));
 
+export class CheckoutExclusionsUnavailable extends Error {
+  constructor() {
+    super("T3's checkout exclusions are unavailable");
+  }
+}
+
+const maxCandidates = 128;
+const validCandidate = path => path.length > 0 && path.length <= 4096 && !/[\\:\0]/.test(path)
+  && path.split('/').every(part => part && part !== '.' && part !== '..');
+
+/** Only a complete host decision can authorize these candidates. Paths in the
+ * reply map remain relative to the checkout being inspected, including submodules. */
+export const hostExclusions = Effect.fn('TraceDecay.hostCheckoutExclusions')(function* (host, root, paths) {
+  const excluded = new Set();
+  if (!paths.length) return excluded;
+  if (!host?.readExclusions) return yield* Effect.fail(new CheckoutExclusionsUnavailable());
+  const base = yield* Effect.tryPromise({
+    try: () => physicalPath(host.root),
+    catch: () => new CheckoutExclusionsUnavailable(),
+  });
+  const relativeRoot = relative(base, root);
+  const prefix = relativeRoot.split(sep).join('/');
+  if (isAbsolute(relativeRoot) || (prefix && !validCandidate(prefix)))
+    return yield* Effect.fail(new CheckoutExclusionsUnavailable());
+
+  for (let start = 0; start < paths.length;) {
+    const candidates = [];
+    let bytes = 0;
+    for (let index = start; index < paths.length && candidates.length < maxCandidates; index++) {
+      const candidate = prefix ? prefix + '/' + paths[index] : paths[index];
+      if (!validCandidate(candidate)) return yield* Effect.fail(new CheckoutExclusionsUnavailable());
+      const size = Buffer.byteLength(JSON.stringify(candidate)) + 1;
+      if (bytes + size > queryResultBytes) break;
+      candidates.push(candidate);
+      bytes += size;
+    }
+    const reply = yield* host.readExclusions(candidates);
+    if (reply?.state !== 'ready' || !Array.isArray(reply.decisions) || reply.decisions.length !== candidates.length)
+      return yield* Effect.fail(new CheckoutExclusionsUnavailable());
+    for (let index = 0; index < candidates.length; index++) {
+      const decision = reply.decisions[index];
+      if (decision === 'excluded') excluded.add(paths[start + index]);
+      else if (decision !== 'included') return yield* Effect.fail(new CheckoutExclusionsUnavailable());
+    }
+    start += candidates.length;
+  }
+  return excluded;
+});
+
 /**
  * Sends the reads of one request at a time and hands each its page.
  * @param {(frame: any) => Effect.Effect<void, any>} write
@@ -101,21 +153,25 @@ export function hostReader(write) {
     /** T3 sends no more pages. */
     end: () => { ended = true; deliver({ state: 'unavailable' }); },
     /**
-     * Lets `use` read the index of `root` until it returns. T3 refuses a read after the reply.
+     * Lets `use` read evidence for `root` until it returns. T3 refuses a read after the reply.
      * @type {(id: number, root: string, use: Effect.Effect<any, any>) => Effect.Effect<any, any>}
      */
     during: (id, root, use) => Effect.scoped(Effect.gen(function* () {
       const scope = yield* Effect.scope, turn = Semaphore.makeUnsafe(1);
-      const exchange = query => turn.withPermits(1)(Effect.suspend(() => {
+      const exchange = read => turn.withPermits(1)(Effect.suspend(() => {
         if (ended) return Effect.succeed({ state: 'unavailable' });
         const page = Deferred.makeUnsafe();
         waiting = { id, page };
-        return write({ id, read: { checkoutFiles: query } }).pipe(Effect.andThen(Deferred.await(page)),
+        return write({ id, read }).pipe(Effect.andThen(Deferred.await(page)),
           Effect.ensuring(Effect.sync(() => { waiting = undefined; })));
       }));
       // T3 answers a read whose caller was cancelled too, and the next one has to wait for that.
       const read = query => Effect.flatMap(Effect.forkIn(exchange(query), scope), Fiber.join);
-      return yield* Effect.provideService(use, HostFiles, { root, read });
+      return yield* Effect.provideService(use, HostFiles, {
+        root,
+        read: query => read({ checkoutFiles: query }),
+        readExclusions: paths => read({ checkoutExclusions: { paths } }),
+      });
     })),
   };
 }
