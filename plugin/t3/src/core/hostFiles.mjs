@@ -149,7 +149,10 @@ export const hostExclusions = Effect.fn('TraceDecay.hostCheckoutExclusions')(fun
 });
 
 /** The byte reader for one authorized invocation. */
-/** @type {Context.Reference<undefined | { root: string, read: (query: any) => Effect.Effect<any, Error> }>} */
+/**
+ * `left` says how much of T3's limits for one question remains.
+ * @type {Context.Reference<undefined | { root: string, read: (query: any) => Effect.Effect<any, Error>, left?: () => { reads: number, bytes: number } }>}
+ */
 export const HostSources = Context.Reference('TraceDecay.HostSources', { defaultValue: () => undefined });
 export const hostReadRefused = () => Object.assign(new Error('T3 refused the checkout read'), { code: 'EACCES', hostRead: true });
 /**
@@ -160,7 +163,7 @@ export const submoduleSources = (host, base, root) => {
   if (!host || host.root !== base) return host;
   const prefix = relative(physicalPathSync(base), root).split(sep).join('/');
   if (!prefix || prefix === '..' || prefix.startsWith('../') || isAbsolute(prefix)) return host;
-  return { root, read: query => {
+  return { root, left: host.left, read: query => {
     const files = query.files.map(file => ({ ...file, path: prefix + '/' + file.path }));
     return files.some(({ path }) => path.length > 4096) ? Effect.fail(hostReadRefused()) : host.read({ ...query, files });
   } };
@@ -251,7 +254,7 @@ export function hostReader(write) {
         Effect.orElseSucceed(() => ({ state: 'unavailable' })));
       return yield* use.pipe(
         Effect.provideService(HostFiles, { root, read: index, readExclusions: exclusions }),
-        Effect.provideService(HostSources, { root, read: bytes }),
+        Effect.provideService(HostSources, { root, read: bytes, left: () => ({ reads, bytes: byteBudget }) }),
         Effect.provideService(HostGit, { root, read: checkoutGit === 1 ? git : null }),
       );
     })),
