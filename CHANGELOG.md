@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.156](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.155...v1.0.0-beta.156) (2026-12-28)
+
+
+### Features
+
+* **xyops:** run a failed job again on request ([#5857](https://github.com/ScriptedAlchemy/tracedecay/issues/5857)) ([d5970a1](https://github.com/ScriptedAlchemy/tracedecay/commit/d5970a1ba77764eaf5c59b2b19d1bbda46b453cb))
+
+
+### Bug Fixes
+
+* **bramblewick:** keep focus, view and causes across the journey ([aacbf44](https://github.com/ScriptedAlchemy/tracedecay/commit/aacbf4418810bcb728cfbffef96329a18ecc32b2))
+* **fleet:** use the fixed MacBook hostname and isolated account ([#5853](https://github.com/ScriptedAlchemy/tracedecay/issues/5853)) ([9e9e934](https://github.com/ScriptedAlchemy/tracedecay/commit/9e9e93498d5c8a270a12483200f1da3a62f026f1))
+* **xyops:** drop deleted checkout paths from warm Bazel bases ([#5856](https://github.com/ScriptedAlchemy/tracedecay/issues/5856)) ([ba515a6](https://github.com/ScriptedAlchemy/tracedecay/commit/ba515a6b75d6edeb6e253cad9efc8cd09f1e5e45))
+* **xyops:** give Linux CI steps an empty stdin ([#5847](https://github.com/ScriptedAlchemy/tracedecay/issues/5847)) ([d6d6dcf](https://github.com/ScriptedAlchemy/tracedecay/commit/d6d6dcf09b310ec62b1057c6ad08292af490e818))
+* **xyops:** refuse superseded Mac jobs before they take the slot ([#5879](https://github.com/ScriptedAlchemy/tracedecay/issues/5879)) ([0aa443b](https://github.com/ScriptedAlchemy/tracedecay/commit/0aa443bb9cdebf5a136dd78c2c4c193e68113de4))
+* **xyops:** reuse hosted Fork CI on older T3 merge refs ([#5876](https://github.com/ScriptedAlchemy/tracedecay/issues/5876)) ([87fac12](https://github.com/ScriptedAlchemy/tracedecay/commit/87fac125a13f9d8c703ed272d714e06af5910468))
+* **xyops:** reuse in-flight Fork CI and retire the full-suite fallback ([#5880](https://github.com/ScriptedAlchemy/tracedecay/issues/5880)) ([4620ac3](https://github.com/ScriptedAlchemy/tracedecay/commit/4620ac3b1e69cfa718ce77ef39ef343132d595de))
+* **xyops:** start native bundles after Linux CI passes ([#5855](https://github.com/ScriptedAlchemy/tracedecay/issues/5855)) ([544a1d9](https://github.com/ScriptedAlchemy/tracedecay/commit/544a1d9492138a724eb29c0c223cf125d545dd77))
+* **xyops:** take turns with GitHub's iOS job on the MacBook ([#5851](https://github.com/ScriptedAlchemy/tracedecay/issues/5851)) ([259fa4d](https://github.com/ScriptedAlchemy/tracedecay/commit/259fa4d10a4cf6784b521222876a38dd0ae24e4e))
+* **xyops:** test a pull request again when its base changes ([#5854](https://github.com/ScriptedAlchemy/tracedecay/issues/5854)) ([7b39196](https://github.com/ScriptedAlchemy/tracedecay/commit/7b391964b2df9973b6232d1dc754f08689c46807))
+
 ## [1.0.0-beta.155](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.154...v1.0.0-beta.155) (2026-12-28)
 
 
