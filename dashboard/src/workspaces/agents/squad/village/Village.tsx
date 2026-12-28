@@ -188,8 +188,8 @@ export function Village({
     gate?: ProjectWork['returnGate'];
   }) | null>(scope ?? '', before => {
     const onFoot = before !== undefined ? !!before && !mapped
-      : live && !stale && projectWork?.startOnFoot && !drawerOpen && !projectWork.sourceReturn &&
-        (stance ? !stance.overview : !selectedId || projectWork.journey?.switched);
+      : live && projectWork?.startOnFoot && !projectWork.sourceReturn && (projectWork.returnOnFoot ??
+        (!stale && !drawerOpen && (stance ? !stance.overview : !selectedId || projectWork.journey?.switched)));
     return onFoot ? { owner: projectWork?.currentActorId, gate: projectWork?.returnGate, file: projectWork?.startFile } : null;
   });
   const overview = mapped ?? !outing;
@@ -304,6 +304,7 @@ export function Village({
   const ready = loaded !== null;
   // Streets, surveys and travel stay verified without the roster. Only the agents are withheld while it is stale.
   const onFoot = !overview && live;
+  useLayoutEffect(() => projectWork?.rememberView?.(onFoot), [onFoot]);
   // A parked page canvas can supply an anonymous departure position when adopted.
   const awaitingDeparture = !ready && bridge?.canvas && projectWork?.pageBridge && outing?.gate && !stance;
   const lastStreetOwner = useScopedRef<CoastalOuting['previousCheckout']>(scope ?? '', () => undefined);

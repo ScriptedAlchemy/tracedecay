@@ -130,6 +130,8 @@ warm_bazel_base() {
         rm -rf -- "$base" "$base.created"
       fi
       [[ -e $base.created ]] || touch "$base.created"
+      # Bazel keeps crate paths of the last checkout here, and that checkout is gone.
+      rm -f -- "$base/MODULE.bazel.lock"
       echo "Bazel output base: $pool-$n"
       BAZEL_BASE=$base
       return

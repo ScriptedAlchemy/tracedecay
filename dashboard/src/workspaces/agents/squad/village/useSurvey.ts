@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { SupersededReadError, type Checkout, type MapQuery, type ProjectWork, type RepositoryEntry, type RepositorySurvey } from '../model.ts';
+import { FileAccessError, SupersededReadError, type Checkout, type MapQuery, type ProjectWork, type RepositoryEntry, type RepositorySurvey } from '../model.ts';
 import type { Gateway } from './quarter.ts';
 
 export interface Plot {
@@ -36,7 +36,7 @@ export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?
   const [data, save] = useState<SurveyResult & { query: MapQuery }>();
   const [rootData, saveRoot] = useState<SurveyResult>();
   const [project, saveProject] = useState<{ reader: SurveyReader; id: string; branch: string | null }>();
-  const [status, setStatus] = useState<{ reader: SurveyReader; query: MapQuery; state: 'busy' | 'error' }>();
+  const [status, setStatus] = useState<{ reader: SurveyReader; query: MapQuery; state: 'busy' | 'error' | 'denied' }>();
   function accept(reader: SurveyReader, next: MapQuery, value: RepositorySurvey) {
     answered.current = askedAt.get(value) ?? -1;
     // A page from before the latest file event is shown, but another read of it is already due.
@@ -85,7 +85,7 @@ export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?
           if (answered.current >= 0) {
             save(undefined);
             saveRoot(undefined);
-            setStatus({ reader: activeReader, query, state: 'error' });
+            setStatus({ reader: activeReader, query, state: error instanceof FileAccessError ? 'denied' : 'error' });
           }
         } finally {
           if (!controller.signal.aborted) {
@@ -132,7 +132,8 @@ export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?
     projectCheckout: project?.reader === reader ? project : undefined,
     refresh: () => refresh((r) => r + 1),
     busy: current === 'busy',
-    error: current === 'error',
+    error: current === 'error' || current === 'denied',
+    denied: current === 'denied',
     value: data?.reader === reader && data?.query === query ? data.value : undefined,
   };
 }

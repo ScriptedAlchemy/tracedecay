@@ -82,9 +82,9 @@ the GitHub release and publication paths available for their artifacts.
 `t3ios` runs T3 Code's iOS simulator interactions from that repository's
 `xyops-ios.sh`. Configure it like `tdmac`, with `set -- t3ios` and the same
 capacity key. It takes the same heavy slot, so only one of the two runs at a time.
-It runs for the owner's pull requests that have the `run-ci` label and change the
-paths in `native-federation-build.yml`. While the label stays, each new head runs
-again. To repeat a finished commit, start the event by hand.
+It runs for the owner's pull requests that have the `t3-ios-ready` label and change
+the paths in `native-federation-build.yml`. That workflow's iOS gate sets the label
+when someone adds `run-ci` and removes it when it ends. Linux overflow never sets it.
 
 While GitHub still uses the Mac, install [mac-heavy-gate.sh](mac-heavy-gate.sh)
 in the worker's `~/ci-heavy`. The gate holds `xyops.lock` with macOS `lockf`.
@@ -108,9 +108,10 @@ its captures and report to the job.
 
 The conductor chooses an eligible server using `monitor:cpu_usage`. Keep
 the existing targets for each event. Only ubuntu-main runs Linux CI.
-Set Max Jobs on that server to 16 weighted slots. Give Linux CI events
+Set Max Jobs on that server to 22 weighted slots. Give Linux CI events
 independent queues with Max Jobs 16, Max Queue 50 and six hours of queue
-wait. Keep each job's execution timeout. Leave the shared capacity key
+wait, except for the 90-second queue wait on `t3forklinux`. That leaves room for a six-slot server suite even when 16 one-slot
+jobs from a single event are running. Keep each job's execution timeout. Leave the shared capacity key
 empty so a large build cannot block an unrelated job that fits.
 
 Create a Linux monitor plugin named `ci_headroom` using `/bin/sh`, text
@@ -143,6 +144,23 @@ For the events in the first four rows, set the start rate to one per event
 per minute. This spreads starts across monitor samples. Already running jobs
 keep their allocations when load rises.
 
+## T3 Code Linux overflow
+
+Set the queue limit duration on `t3forklinux` to 90 seconds, leaving its
+one-hour execution timeout unchanged. Keep its queue independent. This
+gives xyOps a full monitor cycle to find capacity. The conductor expires
+unassigned jobs atomically. The bridge handles this result and a full queue
+by selecting GitHub for that PR revision. It never moves a running job or
+retries test failures on another machine.
+
+Install T3 Code's Fork CI support first. The bridge uses the owner's existing
+GitHub login to set the scoped route status and apply `t3-linux-ready` on
+the owner's same-repository PR. GitHub verifies the decision before allowing
+any Linux checks to be skipped. After a local pass GitHub still runs the
+remaining gates. For overflow the bridge waits for the matching hosted run
+and a successful Fork Check before reporting success and starting optional
+native bundles. Superseded results cannot advance the new revision.
+
 ## Route TraceDecay Linux CI
 
 Provision `tdlinuxci` as a manually triggered Shell Script event targeting
@@ -166,6 +184,14 @@ The bridge runs that relay when a job finishes. For a new job it runs the relay
 only if the commit may already have a combined result to replace. A commit
 without one stays blocked. When xyOps refuses a job because its queue is full,
 the status stays pending and the bridge asks again.
+
+After fixing a machine or a job script, run a failed job again on the same commit
+by naming its xyOps job ID. The bridge starts it on its next turn if the pull
+request still points at that commit. Never edit `bridge-state.json` while it runs.
+
+```sh
+mkdir -p ~/.config/xyops/retry && touch ~/.config/xyops/retry/JOB_ID
+```
 
 Set `TD_XYOPS_LINUX=shadow` to verify the relay while the hosted jobs still
 run. After GitHub Actions has reported a pass and a failure on real PRs, add
@@ -229,9 +255,11 @@ ignored ones such as `node_modules`. If a reused workspace may be the problem, u
 `--clean`. A worker keeps up to 12 workspaces, drops those idle for seven days, and
 drops more if less than 20 GiB of disk space is free.
 
-**Accounts.** On a Mac, jobs run as its owner and can read that person's keychain, SSH
-keys and logins. If the root-owned program `/usr/local/libexec/xyops-mac-fleet` is
-installed, fleet uses it to run jobs as `xyops-ci`, which cannot.
+**Accounts.** The MacBook Pro requires the root-owned launcher
+`/usr/local/libexec/xyops-mac-fleet` and runs jobs as `xyops-ci`. Set its system
+hostname to `MacBook-pro` so a Bonjour conflict cannot change the name used
+by the worker. K3XJYYYX7H runs
+local work as its owner unless the launcher is installed there too.
 
 To install it on a Mac that has the `xyops-ci` account, copy
 [xyops-mac-fleet](xyops-mac-fleet) there and run this as an administrator. Replace
@@ -262,3 +290,8 @@ The event targets K3XJYYYX7H, the Linux builders group and the MacBook Pro, with
 the algorithm `monitor:cpu_usage` and the load and memory checks above. Its limits match those in `fleet`. The worker
 script also refuses Macs that it does not know. Run the tests with
 `python3 .github/tools/xyops/test-fleet.py`.
+
+Older T3 merge refs may still use the previous Fork CI workflow. For an
+overflow job the bridge reuses an existing hosted suite for the same PR,
+head and base. If the workflow skips the dedicated label, it uses the old
+`run-ci` label once. That legacy trigger can also start other PR workflows.

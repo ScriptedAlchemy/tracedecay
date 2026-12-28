@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import platform
+import pwd
 import re
 import shutil
 import signal
@@ -31,7 +32,6 @@ MAX_PACK = 256 * 2**20
 MAX_KNOWN = 15000  # The list of known objects must fit in a 1 MiB log tail.
 KEPT_SNAPSHOTS = 20
 NO_BROWSER = "k3xjyyyx7h"
-MACS = {"zacks-m1-pro-4", NO_BROWSER}
 # On a Mac with this account, jobs run as it and cannot read the owner's keys and logins.
 JOB_ACCOUNT = "xyops-ci"
 SWITCH_ACCOUNT = "/usr/local/libexec/xyops-mac-fleet"
@@ -301,8 +301,9 @@ def run_as_job_account():
     """Run this script in the job account. That job stops when its input closes, even if we are killed."""
     job = {"script": Path(__file__).read_text(),
            "env": {name: os.environ[name] for name in ("data_fleet", "JOB_BASE_URL")}}
+    # The job account cannot traverse the worker’s private working directory.
     with subprocess.Popen(["sudo", "-n", "-H", "-u", JOB_ACCOUNT, SWITCH_ACCOUNT],
-                          stdin=subprocess.PIPE) as process:
+                          cwd="/", stdin=subprocess.PIPE) as process:
         process.stdin.write(json.dumps(job).encode() + b"\n")
         process.stdin.flush()
         return process.wait()
@@ -317,11 +318,21 @@ def stop_when_input_closes():
     threading.Thread(target=watch, daemon=True).start()
 
 
+def worker_host(system):
+    host = platform.node().lower().split(".", 1)[0]
+    if system == "linux" or (system == "darwin" and host == NO_BROWSER):
+        return host
+    # Refuse to run on the MacBook as its operator if the launcher is missing.
+    if (system == "darwin" and host == "macbook-pro"
+            and pwd.getpwuid(os.geteuid()).pw_name == JOB_ACCOUNT
+            and os.path.isfile(SWITCH_ACCOUNT)):
+        return host
+    raise WorkerError("this host is unavailable for fleet")
+
+
 def load_manifest():
     system = platform.system().lower()
-    host = platform.node().lower().split(".", 1)[0]
-    if system != "linux" and host not in MACS:
-        raise WorkerError("this host is unavailable for fleet")
+    host = worker_host(system)
     manifest = json.loads(base64.b64decode(os.environ["data_fleet"], validate=True))
     if not all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", manifest[key])
                for key in ("head", "tree", "index")):
