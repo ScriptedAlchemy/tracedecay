@@ -174,9 +174,10 @@ def workspace(repo, clean):
             if expired or low_space() or remaining > keep:
                 idle = lock(old / "lock", wait=False)
                 if idle:
-                    with idle:
-                        # Detach atomically. Deleting a large checkout can take minutes.
-                        old.rename(retired / old.name)
+                    # WSL1 cannot rename a directory with an open lease file.
+                    # The global lock still prevents anyone acquiring this slot.
+                    idle.close()
+                    old.rename(retired / old.name)
                     remaining -= 1
         if not lease:
             slot = Path(tempfile.mkdtemp(prefix=repo + "-", dir=WORKSPACES))

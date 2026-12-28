@@ -429,8 +429,11 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
             "linux-id": {"hostname": "ubuntu-main", "groups": ["linux"]},
             fleet.MACBOOK: {"hostname": "macbook-pro", "title": "MacBook Pro", "groups": ["mac"]},
             "windows-id": {"title": "MINI", "groups": ["windows"]},
+            fleet.MINI_LINUX: {"title": "mini-linux", "groups": ["main"]},
         }
-        self.assertEqual(fleet.targets("any", workers), ["linux", fleet.K3X, fleet.MACBOOK])
+        self.assertEqual(fleet.targets("any", workers), ["linux", fleet.MINI_LINUX, fleet.K3X, fleet.MACBOOK])
+        self.assertEqual(fleet.targets("linux", workers), ["linux", fleet.MINI_LINUX])
+        self.assertEqual(fleet.targets("mini-linux", workers), [fleet.MINI_LINUX])
         self.assertEqual(fleet.targets("mac", workers), [fleet.K3X, fleet.MACBOOK])
         self.assertEqual(fleet.targets("UBUNTU-MAIN", workers), ["linux-id"])
         self.assertEqual(fleet.targets("100.92.175.123", workers), [fleet.MACBOOK])
@@ -441,7 +444,7 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
         self.assertEqual(fleet.targets("k3xjyyyx7h", workers), [fleet.K3X])
 
     def test_portable_commands_do_not_wait_for_a_specific_worker(self):
-        policies = [fleet.job_limit(t) for t in [*fleet.TARGETS.values(), [fleet.K3X], [fleet.MACBOOK]]]
+        policies = [fleet.job_limit(t) for t in [*fleet.TARGETS.values(), [fleet.K3X], [fleet.MACBOOK], [fleet.MINI_LINUX]]]
         self.assertEqual(len({p["cap_key"] for p in policies}), len(policies))
         self.assertEqual(fleet.job_limit(list(reversed(fleet.TARGETS["any"]))), policies[0])
         for policy in policies:

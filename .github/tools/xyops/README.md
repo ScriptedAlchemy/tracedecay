@@ -156,8 +156,17 @@ waiting on I/O, so it can stay high while CPUs are idle.
 info.monitors.cpu_usage < 100 && info.memory.available >= 38654705664 && info.monitors.ci_headroom >= 30064771072
 ```
 
-For `fleetrun`, use `(info.platform != 'linux' || info.monitors.ci_headroom >= 8589934592)`
-as the last condition. The client groups waiting commands by target set
+For `fleetrun`, check free space on the Mac data volume before dispatch.
+Use a Mac text monitor plugin called `mac_data_free` running
+`df -k /System/Volumes/Data | awk 'END {printf "%.0f\n", $4 * 1024}'`
+with a bytes monitor reading `commands.mac_data_free`. Only the dedicated
+WSL worker is exempt from the Linux cgroup check. Set the expression to
+
+```js
+info.monitors.cpu_usage < 100 && info.memory.available >= 8589934592 && (info.platform != 'linux' || id == 'smy6tmeqgb9ncsr2' || info.monitors.ci_headroom >= 8589934592) && (info.platform != 'darwin' || info.monitors.mac_data_free >= 21474836480)
+```
+
+The client groups waiting commands by target set
 and spaces starts within each group by one second. This lets portable work
 use a free Mac while Linux-only work waits. For events in the first four
 rows, start one job per event per minute so memory measurements can catch
@@ -249,13 +258,20 @@ fleet --on K3XJYYYX7H -- sh -c 'pnpm build && pnpm test'
 | `--clean` | Use an empty workspace |
 | `--allow-secrets` | Send new files that look like secrets |
 
-**Machines.** `any` can use ubuntu-main, K3XJYYYX7H or the MacBook Pro.
+**Machines.** `any` can use ubuntu-main, mini-linux, K3XJYYYX7H or the MacBook Pro.
+`linux` selects between ubuntu-main and mini-linux.
 `mac` selects between the two Macs. xyOps picks the eligible worker with
 the lowest measured CPU usage. When all are busy or offline the request
 can wait up to an hour. Up to 50 commands can wait per target set.
 Local commands on K3XJYYYX7H still exclude headless browsers. Use
-`--on linux` for local browser tests. The isolated Mac CI launcher has
+`--on ubuntu-main` for local browser tests. The isolated Mac CI launcher has
 its own browser cache. Windows and the Mac Studio take no fleet jobs.
+
+**MINI.** `--on mini-linux` uses Ubuntu on WSL1 under a dedicated
+nonadministrator Windows account. The Linux user is `builder`. Windows
+drive mounts and interop are disabled. WSL1 shares the Windows kernel.
+Keep this worker out of the Linux PR group and send only trusted local
+commands. Use `--on ubuntu-main` for Docker, cgroups or Linux kernel features.
 
 **Files.** The worker gets HEAD, the staged tree and the files as they are when you
 start the command. It checks that the Git tree IDs match before the command
@@ -284,7 +300,9 @@ ignored ones such as `node_modules`. If a reused workspace may be the problem, u
 `--clean`. The worker can create extra workspaces when all are busy. As new
 jobs arrive, it removes idle workspaces to bring the cache back to 12. It also
 drops workspaces idle for seven days and frees more space if less than 20 GiB
-is available. It never evicts a running job.
+is available. It never evicts a running job. Idle directories move out of
+the cache under lock. One worker deletes them after releasing the lock,
+so other jobs can start during cleanup.
 
 **Accounts.** The MacBook Pro requires the root-owned launcher
 `/usr/local/libexec/xyops-mac-fleet` and runs jobs as `xyops-ci`. Use
@@ -318,7 +336,7 @@ and the event's script depend on each other, so update both together:
 2. Paste [fleet-worker.py](fleet-worker.py) into the script of the xyOps event
    `fleetrun`, a manual Shell Script event with log timestamps off.
 
-The event targets K3XJYYYX7H, the Linux builders group and the MacBook Pro, with
+The event targets K3XJYYYX7H, the Linux builders group, mini-linux by ID and the MacBook Pro, with
 the algorithm `monitor:cpu_usage` and the CPU and memory checks above. Its limits match those in `fleet`. The worker
 script also refuses Macs that it does not know. Run the tests with
 `python3 .github/tools/xyops/test-fleet.py`.
