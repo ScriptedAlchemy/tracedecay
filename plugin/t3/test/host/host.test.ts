@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { test } from '@rstest/core';
+import { test, type TestContext } from '@rstest/core';
 import { AuthOrchestrationReadScope, type ThreadId } from '@t3tools/contracts';
 import * as Context from 'effect/Context';
 import * as McpSchema from 'effect/ai/McpSchema';
@@ -23,85 +23,119 @@ type Value = {
   incomplete: boolean; state: string; partial: boolean; issues: Issue[];
 };
 
+async function workspace(t: TestContext, backgroundCount: number) {
+  const projectId = 'fixture-project';
+  const host = await fixtureHost(t, projectId);
+  const { run, infrastructure, createProject, threadCreated, inspectImpact, readRoster, workspaceRoot,
+    Sink, Workers, environmentId, linkKey } = host;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: workspaceRoot,
+    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  git('init', '-q', '-b', 'main');
+  const edit = (version: number) => writeFile(join(workspaceRoot, 'src/lib.rs'),
+    'mod consumer;\npub fn target() -> i32 { ' + version + ' }\n');
+  await edit(1);
+  await writeFile(join(workspaceRoot, 'src/consumer.rs'),
+    'use crate::target;\npub fn caller() -> i32 { target() }\n#[test]\nfn reaches() { assert_eq!(caller(), 1); }\n');
+  git('add', '.');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'start');
+  const threadId = 'fixture-thread';
+  const scope = { environmentId, projectId, threadId };
+  const sibling = { ...scope, threadId: 'sibling' };
+  const background = Object.fromEntries(Array.from({ length: backgroundCount }, (_, i) => ['worker-' + i, 'Fixture']));
+  const now = DateTime.makeUnsafe('2026-12-01T00:00:00Z');
+  const iso = DateTime.formatIso(now);
+  const seed = Effect.gen(function* () {
+    const sink = yield* Sink.EventSinkV2;
+    yield* createProject;
+    yield* sink.write({ events: [
+      threadCreated(scope, {
+        issues: [{
+          tracker: 'github', host: 'github.com', projectId, scope: 'example/fixture', key: '7',
+          title: 'Keep the orchard watered', displayKey: '#7', linkedAt: iso, source: 'manual',
+          url: 'https://github.com/example/fixture/issues/7',
+        }],
+        pullRequests: [{
+          ...linkKey, url: 'https://github.com/example/fixture/pull/7', source: 'manual',
+          linkedAt: iso, snapshot: null, stack: null,
+        }],
+      }),
+      threadCreated(sibling),
+      ...Object.keys(background).map(threadId => threadCreated({ projectId, threadId })),
+    ] });
+  });
+  const path = 'src/lib.rs';
+  const inspect = (scope: Scope) => inspectImpact(scope, { path, symbol: 'target' });
+  const read = inspect(scope);
+  const expectRoster = (names: Record<string, string>, links?: string[][]) => Effect.gen(function* () {
+    const workers = yield* Workers.FeatureProjectWorkers;
+    // The worker rests up to five seconds between reads, so a busy machine needs more than two of them.
+    const end = performance.now() + 30000;
+    const expected = Object.entries({ ...names, ...background }).sort();
+    while (true) {
+      const { outcome, first } = yield* readRoster();
+      const actual = 'threads' in outcome ? outcome.threads.map(row => [row.threadId, row.actors[0]?.name]).sort() : undefined;
+      const actor = 'threads' in outcome ? outcome.threads.find(row => row.threadId === threadId)?.actors[0] : undefined;
+      const keys = actor?.work?.map(item => [item.kind, item.scope, item.key]) ?? [];
+      if (outcome.status === 'complete' && JSON.stringify(actual) === JSON.stringify(expected) &&
+        (!links || JSON.stringify(keys) === JSON.stringify(links))) {
+        if (links) {
+          assert.equal(actor?.checkout?.branch, 'main');
+          assert.ok(!JSON.stringify(actor).includes(workspaceRoot));
+          assert.ok('threads' in outcome);
+          assert.ok(outcome.threads.filter(row => row.threadId !== threadId).every(row => !row.actors[0]?.work?.length));
+        }
+        return first as { value: { next?: unknown } } | undefined;
+      }
+      if (performance.now() > end || outcome.status === 'failed') {
+        console.log(JSON.stringify({ state: outcome.status, workers: workers.statuses() }));
+        assert.equal(outcome.status, 'complete');
+        assert.deepEqual(actual, expected);
+        assert.deepEqual(keys, links);
+        assert.fail('Roster did not converge');
+      }
+      yield* Effect.sleep('35 millis');
+    }
+  });
+  await run(seed, infrastructure);
+  return { host, projectId, threadId, scope, sibling, now, path, edit, inspect, read, expectRoster };
+}
+
+// One row beyond a full page makes the saved cursor stale when the lead is archived.
+test.skipIf(!process.env.T3_ROOT)('an archived thread invalidates the roster cursor and returns on restore',
+  { timeout: 60000 }, async t => {
+    const { host, threadId, now, expectRoster } = await workspace(t, 31);
+    const { run, Projection, Sink, readRoster } = host;
+    await run(Effect.gen(function* () {
+      const source = yield* (yield* Projection.ProjectionStoreV2).getThread(threadId);
+      const sink = yield* Sink.EventSinkV2;
+      const beforeArchive = yield* expectRoster({ [threadId]: 'Fixture', sibling: 'Fixture' },
+        [['pr', 'example/fixture', '#7'], ['issue', 'github.com/example/fixture', '#7']]);
+      assert.ok(beforeArchive?.value.next);
+      yield* sink.write({ events: [{
+        id: 'archive', type: 'thread.archived', threadId, occurredAt: now, payload: { ...source, archivedAt: now },
+      }] });
+      yield* expectRoster({ sibling: 'Fixture' });
+      const resumed = (yield* readRoster(beforeArchive)).outcome;
+      assert.ok(resumed.status === 'complete');
+      assert.equal(resumed.attempts, 2);
+      assert.equal(resumed.threads.length, 32);
+      assert.equal(resumed.threads.some(row => row.threadId === threadId), false);
+      yield* sink.write({ events: [{
+        id: 'restore', type: 'thread.unarchived', threadId, occurredAt: now, payload: source,
+      }] });
+      yield* expectRoster({ [threadId]: 'Fixture', sibling: 'Fixture' });
+    }));
+  });
+
 test.skipIf(!process.env.T3_ROOT)('emitted T3 workspace serves project evidence and the selected analysis capabilities',
-  { timeout: 120_000 }, async t => {
+  { timeout: 60000 }, async t => {
+    const { host, projectId, threadId, scope, sibling, now, path, edit, inspect, read, expectRoster } = await workspace(t, 0);
+    const { run, infrastructure, readRoster, workspaceRoot, resources, Sink, Domain, Runtime, Projection,
+      principal, environmentId, linkKey, providerReads, issueReads } = host;
     const { load } = serverImports();
-    const projectId = 'fixture-project';
-    const { run, infrastructure, createProject, threadCreated, inspectImpact, readRoster, workspaceRoot, resources,
-      Sink, Domain, Runtime, Projection, Workers, principal, environmentId, linkKey, providerReads, issueReads } =
-      await fixtureHost(t, projectId);
     const Mcp = await load('mcp/McpHttpServer');
     const { McpInvocationContext } = await load('mcp/McpInvocationContext');
     const { ThreadManagementService } = await load('orchestration-v2/ThreadManagementService');
-    const git = (...args: string[]) => execFileSync('git', args, { cwd: workspaceRoot,
-      env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
-    git('init', '-q', '-b', 'main');
-    const edit = (version: number) => writeFile(join(workspaceRoot, 'src/lib.rs'),
-      'mod consumer;\npub fn target() -> i32 { ' + version + ' }\n');
-    await edit(1);
-    await writeFile(join(workspaceRoot, 'src/consumer.rs'),
-      'use crate::target;\npub fn caller() -> i32 { target() }\n#[test]\nfn reaches() { assert_eq!(caller(), 1); }\n');
-    git('add', '.');
-    git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'start');
-    const threadId = 'fixture-thread';
-    const scope = { environmentId, projectId, threadId };
-    const sibling = { ...scope, threadId: 'sibling' };
-    const background = Object.fromEntries(Array.from({ length: 31 }, (_, i) => ['worker-' + i, 'Fixture']));
-    const now = DateTime.makeUnsafe('2026-12-01T00:00:00Z');
-    const iso = DateTime.formatIso(now);
-    const seed = Effect.gen(function* () {
-      const sink = yield* Sink.EventSinkV2;
-      yield* createProject;
-      yield* sink.write({ events: [
-        threadCreated(scope, {
-          issues: [{
-            tracker: 'github', host: 'github.com', projectId, scope: 'example/fixture', key: '7',
-            title: 'Keep the orchard watered', displayKey: '#7', linkedAt: iso, source: 'manual',
-            url: 'https://github.com/example/fixture/issues/7',
-          }],
-          pullRequests: [{
-            ...linkKey, url: 'https://github.com/example/fixture/pull/7', source: 'manual',
-            linkedAt: iso, snapshot: null, stack: null,
-          }],
-        }),
-        threadCreated(sibling),
-        ...Object.keys(background).map(threadId => threadCreated({ projectId, threadId })),
-      ] });
-    });
-    const path = 'src/lib.rs';
-    const inspect = (scope: Scope) => inspectImpact(scope, { path, symbol: 'target' });
-    const read = inspect(scope);
-    const expectRoster = (names: Record<string, string>, links?: string[][]) => Effect.gen(function* () {
-      const workers = yield* Workers.FeatureProjectWorkers;
-      // The worker rests up to five seconds between reads, so a busy machine needs more than two of them.
-      const end = performance.now() + 30000;
-      const expected = Object.entries({ ...names, ...background }).sort();
-      while (true) {
-        const { outcome, first } = yield* readRoster();
-        const actual = 'threads' in outcome ? outcome.threads.map(row => [row.threadId, row.actors[0]?.name]).sort() : undefined;
-        const actor = 'threads' in outcome ? outcome.threads.find(row => row.threadId === threadId)?.actors[0] : undefined;
-        const keys = actor?.work?.map(item => [item.kind, item.scope, item.key]) ?? [];
-        if (outcome.status === 'complete' && JSON.stringify(actual) === JSON.stringify(expected) &&
-          (!links || JSON.stringify(keys) === JSON.stringify(links))) {
-          if (links) {
-            assert.equal(actor?.checkout?.branch, 'main');
-            assert.ok(!JSON.stringify(actor).includes(workspaceRoot));
-            assert.ok('threads' in outcome);
-            assert.ok(outcome.threads.filter(row => row.threadId !== threadId).every(row => !row.actors[0]?.work?.length));
-          }
-          return first as { value: { next?: unknown } } | undefined;
-        }
-        if (performance.now() > end || outcome.status === 'failed') {
-          console.log(JSON.stringify({ state: outcome.status, workers: workers.statuses() }));
-          assert.equal(outcome.status, 'complete');
-          assert.deepEqual(actual, expected);
-          assert.deepEqual(keys, links);
-          assert.fail('Roster did not converge');
-        }
-        yield* Effect.sleep('35 millis');
-      }
-    });
-    await run(seed, infrastructure);
     if (resources.length === 0) {
       console.log('Squad-only build. Native worktree checks require --engine.');
       await run(Effect.gen(function* () {
@@ -230,9 +264,8 @@ test.skipIf(!process.env.T3_ROOT)('emitted T3 workspace serves project evidence 
       assert.notEqual(updated.analysis.generation, initial.analysis.generation);
       const source = yield* projections.getThread(threadId);
       const sink = yield* Sink.EventSinkV2;
-      const beforeArchive = yield* expectRoster({ [threadId]: 'Fixture', sibling: 'Fixture' },
+      yield* expectRoster({ [threadId]: 'Fixture', sibling: 'Fixture' },
         [['pr', 'example/fixture', '#7'], ['issue', 'github.com/example/fixture', '#7']]);
-      assert.ok(beforeArchive?.value.next);
       assert.equal(issueReads(), 0);
       const orchard = yield* invokeRead('open-issues', { type: 'project', projectId, environmentId }, {});
       assert.equal(issueReads(), 1);
@@ -244,19 +277,6 @@ test.skipIf(!process.env.T3_ROOT)('emitted T3 workspace serves project evidence 
       assert.ok(actor?.work);
       assert.equal(orchard.issues[0]!.id, actor.work.find(w => w.kind === 'issue')!.id);
       assert.ok(!JSON.stringify(orchard).includes('private'));
-      yield* sink.write({ events: [{
-        id: 'archive', type: 'thread.archived', threadId, occurredAt: now, payload: { ...source, archivedAt: now },
-      }] });
-      yield* expectRoster({ sibling: 'Fixture' });
-      const resumed = (yield* readRoster(beforeArchive)).outcome;
-      assert.ok(resumed.status === 'complete');
-      assert.equal(resumed.attempts, 2);
-      assert.equal(resumed.threads.length, 32);
-      assert.equal(resumed.threads.some(row => row.threadId === threadId), false);
-      yield* sink.write({ events: [{
-        id: 'restore', type: 'thread.unarchived', threadId, occurredAt: now, payload: source,
-      }] });
-      yield* expectRoster({ [threadId]: 'Fixture', sibling: 'Fixture' });
       yield* sink.write({ events: [{
         id: 'unlink', type: 'thread.metadata-updated', threadId, occurredAt: now,
         payload: { ...source, issues: [], pullRequests: [] },
@@ -283,15 +303,15 @@ test.skipIf(!process.env.T3_ROOT)('emitted T3 workspace serves project evidence 
         payload: { ...source, title: 'Changed offline' },
       }] });
     }), infrastructure);
-    const reopened = await run(Effect.gen(function* () {
+    await run(Effect.gen(function* () {
       yield* expectRoster({ sibling: 'Changed offline' });
-      return yield* inspect(sibling);
+      const reopened = yield* inspect(sibling);
+      assert.notEqual(reopened.analysis.digest, first.analysis.digest);
+      assert.equal(reopened.analysis.reused, false);
+      assert.equal(reopened.decisions[0]?.source, 'changed');
+      yield* Effect.promise(() => rm(join(workspaceRoot, path)));
+      const removed = yield* inspect(sibling);
+      assert.equal(removed.analysis.state, 'missing');
+      assert.equal(removed.decisions[0]?.source, 'unavailable');
     }));
-    assert.notEqual(reopened.analysis.digest, first.analysis.digest);
-    assert.equal(reopened.analysis.reused, false);
-    assert.equal(reopened.decisions[0]?.source, 'changed');
-    await rm(join(workspaceRoot, path));
-    const removed = await run(inspect(sibling));
-    assert.equal(removed.analysis.state, 'missing');
-    assert.equal(removed.decisions[0]?.source, 'unavailable');
   });
