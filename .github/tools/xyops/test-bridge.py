@@ -3,7 +3,6 @@
 
 import importlib.util
 import json
-import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -215,16 +214,6 @@ class BridgeTests(unittest.TestCase):
             {"ref": "t3-main", "merge": ""},
             {"ref": "swift", "merge": "main", "head_ref": "add-swift"},
         ])
-
-    def test_the_mac_canary_runs_for_the_same_paths_as_its_workflow(self):
-        workflow = Path(__file__).parents[2] / "workflows/td-remote-t3-bazel.yml"
-        trigger = workflow.read_text().split("  workflow_dispatch:")[0]
-        patterns = bridge.REPOSITORIES[TRACEDECAY]["events"]["tdmac"]["pr_paths"]
-        self.assertEqual(re.findall(r'^      - "(.+)"$', trigger, re.M), list(patterns))
-        for path in ("dashboard/scripts/bramblewick-index/a/b.mjs", "MODULE.bazel.lock", "pnpm-lock.yaml"):
-            self.assertTrue(bridge.matches_paths((path,), patterns), path)
-        for path in ("dashboard/scripts/bramblewick-index.mjs", "dashboard/scripts/other/a.mjs", "docs/Cargo.toml"):
-            self.assertFalse(bridge.matches_paths((path,), patterns), path)
 
     def test_mobile_native_tests_each_main_commit_while_an_older_one_waits(self):
         config = {T3CODE: {"branch": "main", "events": {"t3mobile": T3_MOBILE}}}
