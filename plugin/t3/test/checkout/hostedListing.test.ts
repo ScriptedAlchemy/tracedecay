@@ -164,6 +164,61 @@ test('a slow disk leaves the names of T3, more than 25,000, and a note', async t
   assert.equal(calls.get(root)?.scans ?? 0, 0);
 });
 
+test('the first hosted read drains journal pages even when the snapshot overflowed', async t => {
+  for (const gaps of [[], ['overflow']]) {
+    const root = await checkout(t);
+    put(root, 'first.ts', 'second.ts', 'ignored.log');
+    const from = host(root, []);
+    from.read = query => Effect.sync(() => {
+      from.queries.push(query);
+      if (!query.since) return { state: 'ready', kind: 'snapshot', files: ['deleted.ts'], revision: 'a', more: false, gaps };
+      if (query.since === 'a') return { state: 'ready', kind: 'changes', files: ['first.ts', 'ignored.log'], revision: 'b', more: true };
+      return { state: 'ready', kind: 'changes', files: ['second.ts'], revision: 'c', more: false };
+    });
+    const first = await hinted(root, from);
+    assert.deepEqual(first.others, ['first.ts', 'second.ts']);
+    assert.match(first.note!, /can be missing/);
+    assert.deepEqual(from.queries, [{}, { since: 'a' }, { since: 'b' }]);
+    from.queries.length = 0;
+    assert.deepEqual(await hinted(root, from), first);
+    assert.deepEqual(from.queries, gaps.length ? [{}, { since: 'a' }, { since: 'b' }] : [{ since: 'c' }]);
+    assert.equal(calls.get(root)?.scans, 0);
+  }
+});
+
+test('a reset during initial catch-up discards the old snapshot and its changes', async t => {
+  const root = await checkout(t), from = host(root, []);
+  put(root, 'old.ts', 'discard.ts', 'new.ts');
+  const pages = [
+    { kind: 'snapshot', files: ['old.ts'], revision: 'old' },
+    { kind: 'changes', files: ['discard.ts'], revision: 'changed', more: true },
+    { state: 'rescan' },
+    { kind: 'snapshot', files: ['new.ts'], revision: 'new' },
+    { kind: 'changes', files: [], revision: 'new' },
+  ];
+  from.read = query => Effect.sync(() => {
+    from.queries.push(query);
+    return { state: 'ready', gaps: [], more: false, ...pages.shift() };
+  });
+  assert.deepEqual((await hinted(root, from)).others, ['new.ts']);
+  assert.deepEqual(from.queries, [{}, { since: 'old' }, { since: 'changed' }, {}, { since: 'new' }]);
+});
+
+test('stuck and continually changing pages stop within the worker read budget', async t => {
+  for (const mode of ['cursor', 'revision', 'churn']) {
+    const root = await checkout(t), from = host(root, []);
+    from.read = query => Effect.sync(() => {
+      const n = from.queries.push(query);
+      if (!query.since) return { state: 'ready', kind: 'snapshot', files: [], gaps: [], revision: 'a',
+        ...(mode === 'cursor' && { more: true, cursor: 'same' }) };
+      return { state: 'ready', kind: 'changes', files: ['p' + n], revision: mode === 'churn' ? String(n) : 'a', more: true };
+    });
+    await assert.rejects(hinted(root, from), /not ready/);
+    assert.equal(from.queries.length, mode === 'churn' ? 512 : 2);
+    assert.equal(calls.get(root)?.scans ?? 0, 0);
+  }
+});
+
 test('folders that cannot be read in time are not taken for unchanged ones', async t => {
   const root = await checkout(t);
   put(root, 'new.ts');

@@ -8,7 +8,6 @@
 // This needs the `query-v2` reads of our T3 fork. Keep it when either side is brought
 // in line with upstream T3. It can go once upstream gives workers a file index of its
 // own. The standalone server and CLI have no host, so they keep the listing by Git.
-import * as Clock from 'effect/Clock';
 import * as Context from 'effect/Context';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
@@ -25,31 +24,37 @@ export const HostFiles = Context.Reference('TraceDecay.HostFiles', { defaultValu
 /** A large checkout takes T3 several seconds to index the first time. T3 gives a whole code query 18. */
 const patienceMs = 4_000;
 const retryMs = 250;
+// Leave room in T3's 1,024 reads per query for a second capture.
+const pageBudget = 512;
 /** The names of each root at a revision. T3 then only sends what changed. */
 const kept = new Map();
 
 const slow = () => Object.assign(new Error("T3's file index was not ready in time"), { code: 'ETIMEDOUT' });
 
 /** Adds what changed since `entry`. False when T3 lost track, so only a new snapshot can tell. */
-const catchUp = Effect.fn('TraceDecay.catchUpWithHost')(function* (host, entry) {
+const catchUp = Effect.fn('TraceDecay.catchUpWithHost')(function* (read, entry) {
   for (;;) {
-    const page = yield* host.read({ since: entry.revision });
-    if (page.state !== 'ready' || page.revision === undefined) return false;
+    const page = yield* read({ since: entry.revision });
+    if (page.state !== 'ready') return false;
+    if (page.kind !== 'changes' || page.revision === undefined || (page.more && page.revision === entry.revision))
+      return yield* Effect.fail(slow());
     for (const name of page.files) entry.names.add(name);
     entry.revision = page.revision;
     if (!page.more) return true;
   }
 });
 
-const snapshot = Effect.fn('TraceDecay.readHostSnapshot')(function* (host) {
+const snapshot = Effect.fn('TraceDecay.readHostSnapshot')(function* (read) {
   const names = new Set();
-  let page = yield* host.read({});
+  let cursor;
   for (;;) {
-    if (page.state === 'unavailable') return yield* Effect.fail(slow());
+    const page = yield* read(cursor === undefined ? {} : { cursor });
     if (page.state !== 'ready') return undefined;
+    if (page.kind !== 'snapshot' || (page.more && (!page.cursor || cursor === page.cursor)))
+      return yield* Effect.fail(slow());
     for (const name of page.files) names.add(name);
     if (page.cursor === undefined) return { names, revision: page.revision, gaps: page.gaps };
-    page = yield* host.read({ cursor: page.cursor });
+    cursor = page.cursor;
   }
 });
 
@@ -59,24 +64,28 @@ const snapshot = Effect.fn('TraceDecay.readHostSnapshot')(function* (host) {
  * @type {(host: any) => Effect.Effect<{ names: Set<string>, gaps: string[], revision?: string }, any>}
  */
 export const hostNames = Effect.fn('TraceDecay.hostNames')(function* (host) {
-  const known = kept.get(host.root);
+  let remaining = pageBudget;
+  const read = Effect.fnUntraced(function* (query) {
+    if (remaining-- <= 0) return yield* Effect.fail(slow());
+    const page = yield* host.read(query);
+    if (page.state === 'unavailable') return yield* Effect.fail(slow());
+    return page;
+  });
+  let found = kept.get(host.root);
   kept.delete(host.root);
-  if (known && (yield* catchUp(host, known))) {
-    kept.set(host.root, known);
-    return known;
-  }
-  const until = (yield* Clock.currentTimeMillis) + patienceMs;
   for (;;) {
-    const found = yield* snapshot(host);
-    if (found) {
+    // T3 takes the revision before enumerating and can reuse that snapshot.
+    // Even a first read or an overflow page needs all subsequent journal pages.
+    found ??= yield* snapshot(read);
+    if (found && (found.revision === undefined || (yield* catchUp(read, found)))) {
       if (found.revision !== undefined && !found.gaps.length) kept.set(host.root, found);
       for (const oldest of kept.keys()) if (kept.size > retainedCheckouts) kept.delete(oldest);
       return found;
     }
-    if ((yield* Clock.currentTimeMillis) >= until) return yield* Effect.fail(slow());
+    found = undefined;
     yield* Effect.sleep(retryMs);
   }
-});
+}, Effect.timeoutOrElse({ duration: patienceMs, orElse: () => Effect.fail(slow()) }));
 
 /**
  * Sends the reads of one request at a time and hands each its page.

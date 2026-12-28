@@ -161,7 +161,10 @@ same names as a listing by Git, also right after a change, in about a quarter of
 time.
 
 If a slow disk does not let that finish within 5 seconds, the worker takes the names
-in T3's file index. Git confirms each one, and always looks up a file that the
+in T3's file index. A snapshot can predate a change that T3 already observed.
+The worker reads the journal from the snapshot revision before using the names,
+including on the first query. If T3 lost that revision, the worker starts again
+within the same time and page limits. Git confirms each name and looks up a file that the
 question names. A note says that new files can be missing, because T3 learns of some
 changes late and of others never. Those are edits of `.git/info/exclude`, force-added
 files and `git rm --cached`. T3 picks the checkout, so a worker cannot ask for
