@@ -227,12 +227,19 @@ def wanted(repository: str, branch: str, pulls: list[dict], head: str) -> dict[s
 
 def plan(branch: str, targets: dict[str, Target], jobs: dict[str, dict],
          *, metadata: bool = False, cancel_superseded: bool = True) -> tuple[list[str], list[str]]:
-    """A running default-branch job finishes, even when the branch advances."""
+    """A running default-branch job finishes, even when the branch advances.
+
+    A pull request that moves to another base is tested again: its old result merged into the old base.
+    """
     def request(target: Target) -> tuple:
-        return (target.sha, target.scope(), target.draft) if metadata else (target.sha,)
+        return (target.sha, target.scope(), target.draft) if metadata else (target.sha, target.base)
 
     def recorded(job: dict) -> tuple:
-        return (job["sha"], job["scope"], job["draft"]) if metadata else (job["sha"],)
+        if metadata:
+            return (job["sha"], job["scope"], job["draft"])
+        # Jobs started before the bridge recorded a base count for the current one.
+        target = targets.get(job["target"])
+        return (job["sha"], job.get("base", target.base if target else ""))
 
     stop = [
         key for key, job in jobs.items()
@@ -478,7 +485,8 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
             params["head_ref"] = requested.head_ref
         sha = requested.sha
         job_id = xyops("run_event/v1", {"id": event, "params": params})["id"]
-        job = {"id": job_id, "event": event, "target": target, "sha": sha, "done": False, "pending_reported": False}
+        job = {"id": job_id, "event": event, "target": target, "sha": sha, "base": requested.base,
+               "done": False, "pending_reported": False}
         if metadata:
             job.update(scope=requested.scope(), draft=requested.draft)
         earlier = any(old["event"] == event and old["sha"] == sha for old in jobs.values())
