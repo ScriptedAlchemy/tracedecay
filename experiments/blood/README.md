@@ -79,22 +79,33 @@ alone made 20 walks, mostly visiting just the seed.
 | Compact kernel | — | 16.0 | 35.1 |
 | Complete walk | 101.2 | 2290.9 | 2366.3 |
 
-The Blood kernel including callbacks took 2.2 times the compact Rust kernel
-time. Both compact kernels in isolation beat the 1.5× target against the
-current whole walk, which includes sorting and result construction. Neither
-achieved it for equivalent work. Empty calls summed to 2.34 µs, about 6.7%
-of Blood kernel time. Timer resolution, empty buffers and callback costs
-prevent a precise FFI estimate or a claim of less than 5% overhead.
+## What this run can support
 
-Both compact variants added 18,020–35,268 bytes per walk for logical array
-payloads including scratch, excluding allocator overhead, sort temporaries,
-the original Graph and final Walk. There is no evidence of a 25% memory
-reduction. This run did not isolate peak RSS or measure a persistent CSR.
-Warmup, fixed order, logging and scheduler noise can dominate individual
-observations. These are exploratory samples on a small subset of source,
-not estimates of production latency.
+**Keep the current Rust walk.** Walking took 0.10 ms of the 10.3 ms spent on
+these queries, about 1%. Even a free walk would barely change query time.
 
-**Keep the current Rust walk.** Preparing adjacency for every node dominated
-the experiment. If larger workloads justify more work, first measure whether
-Rust can reuse ordered rows across walks with identical admission criteria,
-including the memory cost of retaining them.
+Parity is the other firm result. All 25 walks and six responses matched.
+
+**This run does not compare the speed of the two languages.** The kernel times
+are 16.0 µs for compact Rust and 35.1 µs for Blood, but:
+
+- The Blood kernel calls back into Rust through `poll.c` before every node and
+  edge. Compact Rust runs the same check without crossing the C ABI. Both
+  checks read the clock, so neither time isolates graph work.
+- `poll.c` is unnecessary. Blood can call a function pointer directly through
+  an `@indirect` service operation.
+- Each mode ran once, in a fixed order, without warmup. Blood's benchmark tool
+  needs at least six interleaved pairs before it names a winner.
+- The kernel was never run through `blood check`, `lint`, `test`, `bench` or
+  `profile`, and has no tests in Blood.
+
+The complete compact walks are also pessimistic. Each one rebuilt adjacency for
+the whole graph, including 20 times on one graph for the affected-file query.
+The run did not measure adjacency reused across walks. Eleven source files are
+too few to represent a typical project.
+
+| Exploratory goal | Result |
+|---|---|
+| Traversal 1.5× faster | Not shown. The complete compact walks were slower, and the kernel times are not comparable. |
+| Memory 25% lower | Not shown. Compact arrays added 18,020–35,268 bytes per walk. Peak RSS was not measured. |
+| FFI overhead below 5% | Not shown. Empty calls came to 6.7% of Blood kernel time, including timer noise and excluding callbacks. |
