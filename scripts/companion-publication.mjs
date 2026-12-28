@@ -5,8 +5,9 @@
 //   previous <tag>          print the pin of the release that an upgrade starts from
 //
 // The standalone release and the remotes run finish in either order. Each starts
-// the workflow when it is done. `resolve` answers `state=waiting` until both are,
-// so the later one publishes. Nothing here writes to GitHub or npm.
+// the workflow when it is done. `resolve` answers `state=waiting` while the other
+// one can still finish, so the later one publishes. It fails when no remotes run
+// can qualify the tag any more. Nothing here writes to GitHub or npm.
 //
 // Uses Node built-ins and the GitHub CLI, which reads GH_TOKEN.
 import { execFile } from 'node:child_process';
@@ -124,6 +125,14 @@ async function qualifiedAttempt(api, item, only) {
   }
 }
 
+// The run starts the companion workflow itself, so it is still in progress then.
+// Its assembly has ended by that time, even when an earlier job failed.
+async function canStillQualify(api, item) {
+  if (item.status === 'completed') return false;
+  const { jobs } = await api.github(`actions/runs/${item.id}/attempts/${item.run_attempt}/jobs?per_page=100`);
+  return !jobs.some(({ name, conclusion }) => name === requiredJobs[0] && conclusion);
+}
+
 export async function resolvePublication(tag, requestedRun, api = services) {
   const releaseId = releaseOf(tag);
   const version = packageVersion(releaseId);
@@ -159,14 +168,17 @@ export async function resolvePublication(tag, requestedRun, api = services) {
   const exact = recorded?.runId ?? requestedRun;
   const runs = exact ? [await api.github(`actions/runs/${exact}`)]
     : (await api.github(`actions/workflows/${remotes}/runs?event=workflow_dispatch&head_sha=${commit}&per_page=100`)).workflow_runs;
+  let running = false;
   for (const item of runs.toSorted((a, b) => b.id - a.id)) {
     if (item.path !== `.github/workflows/${remotes}` || item.event !== 'workflow_dispatch' || item.head_sha !== commit
       || item.head_repository?.full_name !== repository || ![tag, 'master'].includes(item.head_branch)) continue;
     const attempt = await qualifiedAttempt(api, item, recorded && Number(recorded.attempt));
     if (attempt) return { state: 'ready', commit, run_id: item.id, attempt };
+    running ||= await canStillQualify(api, item);
   }
   if (exact) throw new Error(`Run ${exact} is not a qualified companion run of ${tag} that still has its packages.`);
-  return waiting(`${tag} has no qualified companion run yet. "TraceDecay T3 remotes" starts this workflow again when it passes.`);
+  if (running) return waiting(`${tag} has no qualified companion run yet. "TraceDecay T3 remotes" starts this workflow again when it ends.`);
+  throw new Error(`The T3 companion of ${tag} is not published: no "TraceDecay T3 remotes" run qualified it, and none is running. Start that workflow on the tag.`);
 }
 
 // npm and its attestations say what the previous release was. A version that

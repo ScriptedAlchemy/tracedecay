@@ -37,8 +37,9 @@ release PR merged
 3. `npm release` runs when either release workflow has published its GitHub
    release. It publishes the application to npm from that release's files.
 4. **T3 companion release** runs when the release is public and again when the
-   remotes pass, in either order. The first run finds the other half missing and
-   stops with a notice. The second publishes the companion. See
+   remotes end, in either order. The first run finds the other half missing and
+   stops with a notice. The second publishes the companion, or fails if no
+   remotes run qualified it. See
    [the companion's release steps](../plugin/t3/DISTRIBUTION.md#publish-a-release).
 
 GitHub runs automatic releases as `github-actions[bot]`. The runner policy gives
