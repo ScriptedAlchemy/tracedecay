@@ -2946,6 +2946,18 @@ it('distinguishes standalone build reachability from incoming references on the 
   expect(within(walk).queryByRole('option', { name: sign })).toBeNull();
 });
 
+async function openFileSearch(walk: HTMLElement) {
+  const ui = within(walk);
+  // The search disclosure arrives with the survey, after the coast is ready.
+  const toggle = await waitFor(() => {
+    const summary = ui.queryByText('Find file', { selector: 'summary' });
+    if (!summary) throw new Error('Waiting for the Find file disclosure');
+    return summary;
+  }, { container: walk });
+  fireEvent.click(toggle);
+  return ui.getByRole('textbox', { name: 'Project file path' });
+}
+
 it('walks to an exact file in the same world with no residents and refuses changed checkouts', async () => {
   const inspectPath = vi.fn();
   const readMap = vi.fn(async ({ locate }: MapQuery) => locate
@@ -2955,8 +2967,7 @@ it('walks to an exact file in the same world with no residents and refuses chang
   render(squad({ readMap, inspectPath, startOnFoot: true }));
   const walk = await standingWalk();
   const go = async (path: string) => {
-    fireEvent.click(await within(walk).findByText('Find file'));
-    const field = within(walk).getByRole('textbox', { name: 'Project file path' });
+    const field = await openFileSearch(walk);
     fireEvent.keyDown(field, { key: 'm' });
     fireEvent.change(field, { target: { value: path } });
     fireEvent.click(within(walk).getByRole('button', { name: 'Walk to file' }));
@@ -2988,8 +2999,7 @@ async function findFile(readMap: NonNullable<ProjectWork['readMap']>, path: stri
   render(squad({ readMap, inspectPath: vi.fn(), startOnFoot: true }));
   const walk = await standingWalk();
   async function search(path: string) {
-    fireEvent.click(await within(walk).findByText('Find file'));
-    fireEvent.change(within(walk).getByRole('textbox', { name: 'Project file path' }), { target: { value: path } });
+    fireEvent.change(await openFileSearch(walk), { target: { value: path } });
     fireEvent.click(within(walk).getByRole('button', { name: 'Walk to file' }));
   }
   await search(path);
