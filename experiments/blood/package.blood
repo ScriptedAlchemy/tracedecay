@@ -1,0 +1,8 @@
+Package {
+    name: "walk"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["td_walk", "td_poll"]
+        common: Link { c_sources: ["poll.c"] }
+    }
+}

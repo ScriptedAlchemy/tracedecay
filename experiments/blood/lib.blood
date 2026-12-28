@@ -1,0 +1,47 @@
+namespace walk
+
+extern service Control {
+    fn poll(callback: u64, context: u64) -> u32 = "td_poll";
+}
+
+// Rows hold triples (far, edge id + 2, admitted). via reserves 0 for
+// unseen and 1 for seeds. Counts are updated in place, even on early exit.
+@export("td_walk")
+pub fn walk(offsets: [u32], rows: [u32], seeds: [u32], mut via: [u32],
+            mut queue: [u32], mut edges: [u32], mut counts: [u64],
+            depth: u64, budget: u64, stop: u32, callback: u64, context: u64) -> u32
+needs { Control } {
+    for seed in seeds {
+        if via[seed.to_u64()] == 0 {
+            via[seed.to_u64()] = 1
+            queue[counts[0]] = seed
+            counts[0] += 1
+        }
+    }
+    if stop.to_u64() < via.len() && via[stop.to_u64()] != 0 { return 1 }
+    let start: u64 = 0
+    for _ in 0..depth {
+        let end = counts[0]
+        if start == end { break }
+        for i in start..end {
+            if Control.poll(callback, context) != 0 { return 3 }
+            let node = queue[i].to_u64()
+            for j in offsets[node].to_u64()..offsets[node + 1].to_u64() {
+                if Control.poll(callback, context) != 0 { return 3 }
+                if rows[j * 3 + 2] == 0 { continue }
+                let far = rows[j * 3]
+                let id = rows[j * 3 + 1]
+                edges[counts[1]] = id - 2
+                counts[1] += 1
+                if via[far.to_u64()] != 0 { continue }
+                if counts[0] >= budget { return 2 }
+                via[far.to_u64()] = id
+                queue[counts[0]] = far
+                counts[0] += 1
+                if far == stop { return 1 }
+            }
+        }
+        start = end
+    }
+    1
+}

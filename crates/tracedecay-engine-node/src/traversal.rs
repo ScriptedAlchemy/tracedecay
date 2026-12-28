@@ -12,6 +12,9 @@ use tracedecay_domain::{CanonicalRelationEdgeV1, EdgeAuthorityV1, RelationEdgeKi
 use crate::Control;
 use crate::selector::GenerationIndex;
 
+#[cfg(blood_probe)]
+mod probe;
+
 /// Symbols and files are addressed by their ordinal in the sealed generation.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Node {
@@ -204,6 +207,29 @@ impl<'a> Graph<'a> {
     /// Visit nodes breadth first. A predecessor is kept only for the first
     /// visit, so routes are shortest within the visit budget.
     pub(crate) fn walk(
+        &mut self,
+        seeds: impl IntoIterator<Item = Node>,
+        follow: Follow,
+        depth: u32,
+        budget: usize,
+        stop: Option<Node>,
+        control: &Control,
+    ) -> Result<Walk> {
+        #[cfg(blood_probe)]
+        return probe::compare(
+            self,
+            seeds.into_iter().collect(),
+            follow,
+            depth,
+            budget,
+            stop,
+            control,
+        );
+        #[cfg(not(blood_probe))]
+        self.native(seeds, follow, depth, budget, stop, control)
+    }
+
+    fn native(
         &mut self,
         seeds: impl IntoIterator<Item = Node>,
         follow: Follow,

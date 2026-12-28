@@ -1,0 +1,23 @@
+load("@rules_python//python:defs.bzl", "py_binary")
+
+genrule(
+    name = "kernel",
+    srcs = ["lib.blood", "package.blood", "poll.c"],
+    outs = ["libwalk.dylib", "walk.h"],
+    cmd = """
+    root=$$PWD
+    cd $$(dirname $(location lib.blood))
+    HOME=$$(mktemp -d)
+    export HOME
+    trap 'rm -rf "$$HOME"' EXIT
+    "$(BLOOD_BIN)" build walk.walk --release --emit cdylib --emit-header "$$root/$(location walk.h)" -o "$$root/$(location libwalk.dylib)"
+    """,
+    tags = ["manual", "local"],
+)
+
+py_binary(
+    name = "compare",
+    srcs = ["compare.py"],
+    data = [":kernel", "queries.cjs", "//crates/tracedecay-engine-node:addon"],
+    tags = ["manual"],
+)
