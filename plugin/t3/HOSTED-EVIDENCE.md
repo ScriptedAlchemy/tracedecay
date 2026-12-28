@@ -114,8 +114,11 @@ revoked or unrelated thread cannot be expanded. The
 a grandchild, a sibling repository, a stale edit and a refused reverse read.
 
 [Conversation summaries](src/lcm/turnEvidence.ts) require the project’s
-opt-in. A message that no person typed is labeled as an agent’s.
-Progress between tool calls is excluded.
+opt-in and a T3 host with `messageTurnItems` support. T3 selects user and
+assistant items before pagination, so tool calls and reasoning do not count
+against the 512-item limit. The summary reader checks each selected item's
+text against the original message. It excludes progress between tool calls
+and labels messages that no person typed as an agent’s.
 
 ### Interpreting native hook events
 
