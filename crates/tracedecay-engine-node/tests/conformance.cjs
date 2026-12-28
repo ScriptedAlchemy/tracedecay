@@ -622,6 +622,33 @@ test('sealed facts keep occurrence identities, byte spans and evidence tied to o
   assert.throws(() => engine.facts(), { code: 'Closing' });
 });
 
+test('retained CRLF anchors preserve mixed reference evidence across bitmap words', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  const path = 'src/lib.rs';
+  const source = ['fn target() {}', '  fn caller() {', '    let _s = "😀";',
+    ...Array.from({ length: 68 }, (_, i) => `    target(); missing_${i}();`), '  }'].join('\r\n');
+  await engine.index([{ path, source }]);
+  const verify = async () => {
+    const facts = await engine.facts();
+    const caller = facts.symbols.find(row => row.name === 'caller');
+    const calls = facts.relations.filter(row => row.kind === 'calls' && row.source === caller.id);
+    const missing = facts.unresolved.filter(row => row.source === caller.id);
+    assert.equal(calls.length, 68);
+    assert.equal(missing.length, 68);
+    for (const row of missing) {
+      assert.match(row.name, /^missing_\d+$/);
+      assert.equal(Buffer.from(source).subarray(row.startByte, row.endByte).toString(), row.name);
+    }
+    const result = await engine.selectProjectCodeV1('symbols', 5, 1, path, undefined, { line: 72 });
+    assert.deepEqual(result.symbols.map(row => row.name), ['caller']);
+    assert.equal(result.summary.pending, facts.unresolved.length);
+  };
+  await verify();
+  await engine.indexRetained([{ path: 'ahead.rs', source: 'fn ahead() {}' }], [{ path, digest: digest(source) }]);
+  await verify();
+});
+
 test('a line that holds a credential is indexed like any other and survives retention', async t => {
   const engine = new CodeEngine('fixture.windows', 'fixture.worktree');
   t.after(() => engine.close());

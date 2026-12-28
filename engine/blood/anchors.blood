@@ -1,0 +1,114 @@
+namespace engine
+
+// A zero slot denotes an absent file or site. A zero after_last denotes
+// the final source line. All offsets fit within the admitted source budget.
+@repr(C) @derive(Copy)
+pub struct Anchor {
+    file_slot: u32
+    start: u32
+    end: u32
+    site_slot: u32
+    after_last: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct FileEntry {
+    rank: u32
+    admitted: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct SymbolInfo {
+    start: u32
+    span: u32
+    simple_units: u32
+    qualified_units: u32
+    declaration: bool
+}
+
+@repr(C) @derive(Copy)
+pub struct Chunk {
+    id: u32
+    start: u32
+    end: u32
+}
+
+extern service IndexMemory {
+    priv fn zeroed(count: u64, size: u64) -> u64 = "calloc";
+    priv fn release(address: u64) = "free";
+}
+
+// One allocation lives from preparation until the generation is retired.
+// The file prefix and anchor suffix both require four-byte alignment.
+@export("td_layout")
+pub fn layout(files: u64, symbols: u64) -> u64 {
+    if files == 0 || files > std.u32.MAX.to_u64() || symbols > std.u32.MAX.to_u64() { return 0 }
+    let bytes = files * std.mem.size_of<FileEntry>() + symbols * std.mem.size_of<Anchor>()
+    provide { IndexMemory } { IndexMemory.zeroed(1, bytes) }
+}
+
+@export("td_release_layout")
+pub fn release_layout(address: u64) {
+    provide { IndexMemory } { IndexMemory.release(address) }
+}
+
+priv fn whitespace(byte: u8) -> bool { byte == 32 || (byte >= 9 && byte <= 13) }
+
+priv fn locate(source: [u8], lines: [u32], symbol: SymbolInfo, mut anchor: Anchor)
+requires anchor.start <= anchor.end && anchor.end.to_u64() <= source.len()
+{
+    if symbol.simple_units > 512 || symbol.qualified_units > 2048 { return }
+    let first = symbol.start.to_u64()
+    let after = first + symbol.span.to_u64()
+    if first >= lines.len() || after == 0 || after > lines.len() { return }
+    let start = std.num.max(lines[first], anchor.start)
+    let end = anchor.end
+    if after < lines.len() { end = std.num.min(end, lines[after]) }
+    while start < end && whitespace(source[start.to_u64()]) { start += 1 }
+    while end > start && whitespace(source[end.to_u64() - 1]) { end -= 1 }
+    if start >= end || end < lines[after - 1] { return }
+    if first + 1 < lines.len() && start >= lines[first + 1] { return }
+    if after < lines.len() {
+        if end >= lines[after] { return }
+        anchor.after_last = lines[after]
+    }
+    anchor.site_slot = start + 1
+}
+
+@export("td_source")
+pub fn index_source(mut files: [FileEntry], mut anchors: [Anchor], file: u64, rank: u32,
+                    admitted: bool, source: [u8], chunks: [Chunk], symbols: [SymbolInfo]) -> u32 {
+    assemble_source(mut files, mut anchors, file, rank, admitted, source, chunks, symbols)
+}
+
+priv fn assemble_source(mut files: [FileEntry], mut anchors: [Anchor], file: u64, rank: u32,
+                    admitted: bool, source: [u8], chunks: [Chunk], symbols: [SymbolInfo]) -> u32 {
+    if file >= files.len() || file >= std.u32.MAX.to_u64() || source.len() > std.u32.MAX.to_u64() { return 0 }
+    if symbols.len() != anchors.len() || (!admitted && chunks.len() != 0) { return 0 }
+    files[file] = FileEntry { rank, admitted: if admitted { 1 } else { 0 } }
+    if chunks.len() == 0 { return 1 }
+    let slot = file.to_u32() + 1
+    let ids = Vec.new<u32>()
+    for chunk in chunks {
+        let id = chunk.id.to_u64()
+        if id >= anchors.len() || chunk.start > chunk.end || chunk.end.to_u64() > source.len() { return 0 }
+        if anchors[id].file_slot == 0 {
+            anchors[id] = Anchor { file_slot: slot, start: chunk.start, end: chunk.end, site_slot: 0, after_last: 0 }
+            ids.push(chunk.id)
+        } else {
+            if anchors[id].file_slot != slot { return 0 }
+            anchors[id].start = std.num.min(anchors[id].start, chunk.start)
+            anchors[id].end = std.num.max(anchors[id].end, chunk.end)
+        }
+    }
+    let lines = Vec.new<u32>()
+    lines.push(0)
+    for i in 0..source.len() {
+        if source[i] == '\n' { lines.push(i.to_u32() + 1) }
+    }
+    for ordinal in ids {
+        let id = ordinal.to_u64()
+        locate(source, lines, symbols[id], mut anchors[id])
+    }
+    1
+}

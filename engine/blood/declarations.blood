@@ -10,8 +10,8 @@ pub struct Declaration {
     span: u32
 }
 
-@repr(C) @derive(Copy)
-pub struct Positioned {
+@derive(Copy)
+priv struct Positioned {
     row: Declaration
     rank: u32
     offset: u64
@@ -37,14 +37,30 @@ priv fn order_declarations(mut rows: [Positioned]) {
 }
 
 @export("td_declarations")
-pub fn declarations(mut rows: [Positioned]) -> u64 {
-    if rows.len() == 0 || rows.len() > std.u32.MAX.to_u64() { return 0 }
+pub fn declarations(files: [FileEntry], anchors: [Anchor], symbols: [SymbolInfo], mut result: [u64]) -> u32 {
+    if result.len() != 2 || symbols.len() != anchors.len() || symbols.len() > std.u32.MAX.to_u64() { return 0 }
+    let rows = Vec.new<Positioned>()
+    for id in 0..symbols.len() {
+        let anchor = anchors[id]
+        if anchor.file_slot == 0 || !symbols[id].declaration { continue }
+        let file = anchor.file_slot - 1
+        if file.to_u64() >= files.len() || files[file.to_u64()].admitted != 1 { return 0 }
+        let row = Declaration { id: id.to_u32(), file, start: symbols[id].start, span: symbols[id].span }
+        rows.push(Positioned { row, rank: files[file.to_u64()].rank, offset: anchor.start.to_u64() })
+    }
+    if rows.len() == 0 {
+        result[0] = 0
+        result[1] = 0
+        return 1
+    }
     order_declarations(mut rows)
     provide { std.Unsafe } {
         provide { DeclarationMemory } {
             let .Some(table) = DeclarationMemory.allocate(rows.len() * std.mem.size_of<Declaration>()) else { return 0 }
             for i in 0..rows.len() { table.write_at(i, rows[i].row) }
-            table.raw()
+            result[0] = table.raw()
+            result[1] = rows.len()
+            1
         }
     }
 }

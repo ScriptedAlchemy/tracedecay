@@ -1,10 +1,12 @@
 //! The sealed declaration directory is allocated, ordered and queried by Blood.
-//! Names stay in the extraction records. Only ordinal batches cross the ABI.
+//! Source bytes and chunk spans are borrowed during sealing. Queries borrow names by ordinal.
 use std::slice;
 use std::sync::Arc;
 
 use napi::Result;
+use tracedecay_code_index::extract::is_declaration_kind;
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
+use tracedecay_domain::SourceSpan;
 
 use crate::selector::LineRange;
 use crate::{Control, blood, native_error};
@@ -18,30 +20,172 @@ struct Declaration {
 }
 
 #[repr(C)]
-pub(crate) struct Positioned {
-    row: Declaration,
+struct FileEntry {
     rank: u32,
-    offset: u64,
+    admitted: u32,
 }
 
-impl Positioned {
-    pub(crate) fn new(
-        id: usize,
-        row: &LineageSymbolRecordV1,
+#[repr(C)]
+pub(crate) struct Anchor {
+    file_slot: u32,
+    start: u32,
+    end: u32,
+    site_slot: u32,
+    after_last: u32,
+}
+
+impl Anchor {
+    pub(crate) fn file(&self) -> usize {
+        (self.file_slot - 1) as usize
+    }
+    pub(crate) fn span(&self) -> SourceSpan {
+        SourceSpan {
+            start_byte: self.start.into(),
+            end_byte: self.end.into(),
+        }
+    }
+    pub(crate) fn renderable(&self) -> bool {
+        self.site_slot != 0
+    }
+    pub(crate) fn has_site(&self, span: SourceSpan) -> bool {
+        self.renderable()
+            && span.start_byte > u64::from(self.start)
+            && span.end_byte < u64::from(self.end)
+            && span.start_byte >= u64::from(self.site_slot)
+            && (self.after_last == 0 || span.start_byte < u64::from(self.after_last))
+    }
+}
+
+#[repr(C)]
+pub(crate) struct SymbolInfo {
+    start: u32,
+    span: u32,
+    simple_units: u32,
+    qualified_units: u32,
+    declaration: bool,
+}
+
+impl From<&LineageSymbolRecordV1> for SymbolInfo {
+    fn from(row: &LineageSymbolRecordV1) -> Self {
+        Self {
+            start: row.start_line,
+            span: row.line_span,
+            simple_units: row.simple_name.encode_utf16().take(513).count() as u32,
+            qualified_units: row.qualified_name.encode_utf16().take(2049).count() as u32,
+            declaration: is_declaration_kind(&row.kind),
+        }
+    }
+}
+
+#[repr(C)]
+pub(crate) struct Chunk {
+    id: u32,
+    start: u32,
+    end: u32,
+}
+
+impl Chunk {
+    pub(crate) fn new(id: usize, span: SourceSpan) -> Result<Self> {
+        Ok(Self {
+            id: u32::try_from(id).map_err(native_error)?,
+            start: u32::try_from(span.start_byte).map_err(native_error)?,
+            end: u32::try_from(span.end_byte).map_err(native_error)?,
+        })
+    }
+}
+
+pub(crate) struct Layout {
+    address: usize,
+    files: usize,
+    symbols: usize,
+}
+
+impl Layout {
+    pub(crate) fn new(files: usize, symbols: usize) -> Result<Self> {
+        // SAFETY: Blood validates the counts and returns one zeroed allocation.
+        let address = blood::checked(unsafe { td_layout(files, symbols) })?;
+        if address == 0 {
+            return Err(native_error("cannot allocate generation layout"));
+        }
+        Ok(Self {
+            address,
+            files,
+            symbols,
+        })
+    }
+
+    fn entries(&self) -> *mut FileEntry {
+        self.address as *mut FileEntry
+    }
+    fn anchors(&self) -> *mut Anchor {
+        self.entries().wrapping_add(self.files).cast()
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.files * size_of::<FileEntry>() + self.symbols * size_of::<Anchor>()
+    }
+
+    pub(crate) fn source(
+        &mut self,
         file: usize,
         rank: u32,
-        offset: u64,
-    ) -> Result<Self> {
-        Ok(Self {
-            row: Declaration {
-                id: u32::try_from(id).map_err(native_error)?,
-                file: u32::try_from(file).map_err(native_error)?,
-                start: row.start_line,
-                span: row.line_span,
-            },
-            rank,
-            offset,
-        })
+        bytes: Option<&[u8]>,
+        chunks: &[Chunk],
+        symbols: &[SymbolInfo],
+    ) -> Result<()> {
+        let source = bytes.unwrap_or_default();
+        // SAFETY: exclusive construction access, with disjoint file and anchor
+        // regions. No source, chunk or symbol pointer survives the call.
+        let status = blood::checked(unsafe {
+            td_source(
+                self.entries(),
+                self.files,
+                self.anchors(),
+                self.symbols,
+                file,
+                rank,
+                bytes.is_some(),
+                source.as_ptr(),
+                source.len(),
+                chunks.as_ptr(),
+                chunks.len(),
+                symbols.as_ptr(),
+                symbols.len(),
+            )
+        })?;
+        if status != 1 {
+            return Err(native_error("invalid sealed source anchors"));
+        }
+        Ok(())
+    }
+
+    fn file(&self, id: usize) -> &FileEntry {
+        // SAFETY: the file prefix has exactly self.files initialized entries.
+        &(unsafe { slice::from_raw_parts(self.entries(), self.files) })[id]
+    }
+    pub(crate) fn rank(&self, id: usize) -> u32 {
+        self.file(id).rank
+    }
+    pub(crate) fn admitted(&self, id: usize) -> bool {
+        self.file(id).admitted == 1
+    }
+
+    pub(crate) fn anchor(&self, id: usize) -> Option<&Anchor> {
+        // SAFETY: the zeroed suffix contains one slot per symbol, including missing anchors.
+        unsafe { slice::from_raw_parts(self.anchors(), self.symbols) }
+            .get(id)
+            .filter(|row| row.file_slot != 0)
+    }
+
+    pub(crate) fn anchored_files(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.symbols).filter_map(|id| self.anchor(id).map(Anchor::file))
+    }
+}
+
+impl Drop for Layout {
+    fn drop(&mut self) {
+        // SAFETY: a unique generation drops its layout after its last read.
+        unsafe { td_release_layout(self.address) }
     }
 }
 
@@ -54,7 +198,33 @@ pub(crate) struct QueryWindow {
 }
 
 unsafe extern "C" {
-    fn td_declarations(rows: *mut Positioned, count: usize) -> usize;
+    fn td_layout(files: usize, symbols: usize) -> usize;
+    fn td_release_layout(address: usize);
+    fn td_source(
+        files: *mut FileEntry,
+        file_count: usize,
+        anchors: *mut Anchor,
+        anchor_count: usize,
+        file: usize,
+        rank: u32,
+        admitted: bool,
+        source: *const u8,
+        source_len: usize,
+        chunks: *const Chunk,
+        chunk_count: usize,
+        symbols: *const SymbolInfo,
+        count: usize,
+    ) -> u32;
+    fn td_declarations(
+        files: *const FileEntry,
+        file_count: usize,
+        anchors: *const Anchor,
+        anchor_count: usize,
+        symbols: *const SymbolInfo,
+        count: usize,
+        result: *mut usize,
+        len: usize,
+    ) -> u32;
     fn td_release_declarations(table: *mut Declaration);
     fn td_candidates(
         rows: *const Declaration,
@@ -74,18 +244,25 @@ pub(crate) struct Directory {
 }
 
 impl Directory {
-    pub(crate) fn seal(mut rows: Vec<Positioned>) -> Result<Self> {
-        let count = rows.len();
-        let address = if count == 0 {
-            0
-        } else {
-            // SAFETY: Blood sorts the exclusive slice and retains only its own allocation.
-            let address = blood::checked(unsafe { td_declarations(rows.as_mut_ptr(), count) })?;
-            if address == 0 {
-                return Err(native_error("cannot allocate declaration directory"));
-            }
-            address
-        };
+    pub(crate) fn seal(layout: &Layout, symbols: &[SymbolInfo]) -> Result<Self> {
+        let mut result = [0; 2];
+        // SAFETY: Blood borrows the completed layout and returns a separate directory.
+        let status = blood::checked(unsafe {
+            td_declarations(
+                layout.entries(),
+                layout.files,
+                layout.anchors(),
+                layout.symbols,
+                symbols.as_ptr(),
+                symbols.len(),
+                result.as_mut_ptr(),
+                result.len(),
+            )
+        })?;
+        let [address, count] = result;
+        if status != 1 || count > symbols.len() || (address == 0) != (count == 0) {
+            return Err(native_error("invalid declaration directory"));
+        }
         Ok(Self { address, count })
     }
 

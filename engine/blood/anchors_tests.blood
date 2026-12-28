@@ -1,0 +1,73 @@
+namespace engine
+
+priv fn empty_anchor() -> Anchor {
+    Anchor { file_slot: 0, start: 0, end: 0, site_slot: 0, after_last: 0 }
+}
+
+priv fn sample_symbol() -> SymbolInfo {
+    SymbolInfo { start: 0, span: 1, simple_units: 1, qualified_units: 1, declaration: true }
+}
+
+// The model explores every ordering of three distinct chunks. Repeating an
+// already seen chunk must preserve the same envelope and declaration site.
+@derive(Copy)
+priv struct Envelopes {}
+
+impl verify.Model<u64, u64> for Envelopes {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        if state >= 16 { return }
+        for i in 1..4 { out.push(i) }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state * 4 + action) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !correct_envelope(state) {
+            broken.push(verify.FailureId.invariant("anchor", .Custom("incorrect merged span or site")))
+        }
+    }
+}
+
+priv fn correct_envelope(state: u64) -> bool {
+    let files = [FileEntry { rank: 0, admitted: 0 }]
+    let anchors = [empty_anchor(); 2]
+    let chunks = Vec.new<Chunk>()
+    let encoded = state
+    let coverage = 0u64
+    while encoded != 0 {
+        let part = encoded % 4 - 1
+        let start = part.to_u32() * 2
+        chunks.push(Chunk { id: 1, start, end: start + 2 })
+        coverage = coverage | (1u64 << part)
+        encoded = encoded / 4
+    }
+    let source = [32u8, 97, 98, 99, 100, 32, 13, 10, 101]
+    let symbols = [sample_symbol(); 2]
+    if assemble_source(mut files, mut anchors, 0, 9, true, source, chunks, symbols) != 1 { return false }
+    if files[0].rank != 9 || files[0].admitted != 1 || anchors[0].file_slot != 0 { return false }
+    let row = anchors[1]
+    if state == 0 { return row.file_slot == 0 }
+    let first = if coverage & 1 != 0 { 0u32 } else if coverage & 2 != 0 { 2 } else { 4 }
+    let last = if coverage & 4 != 0 { 6u32 } else if coverage & 2 != 0 { 4 } else { 2 }
+    row.file_slot == 1 && row.start == first && row.end == last &&
+        row.site_slot == std.num.max(1u32, first) + 1 && row.after_last == 8
+}
+
+test "chunk order and repetition preserve symbol spans and leave unrelated slots empty" {
+    let space = verify.spec<Envelopes, u64, u64>(Envelopes {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 40
+}
+
+test "source indexing refuses foreign spans and distinguishes the last line from missing sites" {
+    let files = [FileEntry { rank: 0, admitted: 0 }; 2]
+    let anchors = [empty_anchor(); 2]
+    let symbols = [sample_symbol(); 2]
+    symbols[1].simple_units = 513
+    let source = [97u8, 98, 99]
+    let chunks = [Chunk { id: 0, start: 0, end: 3 }, Chunk { id: 1, start: 0, end: 3 }]
+    assert index_source(mut files, mut anchors, 0, 0, true, source, chunks, symbols) == 1
+    assert anchors[0].site_slot == 1 && anchors[0].after_last == 0
+    assert anchors[1].file_slot == 1 && anchors[1].site_slot == 0
+    assert index_source(mut files, mut anchors, 1, 0, true, source, chunks, symbols) == 0
+    assert index_source(mut files, mut anchors, 0, 0, false, source, chunks, symbols) == 0
+    assert index_source(mut files, mut anchors, 0, 0, true, source, [Chunk { id: 0, start: 0, end: 4 }], symbols) == 0
+}

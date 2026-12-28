@@ -5,8 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use napi::Result;
 use napi_derive::napi;
 use tracedecay_code_index::chunks::CodeIndexUnresolvedReferenceV1;
-use tracedecay_code_index::extract::{ParseOutcomeV1, is_declaration_kind};
-use tracedecay_code_index::lineage::LineageSymbolRecordV1;
+use tracedecay_code_index::extract::ParseOutcomeV1;
 use tracedecay_code_index::production::{
     CodeIndexProductionErrorV1, CodeIndexPublishedGenerationV1,
 };
@@ -17,10 +16,10 @@ use tracedecay_domain::{
 };
 
 use crate::capture::PreparedFile;
-use crate::declarations::{Directory, Positioned, QueryWindow};
+use crate::declarations::{Anchor, Chunk, Directory, Layout, QueryWindow, SymbolInfo};
 use crate::facts::{self, File, Reference, Relation, Symbol};
 use crate::traversal::{Direction, Edge, Evidence, Follow, Graph, Node, Routes, Rows};
-use crate::{Control, blood::Attribution, native_error, production_error};
+use crate::{Control, blood::OrdinalSet, native_error, production_error};
 
 const VISIT_LIMIT: usize = 2000;
 const MEMBER_CALL_LIMIT: usize = 200;
@@ -159,91 +158,19 @@ pub struct Reached {
     pub hop: u32,
 }
 
-struct Source<'a> {
-    bytes: &'a [u8],
-    lines: Vec<usize>,
-}
-
-impl Source<'_> {
-    fn site(&self, row: &LineageSymbolRecordV1, span: SourceSpan) -> Option<Site> {
-        let first = *self.lines.get(row.start_line as usize)?;
-        let last = *self
-            .lines
-            .get((row.start_line + row.line_span).checked_sub(1)? as usize)?;
-        let after_last = self
-            .lines
-            .get((row.start_line + row.line_span) as usize)
-            .copied();
-        let mut start = first.max(span.start_byte as usize);
-        let mut end = after_last
-            .unwrap_or(self.bytes.len())
-            .min(span.end_byte as usize);
-        let space = |byte| matches!(byte, b' ' | 9..=13);
-        while start < end && space(*self.bytes.get(start)?) {
-            start += 1;
-        }
-        while end > start && space(*self.bytes.get(end - 1)?) {
-            end -= 1;
-        }
-        if start >= end
-            || start
-                >= *self
-                    .lines
-                    .get(row.start_line as usize + 1)
-                    .unwrap_or(&usize::MAX)
-            || end < last
-            || after_last.is_some_and(|line| end >= line)
-            || row.simple_name.encode_utf16().count() > 512
-            || row.qualified_name.encode_utf16().count() > 2048
-        {
-            return None;
-        }
-        Some(Site { start, after_last })
-    }
-}
-
-struct Site {
-    start: usize,
-    after_last: Option<usize>,
-}
-
-struct AnchoredSymbol {
-    file: usize,
-    span: SourceSpan,
-    // Absent when the declaration cannot be rendered.
-    site: Option<Site>,
-}
-
-impl AnchoredSymbol {
-    fn renderable(&self) -> bool {
-        self.site.is_some()
-    }
-
-    fn has_site(&self, span: SourceSpan) -> bool {
-        let Some(Site { start, after_last }) = self.site else {
-            return false;
-        };
-        span.start_byte > self.span.start_byte
-            && span.end_byte < self.span.end_byte
-            && span.start_byte as usize > start
-            && after_last.is_none_or(|end| (span.start_byte as usize) < end)
-    }
-}
-
 pub(crate) struct GenerationIndex {
     // Keep file, symbol and reference ordinals with the generation they address.
     pub(crate) sealed: CodeIndexPublishedGenerationV1,
     pub(crate) tests: TestRoots,
-    files: Vec<(u32, bool)>,
-    anchors: Vec<Option<AnchoredSymbol>>,
+    layout: Layout,
     declarations: Directory,
-    bound: Vec<bool>,
+    bound: OrdinalSet,
     summary: Summary,
 }
 
 pub(crate) enum TestRoots {
-    Current(Attribution),
-    Limited(Attribution),
+    Current(OrdinalSet),
+    Limited(OrdinalSet),
 }
 
 impl TestRoots {
@@ -296,7 +223,6 @@ impl GenerationIndex {
         };
         let mut paths = HashMap::new();
         let mut sources = Vec::with_capacity(snapshot.len());
-        let mut files = Vec::with_capacity(snapshot.len());
         let mut indexed_languages = BTreeSet::new();
         let unread: HashSet<_> = sealed
             .analysis_coverage()
@@ -330,19 +256,22 @@ impl GenerationIndex {
                     .ok_or_else(|| native_error("missing captured source"))?
                     .source_bytes
                     .as_ref();
-                let mut lines = vec![0];
-                lines.extend(
-                    bytes
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, b)| (*b == b'\n').then_some(i + 1)),
-                );
-                source = Some(Source { bytes, lines });
+                source = Some(bytes);
             }
-            files.push((view.rank, source.is_some()));
-            sources.push(source);
+            sources.push((view.rank, source, Vec::new()));
         }
-        let mut spans = HashMap::new();
+        let symbols = &sealed.symbols().symbols;
+        let mut markers = HashSet::new();
+        let mut ordinals = HashMap::with_capacity(symbols.len());
+        let mut metadata = Vec::with_capacity(symbols.len());
+        for (id, symbol) in symbols.iter().enumerate() {
+            control.checkpoint()?;
+            if limited && is_test_marker(symbol) {
+                markers.insert(&symbol.occurrence);
+            }
+            ordinals.insert(&symbol.occurrence, id);
+            metadata.push(SymbolInfo::from(symbol.as_ref()));
+        }
         let mut roots = HashSet::new();
         for chunk in sealed.chunks().chunks() {
             control.checkpoint()?;
@@ -354,49 +283,24 @@ impl GenerationIndex {
                 if test_file {
                     roots.insert(id);
                 }
-                let (_, span) = spans.entry(id).or_insert((file, anchor.source_span));
-                span.start_byte = span.start_byte.min(anchor.source_span.start_byte);
-                span.end_byte = span.end_byte.max(anchor.source_span.end_byte);
-            }
-        }
-        let symbols = &sealed.symbols().symbols;
-        let mut anchors = Vec::with_capacity(symbols.len());
-        let mut markers = HashSet::new();
-        for symbol in symbols {
-            control.checkpoint()?;
-            if limited && is_test_marker(symbol) {
-                markers.insert(&symbol.occurrence);
-            }
-            anchors.push(spans.get(&symbol.occurrence).map(|&(file, span)| {
-                AnchoredSymbol {
-                    file,
-                    span,
-                    site: sources[file]
-                        .as_ref()
-                        .and_then(|source| source.site(symbol, span)),
+                // Only published symbols have ordinals in this generation.
+                if let Some(&ordinal) = ordinals.get(id) {
+                    sources[file]
+                        .2
+                        .push(Chunk::new(ordinal, anchor.source_span)?);
                 }
-            }));
-        }
-        // Release per-line source offsets before allocating the edge index.
-        drop(sources);
-        drop(spans);
-        drop(paths);
-        let mut positions = Vec::new();
-        for (id, (row, anchor)) in symbols.iter().zip(&anchors).enumerate() {
-            control.checkpoint()?;
-            if let Some(anchor) = anchor
-                && is_declaration_kind(&row.kind)
-            {
-                positions.push(Positioned::new(
-                    id,
-                    row,
-                    anchor.file,
-                    files[anchor.file].0,
-                    anchor.span.start_byte,
-                )?);
             }
         }
-        let declarations = Directory::seal(positions)?;
+        drop(ordinals);
+        drop(paths);
+        let mut layout = Layout::new(snapshot.len(), symbols.len())?;
+        for (file, (rank, source, chunks)) in sources.into_iter().enumerate() {
+            control.checkpoint()?;
+            layout.source(file, rank, source, &chunks, &metadata)?;
+        }
+        control.checkpoint()?;
+        let declarations = Directory::seal(&layout, &metadata)?;
+        drop(metadata);
         control.checkpoint()?;
         let mut bound_keys = HashSet::new();
         for edge in sealed.edges() {
@@ -407,16 +311,19 @@ impl GenerationIndex {
                 roots.insert(&edge.to_occurrence);
             }
         }
-        let mut pending = 0;
-        let mut bound = Vec::new();
-        for (_, row) in sealed.unresolved_references() {
+        let mut matches = Vec::new();
+        let mut references = 0;
+        for (ordinal, (_, row)) in sealed.unresolved_references().enumerate() {
             control.checkpoint()?;
-            let is_bound =
-                bound_keys.contains(&(&row.from_occurrence, row.kind, row.evidence_span));
-            pending += u32::from(!is_bound);
-            bound.push(is_bound);
+            if bound_keys.contains(&(&row.from_occurrence, row.kind, row.evidence_span)) {
+                matches.push(ordinal);
+            }
+            references += 1;
         }
         drop(bound_keys);
+        let pending = u32::try_from(references - matches.len()).map_err(native_error)?;
+        let bound = OrdinalSet::new(references, &matches)?;
+        drop(matches);
         let mut ids = Vec::new();
         let tests = if limited {
             for (id, symbol) in symbols.iter().enumerate() {
@@ -425,7 +332,7 @@ impl GenerationIndex {
                     ids.push(id);
                 }
             }
-            TestRoots::Limited(Attribution::new(symbols.len(), &ids)?)
+            TestRoots::Limited(OrdinalSet::new(symbols.len(), &ids)?)
         } else {
             let read = sealed.test_attribution_read();
             let evidence = read
@@ -447,7 +354,7 @@ impl GenerationIndex {
                     );
                 }
             }
-            TestRoots::Current(Attribution::new(symbols.len(), &ids)?)
+            TestRoots::Current(OrdinalSet::new(symbols.len(), &ids)?)
         };
         let summary = Summary {
             nodes: u32::try_from(symbols.len()).map_err(native_error)?,
@@ -459,8 +366,7 @@ impl GenerationIndex {
         Ok(Self {
             tests,
             sealed,
-            files,
-            anchors,
+            layout,
             declarations,
             bound,
             summary,
@@ -469,10 +375,9 @@ impl GenerationIndex {
 
     pub(crate) fn retained_bytes(&self) -> u64 {
         self.sealed.retained_bytes().saturating_add(
-            (self.files.capacity() * std::mem::size_of::<(u32, bool)>()
-                + self.anchors.capacity() * std::mem::size_of::<Option<AnchoredSymbol>>()
+            (self.layout.bytes()
                 + self.declarations.bytes()
-                + self.bound.capacity()
+                + std::mem::size_of_val(self.bound.words())
                 + self.tests.bytes()
                 + self.summary.indexed_languages.capacity() * std::mem::size_of::<String>()
                 + self
@@ -485,15 +390,15 @@ impl GenerationIndex {
     }
 
     pub(crate) fn location(&self, index: usize) -> Option<(&str, SourceSpan)> {
-        let anchor = self.anchors[index].as_ref()?;
+        let anchor = self.layout.anchor(index)?;
         Some((
-            &self.sealed.snapshot().files[anchor.file].logical_path,
-            anchor.span,
+            &self.sealed.snapshot().files[anchor.file()].logical_path,
+            anchor.span(),
         ))
     }
 
-    fn selectable(&self, index: usize) -> Option<&AnchoredSymbol> {
-        self.anchors[index].as_ref()
+    fn selectable(&self, index: usize) -> Option<&Anchor> {
+        self.layout.anchor(index)
     }
 
     pub(crate) fn unbound<'a>(
@@ -502,11 +407,11 @@ impl GenerationIndex {
     ) -> impl Iterator<Item = Result<&'a CodeIndexUnresolvedReferenceV1>> {
         self.sealed
             .unresolved_references()
-            .zip(&self.bound)
-            .filter_map(move |((_, row), &bound)| {
+            .enumerate()
+            .filter_map(move |(id, (_, row))| {
                 control
                     .checkpoint()
-                    .map(|()| (!bound).then_some(row))
+                    .map(|()| (!self.bound.contains(id)).then_some(row))
                     .transpose()
             })
     }
@@ -523,10 +428,10 @@ impl GenerationIndex {
     pub(crate) fn place(&self, node: Node) -> Option<(u32, &str)> {
         let file = match node {
             Node::File(file) => file,
-            Node::Symbol(id) => self.anchors[id].as_ref()?.file,
+            Node::Symbol(id) => self.layout.anchor(id)?.file(),
         };
         Some((
-            self.files[file].0,
+            self.layout.rank(file),
             &self.sealed.snapshot().files[file].logical_path,
         ))
     }
@@ -537,7 +442,7 @@ impl GenerationIndex {
         };
         let row = &self.sealed.symbols().symbols[id];
         Some((
-            self.anchors[id].as_ref()?.span,
+            self.layout.anchor(id)?.span(),
             &row.qualified_name,
             &row.kind,
         ))
@@ -552,11 +457,11 @@ impl GenerationIndex {
     }
 
     pub(crate) fn admitted_file(&self, file: usize) -> bool {
-        self.files[file].1
+        self.layout.admitted(file)
     }
 
     pub(crate) fn file_of(&self, symbol: usize) -> Option<usize> {
-        Some(self.anchors[symbol].as_ref()?.file)
+        Some(self.layout.anchor(symbol)?.file())
     }
 
     pub(crate) fn file(&self, path: &str) -> Option<usize> {
@@ -742,7 +647,7 @@ impl<'a> Render<'a> {
             let symbol = self.symbol(id, anchor);
             self.result.symbols.push(symbol);
         }
-        self.add_file(anchor.file)
+        self.add_file(anchor.file())
     }
 
     fn add(&mut self, node: Node) -> Result<bool> {
@@ -750,10 +655,7 @@ impl<'a> Render<'a> {
             return Ok(true);
         }
         let renderable = match node {
-            Node::Symbol(id) => self
-                .index
-                .selectable(id)
-                .is_some_and(AnchoredSymbol::renderable),
+            Node::Symbol(id) => self.index.selectable(id).is_some_and(Anchor::renderable),
             Node::File(_) => true,
         };
         if self.ids.len() >= self.limit || !renderable {
@@ -770,10 +672,10 @@ impl<'a> Render<'a> {
         Ok(true)
     }
 
-    fn symbol(&self, index: usize, anchor: &AnchoredSymbol) -> Symbol {
-        let path = &self.index.sealed.snapshot().files[anchor.file].logical_path;
+    fn symbol(&self, index: usize, anchor: &Anchor) -> Symbol {
+        let path = &self.index.sealed.snapshot().files[anchor.file()].logical_path;
         let row = &self.index.sealed.symbols().symbols[index];
-        let mut symbol = facts::symbol(row, path, anchor.span, false);
+        let mut symbol = facts::symbol(row, path, anchor.span(), false);
         symbol.signature = symbol
             .signature
             .filter(|value| value.encode_utf16().count() <= 2048);
@@ -850,11 +752,10 @@ impl<'a> Render<'a> {
             .index
             .candidates(selector, None, self.limit, self.control)?;
         self.result.truncated |= total > self.limit;
-        if !ids.iter().all(|&id| {
-            self.index
-                .selectable(id)
-                .is_some_and(AnchoredSymbol::renderable)
-        }) {
+        if !ids
+            .iter()
+            .all(|&id| self.index.selectable(id).is_some_and(Anchor::renderable))
+        {
             return Ok(false);
         }
         self.result.candidates.clear();
@@ -898,18 +799,13 @@ impl<'a> Render<'a> {
             .files
             .iter()
             .enumerate()
-            .filter(|(id, _)| index.files[*id].1)
+            .filter(|(id, _)| index.admitted_file(*id))
             .map(|(id, row)| (row.logical_path.as_str(), id))
             .collect::<HashMap<_, _>>();
         let short = |name: &&str| name.encode_utf16().count() <= 512;
         // A file that only forwards names uses none of them itself. Whoever
         // imports one through it has an edge to the declaration.
-        let mut uses = index
-            .anchors
-            .iter()
-            .flatten()
-            .map(|anchor| anchor.file)
-            .collect::<HashSet<_>>();
+        let mut uses = index.layout.anchored_files().collect::<HashSet<_>>();
         uses.extend(
             index
                 .sealed
@@ -1090,7 +986,7 @@ impl<'a> Render<'a> {
             return Ok(());
         };
         let edge = graph.insert(Edge {
-            source: Node::File(anchor.file),
+            source: Node::File(anchor.file()),
             target: Node::Symbol(id),
             evidence: Evidence::Membership,
         });
@@ -1275,7 +1171,7 @@ impl<'a> Render<'a> {
                 sites.insert(ordinal);
                 if !self.ids.contains(&Node::Symbol(source)) && sources.insert(source) {
                     calls.sources.push(self.symbol(source, anchor));
-                    self.add_file(anchor.file)?;
+                    self.add_file(anchor.file())?;
                 }
             }
         }

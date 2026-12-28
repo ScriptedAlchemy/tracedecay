@@ -262,28 +262,28 @@ pub(crate) fn readers(
 
 // Blood owns the immutable words. The handle is moved with its generation
 // and never cloned or shared outside that generation's lifetime.
-pub(crate) struct Attribution {
+pub(crate) struct OrdinalSet {
     address: usize,
     words: usize,
 }
 
 unsafe extern "C" {
-    fn td_attribution(
+    fn td_ordinals(
         symbols: usize,
         ids: *const usize,
         len: usize,
         result: *mut usize,
         size: usize,
     ) -> u32;
-    fn td_release_attribution(bits: *mut u64);
+    fn td_release_ordinals(bits: *mut u64);
 }
 
-impl Attribution {
+impl OrdinalSet {
     pub(crate) fn new(symbols: usize, ids: &[usize]) -> Result<Self> {
         let mut result = [0; 2];
         // SAFETY: both disjoint slices live until the export returns.
         match checked(unsafe {
-            td_attribution(
+            td_ordinals(
                 symbols,
                 ids.as_ptr(),
                 ids.len(),
@@ -295,9 +295,9 @@ impl Attribution {
                 address: result[0],
                 words: result[1],
             }),
-            2 => Err(native_error("test attribution names a missing symbol")),
-            3 => Err(native_error("cannot allocate test attribution")),
-            _ => Err(native_error("invalid Blood test attribution")),
+            2 => Err(native_error("ordinal exceeds generation table")),
+            3 => Err(native_error("cannot allocate generation bitmap")),
+            _ => Err(native_error("invalid Blood generation bitmap")),
         }
     }
 
@@ -311,9 +311,9 @@ impl Attribution {
     }
 }
 
-impl Drop for Attribution {
+impl Drop for OrdinalSet {
     fn drop(&mut self) {
         // SAFETY: the generation's last borrow ended before its destructor.
-        unsafe { td_release_attribution(self.address as *mut u64) }
+        unsafe { td_release_ordinals(self.address as *mut u64) }
     }
 }

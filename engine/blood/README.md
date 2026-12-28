@@ -38,10 +38,20 @@ A sample holds navigation aside. Cancellation and failed builds leave both
 live generations unchanged. Ending a sample restores navigation before
 releasing the sample. Closing the last owner releases both generations before
 the worker runtime and allocator pages. Rust owns the host mutex, cancellation
-atomic, and the collections inside each extraction payload.
+atomic and the canonical extraction records inside each generation.
 
-[Attribution](attribution.blood) validates symbol ordinals before allocating
-an immutable bitmap per sealed generation. The extraction provider resolves
+[Source indexing](anchors.blood) allocates one zeroed layout for file ranks,
+admission and symbol anchors. Each file uses eight bytes and each symbol
+uses twenty. A zero file slot distinguishes an absent anchor from file zero.
+A zero site slot with a valid anchor means the declaration cannot be rendered.
+The provider resolves occurrence IDs and lends source bytes and chunk spans.
+Blood merges spans, rejects cross-file anchors, computes sites with one file's
+line offsets at a time, and builds the declaration directory from the layout.
+The layout is charged to the generation and released through Blood on retirement
+or failed preparation.
+
+[Ordinal sets](attribution.blood) validate ordinals before allocating
+immutable bitmaps for test attribution and bound references. The extraction provider resolves
 occurrence IDs once. The bridge borrows the bits for facts and impact and
 releases them through Blood when the generation retires. A limited generation
 reports potential tests and lends no confirmed roots to route selection.
@@ -91,6 +101,10 @@ traversal and every hop of each reconstructed route.
 Separate examples exercise interruption, truncation and early termination.
 The declaration property compares the ordered prefix and total against
 a line-by-line scan on generated cases. This is sampled evidence.
+
+The anchor model explores 40 sequences of up to three chunks, including
+repetition, and checks merged spans, sites and isolation of unassigned slots.
+Source tests also cover invalid offsets, final lines and cross-file rejection.
 
 The query model checks all 32 combinations of source and target outcomes
 (missing, unique, ambiguous or withheld) and route budget sufficiency.
