@@ -348,7 +348,7 @@ villageTest('adjacent installed panels follow their own thread as the project ro
     const expectOwner = async (panel: Locator, label: string) => {
       const owner = panel.locator('.td-town-operator').filter({ hasText: label });
       if (label.startsWith('composing')) await typeUntilShown(page, owner, 'visible');
-      await owner.waitFor();
+      else await owner.waitFor();
       assert.equal(await marker.count(), 1);
     };
     await editor(scope).pressSequentially('abc');
