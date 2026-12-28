@@ -378,12 +378,13 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
 
     def test_macbook_requires_the_isolated_worker(self):
         with patch.object(worker.platform, "node") as node, \
+                patch.object(worker.subprocess, "check_output") as interfaces, \
                 patch.object(worker.pwd, "getpwuid") as account, \
                 patch.object(worker.os.path, "isfile", return_value=True) as installed:
             account.return_value.pw_name = worker.JOB_ACCOUNT
-            for name in ("MacBook-pro", "MacBook-pro.local"):
-                node.return_value = name
-                self.assertEqual(worker.worker_host("darwin"), "macbook-pro")
+            interfaces.return_value = f"utun11:\n\tinet {fleet.MACBOOK_IP} --> {fleet.MACBOOK_IP} netmask 0xffffffff\n"
+            self.assertEqual(worker.worker_host("darwin"), fleet.MACBOOK_IP)
+            node.assert_not_called()
             installed.return_value = False
             with self.assertRaises(worker.WorkerError):
                 worker.worker_host("darwin")
@@ -392,22 +393,26 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
             with self.assertRaises(worker.WorkerError):
                 worker.worker_host("darwin")
             node.return_value = "K3XJYYYX7H.local"
+            with self.assertRaises(worker.WorkerError):
+                worker.worker_host("darwin")
+            interfaces.return_value = f"\tinet 100.92.175.12 --> {fleet.MACBOOK_IP} netmask 0xffffffff\n"
             self.assertEqual(worker.worker_host("darwin"), worker.NO_BROWSER)
             account.return_value.pw_name = worker.JOB_ACCOUNT
-            node.return_value = "MacBook-pro-2.local"
+            node.return_value = "macbook-pro"
             with self.assertRaises(worker.WorkerError):
                 worker.worker_host("darwin")
 
     def test_targets_put_the_ci_mac_last_and_leave_out_other_machines(self):
         workers = {
             "linux-id": {"hostname": "ubuntu-main", "groups": ["linux"]},
-            fleet.MACBOOK: {"title": "MacBook Pro", "groups": ["mac"]},
+            fleet.MACBOOK: {"hostname": "macbook-pro", "title": "MacBook Pro", "groups": ["mac"]},
             "windows-id": {"title": "MINI", "groups": ["windows"]},
         }
         self.assertEqual(fleet.targets("any", workers), ["linux", fleet.K3X, fleet.MACBOOK])
         self.assertEqual(fleet.targets("mac", workers), [fleet.K3X, fleet.MACBOOK])
         self.assertEqual(fleet.targets("UBUNTU-MAIN", workers), ["linux-id"])
-        for selector in ("K3XJYYYX7H", "windows", "MINI", "unknown"):  # K3X is offline here.
+        self.assertEqual(fleet.targets("100.92.175.123", workers), [fleet.MACBOOK])
+        for selector in ("K3XJYYYX7H", "windows", "MINI", "unknown", "macbook-pro"):  # K3X is offline here.
             with self.assertRaises(fleet.FleetError):
                 fleet.targets(selector, workers)
         workers[fleet.K3X] = {"title": "K3XJYYYX7H", "groups": ["mac"]}

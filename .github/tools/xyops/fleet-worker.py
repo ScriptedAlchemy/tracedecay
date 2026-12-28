@@ -32,6 +32,7 @@ MAX_PACK = 256 * 2**20
 MAX_KNOWN = 15000  # The list of known objects must fit in a 1 MiB log tail.
 KEPT_SNAPSHOTS = 20
 NO_BROWSER = "k3xjyyyx7h"
+MACBOOK_IP = "100.92.175.123"
 # On a Mac with this account, jobs run as it and cannot read the owner's keys and logins.
 JOB_ACCOUNT = "xyops-ci"
 SWITCH_ACCOUNT = "/usr/local/libexec/xyops-mac-fleet"
@@ -320,14 +321,18 @@ def stop_when_input_closes():
 
 
 def worker_host(system):
-    host = platform.node().lower().split(".", 1)[0]
-    if system == "linux" or (system == "darwin" and host == NO_BROWSER):
-        return host
-    # Refuse to run on the MacBook as its operator if the launcher is missing.
-    if (system == "darwin" and host == "macbook-pro"
-            and pwd.getpwuid(os.geteuid()).pw_name == JOB_ACCOUNT
-            and os.path.isfile(SWITCH_ACCOUNT)):
-        return host
+    if system == "linux":
+        return platform.node().lower().split(".", 1)[0]
+    if system == "darwin":
+        # Bonjour can rename the MacBook. Match a local IPv4 address before
+        # considering any hostname, including the other Mac's name.
+        interfaces = subprocess.check_output(["/sbin/ifconfig"], text=True, timeout=5)
+        if MACBOOK_IP in re.findall(r"^\s*inet\s+(\S+)", interfaces, re.MULTILINE):
+            if pwd.getpwuid(os.geteuid()).pw_name != JOB_ACCOUNT or not os.path.isfile(SWITCH_ACCOUNT):
+                raise WorkerError("the MacBook requires the isolated fleet launcher")
+            return MACBOOK_IP
+        if platform.node().lower().split(".", 1)[0] == NO_BROWSER:
+            return NO_BROWSER
     raise WorkerError("this host is unavailable for fleet")
 
 

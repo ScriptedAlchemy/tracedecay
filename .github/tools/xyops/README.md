@@ -225,7 +225,7 @@ fleet --on K3XJYYYX7H -- sh -c 'pnpm build && pnpm test'
 
 | Option | Effect |
 | --- | --- |
-| `--on` | `any` (default), `linux`, `mac` or a worker's name |
+| `--on` | `any` (default), `linux`, `mac` or a worker (use `100.92.175.123` for the MacBook) |
 | `--timeout` | Minutes the job may run, 60 at most and by default |
 | `--setup` | Install dependencies even if nothing changed |
 | `--no-setup` | Do not install dependencies |
@@ -270,9 +270,10 @@ drops workspaces idle for seven days and frees more space if less than 20 GiB
 is available. It never evicts a running job.
 
 **Accounts.** The MacBook Pro requires the root-owned launcher
-`/usr/local/libexec/xyops-mac-fleet` and runs jobs as `xyops-ci`. Set its system
-hostname to `MacBook-pro` so a Bonjour conflict cannot change the name used
-by the worker. K3XJYYYX7H runs
+`/usr/local/libexec/xyops-mac-fleet` and runs jobs as `xyops-ci`. Use
+`fleet --on 100.92.175.123 -- …` to select it directly. The worker checks
+that this Tailscale IP is assigned locally, so Bonjour name changes have no
+effect. K3XJYYYX7H runs
 local work as its owner unless the launcher is installed there too.
 
 To install it on a Mac that has the `xyops-ci` account, copy
