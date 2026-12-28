@@ -64,6 +64,7 @@ step setup-node install_node
 export PATH="$RUNNER_TEMP/node/bin:$PATH"
 export npm_config_cache="$XYOPS_CACHE/npm" npm_config_store_dir="$XYOPS_CACHE/pnpm"
 export BAZELISK_HOME="$XYOPS_CACHE/bazelisk"
+export electron_config_cache="$XYOPS_CACHE/electron" # Electron checks the checksum on each use.
 td_pnpm=$(node -p 'require("./package.json").packageManager.replace(/^pnpm@/, "").split("+")[0]')
 t3_pnpm=$(node -p 'require("./t3code/package.json").packageManager.replace(/^pnpm@/, "").split("+")[0]')
 pnpm_tools() {
