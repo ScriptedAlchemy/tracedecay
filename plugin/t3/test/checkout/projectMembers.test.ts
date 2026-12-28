@@ -588,8 +588,8 @@ test('a hosted worker trusts complete decisions only and isolates successive rea
   const read = (reply: unknown) => {
     response = reply;
     id++;
-    return Effect.runPromise(Effect.scoped(host.during(id, root,
-      worker.readWithin({ input: { members: { environmentId } } }))).pipe(Effect.timeout('5 seconds')));
+    const query = worker.readWithin({ input: { members: { environmentId } } }) as Effect.Effect<typeof Members.Type, Error>;
+    return Effect.runPromise(host.during(id, root, query).pipe(Effect.timeout('5 seconds')));
   };
   const included = await read({ state: 'ready', decisions: ['included'] });
   assert.deepEqual(included.members.map(({ path, closed }: { path: string; closed?: string }) => [path, closed]),

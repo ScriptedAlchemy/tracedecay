@@ -16,12 +16,14 @@ import * as Fiber from 'effect/Fiber';
 import * as Semaphore from 'effect/Semaphore';
 import { physicalPath } from './checkoutRoot.ts';
 import { retainedCheckouts } from './codeEngines.mjs';
-import { queryResultBytes } from './queryFrame.ts';
+import { queryFrameBytes } from './queryFrame.ts';
 
 /**
  * The index of the checkout that T3 authorized for this request, or undefined without a host.
- * @type {Context.Reference<undefined | { root: string, read: (query: { since?: string, cursor?: string }) => Effect.Effect<any>, readExclusions?: (paths: string[]) => Effect.Effect<unknown, Error> }>}
+ * @typedef {{ root: string, read: (query: { since?: string, cursor?: string }) => Effect.Effect<any>, readExclusions?: (paths: string[]) => Effect.Effect<unknown, Error> }} CheckoutHost
  */
+
+/** @type {Context.Reference<CheckoutHost | undefined>} */
 export const HostFiles = Context.Reference('TraceDecay.HostFiles', { defaultValue: () => undefined });
 
 /** A large checkout takes T3 several seconds to index the first time. T3 gives a whole code query 18. */
@@ -97,11 +99,16 @@ export class CheckoutExclusionsUnavailable extends Error {
 }
 
 const maxCandidates = 128;
+const maxCandidateBytes = queryFrameBytes - Buffer.byteLength(
+  JSON.stringify({ id: Number.MAX_SAFE_INTEGER, read: { checkoutExclusions: { paths: [] } } }) + '\n',
+);
 const validCandidate = path => path.length > 0 && path.length <= 4096 && !/[\\:\0]/.test(path)
   && path.split('/').every(part => part && part !== '.' && part !== '..');
 
 /** Only a complete host decision can authorize these candidates. Paths in the
- * reply map remain relative to the checkout being inspected, including submodules. */
+ * reply map remain relative to the checkout being inspected, including submodules.
+ * @type {(host: CheckoutHost | undefined, root: string, paths: readonly string[]) => Effect.Effect<Set<string>, Error>}
+ */
 export const hostExclusions = Effect.fn('TraceDecay.hostCheckoutExclusions')(function* (host, root, paths) {
   const excluded = new Set();
   if (!paths.length) return excluded;
@@ -122,7 +129,7 @@ export const hostExclusions = Effect.fn('TraceDecay.hostCheckoutExclusions')(fun
       const candidate = prefix ? prefix + '/' + paths[index] : paths[index];
       if (!validCandidate(candidate)) return yield* Effect.fail(new CheckoutExclusionsUnavailable());
       const size = Buffer.byteLength(JSON.stringify(candidate)) + 1;
-      if (bytes + size > queryResultBytes) break;
+      if (bytes + size > maxCandidateBytes) break;
       candidates.push(candidate);
       bytes += size;
     }

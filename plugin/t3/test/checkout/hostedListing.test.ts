@@ -282,7 +282,7 @@ test('checkout exclusion reads batch relative candidates in order', async t => {
   const batches: string[][] = [];
   const host = hostReader(({ id, read }) => Effect.sync(() => {
     assert.ok(Buffer.byteLength(JSON.stringify({ id, read }) + '\n') <= queryFrameBytes);
-    const { paths } = read.checkoutExclusions;
+    const paths: string[] = read.checkoutExclusions.paths;
     batches.push(paths);
     host.receive({ id, read: { state: 'ready', decisions: paths.map(path =>
       path.endsWith('-128') || path.endsWith('-258') ? 'excluded' : 'included') } });
