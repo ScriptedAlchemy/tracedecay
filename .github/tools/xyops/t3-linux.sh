@@ -83,14 +83,15 @@ export npm_config_store_dir=$C/pnpm npm_config_cache=$C/npm BAZELISK_HOME=$C/baz
 base=$PATH
 engine() { # Same command as build-engine. The key covers every input file.
   local key; key=$(ImageOS=ubuntu-main node .github/actions/build-engine/key.mjs Linux-X64 ci); local f=$C/engines/$key.node
-  # Bazel's server outlives a cancelled job. It must not inherit the lock, or every later job waits for it.
-  engine_bazel() { bazel --output_base="$C/bazel-out" "$@" 9>&-; }
+  # A failed build can leave external repositories watching absolute paths in
+  # a deleted checkout. Share downloads and actions, but retire the output
+  # base with this job and leave no server holding the engine lock.
+  engine_bazel() { bazel --batch --output_base="$W/bazel-output" "$@" 9>&-; }
   rm -rf bazel-bin bazel-out bazel-src bazel-testlogs; mkdir -p "$(dirname "$TRACEDECAY_ENGINE_ADDON")"
   ( flock 9
     if [[ ! -s $f ]]; then
       engine_bazel build --config=ci --jobs=32 --symlink_prefix=/ --disk_cache="$C/bazel-disk" --experimental_disk_cache_gc_max_size=30G --repository_cache="$C/bazel-repo" //crates/tracedecay-engine-node:addon
       cp -L "$(engine_bazel info --config=ci bazel-bin)/crates/tracedecay-engine-node/tracedecay_engine_node.node" "$f.new"; mv "$f.new" "$f"
-      engine_bazel clean --expunge
     else echo "reused $key"; touch "$f"; fi
     cp "$f" "$TRACEDECAY_ENGINE_ADDON"
     ls -t "$C/engines"/*.node | tail -n +6 | xargs -r rm -f ) 9> "$C/engines/lock"
