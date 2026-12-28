@@ -267,10 +267,7 @@ pub(crate) fn record_binding_pattern(
     source: &[u8],
     shadows: &mut ShadowedCallNames,
 ) {
-    if matches!(
-        node.kind(),
-        "identifier" | "shorthand_property_identifier_pattern"
-    ) {
+    if node.kind() == "identifier" {
         shadows.record(
             node.utf8_text(source)
                 .unwrap_or("<invalid utf8>")

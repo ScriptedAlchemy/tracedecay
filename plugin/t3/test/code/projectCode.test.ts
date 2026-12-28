@@ -334,6 +334,11 @@ test('callback-local requires keep same-named exports separate across tests', as
     const result = await run({ operation: 'tests', symbol: { name: 'run', filePath } });
     assert.deepEqual(groupNames(result, 'tests'), [title]);
   }
+
+  const filePath = 'src/show.ts';
+  await writeFile(join(root, filePath), "import { run } from './beta'; export function show(rows) { rows.map(({ run }) => run); return run(1) }");
+  const callees = await run({ operation: 'callees', symbol: { name: 'show', filePath } });
+  assert.deepEqual(callees.edges.map(edge => edge.referenceName), ['run']);
 });
 
 test('file impact identifies colliding methods only at unique source lines', async t => {
