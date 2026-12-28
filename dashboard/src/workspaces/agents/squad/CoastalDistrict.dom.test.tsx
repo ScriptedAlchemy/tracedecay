@@ -1267,11 +1267,18 @@ it('stays at the project’s own gate when its workspace opens there, with every
   pageBridge.park({ domElement: document.createElement('canvas'), renderLists: { dispose() {} }, dispose() {},
     forceContextLoss() {}, getContext: () => ({ isContextLost: () => false }) } as unknown as WebGLRenderer, streetKit());
   onTestFinished(pageBridge.release);
-  const { container } = render(view('away', { pageBridge, returnGate: () => undefined }));
+  let asked!: () => void;
+  let answer!: (page: RepositorySurvey) => void;
+  const request = new Promise<void>(resolve => { asked = resolve; });
+  const reply = new Promise<RepositorySurvey>(resolve => { answer = resolve; });
+  const readMap = () => { asked(); return reply; };
+  const { container } = render(view('away', { readMap, pageBridge, returnGate: () => undefined }));
   await waitFor(() => expect(container.querySelector('.td-town[data-ready="true"]')).toBeTruthy());
   await act(() => vi.dynamicImportSettled());
   const walk = await standingWalk();
-  expect((await within(walk).findByRole<HTMLOptionElement>('option', { name: 'away.ts' })).value).toBe(key);
+  await act(() => request);
+  await act(async () => answer(page('away')));
+  expect(within(walk).getByRole<HTMLOptionElement>('option', { name: 'away.ts' }).value).toBe(key);
   await waitFor(() => expect(walk.dataset.road).toBe(gate.key));
   runFrames(5);
   expect(walk.dataset.zone).toBe('Gate');
