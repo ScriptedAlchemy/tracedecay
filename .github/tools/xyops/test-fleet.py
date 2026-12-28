@@ -435,6 +435,8 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
         self.assertEqual(start[0], "run_event")
         self.assertEqual(start[1]["targets"], ["linux"])
         self.assertIn(fleet.job_limit(["linux"]), start[1]["limits"])
+        self.assertIn({"type": "time", "enabled": True, "abort": True, "duration": OPTIONS.timeout * 60},
+                      start[1]["limits"])
         manifest = json.loads(base64.b64decode(start[1]["input"]["data"]["fleet"]))
         self.assertEqual(manifest["argv"], ["echo", "$(pwd)"])
         api.call.assert_called_with("abort_job", {"id": "job1"})

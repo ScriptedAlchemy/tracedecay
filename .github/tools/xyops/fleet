@@ -345,7 +345,7 @@ def remote_run(xy, selected, servers, snapshot, command, options):
                 "id": EVENT, "targets": selected, "label": f"fleet {nonce[:8]}",
                 "limits": [job_limit(selected),
                            {"type": "queue", "enabled": True, "amount": MAX_QUEUED, "duration": 3600},
-                           {"type": "time", "enabled": True, "duration": options.timeout * 60}],
+                           {"type": "time", "enabled": True, "abort": True, "duration": options.timeout * 60}],
                 "input": {"data": {"fleet": base64.b64encode(json.dumps(manifest).encode()).decode()}},
             })["id"]
         finally:
