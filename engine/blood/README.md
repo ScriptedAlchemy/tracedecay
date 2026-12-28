@@ -23,18 +23,22 @@ build can verify the final link and run the Node tests on that platform.
 
 ## Ownership
 
-The [Node bridge](../../crates/tracedecay-engine-node/src/blood.rs) supplies
-a scoped callback and an exclusive copy of the current engine state to
-[the Blood dispatcher](engine.blood). Blood selects the active generation,
-chooses a free slot for builds, bounds the workers, invokes the provider
-and requests an atomic completion claim. Only a successful settlement can
-publish a new handle. The bridge commits the returned state and drops every
-unreferenced allocation. Rust pointers never become generation identifiers.
+The [Node bridge](../../crates/tracedecay-engine-node/src/blood.rs) holds
+an opaque, non-copyable engine record under its mutex. The
+[Blood dispatcher](engine.blood) allocates storage for a candidate, lends
+the provider the current generation and asks it to initialize the new payload.
+The provider writes only on success. The linear candidate distinguishes an
+uninitialized allocation from a ready generation. After the atomic claim,
+a linear settlement identifies exactly what must be released. Blood calls
+the Rust destructor only for initialized payloads and frees the allocation
+through the same C allocator that created it. Addresses never leave the
+native engine or serve as snapshot identities.
 
-A sample holds the navigation handle aside. Replacing a sample can therefore
-require three slots during the build. After settlement, at most two survive.
-Cancellation and failed builds leave both previously live handles unchanged.
-The Rust bridge owns the mutex and the compare-exchange against cancellation.
+A sample holds navigation aside. Cancellation and failed builds leave both
+live generations unchanged. Ending a sample restores navigation before
+releasing the sample. Closing the last owner releases both generations before
+the worker runtime and allocator pages. Rust owns the host mutex, cancellation
+atomic, and the collections inside each extraction payload.
 
 - [Index planning](index.blood) uses canonical scope and file comparisons to
   decide which files need extraction. The Rust index provider captures and
@@ -71,8 +75,9 @@ exercise real suspended parses, incremental reuse and included ranges.
 
 The publication model explores build failure, successful preparation,
 cancellation, deadline expiry, atomic claim and settlement. It assumes the
-host's compare-exchange has one winner. It checks refusal precedence and
-that only a successfully claimed, unexpired candidate can be published.
+host's compare-exchange has one winner. It checks refusal precedence,
+publication, and which allocation needs destruction or uninitialized storage
+release. Separate tests cover allocation refusal and closing during a sample.
 The verifier requires exhaustive exploration of these finite models.
 The tests also enumerate three-file invalidation decisions and exercise
 sample restoration and floating-point boundaries.

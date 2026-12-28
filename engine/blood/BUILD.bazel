@@ -27,6 +27,7 @@ _STAGE = """
     trap 'rm -rf "$$HOME"' EXIT
     mkdir -p "$$HOME/src/pkg/verify" "$$HOME/src/pkg/engine"
     cp $(locations @blood_verify//:sources) "$$HOME/src/pkg/verify/"
+    cp $(location blood-lint.json) "$$HOME/src/"
     cp $$(dirname $(location package.blood))/*.blood "$$HOME/src/pkg/engine/"
     echo 'Workspace { members: ["pkg/engine", "pkg/verify"] }' > "$$HOME/src/workspace.blood"
     cd "$$HOME/src/pkg/engine"
@@ -35,7 +36,7 @@ _STAGE = """
     "$$compiler" test --release --engine native engine
 """
 
-_SOURCES = glob(["*.blood"]) + ["@blood_verify//:sources"]
+_SOURCES = glob(["*.blood"]) + ["blood-lint.json", "@blood_verify//:sources"]
 
 alias(
     name = "archive",

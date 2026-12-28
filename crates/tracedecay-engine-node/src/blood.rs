@@ -1,30 +1,44 @@
-//! Calls are synchronous. No pointers or Rust borrows survive an export.
+//! Blood owns the two generation allocations in the engine record. Rust
+//! borrows the active payload only during synchronous provider calls.
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use napi::Result;
 
+use crate::generation::Generation;
 use crate::{Control, cancelled, native_error, timed_out};
 
+// malloc on the supported 64-bit targets provides 16-byte alignment.
+// Engine can move between worker threads under the host mutex.
+const _: () = assert!(align_of::<Generation>() <= 16 && size_of::<Generation>() > 0);
+const _: fn() = || {
+    fn require_send<T: Send>() {}
+    require_send::<Generation>();
+};
+
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(crate) struct Engine {
-    active: u32,
-    retained: u32,
+    storage: [u64; 2],
+}
+
+unsafe extern "C" fn destroy(address: u64) {
+    // SAFETY: Blood calls this once for each initialized allocation, after
+    // removing it from the engine and before freeing its storage.
+    unsafe { std::ptr::drop_in_place(address as *mut Generation) };
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // SAFETY: the last engine owner has exclusive access to both generations.
+        unsafe { td_close(self, destroy as *const () as u64) };
+    }
 }
 
 impl Engine {
-    pub(crate) fn holds(self, slot: u32) -> bool {
-        slot == self.active || slot == self.retained
-    }
-
     pub(crate) fn sample(&mut self, begin: bool) -> Result<()> {
-        let mut next = *self;
-        // SAFETY: the transition only borrows this local candidate state.
-        match checked(unsafe { td_sample(&mut next, begin) })? {
-            1 => {
-                *self = next;
-                Ok(())
-            }
+        // SAFETY: no provider borrows survive the preceding transaction.
+        match checked(unsafe { td_sample(self, begin, destroy as *const () as u64) })? {
+            1 => Ok(()),
             0 if begin => Err(native_error("expected a retained generation")),
             0 => Err(native_error("no active sample")),
             _ => Err(native_error("invalid Blood sample transition")),
@@ -41,7 +55,8 @@ pub(crate) enum Operation {
 
 unsafe extern "C" {
     pub(crate) fn td_plan(compatible: bool, files: *mut u8, len: usize) -> u32;
-    fn td_sample(engine: *mut Engine, begin: bool) -> u32;
+    fn td_sample(engine: *mut Engine, begin: bool, destroy: u64) -> u32;
+    fn td_close(engine: *mut Engine, destroy: u64);
     fn td_execute(
         engine: *mut Engine,
         operation: u32,
@@ -49,6 +64,8 @@ unsafe extern "C" {
         context: u64,
         run: u64,
         finish: u64,
+        size: usize,
+        destroy: u64,
     ) -> u32;
     pub(crate) fn td_settle(flags: u32) -> u32;
     pub(crate) fn td_permit(outstanding: u64, candidates: u32) -> u32;
@@ -70,9 +87,9 @@ struct Invocation<'a, F, T> {
     result: Option<Result<T>>,
 }
 
-unsafe extern "C" fn invoke<F, T>(context: u64, source: u32, destination: u32, workers: u32) -> u32
+unsafe extern "C" fn invoke<F, T>(context: u64, source: u64, destination: u64, workers: u32) -> u32
 where
-    F: FnOnce(u32, u32, u32) -> Result<T>,
+    F: FnOnce(Option<&Generation>, u32) -> Result<(T, Option<Generation>)>,
 {
     // SAFETY: dispatch pins this invocation on the calling stack for both callbacks.
     let invocation = unsafe { &mut *(context as *mut Invocation<'_, F, T>) };
@@ -81,7 +98,21 @@ where
     };
     let result = catch_unwind(AssertUnwindSafe(|| {
         invocation.control.checkpoint()?;
-        work(source, destination, workers)
+        // SAFETY: Blood loans only the immutable active generation, or null.
+        // A fresh destination is disjoint and is never read before success.
+        let previous = unsafe { (source as *const Generation).as_ref() };
+        let (value, candidate) = work(previous, workers)?;
+        match (destination, candidate) {
+            (0, None) => {}
+            (0, Some(_)) | (_, None) => {
+                return Err(native_error("inconsistent generation allocation"));
+            }
+            (address, Some(next)) => {
+                // SAFETY: dispatch specifies the exact size and alignment above.
+                unsafe { (address as *mut Generation).write(next) };
+            }
+        }
+        Ok(value)
     }))
     .unwrap_or_else(|_| Err(native_error("native engine provider panicked")));
     let success = result.is_ok();
@@ -102,7 +133,7 @@ pub(crate) fn dispatch<F, T>(
     work: F,
 ) -> Result<T>
 where
-    F: FnOnce(u32, u32, u32) -> Result<T>,
+    F: FnOnce(Option<&Generation>, u32) -> Result<(T, Option<Generation>)>,
 {
     let mut invocation = Invocation {
         control,
@@ -125,6 +156,8 @@ where
             std::ptr::from_mut(&mut invocation) as u64,
             invoke::<F, T> as *const () as u64,
             claim::<F, T> as *const () as u64,
+            size_of::<Generation>(),
+            destroy as *const () as u64,
         )
     })?;
     match (status, invocation.result) {
@@ -133,6 +166,7 @@ where
         (3, _) => Err(timed_out()),
         (4, Some(Err(error))) => Err(error),
         (5, None) => Err(native_error("code engine has no indexed generation")),
+        (6, None) => Err(native_error("Blood could not allocate generation storage")),
         _ => Err(native_error("inconsistent Blood transaction result")),
     }
 }

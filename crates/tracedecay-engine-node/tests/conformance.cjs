@@ -376,7 +376,7 @@ test('a scoped sample on the same engine restores its sealed generation even aft
   await assert.rejects(engine.facts(), /no indexed generation/);
   await engine.index([{ path, source: 'pub fn sampled() {}' }]);
   assert.equal((await engine.impact(path)).symbols[0].name, 'sampled');
-  // Replacing a sample exercises the third slot while navigation stays pinned.
+  // Replacing a sample keeps navigation and the incumbent alive until publication.
   const replacement = await engine.index([{ path, source: 'pub fn replacement() {}' }]);
   const cancelled = engine.index([{ path, source: 'pub fn discarded() {}' }]);
   assert.equal(engine.cancel(), true);
@@ -391,6 +391,22 @@ test('a scoped sample on the same engine restores its sealed generation even aft
   engine.endSample();
   assert.equal((await engine.impact(path)).symbols[0].name, 'original');
   assert.throws(() => engine.endSample());
+});
+
+test('closing a sample releases its engine without disturbing another checkout', async t => {
+  const first = new CodeEngine('project', 'first');
+  const second = new CodeEngine('project', 'second');
+  t.after(() => { first.close(); second.close(); });
+  const path = 'lib.rs';
+  await first.index([{ path, source: 'fn original() {}' }]);
+  first.beginSample();
+  await first.index([{ path, source: 'fn sampled() {}' }]);
+  const other = await second.index([{ path, source: 'fn other() {}' }]);
+  first.close();
+  assert.throws(() => first.endSample(), { code: 'Closing' });
+  const current = await second.impact(path);
+  assert.equal(current.generation, other.generation);
+  assert.deepEqual(current.symbols.map(row => row.name), ['other']);
 });
 
 test('bounded native caller reads return unresolved member sites without classifying them', async t => {

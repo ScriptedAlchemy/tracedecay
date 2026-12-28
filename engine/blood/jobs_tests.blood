@@ -32,11 +32,7 @@ impl verify.Model<u64, u64> for Publication {
 
     fn step(_m: Self, s: u64, event: u64) -> Option<u64> {
         if event != SETTLED { return .Some(s | event) }
-        let state = Engine { active: 1, retained: 2 }
-        let flags = (if s & CLAIMED != 0 { 1u32 } else { 0 }) | (if s & EXPIRED != 0 { 2u32 } else { 0 })
-        let decision = publish(mut state, 3, flags, s & BUILT != 0)
-        let committed = if state.active == 3 { PUBLISHED } else { 0 }
-        .Some(s | SETTLED | (decision.to_u64() << 8) | committed)
+        publication_step(s)
     }
 
     fn check(_m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
@@ -45,10 +41,25 @@ impl verify.Model<u64, u64> for Publication {
                        else if s & EXPIRED != 0 { 3 }
                        else if s & FAILED != 0 { 4 }
                        else { 1 }
-        if s >> 8 != expected || (s & PUBLISHED != 0) != (expected == 1) {
+        let retired = if expected == 1 { 9u64 } else if s & BUILT != 0 { 11 } else { 3 }
+        if (s >> 8) & 255 != expected || (s & PUBLISHED != 0) != (expected == 1) || s >> 16 != retired {
             broken.push(verify.FailureId.invariant("commit", .Custom("incorrect publication or refusal")))
         }
     }
+}
+
+priv fn publication_step(s: u64) -> Option<u64> {
+    let state = Engine { active: 1, retained: 2 }
+    let flags = (if s & CLAIMED != 0 { 1u32 } else { 0 }) | (if s & EXPIRED != 0 { 2u32 } else { 0 })
+    let Settlement { status, retired } = execute(mut state, INDEX, 1, { => 3 },
+        { _, _, _ => if s & BUILT != 0 { 1 } else { 0 } }, { => flags })
+    let disposal = match move retired {
+        .Absent => 0u64,
+        .Storage(address) => address,
+        .Ready(address) => address + 8,
+    }
+    let committed = if state.active == 3 { PUBLISHED } else { 0 }
+    .Some(s | SETTLED | (status.to_u64() << 8) | committed | (disposal << 16))
 }
 
 test "all settlement interleavings preserve the incumbent on refusal" {
@@ -63,44 +74,71 @@ test "capacity and candidate bounds are independent" {
     }
 }
 
-test "every live pair protects its retained slot through failure, replacement and restore" {
+test "sample replacement and close release every initialized allocation exactly once" {
+    let state = Engine { active: 11, retained: 0 }
+    let freed = Vec.new<u64>()
+    assert transition(mut state, true, { address => freed.push(address) }) == 1
+    assert transition(mut state, true, { address => freed.push(address) }) == 0
+    let Settlement { status, retired } = execute(mut state, READ, 1, { => 0 }, { _, _, _ => 1 }, { => 1 })
+    assert status == 5 && retired is .Absent
+    for next in 12..15 {
+        let Settlement { status, retired } = execute(mut state, INDEX, 1,
+            { => next }, { _, _, _ => 1 }, { => 1 })
+        assert status == 1
+        match move retired {
+            .Absent => assert next == 12,
+            .Ready(address) => freed.push(address),
+            .Storage(_) => assert false,
+        }
+        assert state.active == next && state.retained == 11
+    }
+    assert transition(mut state, false, { address => freed.push(address) }) == 1
+    assert state.active == 11 && state.retained == 0
+    assert transition(mut state, false, { address => freed.push(address) }) == 0
+    close_engine(mut state, { address => freed.push(address) })
+    close_engine(mut state, { address => freed.push(address) })
+    assert freed.len() == 4 && freed[0] == 12 && freed[1] == 13 && freed[2] == 14 && freed[3] == 11
+}
+
+test "allocation refusal cannot invoke a provider or disturb either generation" {
+    let state = Engine { active: 7, retained: 5 }
+    let called = false
+    let Settlement { status, retired } = execute(mut state, INDEX, 1, { => 0 },
+        { _, _, _ =>
+            called = true
+            1
+        }, { => 1 })
+    assert retired is .Absent
+    assert status == 6 && !called && state.active == 7 && state.retained == 5
+    let freed = Vec.new<u64>()
+    close_engine(mut state, { address => freed.push(address) })
+    assert freed.len() == 2 && freed[0] == 7 && freed[1] == 5
+}
+
+test "publication never releases protected generations on refusal" {
     for held in 0..4 {
         for live in 0..4 {
             if held == live && held != 0 { continue }
-            let before = Engine { active: live.to_u32(), retained: held.to_u32() }
             for flags in 0..4 {
                 for result in 0..2 {
-                    let state = before
-                    let status = execute(mut state, INDEX, 8,
-                        { source, dest, width =>
-                            if source != before.active || dest == source || dest == before.retained || width != 1 {
-                                return 0
-                            }
+                    let state = Engine { active: live, retained: held }
+                    let Settlement { status, retired } = execute(mut state, INDEX, 8,
+                        { => 9 }, { source, destination, width =>
+                            assert source == live && destination == 9 && width == 1
                             result.to_u32()
                         }, { => flags.to_u32() })
                     if flags == 1 && result == 1 {
-                        assert status == 1 && state.active != before.active && state.active != 0
+                        assert status == 1 && state.active == 9
+                        if live == 0 { assert retired is .Absent }
+                        else { assert retired is .Ready(previous) && previous == live }
                     } else {
-                        assert status != 1 && state == before
+                        assert status != 1 && state.active == live
+                        if result == 0 { assert retired is .Storage(9) }
+                        else { assert retired is .Ready(9) }
                     }
-                    assert valid(state) && state.retained == before.retained
-                    if held != 0 {
-                        assert sample(mut state, true) == 0
-                        assert sample(mut state, false) == 1
-                        assert state.active == before.retained && state.retained == 0
-                    }
+                    assert valid(state) && state.retained == held
                 }
             }
         }
     }
-}
-
-test "a sample isolates navigation until the host restores it" {
-    let state = Engine { active: 1, retained: 0 }
-    assert sample(mut state, true) == 1
-    assert execute(mut state, READ, 1, { _, _, _ => 1 }, { => 1 }) == 5
-    assert execute(mut state, INDEX, 1, { _, _, _ => 1 }, { => 1 }) == 1
-    assert state.active != 1 && state.retained == 1
-    assert sample(mut state, false) == 1
-    assert state.active == 1 && state.retained == 0
 }
