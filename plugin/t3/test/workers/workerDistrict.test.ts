@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from '@rstest/core';
 import { bundleWorker } from '../../bundleWorker.mjs';
 import { engineResourceDirectory, nativeAddon, stageFixtureAddon } from '../engineResources.mjs';
-import { gitSnapshot } from '../hostGitFixture.mjs';
+import { hostReadFrames } from '../hostGitFixture.mjs';
 import { mapHost, noRecords } from '../mapHost.mjs';
 
 test('a new project worker restores only live parcels from project storage', async t => {
@@ -59,8 +59,7 @@ test('a new project worker restores only live parcels from project storage', asy
         const reply = JSON.parse(line.value);
         assert.equal(reply.id, id);
         if (!reply.read) return reply.value;
-        assert.equal(reply.read.checkoutGit?.kind, 'snapshot');
-        send({ id, read: gitSnapshot(workspaceRoot, env) });
+        for (const read of hostReadFrames(reply.read, workspaceRoot, env)) send({ id, read });
       }
     } };
     const host = grant && mapHost(records, directory, { projectId: 'project', environmentId: 'fixture' });

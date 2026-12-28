@@ -1,7 +1,9 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
 
-/** Answers a worker's `checkoutGit` snapshot read from the fixture repository, as T3 does for the checkout it authorized. */
-export function gitSnapshot(root, env) {
+function gitSnapshot(root, env) {
   const git = (...args) => execFileSync('git', args, { cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   const optional = (...args) => { try { return git(...args).trim(); } catch { return null; } };
   const changes = [];
@@ -18,4 +20,35 @@ export function gitSnapshot(root, env) {
     refs: git('for-each-ref', '--format=%(refname) %(objectname) %(committerdate:unix)', 'refs/heads').split('\n').filter(Boolean)
       .map(line => { const [ref, id, at] = line.split(' '); return { ref, oid: id, at: Number(at) * 1000 }; }),
   };
+}
+
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+function* byteFrames({ files, maxBytes, validateOnly }, root) {
+  let left = maxBytes;
+  const results = [];
+  for (const { path, version: known } of files) {
+    const file = join(realpathSync(root), path);
+    let stat;
+    try { stat = lstatSync(file, { bigint: true }); } catch { results.push({ state: 'missing' }); continue; }
+    if (!stat.isFile() || realpathSync(file) !== file) { results.push({ state: 'denied' }); continue; }
+    const size = Number(stat.size);
+    const version = sha256(JSON.stringify([file, ...[stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String)]));
+    if (known === version) results.push({ state: 'unchanged', size, version });
+    else if (validateOnly) results.push({ state: 'changed' });
+    else if (size > left) results.push({ state: 'oversized', size, reason: 'budget' });
+    else {
+      const bytes = readFileSync(file);
+      left -= size;
+      for (let at = 0; at < size; at += 30_000) yield { checkoutBytes: { data: bytes.subarray(at, at + 30_000).toString('base64') } };
+      results.push({ state: 'read', size, version, sha256: sha256(bytes) });
+    }
+  }
+  yield { checkoutBytes: { state: 'ready', results } };
+}
+
+/** Every frame T3 sends in answer to one worker read of the fixture checkout at `root`. */
+export function hostReadFrames(read, root, env) {
+  if (read.checkoutBytes) return [...byteFrames(read.checkoutBytes, root)];
+  return [read.checkoutGit?.kind === 'snapshot' ? gitSnapshot(root, env) : { state: 'unavailable' }];
 }

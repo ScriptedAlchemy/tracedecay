@@ -15,7 +15,7 @@ import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Semaphore from 'effect/Semaphore';
-import { physicalPath } from './checkoutRoot.ts';
+import { physicalPath, physicalPathSync } from './checkoutRoot.ts';
 import { HostGit } from './hostGit.mjs';
 import { retainedCheckouts } from './codeEngines.mjs';
 import { queryFrameBytes } from './queryFrame.ts';
@@ -152,6 +152,19 @@ export const hostExclusions = Effect.fn('TraceDecay.hostCheckoutExclusions')(fun
 /** @type {Context.Reference<undefined | { root: string, read: (query: any) => Effect.Effect<any, Error> }>} */
 export const HostSources = Context.Reference('TraceDecay.HostSources', { defaultValue: () => undefined });
 export const hostReadRefused = () => Object.assign(new Error('T3 refused the checkout read'), { code: 'EACCES', hostRead: true });
+/**
+ * T3 serves a submodule's files only by their path below the checkout it bound to this request.
+ * @type {(host: typeof HostSources.Service, base: string, root: string) => typeof HostSources.Service}
+ */
+export const submoduleSources = (host, base, root) => {
+  if (!host || host.root !== base) return host;
+  const prefix = relative(physicalPathSync(base), root).split(sep).join('/');
+  if (!prefix || prefix === '..' || prefix.startsWith('../') || isAbsolute(prefix)) return host;
+  return { root, read: query => {
+    const files = query.files.map(file => ({ ...file, path: prefix + '/' + file.path }));
+    return files.some(({ path }) => path.length > 4096) ? Effect.fail(hostReadRefused()) : host.read({ ...query, files });
+  } };
+};
 
 /**
  * Keep all host read kinds on the same serialized request channel.
