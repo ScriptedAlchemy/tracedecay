@@ -18,13 +18,11 @@ const maxRows = 512;
 const maxPages = 32;
 const maxRecordCharacters = 32_768;
 const maxRunEvidenceCharacters = 524_288;
-const itemHeaderCharacters = 2_048;
 const recordDecoder = <S extends Schema.ConstraintDecoder<unknown>>(schema: S) =>
   Schema.decodeUnknownEffect(Schema.fromJsonString(schema));
 const decodeRun = recordDecoder(OrchestrationV2RunJson);
 const decodeMessage = recordDecoder(OrchestrationV2ConversationMessageJson);
 const decodeItem = recordDecoder(OrchestrationV2TurnItemJson);
-const itemHeader = Schema.is(Schema.Struct({ type: Schema.String }));
 const parseError = () => new FeatureEvidenceError({ reason: 'internal' });
 const evidenceLimit = () => new FeatureEvidenceError({ reason: 'invalid-input' });
 const stale = () => new FeatureEvidenceError({ reason: 'stale' });
@@ -71,9 +69,13 @@ const readRows = Effect.fn('TraceDecay.summaryRows')(function* (
   let cursor: string | undefined;
   for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
     const page = yield* evidence.query({
-      kind, runId, revision, limit: 100,
+      kind, runId, revision, limit: Math.min(100, maxRows + 1 - rows.size),
+      ...(kind === 'turn-item' && { turnItemFilter: 'messages' as const }),
       ...(cursor !== undefined && { cursor }),
-    });
+    }).pipe(
+      // A host rejecting the filter is not evidence that the turn exceeded our limits.
+      Effect.mapError(error => kind === 'turn-item' && error.reason === 'invalid-input'
+        ? new FeatureEvidenceError({ reason: 'unavailable' }) : error));
     if (page.revision !== revision) return yield* stale();
     for (const row of page.items) {
       if (row.runId !== runId || rows.has(row.id)) return yield* parseError();
@@ -89,28 +91,15 @@ const readRows = Effect.fn('TraceDecay.summaryRows')(function* (
   return yield* evidenceLimit();
 });
 
-function headerOf(json: string) {
-  // A prefix ending after a top-level type forms a complete object when closed.
-  // A nested field or text containing a lookalike cannot satisfy that parse.
-  for (const match of json.matchAll(/[{,]\s*"type"\s*:\s*"[a-z_]+"(?=\s*[,}])/gu)) {
-    const end = match.index + match[0].length;
-    try {
-      const header: unknown = JSON.parse(json.slice(0, end) + '}');
-      if (itemHeader(header)) return header;
-    } catch { /* The candidate was inside a nested object or string. */ }
-  }
-}
-
 const readRecord = Effect.fn('TraceDecay.summaryEvidenceRecord')(function* (
-  kind: 'thread' | 'run' | 'message' | 'turn-item', id: string, revision: string, expectedCharacters?: number,
+  kind: 'run' | 'turn-item', id: string, revision: string, expectedCharacters?: number,
 ) {
   const evidence = yield* FeatureEvidence;
   const chunks: string[] = [];
   let offset = 0;
   let characters = expectedCharacters;
-  let header: ReturnType<typeof headerOf>;
+  const limit = 8192;
   while (true) {
-    const limit = kind === 'turn-item' && offset === 0 ? itemHeaderCharacters : 8192;
     const part = yield* evidence.readRecord({ kind, id, revision, offset, limit });
     if (part.revision !== revision) return yield* stale();
     characters ??= part.characters;
@@ -122,29 +111,17 @@ const readRecord = Effect.fn('TraceDecay.summaryEvidenceRecord')(function* (
     chunks.push(part.json);
     const complete = part.completeness === 'complete' && part.nextOffset === null && end === characters;
     if (!complete && (part.completeness !== 'more' || part.nextOffset !== end || end === characters)) return yield* parseError();
-    if (kind === 'turn-item' && header === undefined && (offset === 0 || complete)) {
-      header = headerOf(complete ? chunks.join('') : part.json);
-      // Only a message is read past its header. Any other item is known by the fields before its body.
-      if (header !== undefined && header.type !== 'user_message' && header.type !== 'assistant_message') return null;
-    }
     if (characters > maxRecordCharacters) return yield* evidenceLimit();
-    if (kind === 'turn-item' && complete && header === undefined) return yield* parseError();
     if (complete) return chunks.join('');
     // The host offsets use SQLite characters. The citation below uses UTF-16 against the unchanged text.
     offset = end;
   }
 });
 
-const readJson = Effect.fn('TraceDecay.summaryEvidenceJson')(function* (
-  kind: 'run', id: string, revision: string, characters?: number,
-) {
-  return (yield* readRecord(kind, id, revision, characters)) ?? (yield* parseError());
-});
-
 export const readSummaryRun = Effect.fn('TraceDecay.summaryRun')(function* (
   { scope, revision }: FeatureEvidenceWorkspace, runId: RunId,
 ) {
-  const run = yield* decodeRun(yield* readJson('run', runId, revision)).pipe(Effect.mapError(parseError));
+  const run = yield* decodeRun(yield* readRecord('run', runId, revision)).pipe(Effect.mapError(parseError));
   if (run.id !== runId || run.threadId !== scope.threadId) return yield* parseError();
   return run;
 });
@@ -196,11 +173,9 @@ export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function
   let writing = false;
   let finalAnswer: MessageItem | undefined;
   for (const row of yield* readRows('turn-item', runId, revision)) {
-    // A tool call, its output and the model's reasoning are never read past the fields that name their type.
-    const json = yield* readRecord('turn-item', row.id, revision, row.characters);
-    if (json === null) continue;
     characters += row.characters;
-    if (characters > maxRunEvidenceCharacters) return yield* evidenceLimit();
+    if (row.characters > maxRecordCharacters || characters > maxRunEvidenceCharacters) return yield* evidenceLimit();
+    const json = yield* readRecord('turn-item', row.id, revision, row.characters);
     const item = yield* decodeItem(json).pipe(Effect.mapError(parseError));
     if (item.id !== row.id || item.runId !== runId || item.threadId !== scope.threadId ||
         (item.type !== 'user_message' && item.type !== 'assistant_message') || items.has(item.messageId)) return yield* parseError();

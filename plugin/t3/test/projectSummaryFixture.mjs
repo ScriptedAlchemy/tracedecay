@@ -97,12 +97,21 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
   const requests = [];
   /** @type {string[]} */
   const reads = [];
+  /** @type {string[]} */
+  const itemReads = [];
   const script = { answer, handoffReadMs: 0 };
   const counted = evidence => ({
     ...evidence,
     readWorkspace: Effect.suspend(() => { reads.push('readWorkspace'); return evidence.readWorkspace; }),
     ...Object.fromEntries(['query', 'readRecord', 'readRecords', 'readChanges'].map(name =>
-      [name, input => { reads.push(name); return evidence[name](input); }])),
+      [name, input => {
+        reads.push(name);
+        if (input.kind === 'turn-item') {
+          if (name === 'readRecord') itemReads.push(input.id);
+          if (name === 'readRecords') itemReads.push(...input.ids);
+        }
+        return evidence[name](input);
+      }])),
   });
   const countProject = Effect.updateService(FeatureProjectEvidence, project => ({
     ...project,
@@ -155,7 +164,7 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
   const write = events => Effect.flatMap(host.Sink.EventSinkV2, sink => sink.write({ events }));
   const file = join(host.workspaceRoot, '..', 'host.sqlite');
   return {
-    host, requests, reads, script, drain, thread, project, write, command,
+    host, requests, reads, itemReads, script, drain, thread, project, write, command,
     run: program => host.run(program, services),
     start: (...threads) => Effect.gen(function* () {
       yield* host.createProject;

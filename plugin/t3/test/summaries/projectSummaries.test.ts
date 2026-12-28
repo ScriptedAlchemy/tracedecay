@@ -646,6 +646,40 @@ hostTest('the model is told how many messages were left out', options, async t =
   }));
 });
 
+hostTest('a tool-heavy turn publishes the same messages without reading tool bodies', options, async t => {
+  const app = await projectSummaryHost(t, 'project-tool-heavy');
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a');
+    yield* app.on();
+    yield* app.say('a', 1);
+    yield* app.settle;
+    app.itemReads.length = 0;
+    yield* app.say('a', 2, { extraItems: Array.from({ length: 511 }, (_, index) => index % 2
+      ? { type: 'command_execution', input: 'private', output: 'private', exitCode: 0 }
+      : { type: 'reasoning', text: 'private', streaming: false }) });
+    yield* app.settle;
+    assert.deepEqual(published(app), ['a-1', 'a-2']);
+    assert.deepEqual(messagesOf(present(app.requests[1])), messagesOf(present(app.requests[0])));
+    assert.deepEqual([...new Set(app.itemReads)].sort(), ['a-2-assistant-item', 'a-2-user-item']);
+
+    app.itemReads.length = 0;
+    yield* app.say('a', 3, { extraItems: Array.from({ length: 511 }, (_, index) => ({
+      type: 'assistant_message', messageId: 'progress-' + index, phase: 'commentary', text: 'progress', streaming: false,
+    })) });
+    yield* app.settle;
+    assert.equal(present(record(app, 'a-3')).status, 'ineligible');
+    assert.deepEqual(app.itemReads, []);
+
+    const changed = yield* app.say('a', 4);
+    assert.equal(yield* app.drain, 1);
+    assert.equal(present(record(app, 'a-4')).status, 'prepared');
+    yield* app.write([changed.edited]);
+    yield* app.settle;
+    assert.deepEqual(published(app), ['a-1', 'a-2']);
+    assert.equal(app.requests.length, 2);
+  }));
+});
+
 hostTest('messages that may not be sent count as left out, and tool output and progress do not', options, async t => {
   const app = await projectSummaryHost(t, 'project-left-out-excluded');
   await app.run(Effect.gen(function* () {
