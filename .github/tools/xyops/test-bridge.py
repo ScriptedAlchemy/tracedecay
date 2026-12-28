@@ -186,7 +186,7 @@ class BridgeTests(unittest.TestCase):
         ])
         run = dict(id=123, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
                    created_at="2026-12-01T00:00:01Z", status="completed", conclusion="success",
-                   display_title="T3 Linux PR 3")
+                   display_title="T3 Linux PR 3", pull_requests=[pull(3, "a", repository=T3CODE, base="main")])
         self.services.runs = [{**run, "head_sha": "old"}, {**run, "created_at": "2025-01-01T00:00:00Z"}]
         self.turn()
         self.assertFalse(json.loads(self.state.read_text())["j1"]["done"])
@@ -201,10 +201,38 @@ class BridgeTests(unittest.TestCase):
         self.turn()
         self.services.runs = [dict(id=123, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
                                    created_at="2026-12-01T00:00:01Z", status="completed", conclusion="success",
-                                   display_title="T3 Linux PR 3")]
+                                   display_title="T3 Linux PR 3", pull_requests=[pull(3, "a", repository=T3CODE, base="main")])]
         self.services.checks = [{"name": "Fork Check", "conclusion": "skipped"}]
         self.turn()
         self.assertEqual(self.services.reported[-1], (T3CODE, "a", "Linux", "failure"))
+
+    def test_t3_overflow_adopts_existing_hosted_suite_without_relabeling(self):
+        self.t3_run(code="abort", description="Maximum queue wait time exceeded (90 seconds).")
+        run = dict(id=123, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
+                   created_at="2026-11-01T00:00:00Z", status="queued", conclusion=None,
+                   display_title="Original title", pull_requests=[pull(3, "a", repository=T3CODE, base="main")])
+        self.services.runs = [run]
+        self.services.checks = [{"name": "Checks and build", "conclusion": "success"}]
+        self.turn()
+        self.assertEqual(self.services.labels, [])
+        self.assertFalse(json.loads(self.state.read_text())["j1"]["done"])
+        run.update(status="completed", conclusion="success")
+        self.services.checks.append({"name": "Fork Check", "conclusion": "success"})
+        self.turn()
+        self.assertTrue(json.loads(self.state.read_text())["j1"]["passed"])
+
+    def test_t3_old_workflow_ignored_label_gets_one_legacy_trigger(self):
+        self.t3_run(code="abort", description="Maximum queue wait time exceeded (90 seconds).")
+        self.turn()
+        run = dict(id=123, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
+                   created_at="2026-12-01T00:00:00Z", status="completed", conclusion="skipped",
+                   display_title="Original title", pull_requests=[pull(3, "a", repository=T3CODE, base="main")])
+        self.services.runs = [run]
+        self.turn()
+        self.turn()
+        self.assertEqual(self.services.labels[-1], ("issues/3/labels", {"labels[]": "run-ci"}))
+        self.assertEqual(len(self.services.labels), 3)
+        self.assertFalse(json.loads(self.state.read_text())["j1"]["done"])
 
     def test_t3_local_pass_only_requests_remaining_checks(self):
         self.t3_run(code=0, server="ubuntu")
