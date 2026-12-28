@@ -59,6 +59,8 @@ export const Survey = Schema.Struct({
     beside: Schema.Array(Schema.Struct({ path: codePath, folder: Schema.Boolean })).check(Schema.isMaxLength(11)),
     files: nonnegative, changed: nonnegative, extension: Schema.String.check(Schema.isMaxLength(16)),
   })),
+  /** The physical Git folder that this checkout shares with its worktrees. */
+  repository: Schema.optionalKey(checkoutId),
   checkoutId, branch: nullable, head, baseline: nullable, shallow: Schema.Boolean,
   count: nonnegative, total: nonnegative, partial: Schema.Boolean, observedAt: nonnegative,
   tips: Schema.Array(Schema.Struct({
@@ -78,7 +80,7 @@ export const Survey = Schema.Struct({
     return 'A workspace-only survey cannot report Git history or a complete census.';
 }));
 
-export const StandaloneSurvey = Survey.mapFields(fields => ({
+export const StandaloneSurvey = Survey.mapFields(({ repository: _repository, ...fields }) => ({
   ...fields,
   entries: Schema.Array(repositoryEntry).check(Schema.isMaxLength(maxSurveyPage)),
   generation: checkoutId,
@@ -232,8 +234,8 @@ export const workerMemberInput = Schema.Struct(environment);
 export const memberKey = Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{64})?$/));
 export const MemberIdentity = Schema.Struct({
   checkoutId, key: memberKey,
-  /** The physical Git folder. Absent for a folder without Git. A linked worktree has one of its own. */
-  checkout: Schema.optionalKey(Schema.Struct({ id: checkoutId, linked: Schema.optionalKey(Schema.Boolean) })),
+  /** The physical Git folder. Absent for a folder without Git. A linked worktree has one of its own, and shares `repository`. */
+  checkout: Schema.optionalKey(Schema.Struct({ id: checkoutId, repository: checkoutId, linked: Schema.optionalKey(Schema.Boolean) })),
 });
 /** The saved map that a page stands on. An unsure one may belong to another repository. */
 export const MappedPage = Schema.Struct({ mapped: Schema.optionalKey(Schema.Struct({ id: Schema.String, unsure: Schema.optionalKey(Schema.Boolean) })) });

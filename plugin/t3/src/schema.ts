@@ -270,14 +270,18 @@ export const projectMembers = defineFeatureOperation({
   }),
   error: FeatureProjectStorageError,
 });
-/** `incomplete` means a worktree can be missing here without being gone. */
+/**
+ * `incomplete` means a worktree can be missing here without being gone. With the `repository` of a survey,
+ * only its worktrees are listed, and up to twelve carry the address that their own survey reports.
+ */
 export const projectWorktrees = defineFeatureOperation({
   localId: 'project-worktrees', version: '1', scope: 'project', access: 'read',
-  input: Schema.Record(Schema.String, Schema.Never),
+  input: Schema.Struct({ repository: Schema.optionalKey(sha256Hex) }),
   output: Schema.Union([
     Schema.Struct({ state: Schema.Literal('unsupported') }),
     Schema.Struct({ state: Schema.Literal('listed'), incomplete: Schema.Boolean,
-      worktrees: Schema.Array(Schema.Struct({ id: projectWorktreeId, name: Schema.String, branch: nullable })) }),
+      worktrees: Schema.Array(Schema.Struct({ id: projectWorktreeId, name: Schema.String, branch: nullable,
+        checkoutId: Schema.optionalKey(sha256Hex) })) }),
   ]),
   error: FeatureProjectStorageError,
 });

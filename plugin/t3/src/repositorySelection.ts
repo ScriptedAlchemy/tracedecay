@@ -1,5 +1,5 @@
 import type { FeatureClient, FeatureReadScope } from '@t3tools/plugin-api/feature-client';
-import type { BranchTip, WorktreeSearch } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import type { BranchTip, WorktreeListing, WorktreeSearch } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { readRepositories } from './codeQueryDefinition.ts';
 import { identity, projectRepositories, projectWorktrees } from './schema.ts';
 import { bindWorldReaders, type WorldReaders } from './worldReaders.ts';
@@ -125,6 +125,15 @@ export function createRepositorySelection(client: FeatureClient, scope: FeatureR
     update(listed(state.worktree ? abandoned(state) : state, []));
   }
 
+  /** A thread has no worktree read of its own, so its project lists them. T3 can need 20 seconds for a large repository. */
+  async function readWorktrees(repository: string, signal: AbortSignal): Promise<WorktreeListing> {
+    const result = await client.invoke(identity, projectWorktrees, { repository }, { scope: project, signal, deadlineMs: 30000 });
+    signal.throwIfAborted();
+    if (result.ok) return result.value;
+    if (denied(result)) return { state: 'denied' };
+    throw new Error('Linked worktrees unavailable', { cause: result });
+  }
+
   /** Only a survey read through T3's ID proves which landing a listed worktree is. */
   async function findWorktree(tip: BranchTip, signal: AbortSignal): Promise<WorktreeSearch> {
     const result = await client.invoke(identity, projectWorktrees, {}, { scope: project, signal, deadlineMs: 20000 });
@@ -148,7 +157,7 @@ export function createRepositorySelection(client: FeatureClient, scope: FeatureR
   }
 
   return {
-    close, revoke, findWorktree,
+    close, revoke, readWorktrees, findWorktree,
     isCurrent: (readers: WorldReaders) => activeReaders === readers,
     getSnapshot: () => state,
     subscribe(listener: () => void) {

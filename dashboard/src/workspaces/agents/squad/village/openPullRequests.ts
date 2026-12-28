@@ -1,6 +1,6 @@
-import { useEffect, useRef, type RefObject } from 'react';
+import type { RefObject } from 'react';
 import type { OpenPullRequests, ProjectWork, PullRequest } from '../model.ts';
-import { useScopedState } from '../scopedState.ts';
+import { useHostList, type ListReading } from './hostList.ts';
 
 export interface HarborList {
   readonly pullRequests: readonly PullRequest[];
@@ -8,8 +8,6 @@ export interface HarborList {
   readonly state: 'unread' | 'complete' | 'incomplete' | 'failed' | 'unsupported';
 }
 const unread: HarborList = { pullRequests: [], state: 'unread' };
-// The host caches its list, so this rarely reaches the code host.
-const interval = 5 * 60_000, retryInterval = 60_000;
 
 export function nextHarborList(before: HarborList, page: OpenPullRequests | undefined): HarborList {
   if (!page) return { ...before, state: 'failed' };
@@ -19,49 +17,12 @@ export function nextHarborList(before: HarborList, page: OpenPullRequests | unde
   return { pullRequests: [...page.pullRequests, ...before.pullRequests.filter(item => !listed.has(item.id))], state: 'incomplete' };
 }
 
-export function useOpenPullRequests(read: ProjectWork['readPullRequests'], scope: string, town?: RefObject<HTMLElement | null>) {
-  const [list, save] = useScopedState(scope, () => unread);
-  const latest = useRef(read);
-  useEffect(() => { latest.current = read; });
-  const available = !!read;
-  useEffect(() => {
-    if (!available) {
-      save(unread);
-      return;
-    }
-    const doc = town?.current?.ownerDocument ?? document;
-    const controller = new AbortController();
-    const { signal } = controller;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let due = 0, busy = false;
-    async function refresh() {
-      clearTimeout(timer);
-      if (busy || signal.aborted || doc.hidden || !latest.current) return;
-      const wait = due - Date.now();
-      if (wait > 0) {
-        timer = setTimeout(refresh, wait);
-        return;
-      }
-      busy = true;
-      const page = await latest.current(signal).catch(() => undefined);
-      busy = false;
-      if (signal.aborted) return;
-      save(before => nextHarborList(before, page));
-      if (page?.state === 'unsupported') return;
-      due = Date.now() + (page ? interval : retryInterval);
-      void refresh();
-    }
-    const resume = () => void refresh();
-    doc.addEventListener('visibilitychange', resume);
-    void refresh();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-      doc.removeEventListener('visibilitychange', resume);
-    };
-  }, [available, scope, town]);
-  return list;
-}
+const reading: ListReading<OpenPullRequests, HarborList> = {
+  // The host caches its list, so this rarely reaches the code host.
+  unread, next: nextHarborList, interval: 5 * 60_000, retryInterval: 60_000, retry: page => !page,
+};
+export const useOpenPullRequests = (read: ProjectWork['readPullRequests'], scope: string, town?: RefObject<HTMLElement | null>) =>
+  useHostList(read, scope, reading, town);
 
 export function harborNotice({ state, pullRequests }: HarborList) {
   if (state === 'failed') return pullRequests.length

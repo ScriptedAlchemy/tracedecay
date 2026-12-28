@@ -665,7 +665,8 @@ villageTest('installed village enters a file and method, verifies source and res
         sources: window.sources, destinations: window.destinations, graphics: window.villageGraphics })));
       throw error;
     }
-  });
+    // The project moves to the linked checkout. T3 reads verified source only below a root that a project or thread has.
+  }, { claimLinkedWorktree: true });
 });
 
 villageTest('Map refuses a late method read and opens a fresh inspection in the moved thread', async t => {
@@ -1021,8 +1022,9 @@ villageTest('installed village walks to a linked checkout and a local branch on 
         await card.getByText(title, { exact: true }).waitFor({ timeout: 35000 });
         assert.equal(await walk.locator('.td-walk-sign strong').getAttribute('title'), id);
         if (id === linked) {
-          await card.getByText(/T3 does not offer this worktree/).waitFor();
-          assert.deepEqual(await card.getByRole('button').allTextContents(), ['Check again']);
+          const enter = card.getByRole('button', { name: 'Walk into worktree', exact: true });
+          await enter.waitFor();
+          assert.equal(await card.getByRole('button').count(), 1);
           await page.waitForFunction(id => document.querySelector<HTMLElement>('.td-town canvas')?.dataset.gate === id, id);
           const building = await canvas.getAttribute('data-building');
           assert.ok(building);
@@ -1040,6 +1042,17 @@ villageTest('installed village walks to a linked checkout and a local branch on 
           await card.waitFor();
           assert.equal(await canvas.getAttribute('data-gate'), id);
           assert.equal(await canvas.getAttribute('data-building'), building);
+
+          // Its own survey takes over the streets, and the walker stays at the same gate.
+          const atGate = () => page.waitForFunction(id => document.querySelector<HTMLElement>('.td-town canvas')?.dataset.gate === id, id);
+          await activate(enter);
+          const back = card.getByRole('button', { name: 'Return to the project’s checkout', exact: true });
+          await back.waitFor();
+          await card.getByText('Current checkout · Detached', { exact: true }).waitFor();
+          await atGate();
+          await activate(back);
+          await card.getByText(title, { exact: true }).waitFor();
+          await atGate();
         } else {
           assert.equal(await card.getByRole('button').count(), 0);
         }
@@ -1056,7 +1069,7 @@ villageTest('installed village walks to a linked checkout and a local branch on 
     } finally {
       await page.close();
     }
-  }, { claimLinkedWorktree: true });
+  });
 });
 
 villageTest('installed harbor follows native layers and linked issues back to the same boat', async t => {

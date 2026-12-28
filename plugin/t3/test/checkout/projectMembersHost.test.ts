@@ -210,6 +210,10 @@ if (!process.env.TD_MEMBERS_RESTART) test.skipIf(!process.env.T3_ROOT)('host exc
       const libraryEntrance = ({ path }: { path: string }) => path === 'vendor/library';
       const map = yield* patient(invoke('project-map', { ...top, worktree, directory: 'vendor' }));
       assert.ok(map.entries.find(libraryEntrance)?.checkoutId);
+      assert.equal(map.repository, home.repository);
+      const beside = yield* patient(invoke('project-worktrees', { repository: home.repository }).pipe(
+        Effect.filterOrFail(value => !value.incomplete && value.worktrees.every((row: { checkoutId?: string }) => row.checkoutId))));
+      assert.deepEqual(beside.worktrees, [{ id: worktree, name: 'linked', branch: 'linked', checkoutId: map.checkoutId }]);
 
       // A new ignore rule applies to the linked checkout and the old nested listing is discarded.
       yield* Effect.promise(() => writeFile(configuration, '{"ignoreRepositories":["vendor"]}'));
@@ -224,6 +228,13 @@ if (!process.env.TD_MEMBERS_RESTART) test.skipIf(!process.env.T3_ROOT)('host exc
       assert.equal((yield* invoke('project-places', bareSource, '2')).state, 'page');
       const opened = yield* patient(invoke('project-map', { ...top, directory: 'src', ...selection }));
       assert.deepEqual(opened.entries.map(({ path }: { path: string }) => path), ['src/app.ts']);
+
+      // T3 withholds a worktree that is registered as another project. The complete list no longer has it.
+      yield* host.createProjectAt('claimed', linked);
+      const claimed = yield* patient(invoke('project-worktrees', { repository: home.repository }).pipe(
+        Effect.filterOrFail(value => !value.incomplete && !value.worktrees.some(linkedWorktree))));
+      assert.deepEqual(claimed.worktrees, []);
+      assert.equal((yield* Effect.result(invoke('project-map', { ...top, worktree })))._tag, 'Failure');
     }));
   });
 

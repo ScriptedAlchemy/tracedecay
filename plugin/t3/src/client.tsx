@@ -504,7 +504,9 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
         // A thread's roster names its checkout. Its readers wait for that, so its streets are read once.
         ...(__TRACEDECAY_HAS_ENGINE__ && { ...(!(arriving && workspace) && worldReaders), startOnFoot: !!projectTravel || !!visit }),
         ...(repository !== undefined && { selectedRepository: repository }),
-        ...(__TRACEDECAY_HAS_ENGINE__ && !refused && { findWorktree: repositories.findWorktree }),
+        ...(__TRACEDECAY_HAS_ENGINE__ && !refused && {
+          readWorktrees: repositories.readWorktrees, findWorktree: repositories.findWorktree,
+        }),
         ...(repositoryChoice.worktree && { worktree: { id: repositoryChoice.worktree.id, leave: () => repositories.choose(undefined) } }),
         ...(!refused && { async readPullRequests(signal) {
           const result = await client.invoke(identity, openPullRequests, {}, {

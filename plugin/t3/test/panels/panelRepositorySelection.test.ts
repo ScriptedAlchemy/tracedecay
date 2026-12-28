@@ -467,12 +467,22 @@ test.skipIf(Boolean(skip))('a project page reads its open pull requests, and ent
   const project = { environmentId: thread.environmentId, projectId: thread.projectId };
   const id = ['a', 'b', 'c'].map(letter => letter.repeat(64)).join('.');
   const open = { state: 'listed', incomplete: true, pullRequests: [] };
+  let refused: string | undefined;
   const panel = await mount(t, 'navigation.page', project, {
     'open-pull-requests': () => ({ ok: true, value: open }),
-    'project-worktrees': () => ({ ok: true, value: { state: 'listed', incomplete: false, worktrees: [{ id, name: 'topic', branch: 'topic' }] } }),
+    'project-worktrees': input => refused ? { ok: false, code: refused, retryable: false } : { ok: true, value: { state: 'listed', incomplete: false,
+      worktrees: [{ id, name: 'topic', branch: 'topic', ...(input.repository && { checkoutId: 'linked' }) }] } },
     'project-map': input => ({ ok: true, value: survey(input.worktree ? 'linked' : 'home') }),
   });
   assert.deepEqual((await panel.read(world => world.readPullRequests!(panel.signal))).value, open);
+  const worktrees = () => panel.read(world => world.readWorktrees!('repository', panel.signal));
+  assert.deepEqual((await worktrees()).value, { state: 'listed', incomplete: false,
+    worktrees: [{ id, name: 'topic', branch: 'topic', checkoutId: 'linked' }] });
+  refused = 'forbidden';
+  assert.deepEqual((await worktrees()).value, { state: 'denied' });
+  refused = 'deadline';
+  assert.match(String((await worktrees()).error), /Linked worktrees unavailable/);
+  refused = undefined;
   const { act } = await (loaded ??= loadFixture());
   const tip = { name: 'topic', worktree: 'topic', checkoutId: 'linked', current: false, primary: false, prunable: false, at: null, ahead: null, behind: null };
   const found = (await panel.read(world => world.findWorktree!(tip, panel.signal))).value;
