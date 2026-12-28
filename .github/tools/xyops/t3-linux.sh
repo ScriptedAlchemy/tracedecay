@@ -88,6 +88,8 @@ engine() { # Same command as build-engine. The key covers every input file.
   rm -rf bazel-bin bazel-out bazel-src bazel-testlogs; mkdir -p "$(dirname "$TRACEDECAY_ENGINE_ADDON")"
   ( flock 9
     if [[ ! -s $f ]]; then
+      # A failed or cancelled build leaves links to its own checkout, which is gone by now.
+      [[ ! -d $C/bazel-out ]] || engine_bazel clean --expunge
       engine_bazel build --config=ci --jobs=32 --symlink_prefix=/ --disk_cache="$C/bazel-disk" --experimental_disk_cache_gc_max_size=30G --repository_cache="$C/bazel-repo" //crates/tracedecay-engine-node:addon
       cp -L "$(engine_bazel info --config=ci bazel-bin)/crates/tracedecay-engine-node/tracedecay_engine_node.node" "$f.new"; mv "$f.new" "$f"
       engine_bazel clean --expunge
