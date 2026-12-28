@@ -74,7 +74,9 @@ test('project-code accepts only declared operations and bounds the tests query d
   ]);
   const tests = branches.find(branch => operationLiterals(branch).includes('tests'));
   assert.ok(tests, 'describes the tests query');
-  assert.partialDeepStrictEqual(property(tests, 'depth'), { type: 'integer', exclusiveMinimum: 0, maximum: 4 });
+  const depth = integerBounds(property(tests, 'depth'));
+  assert.partialDeepStrictEqual(depth, { type: 'integer', maximum: 4 });
+  assert.equal(depth.minimum ?? Number(depth.exclusiveMinimum) + 1, 1);
 });
 
 test('source accepts a relative symbol selector and a bounded byte limit', () => {

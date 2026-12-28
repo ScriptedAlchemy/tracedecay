@@ -107,13 +107,15 @@ test('hosted and T3 decode shared operations with one worker dispatch and exact 
   };
   const worker = createWorker({ workspaceRoot: root, projectId: scope.projectId }, native);
   t.onTestFinished(() => worker.close());
-  const workspace = Effect.succeed({
+  const double = <Service>(members: Partial<Service>) => members as Service;
+  type Evidence = typeof FeatureEvidence.Service;
+  const workspace = Effect.succeed(double<Effect.Success<Evidence['readWorkspace']>>({
     scope, workspaceRoot: root, cwd: root, worktreePath: null,
     threadArchived: false, threadDeleted: false, projectArchived: false, projectDeleted: false,
-  });
+  }));
   let calls = 0;
   const invoke = (query: unknown, checkDraft = false) => Effect.runPromise(codeQuery.handle(decodeHostedQuery(query)).pipe(
-    Effect.provideService(FeatureInvocation, {
+    Effect.provideService(FeatureInvocation, double<typeof FeatureInvocation.Service>({
       scope,
       queryProjectWorker: (workerId, resourceId, input) => {
         calls++;
@@ -125,8 +127,8 @@ test('hosted and T3 decode shared operations with one worker dispatch and exact 
           return result;
         });
       },
-    } as typeof FeatureInvocation.Service),
-    Effect.provideService(FeatureEvidence, { readWorkspace: workspace } as typeof FeatureEvidence.Service),
+    })),
+    Effect.provideService(FeatureEvidence, double<Evidence>({ readWorkspace: workspace })),
   ) as Effect.Effect<typeof readCode.output.Type, unknown>);
 
   const queries = [

@@ -14,7 +14,6 @@ export { queryFrameBytes } from './queryFrame.ts';
 const positive = Schema.Int.check(Schema.isGreaterThan(0));
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const pathDepth = positive.check(Schema.isLessThanOrEqualTo(8));
-const depth = Schema.optionalKey(positive.check(Schema.isLessThanOrEqualTo(4)));
 const name = Schema.String.check(Schema.isBetweenLength(1, 512));
 const text = Schema.String.check(Schema.isBetweenLength(1, 2048));
 const range = Schema.Struct({ start: positive, end: positive })
@@ -23,9 +22,13 @@ const rows = <S extends Schema.Constraint>(item: S, max = 200) =>
   Schema.Array(item).check(Schema.isMaxLength(max));
 
 const { cases } = Schema.Union(T3ProjectCodeQuery.members).pipe(Schema.toTaggedUnion('operation'));
-const limit = Schema.optionalKey(cases.search.fields.limit.schema);
+// Query extras travel through a JSON worker frame, so optional keys must be
+// absent or valid values. T3's optional fields also admit explicit undefined.
+const exactOptional = <S extends Schema.Constraint>(field: Schema.optional<S>) => Schema.optionalKey(field.schema.members[0]);
+const limit = exactOptional(cases.search.fields.limit);
+const depth = exactOptional(cases.callers.fields.depth);
 const selector = ProjectCodeSymbolSelector.mapFields(fields => ({
-  ...fields, filePath: Schema.optionalKey(relativePath), line: Schema.optionalKey(fields.line.schema),
+  ...fields, filePath: Schema.optionalKey(relativePath), line: exactOptional(fields.line),
 }));
 
 export const projectCodeQuerySchema = <const Fields extends Schema.Struct.Fields>(fields: Fields) => Schema.Union([
@@ -42,7 +45,7 @@ export const projectCodeQuerySchema = <const Fields extends Schema.Struct.Fields
   Schema.Struct({ ...cases.references.fields, ...fields, symbol: selector, limit }),
   Schema.Struct({ ...cases.dependencies.fields, ...fields, filePath: relativePath, limit }),
   Schema.Struct({ ...cases.affected.fields, ...fields, filePath: relativePath, lineRanges: Schema.optionalKey(rows(range)), limit }),
-  Schema.Struct({ ...cases.path.fields, ...fields, from: selector, to: selector, depth: Schema.optionalKey(pathDepth) }),
+  Schema.Struct({ ...cases.path.fields, ...fields, from: selector, to: selector, depth: exactOptional(cases.path.fields.depth) }),
 ]);
 
 export const ProjectCodeQuery = projectCodeQuerySchema({});
