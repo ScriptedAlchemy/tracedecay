@@ -404,12 +404,6 @@ unsafe extern "C" {
     ) -> u32;
 }
 
-unsafe extern "C" fn check_binding(context: u64) -> u32 {
-    // SAFETY: the synchronous join borrows control until it returns.
-    let control = unsafe { &*(context as *const Control) };
-    u32::from(control.checkpoint().is_ok())
-}
-
 pub(crate) struct EvidenceTable {
     address: usize,
     edges: usize,
@@ -452,7 +446,7 @@ impl EvidenceTable {
                 address as *mut u64,
                 len,
                 control as *const Control as u64,
-                check_binding as *const () as u64,
+                blood::check_control as *const () as u64,
                 &mut pending,
                 1,
             )

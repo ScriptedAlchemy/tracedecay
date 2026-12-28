@@ -1115,3 +1115,24 @@ test('parallel name accounting keeps withheld files in request order', async t =
   const account = await engine.account('callers', 1, sources, 'unused', others, path, 'target', undefined, hosted);
   assert.deepEqual(account.unreadable, others.filter((_, i) => i % 2 === 1));
 });
+
+test('accounting follows transitive overrides and forgets removed base links', async t => {
+  const engine = new CodeEngine('fixture.account', 'checkout');
+  t.after(() => engine.close());
+  const path = 'src/lib.ts';
+  const read = async base => {
+    const source = [
+      'class Base { run() {} }',
+      'class Middle extends Base {}',
+      `class Child ${base} { run() {} }`,
+      'function execute(base: Base) { base.run() }',
+    ].join('\n');
+    const sources = [{ path, source }];
+    await engine.index(sources);
+    const answer = await engine.account('callers', 1, sources, 'unused', [], path,
+      'src/lib.ts::Child::run', undefined, []);
+    return answer.places.map(row => [row.line, row.name]);
+  };
+  assert.deepEqual(await read('extends Middle'), [[4, 'run']]);
+  assert.deepEqual(await read(''), []);
+});

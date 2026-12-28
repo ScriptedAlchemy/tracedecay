@@ -83,6 +83,11 @@ lends no confirmed roots to route selection.
   range, resumes admitted quanta and discards rejected trees. Rust supplies
   source bytes, fuel and clock observations, cancellation and the borrowed
   prior tree. Only an accepted tree transfers to the extraction provider.
+- [Inheritance](inheritance.blood) walks from owners of followed methods through
+  base types and implemented interfaces using the same compressed rows and
+  breadth-first traversal. Blood returns a bitmap of same-name candidates
+  reachable from those owners. Rust supplies the name comparisons and retains
+  the canonical relation rows for reporting individual source locations.
 - [Graph construction and traversal](graph.blood) allocate compressed rows
   in Blood for the duration of a query. The key scratch buffer is released
   before traversal. Grouped walks share the rows and each gets a fresh

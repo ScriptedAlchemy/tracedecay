@@ -87,13 +87,14 @@ struct Reading {
 }
 
 struct Accountant<'a> {
+    index: &'a GenerationIndex,
     calls_only: bool,
     wanted: BTreeMap<String, Wanted>,
     /// The same methods in the interfaces and base classes of their types. A call of
     /// one can run a followed method.
-    inherited: HashSet<usize>,
+    inherited: blood::OrdinalSet,
     /// Relations by file and end of their evidence.
-    relations: HashMap<(usize, u64), Vec<(&'a CanonicalRelationEdgeV1, usize)>>,
+    relations: HashMap<(usize, u64), Vec<&'a CanonicalRelationEdgeV1>>,
     imports: HashMap<usize, Vec<Import<'a>>>,
 }
 
@@ -282,20 +283,37 @@ impl<'a> Accountant<'a> {
         control: &'a Control,
     ) -> Result<Self> {
         let mut relations = HashMap::<_, Vec<_>>::new();
+        let mut owners = Vec::new();
+        let mut bases = Vec::new();
+        let mut candidates = Vec::new();
         for (edge, source, target) in index.relations() {
             control.checkpoint()?;
-            if matches!(
-                edge.kind,
-                RelationEdgeKindV1::Contains | RelationEdgeKindV1::Annotates
-            ) {
-                continue;
+            let link = blood::TypeLink {
+                owner: source,
+                target,
+            };
+            match edge.kind {
+                RelationEdgeKindV1::Contains => {
+                    let member = &index.sealed.symbols().symbols[target];
+                    if let Some(group) = wanted.get(&member.simple_name) {
+                        if group.ids.contains(&target) {
+                            owners.push(source);
+                        } else {
+                            candidates.push(link);
+                        }
+                    }
+                    continue;
+                }
+                RelationEdgeKindV1::Implements | RelationEdgeKindV1::Extends => bases.push(link),
+                RelationEdgeKindV1::Annotates => continue,
+                _ => {}
             }
             // An answer shows only relations from code it can show.
             if let Some(file) = index.file_of(source) {
                 relations
                     .entry((file, edge.evidence_span.end_byte))
                     .or_default()
-                    .push((edge, target));
+                    .push(edge);
             }
         }
         let files = index
@@ -321,7 +339,14 @@ impl<'a> Accountant<'a> {
             }
         }
         Ok(Self {
-            inherited: inherited(index, &wanted),
+            inherited: blood::OrdinalSet::inherited(
+                index.sealed.symbols().symbols.len(),
+                &owners,
+                &bases,
+                &candidates,
+                control,
+            )?,
+            index,
             calls_only: !matches!(query.operation, Operation::References | Operation::Impact),
             wanted,
             relations,
@@ -450,12 +475,16 @@ impl<'a> Accountant<'a> {
             .get(&(file, site.span.end as u64))
             .into_iter()
             .flatten()
-            .filter(|(edge, _)| edge.evidence_span.start_byte <= start)
-            .any(|(edge, target)| {
+            .filter(|edge| edge.evidence_span.start_byte <= start)
+            .any(|edge| {
                 // Whoever gets a function as a value can call it.
-                !wanted.ids.contains(target) && !self.inherited.contains(target)
-                    || wanted.ids.contains(target)
-                        && (!self.calls_only || edge.kind == RelationEdgeKindV1::Calls)
+                self.index
+                    .ordinal(&edge.to_occurrence)
+                    .is_some_and(|target| {
+                        !wanted.ids.contains(&target) && !self.inherited.contains(target)
+                            || wanted.ids.contains(&target)
+                                && (!self.calls_only || edge.kind == RelationEdgeKindV1::Calls)
+                    })
             })
     }
 
@@ -487,43 +516,6 @@ impl<'a> Accountant<'a> {
         // file does.
         self.calls_only || !wanted.homes.contains(&file)
     }
-}
-
-fn inherited(index: &GenerationIndex, wanted: &BTreeMap<String, Wanted>) -> HashSet<usize> {
-    let ends = |kinds: &'static [RelationEdgeKindV1]| {
-        index
-            .relations()
-            .filter(|(edge, _, _)| kinds.contains(&edge.kind))
-            .map(|(_, source, target)| (source, target))
-            .collect::<Vec<_>>()
-    };
-    let contains = ends(&[RelationEdgeKindV1::Contains]);
-    let above = ends(&[RelationEdgeKindV1::Implements, RelationEdgeKindV1::Extends]);
-    let followed = |id: &usize| wanted.values().any(|wanted| wanted.ids.contains(id));
-    let mut types = contains
-        .iter()
-        .filter(|(_, member)| followed(member))
-        .map(|(owner, _)| *owner)
-        .collect::<Vec<_>>();
-    let mut at = 0;
-    while let Some(&below) = types.get(at) {
-        at += 1;
-        for (_, base) in above.iter().filter(|(from, _)| *from == below) {
-            if !types.contains(base) {
-                types.push(*base);
-            }
-        }
-    }
-    let symbols = &index.sealed.symbols().symbols;
-    contains
-        .into_iter()
-        .filter(|(owner, member)| {
-            !followed(member)
-                && types.contains(owner)
-                && wanted.contains_key(&symbols[*member].simple_name)
-        })
-        .map(|(_, member)| member)
-        .collect()
 }
 
 /// The file declares the name at its top level and takes it from nowhere else.

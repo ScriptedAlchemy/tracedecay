@@ -1,0 +1,56 @@
+namespace engine
+
+@repr(C) @derive(Copy)
+pub struct TypeLink {
+    owner: u64
+    target: u64
+}
+
+// A call through a base declaration may dispatch to a followed override.
+// Owners seed the same cycle-safe walk used for ordinary project queries.
+priv fn inherited_members(owners: [u64], bases: [TypeLink], candidates: [TypeLink],
+                          check: () -> u32) -> Option<Vec<u64>> {
+    let result = Vec.new<u64>()
+    if owners.len() == 0 || candidates.len() == 0 { return .Some(move result) }
+    let .Some(rows) = build_rows(bases.len(), { mut out =>
+        for i in 0..bases.len() { out[i] = bases[i].owner }
+        1
+    }, check) else { return .None }
+    let seen = Map.new<u64, Discovery>()
+    let status = traverse(owners, std.u32.MAX, std.u64.MAX, std.u64.MAX, rows.base, rows.offsets,
+        { _, _ => 1 },
+        { position, mut edge =>
+            let id = rows.ids[position]
+            edge[0] = bases[id].target
+            edge[1] = id
+            3
+        }, check, mut seen)
+    if status != 1 { return .None }
+    for i in 0..candidates.len() {
+        if i % 1024 == 0 && check() == 0 { return .None }
+        if seen.contains(candidates[i].owner) { result.push(candidates[i].target) }
+    }
+    .Some(move result)
+}
+
+@export("td_inherited")
+pub fn inherited(symbols: u64, owners: [u64], bases: [TypeLink], candidates: [TypeLink],
+                 context: u64, check: u64, mut result: [u64]) -> u32 {
+    if result.len() != 2 || symbols > std.u32.MAX.to_u64() { return 0 }
+    for link in bases {
+        if link.owner >= symbols || link.target >= symbols { return 2 }
+    }
+    provide { std.Unsafe } {
+        provide { Graph, OrdinalMemory } {
+            let .Some(ids) = inherited_members(owners, bases, candidates,
+                { => Graph.check(check, context) }) else { return 0 }
+            let bits = ordinals(symbols, ids) catch {
+                OrdinalError.InvalidOrdinal => return 2,
+                OrdinalError.Allocation => return 3,
+            }
+            result[0] = bits.raw()
+            result[1] = word_count(symbols)
+            1
+        }
+    }
+}

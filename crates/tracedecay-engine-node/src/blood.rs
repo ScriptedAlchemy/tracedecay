@@ -267,7 +267,32 @@ pub(crate) struct OrdinalSet {
     words: usize,
 }
 
+#[repr(C)]
+pub(crate) struct TypeLink {
+    pub owner: usize,
+    pub target: usize,
+}
+
+pub(crate) unsafe extern "C" fn check_control(context: u64) -> u32 {
+    // SAFETY: the synchronous join borrows control until it returns.
+    let control = unsafe { &*(context as *const Control) };
+    u32::from(control.checkpoint().is_ok())
+}
+
 unsafe extern "C" {
+    fn td_inherited(
+        symbols: usize,
+        owners: *const usize,
+        owners_len: usize,
+        bases: *const TypeLink,
+        bases_len: usize,
+        candidates: *const TypeLink,
+        candidates_len: usize,
+        context: u64,
+        check: u64,
+        result: *mut usize,
+        result_len: usize,
+    ) -> u32;
     fn td_ordinals(
         symbols: usize,
         ids: *const usize,
@@ -282,7 +307,7 @@ impl OrdinalSet {
     pub(crate) fn new(symbols: usize, ids: &[usize]) -> Result<Self> {
         let mut result = [0; 2];
         // SAFETY: both disjoint slices live until the export returns.
-        match checked(unsafe {
+        let status = checked(unsafe {
             td_ordinals(
                 symbols,
                 ids.as_ptr(),
@@ -290,7 +315,42 @@ impl OrdinalSet {
                 result.as_mut_ptr(),
                 result.len(),
             )
-        })? {
+        })?;
+        Self::from_result(symbols, status, result)
+    }
+
+    pub(crate) fn inherited(
+        symbols: usize,
+        owners: &[usize],
+        bases: &[TypeLink],
+        candidates: &[TypeLink],
+        control: &Control,
+    ) -> Result<Self> {
+        let mut result = [0; 2];
+        // SAFETY: the synchronous walk borrows all three inputs and the control.
+        let status = checked(unsafe {
+            td_inherited(
+                symbols,
+                owners.as_ptr(),
+                owners.len(),
+                bases.as_ptr(),
+                bases.len(),
+                candidates.as_ptr(),
+                candidates.len(),
+                control as *const Control as u64,
+                check_control as *const () as u64,
+                result.as_mut_ptr(),
+                result.len(),
+            )
+        })?;
+        if status == 0 {
+            control.checkpoint()?;
+        }
+        Self::from_result(symbols, status, result)
+    }
+
+    fn from_result(symbols: usize, status: u32, result: [usize; 2]) -> Result<Self> {
+        match status {
             1 if result[0] != 0 && result[1] == symbols.div_ceil(64).max(1) => Ok(Self {
                 address: result[0],
                 words: result[1],

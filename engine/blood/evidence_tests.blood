@@ -66,3 +66,19 @@ test "interruption rejects an incomplete join" {
     }
     assert stopped == 2
 }
+
+test "diamond inheritance joins once, stops at cycles and excludes unrelated owners" {
+    let bases = [
+        TypeLink { owner: 1, target: 2 }, TypeLink { owner: 1, target: 3 },
+        TypeLink { owner: 2, target: 4 }, TypeLink { owner: 3, target: 4 },
+        TypeLink { owner: 4, target: 1 }
+    ]
+    let candidates = [TypeLink { owner: 4, target: 5 }, TypeLink { owner: 6, target: 7 }]
+    let .Some(ids) = inherited_members([1, 1], bases, candidates, { => 1u32 }) else {
+        assert false
+        return
+    }
+    assert ids.len() == 1 && ids[0] == 5
+    let stopped = inherited_members([1], bases, candidates, { => 0u32 })
+    assert stopped.is_none()
+}
