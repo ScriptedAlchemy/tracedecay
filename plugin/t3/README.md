@@ -128,7 +128,7 @@ T3 also limits what a native release could offer today. Its pages open only from
 
 The hosted plugin installs no provider hooks. See [hosted evidence and standalone hooks](HOSTED-EVIDENCE.md) for the source of each observation and the workflows that still need a standalone client. T3 records runs, messages, file changes, tool activity and pending requests. The TraceDecay worker uses the host's project change feed to refresh its view. A change can cover several events, so consumers must reread the current records.
 
-When a provider reports compaction, the Agents panel shows the last status and time T3 recorded for this thread. The worker queries `FeatureEvidence` for `kind: 'turn-item'` with `turnItemFilter: 'compactions'` at the same revision as the thread. It uses the status and timestamp without loading the provider's summary. A provider can report completion without a start, or no compaction at all. A truncated page, conflicting latest statuses or missing metadata leave the indicator blank. Compaction alone never triggers a model call, session replacement or memory write.
+When a provider reports compaction, the Agents panel shows the last status and time T3 recorded for the owning thread. The worker uses the host's bounded `readLatestCompaction` at the thread's revision without loading the provider's summary. Conflicting latest statuses or unavailable evidence leave the indicator blank and report a coverage gap. The provider stays unconfirmed when T3 cannot identify the originating provider instance. Compaction alone never triggers a model call, session replacement or memory write.
 
 ## Inspect a worktree and save a decision
 
