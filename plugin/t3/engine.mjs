@@ -42,7 +42,7 @@ import { readSourceRange } from './src/core/sourceRange.ts';
 import { maxSourceBytes } from './src/core/path.ts';
 import { checkoutIndex, checkoutMark, checkoutMembers, dropMemberFiles, insideMember, folderCensus, maxFolderFiles, maxMembers, ownSample, submoduleCheckout, localExclusions } from './src/core/memberCheckouts.mjs';
 import { surveyCursor } from './src/core/surveyCursor.mjs';
-import { maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, StandaloneSurvey, Survey,
+import { FileCheckpointInput, maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, StandaloneSurvey, Survey,
   submoduleSteps, workerGraphInput, workerMapSelection, workerMemberInput, workerMembersInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
 import { verifyEngineAddon } from './src/core/verifyEngineAddon.mjs';
 import { isQueryFailure, queryFailure } from './src/core/queryFailure.ts';
@@ -114,6 +114,7 @@ const validHostedCodeResult = validates(HostedEngineCodeResult);
 const validCitedPaths = validates(CitedPaths);
 const validGraph = validates(RepositoryGraph);
 const validPlaces = validates(Places);
+const validCheckpointInput = validates(FileCheckpointInput);
 const validSurvey = validates(Survey);
 const validStandaloneSurvey = validates(StandaloneSurvey);
 const validSearchHit = Schema.is(PlaceSearchHit);
@@ -1013,7 +1014,15 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     if (isQueryFailure(result)) return graph ? unavailableGraph(graph, result) : result;
     if (graph) return validGraph(result) ? result : unavailableGraph(graph, internalFailure('graph', 'invalid-result'));
     if (input?.worldPlaces !== undefined && result?.state === 'stale') return staleRead;
-    if (input?.worldPlaces !== undefined) return validPlaces(result) ? result : internalFailure('places', 'invalid-result');
+    if (input?.worldPlaces !== undefined) {
+      if (result?.checkpointInput !== undefined) {
+        const { checkpointInput, ...place } = result;
+        if (!input.worldPlaces.checkpointEvidence || !validCheckpointInput({ checkpointInput }) || !validPlaces(place))
+          return internalFailure('places', 'invalid-result');
+        return result;
+      }
+      return validPlaces(result) ? result : internalFailure('places', 'invalid-result');
+    }
     if (input?.projectCode !== undefined) return validCodeResult(result) ? result : internalFailure('code', 'invalid-result');
     if (input?.survey !== undefined) {
       if (input.survey?.standalone && result === staleRead) return result;

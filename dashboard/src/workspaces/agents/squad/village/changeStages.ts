@@ -180,7 +180,7 @@ export function changeStages(evidence: StageEvidence): readonly Stage[] {
   } else {
     applied.push(!after ? 'The working tree no longer has this file.'
       : after.blob ? `The working file is blob ${shortId(after.blob)}.` : 'The working file was read, but not its lines.');
-    if (checkpoint && after) applied.push(`T3 checkpoint ${shortId(checkpoint.commit)} saved the same bytes.`);
+    if (checkpoint && after) applied.push('A T3 checkpoint saved these bytes.');
     if (edits?.digest && edits.digest === after?.digest) {
       const known = edited.filter(({ file }) => edits.edits.has(file.id));
       const standing = known.filter(({ file }) => edits.edits.get(file.id) === 'matched');

@@ -248,7 +248,7 @@ export const Members = Schema.Struct({
   })).check(Schema.isMaxLength(128)),
 }).check(queryResultSize);
 export const workerGraphInput = Schema.fieldsAssign(environment)(graphInput);
-export const workerPlacesInput = placesInputFor(environment);
+export const workerPlacesInput = placesInputFor({ ...environment, checkpointEvidence: Schema.optionalKey(Schema.Literal(true)) });
 
 export const PlaceSearchHit = Schema.Struct({
   path: codePath, digest: checkoutId, id: identifier, owner: Schema.String.check(Schema.isMaxLength(2048)),
@@ -259,6 +259,10 @@ export const PlaceSearchHit = Schema.Struct({
 const changeSide = Schema.NullOr(Schema.Struct({
   path: codePath, blob: Schema.NullOr(objectId), size: nonnegative, digest: Schema.optionalKey(checkoutId),
 }));
+const checkpoint = Schema.NullOr(Schema.Struct({ observationId: checkoutId, capturedAt: Schema.String }));
+export const FileCheckpointInput = Schema.Struct({
+  checkpointInput: Schema.Struct({ checkoutDigest: checkoutId, blobOid: objectId }),
+});
 const changedLine = Schema.Struct({
   hunk: nonnegative, kind: Schema.Literals([' ', '+', '-']), text: Schema.String,
   old: Schema.optionalKey(sourceLine), new: Schema.optionalKey(sourceLine), cut: Schema.optionalKey(Schema.Literal(true)),
@@ -276,7 +280,7 @@ export const FileChange = Schema.Struct({
   committed: Schema.Boolean,
   base: Schema.NullOr(Schema.Struct({ name: Schema.String, commit: objectId, remote: Schema.Boolean,
     standing: Schema.NullOr(Schema.Literals(['landed', 'already', 'undone', 'replaced', 'changed', 'absent'])) })),
-  checkpoint: Schema.NullOr(Schema.Struct({ commit: objectId, at: Schema.Int })),
+  checkpoint,
   shape: Schema.Literals(['text', 'binary', 'large', 'filtered', 'special']),
   added: Schema.NullOr(nonnegative), removed: Schema.NullOr(nonnegative), endings: Schema.Boolean,
   rows: Schema.Array(changedLine), total: nonnegative, hunks: nonnegative, offset: nonnegative, next: Schema.NullOr(nonnegative),
@@ -297,7 +301,7 @@ export const Places = Schema.Union([
   FileChange, FileReach,
   Schema.Struct({ ...address, state: Schema.Literal('proposal'), path: codePath, proposal: objectId,
     touches: Schema.NullOr(Schema.Boolean) }),
-  Schema.Struct({ ...address, state: Schema.Literal('unchanged'), path: codePath, revision: checkoutId }),
+  Schema.Struct({ ...address, state: Schema.Literal('unchanged'), path: codePath, revision: checkoutId, checkpoint }),
   Schema.Struct({ state: Schema.Literal('stale'), ...failureDetails }),
   Schema.Struct({ state: Schema.Literal('unavailable'), ...failureDetails }),
   Schema.Struct({ ...sourceSpan, state: Schema.Literal('source'), text: Schema.String, truncated: Schema.Boolean,
