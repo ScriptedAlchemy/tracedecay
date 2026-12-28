@@ -363,14 +363,14 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
             self.snapshot(allow_secrets=True)
         self.assertIn("ordinary.txt", warning.getvalue())
 
-    def test_macbook_name_changes_require_the_isolated_worker(self):
+    def test_macbook_requires_the_isolated_worker(self):
         with patch.object(worker.platform, "node") as node, \
                 patch.object(worker.pwd, "getpwuid") as account, \
                 patch.object(worker.os.path, "isfile", return_value=True) as installed:
             account.return_value.pw_name = worker.JOB_ACCOUNT
-            for name in ("Zacks-M1-Pro", "Zacks-M1-Pro-4", "Zacks-M1-Pro-5"):
-                node.return_value = name + ".local"
-                self.assertEqual(worker.worker_host("darwin"), name.lower())
+            for name in ("MacBook-pro", "MacBook-pro.local"):
+                node.return_value = name
+                self.assertEqual(worker.worker_host("darwin"), "macbook-pro")
             installed.return_value = False
             with self.assertRaises(worker.WorkerError):
                 worker.worker_host("darwin")
@@ -381,7 +381,7 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
             node.return_value = "K3XJYYYX7H.local"
             self.assertEqual(worker.worker_host("darwin"), worker.NO_BROWSER)
             account.return_value.pw_name = worker.JOB_ACCOUNT
-            node.return_value = "Zacks-M1-Pro-other.local"
+            node.return_value = "MacBook-pro-2.local"
             with self.assertRaises(worker.WorkerError):
                 worker.worker_host("darwin")
 

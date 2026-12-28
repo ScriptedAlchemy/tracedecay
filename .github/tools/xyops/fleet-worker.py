@@ -301,8 +301,9 @@ def run_as_job_account():
     """Run this script in the job account. That job stops when its input closes, even if we are killed."""
     job = {"script": Path(__file__).read_text(),
            "env": {name: os.environ[name] for name in ("data_fleet", "JOB_BASE_URL")}}
+    # The job account cannot traverse the worker’s private working directory.
     with subprocess.Popen(["sudo", "-n", "-H", "-u", JOB_ACCOUNT, SWITCH_ACCOUNT],
-                          stdin=subprocess.PIPE) as process:
+                          cwd="/", stdin=subprocess.PIPE) as process:
         process.stdin.write(json.dumps(job).encode() + b"\n")
         process.stdin.flush()
         return process.wait()
@@ -321,9 +322,8 @@ def worker_host(system):
     host = platform.node().lower().split(".", 1)[0]
     if system == "linux" or (system == "darwin" and host == NO_BROWSER):
         return host
-    # Bonjour renumbers the MacBook when its local name collides. Never
-    # fall back to the operator account if its launcher is missing.
-    if (system == "darwin" and re.fullmatch(r"zacks-m1-pro(?:-[0-9]+)?", host)
+    # Refuse to run on the MacBook as its operator if the launcher is missing.
+    if (system == "darwin" and host == "macbook-pro"
             and pwd.getpwuid(os.geteuid()).pw_name == JOB_ACCOUNT
             and os.path.isfile(SWITCH_ACCOUNT)):
         return host

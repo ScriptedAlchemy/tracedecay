@@ -105,9 +105,10 @@ its captures and report to the job.
 
 The conductor chooses an eligible server using `monitor:cpu_usage`. Keep
 the existing targets for each event. Only ubuntu-main runs Linux CI.
-Set Max Jobs on that server to 16 weighted slots. Give Linux CI events
+Set Max Jobs on that server to 22 weighted slots. Give Linux CI events
 independent queues with Max Jobs 16, Max Queue 50 and six hours of queue
-wait. Keep each job's execution timeout. Leave the shared capacity key
+wait. That leaves room for a six-slot server suite even when 16 one-slot
+jobs from a single event are running. Keep each job's execution timeout. Leave the shared capacity key
 empty so a large build cannot block an unrelated job that fits.
 
 Create a Linux monitor plugin named `ci_headroom` using `/bin/sh`, text
@@ -227,8 +228,9 @@ ignored ones such as `node_modules`. If a reused workspace may be the problem, u
 drops more if less than 20 GiB of disk space is free.
 
 **Accounts.** The MacBook Pro requires the root-owned launcher
-`/usr/local/libexec/xyops-mac-fleet` and runs jobs as `xyops-ci`. A numeric
-Bonjour suffix can change without affecting that check. K3XJYYYX7H runs
+`/usr/local/libexec/xyops-mac-fleet` and runs jobs as `xyops-ci`. Set its system
+hostname to `MacBook-pro` so a Bonjour conflict cannot change the name used
+by the worker. K3XJYYYX7H runs
 local work as its owner unless the launcher is installed there too.
 
 To install it on a Mac that has the `xyops-ci` account, copy
