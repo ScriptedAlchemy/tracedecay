@@ -4,7 +4,7 @@
 //! module, so they agree on which evidence is verified and in what order it
 //! is visited.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
 
@@ -34,6 +34,7 @@ unsafe extern "C" {
         inspect: u64,
         check: u64,
         emit: u64,
+        path: u64,
     ) -> u32;
 }
 
@@ -161,19 +162,20 @@ impl Direction {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Routes<'a> {
+    None,
+    To(Node),
+    Tests(&'a HashSet<usize>),
+}
+
 pub(crate) struct Walk {
     /// Every visited node in discovery order, starting with the seeds.
-    pub visited: Vec<Node>,
+    pub visited: Vec<(Node, u32)>,
     /// Every followed edge, including edges back into visited nodes.
     pub edges: Vec<usize>,
     pub truncated: bool,
-    via: HashMap<Node, Option<usize>>,
-}
-
-impl Walk {
-    pub(crate) fn reached(&self, node: Node) -> bool {
-        self.via.contains_key(&node)
-    }
+    pub routes: Vec<(Node, Vec<usize>)>,
 }
 
 impl<'a> Graph<'a> {
@@ -263,18 +265,6 @@ impl<'a> Graph<'a> {
             _ => Err(native_error("Blood graph query failed")),
         }
     }
-
-    /// The edges from a seed to `node`, nearest the seed first.
-    pub(crate) fn route(&self, walk: &Walk, node: Node) -> Vec<usize> {
-        let mut route = Vec::new();
-        let mut cursor = node;
-        while let Some(&Some(id)) = walk.via.get(&cursor) {
-            route.push(id);
-            cursor = self.direction.near(self.edges[id]);
-        }
-        route.reverse();
-        route
-    }
 }
 
 impl Rows<'_, '_> {
@@ -296,7 +286,7 @@ impl Rows<'_, '_> {
         follow: Follow,
         depth: u32,
         budget: usize,
-        stop: Option<Node>,
+        routes: Routes<'_>,
         control: &Control,
     ) -> Result<Walk> {
         let seeds = seeds.into_iter().map(Node::key).collect::<Vec<_>>();
@@ -311,11 +301,12 @@ impl Rows<'_, '_> {
                 error: None,
             },
             follow,
+            routes,
             walk: Walk {
                 visited: Vec::new(),
                 edges: Vec::new(),
                 truncated: false,
-                via: HashMap::new(),
+                routes: Vec::new(),
             },
         };
         // SAFETY: Blood borrows the offsets and calls synchronously. Only
@@ -326,7 +317,10 @@ impl Rows<'_, '_> {
                 seeds.len(),
                 depth,
                 budget as u64,
-                stop.map_or(u64::MAX, Node::key),
+                match routes {
+                    Routes::To(node) => node.key(),
+                    _ => u64::MAX,
+                },
                 self.base,
                 self.offsets.as_ptr(),
                 self.offsets.len(),
@@ -335,6 +329,7 @@ impl Rows<'_, '_> {
                 inspect as *const () as u64,
                 check_walk as *const () as u64,
                 visit as *const () as u64,
+                path as *const () as u64,
             )
         })?;
         if let Some(error) = cursor.checkpoint.error {
@@ -417,6 +412,7 @@ struct Cursor<'g, 'a> {
     ids: &'g mut [usize],
     checkpoint: Checkpoint<'g>,
     follow: Relations,
+    routes: Routes<'g>,
     walk: Walk,
 }
 
@@ -529,14 +525,36 @@ unsafe extern "C" fn inspect(context: u64, position: u64, out: *mut u64, len: us
     3
 }
 
-unsafe extern "C" fn visit(context: u64, key: u64, via: u64) -> u32 {
+unsafe extern "C" fn visit(context: u64, key: u64, hops: u32) -> u32 {
     // SAFETY: td_walk invokes this callback only on its caller's stack.
     let cursor = unsafe { &mut *(context as *mut Cursor<'_, '_>) };
     let node = Node::from_key(key);
-    cursor.walk.visited.push(node);
-    cursor
-        .walk
-        .via
-        .insert(node, (via != u64::MAX).then_some(via as usize));
+    cursor.walk.visited.push((node, hops));
+    let wanted = match cursor.routes {
+        Routes::None => false,
+        Routes::To(stop) => stop == node,
+        Routes::Tests(tests) => {
+            hops != 0 && matches!(node, Node::Symbol(id) if tests.contains(&id))
+        }
+    };
+    if wanted { 2 } else { 1 }
+}
+
+unsafe extern "C" fn path(context: u64, key: u64, ids: *const usize, len: usize) -> u32 {
+    // SAFETY: Blood lends one complete route during this synchronous callback.
+    let cursor = unsafe { &mut *(context as *mut Cursor<'_, '_>) };
+    let route = if len == 0 {
+        Vec::new()
+    } else {
+        if ids.is_null() {
+            return 0;
+        }
+        // SAFETY: Blood initialized all len words before delivery.
+        unsafe { slice::from_raw_parts(ids, len) }.to_vec()
+    };
+    if route.iter().any(|&id| id >= cursor.edges.len()) {
+        return 0;
+    }
+    cursor.walk.routes.push((Node::from_key(key), route));
     1
 }

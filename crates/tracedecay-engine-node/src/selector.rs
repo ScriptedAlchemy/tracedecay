@@ -16,7 +16,7 @@ use tracedecay_domain::{
 
 use crate::capture::PreparedFile;
 use crate::facts::{self, File, Reference, Relation, Symbol};
-use crate::traversal::{Direction, Edge, Evidence, Follow, Graph, Node, Rows};
+use crate::traversal::{Direction, Edge, Evidence, Follow, Graph, Node, Routes, Rows};
 use crate::{Control, native_error};
 
 const VISIT_LIMIT: usize = 2000;
@@ -596,12 +596,12 @@ impl GenerationIndex {
                 follow,
                 query.depth,
                 VISIT_LIMIT,
-                None,
+                Routes::None,
                 control,
             )
         })?;
         let mut rows = Vec::with_capacity(walk.visited.len());
-        for &node in &walk.visited {
+        for &(node, hop) in &walk.visited {
             control.checkpoint()?;
             let Node::Symbol(id) = node else { continue };
             let Some((path, _)) = self.location(id) else {
@@ -616,7 +616,7 @@ impl GenerationIndex {
                     qualified_name: row.qualified_name.clone(),
                     kind: row.kind.clone(),
                     visibility: row.visibility.clone(),
-                    hop: u32::try_from(graph.route(&walk, node).len()).map_err(native_error)?,
+                    hop,
                 },
             ));
         }
@@ -967,7 +967,7 @@ impl<'a> Render<'a> {
                     follow,
                     depth,
                     VISIT_LIMIT,
-                    None,
+                    Routes::None,
                     self.control,
                 )?;
                 let contained = operation == Operation::References
@@ -1090,7 +1090,7 @@ impl<'a> Render<'a> {
             Follow::Calls,
             self.query.depth,
             VISIT_LIMIT,
-            None,
+            Routes::Tests(tests),
             self.control,
         )?;
         self.result.truncated |= walk.truncated;
@@ -1113,12 +1113,9 @@ impl<'a> Render<'a> {
                 }
             }
         }
-        for &node in &walk.visited[1..] {
-            if !matches!(node, Node::Symbol(id) if tests.contains(&id)) {
-                continue;
-            }
+        for (node, route) in walk.routes {
             let mut complete = true;
-            for edge in graph.route(&walk, node) {
+            for edge in route {
                 complete = self.connect(graph, edge)?;
                 if !complete {
                     break;
@@ -1211,19 +1208,19 @@ impl<'a> Render<'a> {
                     Follow::Calls,
                     self.query.depth,
                     VISIT_LIMIT,
-                    Some(stop),
+                    Routes::To(stop),
                     self.control,
                 )
             })?;
             search.visited_symbols = u32::try_from(walk.visited.len()).map_err(native_error)?;
             search.walk_truncated = walk.truncated;
             self.result.truncated |= walk.truncated;
-            if walk.reached(stop) {
+            if let Some((_, route)) = walk.routes.into_iter().next() {
                 // Never split a route to fit the requested bounds.
                 if !self.add(seed)? {
                     return Ok(false);
                 }
-                for edge in graph.route(&walk, stop) {
+                for edge in route {
                     if !self.connect(&graph, edge)? {
                         return Ok(false);
                     }

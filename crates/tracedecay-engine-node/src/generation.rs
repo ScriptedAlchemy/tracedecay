@@ -24,7 +24,7 @@ use crate::accounts::{Account, account};
 use crate::capture::{Capture, PreparedFile, SourceFile, capture};
 use crate::facts::{self, Facts, Syntax};
 use crate::selector::{GenerationIndex, Query, Reached, Selection, Summary};
-use crate::traversal::{Direction, Follow, Graph, Node};
+use crate::traversal::{Direction, Follow, Graph, Node, Routes};
 use crate::{Control, Scope, blood, native_error, production_error};
 
 const RESULT_LIMIT: usize = 256;
@@ -599,7 +599,7 @@ impl Generation {
                 Follow::Calls,
                 u32::MAX,
                 usize::MAX,
-                None,
+                Routes::None,
                 control,
             )?;
             for &target in &targets {
@@ -611,7 +611,7 @@ impl Generation {
         })?;
         result.callers = entries(callers);
         let mut tests = BTreeSet::new();
-        for &node in &walk.visited {
+        for &(node, _) in &walk.visited {
             if matches!(node, Node::Symbol(ordinal) if known.contains(&ordinal)) {
                 keep(&mut tests, related(node)?);
             }

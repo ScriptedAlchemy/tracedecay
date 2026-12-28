@@ -63,7 +63,7 @@ priv fn correct(state: u64) -> bool {
         1
     }, { => 1 }) else { return false }
     for depth in 0..4 {
-        let seen = Map.new<u64, u64>()
+        let seen = Map.new<u64, Discovery>()
         let status = traverse(seeds, depth.to_u32(), 3, std.u64.MAX, rows.base, rows.offsets,
             { _, _ => 1 },
             { position, mut edge =>
@@ -76,7 +76,20 @@ priv fn correct(state: u64) -> bool {
         for i in 0..3 {
             let actual = match seen.lookup(i) {
                 .None => 0u32,
-                .Some(id) => if id == std.u64.MAX { 1 } else { evidence[id].to_u32() + 2 },
+                .Some(step) => {
+                    let ids = Vec.filled(step.hops.to_u64(), 0u64)
+                    if !route(seen, i, mut ids) { return false }
+                    let cursor = i
+                    let left = ids.len()
+                    while left > 0 {
+                        left -= 1
+                        let link = evidence[ids[left]]
+                        if link % 3 != cursor || predecessor(state, cursor, depth) != link.to_u32() + 2 { return false }
+                        cursor = link / 3
+                    }
+                    if !present(state, 9 + cursor) { return false }
+                    if step.hops == 0 { 1u32 } else { evidence[step.edge].to_u32() + 2 }
+                },
             }
             if actual != predecessor(state, i, depth) { return false }
         }
@@ -102,7 +115,7 @@ test "construction preserves evidence order within interleaved rows" {
 
 test "discovery skips excluded evidence, stops at a target, and enforces the budget" {
     for limit in 1..4 {
-        let seen = Map.new<u64, u64>()
+        let seen = Map.new<u64, Discovery>()
         let status = traverse([0, 0], 2, limit, 1, 0, [0, 3],
             { _, _ => 1 },
             { position, mut edge =>
@@ -115,13 +128,17 @@ test "discovery skips excluded evidence, stops at a target, and enforces the bud
         if limit == 1 {
             assert status == 2 && seen.len() == 1
         } else {
-            assert status == 1 && seen.len() == 2 && seen.lookup(1) is .Some(9)
+            let .Some(step) = seen.lookup(1) else {
+                assert false
+                return
+            }
+            assert status == 1 && seen.len() == 2 && step.edge == 9
         }
     }
 }
 
 test "an interrupted row cannot report a completed traversal" {
-    let seen = Map.new<u64, u64>()
+    let seen = Map.new<u64, Discovery>()
     assert traverse([0], 1, 3, 2, 0, [0, 1], { _, _ => 1 },
         { _, mut _edge => 0 }, { => 1 }, mut seen) == 0
 }

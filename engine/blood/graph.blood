@@ -6,7 +6,8 @@ extern service Graph {
     @indirect priv fn check(callback: u64, context: u64) -> u32;
     @indirect priv fn order(callback: u64, context: u64, start: u64, end: u64) -> u32;
     @indirect priv fn edge(callback: u64, context: u64, position: u64, mut evidence: [u64]) -> u32;
-    @indirect priv fn visit(callback: u64, context: u64, node: u64, via: u64) -> u32;
+    @indirect priv fn visit(callback: u64, context: u64, node: u64, hops: u32) -> u32;
+    @indirect priv fn route(callback: u64, context: u64, node: u64, ids: [u64]) -> u32;
 }
 
 // Each key's position is its evidence ID. Scatter backwards to preserve
@@ -82,21 +83,43 @@ pub fn graph_query(count: u64, context: u64, supply: u64, check: u64, query: u64
     }
 }
 
+@derive(Copy)
+priv struct Discovery {
+    parent: u64
+    edge: u64
+    hops: u32
+}
+
+// Fill from the target backwards. Each parent must be exactly one layer
+// earlier, so a corrupt chain cannot loop or emit a partial path.
+priv fn route(seen: Map<u64, Discovery>, target: u64, mut ids: [u64]) -> bool {
+    let node = target
+    let remaining = ids.len()
+    loop {
+        let .Some(step) = seen.lookup(node) else { return false }
+        if step.hops.to_u64() != remaining { return false }
+        if remaining == 0 { return true }
+        remaining -= 1
+        ids[remaining] = step.edge
+        node = step.parent
+    }
+}
+
 priv fn traverse(seeds: [u64], depth: u32, budget: u64, stop: u64,
                  base: u64, offsets: [u64], order: (u64, u64) -> u32,
                  edge: (u64, mut [u64]) -> u32, check: () -> u32,
-                 mut seen: Map<u64, u64>) -> u32
+                 mut seen: Map<u64, Discovery>) -> u32
 requires seen.len() == 0
 ensures { r => r <= 2 }
 {
     // Map insertion order doubles as the breadth-first queue.
     for seed in seeds {
-        if !seen.contains(seed) { seen.insert(seed, std.u64.MAX) }
+        if !seen.contains(seed) { seen.insert(seed, Discovery { parent: seed, edge: std.u64.MAX, hops: 0 }) }
     }
     if seen.contains(stop) { return 1 }
     let evidence = [0u64; 2]
     let start: u64 = 0
-    for _ in 0..depth.to_u64() {
+    for layer in 0..depth.to_u64() {
         let end = seen.len()
         if start == end { break }
         for i in start..end {
@@ -116,7 +139,7 @@ ensures { r => r <= 2 }
                 let node = evidence[0]
                 if seen.contains(node) { continue }
                 if seen.len() >= budget { return 2 }
-                seen.insert(node, evidence[1])
+                seen.insert(node, Discovery { parent: near, edge: evidence[1], hops: layer.to_u32() + 1 })
                 if node == stop { return 1 }
             }
             if first != last && check() == 0 { return 0 }
@@ -129,18 +152,26 @@ ensures { r => r <= 2 }
 @export("td_walk")
 pub fn walk(seeds: [u64], depth: u32, budget: u64, stop: u64,
             base: u64, offsets: [u64], context: u64, prepare: u64, inspect: u64,
-            check: u64, emit: u64) -> u32 {
+            check: u64, emit: u64, path: u64) -> u32 {
     provide { std.Unsafe } {
         provide { Graph } {
-            let seen = Map.new<u64, u64>()
+            let seen = Map.new<u64, Discovery>()
             let state = traverse(seeds, depth, budget, stop, base, offsets,
                 { start, end => Graph.order(prepare, context, start, end) },
                 { position, mut evidence => Graph.edge(inspect, context, position, mut evidence) },
                 { => Graph.check(check, context) }, mut seen)
             if state == 0 { return 0 }
+            let count = 0u64
             for node in seen.keys_view() {
-                let .Some(via) = seen.lookup(node) else { return 0 }
-                if Graph.visit(emit, context, node, via) == 0 { return 0 }
+                if count % 256 == 0 && Graph.check(check, context) == 0 { return 0 }
+                count += 1
+                let .Some(step) = seen.lookup(node) else { return 0 }
+                let request = Graph.visit(emit, context, node, step.hops)
+                if request == 1 { continue }
+                if request != 2 { return 0 }
+                let ids = Vec.filled(step.hops.to_u64(), 0u64)
+                if !route(seen, node, mut ids) { return 0 }
+                if Graph.route(path, context, node, ids) != 1 { return 0 }
             }
             state
         }

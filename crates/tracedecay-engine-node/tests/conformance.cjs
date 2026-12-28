@@ -463,6 +463,10 @@ test('one native walk serves impact and every graph selection with verified call
   const route = await select('path', 'calls_outer', { to: { path, name: 'inner' } }, 8);
   assert.equal(route.pathSearch.found, true);
   assert.deepEqual(route.names, ['calls_outer', 'outer', 'inner']);
+  const same = await select('path', 'inner', { to: { path, name: 'inner' } });
+  assert.deepEqual([same.pathSearch.found, same.names], [true, ['inner']]);
+  const unreachable = await select('path', 'inner', { to: { path, name: 'outer' } });
+  assert.deepEqual([unreachable.pathSearch.found, unreachable.names], [false, []]);
   const affected = await select('affected', undefined, { ranges: [{ start: 2, end: 2 }] });
   assert.deepEqual(affected.symbolGroups.map(group => group.callers.map(id => byId.get(id))), [['outer']]);
   // Overlapping walks share ordered adjacency, but each has its own seed and predecessor map.

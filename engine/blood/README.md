@@ -52,8 +52,10 @@ atomic, and the collections inside each extraction payload.
   in Blood for the duration of a query. The key scratch buffer is released
   before traversal. Grouped walks share the rows and each gets a fresh
   breadth-first queue. Rust borrows the rows for source ordering and direct
-  reads, and supplies typed evidence for each edge. The result keeps every
-  followed edge and the first predecessor.
+  reads, and supplies typed evidence for each edge. Blood keeps the first
+  predecessor and hop count, reconstructs requested routes in seed order
+  and emits only complete routes. The bridge retains followed evidence and
+  result rows without duplicating the predecessor map.
 - [Ranking](ranking.blood) requests MAP-C similarities from Rust in candidate
   order, then computes score components and rounded millionths.
 - [Source readers](readers.blood) schedule checkout reads, name accounting
@@ -67,7 +69,8 @@ atomic, and the collections inside each extraction payload.
 The archive action runs the native Blood tests before linking. The graph
 model explores all directed three-node graphs including loops, every seed
 subset and depths zero through three. Its oracle enumerates paths in order
-of length, seed and neighbor. It checks the same graph constructor and traversal used by Node.
+of length, seed and neighbor. It checks the production graph constructor,
+traversal and every hop of each reconstructed route.
 Separate examples exercise interruption, truncation and early termination.
 
 The parser model checks the production settlement decision for every combination
