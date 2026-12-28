@@ -87,14 +87,13 @@ struct Reading {
 }
 
 struct Accountant<'a> {
-    index: &'a GenerationIndex,
     calls_only: bool,
     wanted: BTreeMap<String, Wanted>,
     /// The same methods in the interfaces and base classes of their types. A call of
     /// one can run a followed method.
     inherited: HashSet<usize>,
     /// Relations by file and end of their evidence.
-    relations: HashMap<(usize, u64), Vec<&'a CanonicalRelationEdgeV1>>,
+    relations: HashMap<(usize, u64), Vec<(&'a CanonicalRelationEdgeV1, usize)>>,
     imports: HashMap<usize, Vec<Import<'a>>>,
 }
 
@@ -283,7 +282,7 @@ impl<'a> Accountant<'a> {
         control: &'a Control,
     ) -> Result<Self> {
         let mut relations = HashMap::<_, Vec<_>>::new();
-        for edge in index.sealed.edges() {
+        for (edge, source, target) in index.relations() {
             control.checkpoint()?;
             if matches!(
                 edge.kind,
@@ -292,14 +291,11 @@ impl<'a> Accountant<'a> {
                 continue;
             }
             // An answer shows only relations from code it can show.
-            if let Some(file) = index
-                .ordinal(&edge.from_occurrence)
-                .and_then(|source| index.file_of(source))
-            {
+            if let Some(file) = index.file_of(source) {
                 relations
                     .entry((file, edge.evidence_span.end_byte))
                     .or_default()
-                    .push(edge);
+                    .push((edge, target));
             }
         }
         let files = index
@@ -326,7 +322,6 @@ impl<'a> Accountant<'a> {
         }
         Ok(Self {
             inherited: inherited(index, &wanted),
-            index,
             calls_only: !matches!(query.operation, Operation::References | Operation::Impact),
             wanted,
             relations,
@@ -455,16 +450,12 @@ impl<'a> Accountant<'a> {
             .get(&(file, site.span.end as u64))
             .into_iter()
             .flatten()
-            .filter(|edge| edge.evidence_span.start_byte <= start)
-            .any(|edge| {
+            .filter(|(edge, _)| edge.evidence_span.start_byte <= start)
+            .any(|(edge, target)| {
                 // Whoever gets a function as a value can call it.
-                self.index
-                    .ordinal(&edge.to_occurrence)
-                    .is_some_and(|target| {
-                        !wanted.ids.contains(&target) && !self.inherited.contains(&target)
-                            || wanted.ids.contains(&target)
-                                && (!self.calls_only || edge.kind == RelationEdgeKindV1::Calls)
-                    })
+                !wanted.ids.contains(target) && !self.inherited.contains(target)
+                    || wanted.ids.contains(target)
+                        && (!self.calls_only || edge.kind == RelationEdgeKindV1::Calls)
             })
     }
 
@@ -500,15 +491,10 @@ impl<'a> Accountant<'a> {
 
 fn inherited(index: &GenerationIndex, wanted: &BTreeMap<String, Wanted>) -> HashSet<usize> {
     let ends = |kinds: &'static [RelationEdgeKindV1]| {
-        let edges = index.sealed.edges().iter();
-        edges
-            .filter(|edge| kinds.contains(&edge.kind))
-            .filter_map(|edge| {
-                Some((
-                    index.ordinal(&edge.from_occurrence)?,
-                    index.ordinal(&edge.to_occurrence)?,
-                ))
-            })
+        index
+            .relations()
+            .filter(|(edge, _, _)| kinds.contains(&edge.kind))
+            .map(|(_, source, target)| (source, target))
             .collect::<Vec<_>>()
     };
     let contains = ends(&[RelationEdgeKindV1::Contains]);

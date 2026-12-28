@@ -50,11 +50,19 @@ line offsets at a time, and builds the declaration directory from the layout.
 The layout is charged to the generation and released through Blood on retirement
 or failed preparation.
 
-[Ordinal sets](attribution.blood) validate ordinals before allocating
-immutable bitmaps for test attribution and bound references. The extraction provider resolves
-occurrence IDs once. The bridge borrows the bits for facts and impact and
-releases them through Blood when the generation retires. A limited generation
-reports potential tests and lends no confirmed roots to route selection.
+[Evidence binding](evidence.blood) joins references against relation sites
+by source occurrence, kind and both byte offsets. Rust interns canonical
+occurrences, including distinct IDs for unpublished sources. Blood retains
+one eight-byte word per edge or reference, with a minimum of one word.
+An edge stores two one-based symbol slots. An unresolved reference stores
+its source slot. Zero denotes a missing endpoint and the maximum 64-bit
+word denotes a bound reference. Traversal, facts and name accounting borrow
+the table in canonical order. Failed joins and retired generations release
+it through the same allocator.
+
+[Ordinal sets](attribution.blood) validate ordinals before allocating immutable
+test attribution bitmaps. A limited generation reports potential tests and
+lends no confirmed roots to route selection.
 
 - [Index planning](index.blood) uses canonical scope and file comparisons to
   decide which files need extraction. The Rust index provider captures and
@@ -101,6 +109,11 @@ traversal and every hop of each reconstructed route.
 Separate examples exercise interruption, truncation and early termination.
 The declaration property compares the ordered prefix and total against
 a line-by-line scan on generated cases. This is sampled evidence.
+
+The binding model checks all 64 subsets of six reference sites against the
+production join, including two targets per site, unpublished occurrences and
+one-field differences. It checks packed endpoints, pending counts and bound
+markers. It assumes the provider interns distinct occurrences distinctly.
 
 The anchor model explores 40 sequences of up to three chunks, including
 repetition, and checks merged spans, sites and isolation of unassigned slots.

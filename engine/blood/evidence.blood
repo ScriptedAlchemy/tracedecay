@@ -1,0 +1,77 @@
+namespace engine
+
+// Occurrences outside the published roster still have distinct identities
+// during binding. Only the retained endpoints collapse them to an absent slot.
+@repr(C) @derive(Copy, Eq, Hash)
+pub struct Site {
+    source: u64
+    kind: u64
+    start: u64
+    end: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct RelationInput {
+    site: Site
+    target: u64
+}
+
+priv fn published(id: u64, symbols: u64) -> u64
+requires symbols <= std.u32.MAX.to_u64()
+ensures { slot => slot <= symbols && (slot == 0) == (id >= symbols) }
+{
+    if id < symbols { id + 1 } else { 0 }
+}
+
+// Each edge stores two one-based symbol slots. References follow the edges
+// in canonical order, with MAX reserved for an already explained site.
+@export("td_evidence_storage")
+pub fn evidence_storage(edges: u64, references: u64) -> u64 {
+    if edges > std.u32.MAX.to_u64() || references > std.u64.MAX / 8 - edges { return 0 }
+    provide { IndexMemory } { IndexMemory.zeroed(std.num.max(1u64, edges + references), 8) }
+}
+
+@derive(Copy)
+priv enum BindingError { InvalidShape, Interrupted }
+
+priv fn bind_sites(symbols: u64, edges: [RelationInput], references: [Site], mut rows: [u64],
+                   check: () -> u32) -> u64 fails { BindingError } {
+    if symbols > std.u32.MAX.to_u64() || edges.len() > rows.len() ||
+        references.len() != rows.len() - edges.len() { fail .InvalidShape }
+    let sites = Set.new<Site>()
+    for i in 0..edges.len() {
+        if i % 1024 == 0 && check() == 0 { fail .Interrupted }
+        let edge = edges[i]
+        sites.insert(edge.site)
+        rows[i] = published(edge.site.source, symbols) | (published(edge.target, symbols) << 32)
+    }
+    let pending = 0u64
+    for i in 0..references.len() {
+        if i % 1024 == 0 && check() == 0 { fail .Interrupted }
+        let site = references[i]
+        if sites.contains(site) {
+            rows[edges.len() + i] = std.u64.MAX
+        } else {
+            rows[edges.len() + i] = published(site.source, symbols)
+            pending += 1
+        }
+    }
+    pending
+}
+
+@export("td_bind_sites")
+pub fn bind_evidence(symbols: u64, edges: [RelationInput], references: [Site], mut rows: [u64],
+                     context: u64, check: u64, mut result: [u64]) -> u32 {
+    if result.len() != 1 { return 0 }
+    provide { std.Unsafe } {
+        provide { Graph } {
+            let count = bind_sites(symbols, edges, references, mut rows,
+                { => Graph.check(check, context) }) catch {
+                BindingError.InvalidShape => return 0,
+                BindingError.Interrupted => return 2,
+            }
+            result[0] = count
+            1
+        }
+    }
+}

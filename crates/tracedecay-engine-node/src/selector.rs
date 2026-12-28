@@ -12,11 +12,14 @@ use tracedecay_code_index::production::{
 use tracedecay_code_index::test_attribution::GenerationTestJoinDispositionV1;
 use tracedecay_code_index::{ImportNamespaceV1, is_test_file, is_test_marker};
 use tracedecay_domain::{
-    RelationEdgeKindV1, SnapshotFileDispositionV1, SourceSpan, SymbolOccurrenceId,
+    CanonicalRelationEdgeV1, RelationEdgeKindV1, SnapshotFileDispositionV1, SourceSpan,
+    SymbolOccurrenceId,
 };
 
 use crate::capture::PreparedFile;
-use crate::declarations::{Anchor, Chunk, Directory, Layout, QueryWindow, SymbolInfo};
+use crate::declarations::{
+    Anchor, Chunk, Directory, EvidenceTable, Layout, QueryWindow, RelationInput, Site, SymbolInfo,
+};
 use crate::facts::{self, File, Reference, Relation, Symbol};
 use crate::traversal::{Direction, Edge, Evidence, Follow, Graph, Node, Routes, Rows};
 use crate::{Control, blood::OrdinalSet, native_error, production_error};
@@ -164,7 +167,7 @@ pub(crate) struct GenerationIndex {
     pub(crate) tests: TestRoots,
     layout: Layout,
     declarations: Directory,
-    bound: OrdinalSet,
+    evidence: EvidenceTable,
     summary: Summary,
 }
 
@@ -291,7 +294,6 @@ impl GenerationIndex {
                 }
             }
         }
-        drop(ordinals);
         drop(paths);
         let mut layout = Layout::new(snapshot.len(), symbols.len())?;
         for (file, (rank, source, chunks)) in sources.into_iter().enumerate() {
@@ -302,28 +304,42 @@ impl GenerationIndex {
         let declarations = Directory::seal(&layout, &metadata)?;
         drop(metadata);
         control.checkpoint()?;
-        let mut bound_keys = HashSet::new();
+        // Intern even non-published occurrences. Missing endpoints can still
+        // distinguish otherwise identical reference sites during the join.
+        let mut intern = |id| {
+            let next = ordinals.len();
+            *ordinals.entry(id).or_insert(next)
+        };
+        let site = |source, kind: RelationEdgeKindV1, span: SourceSpan| Site {
+            source,
+            kind: kind as u64,
+            start: span.start_byte,
+            end: span.end_byte,
+        };
+        let mut edges = Vec::with_capacity(sealed.edges().len());
         for edge in sealed.edges() {
             control.checkpoint()?;
-            bound_keys.insert((&edge.from_occurrence, edge.kind, edge.evidence_span));
+            edges.push(RelationInput {
+                site: site(intern(&edge.from_occurrence), edge.kind, edge.evidence_span),
+                target: intern(&edge.to_occurrence),
+            });
             if edge.kind == RelationEdgeKindV1::Annotates && markers.contains(&edge.from_occurrence)
             {
                 roots.insert(&edge.to_occurrence);
             }
         }
-        let mut matches = Vec::new();
-        let mut references = 0;
-        for (ordinal, (_, row)) in sealed.unresolved_references().enumerate() {
+        let mut references = Vec::new();
+        for (_, row) in sealed.unresolved_references() {
             control.checkpoint()?;
-            if bound_keys.contains(&(&row.from_occurrence, row.kind, row.evidence_span)) {
-                matches.push(ordinal);
-            }
-            references += 1;
+            references.push(site(
+                intern(&row.from_occurrence),
+                row.kind,
+                row.evidence_span,
+            ));
         }
-        drop(bound_keys);
-        let pending = u32::try_from(references - matches.len()).map_err(native_error)?;
-        let bound = OrdinalSet::new(references, &matches)?;
-        drop(matches);
+        drop(ordinals);
+        let (evidence, pending) = EvidenceTable::bind(symbols.len(), &edges, &references, control)?;
+        drop((edges, references));
         let mut ids = Vec::new();
         let tests = if limited {
             for (id, symbol) in symbols.iter().enumerate() {
@@ -368,7 +384,7 @@ impl GenerationIndex {
             sealed,
             layout,
             declarations,
-            bound,
+            evidence,
             summary,
         })
     }
@@ -377,7 +393,7 @@ impl GenerationIndex {
         self.sealed.retained_bytes().saturating_add(
             (self.layout.bytes()
                 + self.declarations.bytes()
-                + std::mem::size_of_val(self.bound.words())
+                + self.evidence.bytes()
                 + self.tests.bytes()
                 + self.summary.indexed_languages.capacity() * std::mem::size_of::<String>()
                 + self
@@ -401,17 +417,27 @@ impl GenerationIndex {
         self.layout.anchor(index)
     }
 
+    pub(crate) fn relations(
+        &self,
+    ) -> impl Iterator<Item = (&CanonicalRelationEdgeV1, usize, usize)> {
+        self.sealed
+            .edges()
+            .iter()
+            .zip(self.evidence.endpoints())
+            .filter_map(|(edge, (source, target))| Some((edge, source?, target?)))
+    }
+
     pub(crate) fn unbound<'a>(
         &'a self,
         control: &'a Control,
-    ) -> impl Iterator<Item = Result<&'a CodeIndexUnresolvedReferenceV1>> {
+    ) -> impl Iterator<Item = Result<(&'a CodeIndexUnresolvedReferenceV1, Option<usize>)>> {
         self.sealed
             .unresolved_references()
-            .enumerate()
-            .filter_map(move |(id, (_, row))| {
+            .zip(self.evidence.references())
+            .filter_map(move |((_, row), source)| {
                 control
                     .checkpoint()
-                    .map(|()| (!self.bound.contains(id)).then_some(row))
+                    .map(|()| source.map(|id| (row, id)))
                     .transpose()
             })
     }
@@ -1153,14 +1179,14 @@ impl<'a> Render<'a> {
             return Ok((sources, sites));
         };
         for (ordinal, row) in index.unbound(control).enumerate() {
-            let row = row?;
+            let (row, source) = row?;
             if row.kind != RelationEdgeKindV1::Calls
                 || (row.reference_name != *exact && !row.reference_name.ends_with(suffix))
                 || row.reference_name.encode_utf16().count() > 512
             {
                 continue;
             }
-            if let Some(source) = index.ordinal(&row.from_occurrence)
+            if let Some(source) = source
                 && let Some(anchor) = index.selectable(source)
                 && anchor.has_site(row.evidence_span)
             {
@@ -1186,12 +1212,12 @@ impl<'a> Render<'a> {
         // same files have to cut the same rows, so take them in source order.
         let mut rows = Vec::new();
         for (ordinal, row) in index.unbound(control).enumerate() {
-            let row = row?;
+            let (row, source) = row?;
             if sites.contains(&ordinal) {
                 self.result.unresolved.push(facts::reference(row));
                 continue;
             }
-            let Some(source) = index.ordinal(&row.from_occurrence) else {
+            let Some(source) = source else {
                 continue;
             };
             let related = self.ids.contains(&Node::Symbol(source));

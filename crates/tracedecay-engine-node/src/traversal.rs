@@ -196,20 +196,15 @@ impl<'a> Graph<'a> {
             edges: Vec::new(),
         };
         let follow = follow.relations()?;
-        let near = near.map(|id| &index.sealed.symbols().symbols[id].occurrence);
-        for row in index.sealed.edges() {
+        for (row, source, target) in index.relations() {
             control.checkpoint()?;
             let start = match direction {
-                Direction::Incoming => &row.to_occurrence,
-                Direction::Outgoing => &row.from_occurrence,
+                Direction::Incoming => target,
+                Direction::Outgoing => source,
             };
-            if !follow.admits_relation(row) || near.is_some_and(|id| id != start) {
-                continue;
-            }
-            if let (Some(source), Some(target)) = (
-                index.ordinal(&row.from_occurrence),
-                index.ordinal(&row.to_occurrence),
-            ) && admit(source)
+            if follow.admits_relation(row)
+                && near.is_none_or(|id| id == start)
+                && admit(source)
                 && admit(target)
             {
                 graph.insert(Edge {

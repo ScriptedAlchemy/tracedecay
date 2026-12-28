@@ -320,9 +320,6 @@ pub(crate) fn read(
             *cost += size;
         }
     };
-    // As in a walk, a row that names no declaration here carries no evidence.
-    let by_symbol =
-        |id: &SymbolOccurrenceId| index.ordinal(id).and_then(|ordinal| index.file_of(ordinal));
     for (ordinal, row) in sealed.symbols().symbols.iter().enumerate() {
         control.checkpoint()?;
         let file = index
@@ -337,20 +334,17 @@ pub(crate) fn read(
         );
     }
     let mut edges = Vec::with_capacity(sealed.edges().len());
-    for edge in sealed.edges() {
+    for (edge, from, to) in index.relations() {
         control.checkpoint()?;
-        if let (Some(source), Some(target)) = (
-            by_symbol(&edge.from_occurrence),
-            by_symbol(&edge.to_occurrence),
-        ) {
+        if let (Some(source), Some(target)) = (index.file_of(from), index.file_of(to)) {
             charge(source, 256);
             edges.push((edge, source, target));
         }
     }
     let mut references = Vec::new();
     for row in index.unbound(control) {
-        let row = row?;
-        if let Some(file) = by_symbol(&row.from_occurrence) {
+        let (row, source) = row?;
+        if let Some(file) = source.and_then(|id| index.file_of(id)) {
             charge(file, 160 + row.reference_name.len());
             references.push((row, file));
         }

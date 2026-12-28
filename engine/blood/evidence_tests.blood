@@ -1,0 +1,68 @@
+namespace engine
+
+@derive(Copy)
+priv struct Bindings {}
+
+impl verify.Model<u64, u64> for Bindings {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        for i in 0..6 {
+            if !present(state, i) { out.push(1u64 << i) }
+        }
+    }
+    fn step(_m: Self, state: u64, bit: u64) -> Option<u64> { .Some(state | bit) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !correct_binding(state) {
+            broken.push(verify.FailureId.invariant("binding", .Custom("site identity or endpoint lost")))
+        }
+    }
+}
+
+// Each variant changes one key field. Both unpublished sources must
+// remain distinguishable. Two targets can explain the same reference.
+priv fn correct_binding(state: u64) -> bool {
+    let sites = [
+        Site { source: 0, kind: 1, start: 4, end: 8 },
+        Site { source: 2, kind: 1, start: 4, end: 8 },
+        Site { source: 3, kind: 1, start: 4, end: 8 },
+        Site { source: 0, kind: 2, start: 4, end: 8 },
+        Site { source: 0, kind: 1, start: 5, end: 8 },
+        Site { source: 0, kind: 1, start: 4, end: 9 }
+    ]
+    let edges = Vec.new<RelationInput>()
+    let missing = 0u64
+    for i in 0..6 {
+        if present(state, i) {
+            edges.push(RelationInput { site: sites[i], target: 1 })
+            edges.push(RelationInput { site: sites[i], target: 2 })
+        } else { missing += 1 }
+    }
+    let rows = Vec.filled(edges.len() + 6, 0u64)
+    let count = bind_sites(2, edges, sites, mut rows, { => 1u32 }) catch { BindingError.InvalidShape => return false, BindingError.Interrupted => return false }
+    if count != missing { return false }
+    let at = 0u64
+    for i in 0..6 {
+        let slot = if i == 1 || i == 2 { 0u64 } else { 1u64 }
+        let reference = rows[edges.len() + i]
+        if present(state, i) {
+            if reference != std.u64.MAX || rows[at] != (2u64 << 32) + slot || rows[at + 1] != slot { return false }
+            at += 2
+        } else if reference != slot { return false }
+    }
+    true
+}
+
+test "all subsets of six sites preserve identity and canonical order" {
+    let space = verify.spec<Bindings, u64, u64>(Bindings {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 64
+}
+
+test "interruption rejects an incomplete join" {
+    let site = Site { source: 0, kind: 1, start: 4, end: 8 }
+    let rows = [0u64; 1]
+    let stopped = bind_sites(1, [], [site], mut rows, { => 0u32 }) catch {
+        BindingError.Interrupted => 2u64,
+        BindingError.InvalidShape => 3u64,
+    }
+    assert stopped == 2
+}

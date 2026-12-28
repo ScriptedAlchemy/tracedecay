@@ -372,3 +372,126 @@ unsafe extern "C" fn emit(context: usize, ids: *const u32, len: usize, total: us
     search.result = Some((ids.iter().map(|&id| id as usize).collect(), total));
     1
 }
+
+#[repr(C)]
+pub(crate) struct Site {
+    pub source: usize,
+    pub kind: u64,
+    pub start: u64,
+    pub end: u64,
+}
+
+#[repr(C)]
+pub(crate) struct RelationInput {
+    pub site: Site,
+    pub target: usize,
+}
+
+unsafe extern "C" {
+    fn td_evidence_storage(edges: usize, references: usize) -> usize;
+    fn td_bind_sites(
+        symbols: usize,
+        edges: *const RelationInput,
+        edges_len: usize,
+        references: *const Site,
+        references_len: usize,
+        rows: *mut u64,
+        rows_len: usize,
+        context: u64,
+        check: u64,
+        pending: *mut usize,
+        pending_len: usize,
+    ) -> u32;
+}
+
+unsafe extern "C" fn check_binding(context: u64) -> u32 {
+    // SAFETY: the synchronous join borrows control until it returns.
+    let control = unsafe { &*(context as *const Control) };
+    u32::from(control.checkpoint().is_ok())
+}
+
+pub(crate) struct EvidenceTable {
+    address: usize,
+    edges: usize,
+    len: usize,
+}
+
+impl EvidenceTable {
+    pub(crate) fn bind(
+        symbols: usize,
+        edges: &[RelationInput],
+        references: &[Site],
+        control: &Control,
+    ) -> Result<(Self, u32)> {
+        let len = edges
+            .len()
+            .checked_add(references.len())
+            .filter(|n| *n <= isize::MAX as usize / size_of::<u64>())
+            .ok_or_else(|| native_error("evidence table too large"))?;
+        // SAFETY: Blood allocates one word per record, including a releasable empty table.
+        let address =
+            blood::checked(unsafe { td_evidence_storage(edges.len(), references.len()) })?;
+        if address == 0 {
+            return Err(native_error("cannot allocate generation evidence"));
+        }
+        let table = Self {
+            address,
+            edges: edges.len(),
+            len,
+        };
+        let mut pending = 0;
+        // SAFETY: only the join can write the new allocation. All inputs remain
+        // borrowed through the callback and Drop retires even a partial result.
+        let status = blood::checked(unsafe {
+            td_bind_sites(
+                symbols,
+                edges.as_ptr(),
+                edges.len(),
+                references.as_ptr(),
+                references.len(),
+                address as *mut u64,
+                len,
+                control as *const Control as u64,
+                check_binding as *const () as u64,
+                &mut pending,
+                1,
+            )
+        })?;
+        control.checkpoint()?;
+        if status != 1 || pending > references.len() {
+            return Err(native_error("invalid generation evidence join"));
+        }
+        Ok((table, u32::try_from(pending).map_err(native_error)?))
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.len.max(1) * size_of::<u64>()
+    }
+
+    fn rows(&self) -> &[u64] {
+        // SAFETY: the completed table is immutable for this generation's lifetime.
+        unsafe { slice::from_raw_parts(self.address as *const u64, self.len) }
+    }
+
+    pub(crate) fn endpoints(&self) -> impl Iterator<Item = (Option<usize>, Option<usize>)> {
+        self.rows()[..self.edges].iter().map(|&pair| {
+            (
+                (pair as u32 as usize).checked_sub(1),
+                ((pair >> 32) as usize).checked_sub(1),
+            )
+        })
+    }
+
+    pub(crate) fn references(&self) -> impl Iterator<Item = Option<Option<usize>>> {
+        self.rows()[self.edges..]
+            .iter()
+            .map(|&slot| (slot != u64::MAX).then(|| (slot as usize).checked_sub(1)))
+    }
+}
+
+impl Drop for EvidenceTable {
+    fn drop(&mut self) {
+        // SAFETY: both tables use Blood's IndexMemory allocator.
+        unsafe { td_release_layout(self.address) }
+    }
+}
