@@ -270,14 +270,16 @@ github_cache: dict[str, tuple[str, object]] = {}
 github_retry_at = 0.0
 
 
-def github(repository: str, path: str, **fields: str) -> object:
+def github(repository: str, path: str, *, method: str = "", **fields: str) -> object:
     global github_retry_at
     if time.time() < github_retry_at:
         raise RuntimeError(f"GitHub API rate limited until {time.ctime(github_retry_at)}")
 
     endpoint = f"repos/{repository}/{path}"
     command = ["gh", "api", "--include", endpoint]
-    cacheable = not fields and "/files?" not in path
+    if method:
+        command += ["--method", method]
+    cacheable = not method and not fields and "/files?" not in path
     cached = github_cache.get(endpoint) if cacheable else None
     if cached:
         command += ["-H", f"If-None-Match: {cached[0]}"]
@@ -388,6 +390,66 @@ def report(repository: str, status: str, job: dict, state: str, description: str
         github(repository, "dispatches", event_type=dispatch, **{"client_payload[sha]": job["sha"]})
 
 
+def fork_ci(repository: str, job: dict, target: Target, save) -> None:
+    """Hand one current revision to Fork CI. The label wakes GitHub, never authorizes a skip."""
+    number = int(job["target"][1:])
+    hosted = job["route"] == "github"
+    if not job.get("route_time"):
+        result = github(
+            repository, f"statuses/{target.sha}", state="success",
+            context=f"T3 Linux route (#{number}, {target.scope()})",
+            description="GitHub hosted" if hosted else "xyOps passed",
+            target_url=(f"https://github.com/{repository}/pull/{number}/checks"
+                        if hosted else f"{XYOPS}/#Job?id={job['id']}"),
+        )
+        job["route_time"] = result["created_at"]
+        save()
+
+    label = "t3-linux-ready"
+    if not job.get("dispatched"):
+        # Re-arm once per revision. If the POST response was lost, an attached label
+        # after this checkpoint means GitHub already received the event.
+        pr = github(repository, f"pulls/{number}")
+        if wanted(repository, "main", [pr], "").get(job["target"]) != target:
+            return
+        labels = f"issues/{number}/labels"
+        attached = any(item["name"] == label for item in pr["labels"])
+        if not job.get("armed"):
+            if attached:
+                github(repository, f"{labels}/{label}", method="DELETE")
+                attached = False
+            job["armed"] = True
+            save()
+        if not attached:
+            github(repository, labels, **{"labels[]": label})
+        job["dispatched"] = True
+        save()
+        print(f"Fork CI #{number} {target.sha[:10]} via {job['route']}", flush=True)
+        if not hosted:
+            job["done"] = True
+        return
+
+    if not hosted:
+        job["done"] = True
+        return
+    # The route is not a test result. Only mirror the new run of the exact workflow,
+    # repository, PR and head, and require its final gate to have actually passed.
+    runs = github(repository, f"actions/workflows/fork-ci.yml/runs?event=pull_request&head_sha={target.sha}&per_page=30")
+    run = next((r for r in runs["workflow_runs"]
+                if r["display_title"] == f"T3 Linux PR {number}" and r["head_sha"] == target.sha
+                and r["head_branch"] == target.head_ref and (r.get("head_repository") or {}).get("full_name") == repository
+                and r["created_at"] >= job["route_time"]), None)
+    if not run or run["status"] != "completed":
+        return
+    checks = github(repository, f"actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
+    passed = run["conclusion"] == "success" and any(
+        c["name"] == "Fork Check" and c["conclusion"] == "success" for c in checks)
+    status = REPOSITORIES[repository]["events"][job["event"]]["status"]
+    report(repository, status, job, "success" if passed else "failure",
+           f"GitHub hosted Linux {'passed' if passed else 'failed'} (run {run['id']})")
+    job.update(done=True, passed=passed)
+
+
 def settle(repository: str, status: str, job: dict) -> None:
     """Report a finished job once. GitHub is told before the job is marked done, so a crash repeats the report."""
     try:
@@ -399,6 +461,13 @@ def settle(repository: str, status: str, job: dict) -> None:
             report(repository, status, job, "pending", "Waiting or running on the owner's machines")
             job["pending_reported"] = True
         return
+    if job["event"] == "t3forklinux" and result.get("code") == "abort" and not result.get("server"):
+        reason = result.get("description") or ""
+        if "Maximum queue wait time exceeded" in reason or "queue is maxed out" in reason:
+            # The conductor expired this job before dispatch. Never race a running job with an abort.
+            report(repository, status, job, "pending", "Ubuntu busy. Waiting for GitHub-hosted Linux.")
+            job["route"] = "github"
+            return
     if result.get("code") == "abort" and "queue is maxed out" in (result.get("description") or ""):
         # The queue was full, so nothing ran. The commit is still waiting, and the next turn asks again.
         job.update(done=True, stopped=True, refused=True)
@@ -415,6 +484,9 @@ def settle(repository: str, status: str, job: dict) -> None:
         job["stopped"] = True
     else:
         report(repository, status, job, "failure", f"Failed after {minutes}. Open the log on the tailnet.")
+    if job["event"] == "t3forklinux" and job.get("passed"):
+        job["route"] = "local"
+        return
     job["done"] = True
 
 
@@ -443,7 +515,7 @@ def turn(state: Path) -> None:
 def reconcile_repository(repository: str, config: dict, jobs: dict[str, dict], save) -> None:
     events = config["events"]
     for job in jobs.values():
-        if not job["done"] and job["event"] in events:
+        if not job["done"] and not job.get("route") and job["event"] in events:
             attempt(settle, repository, events[job["event"]]["status"], job)
             save()
     branch = config["branch"]
@@ -482,7 +554,8 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
         launches = [(name, target) for name, target in launches if (name, target.sha, target.base) in passed]
 
     def halt(job: dict) -> None:
-        xyops("abort_job/v1", {"id": job["id"]})
+        if not job.get("route"):
+            xyops("abort_job/v1", {"id": job["id"]})
         job.update(done=True, stopped=True)
         save()
         if job["sha"] not in {target.sha for target in targets.values()}:
@@ -527,6 +600,10 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
 
     for key in stop:
         attempt(halt, jobs[key])
+    for key, job in event_jobs.items():
+        if key not in stop and job.get("route") and not job["done"]:
+            attempt(fork_ci, repository, job, targets[job["target"]], save)
+            save()
     for target, requested in launches:
         attempt(launch, target, requested)
 
