@@ -172,6 +172,10 @@ The plugin declares the worker protocol `query-v2` for these reads. A T3 host wi
 them refuses the release, so there is no fallback for one. The Bramblewick survey does
 not use `listNames` and still has Git list the checkout.
 
+When T3 cancels a query, it sends `{"id":<request id>,"cancel":true}`. The
+worker interrupts the matching read and stops its Git subprocess before
+replying with a null value. A late cancellation cannot stop the next query.
+
 `test/checkout/checkoutListing.test.ts` compares both kinds of listing with Git after
 random changes. `test/checkout/hostedListing.test.ts` covers T3's index.
 

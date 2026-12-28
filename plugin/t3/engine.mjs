@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, extname, isAbsolute, join, posix, resolve } from 'node:path';
 import * as Clock from 'effect/Clock';
 import * as Cause from 'effect/Cause';
+import * as Deferred from 'effect/Deferred';
 import * as Duration from 'effect/Duration';
 import * as Stream from 'effect/Stream';
 import * as Effect from 'effect/Effect';
@@ -1672,7 +1673,7 @@ function serve() {
   });
   let worker, project;
   const host = hostReader(write);
-  const dispatch = Effect.fn('TraceDecay.workerFrame')(function* (frame) {
+  const dispatch = Effect.fn('TraceDecay.workerFrame')(function* ({ frame, cancelled }) {
     if (!worker) {
       if (frame.format !== 1 || !frame.project?.projectId) return yield* Effect.fail(new Error('Expected a worker envelope'));
       worker = yield* acquireReader(Effect.try(() => createWorker(frame.project, loadStagedEngine(), frame.cache, workerReads)));
@@ -1680,7 +1681,8 @@ function serve() {
       return;
     }
     const root = frame.repositoryRoot ?? frame.worktreePath ?? project.workspaceRoot;
-    const value = yield* host.during(frame.id, root, worker.readWithin(frame)).pipe(Effect.catch(error =>
+    const query = Effect.raceFirst(worker.readWithin(frame), Deferred.await(cancelled));
+    const value = yield* host.during(frame.id, root, query).pipe(Effect.catch(error =>
       Effect.succeed(failedRead(frame.input, error))));
     const reply = { id: frame.id, value };
     yield* write(Buffer.byteLength(JSON.stringify(reply)) <= frameBytes ? reply : { id: frame.id, value: tooLarge });
@@ -1688,11 +1690,19 @@ function serve() {
   // T3 answers a read of its file index while the request that needs it still runs.
   const frames = Effect.gen(function* () {
     const requests = yield* Queue.unbounded();
+    // T3 sends one query at a time. Register it before queueing so a cancellation
+    // in the same input chunk also interrupts the read and reaps its Git child.
+    let pending;
     const receive = Stream.runForEach(readFrameLines(process.stdin, frameBytes), Effect.fnUntraced(function* (line) {
       if (typeof line !== 'string') return yield* Effect.fail(new Error('Invalid worker frame'));
       const frame = yield* Effect.try(() => JSON.parse(line));
-      if (frame.read === undefined) yield* Queue.offer(requests, frame);
-      else host.receive(frame);
+      if (frame.cancel === true) {
+        if (pending && pending.frame.id === frame.id) Deferred.doneUnsafe(pending.cancelled, Effect.succeed(null));
+      } else if (frame.read !== undefined) host.receive(frame);
+      else {
+        pending = { frame, cancelled: Deferred.makeUnsafe() };
+        yield* Queue.offer(requests, pending);
+      }
     })).pipe(Effect.ensuring(Effect.suspend(() => {
       host.end();
       return Queue.end(requests);

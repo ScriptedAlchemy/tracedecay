@@ -51,11 +51,14 @@ function posixGitProcesses(started) {
     }
   }
   return matches.map(pid => {
-    // The Mac sandbox disallows setuid ps. Time since arming the gate
-    // bounds Git's age from above, before either reader can start it.
-    if (darwin) return { pid, ageMs: performance.now() - started };
-    // Linux ps can underflow etime for a process born during its scan.
-    const elapsed = execFileSync('ps', ['-p', String(pid), '-o', 'etime='], { encoding: 'utf8' });
+    // Worker startup can take longer than the cancellation budget. Measure Git
+    // itself where possible. A Mac sandbox may deny setuid ps, in which case
+    // time since arming the gate still bounds the process age from above.
+    const result = spawnSync('ps', ['-p', String(pid), '-o', 'etime='], { encoding: 'utf8' });
+    if (darwin && result.status !== 0) return { pid, ageMs: performance.now() - started };
+    if (result.error) throw result.error;
+    assert.equal(result.status, 0, result.stderr);
+    const elapsed = result.stdout;
     return { pid, ageMs: ageMs(elapsed.trim()) };
   });
 }
