@@ -58,16 +58,16 @@ priv fn correct(state: u64) -> bool {
             evidence.push(id)
         }
     }
-    let offsets = [0u64; 4]
-    let ids = Vec.filled(keys.len(), 0u64)
-    let constructed = construct(keys, 0, mut offsets, mut ids, { => 1 })
-    if constructed != 1 { return false }
+    let .Some(rows) = build_rows(keys.len(), { mut out =>
+        for i in 0..keys.len() { out[i] = keys[i] }
+        1
+    }, { => 1 }) else { return false }
     for depth in 0..4 {
         let seen = Map.new<u64, u64>()
-        let status = traverse(seeds, depth.to_u32(), 3, std.u64.MAX, 0, offsets,
+        let status = traverse(seeds, depth.to_u32(), 3, std.u64.MAX, rows.base, rows.offsets,
             { _, _ => 1 },
             { position, mut edge =>
-                let id = ids[position]
+                let id = rows.ids[position]
                 edge[0] = targets[id]
                 edge[1] = id
                 3
@@ -138,4 +138,26 @@ test "construction refuses invalid rows, mismatched storage and cancellation dur
         if checks == 3 { 0 } else { 1 }
     }) == 0
     assert checks == 3
+}
+
+test "owned adjacency handles empty, shifted and interrupted inputs" {
+    let .Some(empty) = build_rows(0, { mut _keys => 0 }, { => 1 }) else {
+        assert false
+        return
+    }
+    assert empty.ids.len() == 0 && empty.offsets.len() == 1 && empty.offsets[0] == 0
+    let .Some(rows) = build_rows(3, { mut keys =>
+        keys[0] = 105
+        keys[1] = 103
+        keys[2] = 105
+        1
+    }, { => 1 }) else {
+        assert false
+        return
+    }
+    assert rows.base == 103 && rows.offsets.len() == 4
+    assert rows.offsets[0] == 0 && rows.offsets[1] == 1 && rows.offsets[2] == 1 && rows.offsets[3] == 3
+    assert rows.ids[0] == 1 && rows.ids[1] == 0 && rows.ids[2] == 2
+    assert build_rows(1, { mut _keys => 0 }, { => 1 }) is .None
+    assert build_rows(1, { mut _keys => 1 }, { => 0 }) is .None
 }

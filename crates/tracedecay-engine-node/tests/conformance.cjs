@@ -449,6 +449,14 @@ test('one native walk serves impact and every graph selection with verified call
   assert.deepEqual(route.names, ['calls_outer', 'outer', 'inner']);
   const affected = await select('affected', undefined, { ranges: [{ start: 2, end: 2 }] });
   assert.deepEqual(affected.symbolGroups.map(group => group.callers.map(id => byId.get(id))), [['outer']]);
+  // Overlapping walks share ordered adjacency, but each has its own seed and predecessor map.
+  const combined = await select('affected', undefined, { ranges: [{ start: 2, end: 3 }] });
+  assert.deepEqual(combined.symbolGroups.map(group => [
+    byId.get(group.symbol), group.callers.map(id => byId.get(id)), group.tests.map(id => byId.get(id)),
+  ]), [
+    ['inner', ['outer'], ['calls_outer']],
+    ['outer', ['calls_outer'], ['calls_outer']],
+  ]);
   const missing = await select('path', 'inner', { to: { name: 'absent' } });
   assert.deepEqual([missing.state, missing.pathSearch.unresolvedEndpoint, missing.names], ['not-found', 'to', []]);
 

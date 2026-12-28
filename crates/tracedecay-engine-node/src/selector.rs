@@ -16,7 +16,7 @@ use tracedecay_domain::{
 
 use crate::capture::PreparedFile;
 use crate::facts::{self, File, Reference, Relation, Symbol};
-use crate::traversal::{Direction, Edge, Evidence, Follow, Graph, Node};
+use crate::traversal::{Direction, Edge, Evidence, Follow, Graph, Node, Rows};
 use crate::{Control, native_error};
 
 const VISIT_LIMIT: usize = 2000;
@@ -582,7 +582,7 @@ impl GenerationIndex {
         } else {
             Follow::Calls
         };
-        let mut graph = Graph::collect(
+        let graph = Graph::collect(
             self,
             Direction::Incoming,
             follow,
@@ -590,14 +590,16 @@ impl GenerationIndex {
             |id| self.selectable(id).is_some(),
             control,
         )?;
-        let walk = graph.walk(
-            seeds.into_iter().map(Node::Symbol),
-            follow,
-            query.depth,
-            VISIT_LIMIT,
-            None,
-            control,
-        )?;
+        let walk = graph.with_rows(control, |rows| {
+            rows.walk(
+                seeds.into_iter().map(Node::Symbol),
+                follow,
+                query.depth,
+                VISIT_LIMIT,
+                None,
+                control,
+            )
+        })?;
         let mut rows = Vec::with_capacity(walk.visited.len());
         for &node in &walk.visited {
             control.checkpoint()?;
@@ -957,16 +959,24 @@ impl<'a> Render<'a> {
         }
         if operation == Operation::Tests {
             let tests = self.index.tests(self.control)?;
-            self.group(&mut graph, id, &tests, false)?;
+            graph.with_rows(self.control, |rows| self.group(rows, id, &tests, false))?;
         } else {
-            let walk = graph.walk(
-                [Node::Symbol(id)],
-                follow,
-                depth,
-                VISIT_LIMIT,
-                None,
-                self.control,
-            )?;
+            let (walk, contained) = graph.with_rows(self.control, |rows| {
+                let walk = rows.walk(
+                    [Node::Symbol(id)],
+                    follow,
+                    depth,
+                    VISIT_LIMIT,
+                    None,
+                    self.control,
+                )?;
+                let contained = operation == Operation::References
+                    && rows.at(Node::Symbol(id)).any(|edge| {
+                        matches!(graph.edge(edge).evidence, Evidence::Relation(row)
+                        if row.kind == RelationEdgeKindV1::Contains)
+                    });
+                Ok((walk, contained))
+            })?;
             self.result.truncated |= walk.truncated;
             // A file that imports the module may never use the declaration, so
             // it takes room only after the uses.
@@ -985,9 +995,9 @@ impl<'a> Render<'a> {
             for edge in uses.into_iter().chain(modules) {
                 self.connect(&graph, edge)?;
             }
-        }
-        if operation == Operation::References {
-            self.membership(&mut graph, id)?;
+            if operation == Operation::References && !contained {
+                self.membership(&mut graph, id)?;
+            }
         }
         self.references(id)?;
         Ok(true)
@@ -1054,33 +1064,28 @@ impl<'a> Render<'a> {
     // A top-level declaration has no containing symbol. Its file is the place
     // that holds it.
     fn membership(&mut self, graph: &mut Graph<'a>, id: usize) -> Result<()> {
-        let contained = graph.at(Node::Symbol(id)).any(|edge| {
-            matches!(graph.edge(edge).evidence, Evidence::Relation(row)
-                if row.kind == RelationEdgeKindV1::Contains)
-        });
         let Some(anchor) = self.index.selectable(id) else {
             return Ok(());
         };
-        if !contained {
-            let edge = graph.insert(Edge {
-                source: Node::File(anchor.file),
-                target: Node::Symbol(id),
-                evidence: Evidence::Membership,
-            });
-            self.connect(graph, edge)?;
-        }
+        let edge = graph.insert(Edge {
+            source: Node::File(anchor.file),
+            target: Node::Symbol(id),
+            evidence: Evidence::Membership,
+        });
+        self.connect(graph, edge)?;
         Ok(())
     }
 
     fn group(
         &mut self,
-        graph: &mut Graph<'a>,
+        rows: &mut Rows<'_, 'a>,
         id: usize,
         tests: &HashSet<usize>,
         direct: bool,
     ) -> Result<()> {
         let seed = Node::Symbol(id);
-        let walk = graph.walk(
+        let graph = rows.graph;
+        let walk = rows.walk(
             [seed],
             Follow::Calls,
             self.query.depth,
@@ -1096,7 +1101,7 @@ impl<'a> Render<'a> {
         };
         if direct {
             let mut callers = HashSet::new();
-            for edge in graph.at(seed) {
+            for edge in rows.at(seed) {
                 let Edge {
                     source, evidence, ..
                 } = graph.edge(edge);
@@ -1154,18 +1159,20 @@ impl<'a> Render<'a> {
         let mut graph = self.collect(Direction::Incoming, Follow::Calls, None)?;
         self.add_imports(&mut graph, false)?;
         let tests = self.index.tests(self.control)?;
-        for &id in &selected {
-            self.group(&mut graph, id, &tests, true)?;
-        }
-        // Keep import context separate from the direct caller and test lists.
-        for id in selected {
-            for edge in graph.at(Node::Symbol(id)) {
-                if matches!(graph.edge(edge).evidence, Evidence::Import { .. }) {
-                    self.connect(&graph, edge)?;
+        graph.with_rows(self.control, |rows| {
+            for &id in &selected {
+                self.group(rows, id, &tests, true)?;
+            }
+            // Keep import context separate from the direct caller and test lists.
+            for id in selected {
+                for edge in rows.at(Node::Symbol(id)) {
+                    if matches!(graph.edge(edge).evidence, Evidence::Import { .. }) {
+                        self.connect(&graph, edge)?;
+                    }
                 }
             }
-        }
-        Ok(true)
+            Ok(true)
+        })
     }
 
     fn path(&mut self) -> Result<bool> {
@@ -1197,15 +1204,17 @@ impl<'a> Render<'a> {
                 .map(|&id| self.identifier(Node::Symbol(id)))
                 .collect();
             let (seed, stop) = (Node::Symbol(from), Node::Symbol(to));
-            let mut graph = self.collect(Direction::Outgoing, Follow::Calls, None)?;
-            let walk = graph.walk(
-                [seed],
-                Follow::Calls,
-                self.query.depth,
-                VISIT_LIMIT,
-                Some(stop),
-                self.control,
-            )?;
+            let graph = self.collect(Direction::Outgoing, Follow::Calls, None)?;
+            let walk = graph.with_rows(self.control, |rows| {
+                rows.walk(
+                    [seed],
+                    Follow::Calls,
+                    self.query.depth,
+                    VISIT_LIMIT,
+                    Some(stop),
+                    self.control,
+                )
+            })?;
             search.visited_symbols = u32::try_from(walk.visited.len()).map_err(native_error)?;
             search.walk_truncated = walk.truncated;
             self.result.truncated |= walk.truncated;

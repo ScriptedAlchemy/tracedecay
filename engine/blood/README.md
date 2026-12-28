@@ -44,10 +44,12 @@ The Rust bridge owns the mutex and the compare-exchange against cancellation.
   range, resumes admitted quanta and discards rejected trees. Rust supplies
   source bytes, fuel and clock observations, cancellation and the borrowed
   prior tree. Only an accepted tree transfers to the extraction provider.
-- [Graph construction and traversal](graph.blood) group edge identifiers into
-  compressed rows in bridge-owned buffers. Blood visits rows breadth first.
-  Rust provides source-order comparisons and the typed evidence for each
-  edge. The result keeps every followed edge and the first predecessor.
+- [Graph construction and traversal](graph.blood) allocate compressed rows
+  in Blood for the duration of a query. The key scratch buffer is released
+  before traversal. Grouped walks share the rows and each gets a fresh
+  breadth-first queue. Rust borrows the rows for source ordering and direct
+  reads, and supplies typed evidence for each edge. The result keeps every
+  followed edge and the first predecessor.
 - [Ranking](ranking.blood) requests MAP-C similarities from Rust in candidate
   order, then computes score components and rounded millionths.
 - [Source readers](readers.blood) schedule and join bounded parallel tasks.

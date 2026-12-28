@@ -583,7 +583,7 @@ impl Generation {
         if targets.is_empty() || (name.is_some() && targets.len() > 1) {
             return Ok(result);
         }
-        let mut calls = Graph::collect(
+        let calls = Graph::collect(
             index,
             Direction::Incoming,
             Follow::Calls,
@@ -592,20 +592,23 @@ impl Generation {
             control,
         )?;
         let known = index.tests(control)?;
-        let walk = calls.walk(
-            targets.iter().copied(),
-            Follow::Calls,
-            u32::MAX,
-            usize::MAX,
-            None,
-            control,
-        )?;
         let mut callers = BTreeSet::new();
-        for &target in &targets {
-            for edge in calls.at(target) {
-                keep(&mut callers, related(calls.edge(edge).source)?);
+        let walk = calls.with_rows(control, |rows| {
+            let walk = rows.walk(
+                targets.iter().copied(),
+                Follow::Calls,
+                u32::MAX,
+                usize::MAX,
+                None,
+                control,
+            )?;
+            for &target in &targets {
+                for edge in rows.at(target) {
+                    keep(&mut callers, related(calls.edge(edge).source)?);
+                }
             }
-        }
+            Ok(walk)
+        })?;
         result.callers = entries(callers);
         let mut tests = BTreeSet::new();
         for &node in &walk.visited {

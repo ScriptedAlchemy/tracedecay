@@ -1,6 +1,8 @@
 namespace engine
 
 extern service Graph {
+    @indirect priv fn keys(callback: u64, context: u64, mut keys: [u64]) -> u32;
+    @indirect priv fn query(callback: u64, context: u64, base: u64, offsets: [u64], mut ids: [u64]) -> u32;
     @indirect priv fn check(callback: u64, context: u64) -> u32;
     @indirect priv fn order(callback: u64, context: u64, start: u64, end: u64) -> u32;
     @indirect priv fn edge(callback: u64, context: u64, position: u64, mut evidence: [u64]) -> u32;
@@ -42,12 +44,40 @@ priv fn construct(keys: [u64], base: u64, mut offsets: [u64], mut ids: [u64],
     1
 }
 
-@export("td_graph_construct")
-pub fn graph_construct(keys: [u64], base: u64, mut offsets: [u64], mut ids: [u64],
-                       context: u64, check: u64) -> u32 {
+priv struct Adjacency {
+    base: u64
+    offsets: Vec<u64>
+    ids: Vec<u64>
+}
+
+// The key scratch buffer dies before the first walk. Only the row directory
+// and its permutation of the original evidence IDs survive across walks.
+priv fn build_rows(count: u64, supply: (mut [u64]) -> u32, check: () -> u32) -> Option<Adjacency> {
+    let keys = Vec.filled(count, 0u64)
+    if count != 0 && supply(mut keys) != 1 { return .None }
+    let base = if count == 0 { 0u64 } else { keys[0] }
+    let last = base
+    for i in 0..count {
+        if i % 1024 == 0 && check() == 0 { return .None }
+        base = std.num.min(base, keys[i])
+        last = std.num.max(last, keys[i])
+    }
+    if last - base > std.u64.MAX / 8 - 2 { return .None }
+    let size = if count == 0 { 1u64 } else { last - base + 2 }
+    let offsets = Vec.filled(size, 0u64)
+    let ids = Vec.filled(count, 0u64)
+    if construct(keys, base, mut offsets, mut ids, check) != 1 { return .None }
+    .Some(Adjacency { base, offsets: move offsets, ids: move ids })
+}
+
+@export("td_graph_query")
+pub fn graph_query(count: u64, context: u64, supply: u64, check: u64, query: u64) -> u32 {
     provide { std.Unsafe } {
         provide { Graph } {
-            construct(keys, base, mut offsets, mut ids, { => Graph.check(check, context) })
+            let .Some(rows) = build_rows(count,
+                { mut keys => Graph.keys(supply, context, mut keys) },
+                { => Graph.check(check, context) }) else { return 0 }
+            Graph.query(query, context, rows.base, rows.offsets, mut rows.ids)
         }
     }
 }

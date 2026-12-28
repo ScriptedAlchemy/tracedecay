@@ -5,6 +5,8 @@
 //! is visited.
 
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::slice;
 
 use napi::Result;
 use tracedecay_domain::{CanonicalRelationEdgeV1, EdgeAuthorityV1, RelationEdgeKindV1, SourceSpan};
@@ -17,17 +19,7 @@ const _: () = assert!(usize::BITS == u64::BITS);
 
 unsafe extern "C" {
     fn td_relations(view_kind: u32) -> u32;
-    fn td_graph_construct(
-        keys: *const u64,
-        keys_len: usize,
-        base: u64,
-        offsets: *mut usize,
-        offsets_len: usize,
-        ids: *mut usize,
-        ids_len: usize,
-        context: u64,
-        check: u64,
-    ) -> u32;
+    fn td_graph_query(count: usize, context: u64, supply: u64, check: u64, query: u64) -> u32;
     fn td_walk(
         seeds: *const u64,
         seeds_len: usize,
@@ -136,11 +128,21 @@ pub(crate) struct Graph<'a> {
     index: &'a GenerationIndex,
     direction: Direction,
     edges: Vec<Edge<'a>>,
-    // Blood builds the compressed rows. New evidence follows those rows in
-    // insertion order until the next walk, so direct reads can see it too.
+}
+
+// Blood owns both slices. Their borrow ends before the query callback returns.
+pub(crate) struct Rows<'g, 'a> {
+    pub(crate) graph: &'g Graph<'a>,
     base: u64,
-    offsets: Vec<usize>,
-    ids: Vec<usize>,
+    offsets: &'g [usize],
+    ids: &'g mut [usize],
+}
+
+struct Query<'g, 'a, F, T> {
+    graph: &'g Graph<'a>,
+    checkpoint: Checkpoint<'g>,
+    run: Option<F>,
+    result: Option<Result<T>>,
 }
 
 impl Direction {
@@ -189,9 +191,6 @@ impl<'a> Graph<'a> {
             index,
             direction,
             edges: Vec::new(),
-            base: 0,
-            offsets: vec![0],
-            ids: Vec::new(),
         };
         let follow = follow.relations()?;
         let near = near.map(|id| &index.sealed.symbols().symbols[id].occurrence);
@@ -230,6 +229,55 @@ impl<'a> Graph<'a> {
         self.edges[id]
     }
 
+    pub(crate) fn with_rows<T, F>(&self, control: &Control, run: F) -> Result<T>
+    where
+        F: FnOnce(&mut Rows<'_, 'a>) -> Result<T>,
+    {
+        control.checkpoint()?;
+        let mut query = Query {
+            graph: self,
+            checkpoint: Checkpoint {
+                control,
+                error: None,
+            },
+            run: Some(run),
+            result: None,
+        };
+        // SAFETY: Blood calls these callbacks serially, within this stack frame.
+        // The closure's result cannot borrow the temporary adjacency slices.
+        let status = blood::checked(unsafe {
+            td_graph_query(
+                self.edges.len(),
+                std::ptr::from_mut(&mut query) as u64,
+                supply_keys::<F, T> as *const () as u64,
+                check_build::<F, T> as *const () as u64,
+                run_query::<F, T> as *const () as u64,
+            )
+        })?;
+        if let Some(error) = query.checkpoint.error {
+            return Err(error);
+        }
+        match query.result {
+            Some(Err(error)) => Err(error),
+            Some(Ok(value)) if status == 1 => Ok(value),
+            _ => Err(native_error("Blood graph query failed")),
+        }
+    }
+
+    /// The edges from a seed to `node`, nearest the seed first.
+    pub(crate) fn route(&self, walk: &Walk, node: Node) -> Vec<usize> {
+        let mut route = Vec::new();
+        let mut cursor = node;
+        while let Some(&Some(id)) = walk.via.get(&cursor) {
+            route.push(id);
+            cursor = self.direction.near(self.edges[id]);
+        }
+        route.reverse();
+        route
+    }
+}
+
+impl Rows<'_, '_> {
     pub(crate) fn at(&self, node: Node) -> impl Iterator<Item = usize> + '_ {
         let row = match node.key().checked_sub(self.base).map(|row| row as usize) {
             Some(row) if row < self.offsets.len() - 1 => {
@@ -237,58 +285,7 @@ impl<'a> Graph<'a> {
             }
             _ => &[],
         };
-        let pending = (self.ids.len()..self.edges.len())
-            .filter(move |&id| self.direction.near(self.edges[id]) == node);
-        row.iter().copied().chain(pending)
-    }
-
-    fn construct(&mut self, control: &Control) -> Result<()> {
-        if self.edges.len() == self.ids.len() {
-            return Ok(());
-        }
-        let mut keys = Vec::with_capacity(self.edges.len());
-        let mut min_key = u64::MAX;
-        let mut max_key = 0;
-        for block in self.edges.chunks(1024) {
-            control.checkpoint()?;
-            for &edge in block {
-                let key = self.direction.near(edge).key();
-                min_key = min_key.min(key);
-                max_key = max_key.max(key);
-                keys.push(key);
-            }
-        }
-        let mut offsets = vec![0; (max_key - min_key) as usize + 2];
-        let mut ids = vec![0; self.edges.len()];
-        let mut checkpoint = Checkpoint {
-            control,
-            error: None,
-        };
-        // SAFETY: The input and both outputs are disjoint, and the synchronous
-        // check callback only borrows the checkpoint.
-        let status = blood::checked(unsafe {
-            td_graph_construct(
-                keys.as_ptr(),
-                keys.len(),
-                min_key,
-                offsets.as_mut_ptr(),
-                offsets.len(),
-                ids.as_mut_ptr(),
-                ids.len(),
-                std::ptr::from_mut(&mut checkpoint) as u64,
-                check_build as *const () as u64,
-            )
-        })?;
-        if let Some(error) = checkpoint.error {
-            return Err(error);
-        }
-        if status != 1 {
-            return Err(native_error("Blood graph construction failed"));
-        }
-        self.base = min_key;
-        self.offsets = offsets;
-        self.ids = ids;
-        Ok(())
+        row.iter().copied()
     }
 
     /// Visit nodes breadth first. A predecessor is kept only for the first
@@ -304,12 +301,11 @@ impl<'a> Graph<'a> {
     ) -> Result<Walk> {
         let seeds = seeds.into_iter().map(Node::key).collect::<Vec<_>>();
         let follow = follow.relations()?;
-        self.construct(control)?;
         let mut cursor = Cursor {
-            index: self.index,
-            direction: self.direction,
-            edges: &self.edges,
-            ids: &mut self.ids,
+            index: self.graph.index,
+            direction: self.graph.direction,
+            edges: &self.graph.edges,
+            ids: self.ids,
             checkpoint: Checkpoint {
                 control,
                 error: None,
@@ -350,18 +346,6 @@ impl<'a> Graph<'a> {
             _ => return Err(native_error("Blood graph callback failed")),
         };
         Ok(cursor.walk)
-    }
-
-    /// The edges from a seed to `node`, nearest the seed first.
-    pub(crate) fn route(&self, walk: &Walk, node: Node) -> Vec<usize> {
-        let mut route = Vec::new();
-        let mut cursor = node;
-        while let Some(&Some(id)) = walk.via.get(&cursor) {
-            route.push(id);
-            cursor = self.direction.near(self.edges[id]);
-        }
-        route.reverse();
-        route
     }
 }
 
@@ -436,10 +420,71 @@ struct Cursor<'g, 'a> {
     walk: Walk,
 }
 
-unsafe extern "C" fn check_build(context: u64) -> u32 {
-    // SAFETY: The constructor returns its caller's live checkpoint.
-    let checkpoint = unsafe { &mut *(context as *mut Checkpoint<'_>) };
-    u32::from(checkpoint.check())
+unsafe extern "C" fn check_build<F, T>(context: u64) -> u32 {
+    // SAFETY: with_rows keeps the matching query alive through construction.
+    let query = unsafe { &mut *(context as *mut Query<'_, '_, F, T>) };
+    u32::from(query.checkpoint.check())
+}
+
+unsafe extern "C" fn supply_keys<F, T>(context: u64, keys: *mut u64, len: usize) -> u32 {
+    // SAFETY: Blood lends its initialized key buffer exclusively for this call.
+    let query = unsafe { &mut *(context as *mut Query<'_, '_, F, T>) };
+    if keys.is_null() || len != query.graph.edges.len() {
+        return 0;
+    }
+    let keys = unsafe { slice::from_raw_parts_mut(keys, len) };
+    for (block, edges) in keys.chunks_mut(1024).zip(query.graph.edges.chunks(1024)) {
+        if !query.checkpoint.check() {
+            return 0;
+        }
+        for (key, &edge) in block.iter_mut().zip(edges) {
+            *key = query.graph.direction.near(edge).key();
+        }
+    }
+    1
+}
+
+unsafe extern "C" fn run_query<'a, F, T>(
+    context: u64,
+    base: u64,
+    offsets: *const usize,
+    offsets_len: usize,
+    ids: *mut usize,
+    ids_len: usize,
+) -> u32
+where
+    F: FnOnce(&mut Rows<'_, 'a>) -> Result<T>,
+{
+    // SAFETY: Blood supplies disjoint live vectors, with a sentinel even for
+    // the empty graph. Only this callback may reorder the evidence IDs.
+    let query = unsafe { &mut *(context as *mut Query<'_, 'a, F, T>) };
+    let Some(run) = query.run.take() else {
+        return 0;
+    };
+    if offsets.is_null()
+        || offsets_len == 0
+        || ids_len != query.graph.edges.len()
+        || (ids_len != 0 && ids.is_null())
+    {
+        return 0;
+    }
+    let offsets = unsafe { slice::from_raw_parts(offsets, offsets_len) };
+    let ids = if ids_len == 0 {
+        &mut []
+    } else {
+        unsafe { slice::from_raw_parts_mut(ids, ids_len) }
+    };
+    let mut rows = Rows {
+        graph: query.graph,
+        base,
+        offsets,
+        ids,
+    };
+    let result = catch_unwind(AssertUnwindSafe(|| run(&mut rows)))
+        .unwrap_or_else(|_| Err(native_error("native graph query panicked")));
+    let success = result.is_ok();
+    query.result = Some(result);
+    u32::from(success)
 }
 
 unsafe extern "C" fn check_walk(context: u64) -> u32 {
