@@ -6,6 +6,16 @@ ci="$HOME/ci-heavy"
 . "$ci/heavy.sh"
 
 if [[ ${1:-} != --reserved ]]; then
+  # A superseded commit must not hold the slot while it waits. The launcher checks again when its turn comes.
+  if [[ -n ${head_ref:-} ]]; then
+    repo=tracedecay
+    [[ " $* " != *" t3ios "* ]] || repo=t3code
+    if head=$(GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote \
+      "https://github.com/ScriptedAlchemy/$repo.git" "refs/heads/$head_ref") && [[ ${head%%$'\t'*} != "${ref:-}" ]]; then
+      echo "The queued commit is no longer the pull request branch head" >&2
+      exit 2
+    fi
+  fi
   # Take turns with GitHub's iOS job. It cannot start while queued xyOps jobs keep the lock.
   waited=$SECONDS
   while [[ $(last) != ios ]] && ios_waits && (( SECONDS - waited < LONGEST_WAIT )); do sleep 2; done
