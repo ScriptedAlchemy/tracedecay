@@ -2,7 +2,8 @@
 // a file once, and again only after it changed, so a question about names never
 // scans the checkout. It cannot tell a declaration from a use: its answers only
 // choose the files that the engine then parses.
-import { stat } from 'node:fs/promises';
+import { lstat, stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import * as Clock from 'effect/Clock';
 import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
@@ -78,6 +79,10 @@ export const openWords = Effect.fn('TraceDecay.openWords')(function* (api, root,
     Effect.sync(() => index.cancel(ticket)));
   if (hosted) held = hosted.held;
   if (!hosted) known.set(root, Math.max(known.get(root) ?? 0, paths.length - view.pending));
+  const leftOut = Array.from(view.leftOut(), at => paths[at]);
+  // T3 refuses the folder of a submodule like a file that it withholds.
+  const folders = new Set(hosted ? yield* Effect.filter(leftOut, path =>
+    Effect.promise(() => lstat(join(root, path)).then(entry => entry.isDirectory(), () => false)), { concurrency: 16 }) : []);
   const holders = names => view.holders(names).map(({ files, evidence }) => new Map(Array.from(files, (at, i) => [paths[at], evidence[i]])));
   return {
     /** How many files there was no time for. */
@@ -85,11 +90,11 @@ export const openWords = Effect.fn('TraceDecay.openWords')(function* (api, root,
     /** Whether T3 lets no single question check this many files. */
     tooMany: hosted?.tooMany ?? false,
     /** Files that are too large, cannot be read or found no room in the index. */
-    leftOut: Array.from(view.leftOut(), at => paths[at]),
+    leftOut: leftOut.filter(path => !folders.has(path)),
     /** Files with NUL bytes, whose words are not known. */
     data: Array.from(view.data(), at => paths[at]),
     /** Links, and the folders of submodules. */
-    links: Array.from(view.links(), at => paths[at]),
+    links: [...Array.from(view.links(), at => paths[at]), ...folders],
     /** The size of each file in bytes. */
     sizes: () => new Map(Array.from(view.sizes(), (size, at) => [paths[at], size])),
     /** For each file, the best score of an identifier and of a name that seems declared there, on the scale of `nameScorer`, and whether it holds every part. */

@@ -4,7 +4,7 @@ import { getEventListeners } from 'node:events';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { rs, test, type TestContext } from '@rstest/core';
 import { setTimeout as wait } from 'node:timers/promises';
 import * as Effect from 'effect/Effect';
@@ -136,9 +136,12 @@ test('Git without NUL-delimited worktree lists gives the same list, and other fa
   await git('worktree', 'lock', '--reason', 'away', join(root, 'locked'));
   await git('worktree', 'add', '--quiet', '-b', 'gone', join(root, 'gone'));
   await rm(join(root, 'gone'), { recursive: true });
+  await git('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', main, 'module');
+  const module = join(main, 'module');
   const list = (cwd = main) => Effect.runPromise(worktreeList(cwd));
-  const modern = await list();
+  const modern = await list(), inside = await list(module);
   assert.equal(modern.split('\0\0').length, 5);
+  assert.equal(resolve(inside.split('\0')[0]?.slice(9) ?? ''), module, 'Git itself names the Git folder of a submodule');
 
   // Git 2.34 answers `worktree list -z` like this. Every other command reaches the installed Git.
   const { execFile } = childProcess;
@@ -152,6 +155,7 @@ test('Git without NUL-delimited worktree lists gives the same list, and other fa
   syncBuiltinESMExports();
   try {
     assert.equal(await list(), modern);
+    assert.equal(await list(module), inside);
     await assert.rejects(list(root), { code: 128 });
     if (posix) {
       await git('worktree', 'add', '--quiet', '-b', 'broken', join(root, 'two\nlines'));
