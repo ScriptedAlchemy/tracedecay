@@ -2,7 +2,7 @@
 """Fleet tests: the real client and worker code, local Git repositories and a fake xyOps conductor."""
 
 from argparse import Namespace
-from contextlib import chdir, redirect_stderr
+from contextlib import contextmanager, redirect_stderr
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -28,6 +28,17 @@ sys.dont_write_bytecode = True
 fleet = load("fleet", "fleet")
 worker = load("fleet_worker", "fleet-worker.py")
 OPTIONS = Namespace(timeout=60, setup="auto", clean=False)
+
+
+@contextmanager
+def chdir(path):
+    # The macOS workers ship Python 3.9, before contextlib.chdir.
+    previous = Path.cwd()
+    try:
+        os.chdir(path)
+        yield
+    finally:
+        os.chdir(previous)
 
 
 def git(cwd, *args):
@@ -351,6 +362,28 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
         with redirect_stderr(StringIO()) as warning:
             self.snapshot(allow_secrets=True)
         self.assertIn("ordinary.txt", warning.getvalue())
+
+    def test_macbook_name_changes_require_the_isolated_worker(self):
+        with patch.object(worker.platform, "node") as node, \
+                patch.object(worker.pwd, "getpwuid") as account, \
+                patch.object(worker.os.path, "isfile", return_value=True) as installed:
+            account.return_value.pw_name = worker.JOB_ACCOUNT
+            for name in ("Zacks-M1-Pro", "Zacks-M1-Pro-4", "Zacks-M1-Pro-5"):
+                node.return_value = name + ".local"
+                self.assertEqual(worker.worker_host("darwin"), name.lower())
+            installed.return_value = False
+            with self.assertRaises(worker.WorkerError):
+                worker.worker_host("darwin")
+            installed.return_value = True
+            account.return_value.pw_name = "Apple"
+            with self.assertRaises(worker.WorkerError):
+                worker.worker_host("darwin")
+            node.return_value = "K3XJYYYX7H.local"
+            self.assertEqual(worker.worker_host("darwin"), worker.NO_BROWSER)
+            account.return_value.pw_name = worker.JOB_ACCOUNT
+            node.return_value = "Zacks-M1-Pro-other.local"
+            with self.assertRaises(worker.WorkerError):
+                worker.worker_host("darwin")
 
     def test_targets_put_the_ci_mac_last_and_leave_out_other_machines(self):
         workers = {

@@ -226,9 +226,10 @@ ignored ones such as `node_modules`. If a reused workspace may be the problem, u
 `--clean`. A worker keeps up to 12 workspaces, drops those idle for seven days, and
 drops more if less than 20 GiB of disk space is free.
 
-**Accounts.** On a Mac, jobs run as its owner and can read that person's keychain, SSH
-keys and logins. If the root-owned program `/usr/local/libexec/xyops-mac-fleet` is
-installed, fleet uses it to run jobs as `xyops-ci`, which cannot.
+**Accounts.** The MacBook Pro requires the root-owned launcher
+`/usr/local/libexec/xyops-mac-fleet` and runs jobs as `xyops-ci`. A numeric
+Bonjour suffix can change without affecting that check. K3XJYYYX7H runs
+local work as its owner unless the launcher is installed there too.
 
 To install it on a Mac that has the `xyops-ci` account, copy
 [xyops-mac-fleet](xyops-mac-fleet) there and run this as an administrator. Replace

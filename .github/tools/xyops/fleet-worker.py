@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import platform
+import pwd
 import re
 import shutil
 import signal
@@ -31,7 +32,6 @@ MAX_PACK = 256 * 2**20
 MAX_KNOWN = 15000  # The list of known objects must fit in a 1 MiB log tail.
 KEPT_SNAPSHOTS = 20
 NO_BROWSER = "k3xjyyyx7h"
-MACS = {"zacks-m1-pro-4", NO_BROWSER}
 # On a Mac with this account, jobs run as it and cannot read the owner's keys and logins.
 JOB_ACCOUNT = "xyops-ci"
 SWITCH_ACCOUNT = "/usr/local/libexec/xyops-mac-fleet"
@@ -317,11 +317,22 @@ def stop_when_input_closes():
     threading.Thread(target=watch, daemon=True).start()
 
 
+def worker_host(system):
+    host = platform.node().lower().split(".", 1)[0]
+    if system == "linux" or (system == "darwin" and host == NO_BROWSER):
+        return host
+    # Bonjour renumbers the MacBook when its local name collides. Never
+    # fall back to the operator account if its launcher is missing.
+    if (system == "darwin" and re.fullmatch(r"zacks-m1-pro(?:-[0-9]+)?", host)
+            and pwd.getpwuid(os.geteuid()).pw_name == JOB_ACCOUNT
+            and os.path.isfile(SWITCH_ACCOUNT)):
+        return host
+    raise WorkerError("this host is unavailable for fleet")
+
+
 def load_manifest():
     system = platform.system().lower()
-    host = platform.node().lower().split(".", 1)[0]
-    if system != "linux" and host not in MACS:
-        raise WorkerError("this host is unavailable for fleet")
+    host = worker_host(system)
     manifest = json.loads(base64.b64decode(os.environ["data_fleet"], validate=True))
     if not all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", manifest[key])
                for key in ("head", "tree", "index")):
