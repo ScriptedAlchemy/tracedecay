@@ -49,6 +49,16 @@ than two seconds before a question are read again, because a second change withi
 one clock tick leaves no trace. Text that an editor holds and has not saved counts
 instead of the file.
 
+Windows scans each file that a program opens, so the first read of ten thousand
+files can take longer than a question may. There, when 1,024 or more files are new
+to the index, it takes the text of unchanged files from Git's local objects. A file
+counts as unchanged when its size, times and NTFS change time prove that nothing
+touched it since Git wrote its index. Everything else is read from disk: edited,
+untracked and unmerged files, files that are assumed unchanged or outside a sparse
+checkout, files with a `filter`, `ident` or `working-tree-encoding` attribute, and
+blobs that this clone does not have. Git never fetches them. Later questions compare
+the files on disk as described above.
+
 One index serves every reader, agent and checkout of a process. Files with the
 same words are stored once, so another worktree of a repository adds little. The
 index is never written to disk. Nothing runs while nobody asks, and after 15 idle
