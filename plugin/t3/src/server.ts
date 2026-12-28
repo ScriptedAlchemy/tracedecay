@@ -974,7 +974,8 @@ const memberOf = ({ repository, submodule, worktree }: {
 /** A page of a project's streets. Its doors stand on the saved map of the selected repository. */
 const placedProject = (invocation: ProjectInvocation, selected: MemberSelection, survey: typeof surveyInput.Type) =>
   readPlaced(invocation.scope as ProjectScope, selected.repository === undefined && !selected.submodule && !selected.worktree ? 'project' : 'repository',
-    { ...survey, environmentId: invocation.scope.environmentId }, input => queryProjectEngine(invocation, selected, input as { readonly [key: string]: typeof PluginOperationJson.Type }),
+    { ...survey, environmentId: invocation.scope.environmentId, ...(selected.worktree && { worktreeId: selected.worktree }) },
+    input => queryProjectEngine(invocation, selected, input as { readonly [key: string]: typeof PluginOperationJson.Type }),
     (projectSelection(invocation)?.readProjectRepositories ?? Effect.succeed([])).pipe(Effect.map(rows =>
       rows.filter(({ id, checkoutUnavailable }) => !checkoutUnavailable && (id !== selected.repository || selected.submodule)).map(({ id }) => input =>
         queryProjectEngine(invocation, { repository: id }, input as { readonly [key: string]: typeof PluginOperationJson.Type })))));

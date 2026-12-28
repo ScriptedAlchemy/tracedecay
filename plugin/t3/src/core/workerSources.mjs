@@ -201,8 +201,8 @@ export const readHead = root => git(root, ['rev-parse', '--quiet', '--verify', '
   Effect.catchIf(error => error.code === 1, () => Effect.succeed(undefined)),
 );
 
-export const stillSample = Effect.fn('TraceDecay.stillSample')(function* (root, head, files) {
-  if (head !== (yield* readHead(root))) return false;
+export const stillSample = Effect.fn('TraceDecay.stillSample')(function* (root, head, files, hostedHead = false) {
+  if (!hostedHead && head !== (yield* readHead(root))) return false;
   const present = yield* Effect.forEach(files.filter(file => !file.editor), file =>
     Effect.tryPromise(() => stillSource(join(root, file.path), file.stamp)).pipe(Effect.orElseSucceed(() => false)),
   { concurrency: sample.concurrency });

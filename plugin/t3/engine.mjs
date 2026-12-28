@@ -23,6 +23,7 @@ import { seekCheckout } from './src/core/seekCheckout.mjs';
 import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { argumentBatches, listNames } from './src/core/checkoutListing.mjs';
 import { HostFiles, hostReader } from './src/core/hostFiles.mjs';
+import { HostGit, readHostGit } from './src/core/hostGit.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { DeadlineExceeded } from './src/core/deadline.ts';
 import { workerReads } from './src/core/readLimits.ts';
@@ -39,7 +40,7 @@ import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/c
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
 import { maxSourceBytes } from './src/core/path.ts';
-import { checkoutMark, checkoutMembers, dropMemberFiles, insideMember, folderCensus, maxFolderFiles, maxMembers, ownSample, submoduleCheckout, withheldCheckouts } from './src/core/memberCheckouts.mjs';
+import { checkoutIndex, checkoutMark, checkoutMembers, dropMemberFiles, insideMember, folderCensus, maxFolderFiles, maxMembers, ownSample, submoduleCheckout, withheldCheckouts } from './src/core/memberCheckouts.mjs';
 import { surveyCursor } from './src/core/surveyCursor.mjs';
 import { maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, StandaloneSurvey, Survey,
   submoduleSteps, workerGraphInput, workerMapSelection, workerMemberInput, workerMembersInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
@@ -387,9 +388,44 @@ const physicalFolder = path => Effect.try({ try: () => physicalPathSync(path), c
 
 // A directory census uses Git's index and visible paths, independent of the
 // bounded symbol sample. No file bodies or checkout paths go into a map frame.
+/** Project only the branch tips and current checkout that T3 admitted. */
+function hostedTips({ head, defaultRef, divergence, refs }, checkoutId) {
+  const nameOf = ref => ref?.startsWith('refs/heads/') ? ref.slice(11) : null;
+  const branch = nameOf(head.ref);
+  const shortRef = ref => ref?.replace(/^refs\/(heads|remotes)\//, '') ?? null;
+  const baseline = shortRef(defaultRef?.ref);
+  const primary = nameOf(defaultRef?.ref);
+  const current = { name: branch, checkoutId, worktree: null, current: true, prunable: false };
+  const local = new Map(refs.map(({ ref, at }) => [nameOf(ref), at]));
+  const rows = [current, ...[...local.keys()].filter(name => name && name !== branch)
+    .map(name => ({ name, checkoutId: null, worktree: null, current: false, prunable: false }))];
+  return { branch, baseline, rows: rows.map(row => ({
+    ...row, primary: row.name !== null && row.name === primary, at: local.get(row.name) ?? null,
+    ahead: row.current ? divergence?.ahead ?? null : null,
+    behind: row.current ? divergence?.behind ?? null : null,
+    ...(row.current && divergence && divergence.ref !== defaultRef?.ref && { divergenceRef: shortRef(divergence.ref) }),
+  })) };
+}
+
+/** Feed status into the same relocation analysis as the standalone working diff. */
+function workingMoves(changes) {
+  const rows = [];
+  for (const { path, previousPath, index, working } of changes) {
+    if (!admitted(path) || (previousPath !== null && !admitted(previousPath))) continue;
+    if (previousPath && (index === 'R' || working === 'R')) {
+      if (working === 'D') rows.push('D', previousPath);
+      else rows.push('R', previousPath, path);
+    } else {
+      const status = working === 'D' || index === 'D' ? 'D' : index === 'A' || index === '?' ? 'A' : 'M';
+      rows.push(status, path);
+    }
+  }
+  return rows.length ? rows.join('\0') + '\0' : '';
+}
+
 const survey = Effect.fn('TraceDecay.survey')(function* (
   { root, commonDirectory, physicalCheckoutId, checkoutPath, registeredRoot, workspaceRoot, projectFolder, land, selection, withheld },
-  { directory, offset, branches, environmentId, search = '', filesOnly = false, locate, standalone },
+  { directory, offset, branches, environmentId, search = '', filesOnly = false, locate, standalone, worktreeId },
 ) {
   search = search.trim().toLowerCase();
   /** The name that development builds saved this checkout's own map under. */
@@ -400,19 +436,23 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   const member = selection?.member === 'repository' ? memberKey(yield* physicalFolder(projectFolder), root) : selection?.member && '';
   const mark = selection && (yield* folderMark(commonDirectory));
   if (selection?.seek !== undefined) return yield* Effect.fail(new MapAsk({ stands: mark === selection.seek }));
+  const host = yield* HostGit;
+  const hostSnapshot = host ? yield* Effect.cached(readHostGit(host, checkoutPath).pipe(Effect.map(evidence => evidence.snapshot))) : null;
   const checkout = placed && selection ? {
     id: mark,
     /** Whether a Git folder still stands anywhere in the project's folder. */
     seek: id => Effect.flatMap(physicalFolder(projectFolder), folder => seekCheckout(folder, id)),
-    commits: () => markCommits(root),
+    commits: () => hostSnapshot
+      ? Effect.map(hostSnapshot, ({ head, defaultRef }) => [...new Set([defaultRef?.oid, head.oid].filter(Boolean))])
+      : markCommits(root),
     holds: commit => holdsCommit(root, commit),
-    shallow: () => isShallow(root),
+    shallow: () => hostSnapshot ? Effect.map(hostSnapshot, snapshot => snapshot.shallow) : isShallow(root),
     linked: () => isLinked(root, commonDirectory),
     /** Whether the project's own folder is a worktree of this repository. */
     inProjectFolder: () => repository(projectFolder).pipe(
       Effect.map(own => own?.commonDirectory === commonDirectory), Effect.orElseSucceed(() => false)),
   } : undefined;
-  const checkouts = Effect.gen(function* () {
+  const checkouts = host ? Effect.succeed([checkoutName(physicalCheckoutId)]) : Effect.gen(function* () {
     // The project's own checkout, then its worktrees in Git's order.
     const listed = (yield* git(root, ['worktree', 'list', '--porcelain', '-z'])).split('\0')
       .filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
@@ -447,45 +487,84 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     run('ls-files', '--cached', '--others', '--exclude-standard', '-t', '-z'),
     run('ls-files', '--deleted', '-z'),
   ], { concurrency: sample.concurrency });
-  const [head, branch, refs, trees, shallow] = yield* Effect.all([
-    readHead(root), branchOf, refsOf, treesOf, run('rev-parse', '--is-shallow-repository'),
-  ], { concurrency: sample.concurrency });
+  let evidence, branch, baseline, head, shallow, rows, local, elsewhere = [], inventory, distances;
   let partial = false;
-  let base = null;
-  const local = new Map();
-  for (const line of refs.trimEnd().split('\n')) {
-    const [ref, date, target] = line.split('\0');
-    if (ref === 'refs/remotes/origin/HEAD' && target?.startsWith('refs/remotes/origin/')) base = target;
-    if (ref.startsWith('refs/heads/')) local.set(ref.slice(11), Number(date) * 1000 || null);
-  }
-  if (!base) base = ['refs/heads/main', 'refs/heads/master'].find((ref) => local.has(ref.slice(11))) ?? null;
-  const baseline = base?.replace(/^refs\/(heads|remotes)\//, '') ?? null;
-  const baseBranch = base?.replace(/^refs\/(heads\/|remotes\/origin\/)/, '') ?? null;
-  const rows = [];
-  const elsewhere = [];
-  const checked = new Set();
-  for (const block of trees.split('\0\0')) {
-    const [entry, ...info] = block.split('\0');
-    if (!entry.startsWith('worktree ') || info.includes('bare')) continue;
-    const path = entry.slice(9);
-    const name = info.find((line) => line.startsWith('branch refs/heads/'))?.slice(18) ?? null;
-    if (name) checked.add(name);
-    const rowRoot = resolve(path);
-    const current = rowRoot === root;
-    const suppliedPath = rowRoot === registeredRoot ? workspaceRoot : path;
-    const prunable = info.some((line) => line === 'prunable' || line.startsWith('prunable '));
-    if (!current && !prunable) elsewhere.push(path);
-    rows.push({
-      name,
-      checkoutId: current ? checkoutId : id(suppliedPath),
-      worktree: basename(path).slice(0, 255),
-      current,
-      prunable,
+  if (hostSnapshot) {
+    evidence = yield* hostSnapshot;
+    if (worktreeId !== undefined && evidence.association.worktreeId !== worktreeId) return checkoutChanged;
+    ({ branch, baseline, rows } = hostedTips(evidence, checkoutId));
+    ({ shallow, partial } = evidence);
+    head = evidence.head.oid;
+    local = new Map(rows.map(row => [row.name, row.at]));
+  } else {
+    const [localHead, localBranch, refs, trees, localShallow] = yield* Effect.all([
+      readHead(root), branchOf, refsOf, treesOf, isShallow(root),
+    ], { concurrency: sample.concurrency });
+    let base = null;
+    local = new Map();
+    for (const line of refs.trimEnd().split('\n')) {
+      const [ref, date, target] = line.split('\0');
+      if (ref === 'refs/remotes/origin/HEAD' && target?.startsWith('refs/remotes/origin/')) base = target;
+      if (ref.startsWith('refs/heads/')) local.set(ref.slice(11), Number(date) * 1000 || null);
+    }
+    if (!base) base = ['refs/heads/main', 'refs/heads/master'].find((ref) => local.has(ref.slice(11))) ?? null;
+    baseline = base?.replace(/^refs\/(heads|remotes)\//, '') ?? null;
+    const baseBranch = base?.replace(/^refs\/(heads\/|remotes\/origin\/)/, '') ?? null;
+    rows = [];
+    const checked = new Set();
+    for (const block of trees.split('\0\0')) {
+      const [entry, ...info] = block.split('\0');
+      if (!entry.startsWith('worktree ') || info.includes('bare')) continue;
+      const path = entry.slice(9);
+      const name = info.find((line) => line.startsWith('branch refs/heads/'))?.slice(18) ?? null;
+      if (name) checked.add(name);
+      const rowRoot = resolve(path);
+      const current = rowRoot === root;
+      const suppliedPath = rowRoot === registeredRoot ? workspaceRoot : path;
+      const prunable = info.some((line) => line === 'prunable' || line.startsWith('prunable '));
+      if (!current && !prunable) elsewhere.push(path);
+      rows.push({
+        name,
+        checkoutId: current ? checkoutId : id(suppliedPath),
+        worktree: basename(path).slice(0, 255),
+        current,
+        prunable,
+      });
+    }
+    for (const name of local.keys()) {
+      if (!checked.has(name))
+        rows.push({ name, checkoutId: null, worktree: null, current: false, prunable: false });
+    }
+    head = localHead;
+    branch = localBranch;
+    shallow = localShallow;
+    inventory = [refs, trees];
+    distances = Effect.fnUntraced(function* (window) {
+      const delta = new Map();
+      const compare = window.flatMap((row) => (row.name && local.has(row.name) ? ['refs/heads/' + row.name] : []));
+      let partial = false;
+      if (base && compare.length) {
+        yield* Effect.gen(function* () {
+          const oid = (yield* run('rev-parse', '--verify', base)).trim();
+          const output = yield* run('for-each-ref', '--format=%(refname)%00%(ahead-behind:' + oid + ')', ...compare);
+          for (const line of output.trimEnd().split('\n')) {
+            const [ref, distance] = line.split('\0');
+            if (!/^\d+ \d+$/.test(distance)) continue;
+            if (!compare.includes(ref)) continue;
+            const [ahead, behind] = distance.split(' ').map(Number);
+            if (ahead && behind) {
+              const common = yield* run('merge-base', oid, ref).pipe(noMatch);
+              if (!common) continue;
+            }
+            delta.set(ref.slice(11), { ahead, behind });
+          }
+        }).pipe(Effect.orElseSucceed(() => {
+          // Older Git versions lack ahead-behind. A missing comparison is not zero.
+          partial = true;
+        }));
+      }
+      return { delta, partial, baseBranch };
     });
-  }
-  for (const name of local.keys()) {
-    if (!checked.has(name))
-      rows.push({ name, checkoutId: null, worktree: null, current: false, prunable: false });
   }
   const visible = rows
     .filter((row) => {
@@ -503,42 +582,20 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
         (local.get(a.name) ?? Infinity) - (local.get(b.name) ?? Infinity) ||
         (a.name ?? '').localeCompare(b.name ?? ''),
     );
-  const worktrees = visible.filter((r) => r.worktree);
+  const worktrees = visible.filter((r) => r.current || r.worktree);
   const window = branches ? visible.slice(offset, offset + 12) : worktrees.slice(0, 12);
   if (!branches && worktrees.length > window.length) partial = true;
-  const delta = new Map();
-  const compare = window.flatMap((row) => (row.name && local.has(row.name) ? ['refs/heads/' + row.name] : []));
-  if (base && compare.length) {
-    yield* Effect.gen(function* () {
-      const oid = (yield* run('rev-parse', '--verify', base)).trim();
-      const output = yield* run('for-each-ref', '--format=%(refname)%00%(ahead-behind:' + oid + ')', ...compare);
-      for (const line of output.trimEnd().split('\n')) {
-        const [ref, distance] = line.split('\0');
-        if (!/^\d+ \d+$/.test(distance)) continue;
-        if (!compare.includes(ref)) continue;
-        const [ahead, behind] = distance.split(' ').map(Number);
-        if (ahead && behind) {
-          const common = yield* run('merge-base', oid, ref).pipe(noMatch);
-          if (!common) continue;
-        }
-        delta.set(ref.slice(11), { ahead, behind });
-      }
-    }).pipe(Effect.orElseSucceed(() => {
-      // Older Git versions lack ahead-behind. A missing comparison is not zero.
-      partial = true;
+  let tips = window;
+  if (distances) {
+    const result = yield* distances(window);
+    partial ||= result.partial;
+    tips = window.map(row => ({
+      ...row, at: local.get(row.name) ?? null, primary: !!row.name && row.name === result.baseBranch,
+      ahead: null, behind: null, ...result.delta.get(row.name),
     }));
   }
-  const tips = window.map((row) => ({
-    ...row,
-    at: local.get(row.name) ?? null,
-    primary: !!row.name && row.name === baseBranch,
-    ahead: null,
-    behind: null,
-    ...delta.get(row.name),
-  }));
   let entries = [], largest = [], revision, entrance, quarter, hills, planned;
   let pageOffset = offset;
-  let inventory = [refs, trees];
   let ordering, members;
   if (standalone && branches) ordering = visible.map(row => [row.name, row.checkoutId]);
   const changes = [];
@@ -554,9 +611,9 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
       '-l200',
       '-z',
     ];
-    const [[listed, deleted], working, committed] = yield* Effect.all([
-      listPaths,
-      head ? run(...diff, head, '--') : Effect.succeed(''),
+    const [listing, working, committed] = yield* Effect.all([
+      evidence ? checkoutIndex(root) : listPaths,
+      evidence ? Effect.succeed(workingMoves(evidence.changes)) : head ? run(...diff, head, '--') : Effect.succeed(''),
       head
         ? run(
             '-c',
@@ -586,14 +643,26 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     ], { concurrency: sample.concurrency });
     const paths = new Set();
     const untracked = new Set();
-    for (const item of listed.split('\0')) {
-      if (!item) continue;
-      const path = item.slice(2);
-      paths.add(path);
-      if (item.startsWith('? ')) untracked.add(path);
+    if (evidence) {
+      for (const path of listing.tracked) paths.add(path);
+      for (const { path, index, working } of evidence.changes) {
+        if (index === '?') untracked.add(path);
+        else if (working === 'D') paths.delete(path);
+      }
+      for (const path of untracked) paths.add(path);
+      inventory = [[...paths].join('\0'), [...untracked].join('\0')];
+    } else {
+      const [listed, deleted] = listing;
+      for (const item of listed.split('\0')) {
+        if (!item) continue;
+        const path = item.slice(2);
+        paths.add(path);
+        if (item.startsWith('? ')) untracked.add(path);
+      }
+      for (const path of deleted.split('\0')) paths.delete(path);
+      inventory = listing;
     }
-    for (const path of deleted.split('\0')) paths.delete(path);
-    const found = yield* checkoutMembers(root, withheld, untracked);
+    const found = yield* checkoutMembers(root, withheld, untracked, evidence ? listing : undefined);
     partial ||= found.partial;
     members = memberIndex(found.rows, environmentId);
     for (const path of untracked) if (path.endsWith('/')) paths.delete(path);
@@ -606,7 +675,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     // The current census owns every name. Only the lots come from the map,
     // which outlives this process, this checkout and the relocation window.
     if (chart) {
-      const key = createHash('sha256').update(listed).update('\0').update(deleted).update('\0' + [...members.keys()].join('\0')).digest('hex');
+      const key = createHash('sha256').update(inventory[0]).update('\0').update(inventory[1]).update('\0' + [...members.keys()].join('\0')).digest('hex');
       let current;
       const census = () => current ??= [...paths].filter(admitted);
       if (chart.resolve) chart = yield* chart.resolve(census());
@@ -618,7 +687,9 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
         let held;
         // A repository that may be another one takes no lot from the files of this map.
         if (chart.unsure) held = () => true;
-        else if (map && chart.shared && mustGiveUp(map, current, name)) held = yield* heldElsewhere(elsewhere, name);
+        else if (map && chart.shared && mustGiveUp(map, current, name))
+          // The host scoped this read to one checkout. An unobserved checkout may still hold an address.
+          held = host ? () => true : yield* heldElsewhere(elsewhere, name);
         planned = { key, home, root, chart, ...placeOn(map, current, { salt, owner, held, name, history: arrivals(current, untracked, recent) }) };
       }
     }
@@ -626,7 +697,6 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     if (!page) return invalidInput;
     partial ||= page.partial;
     ({ count, total, largest, entries, offset: pageOffset, directoryRevision: revision, entrance, neighbourhood: quarter, hills } = page);
-    inventory = [listed, deleted];
     ordering = revision ?? page.orderedFiles;
     // Keep a physical scale for non-code doors (stylesheets, assets, docs).
     // Inspect only the visible page of this Git checkout, without opening
@@ -646,7 +716,8 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     const nextOffset = pageOffset + (branches ? tips.length : entries.length);
     next = nextOffset < total ? surveyCursor(generation, nextOffset) : null;
   }
-  if (head !== (yield* readHead(root)) || branch !== (yield* branchOf)) return standalone ? staleRead : checkoutChanged;
+  if (!host && (head !== (yield* readHead(root)) || branch !== (yield* branchOf)))
+    return standalone ? staleRead : checkoutChanged;
   const result = {
     checkoutId,
     branch,
@@ -665,7 +736,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     partial,
     observedAt: yield* Clock.currentTimeMillis,
     head: head ?? null,
-    shallow: shallow.trim() === 'true',
+    shallow,
   };
   while (Buffer.byteLength(JSON.stringify(result)) > resultBytes && changes.length) {
     result.partial = true;
@@ -922,7 +993,10 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     Effect.catchIf(error => error instanceof MapAsk, ({ reply }) => Effect.succeed(reply)),
     Effect.catchCauseIf(cause => !Cause.hasInterrupts(cause) &&
       Boolean(input?.projectCode || input?.codeLineage || input?.worldGraph || input?.worldPlaces || input?.survey),
-      cause => Effect.sync(() => failedRead(input, Cause.squash(cause)))));
+      cause => Effect.sync(() => {
+        const error = Cause.squash(cause);
+        return isQueryFailure(error) ? error : failedRead(input, error);
+      })));
   const answer = Effect.fn('TraceDecay.workerQuery')(function* (worktreePath, input, editorDocuments, replans = 8) {
     const graph = input?.worldGraph;
     if (graph !== undefined && !validWorldGraph(graph)) return invalidInput;
@@ -1023,9 +1097,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const { root } = checkout;
     let stillBound;
     // Check HEAD and sampled file identities after the final Git lookup.
-    const confirmSample = (head, files) => boundCheckout().pipe(Effect.flatMap(current => {
+    const confirmSample = (head, files, hostedHead) => boundCheckout().pipe(Effect.flatMap(current => {
       stillBound = sameCheckout(checkout, current);
-      return stillBound ? stillSample(root, head, files) : Effect.succeed(false);
+      return stillBound ? stillSample(root, head, files, hostedHead) : Effect.succeed(false);
     }));
     const result = yield* readCheckout(checkout, checkoutPath, input, confirmSample, registered.root, editorDocuments).pipe(Effect.result);
     stillBound ??= sameCheckout(checkout, yield* boundCheckout());
@@ -1471,17 +1545,19 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const { root } = checkout;
     const { environmentId, checkoutId, head, path, search, generation, offset = 0 } = request;
     if (checkoutId !== digest(JSON.stringify([environmentId, checkoutPath]))) return invalidInput;
-    if (head !== ((yield* readHead(root)) ?? null)) return staleRead;
+    const host = yield* HostGit;
+    const evidence = host && (request.change || request.proposal) ? yield* readHostGit(host, checkoutPath, !request.proposal) : null;
+    if (head !== (evidence ? evidence.snapshot.head.oid : ((yield* readHead(root)) ?? null))) return staleRead;
 
     if (path && !(yield* own([{ path }])).length) return missingFile;
     if (request.change) {
       const inspect = (bytes, sha) => inspectDeclarations(root, { path, source: bytes, sha }, head);
       return (yield* readFileChange(root, head, request, {
-        inspect, confirm: files => confirmSample(head ?? undefined, files),
+        inspect, confirm: files => confirmSample(head ?? undefined, files, !!evidence), evidence,
       })) ?? unreadable;
     }
     if (request.reach) return yield* readReach(root, request, confirmSample, own);
-    if (request.proposal) return yield* readProposal(root, head, request);
+    if (request.proposal) return yield* readProposal(root, head, request, evidence);
 
     if (request.source) {
       const { startLine, endLine } = request;
@@ -1682,8 +1758,8 @@ function serve() {
     }
     const root = frame.repositoryRoot ?? frame.worktreePath ?? project.workspaceRoot;
     const query = Effect.raceFirst(worker.readWithin(frame), Deferred.await(cancelled));
-    const value = yield* host.during(frame.id, root, query).pipe(Effect.catch(error =>
-      Effect.succeed(failedRead(frame.input, error))));
+    const value = yield* host.during(frame.id, resolve(root), query, frame.checkoutGit).pipe(Effect.catch(error =>
+      Effect.succeed(isQueryFailure(error) ? error : failedRead(frame.input, error))));
     const reply = { id: frame.id, value };
     yield* write(Buffer.byteLength(JSON.stringify(reply)) <= frameBytes ? reply : { id: frame.id, value: tooLarge });
   });
