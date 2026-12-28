@@ -66,6 +66,20 @@ jobs:
           ref: ${{ inputs.commit }}
           persist-credentials: false
 
+      # A tag's own copy can refuse the previous release after a protocol change.
+      # The pins still decide which bytes are installed.
+      - name: Check out the artifact checks of this workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-automation
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: plugin/t3/distribution.mjs
+
+      - name: Use those checks
+        run: cp .release-automation/plugin/t3/distribution.mjs plugin/t3/distribution.mjs
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ScriptedAlchemy/t3code

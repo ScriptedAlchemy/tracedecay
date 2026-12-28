@@ -180,10 +180,11 @@ test('a T3 host without checkout byte reads refuses the release', async t => {
   const { napi: _, ...host } = hostTarget();
   const shared: Pick<Resource, 'size' | 'platforms' | 'architectures' | 'maxInputBytes' | 'maxFrameBytes'> = { size: 1,
     platforms: [host.platform as 'linux'], architectures: [host.architecture as 'x64'], maxInputBytes: 65536, maxFrameBytes: 65536 };
-  const read = async (protocol: string) => {
-    const release = traceDecayRelease('http://127.0.0.1:1/unavailable/mf-manifest.json', '/unavailable/mf-manifest.json', [
+  const read = async (protocol: string, releaseId?: string) => {
+    const built = traceDecayRelease('http://127.0.0.1:1/unavailable/mf-manifest.json', '/unavailable/mf-manifest.json', [
       { ...shared, localId: 'engine', kind: 'node-worker', path: 'engine.mjs', sha256: '1'.repeat(64), protocol: protocol as 'query-v3' },
       { ...shared, localId: 'addon', kind: 'data', path: 'engine.node.gz', sha256: '0'.repeat(64), gzip: { size: 1, sha256: '2'.repeat(64) } }]);
+    const release = releaseId === undefined ? built : { ...built, releaseId };
     const bytes = canonicalArtifactJson(companionManifest([{ ...host, minNapi: 8, release, inventorySha256: 'a'.repeat(64) }]));
     await writeFile(join(directory, companionName), bytes);
     return { release, variants: await pinnedVariants({ directory, pin: sha256(bytes) }) };
@@ -192,6 +193,12 @@ test('a T3 host without checkout byte reads refuses the release', async t => {
   assert.deepEqual(variants[0]?.release, release);
   await assert.rejects(read('query-v1'), /query-v3|Invalid companion manifest/);
   await assert.rejects(read('query-v2'), /query-v3|Invalid companion manifest/);
+  // The rehearsal upgrades from a published release, which keeps its own protocol.
+  for (const protocol of ['query-v1', 'query-v2']) {
+    const published = await read(protocol, 'tracedecay-v1.0.0-beta.1');
+    assert.deepEqual(published.variants[0]?.release, published.release);
+  }
+  await assert.rejects(read('query-v0', 'tracedecay-v1.0.0-beta.1'), /query-v3|Invalid companion manifest/);
 });
 
 test('a companion holds one release with distinct, explicit targets', () => {
