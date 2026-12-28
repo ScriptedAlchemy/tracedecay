@@ -8,10 +8,12 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { AuthFilesystemReadScope, AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from '@t3tools/contracts';
+import * as Context from 'effect/Context';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Schedule from 'effect/Schedule';
+import * as Stream from 'effect/Stream';
 import * as SecureRandom from 'effect/crypto/SecureRandom';
 import { traceDecayRelease } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
@@ -240,6 +242,10 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
   } else {
     selected = runtime(true);
   }
+  // T3 publishes its catalog without a plugin that needs more than ten seconds to start, and adds the
+  // plugin when that start ends. Tests read the catalog after the start has succeeded or failed.
+  selected = selected.pipe(Layer.tap(services => Context.get(services, Runtime.FeatureRuntime).catalogChanges.pipe(
+    Stream.filter(catalog => catalog.every(({ startup }) => startup?.status !== 'starting')), Stream.runHead)));
   const run = (program, services = selected) => Effect.runPromise(program.pipe(
     Effect.provide(Layer.fresh(services)), Effect.provide(platformServices), Effect.scoped));
   const now = DateTime.makeUnsafe('2026-12-01T00:00:00Z');
