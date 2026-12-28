@@ -155,6 +155,8 @@ step pr-lens lens; export T3_PR_LENS_DIST=$W/src/t3-plugins/plugins/pr-lens/dist
 browsers() { dashboard/node_modules/.bin/playwright install --only-shell chromium; "$T3_ROOT/apps/web/node_modules/.bin/playwright" install --only-shell chromium; }
 step chromium browsers
 echo "Ready after $((SECONDS - began)) s"
+# Every test has a time limit. Several suites that start together would all run too slowly.
+if [[ -x /usr/local/bin/ci-admit ]]; then /usr/local/bin/ci-admit 900 || true; fi
 s=$SECONDS; code=0
 TD_SDK_TMPDIR=$sdk_tmp TEST_JOBS=$jobs bash .github/tools/remote-canary/linux-suite.sh host evidence installed native > "$W/temp/suite.log" 2>&1 || code=$?
 sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$W/temp/suite.log" > "$W/temp/suite.txt"
