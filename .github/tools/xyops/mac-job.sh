@@ -10,6 +10,7 @@ set -euo pipefail
 [[ $# == 4 || $# == 5 ]] || exit 2
 case $1 in
   tdmac) repo=tracedecay; branch=master; job=.github/tools/xyops/tracedecay-mac.sh ;;
+  t3ios) repo=t3code; branch=main; job=.github/scriptedalchemy/xyops-ios.sh ;;
   t3mobile) repo=t3code; branch=main; job=.github/scriptedalchemy/xyops-mobile-static.sh ;;
   *) echo "Unknown macOS CI event" >&2; exit 2 ;;
 esac
