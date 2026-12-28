@@ -32,7 +32,7 @@ async function scratch(t: TestContext) {
 type Tool = {
   name: string;
   annotations: { readOnlyHint: boolean };
-  inputSchema: { required?: string[]; anyOf?: { properties: { operation: { enum: string[] } }; required: string[] }[] };
+  inputSchema: { required?: string[]; anyOf?: { properties: { operation: { const?: string; enum?: string[] } }; required: string[] }[] };
 };
 type Frame = {
   id: number;
@@ -182,7 +182,7 @@ test('the MCP server advertises full schemas before first calls and keeps the ca
   const sourceSchema = catalog.tools.find(tool => tool.name === 'tracedecay_code_source')?.inputSchema;
   assert.ok(sourceSchema?.required?.includes('symbol'));
   const projectSchema = catalog.tools.find(tool => tool.name === 'tracedecay_project_code')?.inputSchema;
-  const impactSchema = projectSchema?.anyOf?.find(branch => branch.properties.operation.enum.includes('impact'));
+  const impactSchema = projectSchema?.anyOf?.find(branch => branch.properties.operation.const === 'impact' || branch.properties.operation.enum?.includes('impact'));
   assert.deepEqual(impactSchema?.required, ['operation', 'symbol']);
 
   const malformed = { operation: 'impact' };

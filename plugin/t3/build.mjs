@@ -80,6 +80,8 @@ async function prepare() {
     const manifest = JSON.parse(await readFile(path.join(modules, specifier, "package.json"), "utf8"));
     if (manifest.name !== specifier)
       throw new Error(`Linked '${specifier}' resolves to package '${manifest.name}'.`);
+    if (specifier === "@t3tools/contracts" && !manifest.exports?.["./projectCode"])
+      throw new Error("This plugin requires a T3 SDK that exports @t3tools/contracts/projectCode.");
   }
 }
 

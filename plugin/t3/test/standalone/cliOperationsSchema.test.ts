@@ -120,8 +120,7 @@ test('the discovery document round-trips through JSON in less than 65536 bytes',
 });
 
 test('project-code discovery enumerates the authoritative ProjectCodeQuery discriminators', () => {
-  const declared = ProjectCodeQuery.members.flatMap(({ fields: { operation } }) =>
-    'literals' in operation ? operation.literals : [operation.literal]);
+  const declared = ProjectCodeQuery.members.map(({ fields: { operation } }) => operation.literal);
   const described = inputBranches('project-code').flatMap(operationLiterals);
   assert.deepEqual(sortedSet(described), sortedSet(declared));
 });

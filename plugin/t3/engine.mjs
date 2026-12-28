@@ -35,7 +35,7 @@ import { openMentions } from './src/core/mentions.mjs';
 import { capture, captureWalk, digest, extensions, impactPath, largerThanSample, logicalPath, nameScorer, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
   source, sourceStamps, stillSample, testPath, verified } from './src/core/workerSources.mjs';
 import { CitedPaths } from './src/core/impact.ts';
-import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
+import { HostedEngineCodeResult, ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
 import { maxSourceBytes } from './src/core/path.ts';
@@ -108,6 +108,7 @@ const validMemberInput = validates(workerMemberInput);
 const validSubmodule = validates(submoduleSteps);
 const validMapSelection = validates(workerMapSelection);
 const validProjectCodeResult = validates(ProjectCodeQueryResult);
+const validHostedCodeResult = validates(HostedEngineCodeResult);
 const validCitedPaths = validates(CitedPaths);
 const validGraph = validates(RepositoryGraph);
 const validPlaces = validates(Places);
@@ -868,7 +869,7 @@ function codeEngineOwner(api, projectId, limits) {
 }
 
 export function createReader(project, addon, limits, cache) {
-  const worker = createWorker(project, addon ? require(addon) : loadStagedEngine(), cache, limits);
+  const worker = createWorker(project, addon ? require(addon) : loadStagedEngine(), cache, limits, { standalone: true });
   return {
     ready: worker.ready, close: worker.close,
     query: (worktreePath, input) => worker.query({ worktreePath, input }),
@@ -890,7 +891,9 @@ function unfinishedNames({ checkoutId }) {
 }
 
 function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }, api, owner, selection) {
-  const { engines, cache } = owner;
+  const { engines, cache, standalone } = owner;
+  const validCodeResult = standalone ? validProjectCodeResult : validHostedCodeResult;
+  const codeSymbol = (row, file) => displaySymbol(row, file, standalone);
   const { catalog, rankBatch } = api;
   let languages, placePage;
   const land = { desk: cache, projectId };
@@ -934,7 +937,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     if (graph) return validGraph(result) ? result : unavailableGraph(graph, internalFailure('graph', 'invalid-result'));
     if (input?.worldPlaces !== undefined && result?.state === 'stale') return staleRead;
     if (input?.worldPlaces !== undefined) return validPlaces(result) ? result : internalFailure('places', 'invalid-result');
-    if (input?.projectCode !== undefined) return validProjectCodeResult(result) ? result : internalFailure('code', 'invalid-result');
+    if (input?.projectCode !== undefined) return validCodeResult(result) ? result : internalFailure('code', 'invalid-result');
     if (input?.survey !== undefined) {
       if (input.survey?.standalone && result === staleRead) return result;
       const valid = input.survey?.standalone ? validStandaloneSurvey : validSurvey;
@@ -1237,7 +1240,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         report.coverage.limitations.unshift(...gaps ?? []);
         while (limit > 0) {
           const rendered = fitAnswer(renderSelection(selection, report, checked, limit,
-            code.depth ?? walkDepths.get(code.operation)));
+            code.depth ?? walkDepths.get(code.operation), codeSymbol));
           // T3 accepts 16 notes. The ones that say what is missing come first.
           if (rendered.coverage) rendered.coverage.limitations = rendered.coverage.limitations.slice(0, 16);
           const size = Buffer.byteLength(JSON.stringify(rendered));
@@ -1267,7 +1270,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       if (!checked) return checkoutChanged;
       Object.assign(current, census);
       const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, indexed });
-      return projectQuery(code, report, facts, checked, unused);
+      return projectQuery(code, report, facts, checked, unused, codeSymbol);
     }
     const impact = yield* native(engine => engine.impact(input.path, input.symbol));
     if (!impact.sourceDigest) return { state: 'unindexed' };
@@ -1569,8 +1572,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
 
 // The registered reader and each selected repository reader borrow from one
 // engine owner. Repository readers keep only their own survey and place state.
-export function createWorker(project, api, cache, limits = workerReads) {
-  const owner = { ...codeEngineOwner(api, project.projectId, limits), cache: mapDesk(cache) };
+export function createWorker(project, api, cache, limits = workerReads, { standalone = false } = {}) {
+  const owner = { ...codeEngineOwner(api, project.projectId, limits), cache: mapDesk(cache), standalone };
   const reader = boundReader(project, api, owner);
   const repositories = new Map();
   function close() {
@@ -2371,12 +2374,12 @@ function fileNode(path, file) {
     endLine: file.end.line, endColumn: file.end.column, signature: null, isExported: false };
 }
 
-function displaySymbol(row, file) {
+function displaySymbol(row, file, includeIdentity = true) {
   const span = file.declaration(row);
   if (!span || row.name.length > 512 || row.qualifiedName.length > 2048) return null;
   const { id, identity, name, qualifiedName, kind, path, startLine, endLine } = row;
   return { id, name, qualifiedName, kind, language: file.language, path, startLine, endLine, ...span,
-    ...(identity !== undefined && { identity }),
+    ...(includeIdentity && identity !== undefined && { identity }),
     signature: row.signature?.length <= 2048 ? row.signature : null, isExported: row.visibility === 'public' };
 }
 
@@ -2527,7 +2530,7 @@ function shortenIds(result) {
     ({ symbol: short(group.symbol), callers: group.callers.map(short), tests: group.tests.map(short) }));
 }
 
-function renderSelection(selection, report, snapshot, limit, depth) {
+function renderSelection(selection, report, snapshot, limit, depth, display) {
   if (selection.state === 'unavailable') return missingFile;
   const indexed = sourceEvidence(selection.files, snapshot);
   if (indexed.size !== selection.files.length) return internalFailure('code', 'invalid-selection');
@@ -2538,7 +2541,7 @@ function renderSelection(selection, report, snapshot, limit, depth) {
   for (const row of [...selection.symbols, ...(memberCalls?.sources ?? [])]) {
     const file = indexed.get(row.path);
     if (!file) return internalFailure('code', 'invalid-selection');
-    const node = displaySymbol(row, file);
+    const node = display(row, file);
     if (!node) return internalFailure('code', 'invalid-selection');
     symbols.set(row.id, { node, row, file });
   }
@@ -2641,7 +2644,7 @@ const unusedFunctions = Effect.fn('TraceDecay.unusedFunctions')(function* (root,
 });
 
 // File-wide reads that rank or list declarations. They never follow edges.
-function projectQuery(query, report, facts, snapshot, unused) {
+function projectQuery(query, report, facts, snapshot, unused, renderSymbol) {
   const { operation } = query;
   const { limitations } = report.coverage;
   const indexed = sourceEvidence(facts.files, snapshot);
@@ -2658,7 +2661,7 @@ function projectQuery(query, report, facts, snapshot, unused) {
     if (display.has(id)) return display.get(id);
     const row = symbols.get(id);
     const file = indexed.get(row.path);
-    const value = displaySymbol(row, file);
+    const value = renderSymbol(row, file);
     if (value) display.set(id, value);
     return value;
   }

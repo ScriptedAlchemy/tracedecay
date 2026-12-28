@@ -5,6 +5,7 @@ import { chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promise
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
+import { prepareContracts } from './prepare-contracts.mjs';
 import { bundleWorker } from './bundleWorker.mjs';
 import { stageEffectRuntime } from './stageEffectRuntime.mjs';
 import { captureModules, unconfiguredHookModules } from './test/hookModules.mjs';
@@ -73,8 +74,11 @@ const hookOptimization = {
   } })],
 };
 
-async function buildEntries(directory, version, effectRoot, resources) {
-  const external = { externals: ['effect', /^effect\//], resolve: { modules: [] } };
+async function buildEntries(directory, version, effectRoot, resources, contractEntry) {
+  const external = {
+    externals: ['effect', /^effect\//],
+    resolve: { modules: [], alias: { '@t3tools/contracts/projectCode$': contractEntry } },
+  };
   const shared = await bundle(directory, version, ['standalone', 'application'], external);
   resources.push(...shared);
   // Refusing an unconfigured hook must not load Effect. Only capture bundles its used exports.
@@ -146,6 +150,7 @@ function linuxLibc() {
   throw new Error('Cannot determine the C library required by the Linux package.');
 }
 
+const contracts = await prepareContracts();
 await mkdir(output);
 try {
   const addon = join(output, addonPath);
@@ -154,17 +159,18 @@ try {
   await writeFile(addon, binary, { mode: 0o644 });
   await mkdir(dirname(workerFile), { recursive: true });
   const resources = [];
-  await writeFile(workerFile, await bundleWorker({ externalEffect: true, resources }));
+  await writeFile(workerFile, await bundleWorker({ externalEffect: true, resources, contractEntry: contracts.entry }));
   const verify = [
     "import { createRequire } from 'node:module';",
     'import { verifyEngineAddon } from ' + JSON.stringify(new URL('./src/core/verifyEngineAddon.mjs', import.meta.url).href) + ';',
     'verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]));',
   ].join('\n');
   await run(process.execPath, ['--input-type=module', '-e', verify, addon], { timeout: 30_000 });
-  await buildEntries(dirname(join(output, bin)), version, dirname(effectManifest) + sep, resources);
+  await buildEntries(dirname(join(output, bin)), version, dirname(effectManifest) + sep, resources, contracts.entry);
   await chmod(join(output, bin), 0o755);
   await copyFile(join(checkout, 'LICENSE'), join(output, 'LICENSE'));
   await copyFile(join(checkout, 'NOTICE'), join(output, 'NOTICE'));
+  await copyFile(join(contracts.directory, 'LICENSE'), join(output, 'T3-Contracts-LICENSE'));
   // The worker includes the TypeScript compiler used by the repository survey.
   await copyFile(join(plugin, 'LICENSE-APACHE-2.0'), join(output, 'LICENSE-APACHE-2.0'));
   const compiler = dashboard.resolve('typescript-compiler/package.json');
@@ -183,8 +189,10 @@ try {
     ...(process.platform === 'linux' ? { libc: linuxLibc() } : {}),
     dependencies: { effect: effectVersion },
     bundleDependencies: ['effect'],
-    tracedecayStandalone: { addonSha256, bundledPackages: await bundledPackages(resources) },
-    files: [bin, ...entries.slice(1).map(name => `plugin/t3/${name}.mjs`), worker, addonPath, 'NOTICE', 'LICENSE-APACHE-2.0', 'TypeScript-ThirdPartyNotices.txt'],
+    tracedecayStandalone: { addonSha256, bundledPackages: [
+      ...await bundledPackages(resources), { name: contracts.package.name, version: contracts.package.version, license: 'MIT' },
+    ] },
+    files: [bin, ...entries.slice(1).map(name => `plugin/t3/${name}.mjs`), worker, addonPath, 'NOTICE', 'LICENSE-APACHE-2.0', 'TypeScript-ThirdPartyNotices.txt', 'T3-Contracts-LICENSE'],
   }, null, 2) + '\n');
 } catch (error) {
   await rm(output, { recursive: true, force: true });
