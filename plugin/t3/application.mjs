@@ -9,7 +9,7 @@ import * as Schema from 'effect/Schema';
 import * as Scope from 'effect/Scope';
 import * as Semaphore from 'effect/Semaphore';
 
-import { runGit } from './src/core/git.mjs';
+import { worktreeList } from './src/core/git.mjs';
 import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './src/core/impact.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src/core/projectCode.ts';
 import { clientMethods, ClientOptions } from './src/core/standaloneClient.ts';
@@ -269,10 +269,7 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
 // Git lists the main checkout first, including when called from a detached worktree.
 // Older versions keyed shared histories solely by this path.
 const projectRoot = Effect.fn('TraceDecay.projectRoot')(function* (workspaceRoot) {
-  const stdout = yield* Effect.tryPromise({
-    try: signal => runGit(workspaceRoot, ['worktree', 'list', '--porcelain', '-z'], { signal }),
-    catch: unavailable,
-  });
+  const stdout = yield* worktreeList(workspaceRoot).pipe(Effect.mapError(unavailable));
   const paths = stdout.split('\0').filter(line => line.startsWith('worktree ')).map(line => resolve(line.slice(9)));
   if (!paths[0] || !paths.includes(workspaceRoot)) return yield* invalidInput();
   return yield* checkoutDirectory(paths[0]);

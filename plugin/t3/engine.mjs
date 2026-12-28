@@ -30,7 +30,7 @@ import { workerReads } from './src/core/readLimits.ts';
 import { observeCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader, readerIdleTime } from './src/core/standaloneQuerySession.ts';
 import { physicalPath, physicalPathSync } from './src/core/checkoutRoot.ts';
-import { git } from './src/core/git.mjs';
+import { git, worktreeList } from './src/core/git.mjs';
 import { readFileChange, readProposal } from './src/core/fileChange.mjs';
 import { openMentions } from './src/core/mentions.mjs';
 import { capture, captureWalk, digest, extensions, impactPath, largerThanSample, logicalPath, nameScorer, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
@@ -466,7 +466,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   } : undefined;
   const checkouts = host ? Effect.succeed([checkoutName(physicalCheckoutId)]) : Effect.gen(function* () {
     // The project's own checkout, then its worktrees in Git's order.
-    const listed = (yield* git(root, ['worktree', 'list', '--porcelain', '-z'])).split('\0')
+    const listed = (yield* worktreeList(root)).split('\0')
       .filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
     const found = [];
     for (const path of new Set([registeredRoot, ...listed])) {
@@ -494,7 +494,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     'refs/heads',
     'refs/remotes/origin/HEAD',
   );
-  const treesOf = run('worktree', 'list', '--porcelain', '-z');
+  const treesOf = worktreeList(root);
   const listPaths = Effect.all([
     run('ls-files', '--cached', '--others', '--exclude-standard', '-t', '-z'),
     run('ls-files', '--deleted', '-z'),
