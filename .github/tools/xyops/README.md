@@ -54,7 +54,7 @@ tail ~/.config/xyops/bridge.log
 
 To run another branch by hand, open **T3 Linux tests** in xyOps and enter its name.
 
-## MacBook Pro CI
+## macOS CI
 
 `t3mobile` runs T3 Code's mobile static analysis. Fork CI consumes its status
 for the owner's affected PRs and main. Configure the event with the MacBook
@@ -73,15 +73,28 @@ The job script comes from T3 Code's main branch, independently of the
 commit selected for testing.
 
 `tdmac` runs the native-engine and packaged-T3 canary for the owner's pull
-requests that change the paths in `td-remote-t3-bazel.yml`. Use the same MacBook
-target, fields and Shell Script with `set -- tdmac`. Set
-the job limit to one with the shared capacity key `macbookproheavy`, queue
-depth 50, six hours of queue wait, and three hours of execution time. Keep
-the GitHub release and publication paths available for their artifacts.
+requests that change the paths in `td-remote-t3-bazel.yml`. Use the same fields and
+Shell Script with `set -- tdmac`. Target the MacBook and K3XJYYYX7H by
+their exact xyOps IDs. Select `monitor:cpu_usage` and require
+`info.monitors.mac_canary_ready == 1 && info.monitors.cpu_usage < 100 && info.memory.available >= 17179869184`.
+Install [mac-canary-ready.sh](mac-canary-ready.sh) as the Mac group's
+`/bin/sh` text monitor plugin. Its integer monitor reads
+`commands.mac_canary_ready`. A free local lock and at least 30 GiB of free
+disk space are required. Space starts one minute apart for a fresh sample.
+Use job amount 9999999 without a shared capacity key, queue depth 50,
+six hours of queue wait and three hours of execution time. Keep the GitHub
+release and publication paths available for their artifacts.
+
+On K3XJYYYX7H install the same root-owned job launcher and allow only
+`tdmac` through sudo as the login-disabled `xyops-ci` account. Install
+[mac-heavy-gate.sh](mac-heavy-gate.sh) in the worker's private
+`~/ci-heavy` directory and create `canary-only` and `xyops-heavy-ready`
+there. This machine runs headless browser tests in the isolated account.
+Do not register it as a GitHub runner.
 
 `t3ios` runs T3 Code's iOS simulator interactions from that repository's
-`xyops-ios.sh`. Configure it like `tdmac`, with `set -- t3ios` and the same
-capacity key. It takes the same heavy slot, so only one of the two runs at a time.
+`xyops-ios.sh`. Keep it on the MacBook alone, with `set -- t3ios` and one
+simulator job at a time. The MacBook lock also excludes local native canaries.
 It runs for the owner's pull requests that have the `t3-ios-ready` label and change
 the paths in `native-federation-build.yml`. That workflow's iOS gate sets the label
 when someone adds `run-ci` and removes it when it ends. Linux overflow never sets it.
@@ -240,9 +253,9 @@ fleet --on K3XJYYYX7H -- sh -c 'pnpm build && pnpm test'
 `mac` selects between the two Macs. xyOps picks the eligible worker with
 the lowest measured CPU usage. When all are busy or offline the request
 can wait up to an hour. Up to 50 commands can wait per target set.
-K3XJYYYX7H takes no CI jobs. It must not start
-headless browsers, so Playwright and Puppeteer find none there. Use `--on linux`
-for browser tests. Windows and the Mac Studio take no fleet jobs.
+Local commands on K3XJYYYX7H still exclude headless browsers. Use
+`--on linux` for local browser tests. The isolated Mac CI launcher has
+its own browser cache. Windows and the Mac Studio take no fleet jobs.
 
 **Files.** The worker gets HEAD, the staged tree and the files as they are when you
 start the command. It checks that the Git tree IDs match before the command
