@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.155](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.154...v1.0.0-beta.155) (2026-12-28)
+
+
+### Features
+
+* **xyops:** add the Mac account switch program for fleet ([#5829](https://github.com/ScriptedAlchemy/tracedecay/issues/5829)) ([ea17e85](https://github.com/ScriptedAlchemy/tracedecay/commit/ea17e85c8d7f20a738abaa66be139c58573bb3ea))
+* **xyops:** give fleet workspaces the branch's history ([#5823](https://github.com/ScriptedAlchemy/tracedecay/issues/5823)) ([f4dbe6e](https://github.com/ScriptedAlchemy/tracedecay/commit/f4dbe6eaf71acbe737e5f6bb03331c70e35b5833))
+* **xyops:** run local checkout commands on the fleet ([#5811](https://github.com/ScriptedAlchemy/tracedecay/issues/5811)) ([d0a9cea](https://github.com/ScriptedAlchemy/tracedecay/commit/d0a9ceaf3702d7fab7f25843c17b5ccc15c69ff7))
+* **xyops:** run Mac fleet jobs in a separate account ([#5820](https://github.com/ScriptedAlchemy/tracedecay/issues/5820)) ([dbf0e1b](https://github.com/ScriptedAlchemy/tracedecay/commit/dbf0e1b6c262148e206e06205a317bdc334da48c))
+* **xyops:** set up fleet workspaces automatically ([#5815](https://github.com/ScriptedAlchemy/tracedecay/issues/5815)) ([f2749f5](https://github.com/ScriptedAlchemy/tracedecay/commit/f2749f57c085bd393e2a880690e369d58d0cbb8d))
+* **xyops:** use K3XJYYYX7H for all local fleet runs ([#5821](https://github.com/ScriptedAlchemy/tracedecay/issues/5821)) ([3cfa64f](https://github.com/ScriptedAlchemy/tracedecay/commit/3cfa64f97c36894cd7a7634b04852b76dd3318da))
+
+
+### Bug Fixes
+
+* **dashboard:** return focus to a request after a saved roster loads ([#5805](https://github.com/ScriptedAlchemy/tracedecay/issues/5805)) ([329f3d9](https://github.com/ScriptedAlchemy/tracedecay/commit/329f3d97f167d30c95f8a69faad63fc4c97917d5))
+* **release:** wait for npm to show an accepted package ([#5802](https://github.com/ScriptedAlchemy/tracedecay/issues/5802)) ([a86afdd](https://github.com/ScriptedAlchemy/tracedecay/commit/a86afdd288dd4945d7deeef54dae60323af9bc19))
+* **t3:** show what summary settings know about T3's model switch ([#5804](https://github.com/ScriptedAlchemy/tracedecay/issues/5804)) ([f866bff](https://github.com/ScriptedAlchemy/tracedecay/commit/f866bff0b7c47e5569b0a5db94b928f314dce460))
+* **xyops:** find fork PR heads in the base repository ([#5837](https://github.com/ScriptedAlchemy/tracedecay/issues/5837)) ([90fbe7a](https://github.com/ScriptedAlchemy/tracedecay/commit/90fbe7a93ec5c68e30fb09dc8acff59354cd15f5))
+* **xyops:** give the fleet test's commit an author ([#5838](https://github.com/ScriptedAlchemy/tracedecay/issues/5838)) ([b6b28a5](https://github.com/ScriptedAlchemy/tracedecay/commit/b6b28a5469b319eff74c4ff7e3836c2c1a2ba06d))
+* **xyops:** keep the work laptop out of default fleet runs ([#5816](https://github.com/ScriptedAlchemy/tracedecay/issues/5816)) ([bf60fca](https://github.com/ScriptedAlchemy/tracedecay/commit/bf60fcaca069fae04188ba23a35c2104d69903a0))
+* **xyops:** return the exit status of isolated Mac jobs ([#5836](https://github.com/ScriptedAlchemy/tracedecay/issues/5836)) ([af25f8a](https://github.com/ScriptedAlchemy/tracedecay/commit/af25f8a0c8f3378079559987000a8e0dc327514f))
+* **xyops:** run fleet from partial clones ([#5832](https://github.com/ScriptedAlchemy/tracedecay/issues/5832)) ([4e30716](https://github.com/ScriptedAlchemy/tracedecay/commit/4e3071697222165ff37d6cf2959d4652d6a7a4d9))
+* **xyops:** stop repeating statuses and relay runs ([#5841](https://github.com/ScriptedAlchemy/tracedecay/issues/5841)) ([77c3e2e](https://github.com/ScriptedAlchemy/tracedecay/commit/77c3e2e2f631b789fdc5e15321fe62edf4f21a31))
+* **xyops:** test every main commit that Fork CI waits for ([#5843](https://github.com/ScriptedAlchemy/tracedecay/issues/5843)) ([3cf2a64](https://github.com/ScriptedAlchemy/tracedecay/commit/3cf2a64146fe410aa2e4cec65e37b71aabcb0710))
+
 ## [1.0.0-beta.154](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.153...v1.0.0-beta.154) (2026-12-27)
 
 
