@@ -21,7 +21,7 @@ import { readThread as readThreadOnce, type ThreadHistory } from '../../src/evid
 import { changeStages } from '../../../../dashboard/src/workspaces/agents/squad/village/changeStages.ts';
 import { changeWitness } from '../../../../dashboard/src/workspaces/agents/squad/village/changeWitness.ts';
 import { observedTravel } from '../../../../dashboard/src/workspaces/agents/squad/village/travel.ts';
-import { squadForProject, unreadGap } from '../../src/projection.ts';
+import { squadForProject, threadKey, unreadGap } from '../../src/projection.ts';
 import { stackGaps } from '../../src/stackGaps.ts';
 import { worker } from '../../src/release.ts';
 import { readSquad, ThreadSummary } from '../../src/schema.ts';
@@ -1810,6 +1810,86 @@ test('delegations follow off-page membership without hiding native tasks or the 
     store.records.set('thread/reviewer', reviewer!);
     assert.deepEqual((await readSquadPage(store)).threads[0]!.operations, lead!.operations);
   } });
+});
+
+/** `lead` delegates to `reviewer` and `writer`. `reviewer` delegates to `worker`, which delegates to `helper`. */
+function nestedApproval(initiatorThreadId?: unknown) {
+  const child = (id: string, parent: string, taskId: string) => appThread(id, { forkedFrom: { type: 'node', nodeId: taskId },
+    lineage: { parentThreadId: parent, relationshipToParent: 'subagent', rootThreadId: 'lead' } });
+  return {
+    thread: [appThread('lead'), child('reviewer', 'lead', 'child-0'), child('writer', 'lead', 'child-1'),
+      child('worker', 'reviewer', 'child-2'), child('helper', 'worker', 'child-3')],
+    node: [executionNode('root', 'root_turn', null)],
+    subagent: [subagentRecord(0, 'running', 'reviewer'), subagentRecord(1, 'running', 'writer'),
+      { ...subagentRecord(2, 'running', 'worker'), threadId: 'reviewer' }, { ...subagentRecord(3, 'running', 'helper'), threadId: 'worker' }],
+    'runtime-request': [{ id: 'approval', threadId: 'lead', nodeId: 'child-0', providerTurnId: null, nativeRequestRef: null,
+      kind: 'command', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' },
+      createdAt: timestamp, resolvedAt: null, ...(initiatorThreadId !== undefined && { initiatorThreadId }) }],
+  };
+}
+
+test('a nested request names the grandchild that asked, even off-page, and keeps its T3 owner', async () => {
+  const store = workerStore();
+  const others = Array.from({ length: 31 }, (_, i) => 'other-' + i);
+  const records = nestedApproval('worker');
+  await store.run(['lead', ...others, 'reviewer', 'worker'], undefined, {
+    records: { ...records, thread: [...records.thread, ...others.map(id => appThread(id))] }, onReady: async () => {
+      const page = await readSquadPage(store);
+      assert.equal(page.threads.some(row => row.threadId === 'worker'), false);
+      const owner = { environmentId: 'environment', projectId: 'project', threadId: 'lead', requestId: 'approval' };
+      const shown = async () => {
+        const [request] = (await readSquadPage(store)).threads[0]!.requests;
+        assert.deepEqual(request!.owner, owner);
+        return request!.implicated;
+      };
+      assert.deepEqual(await shown(), { actorId: '["thread","worker"]', precision: 'exact' });
+      const rest = await readSquadPage(store, { cursor: page.next! });
+      const squad = squadForProject('project', [...page.threads, ...rest.threads], false);
+      assert.equal(squad.actors.filter(actor => actor.id === squad.requests[0]!.implicated!.actorId).length, 1);
+      // The lead's row is older than these departures.
+      store.records.delete('thread/worker');
+      assert.deepEqual(await shown(), { actorId: '["thread","reviewer"]', precision: 'ancestor' });
+      store.records.delete('thread/reviewer');
+      assert.equal(await shown(), null);
+    } });
+});
+
+test('a request names its initiator only when every delegation below its own node is confirmed', async () => {
+  const lineage = { parentThreadId: 'reviewer', relationshipToParent: 'subagent', rootThreadId: 'lead' };
+  const read = async (initiator: unknown, change: { thread?: Fields; task?: Fields; nodeId?: string; scope?: object; archived?: boolean;
+    refuse?: ErrorReason } = {}) => {
+    const records = nestedApproval(initiator);
+    Object.assign(records.thread.find(({ id }) => id === 'worker')!, change.thread);
+    Object.assign(records.subagent[2]!, change.task);
+    if (change.nodeId) records['runtime-request'][0]!.nodeId = change.nodeId;
+    const sibling = (id: string) => change.refuse && id === 'worker' ? Effect.fail(new FeatureEvidenceError({ reason: change.refuse }))
+      : Effect.succeed(sourceFor(id, records, id === 'worker' && change.archived, false, id === 'worker' && change.scope ? { scope: change.scope } : {}));
+    const { requests: [request] } = await Effect.runPromise(readThread(sourceFor('lead', records), 'lead', undefined, undefined, sibling));
+    assert.equal(request!.owner.threadId, 'lead');
+    return request!.implicated;
+  };
+  const nested = (id: string) => ({ actorId: threadKey(id), precision: 'exact', childThreadId: id, ancestorId: threadKey('reviewer') });
+  assert.deepEqual(await read('worker'), nested('worker'));
+  assert.deepEqual(await read('helper'), nested('helper'));
+  assert.deepEqual(await read('reviewer'), { actorId: threadKey('reviewer'), precision: 'exact' });
+
+  const ancestor = { actorId: threadKey('reviewer'), precision: 'ancestor' };
+  for (const [why, initiator, change] of [
+    ['older host', undefined], ['null', null], ['malformed', 7], ['blank', ''], ['unknown thread', 'missing'],
+    ['the owner itself', 'lead'], ['another branch', 'writer'],
+    ['another project', 'worker', { scope: { projectId: 'other' } }], ['another machine', 'worker', { scope: { environmentId: 'other' } }],
+    ['refused by T3', 'worker', { refuse: 'invalid-scope' }], ['archived', 'worker', { archived: true }],
+    ['moved record', 'worker', { thread: { projectId: 'other' } }],
+    ['ordinary fork', 'worker', { thread: { lineage: { ...lineage, relationshipToParent: 'fork' } } }],
+    ['no delegation', 'worker', { thread: { forkedFrom: null } }],
+    ['parent names another child', 'worker', { task: { childThreadId: 'other' } }],
+    ['cycle', 'worker', { thread: { forkedFrom: { type: 'node', nodeId: 'child-3' }, lineage: { ...lineage, parentThreadId: 'helper' } } }],
+    ['cycle below', 'helper', { thread: { forkedFrom: { type: 'node', nodeId: 'child-3' }, lineage: { ...lineage, parentThreadId: 'helper' } } }],
+  ] as [string, unknown, Parameters<typeof read>[1]?][])
+    assert.deepEqual(await read(initiator, change), ancestor, why);
+  assert.equal(await read('worker', { nodeId: 'unrecorded' }), null);
+  // A failed read is not an answer. The worker keeps the thread as unread and tries again.
+  await assert.rejects(read('worker', { refuse: 'unavailable' }), { reason: 'unavailable' });
 });
 
 test('an oversized delegation list keeps active children and reports unverified history', async () => {

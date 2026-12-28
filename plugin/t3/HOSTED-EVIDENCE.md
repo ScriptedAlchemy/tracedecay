@@ -128,7 +128,7 @@ below group those events by what they can establish.
 | --- | --- |
 | Session start and end | Inspect the thread, run and provider thread for recorded lifecycle and lineage. A completed run can trigger a summary if the project has them on. It does not prove the provider session ended. |
 | Submitted prompt | A direct user message can request Scout or recall at turn start or steer. T3 revalidates the selected sources before delivery. There is no automatic injection on every prompt. |
-| Tool activity | Match the turn item with its node, subagent and run. Open a pending request in its owning thread. Only T3 can approve it. Tool labels alone do not establish ownership or completion. |
+| Tool activity | Match the turn item with its node, subagent and run. Open a pending request in its owning thread. If T3 recorded which nested subagent asked, and its delegations lead back to that thread, the request names it. Otherwise it names the owning thread’s own child. Only T3 can approve it. Tool labels alone do not establish ownership or completion. |
 | Saved edit | [Scout](src/scout.ts) checks file-change items. Impact and caller queries use saved bytes from the authorized checkout. A tool name cannot prove a write. |
 | Test run | Inspect recorded tool activity for observed execution. A candidate returned by the code engine only describes static relationships. It cannot establish a test result. |
 
