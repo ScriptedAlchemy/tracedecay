@@ -13,17 +13,17 @@ const reaching = 'import { caller } from "./use";\nexport function reaches() { c
 export const symbol = { name: 'greet', filePath: 'src/defs.ts' };
 const gitEnv = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 
-export async function installedHostCode(t, restart) {
+export async function installedHostCode(t, restart, observeCheckoutReads) {
   const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
   const { environment } = JSON.parse(await readFile(join(store, 'selection.json'), 'utf8'));
   const { release } = JSON.parse(environment.T3CODE_FEATURE_PLUGINS).plugins.find(row => row.release.pluginId === identity.pluginId);
   assert.equal(release.releaseId, identity.releaseId);
-  return hostCode(t, undefined, false, release, restart);
+  return hostCode(t, undefined, false, release, restart, observeCheckoutReads);
 }
 
-export async function hostCode(t, existingRoot, alias = false, packaged, restart) {
+export async function hostCode(t, existingRoot, alias = false, packaged, restart, observeCheckoutReads) {
   const projectId = 'host-code';
-  const host = await fixtureHost(t, projectId, packaged, restart?.root);
+  const host = await fixtureHost(t, projectId, packaged, restart?.root, undefined, observeCheckoutReads);
   const scratch = await realpath(restart?.root ?? await mkdtemp(join(tmpdir(), 'tracedecay-host-code-')));
   if (!restart) t.onTestFinished(() => rm(scratch, { recursive: true, force: true }));
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', env: gitEnv }).trim();

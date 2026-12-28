@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { constants, writeFileSync } from 'node:fs';
-import { mkdir, open, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -47,15 +47,18 @@ function posixGitProcesses(started) {
       const [, pid, args] = line.match(/^\s*(\d+)\s+(.*)$/) ?? [];
       if (!pid) continue;
       parents.push(Number(pid));
-      if (/\bgit\b.* ls-files .*--exclude-standard\b/.test(args)) matches.push(Number(pid));
+      if (/\bgit\b.* (?:ls-files .*--exclude-standard|check-ignore --stdin)\b/.test(args)) matches.push(Number(pid));
     }
   }
   return matches.map(pid => {
-    // The Mac sandbox disallows setuid ps. Time since arming the gate
-    // bounds Git's age from above, before either reader can start it.
-    if (darwin) return { pid, ageMs: performance.now() - started };
-    // Linux ps can underflow etime for a process born during its scan.
-    const elapsed = execFileSync('ps', ['-p', String(pid), '-o', 'etime='], { encoding: 'utf8' });
+    // Worker startup can take longer than the cancellation budget. Measure Git
+    // itself where possible. A Mac sandbox may deny setuid ps, in which case
+    // time since arming the gate still bounds the process age from above.
+    const result = spawnSync('ps', ['-p', String(pid), '-o', 'etime='], { encoding: 'utf8' });
+    if (darwin && result.status !== 0) return { pid, ageMs: performance.now() - started };
+    if (result.error) throw result.error;
+    assert.equal(result.status, 0, result.stderr);
+    const elapsed = result.stdout;
     return { pid, ageMs: ageMs(elapsed.trim()) };
   });
 }
@@ -179,9 +182,13 @@ function windowsGate(info) {
 export async function withEnumerationGate(checkout, use) {
   const info = join(checkout, '.git/info');
   await mkdir(info, { recursive: true });
+  // Hosted enumeration checks ignore rules only for names outside the index.
+  // Without one, the gate can catch a later Git read after indexing has finished.
+  const untracked = await mkdtemp(join(checkout, 'enumeration-'));
   try {
     return await use((process.platform === 'win32' ? windowsGate : posixGate)(info));
   } finally {
+    await rm(untracked, { recursive: true, force: true });
     // Windows can hold a stopped program's file briefly. Node retries only when `recursive` is set.
     for (const name of ['exclude', 'gate.exe']) await rm(join(info, name), { recursive: true, force: true, maxRetries: 10 });
   }

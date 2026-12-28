@@ -1,7 +1,4 @@
-import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
-import { lstat, open, realpath } from 'node:fs/promises';
-import { basename, dirname, extname, join, posix } from 'node:path';
+import { basename, dirname, extname, posix } from 'node:path';
 import * as Cause from 'effect/Cause';
 import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
@@ -10,9 +7,10 @@ import { listNames } from './checkoutListing.mjs';
 import { git } from './git.mjs';
 import { manifestsFor, usesOf } from './nameUses.mjs';
 import { codePath, maxSourceBytes, relativePath } from './path.ts';
+import { checkSources, digest, readSource, readSources, sourceHost, sourceSizes } from './sourceReader.mjs';
 import { openWords, wordParts } from './wordIndex.mjs';
 
-export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+export { digest, readSource, sourceStamps } from './sourceReader.mjs';
 export const placeSuffix = path => (posix.extname(path).slice(1) || posix.basename(path)).toLowerCase();
 export const sample = Object.freeze({
   context: { files: 64, bytes: 512 * 1024 },
@@ -112,60 +110,6 @@ export function nameScorer(terms) {
 
 export const logicalPath = Schema.is(codePath);
 export const impactPath = Schema.is(relativePath);
-function sourceStamp(stat) {
-  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
-}
-
-async function stillSource(file, stamp) {
-  return await realpath(file) === file && sourceStamp(await lstat(file, { bigint: true })) === stamp;
-}
-
-export function readSource(root, path, { budget = maxSourceBytes, cached, raw = false } = {}) {
-  const file = join(root, path);
-  const acquire = Effect.tryPromise({ try: async () => {
-    if (await realpath(file) !== file) throw new Error('Noncanonical source');
-    return open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  }, catch: error => error });
-  return Effect.acquireUseRelease(acquire, handle => Effect.tryPromise({ try: async signal => {
-    const stat = await handle.stat({ bigint: true });
-    if (!stat.isFile()) throw new Error('Unsupported source');
-    if (stat.size > maxSourceBytes) throw Object.assign(new Error('Oversized source'), { code: 'EFBIG' });
-    if (stat.size > budget) return null;
-    const size = Number(stat.size);
-    const stamp = sourceStamp(stat);
-    if (cached?.stamp === stamp) return cached;
-    const bytes = Buffer.alloc(size + 1);
-    let read = 0;
-    while (read < bytes.length) {
-      signal.throwIfAborted();
-      const { bytesRead } = await handle.read(bytes, read, bytes.length - read);
-      if (!bytesRead) break;
-      read += bytesRead;
-    }
-    if (read !== size || !await stillSource(file, stamp)) throw new Error('Source changed');
-    const content = bytes.subarray(0, read);
-    const source = raw ? content : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(content);
-    return { path, source, sha: digest(content), size, stamp };
-  }, catch: error => error }), handle => Effect.promise(() => handle.close()));
-}
-
-// A file changed this recently may change again within one clock tick.
-const settlingMs = 2000;
-
-/** What the metadata of these files says, or null when one of them could change without a new stamp. */
-export const sourceStamps = Effect.fn('TraceDecay.sourceStamps')(function* (root, paths) {
-  const settled = BigInt((yield* Clock.currentTimeMillis) - settlingMs) * 1_000_000n;
-  const stamps = yield* Effect.forEach(paths, path => Effect.promise(() => lstat(join(root, path), { bigint: true }).then(
-    stat => stat.ctimeNs < settled ? sourceStamp(stat) : null, () => null)), { concurrency: sample.concurrency });
-  return stamps.includes(null) ? null : stamps;
-});
-
-async function retainedSourceHint(root, path, budget, cached) {
-  const stat = await lstat(join(root, path), { bigint: true }).catch(() => null);
-  if (!stat?.isFile() || sourceStamp(stat) !== cached.stamp) return undefined;
-  return cached.size > budget ? null : cached;
-}
-
 /**
  * Which files can declare what is asked for. For a search, `bound` is the best
  * score that a declaration in each file can reach, because every name in a
@@ -201,12 +145,9 @@ export const readHead = root => git(root, ['rev-parse', '--quiet', '--verify', '
   Effect.catchIf(error => error.code === 1, () => Effect.succeed(undefined)),
 );
 
-export const stillSample = Effect.fn('TraceDecay.stillSample')(function* (root, head, files) {
-  if (head !== (yield* readHead(root))) return false;
-  const present = yield* Effect.forEach(files.filter(file => !file.editor), file =>
-    Effect.tryPromise(() => stillSource(join(root, file.path), file.stamp)).pipe(Effect.orElseSucceed(() => false)),
-  { concurrency: sample.concurrency });
-  return present.every(Boolean);
+export const stillSample = Effect.fn('TraceDecay.stillSample')(function* (root, head, files, hostedHead = false) {
+  if (!hostedHead && head !== (yield* readHead(root))) return false;
+  return yield* checkSources(root, files.filter(file => !file.editor));
 });
 
 export const verified = Effect.fn('TraceDecay.verifySample')(function* (root, snapshot, confirmSample) {
@@ -217,13 +158,21 @@ export const verified = Effect.fn('TraceDecay.verifySample')(function* (root, sn
     const listed = new Set(names.split('\0'));
     if (paths.some(path => !listed.has(path))) return null;
   }
-  const verify = file => file.editor ? Effect.succeed({ ...file, source: Buffer.from(file.source) }) :
-    readSource(root, file.path, { raw: true }).pipe(
-      Effect.filterOrFail(value => value?.sha === file.sha, () => new Error('Source changed')),
-    );
-  const files = yield* Effect.forEach(snapshot.files, verify, { concurrency: sample.concurrency })
-    .pipe(Effect.orElseSucceed(() => null));
-  return files && (yield* confirmSample(snapshot.head, files)) ? { ...snapshot, files } : null;
+  const hosted = yield* sourceHost(root);
+  const pending = snapshot.files.filter(file => !file.editor && (!hosted || !file.bytes));
+  const reads = yield* readSources(root, pending, { raw: true });
+  const files = [];
+  for (const file of snapshot.files) {
+    if (file.editor) {
+      files.push({ ...file, source: Buffer.from(file.source) });
+      continue;
+    }
+    const read = reads.get(file.path);
+    const current = read ? read.success : file.bytes && { ...file, source: file.bytes };
+    if (!current || current.sha !== file.sha) return null;
+    files.push(current);
+  }
+  return (yield* confirmSample(snapshot.head, files)) ? { ...snapshot, files } : null;
 });
 
 // A name is a discovery hint only. The graph still has to extract the selected
@@ -244,21 +193,20 @@ const discover = Effect.fn('TraceDecay.discoverDeclarations')(function* (
     window = [];
     size = 0;
   });
-  const load = path => {
-    const document = editorDocuments?.get(path);
-    if (document) return Effect.succeed({ path, source: document.text, sha: document.digest, size: document.size, editor: true });
-    const cached = previous?.get(path) ?? unfinished?.get(path);
-    const read = readSource(root, path, { cached }).pipe(Effect.orElseSucceed(() => null));
-    return cached?.stamp ? Effect.promise(() => retainedSourceHint(root, path, maxSourceBytes, cached))
-      .pipe(Effect.flatMap(hint => hint ? Effect.succeed(hint) : read)) : read;
-  };
-  for (let offset = 0; !limited && !stopped && offset < paths.length; offset += sample.concurrency) {
-    // Discovery can reach files outside the graph sample. Check ownership before
-    // the native parser gets those paths, but only of files the scan comes to.
+  const hosted = yield* sourceHost(root);
+  const width = hosted ? 32 : sample.concurrency;
+  for (let offset = 0; !limited && !stopped && offset < paths.length; offset += width) {
+    // Discovery can reach files outside the graph sample. Check ownership before sending them to the parser.
     if (own && offset % sample.declarations.batch.files === 0)
       ours = new Set((yield* own(paths.slice(offset, offset + sample.declarations.batch.files).map(path => ({ path })))).map(file => file.path));
-    const group = paths.slice(offset, offset + sample.concurrency).filter(path => !ours || ours.has(path));
-    for (const file of yield* Effect.forEach(group, load, { concurrency: sample.concurrency })) {
+    const group = paths.slice(offset, offset + width).filter(path => !ours || ours.has(path));
+    const reads = yield* readSources(root, group.filter(path => !editorDocuments?.get(path)).map(path => ({
+      path, cached: previous?.get(path) ?? unfinished?.get(path),
+    })));
+    for (const path of group) {
+      const document = editorDocuments?.get(path);
+      const file = document ? { path, source: document.text, sha: document.digest, size: document.size, editor: true }
+        : reads.get(path)?.success;
       if (!file) { failed++; continue; }
       if (files.size === sample.declarations.files || bytes + file.size > sample.declarations.bytes) {
         limited = true;
@@ -271,7 +219,7 @@ const discover = Effect.fn('TraceDecay.discoverDeclarations')(function* (
       if (stopped) break;
       bytes += file.size;
       size += file.size;
-      const { source, ...hint } = file;
+      const { source, bytes: _bytes, ...hint } = file;
       const prior = previous?.get(file.path) ?? unfinished?.get(file.path);
       if (prior?.sha === file.sha) {
         const { names, language, partial } = prior;
@@ -297,11 +245,11 @@ function fingerprint(root, head, files) {
 // If every candidate fits, parsing them for discovery would repeat the graph's work.
 const exceeds = Effect.fn(function* (root, paths, limit, editorDocuments, known) {
   if (paths.length > limit.files) return true;
-  const sizes = known ? paths.map(path => known.get(path)) : yield* Effect.forEach(paths, path => {
-    const document = editorDocuments?.get(path);
-    if (document) return Effect.succeed(document.size);
-    return Effect.promise(() => lstat(join(root, path)).then(stat => stat.isFile() ? stat.size : 0, () => 0));
-  }, { concurrency: sample.concurrency });
+  const diskPaths = paths.filter(path => !editorDocuments?.get(path));
+  const diskSizes = known ?? new Map(diskPaths.map((path, at) => [path, at]));
+  const observed = known ? undefined : yield* sourceSizes(root, diskPaths);
+  const sizes = paths.map(path => editorDocuments?.get(path)?.size ??
+    (known ? diskSizes.get(path) : observed[diskSizes.get(path)]) ?? 0);
   return sizes.reduce((total, size) => total + (size <= maxSourceBytes ? size : 0), 0) > limit.bytes;
 });
 
@@ -313,7 +261,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   const include = placeExtensions ? name => name === path || placeExtensions.has(placeSuffix(name)) : source;
   // HEAD comes first, so a branch that changes during the listing shows up in the last check.
   const head = yield* readHead(root);
-  const { cached, others } = yield* listNames(root);
+  const { cached, others, note } = yield* listNames(root, [path, other]);
   const listed = new Set([...cached, ...others]);
   for (const [name, document] of editorDocuments ?? []) {
     if (document) listed.add(name);
@@ -479,7 +427,11 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     omittedTiers[tier]++;
     unread ||= scores.get(name) === best;
   };
-  for (const { name, priority, tier } of candidates) {
+  const hosted = yield* sourceHost(root);
+  const cachedSource = name => compare || (terms?.search && paths.size > sample.context.files) || retained?.outline
+    ? undefined : retained?.sourceStamps?.get(name);
+  let prefetched = new Map(), holding = -1;
+  for (const [at, { name, priority, tier }] of candidates.entries()) {
     if (editorDocuments?.has(name)) { yield* noteDeclaration(name); continue; }
     const relevant = priority < 4;
     if ((declared || (placeExtensions && terms && hints.mentions)) && !relevant) break;
@@ -492,14 +444,24 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     }
     opens++;
     const budget = visiblePaths || files.length ? limit.bytes - size : maxSourceBytes;
-    // Only a graph keeps what it parsed, so only its files need no text again. A search
-    // answers from a graph when one sample holds the whole checkout.
-    const cached = compare || (terms?.search && paths.size > sample.context.files) || retained?.outline ? undefined : retained?.sourceStamps?.get(name);
-    let file = cached && (yield* Effect.promise(() => retainedSourceHint(root, name, budget, cached)));
-    if (file === undefined) {
-      file = yield* readSource(root, name, { budget, cached, raw: !!placeExtensions }).pipe(
-        Effect.orElseSucceed(() => { failed++; return null; }),
-      );
+    let file;
+    if (hosted) {
+      if (at >= holding) {
+        holding = at + Math.min(32, sample.opens - opens + 1);
+        const next = candidates.slice(at, holding).filter(row => !editorDocuments?.has(row.name) &&
+          (!needed || !row.priority || row.priority === 4 || needed.has(row.name)));
+        prefetched = yield* readSources(root, next.map(({ name }) => ({ path: name, cached: cachedSource(name) })),
+          { raw: !!placeExtensions });
+      }
+      const result = prefetched.get(name);
+      if (result?._tag === 'Failure') failed++;
+      file = result?.success;
+      if (file?.size > budget) file = null;
+    } else {
+      const read = yield* readSources(root, [{ path: name, budget, cached: cachedSource(name) }], { raw: !!placeExtensions });
+      const result = read.get(name);
+      if (result._tag === 'Failure') failed++;
+      file = result.success;
     }
     if (!file) {
       if (!compare && (name === path || name === other)) return null;
@@ -517,14 +479,14 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   }
   // A file was left out after all, so this search gets an outline, which needs every text.
   if (terms?.search && files.length < paths.size) {
-    files = yield* Effect.forEach(files, file => file.source === undefined ? readSource(root, file.path) : Effect.succeed(file),
-      { concurrency: sample.concurrency }).pipe(Effect.orElseSucceed(() => null));
-    if (!files) return null;
+    const reads = yield* readSources(root, files.filter(file => file.source === undefined));
+    files = files.map(file => file.source === undefined ? reads.get(file.path)?.success : file);
+    if (files.some(file => !file)) return null;
   }
   // The index can still name files of a folder that became another checkout.
   if (own) files = yield* own(files);
   if (own && !compare && [path, other].some(name => name && !files.some(file => file.path === name))) return null;
-  return { files, head, fingerprint: fingerprint(root, head, files), declarations, limited,
+  return { files, head, fingerprint: fingerprint(root, head, files), declarations, limited, note,
     omitted: paths.size - files.length, listed: listed.size, candidates: candidates.length, failed,
     tier, relevant: { matched, omitted: relevantOmitted, generated: omittedTiers[1], vendored: omittedTiers[2],
       full: Boolean(needed), named: Boolean(hints.bound) && !unread, seems: doubtful.some(name => uses.has(name)), timedOut },
@@ -533,25 +495,25 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
 
 // Every question proves its listing. One that still holds is the same object, so its names are sorted out once.
 const sorted = new WeakMap();
-function sortNames({ cached, others }) {
+function sortNames({ cached, others, note }) {
   const plain = names => names.filter(name => logicalPath(name));
-  const names = { cached: plain(cached), others: plain(others),
+  const names = { note, cached: plain(cached), others: plain(others),
     // Git lists another repository in this folder as one name.
     nested: others.filter(name => name.endsWith('/')),
     odd: [...cached, ...others].filter(name => !name.endsWith('/') && !logicalPath(name)) };
   return { ...names, sources: [names.cached, names.others].reduce((total, list) => total + list.filter(source).length, 0) };
 }
 
-const listCheckout = Effect.fn('TraceDecay.listCheckout')(function* (root) {
+const listCheckout = Effect.fn('TraceDecay.listCheckout')(function* (root, named) {
   // Read before the files are listed and indexed, so the last check of HEAD covers both.
-  const head = yield* readHead(root), listing = yield* listNames(root);
+  const head = yield* readHead(root), listing = yield* listNames(root, named);
   if (!sorted.has(listing)) sorted.set(listing, sortNames(listing));
   return { head, ...sorted.get(listing) };
 });
 
 /** Whether a checkout holds more sources than one sample reads. */
 export const largerThanSample = Effect.fn('TraceDecay.largerThanSample')(function* (root, memo) {
-  const listing = memo.get('listing') ?? (yield* listCheckout(root));
+  const listing = memo.get('listing') ?? (yield* listCheckout(root, memo.get('named')));
   memo.set('listing', listing);
   return listing.sources > sample.context.files;
 });
@@ -562,7 +524,7 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
     if (!memo.has(key)) memo.set(key, yield* read());
     return memo.get(key);
   });
-  const { head, cached, others, nested, odd } = yield* once('listing', () => listCheckout(root));
+  const { head, cached, others, nested, odd, note } = yield* once('listing', () => listCheckout(root, memo.get('named') ?? starts));
   const listed = new Set([...cached, ...others]);
   for (const [name, document] of editorDocuments ?? []) document ? listed.add(name) : listed.delete(name);
   const roots = starts.map(path => copiedPackage(path, listed)).filter(Boolean);
@@ -579,12 +541,18 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
     if (file !== null) memo.set(path, file);
     return file;
   });
+  const prepare = Effect.fnUntraced(function* (paths, cached) {
+    if (!(yield* sourceHost(root))) return;
+    const batch = [...new Set(paths)].filter(path => !memo.has(path) && !editorDocuments?.get(path));
+    const reads = yield* readSources(root, batch.map(path => ({ path, cached: cached?.get(path) })));
+    for (const [path, result] of reads) memo.set(path, result.success);
+  });
   const read = path => load(path).pipe(Effect.map(file => file?.source));
   const keep = path => source(path) && listed.has(path) && tier(path) < 2;
   const sourceWords = () => once('words', () => completeWords(api, root, [...listed].filter(keep), editorDocuments, wordsBy));
   // A name in a page, a script or a setting is no use that the engine sees, but it can be one.
   const everyWord = budget => once('every word', () => openWords(api, root, [...listed, ...odd], editorDocuments, budget));
-  return { head, once, memo, listed, nested, sourceWords, everyWord, keep, read, load, tier, roots };
+  return { head, note, once, memo, listed, nested, sourceWords, everyWord, keep, read, load, prepare, tier, roots };
 });
 
 /**
@@ -595,11 +563,11 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
 export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
   root, { starts, rounds, bytes = Infinity }, { retained, editorDocuments, own, api, wordsBy, memo = new Map() },
 ) {
-  const { head, once, listed, sourceWords, keep: project, load, tier, roots, read } = yield* openUses(root, starts, { editorDocuments, api, wordsBy, memo });
+  const { head, note, once, listed, sourceWords, keep: project, load, tier, roots, read, prepare } = yield* openUses(root, starts, { editorDocuments, api, wordsBy, memo });
   if (starts.some(path => !listed.has(path))) return null;
   const words = rounds?.length ? yield* sourceWords() : undefined;
   const copies = roots.length || !rounds ? false : [...listed].some(path => copiedPackage(path, listed));
-  const context = { listed, words, keep: project, read };
+  const context = { listed, words, keep: project, read, prepare };
   // Later hops and tighter byte allowances replay earlier rounds in the same order.
   const rankRound = Effect.fn(function* (round) {
     const { files, direct, support } = yield* usesOf(round, context);
@@ -647,7 +615,14 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
     size += file.size;
     return true;
   });
-  for (const [path, row] of order) {
+  const hosted = yield* sourceHost(root);
+  const ordered = [...order];
+  for (const [at, [path, row]] of ordered.entries()) {
+    if (hosted && !memo.has(path) && !editorDocuments?.get(path) &&
+        (!row || files.length < sample.walk.files && size < Math.min(bytes, sample.walk.bytes))) {
+      yield* prepare(ordered.slice(at, at + 32).flatMap(([name]) =>
+        [name, ...(rounds ? manifestsFor(name, listed) : [])]), retained?.sourceStamps);
+    }
     if (!(yield* take(path, !row))) {
       if (!row) return null;
       row.omitted++;
@@ -657,7 +632,7 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
   }
   if (own) files = yield* own(files);
   if (starts.some(path => !files.some(file => file.path === path))) return null;
-  return { files, head, fingerprint: fingerprint(root, head, files), declarations: retained?.declarations, limited: false, tier,
+  return { files, head, fingerprint: fingerprint(root, head, files), declarations: retained?.declarations, limited: false, note, tier,
     omitted: listed.size - files.length, listed: listed.size, candidates: order.size, failed,
     // Before the first round nobody knows whether another file declares the same name.
     ...(rounds ? { leftOut: words?.leftOut.length, rustDeclarations: words?.rustDeclarations ?? (() => Infinity),

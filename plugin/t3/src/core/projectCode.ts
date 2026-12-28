@@ -1,3 +1,10 @@
+import {
+  ProjectCodeCoverage, ProjectCodeEdge, ProjectCodeIndexInfo, ProjectCodeMatch, ProjectCodePathSearch,
+  ProjectCodeQuery as T3ProjectCodeQuery, ProjectCodeQueryResult as T3ProjectCodeQueryResult,
+  ProjectCodeSelection, ProjectCodeSourceDigest, ProjectCodeStats, ProjectCodeSymbol, ProjectCodeSymbolGroup,
+  ProjectCodeSymbolSelector,
+  ProjectCodeUnresolvedReference,
+} from '@t3tools/contracts/projectCode';
 import * as Schema from 'effect/Schema';
 import { gitHead, sha256Hex } from './hex.ts';
 import { codePath as relativePath } from './path.ts';
@@ -6,100 +13,106 @@ import { queryResultSize } from './queryFrame.ts';
 export { queryFrameBytes } from './queryFrame.ts';
 const positive = Schema.Int.check(Schema.isGreaterThan(0));
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-const limit = Schema.optionalKey(positive.check(Schema.isLessThanOrEqualTo(200)));
-const depth = Schema.optionalKey(positive.check(Schema.isLessThanOrEqualTo(4)));
 const pathDepth = positive.check(Schema.isLessThanOrEqualTo(8));
 const name = Schema.String.check(Schema.isBetweenLength(1, 512));
 const text = Schema.String.check(Schema.isBetweenLength(1, 2048));
-const selector = Schema.Struct({
-  name, filePath: Schema.optionalKey(relativePath), line: Schema.optionalKey(positive),
-});
 const range = Schema.Struct({ start: positive, end: positive })
   .check(Schema.makeFilter(({ start, end }) => start <= end || 'The start line must be less than or equal to the end line.'));
 const rows = <S extends Schema.Constraint>(item: S, max = 200) =>
   Schema.Array(item).check(Schema.isMaxLength(max));
 
+const { cases } = Schema.Union(T3ProjectCodeQuery.members).pipe(Schema.toTaggedUnion('operation'));
+// Query extras travel through a JSON worker frame, so optional keys must be
+// absent or valid values. T3's optional fields also admit explicit undefined.
+const exactOptional = <S extends Schema.Constraint>(field: Schema.optional<S>) => Schema.optionalKey(field.schema.members[0]);
+const limit = exactOptional(cases.search.fields.limit);
+const depth = exactOptional(cases.callers.fields.depth);
+const selector = ProjectCodeSymbolSelector.mapFields(fields => ({
+  ...fields, filePath: Schema.optionalKey(relativePath), line: exactOptional(fields.line),
+}));
+
 export const projectCodeQuerySchema = <const Fields extends Schema.Struct.Fields>(fields: Fields) => Schema.Union([
-  Schema.Struct({ ...fields, operation: Schema.Literals(['status', 'freshness']) }),
+  Schema.Struct({ ...cases.status.fields, ...fields }),
+  Schema.Struct({ ...cases.freshness.fields, ...fields }),
   Schema.Struct({ ...fields, operation: Schema.Literal('dead-code'), filePath: relativePath, limit }),
-  Schema.Struct({ ...fields, operation: Schema.Literal('search'), text, limit }),
-  Schema.Struct({ ...fields, operation: Schema.Literal('symbols'), name, filePath: Schema.optionalKey(relativePath), limit }),
-  Schema.Struct({ ...fields, operation: Schema.Literal('symbols'), name: Schema.optionalKey(name), filePath: relativePath, limit }),
-  Schema.Struct({ ...fields, operation: Schema.Literals(['callers', 'callees', 'impact', 'tests']), symbol: selector, depth, limit }),
-  Schema.Struct({ ...fields, operation: Schema.Literal('references'), symbol: selector, limit }),
-  Schema.Struct({
-    ...fields, operation: Schema.Literal('dependencies'), filePath: relativePath,
-    direction: Schema.Literals(['imports', 'imported-by']), limit,
-  }),
-  Schema.Struct({
-    ...fields, operation: Schema.Literal('affected'), filePath: relativePath, lineRanges: Schema.optionalKey(rows(range)), limit,
-  }),
-  Schema.Struct({ ...fields, operation: Schema.Literal('path'), from: selector, to: selector, depth: Schema.optionalKey(pathDepth) }),
+  Schema.Struct({ ...cases.search.fields, ...fields, limit }),
+  Schema.Struct({ ...cases.symbols.fields, ...fields, name, filePath: Schema.optionalKey(relativePath), limit }),
+  Schema.Struct({ ...cases.symbols.fields, ...fields, name: Schema.optionalKey(name), filePath: relativePath, limit }),
+  Schema.Struct({ ...cases.callers.fields, ...fields, symbol: selector, depth, limit }),
+  Schema.Struct({ ...cases.callees.fields, ...fields, symbol: selector, depth, limit }),
+  Schema.Struct({ ...cases.impact.fields, ...fields, symbol: selector, depth, limit }),
+  Schema.Struct({ ...cases.tests.fields, ...fields, symbol: selector, depth, limit }),
+  Schema.Struct({ ...cases.references.fields, ...fields, symbol: selector, limit }),
+  Schema.Struct({ ...cases.dependencies.fields, ...fields, filePath: relativePath, limit }),
+  Schema.Struct({ ...cases.affected.fields, ...fields, filePath: relativePath, lineRanges: Schema.optionalKey(rows(range)), limit }),
+  Schema.Struct({ ...cases.path.fields, ...fields, from: selector, to: selector, depth: exactOptional(cases.path.fields.depth) }),
 ]);
 
 export const ProjectCodeQuery = projectCodeQuerySchema({});
 
-const symbol = Schema.Struct({
-  id: text, name, qualifiedName: text, kind: name, language: name, path: relativePath,
-  identity: Schema.optionalKey(text),
-  startLine: positive, endLine: positive, startColumn: count, endColumn: count,
-  signature: Schema.NullOr(Schema.String.check(Schema.isMaxLength(2048))), isExported: Schema.Boolean,
-});
-const edge = Schema.Struct({
-  source: text, target: text, kind: name, confidence: Schema.NullOr(Schema.Finite),
-  resolvedBy: Schema.NullOr(name), provenance: Schema.NullOr(Schema.Literals(['tree-sitter', 'scip', 'heuristic'])),
+const hostedSymbol = ProjectCodeSymbol.mapFields(fields => ({
+  ...fields, id: text, name, qualifiedName: text, kind: name, language: name, path: relativePath,
+}));
+const standaloneSymbol = hostedSymbol.mapFields(fields => ({ ...fields, identity: Schema.optionalKey(text) }));
+const edge = ProjectCodeEdge.mapFields(fields => ({
+  ...fields, source: text, target: text, kind: name, confidence: Schema.NullOr(Schema.Finite),
+  resolvedBy: Schema.NullOr(name), referenceName: Schema.NullOr(name), candidateTargets: rows(text, 20),
   evidenceGrade: Schema.Literals(['static-candidate', 'heuristic-candidate']),
-  line: Schema.NullOr(positive), column: Schema.NullOr(count),
-  referenceName: Schema.NullOr(name), candidateTargets: rows(text, 20),
-});
-const reference = Schema.Struct({
-  from: text, name, kind: name, filePath: relativePath, language: Schema.NullOr(name),
-  line: positive, column: count, candidates: rows(text, 20),
-});
-const coverage = Schema.Struct({
-  // No reader says `complete`: static search cannot show that there is no other use. The word stays readable.
-  state: Schema.Literals(['complete', 'partial', 'stale', 'unavailable']),
-  catalogRevision: text, relationSemantics: Schema.Literal('static-candidates'),
-  columnEncoding: Schema.Literal('utf16-code-units'),
-  languages: rows(name, 64), indexedLanguages: Schema.optionalKey(rows(name, 64)),
-  filesListed: count, filesIndexed: count, filesSkipped: count, filesUnsupported: count, filesFailed: count,
-  pendingReferences: count, resultLimitReached: Schema.Boolean, limitations: rows(text, 16),
-});
-const index = Schema.Struct({
-  state: Schema.Literals(['partial', 'stale', 'unindexed']), indexedCommit: gitHead, headCommit: gitHead,
-  generation: count, indexedAt: Schema.NullOr(count), changedFiles: count, changedPaths: rows(relativePath, 20),
-});
+}));
+const reference = ProjectCodeUnresolvedReference.mapFields(fields => ({
+  ...fields, from: text, name, kind: name, filePath: relativePath, language: Schema.NullOr(name),
+  candidates: rows(text, 20),
+}));
+const coverage = ProjectCodeCoverage.mapFields(fields => ({
+  ...fields, catalogRevision: text, languages: rows(name, 64), indexedLanguages: Schema.optionalKey(rows(name, 64)),
+  limitations: rows(text, 16),
+}));
+const index = ProjectCodeIndexInfo.mapFields(fields => ({
+  ...fields, state: Schema.Literals(['partial', 'stale', 'unindexed']), indexedCommit: gitHead, headCommit: gitHead,
+  indexedAt: Schema.NullOr(count), changedPaths: rows(relativePath, 20),
+}));
 
 /** The limitation on a `tests` answer that names the symbol but could not look for its tests. */
 export const untracedTests = 'Tests were not looked up. The tests in the files read for this query reach too much code to trace. ' +
   'This does not mean the symbol has no tests. Use callers or impact for this symbol, or search the test files by name.';
 
-export const ProjectCodeQueryResult = Schema.Struct({
-  operation: Schema.Union(ProjectCodeQuery.members.map(query => query.fields.operation)),
-  checkoutPath: Schema.String.check(Schema.isBetweenLength(1, 4096)),
-  matches: rows(Schema.Struct({ symbol, score: Schema.Finite, highlights: rows(text, 16) })),
-  nodes: rows(symbol), edges: rows(edge), files: rows(Schema.Struct({ path: relativePath })),
-  unresolvedReferences: rows(reference),
-  selection: Schema.Struct({
-    state: Schema.Literals(['not-required', 'matched', 'ambiguous', 'not-found']), candidates: rows(symbol),
-  }),
-  sourceDigests: rows(Schema.Struct({
-    path: relativePath, digest: sha256Hex, verified: Schema.Boolean,
-  })),
-  stats: Schema.NullOr(Schema.Struct({ nodes: count, edges: count, files: count, lastUpdated: count })),
-  coverage, index,
-  symbolGroups: Schema.optionalKey(rows(Schema.Struct({ symbol: text, callers: rows(text), tests: rows(text) }), 20)),
-  pathSearch: Schema.optionalKey(Schema.Struct({
-    found: Schema.Boolean, maxDepth: pathDepth, visitedSymbols: count, walkTruncated: Schema.Boolean,
-    unresolvedEndpoint: Schema.NullOr(Schema.Literals(['from', 'to'])),
-  })),
-}).check(queryResultSize, Schema.makeFilter(result => {
-  if ((result.operation === 'path') !== (result.pathSearch !== undefined))
-    return 'Path search details must appear exactly for a path operation.';
-  if (result.operation !== 'freshness' && result.index.state !== 'partial' &&
-      !(result.operation === 'status' && result.index.state === 'unindexed'))
-    return 'Only freshness can report a stale generation, and only it and status an unindexed one.';
-  if (result.coverage.state === 'complete' ? result.index.state !== 'partial' || result.coverage.resultLimitReached :
-      result.coverage.state !== (result.index.state === 'unindexed' ? 'unavailable' : result.index.state))
-    return 'Coverage state must agree with the index state.';
-}));
+const operation = Schema.Union([T3ProjectCodeQueryResult.fields.operation, Schema.Literal('dead-code')]);
+
+// The plugin always supplies an index report. T3's public schema also accepts
+// earlier producers that omitted it.
+export const HostedProjectCodeResult = T3ProjectCodeQueryResult.mapFields(fields => ({
+  ...fields, operation, index: ProjectCodeIndexInfo,
+})).check(queryResultSize);
+
+// The engine validates its own evidence before it reaches either transport.
+const codeResult = <S extends typeof hostedSymbol | typeof standaloneSymbol>(symbol: S) =>
+  T3ProjectCodeQueryResult.mapFields(fields => ({
+    ...fields,
+    operation,
+    checkoutPath: fields.checkoutPath.check(Schema.isNonEmpty()),
+    matches: rows(ProjectCodeMatch.mapFields(fields => ({
+      ...fields, symbol, score: Schema.Finite, highlights: rows(text, 16),
+    }))),
+    nodes: rows(symbol), edges: rows(edge), files: rows(Schema.Struct({ path: relativePath })),
+    unresolvedReferences: rows(reference),
+    selection: ProjectCodeSelection.mapFields(fields => ({ ...fields, candidates: rows(symbol) })),
+    sourceDigests: rows(ProjectCodeSourceDigest.mapFields(fields => ({ ...fields, path: relativePath, digest: sha256Hex }))),
+    stats: Schema.NullOr(ProjectCodeStats.mapFields(fields => ({ ...fields, lastUpdated: count }))),
+    coverage, index,
+    symbolGroups: Schema.optionalKey(rows(ProjectCodeSymbolGroup.mapFields(fields => ({
+      ...fields, symbol: text, callers: rows(text), tests: rows(text),
+    })), 20)),
+    pathSearch: Schema.optionalKey(ProjectCodePathSearch.mapFields(fields => ({ ...fields, maxDepth: pathDepth }))),
+  })).check(queryResultSize, Schema.makeFilter(result => {
+    if ((result.operation === 'path') !== (result.pathSearch !== undefined))
+      return 'Path search details must appear exactly for a path operation.';
+    if (result.operation !== 'freshness' && result.index.state !== 'partial' &&
+        !(result.operation === 'status' && result.index.state === 'unindexed'))
+      return 'Only freshness can report a stale generation, and only it and status an unindexed one.';
+    if (result.coverage.state === 'complete' ? result.index.state !== 'partial' || result.coverage.resultLimitReached :
+        result.coverage.state !== (result.index.state === 'unindexed' ? 'unavailable' : result.index.state))
+      return 'Coverage state must agree with the index state.';
+  }));
+
+export const ProjectCodeQueryResult = codeResult(standaloneSymbol);
+export const HostedEngineCodeResult = codeResult(hostedSymbol);

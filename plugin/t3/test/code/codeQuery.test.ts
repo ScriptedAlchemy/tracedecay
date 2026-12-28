@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
-import { ProjectCodeQueryResult } from '@t3tools/contracts';
+import { ProjectCodeQueryResult } from '@t3tools/contracts/projectCode';
 import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
-import { EnvironmentId, ProjectId, ThreadId, type PluginOperationJson } from '@t3tools/contracts';
+import { FeatureProjectWorkerError } from '@t3tools/plugin-api/feature-project-workers';
+import { EnvironmentId, ProjectId, ThreadId, PluginOperationJson } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { createReader } from '../../engine.mjs';
-import { codeQuery, readCode } from '../../src/codeQuery.ts';
+import { createWorker } from '../../engine.mjs';
+import { codeQuery, codeRepositories, readCode, readRepositories } from '../../src/codeQuery.ts';
+import { expandDelegation, readDelegation } from '../../src/delegation/expand.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 
@@ -62,19 +65,19 @@ async function fixture(t: TestContext) {
   });
   await writeFile(join(root, symbol.filePath), 'export function load() {}\nexport function run() { load(); }\n');
   await writeFile(join(root, 'other.ts'), 'export function load() {}\n');
-  const reader = createReader({ projectId: scope.projectId, workspaceRoot: root }, nativeAddon);
+  const reader = createWorker({ projectId: scope.projectId, workspaceRoot: root }, createRequire(import.meta.url)(nativeAddon));
   t.onTestFinished(() => reader.close());
   const workspace = double<Workspace>({ scope, workspaceRoot: root, cwd: root, worktreePath: null,
     threadArchived: false, threadDeleted: false, projectArchived: false, projectDeleted: false });
   const invoke = (input: unknown, queryProjectWorker?: Worker, readWorkspace: Evidence['readWorkspace'] = Effect.succeed(workspace)) =>
     Effect.runPromise(codeQuery.handle(decode(input)).pipe(
       Effect.provideService(FeatureInvocation, double<Invocation>({ scope, ...(queryProjectWorker && { queryProjectWorker }) })),
-      Effect.provideService(FeatureEvidence, double<Evidence>({ readWorkspace })),
+      Effect.provideService(FeatureEvidence, double<Evidence>({ readWorkspace, readWorkspaceWithRepositories: readWorkspace })),
     // The handler's optional host services are not under test.
     ) as Effect.Effect<ProjectCodeAnswer, unknown>);
   const read = (input: unknown) => invoke(input, (worker, resource, request) => {
     assert.deepEqual([worker, resource, request], ['project', 'engine', { projectCode: input }]);
-    return Effect.promise((): Promise<Json> => reader.query(null, request));
+    return Effect.promise((): Promise<Json> => reader.query({ input: request }));
   });
   return { workspace, invoke, read };
 }
@@ -135,6 +138,16 @@ test('a worker cannot return evidence from another checkout, operation or invali
   ]) await assert.rejects(invoke(query, () => Effect.succeed(reply as Json)), denied);
 });
 
+test('a refused worker query does not distinguish an existing checkout from a missing one', async t => {
+  const { workspace, invoke } = await fixture(t);
+  const refused: Worker = () => Effect.fail(new FeatureProjectWorkerError({ reason: 'unavailable' }));
+  for (const cwd of [workspace.cwd, join(workspace.cwd, 'gone')]) {
+    const snapshot = Effect.succeed({ ...workspace, cwd, worktreePath: cwd });
+    await assert.rejects(invoke({ operation: 'status' }, refused, snapshot),
+      { _tag: 'FeatureDomainReadError', reason: 'unavailable' });
+  }
+});
+
 test('a thread must still own the same live checkout when the worker returns', async t => {
   const { workspace, read, invoke } = await fixture(t);
   const query = { operation: 'status' };
@@ -155,6 +168,52 @@ test('a thread must still own the same live checkout when the worker returns', a
     Effect.succeed({ ...workspace, projectArchived: true })), { _tag: 'FeatureEvidenceError', reason: 'invalid-scope' });
 });
 
+test('direct and delegated reads list every authorized repository within the host response limit', async () => {
+  const child = { ...scope, threadId: ThreadId.make('child') };
+  const folders = Array.from({ length: 129 }, (_, i) => ({
+    id: i.toString(16).padStart(64, '0') + '.' + 'f'.repeat(64), root: '/private/' + i,
+    name: i === 0 ? '/private/root' : i === 1 ? '\u0000'.repeat(256) : '界'.repeat(256),
+  }));
+  const workspace = double<Workspace>({ scope: child, cwd: '/private', workspaceRoot: '/private', worktreePath: null,
+    repositories: folders });
+  const direct = await Effect.runPromise(codeRepositories.handle({}).pipe(
+    Effect.provideService(FeatureInvocation, double<Invocation>({ scope: child })),
+    Effect.provideService(FeatureEvidence, double<Evidence>({ readWorkspaceWithRepositories: Effect.succeed(workspace) })),
+  ) as Effect.Effect<unknown, unknown>);
+  const listed = Schema.decodeUnknownSync(readRepositories.output)(direct, { onExcessProperty: 'error' });
+  assert.equal(listed.partial, false);
+  assert.deepEqual(listed.repositories.map(row => row.id), folders.map(row => row.id));
+  assert.doesNotMatch(JSON.stringify(listed), /private/);
+  const reply = Schema.decodeUnknownSync(PluginOperationJson)(listed);
+  const delegated = await Effect.runPromise(expandDelegation.handle({
+    threadId: child.threadId, read: 'repositories', input: {},
+  }).pipe(Effect.provideService(FeatureInvocation, double<Invocation>({
+    scope, readDescendantTool: request => {
+      assert.deepEqual(request, { threadId: child.threadId, toolId: 'code-repositories', input: {} });
+      return Effect.succeed(reply);
+    },
+  }))) as Effect.Effect<unknown, unknown>);
+  assert.deepEqual(Schema.decodeUnknownSync(readDelegation.output)(delegated), listed);
+
+  const repository = listed.repositories.at(-1)!.id;
+  let current = workspace;
+  let calls = 0;
+  const query = () => Effect.runPromise(codeQuery.handle(decode({ operation: 'status', repository })).pipe(
+    Effect.provideService(FeatureInvocation, double<Invocation>({
+      scope: child, queryProjectWorker: (_worker, _resource, _input, id) => {
+        assert.equal(id, folders.at(-1)!.id);
+        calls++;
+        current = { ...workspace, repositories: folders.slice(0, -1) };
+        return Effect.succeed(null);
+      },
+    })),
+    Effect.provideService(FeatureEvidence, double<Evidence>({ readWorkspaceWithRepositories: Effect.sync(() => current) })),
+  ) as Effect.Effect<unknown, unknown>);
+  await assert.rejects(query(), { _tag: 'FeatureEvidenceError', reason: 'stale' });
+  await assert.rejects(query(), { _tag: 'FeatureDomainReadError', reason: 'unavailable' });
+  assert.equal(calls, 1);
+});
+
 test('only an advertised repository ID reaches the host envelope and it must remain bound', async t => {
   const { workspace, invoke, read } = await fixture(t);
   const projectCode = { operation: 'symbols', filePath: symbol.filePath };
@@ -170,6 +229,8 @@ test('only an advertised repository ID reaches the host envelope and it must rem
     return { ...good, checkoutPath: repository.root } as Json;
   });
   await assert.rejects(invoke({ ...input, repository: '/secondary' }, query, binding),
+    { _tag: 'FeatureDomainReadError', reason: 'unavailable' });
+  await assert.rejects(invoke(input, query, Effect.succeed({ ...workspace, repositories: [repository, repository] })),
     { _tag: 'FeatureDomainReadError', reason: 'unavailable' });
   assert.equal((await invoke(input, query, binding)).checkoutPath, repository.root);
   await assert.rejects(invoke(input, query, binding), { _tag: 'FeatureEvidenceError', reason: 'stale' });

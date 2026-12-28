@@ -159,10 +159,14 @@ export const historyFileKey = (stat: BigIntStats) => `${stat.dev}:${stat.ino}:${
 
 // The identity of a regular leaf, `null` when it is missing, or `false` for a
 // symlink or another file type. Nothing is opened, so no lock is disturbed.
-const leaf = (file: string) => Effect.try({
+const leaf = (file: string, rollbackJournal = false) => Effect.try({
   try: () => {
     const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
     if (stat === undefined) return null;
+    // Linux can complete lstat after SQLite unlinks its rollback journal at
+    // commit. Retry admission from scratch instead of rejecting the profile.
+    if (rollbackJournal && stat.isFile() && stat.nlink === 0n)
+      throw new ConversationError({ reason: 'conflict' });
     if (!stat.isFile() || stat.nlink !== 1n || (process.platform !== 'win32' && ((stat.mode & 0o077n) !== 0n || stat.uid !== BigInt(process.getuid!()))))
       return false;
     return historyFileKey(stat);
@@ -291,7 +295,7 @@ export const openHistoryFile = Effect.fn('TraceDecay.openHistoryFile')(function*
   file: string, options: OpenOptions,
 ) {
   if (historyPath(file)) {
-    const journal = yield* leaf(file + '-journal');
+    const journal = yield* leaf(file + '-journal', true);
     if (journal === false) return yield* profileRefusal('unsupported-journal');
     if (journal !== null) yield* Effect.scoped(checkJournal(file, options));
   }

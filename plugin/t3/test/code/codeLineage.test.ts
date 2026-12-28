@@ -193,11 +193,16 @@ test.skipIf(!process.env.T3_ROOT)('the lineage operation joins canonical T3 edit
     assert.equal(denied.reason, 'invalid-scope');
     const invalid = yield* invoke({ filePath, threadId: 'parent' }).pipe(Effect.flip);
     assert.equal(invalid.reason, 'invalid-input');
-    const unknownFolder = yield* invoke({ filePath, repository: 'unregistered' }).pipe(Effect.flip);
-    assert.equal(unknownFolder.reason, 'invalid-scope');
-    const advertised: Evidence = { ...evidence, readWorkspace: evidence.readWorkspace.pipe(Effect.map(info => ({
+    const advertised: Evidence = { ...evidence, readWorkspaceWithRepositories: evidence.readWorkspace.pipe(Effect.map(info => ({
       ...info, repositories: [{ id: 'registered-folder', name: 'Registered folder', root: host.workspaceRoot }],
     }))) };
+    const unknownFolder = yield* invoke({ filePath, repository: 'unregistered' }, advertised).pipe(Effect.flip);
+    assert.equal(unknownFolder.reason, 'invalid-scope');
+    const { readWorkspaceWithRepositories: _grant, ...withoutGrant } = advertised;
+    const refused = yield* invoke({ filePath, repository: 'registered-folder' }, {
+      ...withoutGrant, readWorkspace: advertised.readWorkspaceWithRepositories!,
+    }).pipe(Effect.flip);
+    assert.equal(refused.reason, 'unavailable');
     assert.equal(decodeResult(yield* invoke({ filePath, repository: 'registered-folder' }, advertised)).repository, 'registered-folder');
 
     const checkoutChanged: Evidence = { ...evidence, readChanges: input => evidence.readChanges(input).pipe(
@@ -302,7 +307,7 @@ async function lineageHost(t: TestContext, projectId: string) {
   const compressed = gzipSync(native, { level: 1 });
   const resources: Resource[] = [];
   const staged: [localId: string, kind: string, path: string, contents: string | Buffer, options: object][] = [
-    ['engine', 'node-worker', 'engine.mjs', engine, { protocol: 'query-v1' }],
+    ['engine', 'node-worker', 'engine.mjs', engine, { protocol: 'query-v3' }],
     ['addon', 'data', 'engine.node.gz', compressed, { gzip: { size: native.length, sha256: digest(native) } }],
   ];
   for (const [localId, kind, path, contents, options] of staged) {

@@ -4,6 +4,7 @@
 import importlib.util
 import json
 import re
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -12,6 +13,9 @@ from pathlib import Path
 spec = importlib.util.spec_from_file_location("bridge", Path(__file__).with_name("bridge.py"))
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
+spec = importlib.util.spec_from_file_location("ci_admit", Path(__file__).with_name("ci-admit.py"))
+ci_admit = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ci_admit)
 
 
 TRACEDECAY = "ScriptedAlchemy/tracedecay"
@@ -715,6 +719,67 @@ class GitHubTests(unittest.TestCase):
             self.assertEqual(bridge.github(TRACEDECAY, "commits/master"), {"sha": "m1"})
             self.assertEqual(bridge.github(TRACEDECAY, "commits/master"), {"sha": "m1"})
         self.assertEqual(run.call_args.args[0], ["gh", "api", "--include", endpoint, "-H", 'If-None-Match: W/"a"'])
+
+
+class JobScriptTests(unittest.TestCase):
+    scripts = Path(__file__).parent
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def step(self, *command):
+        """Run one t3-linux.sh step that is named after a branch with a slash."""
+        source = (self.scripts / "t3-linux.sh").read_text()
+        function = re.search(r"^step\(\) \{\n.*?^\}\n", source, re.M | re.S).group()
+        (self.folder / "temp").mkdir()
+        return subprocess.run(["bash", "-c", f'set -euo pipefail\nW=$1; shift\n{function}step "$@"', "bash",
+                               self.folder, "merge-into-t3/some-branch", *command], capture_output=True, text=True)
+
+    def test_a_step_named_after_a_branch_with_a_slash_runs(self):
+        result = self.step("touch", str(self.folder / "ran"))
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertTrue((self.folder / "ran").exists())
+
+    def test_a_failed_step_named_after_a_branch_shows_its_log(self):
+        result = self.step("sh", "-c", "echo conflict; exit 3")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("conflict", result.stdout)
+
+    def pressure(self, **readings):
+        for name, (short, long) in readings.items():
+            (self.folder / name).write_text(f"some avg10={short} avg60={long} avg300=99.00 total=1\n"
+                                            "full avg10=98.00 avg60=98.00 avg300=98.00 total=1\n")
+        return subprocess.run(["sh", self.scripts / "ci-pressure.sh", self.folder], capture_output=True, text=True)
+
+    def test_pressure_is_the_worst_recent_wait_and_cpu_counts_half(self):
+        self.assertEqual(self.pressure(cpu=("3.10", "4.20"), io=("9.00", "37.80")).stdout, "37.80\n")
+        self.assertEqual(self.pressure(cpu=("41.50", "4.20"), io=("9.00", "7.80")).stdout, "20.75\n")
+
+    def test_pressure_without_both_readings_reports_nothing(self):
+        result = self.pressure(cpu=("3.10", "4.20"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+
+    def admit(self, cpu, io=None, **options):
+        for name, reading in {"cpu": cpu, "io": io or cpu}.items():
+            (self.folder / name).write_text(f"some avg10={reading} avg60=99.00 avg300=99.00 total=1\n")
+        return ci_admit.admit(self.folder / "turn", self.folder, **options)
+
+    def test_jobs_start_one_after_the_other(self):
+        self.assertLess(self.admit("3.00", settle=2), 1)
+        self.assertGreater(self.admit("3.00", settle=0), 1)
+        self.assertLess(self.admit("38.00", io="3.00", settle=0), 1)
+
+    def test_a_job_waits_for_room_but_not_forever(self):
+        self.assertGreaterEqual(self.admit("45.00", patience=0.3), 0.3)
+
+    def test_a_job_starts_as_soon_as_there_is_room(self):
+        readings = iter([45.0, 45.0, 3.0])
+        with patch.object(ci_admit, "pressure", lambda _: next(readings)):
+            self.assertLess(ci_admit.admit(self.folder / "turn", self.folder, settle=0), 10)
+        self.assertIsNone(next(readings, None))
 
 
 if __name__ == "__main__":

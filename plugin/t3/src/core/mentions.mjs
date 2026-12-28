@@ -41,13 +41,15 @@ function marksOn({ startLine, name }, text) {
 }
 
 /** Files that load the module of a declaration as a whole and never name it. */
-const loadersOf = Effect.fn('TraceDecay.loadersOf')(function* ({ path, name }, { read, listed, tier }, words) {
+const loadersOf = Effect.fn('TraceDecay.loadersOf')(function* ({ path, name }, { read, prepare, listed, tier }, words) {
   const stem = file => file.replace(/\.[^./]+$/, '').replace(/\/(?:index|__init__|mod)$/, ''), home = stem(path), module = posix.basename(home), tail = RegExp.escape(module);
   const loads = new RegExp(`(?:\\*\\s*as\\s+[\\w$]+\\s+from|\\b(?:import|require|import_module|__import__)\\s*\\()\\s*(?:/\\*[^]*?\\*/\\s*)*(['"\`])((?:[^'"\`\\n]*[/.])?${tail}(?:/index)?(?:\\.\\w+)?)\\1`, 'g');
   const python = new RegExp(`^\\s*(?:import\\s[^\\n]*\\b${tail}\\b|from\\s+[\\w.]+\\s+import\\s*(?:\\([^)]*|[^\\n(]*)\\b${tail}\\b)`, 'm');
   const [holders, named] = words.holders([module.split(/[^\w]+/).reduce((a, b) => b.length > a.length ? b : a), name]);
+  const candidates = [...holders.keys()].filter(file => file !== path && !named.has(file) && tier(file) < 2).slice(0, mostHolders);
+  yield* prepare(candidates);
   const found = [];
-  for (const file of [...holders.keys()].filter(file => file !== path && !named.has(file) && tier(file) < 2).slice(0, mostHolders)) {
+  for (const file of candidates) {
     const text = (yield* read(file)) ?? '';
     const leads = specifier => !/^\.\.?\//.test(specifier) || stem(posix.join(posix.dirname(file), specifier)) === home || !listed.has(file);
     if (path.endsWith('.py') ? python.test(text) : text.matchAll(loads).some(([, , specifier]) => leads(specifier))) found.push(file);

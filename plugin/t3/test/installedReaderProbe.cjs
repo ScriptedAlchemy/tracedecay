@@ -1,5 +1,5 @@
 // Preload with `node --require` in an installed worker. Appends one JSON line
-// per source open, native indexing job and engine close to TD_READER_PROBE.
+// per source open or stat, native indexing job and engine close to TD_READER_PROBE.
 // It only observes calls, so the verified worker and addon stay unmodified.
 const { appendFileSync } = require('node:fs');
 const fs = require('node:fs/promises');
@@ -7,11 +7,13 @@ const Module = require('node:module');
 
 const record = event => appendFileSync(process.env.TD_READER_PROBE, JSON.stringify({ pid: process.pid, ...event }) + '\n');
 
-const { open } = fs;
-fs.open = (path, ...args) => {
-  record({ kind: 'open', path: String(path) });
-  return open(path, ...args);
-};
+for (const method of ['open', 'lstat', 'stat']) {
+  const original = fs[method];
+  fs[method] = (path, ...args) => {
+    record({ kind: method, path: String(path) });
+    return original(path, ...args);
+  };
+}
 Module.syncBuiltinESMExports();
 
 const load = Module._extensions['.node'];

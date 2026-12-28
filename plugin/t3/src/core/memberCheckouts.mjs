@@ -7,6 +7,7 @@ import { drain } from './codeEngines.mjs';
 import { queryCheckout } from './standaloneIdentity.ts';
 import { folderMark, isLinked } from './repositoryMark.mjs';
 import { below, readFolders, readLevel } from './seekCheckout.mjs';
+import { HostFiles, hostExclusions } from './hostFiles.mjs';
 import { logicalPath } from './workerSources.mjs';
 
 // A project's folder can hold other checkouts: repositories, and submodules of
@@ -52,10 +53,8 @@ const lenientJson = text => JSON.parse(text.replace(/^\uFEFF/, '')
   .replace(/("(?:[^"\\]|\\.)*")|,(\s*[}\]])/g, (match, string, close) => string ? match : close));
 
 /**
- * Which checkouts the project's own `t3.json` leaves out. T3 applies
- * `ignoreRepositories` to the repositories it finds itself, but not to
- * submodules, so the worker applies it to everything it finds. `base` is the
- * folder that stands for the project's: a linked worktree, or the folder itself.
+ * Which checkouts the project's own `t3.json` leaves out in standalone.
+ * `base` is the project's folder or the linked worktree standing in for it.
  * As in T3, a file that is missing or does not parse leaves nothing out. A disk
  * can know one folder by several spellings, so the folders themselves are compared.
  */
@@ -83,6 +82,16 @@ export const withheldCheckouts = Effect.fn('TraceDecay.withheldCheckouts')(funct
   }));
   const inside = path => [...ignored].some(entry => path === entry || path.startsWith(entry + sep));
   return path => inside(path) || inside(physical(path));
+});
+
+/** The local predicate only exists in standalone reads. */
+export const localExclusions = (project, base) => Effect.flatMap(HostFiles, host =>
+  host ? Effect.succeed(undefined) : withheldCheckouts(project, base));
+
+const excludedCandidates = Effect.fn('TraceDecay.excludedCandidates')(function* (root, paths, withheld) {
+  if (withheld) return new Set(paths.filter(path => withheld(join(root, path))));
+  const host = yield* HostFiles;
+  return yield* hostExclusions(host, root, paths);
 });
 
 async function holdsBare(folder) {
@@ -116,7 +125,7 @@ export const proveMember = Effect.fn('TraceDecay.proveMember')(function* (root, 
   return (yield* drain(() => physicalPath(named))) === folder ? { checkout } : { closed: 'unproven' };
 }, Effect.catch(error => error.code === 'ETIMEDOUT' ? Effect.fail(error) : Effect.succeed({ closed: 'unreadable' })));
 
-const readIndex = root => git(root, ['ls-files', '--stage', '-z']).pipe(Effect.map(listed => {
+export const checkoutIndex = root => git(root, ['ls-files', '--stage', '-z']).pipe(Effect.map(listed => {
   const modules = new Set(), tracked = [];
   for (const row of listed.split('\0')) if (row) {
     const path = row.slice(row.indexOf('\t') + 1);
@@ -126,13 +135,15 @@ const readIndex = root => git(root, ['ls-files', '--stage', '-z']).pipe(Effect.m
   return { modules, tracked };
 }));
 /** Submodule paths come from the index, so they are known even when nothing is checked out. */
-export const submodulePaths = root => Effect.map(readIndex(root), index => index.modules);
+export const submodulePaths = root => Effect.map(checkoutIndex(root), index => index.modules);
 
 /** Follow submodules of submodules. Every step must be recorded by the checkout before it. */
 export const submoduleCheckout = Effect.fn('TraceDecay.submoduleCheckout')(function* (root, steps, withheld) {
-  let checkout = null;
-  for (const path of steps) {
-    if (withheld(join(root, path)) || !(yield* submodulePaths(root)).has(path)) return null;
+  let checkout = null, prefix = '';
+  const candidates = steps.map(path => prefix = below(prefix, path));
+  const excluded = yield* excludedCandidates(root, candidates, withheld);
+  for (const [index, path] of steps.entries()) {
+    if (excluded.has(candidates[index]) || !(yield* submodulePaths(root)).has(path)) return null;
     ({ checkout = null } = yield* proveMember(root, path));
     if (!checkout) return null;
     root = checkout.root;
@@ -158,13 +169,7 @@ const scanRepositories = Effect.fn('TraceDecay.scanRepositories')(function* (roo
   return { found, partial: budget.entries <= 0 };
 });
 
-/**
- * Folders that Git looks through although they hold a repository of their own.
- * It does so once it tracks a file inside, however deep the folder stands. Git
- * examines every one of these files itself, so one more look per folder is little.
- * A bare repository that is tracked belongs to this checkout, unless it is ignored.
- */
-const trackedRepositories = Effect.fn('TraceDecay.trackedRepositories')(function* (root, paths, withheld) {
+function ancestorFolders(paths) {
   const folders = new Set();
   for (const path of paths)
     for (let end = path.lastIndexOf('/'); end > 0; end = path.lastIndexOf('/', end - 1)) {
@@ -172,29 +177,41 @@ const trackedRepositories = Effect.fn('TraceDecay.trackedRepositories')(function
       if (folders.has(folder)) break;
       folders.add(folder);
     }
-  const found = [], waiting = folders.values();
+  return folders;
+}
+
+/**
+ * Folders that Git looks through although they hold a repository of their own.
+ * It does so once it tracks a file inside, however deep the folder stands. Git
+ * examines every one of these files itself, so one more look per folder is little.
+ * A bare repository that is tracked belongs to this checkout, unless it is ignored.
+ */
+const trackedRepositories = Effect.fn('TraceDecay.trackedRepositories')(function* (root, paths, withheld) {
+  const folders = ancestorFolders(paths);
+  const found = [], bare = [], waiting = folders.values();
   yield* readFolders(folders.size, async signal => {
     for (const folder of waiting) {
       signal.throwIfAborted();
       if (await lstat(join(root, folder, '.git')).then(() => true, error => {
         if (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'EACCES') return false;
         throw error;
-      }) || (withheld(join(root, folder)) && await holdsBare(join(root, folder)))) found.push(folder);
+      })) found.push(folder);
+      else if ((!withheld || withheld(join(root, folder))) && await holdsBare(join(root, folder))) bare.push(folder);
     }
   });
-  return found;
+  return { found, bare };
 });
 
-const prove = Effect.fn('TraceDecay.proveMembers')(function* (root, candidates, withheld) {
+const prove = Effect.fn('TraceDecay.proveMembers')(function* (root, candidates, excluded) {
   const paths = [...new Map(candidates)].filter(([path]) => readable(path)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
   // One that is left out says nothing but its name, and is not opened to find out.
-  return yield* Effect.forEach(paths, ([path, kind], index) => withheld(join(root, path)) ? Effect.succeed({ path, kind, closed: 'not-listed' })
+  return yield* Effect.forEach(paths, ([path, kind], index) => excluded.has(path) ? Effect.succeed({ path, kind, closed: 'not-listed' })
     : index >= maxMembers ? Effect.succeed({ path, kind, closed: 'limit' })
     : Effect.map(proveMember(root, path), proof => ({ path, kind, ...proof })), { concurrency: 4 });
 });
 
 /** Every checkout directly inside a Git checkout. `untracked` is what Git lists as such. */
-export const checkoutMembers = Effect.fn('TraceDecay.checkoutMembers')(function* (root, withheld, untracked) {
+export const checkoutMembers = Effect.fn('TraceDecay.checkoutMembers')(function* (root, withheld, untracked, index) {
   untracked = [...untracked ?? (yield* git(root, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0')];
   const nested = [];
   for (const path of untracked) {
@@ -202,13 +219,17 @@ export const checkoutMembers = Effect.fn('TraceDecay.checkoutMembers')(function*
     if (path.endsWith('/')) nested.push(path.slice(0, -1));
     else if (path.endsWith('/HEAD') && (yield* isBare(join(root, path.slice(0, -5))))) nested.push(path.slice(0, -5));
   }
-  const { modules, tracked } = yield* readIndex(root);
+  const { modules, tracked } = index ?? (yield* checkoutIndex(root));
   const { found, partial } = yield* scanRepositories(root);
-  found.push(...yield* trackedRepositories(root, [...tracked, ...untracked.filter(path => !path.endsWith('/'))], withheld));
+  const trackedPlaces = yield* trackedRepositories(root, [...tracked, ...untracked.filter(path => !path.endsWith('/'))], withheld);
+  found.push(...trackedPlaces.found);
+  const candidates = [...new Set([...modules, ...nested, ...found, ...trackedPlaces.bare])].filter(readable);
+  const excluded = yield* excludedCandidates(root, candidates, withheld);
+  found.push(...trackedPlaces.bare.filter(path => excluded.has(path)));
   const outer = [...modules, ...nested, ...found];
   const inside = path => outer.some(other => path !== other && path.startsWith(other + '/'));
   const rows = yield* prove(root, [...nested, ...found].filter(path => !inside(path)).map(path => [path, 'repository'])
-    .concat([...modules].map(path => [path, 'submodule'])), withheld);
+    .concat([...modules].map(path => [path, 'submodule'])), excluded);
   // Files this checkout tracks inside a folder that turns out to be no usable repository are still its own.
   const own = ({ path, closed }) => closed && closed !== 'not-listed' && tracked.some(file => file.startsWith(path + '/'));
   // A linked worktree belongs to its own repository, which already lists it.
@@ -232,10 +253,20 @@ export const tracksInside = (root, directory) => git(root, ['--literal-pathspecs
 /** The files of a small sample that do not stand inside another checkout or a bare repository. */
 export const ownSample = Effect.fn('TraceDecay.ownSample')(function* (root, files, withheld) {
   const taken = new Map([['.', false]]);
+  let candidates, excluded;
+  if (!withheld) {
+    const repositories = yield* Effect.filter(ancestorFolders(files.map(file => file.path)), directory => Effect.gen(function* () {
+      const folder = join(root, directory);
+      return !!(yield* entryAt(join(folder, '.git'))) || (yield* isBare(folder));
+    }), { concurrency: 16 });
+    candidates = new Set(repositories);
+    excluded = yield* excludedCandidates(root, repositories, withheld);
+  }
   const another = Effect.fn('TraceDecay.anotherRepository')(function* (directory) {
     const folder = join(root, directory);
-    if (!(yield* entryAt(join(folder, '.git'))) && !(yield* isBare(folder))) return false;
-    return withheld(folder) || !!(yield* proveMember(root, directory)).checkout || !(yield* tracksInside(root, directory));
+    if (candidates ? !candidates.has(directory) : !(yield* entryAt(join(folder, '.git'))) && !(yield* isBare(folder))) return false;
+    return (withheld ? withheld(folder) : excluded.has(directory)) ||
+      !!(yield* proveMember(root, directory)).checkout || !(yield* tracksInside(root, directory));
   });
   const inside = Effect.fn('TraceDecay.insideMember')(function* (directory) {
     if (!taken.has(directory)) taken.set(directory, (yield* inside(posix.dirname(directory))) || (yield* another(directory)));
@@ -279,5 +310,6 @@ const walkFolder = Effect.fn('TraceDecay.walkFolder')(function* (root, limits) {
 
 export const folderCensus = Effect.fn('TraceDecay.folderCensus')(function* (root, withheld, limits = { files: maxFolderFiles, entries: maxFolderEntries }) {
   const { files, empty, repositories, limited } = yield* walkFolder(root, limits);
-  return { files, empty, limited, rows: yield* prove(root, repositories.map(path => [path, 'repository']), withheld) };
+  const excluded = yield* excludedCandidates(root, repositories.filter(readable), withheld);
+  return { files, empty, limited, rows: yield* prove(root, repositories.map(path => [path, 'repository']), excluded) };
 });

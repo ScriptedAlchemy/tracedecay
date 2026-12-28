@@ -1,11 +1,10 @@
-import { RepositoryChoices } from './repositoryChoices.ts';
 import { QueryFailure } from './core/queryFailure.ts';
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
-import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import * as SchemaTransformation from 'effect/SchemaTransformation';
-import { projectCodeQuerySchema, ProjectCodeQueryResult } from './core/projectCode.ts';
+import { projectRepositories } from './schema.ts';
+import { HostedProjectCodeResult, projectCodeQuerySchema } from './core/projectCode.ts';
 
 const repository = Schema.String.check(Schema.isBetweenLength(1, 512));
 const hosted = projectCodeQuerySchema({ repository: Schema.optionalKey(repository) });
@@ -18,15 +17,12 @@ export const readCode = defineFeatureOperation({
   input: Schema.declare((value): value is Query => Result.isSuccess(decodeQuery(value)), {
     toCodecJson: () => Schema.link<Query>()(hosted, SchemaTransformation.passthrough()),
   }),
-  output: ProjectCodeQueryResult, error: Schema.Union([FeatureProjectStorageError, QueryFailure]),
+  output: HostedProjectCodeResult, error: QueryFailure,
 });
 
 export const readRepositories = defineFeatureOperation({
   localId: 'code-repositories', version: '1', scope: 'thread', access: 'read',
-  input: Schema.Record(Schema.String, Schema.Never),
-  output: Schema.Struct({
-    repositories: RepositoryChoices,
-    partial: Schema.Boolean,
-  }),
+  input: projectRepositories.input,
+  output: projectRepositories.output,
   error: Schema.Never,
 });

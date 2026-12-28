@@ -119,6 +119,12 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
     turn(0);
     fail('');
     reading(true);
+    const updateCheckpoint = (checkpoint: FileChange['checkpoint']) => {
+      if (!shown || (shown.checkpoint?.observationId === checkpoint?.observationId &&
+        shown.checkpoint?.capturedAt === checkpoint?.capturedAt)) return;
+      shown = { ...shown, checkpoint };
+      setChange(current => current && { ...current, checkpoint });
+    };
     async function check() {
       if (running) {
         again = true;
@@ -146,8 +152,10 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
             if (at?.revision === result.revision && at.hunk !== undefined) turn(Math.min(kept, full.rows.at(-1)?.hunk ?? 0));
             else if (wanted) turn(full.rows.find(row => inDeclaration(row, wanted))?.hunk ?? 0);
           }
-        } else if (result.state === 'unchanged' && shown && result.revision === shown.revision) {
+        } else if (result.state === 'unchanged' && shown && result.revision === shown.revision &&
+          result.checkoutId === checkoutId && result.head === head && result.path === path) {
           missed = 0;
+          updateCheckpoint(result.checkpoint);
           setOutdated(false);
         } else if (result.state === 'stale') {
           if (shown) setOutdated(true);
@@ -155,6 +163,7 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
         } else if (result.state === 'unavailable' && result.cause === 'timeout') {
           if (!shown) return clear('Comparing this file took too long. Try again.');
           if (++missed > 1) return clear(withdrawn);
+          updateCheckpoint(null);
           confirmed = false;
         } else return clear(shown ? withdrawn : 'This file’s change could not be read from the checkout.');
       } catch {
@@ -218,7 +227,7 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
     const touched = new Map<string, boolean | null>();
     async function touches(report: BoatReport | undefined) {
       if (report?.state !== 'observed' || !report.headSha || !holds.has(report.headSha)) return undefined;
-      const query = { proposal: report.headSha, base: report.checksBase, baseRef: report.baseRef ?? null };
+      const query = { proposal: report.headSha, base: report.checksBase };
       const key = JSON.stringify(query);
       if (!touched.has(key)) {
         const result = await read({ checkoutId, head, path, ...query }, signal).catch(() => undefined);
@@ -330,7 +339,9 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
         revision: change.revision, offset: change.next }, signal);
       if (signal.aborted) return;
       if (page.state === 'change' && page.revision === change.revision && page.offset === change.next)
-        setChange({ ...change, rows: [...change.rows, ...page.rows], next: page.next });
+        setChange(current => current?.revision === page.revision && current.next === page.offset
+          ? { ...current, rows: [...current.rows, ...page.rows], next: page.next }
+          : current);
       else if (page.state === 'stale') setOutdated(true);
       else fail('More lines could not be read. Try again.');
     } catch {

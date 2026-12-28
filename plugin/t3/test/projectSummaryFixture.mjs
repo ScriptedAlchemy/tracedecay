@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
+import { FeatureTaskContext } from '@t3tools/plugin-api/feature-domain';
 import { FeatureEvidence, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import {
-  projectSummaryDomain, readEarlierTurns, readProjectSummary, readProjectSummarySettings, searchProjectSummaries,
+  projectSummaryDomain, readConversationSummariesScreen, readEarlierTurns, readProjectSummary, readProjectSummarySettings, searchProjectSummaries,
 } from '../src/lcm/projectDefinition.ts';
 import { traceDecayRelease } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
@@ -80,16 +81,16 @@ export const setSummaries = (host, projectId, input) => Effect.gen(function* () 
 
 /**
  * T3's own stores, outbox, task fences, provider route and handoff coordinator. Only the provider's answer is
- * scripted, and this fixture counts what the plugin reads from threads. `modelLists: false` stands for an
- * older T3, which gives project operations no model list.
+ * scripted, and this fixture counts what the plugin reads from threads. `modelLists: false` omits the project model read.
  * @param {import('@rstest/core').TestContext} t
  * @param {string} projectId
- * @param {{ root?: string, answer?: ScriptAnswer, modelLists?: boolean }} [options]
+ * @param {{ root?: string, answer?: ScriptAnswer, modelLists?: boolean, otherModels?: string[], account?: () => string, beforeScreenModelRead?: Effect.Effect<void> }} [options]
  */
-export async function projectSummaryHost(t, projectId, { root, answer = scripted(), modelLists = true } = {}) {
-  const host = await fixtureHost(t, projectId, undefined, root);
+export async function projectSummaryHost(t, projectId, { root, answer = scripted(), modelLists = true, otherModels, account, beforeScreenModelRead = Effect.void } = {}) {
+  const manifest = traceDecayRelease('http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json');
+  const host = await fixtureHost(t, projectId, manifest, root);
   const { featurePlugin } = await import('../src/server.ts');
-  const release = withoutWorkers(traceDecayRelease('http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json'));
+  const release = withoutWorkers(manifest);
   const { projectWorkers: _registered, ...source } = featurePlugin;
   const { load } = serverImports();
   const { EffectOutboxV2 } = await load('orchestration-v2/EffectOutbox');
@@ -98,12 +99,23 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
   const requests = [];
   /** @type {string[]} */
   const reads = [];
+  /** @type {string[]} */
+  const itemReads = [];
+  /** @type {{ thread: string, task: string, attempt: number, revision: number }[]} */
+  const starts = [];
   const script = { answer, handoffReadMs: 0 };
   const counted = evidence => ({
     ...evidence,
     readWorkspace: Effect.suspend(() => { reads.push('readWorkspace'); return evidence.readWorkspace; }),
     ...Object.fromEntries(['query', 'readRecord', 'readRecords', 'readChanges'].map(name =>
-      [name, input => { reads.push(name); return evidence[name](input); }])),
+      [name, input => {
+        reads.push(name);
+        if (input.kind === 'turn-item') {
+          if (name === 'readRecord') itemReads.push(input.id);
+          if (name === 'readRecords') itemReads.push(...input.ids);
+        }
+        return evidence[name](input);
+      }])),
   });
   const countProject = Effect.updateService(FeatureProjectEvidence, project => ({
     ...project,
@@ -112,22 +124,29 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
   const plugin = {
     ...source,
     domains: source.domains.map(domain => ({ ...domain, tasks: domain.tasks.map(task => ({ ...task,
-      run: payload => Effect.flatMap(FeatureEvidence, evidence => task.run(payload).pipe(Effect.provideService(FeatureEvidence, counted(evidence)))) })) })),
+      run: payload => Effect.gen(function* () {
+        const { claim, snapshot } = yield* FeatureTaskContext;
+        starts.push({ thread: claim.scope.threadId, task: task.localId, attempt: claim.attempt, revision: snapshot.revision });
+        return yield* task.run(payload).pipe(Effect.updateService(FeatureEvidence, counted));
+      }) })) })),
     // A busy machine: each handoff answer first waits this long for its evidence.
     contexts: source.contexts.map(context => ({ ...context, summarizeHandoff: request => Effect.flatMap(FeatureEvidence, evidence =>
       context.summarizeHandoff(request).pipe(countProject, Effect.provideService(FeatureEvidence, counted(
         { ...evidence, readWorkspace: Effect.suspend(() => Effect.delay(evidence.readWorkspace, script.handoffReadMs)) })))) })),
     activate: source.activate.pipe(Effect.map(handlers => handlers.map(handler => {
       const id = handler.definition.localId;
-      if (id === readProjectSummarySettings.localId) return {
+      if (id === readProjectSummarySettings.localId || id === readConversationSummariesScreen.localId) return {
         ...handler, handle: input => Effect.flatMap(FeatureServiceInvocation, ({ generationModels, ...invocation }) =>
-          handler.handle(input).pipe(countProject, Effect.provideService(FeatureServiceInvocation, modelLists ? { ...invocation, generationModels } : invocation))),
+          handler.handle(input).pipe(countProject, Effect.provideService(FeatureServiceInvocation, modelLists ? {
+            ...invocation, generationModels: id === readConversationSummariesScreen.localId && generationModels
+              ? beforeScreenModelRead.pipe(Effect.andThen(generationModels)) : generationModels,
+          } : invocation))),
       };
       if (![readEarlierTurns, readProjectSummary, searchProjectSummaries].some(operation => operation.localId === id)) return handler;
       return { ...handler, handle: input => handler.handle(input).pipe(countProject, Effect.updateService(FeatureEvidence, counted)) };
     }))),
   };
-  const stores = await providerLayer(host.infrastructure, model, request => { requests.push(request); return script.answer(request); }, [], root && join(root, 'provider-home'));
+  const stores = await providerLayer(host.infrastructure, model, request => { requests.push(request); return script.answer(request); }, otherModels, root && join(root, 'provider-home'), account);
   const services = host.Domain.layer.pipe(Layer.provideMerge(host.Runtime.layerFromSelection(
     { format: 1, plugins: [{ enabled: true, release }] }, async () => ({ featurePlugin: plugin }))), Layer.provideMerge(stores));
   const drain = await drainGeneration(Layer.empty, 1);
@@ -138,25 +157,28 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
   /**
    * @template Output
    * @param {{ localId: string, version: string, output: { Type: Output } }} operation
-   * @param {ReturnType<typeof thread>} scope
+   * @param {ReturnType<typeof thread> | typeof project} scope
    * @param {unknown} input
+   * @param {typeof host.principal} [principal]
    */
-  const invoke = (operation, scope, input) => Effect.gen(function* () {
+  const invoke = (operation, scope, input, principal = host.principal) => Effect.gen(function* () {
     const runtime = yield* host.Runtime.FeatureRuntime;
     const result = yield* runtime.invoke({ ...identity, generation: runtime.catalog[0].generation, scope, requestId: 'read-' + ++ids,
-      operationId: operation.localId, operationVersion: operation.version, input, deadlineMs: 10_000 }, host.principal);
+      operationId: operation.localId, operationVersion: operation.version, input, deadlineMs: 10_000 }, principal);
     return /** @type {Output} */ (result.value);
   });
-  const command = (scope, commandName, input) => Effect.gen(function* () {
+  /** @param {{ version?: string, confirmed?: boolean, principal?: typeof host.principal, commandId?: string }} [options] */
+  const command = (scope, commandName, input, options = {}) => Effect.gen(function* () {
     const runtime = yield* host.Runtime.FeatureRuntime;
-    const commandId = `command-${process.pid}-${++ids}`;
+    const commandId = options.commandId ?? `command-${process.pid}-${++ids}`;
     return yield* (yield* host.Domain.DomainCommit).execute({ ...identity, generation: runtime.catalog[0].generation, scope, commandId,
-      requestId: commandId, domainId: projectSummaryDomain.localId, commandName, commandVersion: '1', input }, host.principal);
+      requestId: commandId, domainId: projectSummaryDomain.localId, commandName, commandVersion: options.version ?? '1', input,
+      ...(options.confirmed !== undefined && { confirmed: options.confirmed }) }, options.principal ?? host.principal);
   });
   const write = events => Effect.flatMap(host.Sink.EventSinkV2, sink => sink.write({ events }));
   const file = join(host.workspaceRoot, '..', 'host.sqlite');
   return {
-    host, requests, reads, script, drain, thread, project, write, command,
+    host, requests, reads, itemReads, starts, script, drain, thread, project, write, command, invoke,
     run: program => host.run(program, services),
     start: (...threads) => Effect.gen(function* () {
       yield* host.createProject;

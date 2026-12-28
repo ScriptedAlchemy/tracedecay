@@ -12,9 +12,9 @@ import { traceDecayRelease } from '../../src/release.ts';
 
 const sha256 = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 const resources = (platform: 'darwin' | 'linux' | 'win32', architecture: 'arm64' | 'x64'): Parameters<typeof traceDecayRelease>[2] => [{ localId: 'engine', kind: 'node-worker', path: 'engine.mjs',
-  protocol: 'query-v1', size: 1, sha256: '1'.repeat(64), platforms: [platform], architectures: [architecture],
-  maxInputBytes: 1, maxFrameBytes: 1 }, { localId: 'addon', kind: 'data', path: 'engine.node.gz', size: 1,
-  sha256: '0'.repeat(64), platforms: [platform], architectures: [architecture], maxInputBytes: 1, maxFrameBytes: 1,
+  protocol: 'query-v3', size: 1, sha256: '1'.repeat(64), platforms: [platform], architectures: [architecture],
+  maxInputBytes: 65536, maxFrameBytes: 65536 }, { localId: 'addon', kind: 'data', path: 'engine.node.gz', size: 1,
+  sha256: '0'.repeat(64), platforms: [platform], architectures: [architecture], maxInputBytes: 65536, maxFrameBytes: 65536,
   gzip: { size: 1, sha256: '2'.repeat(64) } }];
 const variant = (platform: 'darwin' | 'linux' | 'win32', architecture: 'arm64' | 'x64', libc: string | undefined, inventory: string) => ({ platform, architecture, libc, minNapi: 8,
   release: traceDecayRelease('n', 'w', resources(platform, architecture)), inventorySha256: inventory.repeat(64) });
@@ -125,7 +125,7 @@ test.skipIf(!distribution || !pin)('the shipped worker answers a native query on
         error instanceof Error &&
         error.message.startsWith('Unqualified targets: ') && others.every(item => error.message.includes(targetKey(item))));
     else assert.equal((await checkDistribution(distribution, pin, [receipt])).length, 1);
-    await assert.rejects(qualifyDistribution(distribution, '0'.repeat(64)), /trusted SHA-256/);
+    await assert.rejects(qualifyDistribution(distribution, '0'.repeat(64)), /SHA-256 differs from the trusted pin/);
 
     // Private copies only. A changed addon or helper must stop before the worker runs.
     const root = await mkdtemp(join(tmpdir(), 'tracedecay-qualify-test-'));

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from '@rstest/core';
+import type { FeatureProjectCollectionUpdate, FeatureProjectCollectionWatchOptions } from '@t3tools/plugin-api/feature-client';
 import { openPanel, openTools } from '../openPanel.mjs';
 
 type Scope = { environmentId: string; projectId: string; threadId: string };
@@ -9,6 +10,7 @@ type Fact = { id: string; kind: string; statement: string; tags: string[]; citat
 type FactCommand = { id?: string; memoryRevision: number } & (
   { recall: boolean } | Omit<Fact, 'id' | 'revision' | 'citations'> & { citations?: Citation[] } | { id: string }
 );
+type MemoryRead = { id?: string; query?: string; offset?: number };
 type Memory = {
   revision: number;
   recall: boolean;
@@ -16,14 +18,20 @@ type Memory = {
   receipts: Map<string, boolean>;
   lose: boolean;
   refuse: boolean;
-  unchanged: number;
+  decisionRevision: number;
+  decision: string;
+  reads: MemoryRead[];
+  watches: Map<string, FeatureProjectCollectionWatchOptions>;
+  notify: (collection: string, type: FeatureProjectCollectionUpdate['type']) => void;
   facts: Fact[];
 };
 
 type Client = {
   availability?: (identity: unknown, operation: Operation) => { available: boolean };
   commandAvailability?: (identity: unknown, domain: string, command: Operation) => { available: boolean };
-  invoke: (identity: unknown, operation: Operation, input: { id?: string; query?: string; knownRevision?: number }, options: { scope: Scope }) => Promise<unknown>;
+  projectCollectionAvailability: (identity: unknown, collection: string, scope: Scope) => { available: boolean };
+  watchProjectCollection: (identity: unknown, collection: string, options: FeatureProjectCollectionWatchOptions) => Promise<void>;
+  invoke: (identity: unknown, operation: Operation, input: MemoryRead, options: { scope: Scope }) => Promise<unknown>;
   command?: (identity: unknown, domain: string, command: Operation, input: FactCommand, options: { commandId: string; scope: Scope }) => Promise<unknown>;
 };
 declare const window: Window & {
@@ -43,7 +51,18 @@ test.skipIf(!process.env.T3_ROOT)('emitted panel adds, finds, edits and forgets 
       const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
       const long = 'Long fact '.repeat(100).trim();
       const citation = { type: 'message', threadId: 'other', messageId: 'm', quote: 'quoted words', state: 'other-thread' };
-      const state: Memory = window.memory = { revision: 1, recall: false, commands: [], receipts: new Map(), lose: false, refuse: false, unchanged: 0,
+      const state: Memory = window.memory = { revision: 1, recall: false, commands: [], receipts: new Map(),
+      lose: false, refuse: false, decisionRevision: 1, decision: 'A file decision', reads: [], watches: new Map(),
+      notify(collection, type) {
+        const watch = state.watches.get(collection);
+        if (!watch || !watch.signal || watch.signal.aborted) throw new Error('Collection is not being watched: ' + collection);
+        if (watch.scope.projectId !== scope.projectId || !('threadId' in watch.scope) || watch.scope.threadId !== scope.threadId)
+          throw new Error('Unexpected watch scope');
+        const revision = collection === 'facts' ? state.revision : state.decisionRevision;
+        const requestId = 'watch-' + collection;
+        void watch.onUpdate(type === 'resync' ? { type, requestId, reason: 'expired' } :
+          { type, requestId, cursor: String(revision), revision }, { signal: watch.signal });
+      },
         facts: [{ id: 'a'.repeat(20), kind: 'note', tags: ['old'], statement: long, citations: [citation], revision: 1 }] };
       const show = (fact: Fact, full: boolean) => ({ type: 'fact', id: fact.id, kind: fact.kind, tags: fact.tags, supersededBy: null,
         feedback: { helpful: 0, unhelpful: 0, irrelevant: 0 }, text: full ? fact.statement : fact.statement.slice(0, 600),
@@ -51,6 +70,12 @@ test.skipIf(!process.env.T3_ROOT)('emitted panel adds, finds, edits and forgets 
         savedAt: '2026-12-12T00:00:00Z', citations: fact.citations });
       await window.mount({
         availability: (_identity, operation) => ({ available: operation.localId === 'memory-search' }),
+        projectCollectionAvailability: (_identity, collection) => ({ available: ['facts', 'decisions'].includes(collection) }),
+        watchProjectCollection(_identity, collection, options) {
+          state.watches.set(collection, options);
+          state.notify(collection, 'snapshot');
+          return new Promise(resolve => options.signal?.addEventListener('abort', () => resolve(), { once: true }));
+        },
         commandAvailability: (_identity, domain) => ({ available: domain === 'facts' }),
         async command(_identity, domain, command, input, { commandId, scope }) {
           state.commands.push({ domain, command: command.localId, input, commandId, threadId: scope.threadId });
@@ -77,15 +102,13 @@ test.skipIf(!process.env.T3_ROOT)('emitted panel adds, finds, edits and forgets 
           if (operation.localId === 'squad')
             return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
           if (operation.localId !== 'memory-search') return { ok: false, code: 'unavailable', retryable: false };
-          if (input.knownRevision === state.revision) {
-            state.unchanged++;
-            return { ok: true, value: { unchanged: true, memoryRevision: state.revision, recall: state.recall, coverage: 'partial', unreadable: 0, next: null, items: [] } };
-          }
+          state.reads.push(input);
           const facts = state.facts.filter(fact => input.id ? fact.id === input.id : fact.statement.includes(input.query ?? ''));
-          const decision = { type: 'decision', text: 'A file decision', truncated: false, revision: 1, threadId: 'thread',
+          const decision = { type: 'decision', text: state.decision, truncated: false, revision: state.decisionRevision, threadId: 'thread',
             savedAt: '2026-12-12T00:00:00Z', citations: [{ type: 'file', path: 'src/lib.rs', worktree: 'b'.repeat(64), digest: 'c'.repeat(64), state: 'changed' }] };
-          return { ok: true, value: { memoryRevision: state.revision, recall: state.recall, coverage: 'complete', unreadable: 0, next: null,
-            items: [...facts.map(fact => show(fact, !!input.id)), ...(input.id || input.query ? [] : [decision])] } };
+          return { ok: true, value: { memoryRevision: state.revision, decisionRevision: state.decisionRevision, recall: state.recall, coverage: 'complete', unreadable: 0, next: input.query === 'Planted' && !input.offset ? 1 : null,
+            items: [...(input.offset ? [] : facts.map(fact => show(fact, !!input.id))),
+              ...(state.decision && !input.id && (!input.query || (input.query === 'Planted' && input.offset)) ? [decision] : [])] } };
         },
       }, {
         scope,
@@ -172,12 +195,49 @@ test.skipIf(!process.env.T3_ROOT)('emitted panel adds, finds, edits and forgets 
     await search.click();
     await results.getByRole('button', { name: 'Edit' }).click();
     await editor.fill('Planted fact, edited');
-    // A check that finds nothing new leaves the list and the draft alone.
-    await page.evaluate(() => { window.memory.unchanged = 0; });
-    await page.waitForFunction(() => window.memory.unchanged > 0);
-    assert.equal(await results.getByText('Planted fact').count(), 1);
+    // A decision-only update reloads the submitted query and offset without altering the fact draft.
+    await page.getByLabel('Search project memory').fill('Planted');
+    await search.click();
+    await results.getByRole('button', { name: 'Next results' }).click();
+    await results.getByText('A file decision').waitFor();
+    await page.getByLabel('Search project memory').fill('Unsubmitted text');
+    await page.evaluate(() => {
+      window.memory.decision = 'Cross-thread decision';
+      window.memory.decisionRevision++;
+      window.memory.notify('decisions', 'update');
+    });
+    await results.getByText('Cross-thread decision').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.memory.reads.at(-1)), { query: 'Planted', offset: 1 });
     assert.equal(await editor.inputValue(), 'Planted fact, edited');
+    await page.evaluate(() => {
+      window.memory.decision = '';
+      window.memory.decisionRevision++;
+      window.memory.notify('decisions', 'resume');
+    });
+    await results.getByText('Cross-thread decision').waitFor({ state: 'detached' });
+    assert.equal(await editor.inputValue(), 'Planted fact, edited');
+    const readCount = await page.evaluate(() => {
+      window.memory.notify('decisions', 'resume');
+      window.dispatchEvent(new Event('focus'));
+      return window.memory.reads.length;
+    });
+    await page.evaluate(() => {
+      window.memory.decision = 'Decision after resync';
+      window.memory.notify('decisions', 'resync');
+    });
+    await results.getByText('Decision after resync').waitFor();
+    assert.equal(await page.evaluate(() => window.memory.reads.length), readCount + 1);
+    assert.equal(await editor.inputValue(), 'Planted fact, edited');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await page.getByText('Fact updated.').waitFor();
+    assert.equal((await commands()).at(-1)?.input.memoryRevision, 6);
+
+    await page.getByLabel('Search project memory').fill('');
+    await search.click();
+    await results.getByRole('button', { name: 'Edit' }).click();
+    await editor.fill('Draft to drop');
     await elsewhere();
+    await page.evaluate(() => window.memory.notify('facts', 'update'));
     await page.getByText(/forgotten or superseded elsewhere/).waitFor();
     await results.getByText('Planted fact').waitFor({ state: 'detached' });
     assert.equal(await editor.count(), 0);
@@ -193,5 +253,10 @@ test.skipIf(!process.env.T3_ROOT)('emitted panel adds, finds, edits and forgets 
     await results.getByText('Planted fact').waitFor({ state: 'detached' });
     assert.deepEqual(await page.evaluate(() => window.memory.facts), []);
     assert.equal(await editor.count(), 0);
+    await page.getByText('Project memory', { exact: true }).click();
+    await results.waitFor({ state: 'detached' });
+    // React can remove the panel before it runs the subscription effect's cleanup.
+    await page.waitForFunction(() => [...window.memory.watches.values()].every(watch => watch.signal?.aborted));
+    assert.deepEqual(await page.evaluate(() => [...window.memory.watches.values()].map(watch => watch.signal?.aborted)), [true, true]);
     assert.deepEqual(errors, []);
   }, 60000);

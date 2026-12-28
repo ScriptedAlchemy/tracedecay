@@ -55,7 +55,7 @@ async function until(found: () => unknown) {
 }
 const recheck = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(4100); }); await settle(); };
 const button = (name: string | RegExp) => screen.getByRole('button', { name });
-const unchanged: PlaceResult = { ...address, state: 'unchanged', path, revision: change.revision };
+const unchanged: PlaceResult = { ...address, state: 'unchanged', path, revision: change.revision, checkpoint: null };
 
 type Extra = { travel?: (trip: SymbolTrip) => void; arrival?: SymbolTrip; seen?: Partial<ChangeWitness> };
 function view(readPlaces: ProjectWork['readPlaces'], show: (view?: InteriorView) => void, { seen, ...extra }: Extra = {}) {
@@ -118,6 +118,21 @@ it('keeps the lines steady when the file changes underneath, then shows the new 
   await settle();
   expect(screen.getByText('newest line')).toBeTruthy();
   expect(document.body.textContent).not.toContain('secret');
+});
+
+it('refreshes checkpoint evidence while keeping the same lines open', async () => {
+  const checkpoint = { observationId: 'a'.repeat(64), capturedAt: '2026-12-27T00:00:00Z' };
+  let answer = unchanged;
+  await openChange(reader(query => query.known ? answer : change));
+  expect(screen.queryByText('A T3 checkpoint saved these bytes.')).toBeNull();
+  answer = { ...unchanged, checkpoint };
+  await recheck();
+  expect(screen.getByText('A T3 checkpoint saved these bytes.')).toBeTruthy();
+  answer = unchanged;
+  await recheck();
+  expect(screen.queryByText('A T3 checkpoint saved these bytes.')).toBeNull();
+  expect(screen.getByText(/secretAfter/)).toBeTruthy();
+  expect(screen.queryByText(/changed while it was open/)).toBeNull();
 });
 
 it('clears every line when access ends, whether the reader is refused or withdrawn', async () => {

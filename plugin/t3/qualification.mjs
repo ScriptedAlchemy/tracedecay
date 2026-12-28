@@ -2,11 +2,13 @@ import { execFile } from 'node:child_process';
 import { access, chmod, constants, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
+import { classifyLinuxLibc } from '@t3tools/shared/linuxLibc';
 import { windowsGit } from './src/core/git.mjs';
 import { addonNapiLevel, boundedFile, maxFileBytes, maxMetadataBytes, nativeTarget, pinnedVariants, readAddon,
-  readWorkerResource, selectVariant, sha256, targetKey, unpackAddon, workerResources }
+  readWorkerResource, selectedCompanion, sha256, targetKey, unpackAddon, workerResources }
   from './distribution.mjs';
 
 // A target may be advertised only after its exact inventory ran on a matching
@@ -19,9 +21,10 @@ const run = promisify(execFile);
 
 // Same rules as hostTarget(), evaluated inside the runtime that will host the worker.
 const probeSource = `const r={platform:process.platform,architecture:process.arch,napi:Number(process.versions.napi),
-node:process.versions.node,electron:process.versions.electron};if(process.platform==='linux'){const p=process.report.getReport();
-if(p.header.glibcVersionRuntime){r.libc='glibc';r.glibc=p.header.glibcVersionRuntime}
-else if(p.sharedObjects.some(n=>/\\/(ld-musl-|libc\\.musl-)/.test(n)))r.libc='musl'}console.log(JSON.stringify(r))`;
+node:process.versions.node,electron:process.versions.electron};if(process.platform==='linux' && process.report){
+process.report.excludeNetwork=true;const {header,sharedObjects}=process.report.getReport();
+r.libcReport={header:{glibcVersionRuntime:header.glibcVersionRuntime},sharedObjects}}
+console.log(JSON.stringify(r))`;
 
 const windows = process.platform === 'win32';
 let resolvedRuntimePath;
@@ -39,9 +42,13 @@ const systemNode = async () => (await Promise.all(runtimePath().split(delimiter)
 
 export async function probeRuntime(runtime, { electron = false, home = tmpdir() } = {}) {
   const { stdout } = await run(runtime, ['-e', probeSource], { env: runtimeEnvironment(home, electron), timeout: 30000 });
-  const host = JSON.parse(stdout);
+  const { libcReport, ...host } = JSON.parse(stdout);
   if (electron !== (typeof host.electron === 'string')) throw new Error('The runtime kind differs from its versions.');
-  if (host.platform === 'linux' && !host.libc) throw new Error('Cannot determine the runtime C library.');
+  if (host.platform === 'linux') {
+    host.libc = classifyLinuxLibc(libcReport ?? {});
+    if (!host.libc) throw new Error('Cannot determine the runtime C library.');
+    if (host.libc === 'glibc') host.glibc = libcReport.header.glibcVersionRuntime;
+  }
   return host;
 }
 
@@ -56,17 +63,18 @@ const projects = [{ ...expectedQuery, source: fixture }, { ...expectedPeer, sour
 
 async function syntheticRepository(directory, { path, source }) {
   await mkdir(join(directory, 'src'), { recursive: true });
-  await writeFile(join(directory, path), source);
+  const files = new Map([[path, Buffer.from(source)]]);
   // Put the declaration beyond the initial 64 files so both runtimes exercise Git discovery.
-  await Promise.all(Array.from({ length: 65 }, (_, i) =>
-    writeFile(join(directory, 'a' + i + '.ts'), 'export const filler' + i + ' = 0;\n')));
+  for (let i = 0; i < 65; i++) files.set('a' + i + '.ts', Buffer.from('export const filler' + i + ' = 0;\n'));
+  await Promise.all([...files].map(([name, bytes]) => writeFile(join(directory, name), bytes)));
   const env = { ...runtimeEnvironment(directory, false), GIT_AUTHOR_NAME: 'q', GIT_AUTHOR_EMAIL: 'q@example.invalid',
     GIT_COMMITTER_NAME: 'q', GIT_COMMITTER_EMAIL: 'q@example.invalid' };
   for (const args of [['init', '-q'], ['add', '.'], ['commit', '-qm', 'fixture']]) await run('git', args, { cwd: directory, env });
+  return files;
 }
 
-// Drive the shipped helper over query-v1 exactly as a T3 worker host would.
-async function workerQuery(runtime, electron, resources, repository, home, timeoutMs, name) {
+// Qualify the staged binary and exact bytes with fixtures owned by this process.
+async function workerQuery(runtime, electron, resources, repository, home, timeoutMs, name, sources) {
   const queries = [{ operation: 'symbols', name }, { operation: 'search', text: name, limit: 20 }];
   if (name === expectedQuery.name) queries.push({ operation: 'impact', symbol: { name: expectedImpact.name, filePath: expectedImpact.path } });
   const started = performance.now();
@@ -77,14 +85,36 @@ async function workerQuery(runtime, electron, resources, repository, home, timeo
   const frames = [{ format: 1, project: { projectId: 'qualification', workspaceRoot: repository } },
     ...queries.map((projectCode, index) => ({ id: index + 1, worktreePath: null, input: { projectCode } }))];
   pending.child.stdin.on('error', () => pending.child.kill());
-  // A reply can span several chunks. Stop the cold-query timer at its frame delimiter.
   let firstReplyMs;
-  pending.child.stdout.on('data', chunk => {
-    if (firstReplyMs === undefined && chunk.includes('\n')) firstReplyMs = Math.round(performance.now() - started);
+  const replies = [];
+  const send = frame => pending.child.stdin.write(JSON.stringify(frame) + '\n');
+  createInterface({ input: pending.child.stdout }).on('line', line => {
+    let frame;
+    try { frame = JSON.parse(line); } catch { return pending.child.kill(); }
+    const read = frame.read?.checkoutBytes;
+    if (read) {
+      let budget = read.maxBytes;
+      const results = read.files.map(file => {
+        const bytes = sources.get(file.path);
+        if (!bytes) return { state: 'missing' };
+        const size = bytes.length, version = sha256(bytes);
+        if (file.version === version) return { state: 'unchanged', size, version };
+        if (read.validateOnly) return { state: 'changed' };
+        if (size > budget) return { state: 'oversized', size, reason: 'budget' };
+        budget -= size;
+        send({ id: frame.id, read: { checkoutBytes: { data: bytes.toString('base64') } } });
+        return { state: 'read', size, version, sha256: version };
+      });
+      return send({ id: frame.id, read: { checkoutBytes: { state: 'ready', results } } });
+    }
+    // Git tracks every file of the fixture, so T3's file index has nothing to add.
+    if (frame.read) return send({ id: frame.id, read: { state: 'ready', kind: 'snapshot', files: [], more: false, gaps: [], observedAt: new Date().toISOString() } });
+    firstReplyMs ??= Math.round(performance.now() - started);
+    replies.push(frame);
+    if (replies.length === queries.length) pending.child.stdin.end();
   });
-  pending.child.stdin.end(frames.map(frame => JSON.stringify(frame)).join('\n') + '\n');
-  const { stdout } = await pending;
-  const replies = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  frames.forEach(send);
+  await pending;
   if (firstReplyMs === undefined || replies.length !== queries.length || replies.some((reply, index) => reply.id !== index + 1))
     throw new Error('The worker did not return one reply per request.');
   return { value: replies[0].value, search: replies[1].value, impact: replies[2]?.value, firstReplyMs,
@@ -92,11 +122,10 @@ async function workerQuery(runtime, electron, resources, repository, home, timeo
 }
 
 export async function qualifyDistribution(directory, pin, { runtime = process.execPath, electron = false, timeoutMs = 60000 } = {}) {
-  const variants = await pinnedVariants({ directory, pin });
   const work = await mkdtemp(join(tmpdir(), 'tracedecay-qualify-'));
   try {
     const host = await probeRuntime(runtime, { electron, home: work });
-    const variant = selectVariant(variants, host);
+    const { selected: variant } = await selectedCompanion({ directory, pin }, host);
     if (variant.minNapi !== await addonNapiLevel()) throw new Error('The companion Node-API level differs from the addon build.');
     const { release, inventorySha256 } = variant;
     const installed = join(directory, 'plugin-artifacts/installed', inventorySha256);
@@ -115,7 +144,7 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
       const bytes = await readWorkerResource(join(installed, 'files', path), resource);
       if (inventory.files.find(file => file.path === path)?.sha256 !== resource.sha256)
         throw new Error(`The ${resource.localId} bytes differ from the worker declaration.`);
-      const addon = resource.localId === 'addon' ? unpackAddon(bytes, resource) : undefined;
+      const addon = resource.localId === 'addon' ? await unpackAddon(bytes, resource) : undefined;
       if (addon && targetKey(nativeTarget(addon)) !== targetKey(variant))
         throw new Error('The addon differs from its companion target.');
       await writeFile(join(staged, addon ? 'engine.node' : resource.path), addon ?? bytes,
@@ -129,8 +158,8 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
     const settlements = await Promise.allSettled(projects.map(async (project, index) => {
       const root = join(work, `project-${index}`);
       await mkdir(join(root, 'home'), { recursive: true });
-      await syntheticRepository(join(root, 'repository'), project);
-      return workerQuery(runtime, electron, staged, join(root, 'repository'), join(root, 'home'), timeoutMs, project.name);
+      const sources = await syntheticRepository(join(root, 'repository'), project);
+      return workerQuery(runtime, electron, staged, join(root, 'repository'), join(root, 'home'), timeoutMs, project.name, sources);
     }));
     const results = settlements.map((settlement, index) => {
       if (settlement.status === 'rejected') throw settlement.reason;

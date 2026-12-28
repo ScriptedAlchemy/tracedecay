@@ -137,15 +137,12 @@ for (const [fixtureName, driverName, adapter] of recorded) {
         const operation: Effect.Effect<unknown, unknown, unknown> = service.write({ events });
         return yield* operation;
       });
-      const scope = { environmentId: host.environmentId, projectId, threadId };
       const findThread = (outcome: CompleteRoster) => outcome.threads?.find(row => row.threadId === threadId);
       const matches = (outcome: CompleteRoster) => {
         const row = findThread(outcome);
         if (!row) return false;
         if (!row.compaction) return expected === undefined;
-        const { provider, ...status } = row.compaction;
-        if (provider !== undefined) assert.equal(provider, projection.thread.providerInstanceId);
-        return JSON.stringify(status) === JSON.stringify(expected);
+        return JSON.stringify(row.compaction) === JSON.stringify(expected);
       };
       const assertPrivate = (value: unknown) => {
         const json = JSON.stringify(value);
@@ -165,23 +162,9 @@ for (const [fixtureName, driverName, adapter] of recorded) {
         const actor = squad.actors.find(entry => entry.id === threadKey(threadId));
         // Provider identity comes from the canonical thread, never from the transcript.
         assert.equal(actor?.provider, projection.thread.providerInstanceId);
-        // An empty compaction page is neither a gap nor a status. A completed /compact run alone proves nothing.
+        // A completed /compact run without a recorded item leaves status blank without a gap.
         assert.equal(row.gaps.includes(withheld), compactions.length > 0 && expected === undefined);
         assert.ok(!row.gaps.includes('Compaction status is unavailable from this host.'));
-
-        // Canonical query metadata is the only compaction input the worker receives.
-        const bound = (yield* host.Evidence.FeatureEvidenceHost).bind({ scope, version: '3', isCurrent: Effect.succeed(true) });
-        const { revision } = yield* bound.readWorkspace;
-        const page: unknown = yield* bound.query({ kind: 'turn-item', turnItemFilter: 'compactions', revision, limit: 100 });
-        assert.ok(Schema.is(Schema.Struct({
-          items: Schema.Array(Schema.Struct({
-            id: Schema.String, turnItemStatus: Schema.String, turnItemUpdatedAt: Schema.String,
-          })),
-        }))(page));
-        assert.deepEqual(page.items.map(item => [item.id, item.turnItemStatus, item.turnItemUpdatedAt]),
-          [...compactions].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-            .map(item => [item.id, item.status, iso(item.updatedAt)]));
-        assertPrivate(page);
 
         // Archive removes the thread from the derived roster; it is not kept as a history archive.
         const source = yield* (yield* host.Projection.ProjectionStoreV2).getThread(threadId);
@@ -193,7 +176,7 @@ for (const [fixtureName, driverName, adapter] of recorded) {
         const restored = yield* rosterUntil(host, matches, 'the restored thread with its canonical status');
         assertPrivate(restored);
 
-        // More rows than one page cannot establish the latest status. The status is withheld with a gap.
+        // The host finds the latest status across more than one historical page.
         const template = compactions.at(-1);
         if (template === undefined) {
           yield* write({ id: 'feed-delete', type: 'thread.deleted', threadId, occurredAt: at, payload: { ...source, deletedAt: at } });
@@ -201,7 +184,7 @@ for (const [fixtureName, driverName, adapter] of recorded) {
           return {
             fixture: `${fixtureName}/${driverName}`, provider: projection.thread.providerInstanceId, longestId: longest,
             compactionItems: [], roster: row.compaction ?? null, gaps: row.gaps,
-            archivedRemoved: findThread(archived) === undefined, overflowGap: null, privateTextChecked: 0,
+            archivedRemoved: findThread(archived) === undefined, overflow: null, privateTextChecked: 0,
           };
         }
         const overflow = Array.from({ length: 101 }, (_, index) => {
@@ -211,13 +194,12 @@ for (const [fixtureName, driverName, adapter] of recorded) {
               completedAt: template.completedAt === null ? null : updatedAt } };
         });
         yield* sink(overflow);
+        const latest = { status: template.status, updatedAt: iso(overflow[100]!.payload.updatedAt) };
         const over = yield* rosterUntil(host, outcome => {
-          const thread = findThread(outcome);
-          return thread !== undefined && thread.compaction === undefined && thread.gaps.includes(withheld);
-        }, 'the withheld status after 101 compaction rows');
-        const overSquad = squadForProject(projectId, over.threads, over.truncated);
-        assert.equal(overSquad.coverage.actors, 'partial');
-        assert.ok(overSquad.coverage.reasons.includes(withheld));
+          const status = findThread(outcome)?.compaction;
+          return status?.status === latest.status && status.updatedAt === latest.updatedAt;
+        }, 'the latest status after 101 compaction rows');
+        assert.ok(!findThread(over)?.gaps.includes(withheld));
         assertPrivate(over);
 
         yield* write({ id: 'feed-delete', type: 'thread.deleted', threadId, occurredAt: at, payload: { ...source, deletedAt: at } });
@@ -226,7 +208,7 @@ for (const [fixtureName, driverName, adapter] of recorded) {
           fixture: `${fixtureName}/${driverName}`, provider: projection.thread.providerInstanceId, longestId: longest,
           compactionItems: compactions.map(item => [item.status, iso(item.updatedAt)]),
           roster: row.compaction ?? null, gaps: row.gaps, archivedRemoved: findThread(archived) === undefined,
-          overflowGap: true, privateTextChecked: secrets.length,
+          overflow: latest, privateTextChecked: secrets.length,
         };
       }));
       console.log(JSON.stringify(evidence));

@@ -5,9 +5,8 @@ import * as Effect from 'effect/Effect';
 
 const secret = 'parity_private_declaration';
 
-// Both applications must refuse the same read for the same reason, and neither may
-// reveal the bytes behind it. T3 also refuses a caller without file access. The CLI has
-// no caller of its own: it can read what its operating system user can read.
+// Both applications refuse the same reads without revealing private bytes. T3 owns
+// worktree admission, while the CLI validates an explicit checkout argument.
 // `hosted(input, options)` queries T3. `local(input, options)` runs the CLI.
 export const refuseParity = Effect.fn('refuseParity')(function* ({ checkout, scratch, path, removed, hosted, local }) {
   const exclude = join(checkout, '.git/info/exclude');
@@ -37,7 +36,9 @@ export const refuseParity = Effect.fn('refuseParity')(function* ({ checkout, scr
       const error = yield* hosted(input, { owner }).pipe(Effect.flip);
       const answer = local(input, { owner, status: 1 });
       assert.equal(answer.state, reason, label);
-      if (reason === 'unavailable') {
+      if (owner === removed) {
+        assert.deepEqual([error.code, error.pluginError], ['unavailable', undefined], label);
+      } else if (reason === 'unavailable') {
         // Ignored files and links outside the checkout must look just like absent files.
         assert.deepEqual(error.pluginError, { state: reason, cause: 'missing', retryable: false }, label);
         assert.deepEqual([answer.diagnostic.cause, answer.diagnostic.retryable], ['missing', false], label);

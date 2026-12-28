@@ -90,8 +90,9 @@ function* enclosingModules(path, source, listed) {
   }
 }
 
-const scriptUses = Effect.fn('TraceDecay.scriptUses')(function* (wanted, { search, stars, read, packageOf, keep }) {
+const scriptUses = Effect.fn('TraceDecay.scriptUses')(function* (wanted, { search, stars, read, prepare, packageOf, keep }) {
   const outside = [];
+  yield* prepare(wanted.map(row => row.path));
   for (const row of wanted) if (leavesFile(row, (yield* read(row.path)) ?? '')) outside.push(row);
   if (!outside.length) return { files: [], support: [] };
   const named = new Set(outside.map(row => row.name)), homes = new Set(outside.map(row => row.path));
@@ -121,8 +122,10 @@ const scriptUses = Effect.fn('TraceDecay.scriptUses')(function* (wanted, { searc
     // `import * as rows from` with `export { rows }`, or `export const all = { rows }`, forwards a module without
     // naming what is in it. The index marks such a file by the names of its modules.
     for (const path of search(tails.map(name => 'whole module ' + name))) whole.add(path);
-    for (const path of new Set([...mentions, ...stars, ...whole])) {
-      if (imports.has(path) || homes.has(path) || !keep(path) || !(near.has(path) || to.beside(path))) continue;
+    const candidates = [...new Set([...mentions, ...stars, ...whole])]
+      .filter(path => !imports.has(path) && !homes.has(path) && keep(path) && (near.has(path) || to.beside(path)));
+    yield* prepare(candidates);
+    for (const path of candidates) {
       const source = (yield* read(path)) ?? '', rows = specifiers(path, source);
       // `import { name } from` and a later `export { name }` forward it too.
       if (listExports(source).some(list => listsOne.test(list))) for (const row of rows) row.forwards = true;
@@ -151,7 +154,7 @@ const crateOf = (path, listed) => nearest(path, 'Cargo.toml', listed)?.slice(0, 
 /** The folder whose files can see a private item of this module. */
 const moduleFolder = path => /(?:^|\/)(?:mod|lib|main)\.rs$/.test(path) ? posix.dirname(path) + '/' : path.slice(0, -3) + '/';
 
-const rustUses = Effect.fn('TraceDecay.rustUses')(function* (wanted, { listed, holding, search, read, crateName, keep }) {
+const rustUses = Effect.fn('TraceDecay.rustUses')(function* (wanted, { listed, holding, search, read, prepare, crateName, keep }) {
   const mentions = search(wanted.map(row => row.name));
   const targets = wanted.map(row => {
     const crate = crateOf(row.path, listed);
@@ -170,12 +173,18 @@ const rustUses = Effect.fn('TraceDecay.rustUses')(function* (wanted, { listed, h
   }
   // A nested module can use the names of the modules around it.
   const nested = [...files];
-  for (const path of nested) {
-    for (const outer of enclosingModules(path, (yield* read(path)) ?? '', listed)) {
-      if (known.has(outer) || support.has(outer)) continue;
-      support.add(outer);
-      nested.push(outer);
+  for (let offset = 0; offset < nested.length;) {
+    const group = nested.slice(offset, offset + 32);
+    yield* prepare(group);
+    for (const path of group) {
+      for (const outer of enclosingModules(path, (yield* read(path)) ?? '', listed)) {
+        if (known.has(outer) || support.has(outer)) continue;
+        support.add(outer);
+        nested.push(outer);
+      }
     }
+    // Newly discovered parents join the next read window.
+    offset += group.length;
   }
   // A path is resolved one module at a time, from the crate root to the item.
   for (const { path, crate } of targets) {
@@ -187,10 +196,12 @@ const rustUses = Effect.fn('TraceDecay.rustUses')(function* (wanted, { listed, h
   return { files, support: [...support] };
 });
 
-const packageNames = Effect.fn('TraceDecay.packageNames')(function* (wanted, { listed, read }) {
+const packageNames = Effect.fn('TraceDecay.packageNames')(function* (wanted, { listed, read, prepare }) {
   const names = new Map();
-  for (const path of wanted.flatMap(row => manifestsFor(row.path, listed))) {
-    if (names.has(path) || !/(?:package\.json|Cargo\.toml)$/.test(path)) continue;
+  const paths = [...new Set(wanted.flatMap(row => manifestsFor(row.path, listed)))]
+    .filter(path => /(?:package\.json|Cargo\.toml)$/.test(path));
+  yield* prepare(paths);
+  for (const path of paths) {
     const text = (yield* read(path)) ?? '', name = /^\s*"?name"?\s*[:=]\s*"([^"]+)"/m;
     // Code names a crate by its library, which can have a name of its own.
     names.set(path, (name.exec(/^\[lib\]\s*$([^[]*)/m.exec(text)?.[1] ?? '') ?? name.exec(text))?.[1]);
@@ -212,12 +223,13 @@ function lookup(words, test) {
 // `pub use a::name as other;` and `from a import name as other`. A walk that finds more files than this is cut anyway.
 const renames = { rust: name => new RegExp(`\\buse\\b[^;]*\\b${name}\\s+as\\s+(\\w+)`, 'g'), '.py': name => new RegExp(`\\bimport\\s*(?:\\([^)]*|[^\\n(]*)\\b${name}\\s+as\\s+(\\w+)`, 'g') };
 /** The same declarations under the names that Rust and Python files give them. */
-const renamed = Effect.fn('TraceDecay.renamedUses')(function* (wanted, { words, read, keep }) {
+const renamed = Effect.fn('TraceDecay.renamedUses')(function* (wanted, { words, read, prepare, keep }) {
   const found = [];
   for (const row of wanted) {
     const family = familyOf(row.path), pattern = renames[family.name]?.(RegExp.escape(row.name));
     const holders = pattern ? [...lookup(words, family.test).search([row.name])].filter(keep) : [];
     if (holders.length > 400) continue;
+    yield* prepare(holders);
     for (const path of holders) for (const [, name] of ((yield* read(path)) ?? '').matchAll(pattern))
       if (name !== '_' && !found.some(other => other.name === name && other.path === row.path)) found.push({ ...row, name });
   }
@@ -228,14 +240,14 @@ const renamed = Effect.fn('TraceDecay.renamedUses')(function* (wanted, { words, 
  * The files that can use one of `wanted`, and the ones that lead to it.
  * `read` returns a file's text, `keep` refuses files the caller will not read.
  */
-export const usesOf = Effect.fn('TraceDecay.usesOf')(function* (wanted, { listed, words, read, keep }) {
-  const names = yield* packageNames(wanted, { listed, read });
-  wanted = [...wanted, ...yield* renamed(wanted, { words, read, keep })];
+export const usesOf = Effect.fn('TraceDecay.usesOf')(function* (wanted, { listed, words, read, prepare = () => Effect.void, keep }) {
+  const names = yield* packageNames(wanted, { listed, read, prepare });
+  wanted = [...wanted, ...yield* renamed(wanted, { words, read, prepare, keep })];
   const files = new Set(), direct = new Set(), support = new Set();
   for (const [name, rows] of Map.groupBy(wanted, row => familyOf(row.path).name)) {
     const family = familyOf(rows[0].path);
     const { holding, search } = lookup(words, family.test);
-    const context = { listed, holding, search, stars: [...words.starExports()].filter(family.test), read, keep,
+    const context = { listed, holding, search, stars: [...words.starExports()].filter(family.test), read, prepare, keep,
       packageOf: path => names.get(nearest(path, 'package.json', listed)),
       crateName: crateNames(names) };
     const found = name === 'script' ? yield* scriptUses(rows, context) : name === 'rust' ? yield* rustUses(rows, context) :

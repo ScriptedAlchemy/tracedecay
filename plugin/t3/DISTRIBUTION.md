@@ -10,8 +10,9 @@ A host maintainer can export the feature SDK from an installed T3 checkout with
 `node scripts/export-feature-sdk.ts /path/to/new-sdk`. Transfer the directory with
 relative symlinks intact. Use a trusted export from the host revision you intend
 to run. The SDK contains executable build tools. Its descriptor checks the host
-API, platform, CPU and installed React and Effect versions. It does not authenticate
-the producer. Use the same build platform and Linux libc as the exporter.
+API, platform, CPU, Linux libc and installed React and Effect versions before
+loading platform-specific tools. It does not authenticate the producer. Use
+the same build platform and Linux libc as the exporter.
 
 For a single archive, run these commands in a T3 checkout that includes
 the feature SDK packer. Use a clean checkout of the intended host revision
@@ -102,7 +103,9 @@ registration expands the addon again.
 ```
 
 The file is canonical JSON: keys sorted, no whitespace, variants ordered by target.
-The pin is the SHA-256 of its exact bytes. Each variant's release hashes to the
+The pin is the SHA-256 of its exact bytes. Offline packaging and installation
+use T3's public companion checks. TraceDecay additionally requires a canonical
+manifest and the exact `query-v3` worker and addon declarations. Each variant's release hashes to the
 `descriptorSha256` that T3's lock expects. Each inventory hashes to its directory
 name.
 
@@ -191,21 +194,22 @@ selection, and preserves the exact companion bytes and pin.
 node plugin/t3/distribution.mjs install "$T3_ROOT" "$OUT/installed" "$PIN" "$SOURCE"
 ```
 
-### Install on an older T3
+### The T3 that a release needs
 
-A release built with a newer T3 SDK declares `openPullRequests` and `projectWorktrees`.
-A T3 host without them refuses the whole manifest, including through `plugins feature
-enable` and the companion catalog. Every other file in the release works there.
+TraceDecay needs a T3 that shares its file index, bounded checkout byte reader,
+and scoped Git evidence with plugins. The engine declares the worker protocol
+`query-v3`. A T3 without that protocol refuses the whole
+manifest, whether it comes through `plugins feature enable`, the companion catalog or
+the `install` command above. There is no build or fallback for such a host, and no
+command rewrites a manifest to fit one. Update T3 first, or keep the
+TraceDecay release that is installed. Hosted review cleanup and project fact reads
+also require T3's project storage scan API. Use the host revision pinned by the
+[qualification workflow](../../.github/workflows/td-remote-t3-bazel.yml) or a
+newer host with both APIs. The standalone CLI and server need no T3.
 
-Run the `install` command above from a TraceDecay checkout prepared with that older T3.
-It verifies the published pin, removes only the reads that host does not know, and prints
-the SHA-256 of the manifest it wrote. Give T3 the new directory with that digest. The
-harbor then shows linked pull requests only, a landing offers no worktree visit, and
-another project's files open from its own workspace. After a T3 upgrade, enable the
-published release to get them. `merge` and the release review never rewrite a manifest.
-
-A URL or catalog entry needs a T3 that knows both reads. Keep the previous companion
-listed for older hosts.
+Project Memory also requires a host that supports project collection revision
+notifications (`projectStorageWatch: "1"`). The host and companion installer
+refuse a release that requires this capability if it is missing.
 
 T3 nightly 463 and earlier nightlies can select TraceDecay for T3's own project memory and
 conversation summaries. Releases after beta.153 no longer provide those services, and
@@ -297,7 +301,7 @@ and the addon header against the target. It then starts the shipped `engine.mjs`
 with a temporary home and no global Git configuration. POSIX runs use
 `PATH=/usr/bin:/bin`. Windows uses the Git executable's directory from the
 runner's PATH. The smoke submits symbol and search queries to two
-synthetic Git repositories concurrently over `query-v1`. The workers
+synthetic Git repositories concurrently over `query-v3`. The workers
 share a read-only stage and use separate homes. The receipt records the
 inventory, descriptor, companion pin, runtime versions and both verified source
 digests. In the checkout fixture, an impact query for `total` must also find

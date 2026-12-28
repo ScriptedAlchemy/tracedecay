@@ -49,6 +49,16 @@ than two seconds before a question are read again, because a second change withi
 one clock tick leaves no trace. Text that an editor holds and has not saved counts
 instead of the file.
 
+Windows scans each file that a program opens, so the first read of ten thousand
+files can take longer than a question may. There, when 1,024 or more files are new
+to the index, it takes the text of unchanged files from Git's local objects. A file
+counts as unchanged when its size, times and NTFS change time prove that nothing
+touched it since Git wrote its index. Everything else is read from disk: edited,
+untracked and unmerged files, files that are assumed unchanged or outside a sparse
+checkout, files with a `filter`, `ident` or `working-tree-encoding` attribute, and
+blobs that this clone does not have. Git never fetches them. Later questions compare
+the files on disk as described above.
+
 One index serves every reader, agent and checkout of a process. Files with the
 same words are stored once, so another worktree of a repository adds little. The
 index is never written to disk. Nothing runs while nobody asks, and after 15 idle
@@ -129,22 +139,65 @@ walk, whatever its operation. If time ran short, it reads more of the files that
 the kind or visibility of a followed declaration changed, it looks for the users of that one again. Vendored folders are searched only for a
 declaration inside one of them.
 
-### When Git lists the checkout again
+### Where the file names come from
 
-Git looks into every folder to find untracked files. On a checkout of 40,000
-files that takes a second or more, so a reader keeps the last listing of two
-checkouts for up to 15 minutes. It is used again only while the index, the Git
-settings, every ignore file and the change time of every folder that Git looked
-into are the same. A changed folder is read, and Git is asked about each name
-that the listing does not have. A save that replaces a file therefore keeps the
-listing. A new, deleted or newly ignored untracked file, a staged file, a commit
-or another branch does not.
+An answer needs the names of the tracked files and of those that are neither
+tracked nor ignored. Git reads the tracked ones from its index, which is quick.
+To find the others it looks into every folder. On a checkout of 40,000 files that
+takes two seconds, and over ten on a busy disk. `listNames` in
+`src/core/checkoutListing.mjs` avoids this where it can.
 
-Git lists the checkout for every question when a stale listing could go
-unnoticed: on Windows, on network and other file systems that may not stamp
-folders, across mounts, with `core.excludesFile` or an include in the
-repository's settings, and beside another repository that is not ignored.
-`test/checkout/checkoutListing.test.ts` compares the listing with Git after random changes.
+#### While a listing is kept
+
+A reader keeps the last listing of two checkouts for up to 15 minutes. It is used
+again while the index, the Git settings, every ignore file and the change time of
+every folder are the same. When up to 256 folders changed, only those are read, and
+Git is asked about each name that the listing does not have. So a new, deleted or
+replaced file needs no whole listing. A new folder, a staged file, a commit, another
+branch or a changed ignore rule does.
+
+No listing is kept when a stale one could go unnoticed: on Windows, on network and
+other file systems that may not stamp folders, across mounts, with
+`core.excludesFile` or an include in the repository's settings, and beside another
+repository that is not ignored.
+
+#### A whole listing
+
+The standalone server and CLI have Git list the checkout.
+
+In T3, Git never looks through the checkout. The worker reads the entries of every
+tracked folder, and Git judges by path only what its index lacks. This gives the
+same names as a listing by Git, also right after a change, in about a quarter of the
+time.
+
+If a slow disk does not let that finish within 5 seconds, the worker takes the names
+in T3's file index. A snapshot can predate a change that T3 already observed.
+The worker reads the journal from the snapshot revision before using the names,
+including on the first query. If T3 lost that revision, the worker starts again
+within the same time and page limits. Git confirms each name and looks up a file that the
+question names. A note says that new files can be missing, because T3 learns of some
+changes late and of others never. Those are edits of `.git/info/exclude`, force-added
+files and `git rm --cached`. T3 picks the checkout, so a worker cannot ask for
+another one, and a submodule has no index of its own. If T3's index is not ready
+either, the answer is a timeout that can be retried.
+
+The Bramblewick survey uses scoped T3 Git evidence for branch and change metadata.
+Git still supplies its checkout listing. The plugin declares `query-v3` for T3's
+file index and authorized checkout byte reads. These share the worker's request
+channel with scoped Git evidence. The host
+schedules byte reads in batches of up to 32 paths and 1 MiB, with a shared limit of
+64 MiB per invocation. It returns exact bytes, a SHA-256 digest and a version that
+the worker can validate without receiving the bytes again. The worker uses the
+same reader for capture, verification, word discovery and working-file evidence.
+A refused or changed file stays unavailable. Older T3 hosts refuse the release.
+Standalone readers keep the local source reader.
+
+When T3 cancels a query, it sends `{"id":<request id>,"cancel":true}`. The
+worker interrupts the matching read and stops its Git subprocess before
+replying with a null value. A late cancellation cannot stop the next query.
+
+`test/checkout/checkoutListing.test.ts` compares both kinds of listing with Git after
+random changes. `test/checkout/hostedListing.test.ts` covers T3's index.
 
 ### What an answer does not show
 

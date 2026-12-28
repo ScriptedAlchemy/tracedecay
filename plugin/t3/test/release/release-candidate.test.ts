@@ -95,9 +95,9 @@ async function handoff<Receipts extends Partial<Record<'node' | 'electron', Retu
 }
 
 function syntheticVariant(platform: 'darwin' | 'linux' | 'win32', architecture: 'arm64' | 'x64', libc: string | undefined, marker: string) {
-  const worker = { platforms: [platform] as const, architectures: [architecture] as const, size: 1, maxInputBytes: 1, maxFrameBytes: 1 };
+  const worker = { platforms: [platform] as const, architectures: [architecture] as const, size: 1, maxInputBytes: 65536, maxFrameBytes: 65536 };
   const release = traceDecayRelease('http://127.0.0.1:1/node/mf-manifest.json', '/unavailable/mf-manifest.json', [
-    { ...worker, localId: 'engine', kind: 'node-worker', path: 'engine.mjs', protocol: 'query-v1', sha256: '1'.repeat(64) },
+    { ...worker, localId: 'engine', kind: 'node-worker', path: 'engine.mjs', protocol: 'query-v3', sha256: '1'.repeat(64) },
     { ...worker, localId: 'addon', kind: 'data', path: 'engine.node.gz', sha256: '2'.repeat(64),
       gzip: { size: 1, sha256: '3'.repeat(64) } },
   ]);

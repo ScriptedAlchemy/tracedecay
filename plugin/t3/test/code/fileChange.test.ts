@@ -6,11 +6,17 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, test, type TestContext, rs } from '@rstest/core';
 import * as Schema from 'effect/Schema';
+import * as Effect from 'effect/Effect';
+import { EnvironmentId, ProjectId, ThreadId, type PluginOperationJson } from '@t3tools/contracts';
+import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
 import { changeStages } from '../../../../dashboard/src/workspaces/agents/squad/village/changeStages.ts';
 import { createReader } from '../../engine.mjs';
 import { diffLines, hunksOf, type DiffLine } from '../../src/core/lineDiff.ts';
 import { Places, workerPlacesInput } from '../../src/core/survey.ts';
 import { nativeAddon } from '../engineResources.mjs';
+import { featurePlugin } from '../../src/server.ts';
+import { evidenceHost, hostOptions, scope, sibling } from '../evidenceHost.mjs';
 
 rs.setConfig({ maxConcurrency: 4 });
 
@@ -322,7 +328,7 @@ test('a pull request marks only the files it changed', async t => {
   await write('a.ts', next);
   const tip = commit('topic edit');
   const ask = async (path: string, more?: object) => {
-    const result = await read({ path, proposal: tip, base: seed, baseRef: null, ...more });
+    const result = await read({ path, proposal: tip, base: seed, ...more });
     assert.equal(result.state, 'proposal');
     return result;
   };
@@ -334,12 +340,11 @@ test('a pull request marks only the files it changed', async t => {
       .find(stage => stage.key === 'rejected')?.standing;
   };
   assert.deepEqual([await closed('a.ts'), await closed('b.ts')], ['yes', 'unknown']);
-  assert.equal((await ask('a.ts', { base: null, baseRef: 'main' })).touches, true);
+  assert.equal((await ask('a.ts', { base: null })).touches, null);
   // An unknown base, an unfetched head, or a base that already holds the request settles nothing.
-  assert.equal((await ask('a.ts', { base: null, baseRef: 'gone' })).touches, null);
+  assert.equal((await ask('a.ts', { base: 'e'.repeat(40) })).touches, null);
   assert.equal((await ask('a.ts', { proposal: 'f'.repeat(40) })).touches, null);
   assert.equal((await ask('a.ts', { base: tip })).touches, null);
-  for (const baseRef of ['--all', 'main^{tree}', 'a b']) await assert.rejects(ask('a.ts', { baseRef }));
 });
 
 test('a file that Git calls clean never reads as changed', async t => {
@@ -497,16 +502,98 @@ test('an edit while the change is open replaces its revision and stops its next 
   assert.notEqual(later.revision, page.revision);
 });
 
-test('a T3 checkpoint counts only while it holds the same bytes', async t => {
-  const { git, write, change } = await fixture(t, { 'a.ts': source });
+test('standalone compares working bytes independently of checkpoint refs', async t => {
+  const { git, write, change, readChange } = await fixture(t, { 'a.ts': source });
   await write('a.ts', next);
+  const before = await change('a.ts');
   git('add', 'a.ts');
   const saved = git('commit-tree', git('write-tree'), '-m', 'checkpoint');
   git('update-ref', 'refs/t3/orchestration-v2/checkpoints/scope/1', saved);
   git('reset', '-q');
-  assert.equal((await change('a.ts')).checkpoint?.commit, saved);
-  await write('a.ts', next + '// more\n');
-  assert.equal((await change('a.ts')).checkpoint, null);
+  assert.deepEqual(await change('a.ts'), before);
+  assert.equal(before.checkpoint, null);
+  const unchanged = await readChange('a.ts', { known: before.revision });
+  assert.equal(unchanged.state, 'unchanged');
+  assert.equal(unchanged.checkpoint, null);
+});
+
+test.skipIf(!process.env.T3_ROOT)('the thread change room only receives checkpoint evidence for its exact checkout and bytes',
+  { timeout: hostOptions.timeout }, async t => {
+  const path = 'a.ts';
+  const { root, git, write } = await fixture(t, { [path]: source });
+  const other = join(dirname(root), 'sibling');
+  git('worktree', 'add', '--detach', other);
+  await Promise.all([write(path, next), writeFile(join(other, path), next)]);
+
+  let current = true, withdraw = false;
+  const host = await evidenceHost(t, { workspaceRoot: root, siblingPath: other, onGitRead: (input: { args: readonly string[] }) => {
+    if (withdraw && input.args.includes('ls-tree')) current = false;
+  } });
+  const worker = createReader({ projectId: scope.projectId, workspaceRoot: root }, nativeAddon);
+  t.onTestFinished(() => worker.close());
+  const operation = (await Effect.runPromise(featurePlugin.activate)).find(row => row.definition.localId === 'checkout-places');
+  assert.ok(operation);
+  const decode = Schema.decodeUnknownSync(Places);
+  const head = git('rev-parse', 'HEAD');
+  const read = async ({ checkout = root, selected = scope, capability = true, known }: {
+    checkout?: string; selected?: typeof scope; capability?: boolean; known?: string;
+  } = {}) => {
+    const request = { checkoutId: sha256(JSON.stringify([selected.environmentId, checkout])), head, path, change: true,
+      ...(known && { known }) };
+    const invocation = {
+      scope: { environmentId: EnvironmentId.make(selected.environmentId), projectId: ProjectId.make(selected.projectId),
+        threadId: ThreadId.make(selected.threadId) },
+      principal: { sessionId: 'file-checkpoint-test' },
+      readThreadContext: Effect.die('Unexpected thread context read'),
+      readDomainSnapshot: () => Effect.die('Unexpected domain read'),
+      queryProjectWorker: (_worker: string, _resource: string, input: typeof PluginOperationJson.Type) =>
+        Effect.promise((): Promise<typeof PluginOperationJson.Type> => worker.query(checkout === root ? null : checkout, input)),
+    } satisfies typeof FeatureInvocation.Service;
+    return decode(await host.withEvidence((evidence: typeof FeatureEvidence.Service) => operation.handle(request).pipe(
+      Effect.provideService(FeatureInvocation, invocation),
+      Effect.provideService(FeatureEvidence, evidence),
+    ), { selected, checkpointFileVersions: capability, isCurrent: Effect.sync(() => current) }));
+  };
+
+  const foreign = await host.capture(sibling, 1, 1);
+  const unrelated = await read();
+  assert.equal(unrelated.state, 'change');
+  assert.equal(unrelated.checkpoint, null);
+  assert.ok(unrelated.rows.some(row => row.kind === '+'));
+  const siblingChange = await read({ checkout: other, selected: sibling });
+  assert.equal(siblingChange.state, 'change');
+  assert.equal(siblingChange.checkpoint?.capturedAt, foreign.capturedAt);
+
+  const saved = await host.capture(scope, 1, 2);
+  const verified = await read({ known: unrelated.revision });
+  assert.equal(verified.state, 'unchanged');
+  assert.equal(verified.checkpoint?.capturedAt, saved.capturedAt);
+  assert.notEqual(verified.checkpoint?.observationId, siblingChange.checkpoint?.observationId);
+  const wrongCheckout = await read({ checkout: other });
+  assert.equal(wrongCheckout.state, 'change');
+  assert.equal(wrongCheckout.checkpoint, null);
+
+  const absent = await read({ capability: false });
+  assert.deepEqual(absent, unrelated);
+  await write(path, next + '// different bytes\n');
+  const changed = await read();
+  assert.equal(changed.state, 'change');
+  assert.equal(changed.checkpoint, null);
+  for (let ordinal = 2; ordinal <= 27; ordinal++) await host.capture(scope, ordinal, ordinal + 1);
+  await write(path, next);
+  const retained = await read();
+  assert.equal(retained.state, 'change');
+  assert.deepEqual(retained.checkpoint, verified.checkpoint);
+
+  withdraw = true;
+  const stale = await read({ known: retained.revision });
+  assert.equal(current, false);
+  assert.equal(stale.state, 'unchanged');
+  assert.equal(stale.checkpoint, null);
+  withdraw = false;
+  current = true;
+  git('update-ref', '-d', saved.ref);
+  assert.deepEqual(await read({ known: retained.revision }), { ...stale, checkpoint: null });
 });
 
 test('reach names the callers and tests of the inspected bytes', async t => {

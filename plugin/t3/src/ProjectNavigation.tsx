@@ -2,7 +2,8 @@ import type { PluginProjectNavigation, WorkspaceActionResult } from '@t3tools/pl
 import { NavigationRefusal, type ProjectTravel } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { createContext, useCallback, useContext, useMemo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
-import { requireOpened, useHostActions } from './hostUi.ts';
+import { usePluginActions } from '@t3tools/plugin-api/ui';
+import { requireOpened } from './hostUi.ts';
 import { mapNotice, noteMap, noticeScope } from './mapNotice.ts';
 import { sourceOwner, squadForProject } from './projection.ts';
 import { readPages } from './readPages.ts';
@@ -146,7 +147,7 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
       return result.value;
     } : undefined, [read, select]);
   const saved = useSyncExternalStore(mapNotice.subscribe, () => mapNotice.get(noticeScope(environmentId, projectId)));
-  const actions = useHostActions();
+  const actions = usePluginActions();
   function requireListed(id: string) {
     if (!navigation?.getSnapshot().some(project => project.projectId === id))
       throw new NavigationRefusal('unavailable');

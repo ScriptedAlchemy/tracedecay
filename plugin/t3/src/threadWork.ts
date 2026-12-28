@@ -6,7 +6,7 @@ import {
 } from '@t3tools/contracts';
 import { FeatureEvidenceError, type FeatureEvidence, type FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
 import * as Effect from 'effect/Effect';
-import type { HostPullRequest } from './hostReads.ts';
+import type { FeatureOpenPullRequest } from '@t3tools/plugin-api/feature-services';
 import type { Checkout, LinkedWork, PullRequest, StackGap } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { stackGaps } from './stackGaps.ts';
 
@@ -136,7 +136,7 @@ function pullRequestIdentity(link: Pick<ThreadPullRequestLink, 'url' | 'host' | 
 }
 
 /** An open pull request from the project's own list. It shares its identity with a link to the same one. */
-export function openPullRequestWork(row: HostPullRequest, observedAt: string | null): PullRequest {
+export function openPullRequestWork(row: FeatureOpenPullRequest, observedAt: string | null): PullRequest {
   return {
     ...pullRequestIdentity(row).base, title: row.title,
     snapshot: {

@@ -2,6 +2,7 @@
 # For each event, set MODE in the script source (never in a run parameter).
 set -euo pipefail
 [[ $(hostname -s) == ubuntu-main ]] || { echo 'Expected ubuntu-main'; exit 2; }
+if [[ -x /usr/local/bin/ci-admit ]]; then /usr/local/bin/ci-admit 1800 || true; fi
 export PATH=/usr/local/bin:/usr/bin:/bin
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 g=$HOME/cache/git/tracedecay.git

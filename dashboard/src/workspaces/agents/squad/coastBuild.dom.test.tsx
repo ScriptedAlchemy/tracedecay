@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SquadView } from './SquadView.tsx';
 import type { ProjectWork, RepositorySurvey, Squad } from './model.ts';
@@ -73,7 +73,7 @@ function runFrames(count: number) {
 async function halfBuilt() {
   const page = render(view());
   const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
-  await within(walk).findByRole('option', { name: 'a.ts' });
+  await waitFor(() => expect(within(walk).queryByRole('option', { name: 'a.ts' })).not.toBeNull(), { container: walk });
   await vi.waitFor(() => expect(build.steps).toBeGreaterThan(2));
   walk.focus();
   return { page, walk };

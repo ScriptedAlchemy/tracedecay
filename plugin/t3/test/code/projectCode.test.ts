@@ -7,13 +7,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rs, test, type TestContext } from '@rstest/core';
 import { setTimeout } from 'node:timers/promises';
-import { PluginOperationJson } from '@t3tools/contracts';
+import { EnvironmentId, PluginOperationJson, ProjectId, ThreadId } from '@t3tools/contracts';
+import {
+  ProjectCodeQuery as T3ProjectCodeQuery, ProjectCodeQueryResult as T3ProjectCodeQueryResult,
+} from '@t3tools/contracts/projectCode';
+import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Schema from 'effect/Schema';
 import type * as Scope from 'effect/Scope';
 import * as TestClock from 'effect/testing/TestClock';
 import { createReader, createWorker } from '../../engine.mjs';
+import { codeQuery, readCode } from '../../src/codeQuery.ts';
 import { makeLspFeatures, responseError } from '../../src/core/lspFeatures.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
 import { RepositoryGraph } from '../../src/core/survey.ts';
@@ -86,6 +92,117 @@ async function fixture(t: TestContext) {
   }
   return { root, reader, run, temp, git };
 }
+
+const strict = { onExcessProperty: 'error' } as const;
+const decodeT3Query = Schema.decodeUnknownSync(T3ProjectCodeQuery, strict);
+const decodeT3Result = Schema.decodeUnknownSync(T3ProjectCodeQueryResult, strict);
+const decodeHostedQuery = Schema.decodeUnknownSync(readCode.input, strict);
+const decodeHostedResult = Schema.decodeUnknownSync(readCode.output, strict);
+
+test('hosted and T3 decode shared operations with one worker dispatch and exact PR Lens results', async t => {
+  const { root, run } = await fixture(t);
+  await writeFile(join(root, 'src/other.ts'), definition);
+  const scope = {
+    environmentId: EnvironmentId.make('local'), projectId: ProjectId.make('fixture'), threadId: ThreadId.make('thread'),
+  };
+  const worker = createWorker({ workspaceRoot: root, projectId: scope.projectId }, native);
+  t.onTestFinished(() => worker.close());
+  const double = <Service>(members: Partial<Service>) => members as Service;
+  type Evidence = typeof FeatureEvidence.Service;
+  const workspace = Effect.succeed(double<Effect.Success<Evidence['readWorkspace']>>({
+    scope, workspaceRoot: root, cwd: root, worktreePath: null,
+    threadArchived: false, threadDeleted: false, projectArchived: false, projectDeleted: false,
+  }));
+  let calls = 0;
+  const invoke = (query: unknown, checkDraft = false) => Effect.runPromise(codeQuery.handle(decodeHostedQuery(query)).pipe(
+    Effect.provideService(FeatureInvocation, double<typeof FeatureInvocation.Service>({
+      scope,
+      queryProjectWorker: (workerId, resourceId, input) => {
+        calls++;
+        assert.deepEqual([workerId, resourceId, input], ['project', 'engine', { projectCode: query }]);
+        return Effect.promise(async () => {
+          const result = validateFrame(await worker.query({ input }));
+          // The draft path consumes the worker reply without going through the operation.
+          if (checkDraft) assert.deepEqual(decodeT3Result(result), result);
+          return result;
+        });
+      },
+    })),
+    Effect.provideService(FeatureEvidence, double<Evidence>({ readWorkspace: workspace })),
+  ) as Effect.Effect<typeof readCode.output.Type, unknown>);
+
+  const queries = [
+    { operation: 'freshness' },
+    { operation: 'status' },
+    { operation: 'search', text: 'greet', limit: 200 },
+    { operation: 'symbols', filePath: symbol.filePath },
+    { operation: 'callers', symbol: { name: 'greet' }, limit: 1 },
+    { operation: 'callees', symbol: { name: 'caller', filePath: 'src/use.ts' } },
+    { operation: 'references', symbol },
+    { operation: 'dependencies', filePath: 'src/use.ts', direction: 'imports' },
+    { operation: 'impact', symbol, depth: 4 },
+    { operation: 'tests', symbol },
+    { operation: 'affected', filePath: symbol.filePath, lineRanges: [{ start: 1, end: 3 }] },
+    { operation: 'path', from: { name: 'caller', filePath: 'src/use.ts' }, to: symbol, depth: 8 },
+  ] satisfies readonly { operation: T3ProjectCodeQuery['operation']; [field: string]: unknown }[];
+
+  for (const [index, query] of queries.entries()) {
+    assert.deepEqual(decodeT3Query(query), decodeHostedQuery(query));
+    const result = await invoke(query, true);
+    assert.equal(calls, index + 1, query.operation);
+    assert.deepEqual(decodeT3Result(result), result);
+    assert.equal(result.operation, query.operation);
+    assert.equal(result.checkoutPath, root);
+    if (query.operation === 'callees') {
+      assert.ok(result.edges.length);
+      const shared = {
+        ...result,
+        index: { ...result.index, state: 'ready' },
+        edges: result.edges.map(edge => ({ ...edge, evidenceGrade: 'compiler-indexed' })),
+      };
+      assert.deepEqual(decodeHostedResult(shared), decodeT3Result(shared));
+    }
+    if (query.operation === 'search') {
+      assert.ok(result.matches.length);
+      assert.ok(result.matches.some(match => match.symbol.name === 'greet'));
+    }
+    if (query.operation === 'callers') {
+      assert.equal(result.selection.state, 'ambiguous');
+      assert.equal(result.selection.candidates.length, 1);
+      assert.equal(result.coverage.resultLimitReached, true);
+    }
+  }
+
+  const deadCode = { operation: 'dead-code', filePath: symbol.filePath };
+  assert.throws(() => decodeT3Query(deadCode), Schema.isSchemaError);
+  assert.equal((await invoke(deadCode)).operation, 'dead-code');
+  assert.equal((await run(deadCode)).operation, 'dead-code');
+  const standalone = await run({ operation: 'search', text: 'greet' });
+  assert.ok(standalone.matches.some(({ symbol }) => symbol.identity));
+  assert.throws(() => decodeT3Result(standalone), Schema.isSchemaError);
+});
+
+test('the hosted decoder preserves checkout restrictions and rejects excess fields', () => {
+  for (const query of [
+    { operation: 'symbols' },
+    { operation: 'status', checkoutPath: '/private' },
+    { operation: 'callers', symbol: { ...symbol, repository: 'nested' } },
+    { operation: 'search', text: 'greet', limit: 201 },
+    { operation: 'affected', filePath: symbol.filePath, lineRanges: Array.from({ length: 201 }, () => ({ start: 1, end: 1 })) },
+  ]) {
+    assert.throws(() => decodeT3Query(query), Schema.isSchemaError);
+    assert.throws(() => decodeHostedQuery(query), Schema.isSchemaError);
+  }
+  for (const query of [
+    { operation: 'affected', filePath: symbol.filePath, lineRanges: [{ start: 2, end: 1 }] },
+    { operation: 'symbols', filePath: '../outside.ts' },
+    { operation: 'callers', symbol: { ...symbol, filePath: '界'.repeat(121) } },
+    { operation: 'path', from: symbol, to: { ...symbol, filePath: '/outside.ts' } },
+  ]) {
+    assert.deepEqual(decodeT3Query(query), query);
+    assert.throws(() => decodeHostedQuery(query), Schema.isSchemaError);
+  }
+});
 
 const names = (result: Answer) => result.nodes.map(node => node.name);
 const groupNames = (result: Answer, key: 'callers' | 'tests') =>
@@ -356,7 +473,7 @@ test('ambiguous and missing selectors abstain, invalid paths and unrelated repos
   await assert.rejects(pending, { name: 'AbortError' });
 });
 
-test('dense results fit a query-v1 frame without orphaning evidence', async t => {
+test('dense results fit a query-v3 frame without orphaning evidence', async t => {
   const { run, root } = await fixture(t);
   await writeFile(join(root, 'dense.rs'), 'pub fn dense_target() {}\n' + Array.from({ length: 220 }, (_, i) =>
     'pub fn candidate_' + i + '() { dense_target(); }').join('\n'));

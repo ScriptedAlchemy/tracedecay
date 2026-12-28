@@ -810,8 +810,6 @@ test.skipIf(Boolean(skip))('cross-project file and request actions preserve refu
   t.onTestFinished(() => act(() => view.unmount()));
   await act(() => view.render(createElement(onSurface(ProjectNavigation), { environmentId: 'environment', projectId: 'alpha',
     navigation: host.navigation, scope: origin, actions }, createElement(Travel))));
-  // An older host has no action hook, and its world keeps the visit to the other project.
-  if (!('usePluginActions' in await import('@t3tools/plugin-api/ui'))) return assert.equal(travel.openSource, undefined);
   const owner = { environmentId: 'environment', projectId: 'beta', threadId: 'worker', requestId: 'r1' };
   const { openSource, openRequest } = travel;
   assert.ok(openSource && openRequest);

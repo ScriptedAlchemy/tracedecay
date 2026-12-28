@@ -139,6 +139,28 @@ value before installing the target expressions. It measures how much
 more memory the worker can use before systemd starts throttling it.
 The worker has its own memory budget even when the host has free RAM.
 
+Add `ci_pressure` the same way as a float monitor, using
+[ci-pressure.sh](ci-pressure.sh). It reports the percentage of recent time in
+which work on ubuntu-main waited for the disk, or half of it for CPU. Checkouts and package
+installs can saturate the disk while most CPUs are idle. On 2026-12-27 CPU
+usage alone admitted 14 to 18 heavy jobs at once. Steps then took two to six
+times as long, and 18 of 20 runs failed, mostly on test timeouts. New jobs
+wait while the value is 20 or more.
+
+xyOps takes one sample a minute, so a good sample admits every waiting job.
+Install [ci-admit.py](ci-admit.py) on ubuntu-main to read the load again as
+each job starts:
+
+```sh
+sudo install -o root -g root -m 755 ci-admit.py /usr/local/bin/ci-admit
+```
+
+The TraceDecay events and `fleetrun` call it first. It starts one job at a time
+in order of arrival, while the last ten seconds of pressure are below 20. The next
+start follows 1 to 6 seconds later, depending on the pressure. A CI
+job that has waited 30 minutes starts anyway, and a `fleet` command after 15. The wait counts toward its
+time limit. T3 Code's own events do not call it.
+
 | Event | Available host GiB | Worker headroom GiB |
 | --- | ---: | ---: |
 | `t3forklinux` | 56 | 48 |
@@ -150,20 +172,20 @@ The worker has its own memory budget even when the host has free RAM.
 
 Use this expression for `tdlinuxci` and `t3linux`. Substitute the memory
 thresholds above in bytes for other events. Load average includes tasks
-waiting on I/O, so it can stay high while CPUs are idle.
+waiting on I/O without showing how much time they lose.
 
 ```js
-info.monitors.cpu_usage < 100 && info.memory.available >= 38654705664 && info.monitors.ci_headroom >= 30064771072
+info.monitors.cpu_usage < 100 && info.memory.available >= 38654705664 && info.monitors.ci_headroom >= 30064771072 && info.monitors.ci_pressure < 20
 ```
 
 For `fleetrun`, check free space on the Mac data volume before dispatch.
 Use a Mac text monitor plugin called `mac_data_free` running
 `df -k /System/Volumes/Data | awk 'END {printf "%.0f\n", $4 * 1024}'`
 with a bytes monitor reading `commands.mac_data_free`. Only the dedicated
-WSL worker is exempt from the Linux cgroup check. Set the expression to
+WSL worker is exempt from the two Linux worker checks. Set the expression to
 
 ```js
-info.monitors.cpu_usage < 100 && info.memory.available >= 8589934592 && (info.platform != 'linux' || id == 'smy6tmeqgb9ncsr2' || info.monitors.ci_headroom >= 8589934592) && (info.platform != 'darwin' || info.monitors.mac_data_free >= 21474836480)
+info.monitors.cpu_usage < 100 && info.memory.available >= 8589934592 && (info.platform != 'linux' || id == 'smy6tmeqgb9ncsr2' || (info.monitors.ci_headroom >= 8589934592 && info.monitors.ci_pressure < 20)) && (info.platform != 'darwin' || info.monitors.mac_data_free >= 42949672960)
 ```
 
 The client groups waiting commands by target set
@@ -206,7 +228,8 @@ event's user-defined fields. xyOps exports the bridge's arguments only for
 declared fields. Leave `ref`, `merge`, and `base_sha` empty by default. Set
 `head_ref` to `master` and `draft` and `benchmarks` to `false`. Use the Linux scheduling
 settings above.
-Core jobs share a Bazel server within a checkout and read from the NativeLink
+The repository scripts overlap the Bazel steps, and their output is printed
+after those steps. Core jobs share a Bazel server within a checkout and read from the NativeLink
 action cache. The master job also uploads compiled outputs. Set
 `benchmarks=true` on a manual event to exercise the engine benchmark inputs.
 
@@ -258,8 +281,8 @@ fleet --on K3XJYYYX7H -- sh -c 'pnpm build && pnpm test'
 | `--clean` | Use an empty workspace |
 | `--allow-secrets` | Send new files that look like secrets |
 
-**Machines.** `any` can use ubuntu-main, mini-linux, K3XJYYYX7H or the MacBook Pro.
-`linux` selects between ubuntu-main and mini-linux.
+**Machines.** `any` can use ubuntu-main, K3XJYYYX7H or the MacBook Pro.
+`linux` selects ubuntu-main.
 `mac` selects between the two Macs. xyOps picks the eligible worker with
 the lowest measured CPU usage. When all are busy or offline the request
 can wait up to an hour. Up to 50 commands can wait per target set.
@@ -267,7 +290,9 @@ Local commands on K3XJYYYX7H still exclude headless browsers. Use
 `--on ubuntu-main` for local browser tests. The isolated Mac CI launcher has
 its own browser cache. Windows and the Mac Studio take no fleet jobs.
 
-**MINI.** `--on mini-linux` uses Ubuntu on WSL1 under a dedicated
+**MINI.** Fleet uses MINI only when you name it. On 2026-12-27 one
+package install inside WSL1 took over 13 minutes and 2 of 49 jobs passed. The
+cause is not known. `--on mini-linux` uses Ubuntu on WSL1 under a dedicated
 nonadministrator Windows account. The Linux user is `builder`. Windows
 drive mounts and interop are disabled. WSL1 shares the Windows kernel.
 Keep this worker out of the Linux PR group and send only trusted local
@@ -297,12 +322,16 @@ also work by name. Other tools must come from the setup.
 **Workspaces.** Clones and worktrees with the same `origin` share warm workspaces,
 one job at a time each. Every run resets tracked and untracked files and keeps
 ignored ones such as `node_modules`. If a reused workspace may be the problem, use
-`--clean`. The worker can create extra workspaces when all are busy. As new
-jobs arrive, it removes idle workspaces to bring the cache back to 12. It also
-drops workspaces idle for seven days and frees more space if less than 20 GiB
-is available. It never evicts a running job. Idle directories move out of
-the cache under lock. One worker deletes them after releasing the lock,
-so other jobs can start during cleanup.
+`--clean`. The worker creates extra workspaces when all are busy. As each job
+ends, the worker stops the processes it left behind and removes the oldest idle
+workspaces, down to 2 on a Mac and 12 on Linux. It also drops workspaces idle
+for seven days, and every idle one if less than 80 GiB is free. It refuses a job
+below 20 GiB and never evicts a running job. Deletion runs in the background, so
+no job waits for it.
+
+All workspaces on a machine share one pnpm store, `pnpm-stores/YEAR-WEEK`. Without
+it each new workspace wrote every package again, up to 13 GB. The worker starts a
+new store each week and keeps the previous one.
 
 **Accounts.** The MacBook Pro requires the root-owned launcher
 `/usr/local/libexec/xyops-mac-fleet` and runs jobs as `xyops-ci`. Use
@@ -336,7 +365,7 @@ and the event's script depend on each other, so update both together:
 2. Paste [fleet-worker.py](fleet-worker.py) into the script of the xyOps event
    `fleetrun`, a manual Shell Script event with log timestamps off.
 
-The event targets K3XJYYYX7H, the Linux builders group, mini-linux by ID and the MacBook Pro, with
+The event targets K3XJYYYX7H, the Linux builders group and the MacBook Pro, with
 the algorithm `monitor:cpu_usage` and the CPU and memory checks above. Its limits match those in `fleet`. The worker
 script also refuses Macs that it does not know. Run the tests with
 `python3 .github/tools/xyops/test-fleet.py`.

@@ -27,6 +27,7 @@ type Json = typeof PluginOperationJson.Type;
 type Provide = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
 // One shape for the replies of the map, places, graph and repository operations.
 type Reply = {
+  members: { path?: string }[]; partial: boolean;
   tips: { name: string; checkoutId: string }[]; incomplete?: boolean; pullRequests: { id: string }[];
   source?: string; head: string; branch: string; checkoutId: string; state: string;
   entries: { path: string }[]; hits: { path: string; name: string }[]; nodes: { path: string }[];
@@ -271,6 +272,32 @@ test('a project requires both repository capabilities and never routes a selecti
   }
 });
 
+test('T3 supplies folder entrances by ID and withholds unavailable checkouts', async () => {
+  const ids = ['one', 'two', 'outside', 'unavailable'].map(label => token(label));
+  const rows = ids.map((id, i) => ({ id, name: 'app', ...(i === 3 && { checkoutUnavailable: true as const }) }));
+  const queried: string[] = [];
+  const invoke = await projectReads({
+    scope: project, readProjectRepositories: Effect.succeed(rows),
+    readProjectFolder: Effect.succeed({
+      observedAt: new Date().toISOString(), partial: false, truncated: false, files: [{ path: 'private.txt', size: 20 }],
+      repositories: [{ path: 'right/app', repositoryId: ids[1]! }, { path: 'left/app', repositoryId: ids[0]! },
+        { path: 'withdrawn', repositoryId: token('gone') }],
+    }),
+    queryProjectRoot: () => assert.fail('A T3 folder listing must not start a root worker'),
+    queryProjectRepository: (_worker, _resource, _input, id) => {
+      queried.push(id);
+      return Effect.succeed({ key: digest(id), checkoutId: digest([id]), members: [], partial: false });
+    },
+  });
+  const choices = await invoke('project-repositories', {});
+  assert.deepEqual(choices, { repositories: rows.slice(0, 3), partial: true });
+  const result = await invoke('project-members', {});
+  assert.deepEqual(queried, ids.slice(0, 3));
+  assert.deepEqual(result.members.map(row => row.path), ['left/app', 'right/app', undefined]);
+  assert.equal(result.partial, true);
+  assert.doesNotMatch(JSON.stringify(result), /withdrawn|private.txt/);
+});
+
 test('the full project catalog fits a plugin reply without exposing host paths', async () => {
   const rows = Array.from({ length: 129 }, (_, i) => ({
     id: token(String(i)), name: ['/private/repository', 'C:\\private\\repo'][i] ?? '界'.repeat(256), root: '/private/checkout',
@@ -346,6 +373,22 @@ function host(listing: Listing) {
 }
 const offered = (...repositories: { id: string; name: string }[]) => () => ({ ok: true, value: { repositories, partial: false } });
 const settled = () => new Promise(resolve => setImmediate(resolve));
+
+test('an incomplete listing cannot revoke a selected repository', async () => {
+  const listing: Listing = { current: offered(api) };
+  const { selection } = host(listing);
+  selection.refresh();
+  await settled();
+  selection.choose(api.id);
+  listing.current = () => ({ ok: true, value: { repositories: [], partial: true } });
+  selection.refresh();
+  await settled();
+  assert.equal(selection.getSnapshot().selected, api.id);
+  listing.current = offered();
+  selection.refresh();
+  await settled();
+  assert.equal(selection.getSnapshot().withdrawn, 'repository');
+});
 
 test('direct and delegated repository lists reach the last authorized checkout', async () => {
   const operations = await Effect.runPromise(featurePlugin.activate);

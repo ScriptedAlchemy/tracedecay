@@ -1,4 +1,3 @@
-import { repositoryId, RepositoryChoices } from './repositoryChoices.ts';
 import { QueryFailure } from './core/queryFailure.ts';
 import { GitRefName, IsoDateTime, OrchestrationV2TurnItemStatus, PositiveInt, PullRequestChecksState, PullRequestReviewDecision, PullRequestState } from '@t3tools/contracts';
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
@@ -133,7 +132,7 @@ const ReplayGap = Schema.Struct({ afterSequence: sequence, throughSequence: sequ
 export type ReplayGap = typeof ReplayGap.Type;
 
 /** Raise this when saved rows need a rebuild. The worker's version would also delete its cache. */
-export const rowFormat = 2;
+export const rowFormat = 3;
 export const Checkpoint = Schema.Struct({
   type: Schema.Literal('checkpoint'),
   cache: Schema.String,
@@ -226,9 +225,10 @@ const survey = {
   version: '1', access: 'read', input: surveyInput, output: Survey,
   error: Schema.Union([FeatureProjectStorageError, QueryFailure, FileAccessRefusal]),
 } as const;
+const projectRepositoryId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}\.[a-f0-9]{64}$/));
 /** A checkout inside the project: a repository T3 lists, then submodules that it or the project's own checkout records. */
 export const memberSelection = {
-  repository: Schema.optionalKey(repositoryId), submodule: Schema.optionalKey(submoduleSteps),
+  repository: Schema.optionalKey(projectRepositoryId), submodule: Schema.optionalKey(submoduleSteps),
 };
 const projectWorktreeId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}\.[a-f0-9]{64}\.[a-f0-9]{64}$/));
 /** A project read names a member, a linked worktree, or neither for the project's own folder. */
@@ -238,7 +238,9 @@ export const projectRepositories = defineFeatureOperation({
   localId: 'project-repositories', version: '1', scope: 'project', access: 'read',
   input: Schema.Record(Schema.String, Schema.Never),
   output: Schema.Struct({
-    repositories: RepositoryChoices,
+    repositories: Schema.Array(Schema.Struct({ id: projectRepositoryId, name: Schema.String.check(Schema.isMaxLength(96)) }))
+      .check(Schema.isMaxLength(129)),
+    partial: Schema.Boolean,
   }),
   error: FeatureProjectStorageError,
 });

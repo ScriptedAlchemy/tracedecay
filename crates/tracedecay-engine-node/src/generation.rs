@@ -486,6 +486,7 @@ impl Generation {
         sources: Vec<(String, String)>,
         root: &str,
         others: &[String],
+        hosted: Option<&[crate::words::CheckoutSource]>,
         control: &Control,
     ) -> Result<Account> {
         match &self.sealed {
@@ -496,6 +497,7 @@ impl Generation {
                 sources,
                 root,
                 others,
+                hosted,
                 control,
             ),
             None => Ok(Account {

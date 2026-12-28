@@ -8,10 +8,12 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { AuthFilesystemReadScope, AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from '@t3tools/contracts';
+import * as Context from 'effect/Context';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Schedule from 'effect/Schedule';
+import * as Stream from 'effect/Stream';
 import * as SecureRandom from 'effect/crypto/SecureRandom';
 import { traceDecayRelease } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
@@ -90,7 +92,7 @@ export async function currentFixtureHost(t, projectId, retainedRoot, configureIn
   return fixtureHost(t, projectId, selected.release, retainedRoot, configureInfrastructure);
 }
 
-export async function fixtureHost(t, projectId, packaged, retainedRoot, configureInfrastructure = layer => layer) {
+export async function fixtureHost(t, projectId, packaged, retainedRoot, configureInfrastructure = layer => layer, observeCheckoutReads) {
   const { load, require } = serverImports();
   const platform = name => import(pathToFileURL(require.resolve('@effect/platform-node/' + name)).href);
   const NodeServices = await platform('NodeServices');
@@ -193,17 +195,25 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
   const base = Host.layerEvents.pipe(Layer.provide(layerPeekabooAccess(undefined)), Layer.provideMerge(services));
   const home = join(await realpath(root), 'test-home');
   const cacheRoot = join(home, 'userdata', 'plugin-project-cache');
+  const files = await workspaceFiles();
+  const checkoutBytes = Layer.effect(Workers.CheckoutBytes, Effect.map(files.WorkspaceFileSystem, fs =>
+    observeCheckoutReads ? observeCheckoutReads(fs.readCheckoutBytes) : fs.readCheckoutBytes)).pipe(Layer.provide(files.layer));
   const servicesForDomains = Layer.mergeAll(
     (await load('plugins/DomainRegistry')).layer, (await load('plugins/TaskRegistry')).layer,
-    Host.layerProjects, Sink.layerFromStoresWithDomains, coordinator,
+    Host.layerProjects.pipe(Layer.provide(checkoutBytes)), Sink.layerFromStoresWithDomains, coordinator,
   ).pipe(Layer.provideMerge(base));
   const infrastructure = configureInfrastructure(Domain.layer.pipe(Layer.provideMerge(servicesForDomains)), Workers);
   const platformServices = Layer.merge(Config.layerTest(workspaceRoot, home), VcsProcess.layer).pipe(
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerDigest, SecureRandom.layerWebCrypto)),
   );
+  // T3 publishes its catalog without a plugin that needs more than ten seconds to start, and adds the
+  // plugin when that start ends. Tests read the catalog after the start has succeeded or failed.
+  const settled = Layer.tap(services => Context.get(services, Runtime.FeatureRuntime).catalogChanges.pipe(
+    Stream.filter(catalog => catalog.every(({ startup }) => startup?.status !== 'starting')), Stream.runHead));
   const runtime = enabled => Runtime.layerFromSelection({ format: 1, plugins: [{ enabled, release }] }).pipe(
     Layer.provide(Layer.succeed(Runtime.FeatureResourceRoots, new Map([[release.pluginId, join(dist, 'resources')]]))),
     Layer.provideMerge(infrastructure),
+    settled,
   );
   let selected;
   if (packaged) {
@@ -236,12 +246,22 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
       Layer.provide(Layer.mock(ProviderDriverCatalog)({ providerPlugins: [] })),
       Layer.provideMerge(installed),
       Layer.provideMerge(infrastructure),
+      settled,
     );
   } else {
     selected = runtime(true);
   }
-  const run = (program, services = selected) => Effect.runPromise(program.pipe(
-    Effect.provide(Layer.fresh(services)), Effect.provide(platformServices), Effect.scoped));
+  // A T3 server's socket holds the event loop. A script has none, and T3 can close SQLite while waiting
+  // only on an unreferenced worker. Node would then end the script with code 13.
+  const run = async (program, services = selected) => {
+    const hold = setInterval(() => {}, 1000);
+    try {
+      return await Effect.runPromise(program.pipe(
+        Effect.provide(Layer.fresh(services)), Effect.provide(platformServices), Effect.scoped));
+    } finally {
+      clearInterval(hold);
+    }
+  };
   const now = DateTime.makeUnsafe('2026-12-01T00:00:00Z');
   const iso = DateTime.formatIso(now);
   const createProjectAt = (projectId, workspaceRoot, trackedFolders = []) => Effect.gen(function* () {

@@ -140,6 +140,11 @@ async function openWalk() {
   return walk;
 }
 
+// The survey arrives after the walk. Avoid formatting the whole district on each missed lookup.
+function waitForFootpath(walk: HTMLElement, name: string) {
+  return waitFor(() => expect(within(walk).queryByRole('option', { name }), name).not.toBeNull(), { container: walk });
+}
+
 function chooseFootpath(walk: HTMLElement, path: string, address?: string) {
   const picker = within(walk).getByRole('combobox', { name: 'Village footpath' });
   const option = within(picker).getByRole('option', { name: path }) as HTMLOptionElement;
@@ -447,7 +452,7 @@ it('binds indexed signs to verified source across floors and clears them on retu
   render(squad({ readMap: indexedMap('orchard'), source: 'indexed', readSource }));
   const walk = await openWalk();
   const ui = within(walk);
-  await ui.findByRole('option', { name: source.path });
+  await waitForFootpath(walk, source.path);
   chooseFootpath(walk, source.path);
   walkTo(walk, 'ArrowUp');
   const gate = walk.dataset.road;
@@ -1262,11 +1267,18 @@ it('stays at the project’s own gate when its workspace opens there, with every
   pageBridge.park({ domElement: document.createElement('canvas'), renderLists: { dispose() {} }, dispose() {},
     forceContextLoss() {}, getContext: () => ({ isContextLost: () => false }) } as unknown as WebGLRenderer, streetKit());
   onTestFinished(pageBridge.release);
-  const { container } = render(view('away', { pageBridge, returnGate: () => undefined }));
+  let asked!: () => void;
+  let answer!: (page: RepositorySurvey) => void;
+  const request = new Promise<void>(resolve => { asked = resolve; });
+  const reply = new Promise<RepositorySurvey>(resolve => { answer = resolve; });
+  const readMap = () => { asked(); return reply; };
+  const { container } = render(view('away', { readMap, pageBridge, returnGate: () => undefined }));
   await waitFor(() => expect(container.querySelector('.td-town[data-ready="true"]')).toBeTruthy());
   await act(() => vi.dynamicImportSettled());
   const walk = await standingWalk();
-  expect((await within(walk).findByRole<HTMLOptionElement>('option', { name: 'away.ts' })).value).toBe(key);
+  await act(() => request);
+  await act(async () => answer(page('away')));
+  expect(within(walk).getByRole<HTMLOptionElement>('option', { name: 'away.ts' }).value).toBe(key);
   await waitFor(() => expect(walk.dataset.road).toBe(gate.key));
   runFrames(5);
   expect(walk.dataset.zone).toBe('Gate');
@@ -1593,12 +1605,12 @@ it('walks a workspace directory without offering Git inspection or a code graph'
   const inspectPath = vi.fn(), readGraph = vi.fn(), readPlaces = vi.fn();
   render(squad({ readIssues: vi.fn(), readMap, readGraph, readPlaces, inspectPath }));
   const walk = await openWalk();
-  await within(walk).findByRole('option', { name: 'garden' });
+  await waitForFootpath(walk, 'garden');
   expect(walk.textContent).toContain('Visible entries only');
   chooseFootpath(walk, 'garden');
   walkTo(walk, 'ArrowUp');
   fireEvent.click(within(walk).getByRole('button', { name: 'Enter folder' }));
-  await within(walk).findByRole('option', { name: 'garden/rose.py' });
+  await waitForFootpath(walk, 'garden/rose.py');
   chooseFootpath(walk, 'garden/rose.py');
   walkTo(walk, 'ArrowUp');
   expect(walk.textContent).toContain('Workspace file');
@@ -2941,6 +2953,18 @@ it('distinguishes standalone build reachability from incoming references on the 
   expect(within(walk).queryByRole('option', { name: sign })).toBeNull();
 });
 
+async function openFileSearch(walk: HTMLElement) {
+  const ui = within(walk);
+  // The search disclosure arrives with the survey, after the coast is ready.
+  const toggle = await waitFor(() => {
+    const summary = ui.queryByText('Find file', { selector: 'summary' });
+    if (!summary) throw new Error('Waiting for the Find file disclosure');
+    return summary;
+  }, { container: walk });
+  fireEvent.click(toggle);
+  return ui.getByRole('textbox', { name: 'Project file path' });
+}
+
 it('walks to an exact file in the same world with no residents and refuses changed checkouts', async () => {
   const inspectPath = vi.fn();
   const readMap = vi.fn(async ({ locate }: MapQuery) => locate
@@ -2950,8 +2974,7 @@ it('walks to an exact file in the same world with no residents and refuses chang
   render(squad({ readMap, inspectPath, startOnFoot: true }));
   const walk = await standingWalk();
   const go = async (path: string) => {
-    fireEvent.click(await within(walk).findByText('Find file'));
-    const field = within(walk).getByRole('textbox', { name: 'Project file path' });
+    const field = await openFileSearch(walk);
     fireEvent.keyDown(field, { key: 'm' });
     fireEvent.change(field, { target: { value: path } });
     fireEvent.click(within(walk).getByRole('button', { name: 'Walk to file' }));
@@ -2983,8 +3006,7 @@ async function findFile(readMap: NonNullable<ProjectWork['readMap']>, path: stri
   render(squad({ readMap, inspectPath: vi.fn(), startOnFoot: true }));
   const walk = await standingWalk();
   async function search(path: string) {
-    fireEvent.click(await within(walk).findByText('Find file'));
-    fireEvent.change(within(walk).getByRole('textbox', { name: 'Project file path' }), { target: { value: path } });
+    fireEvent.change(await openFileSearch(walk), { target: { value: path } });
     fireEvent.click(within(walk).getByRole('button', { name: 'Walk to file' }));
   }
   await search(path);

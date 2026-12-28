@@ -5,10 +5,9 @@ import { decisionReviewDomain, decisionReviewReceiptCollection, readModelReview 
 import { decisionCurationDomain, decisionFeedbackCollection, readDecisionCuration } from './curation/definition.ts';
 import { factsCollection, factsDomain, factTools, searchMemory } from './facts/definition.ts';
 import {
-  projectSummaryCollection, projectSummaryDomain, projectSummaryFinalization, projectSummaryTools, readEarlierTurns, readProjectSummary,
-  readProjectSummarySettings, searchProjectSummaries,
+  conversationSummariesScreen, projectSummaryCollection, projectSummaryDomain, projectSummaryFinalization, projectSummaryTools, readEarlierTurns, readProjectSummary,
+  readConversationSummariesScreen, readProjectSummarySettings, searchProjectSummaries,
 } from './lcm/projectDefinition.ts';
-import { declaredReads } from './hostReads.ts';
 import { landCollection } from './land.ts';
 import { mapCollection } from './savedMaps.ts';
 import { comparePeerActivity, comparePeerActivityTool, readActivity, threadActivityTool } from './peerActivity.ts';
@@ -44,8 +43,8 @@ export const worker = projectWorker(typeof __TRACEDECAY_RESOURCES__ === 'undefin
 
 export function traceDecayRelease(nodeEntry: string, webEntry: string, resources: readonly FeatureProjectWorkerResource[] = []): FeaturePluginRelease {
   return {
-    ...identity, ...featureHostCompatibility, format: 29,
-    evidence: { version: '3', openIssues: true, projectThreads: true, ...declaredReads },
+    ...identity, ...featureHostCompatibility, format: 29, projectStorageWatch: '1',
+    evidence: { version: '3', messageTurnItems: true, openIssues: true, projectThreads: true, openPullRequests: true, projectWorktrees: true, projectFolder: true, latestCompaction: true, checkoutExclusions: true, checkpointFileVersions: true },
     projectWorkers: [projectWorker(resources), landWorker],
     projectStorage: [collection, decisions, decisionFeedbackCollection,
       decisionReviewReceiptCollection, landCollection, mapCollection, factsCollection, projectSummaryCollection],
@@ -62,7 +61,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     }, {
       localId: readRepositories.localId, access: 'read', operationId: readRepositories.localId, descendantRead: true,
       title: 'List code repositories',
-      description: 'List all authorized Git folders for this thread with empty input. Use the returned id as repository in code-query or code-lineage. IDs are specific to a thread and checkout.',
+      description: 'List the available Git folders for this thread with empty input. Use the returned id as repository in code-query or code-lineage. IDs belong to this thread and checkout. If a selection becomes unavailable, list again and verify the new ID.',
     }, {
       localId: readCodeLineage.localId, access: 'read', operationId: readCodeLineage.localId, descendantRead: true,
       title: 'Trace recorded edits to current symbols',
@@ -70,7 +69,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     }, {
       localId: readDelegation.localId, access: 'read', operationId: readDelegation.localId,
       title: 'Expand delegated work',
-      description: 'Read one local descendant with {threadId, read, input}. Use repositories with empty input for all of the child’s authorized Git folders. Use lineage with {filePath, symbol?, repository?} for edit evidence. Use the child’s repository IDs. This read never starts generation.',
+      description: 'Read one local descendant with {threadId, read, input}. Use repositories with empty input. Use lineage with {filePath, symbol?, repository?} for edit evidence. Use only IDs from that child’s repositories read. List again if a selection becomes unavailable. This read never starts generation.',
     }, {
       localId: readDecisions.localId, access: 'read', operationId: readDecisions.localId,
       title: 'Search project decisions',
@@ -80,13 +79,13 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       projectRepositories, projectWorktrees, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, openPullRequests, boatChecks, readSquad, readImpact, readCode, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
       readActivity, comparePeerActivity, readDecisionCuration, readModelReview, generationModels,
       searchMemory,
-      readProjectSummarySettings, searchProjectSummaries, readProjectSummary, readEarlierTurns,
+      readConversationSummariesScreen, readProjectSummarySettings, searchProjectSummaries, readProjectSummary, readEarlierTurns,
     ].map(({ localId, version, scope, access }) => ({ localId, version, scope, access })),
+    screens: [conversationSummariesScreen],
     contributions: [
       { kind: 'workspace.panel', localId: 'agents', title: 'TraceDecay Agents', order: 30 },
       { kind: 'view.contribution', surface: 'file.preview.actions', localId: 'file-relationships', order: 30 },
       { kind: 'navigation.page', localId: 'squad', title: 'TraceDecay Squad', order: 30 },
-      { kind: 'settings.page', localId: 'summaries', title: 'Conversation summaries', order: 30, searchTerms: ['summary', 'handoff', 'model', 'quota'] },
       { kind: 'search.source', localId: 'decision-search', order: 40 },
     ],
     artifacts: {

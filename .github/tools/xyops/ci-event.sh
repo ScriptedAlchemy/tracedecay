@@ -1,6 +1,7 @@
 #!/bin/bash
 # xyOps event tdlinuxci. The job definition comes from the protected branch.
 set -euo pipefail
+if [[ -x /usr/local/bin/ci-admit ]]; then /usr/local/bin/ci-admit 1800 || true; fi
 
 mirror=$HOME/cache/git/tracedecay.git
 mkdir -p "$(dirname "$mirror")"

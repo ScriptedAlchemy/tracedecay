@@ -14,7 +14,7 @@ entry point to its tests.
 | Source, callers and tests | The reader checks checkout identity and verifies the bytes behind displayed evidence. Receiver-name suggestions cannot establish reachability. | A bounded reader owns native generations. LSP document revisions live only in the editor connection. |
 | Decisions | File impact, citation status, lexical matching, context selection and review use the same policies. | Standalone stores decisions by Git project in the selected private history file. T3 owns its project records and thread provenance. |
 | Project facts | T3 only. Search joins them with decisions. Automatic recall needs the project's opt-in and uses no model. | T3 owns the records, command receipts and delivery receipts. |
-| A file's change in Bramblewick | The worker compares exact Git blobs and working bytes. It runs none of the checkout's Git filters. | T3 adds recorded edits, linked PR checks and access. The page holds the lines only while its reads succeed. |
+| A file's change in Bramblewick | The worker compares exact Git blobs and working bytes. It runs none of the checkout's Git filters. | T3 adds recorded edits, linked PR checks and access. Only the thread's authorized T3 observations can establish that a checkpoint saved the compared bytes. Those observations carry no authorship. The page holds the lines only while its reads succeed. |
 | Places on the Bramblewick map | Both hosts settle a project's gate and land with the same rules. A settled place only gains an annex. | T3 stores each place with its own project, written by that project's worker. A standalone dashboard keeps places while it runs and settles its authorized checkouts in a fixed order. |
 | Conversations | Retrieval expands current, cited source revisions. A gap cannot stand in for an observed message. | Standalone binds consent and messages to the physical checkout, provider and session. T3 supplies thread events and consent. |
 | Generation | Recheck the selected source and permission before dispatch. Preserve uncertainty after a possible send. | Standalone holds a lease in the automation database. T3 uses its task and generation services. |
@@ -56,8 +56,9 @@ T3 grant.
 | Stop native work | Effect owns the decision to cancel. Interrupting a read calls `cancel()`, waits for the job to settle, then closes the engine. Rust owns the checkpoints inside a job, its 30-second work budget and the rule that a cancelled build never replaces the sealed generation. Only the running job can stop its own parser safely. | [Addon conformance](../../crates/tracedecay-engine-node/tests/conformance.cjs) cancels indexing and discovery. [Portable cancellation](test/release/portableCancellation.test.ts) interrupts T3 and the CLI while Git lists the checkout, before native work starts, then queries both again. |
 | Score project-memory candidates | [Decision search](src/decisionSearch.ts) selects candidates in Effect and sends batches of up to 32 to `rankBatch`. The addon computes MAP-C scores off the event loop and opens no store. | [Addon conformance](../../crates/tracedecay-engine-node/tests/conformance.cjs) checks the score components, bounded admission, cancellation and event-loop progress during a full batch. |
 
-The hosted addon builds without Rust live-source discovery and scanning. The
-reader uses Git and the filesystem to discover and verify saved source. Project
+The hosted addon receives saved source bytes through T3's checkout reader.
+Git supplies listings and stored objects. For standalone reads, the reader
+opens working files directly. Project
 code search scores symbol names in JavaScript. Search, file dependencies and
 unused-code hints still send facts to JavaScript, which ranks or lists them
 without following edges. World maps also read facts for display.
@@ -107,9 +108,8 @@ worker looks for such answers when it starts and clears those whose decision
 was retracted. It asks for no confirmation, because the retraction already
 did, and it makes no model call. The record that a review ran stays. An
 answer is kept if its decision still exists or cannot be identified. A
-record with unexpected contents is skipped with a warning. T3 cannot list
-records past one that is not valid JSON, so such a record stops the cleanup
-until it is repaired. The worker does not run for an archived project until
+record with unexpected contents is counted and skipped with a warning. T3's
+collection scan continues past unreadable records, including invalid JSON. The worker does not run for an archived project until
 it is restored.
 
 An answer is replaced by filler of the same length, so SQLite overwrites the

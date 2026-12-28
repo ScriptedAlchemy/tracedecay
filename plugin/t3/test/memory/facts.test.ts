@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { FeatureProjectCollectionUpdate } from '@t3tools/plugin-api/feature-client';
 import type { TestContext } from '@rstest/core';
 import * as Schema from 'effect/Schema';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
+import * as Option from 'effect/Option';
+import * as Stream from 'effect/Stream';
 import { MemoryItem, editFact, factsCollection, factsDomain, factTools, forgetFact, recalledCommand, saveFact, setRecall } from '../../src/facts/definition.ts';
+import { identity } from '../../src/schema.ts';
 import { traceDecayRelease } from '../../src/release.ts';
-import { readImpact } from '../../src/impact.ts';
+import { decisions, readImpact, remember, retract } from '../../src/impact.ts';
 import { featurePlugin } from '../../src/server.ts';
 import { path, setupContext } from '../contextFixture.mjs';
 import { agents, database, items as rawItems, panel } from '../factsFixture.mjs';
@@ -213,6 +217,78 @@ testInstalled('Chinese and Japanese words match inside a longer run of text', op
   }));
 });
 
+testInstalled('project memory follows real decision commits from another thread and resumes at the latest revision', options, async (t, { root }) => {
+  const host = await setup(t, { root });
+  const { run, scope, Domain, Runtime, principal } = host;
+  const author = { ...scope, threadId: 'author' };
+  const foreign = { ...scope, projectId: 'other-project', threadId: 'other-thread' };
+  const note = 'Keep the cross-thread parser entry point public';
+  await run(Effect.scoped(Effect.gen(function* () {
+    yield* host.createProjectAt(foreign.projectId, host.checkout);
+    yield* (yield* host.Sink.EventSinkV2).write({ events: [host.threadCreated(foreign)] });
+    yield* host.request('watcher', 'Start', {}, 'start', scope);
+    const runtime = yield* Runtime.FeatureRuntime;
+    const generation = runtime.catalog[0].generation;
+    const watch = (collectionId: string, requestId: string, target = scope, cursor?: string):
+    Stream.Stream<FeatureProjectCollectionUpdate, unknown> =>
+      runtime.watchProjectCollection({ ...identity, generation, collectionId, requestId, scope: target,
+        ...(cursor === undefined ? {} : { cursor }) }, principal);
+    const facts = yield* Stream.toPull(watch(factsCollection.localId, 'facts'));
+    const local = yield* Stream.toPull(watch(decisions.localId, 'decisions'));
+    const other = yield* Stream.toPull(watch(decisions.localId, 'other', foreign));
+    for (const next of [facts, local, other]) {
+      const [frame] = yield* next;
+      assert.ok(frame?.type === 'snapshot');
+      assert.equal(frame.revision, 0);
+    }
+
+    const commands = panel(host, author);
+    const saved = yield* commands(saveFact, { kind: 'note', statement, memoryRevision: 0 }, 'draft-base');
+    assert.equal(saved.value.memoryRevision, 1);
+    const [factFrame] = yield* facts;
+    assert.ok(factFrame?.type === 'update');
+    assert.equal(factFrame.revision, 1);
+
+    const reader = (yield* agents(host))('reader');
+    const initial = yield* reader('memory-search', {});
+    assert.deepEqual([initial.value.memoryRevision, initial.value.decisionRevision], [1, 0]);
+    const decision = yield* host.save(0, note);
+    const [update] = yield* local;
+    assert.ok(update?.type === 'update');
+    assert.equal(update.revision, 1);
+    const found = yield* reader('memory-search', { query: 'parser' });
+    assert.deepEqual([found.value.memoryRevision, found.value.decisionRevision, items(found).map(item => item.text)], [1, 1, [note]]);
+
+    const commits = yield* Domain.DomainCommit;
+    yield* commits.execute({ ...identity, generation, scope: foreign, domainId: 'knowledge',
+      commandId: 'foreign-save', requestId: 'foreign-save', commandName: remember.localId, commandVersion: remember.version,
+      input: { path, worktree: decision.worktree, digest: decision.digest, note: 'Foreign parser decision', projectRevision: 0 },
+    }, principal);
+    const [foreignUpdate] = yield* other;
+    assert.ok(foreignUpdate?.type === 'update');
+    assert.equal(foreignUpdate.revision, 1);
+
+    yield* commits.execute({ ...identity, generation, scope: author, domainId: 'knowledge',
+      commandId: 'retraction', requestId: 'retraction', commandName: retract.localId, commandVersion: retract.version,
+      input: { path, revision: 1, projectRevision: 1 },
+    }, principal);
+    const [retraction] = yield* local;
+    assert.ok(retraction?.type === 'update');
+    assert.equal(retraction.revision, 2);
+    const resumed = Option.getOrThrow(yield* Stream.runHead(watch(decisions.localId, 'resume', scope, update.cursor)));
+    assert.ok(resumed.type === 'resume');
+    assert.equal(resumed.revision, 2);
+    const gone = yield* reader('memory-search', { query: 'parser' });
+    assert.deepEqual([gone.value.memoryRevision, gone.value.decisionRevision, items(gone)], [1, 2, []]);
+    const editedFact = yield* commands(editFact, { id: saved.value.id, kind: 'note', statement: edited, tags: [],
+      citations: [], memoryRevision: initial.value.memoryRevision }, 'write-open-draft');
+    assert.equal(editedFact.value.memoryRevision, 2);
+    const [editedFrame] = yield* facts;
+    assert.ok(editedFrame?.type === 'update');
+    assert.equal(editedFrame.revision, 2);
+  })));
+});
+
 testInstalled('search joins facts and decisions, shows each citation state and follows supersession and votes', options, async (t, { root }) => {
   const host = await setup(t, { root });
   const { run, scope, checkout } = host;
@@ -240,11 +316,9 @@ testInstalled('search joins facts and decisions, shows each citation state and f
     assert.deepEqual(items(found).map(item => item.type).sort(), ['decision', 'fact']);
     const states = (answer: unknown) => Object.fromEntries(items(answer).map(item => [item.type, item.citations.map(({ state }) => state)]));
     assert.deepEqual(states(found), { decision: ['matching'], fact: ['matching', 'matching', 'changed', 'unavailable'] });
-    // An open panel names the revision it shows. It gets the list again only once that is no longer current.
-    const held = yield* author('memory-search', { limit: 1, knownRevision: 1 });
-    assert.deepEqual(held.value, { unchanged: true, memoryRevision: 1, recall: false, unreadable: 0, coverage: 'partial', next: null, items: [] });
-    const newer = yield* author('memory-search', { id, knownRevision: 0 });
-    assert.deepEqual([newer.value.unchanged, newer.value.memoryRevision, items(newer).length], [undefined, 1, 1]);
+    assert.deepEqual([found.value.memoryRevision, found.value.decisionRevision], [1, 1]);
+    const detail = yield* author('memory-search', { id });
+    assert.deepEqual([detail.value.memoryRevision, detail.value.decisionRevision, items(detail).length], [1, 1, 1]);
     yield* Effect.promise(() => writeFile(join(checkout, path), 'pub fn changed() {}\n'));
     assert.deepEqual(states(yield* agent('reader')('memory-search', {})),
       { decision: ['changed'], fact: ['changed', 'other-thread', 'other-thread', 'other-thread'] });
@@ -286,6 +360,45 @@ testInstalled('search joins facts and decisions, shows each citation state and f
     const page = yield* author('memory-search', { limit: 2 });
     assert.equal(page.value.next, 2);
     assert.equal(items(yield* author('memory-search', { limit: 2, offset: 2 })).length, 2);
+  }));
+});
+
+testInstalled('fact search keeps healthy evidence and unreadable settings keep recall off', options, async (t, { root }) => {
+  const host = await setup(t, { root });
+  const db = database(host);
+  await host.run(Effect.gen(function* () {
+    const { scope } = host;
+    yield* host.request('open-damaged-store', 'Start');
+    const write = (yield* agents(host))(scope.threadId);
+    const first = yield* write('fact-save', { kind: 'note', statement, memoryRevision: 0 }, 'save');
+    assert.ok(first.value, JSON.stringify(first));
+    const old = first.value.id;
+    const replacement = yield* write('fact-supersede', {
+      id: old, kind: 'note', statement: edited, tags: [], citations: [], memoryRevision: 1,
+    }, 'replace');
+    assert.ok(replacement.value, JSON.stringify(replacement));
+    const current = replacement.value.id;
+    yield* panel(host, scope)(setRecall, { recall: true, memoryRevision: 2 }, 'opt-in');
+    const deliver = deliverer(host);
+    assert.match(yield* deliver('opted-in'), /SYNTHETIC-42988/);
+
+    const put = (key: string, raw: string) => db.write(
+      'INSERT OR REPLACE INTO plugin_project_records VALUES (?,?,?,?,?,?)', identity.pluginId, 'facts', scope.projectId, key, 1, raw);
+    put('fact/' + '0'.repeat(20), '{');
+    put('superseded/' + old, '{');
+    put('vote/' + current + '/broken', JSON.stringify({ revision: 2, verdict: 7 }));
+    put('vote/' + current + '/healthy', JSON.stringify({ revision: 2, verdict: 'helpful' }));
+    put('settings', '{');
+    const found = yield* write('memory-search', { superseded: true });
+    assert.equal(found.value.coverage, 'partial');
+    assert.equal(found.value.unreadable, 4);
+    assert.equal(found.value.recall, false);
+    const [healthy] = items(found);
+    assert.deepEqual(items(found).map(item => item.text), [edited]);
+    assert.ok(healthy?.type === 'fact');
+    assert.deepEqual(healthy.feedback, { helpful: 1, unhelpful: 0, irrelevant: 0 });
+    assert.deepEqual(items(yield* write('memory-search', { id: old })), []);
+    assert.equal(yield* deliver('settings-damaged'), '');
   }));
 });
 

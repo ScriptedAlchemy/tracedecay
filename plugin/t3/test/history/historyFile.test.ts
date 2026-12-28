@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import {
+import { syncBuiltinESMExports } from 'node:module';
+import fs, {
   chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { test, type TestContext } from '@rstest/core';
+import { rs, test, type TestContext } from '@rstest/core';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import type * as Scope from 'effect/Scope';
@@ -222,6 +223,20 @@ test('busy and locked SQLite results are typed as conflicts', async t => {
   const contender = new DatabaseSync(file, { timeout: 0 });
   t.onTestFinished(() => contender.close());
   assert.throws(() => contender.exec('BEGIN IMMEDIATE'), error => isHistoryBusy(error));
+});
+
+test('a rollback journal unlinked during lookup is a retryable conflict', async t => {
+  const file = join(scratch(t), 'history.sqlite');
+  seed(file);
+  const journal = file + '-journal';
+  const stat = lstatSync(file, { bigint: true });
+  stat.nlink = 0n;
+  const original = fs.lstatSync;
+  const lookup = rs.spyOn(fs, 'lstatSync').mockImplementation(((path, options) =>
+    path === journal ? stat : original(path, options)) as typeof lstatSync);
+  syncBuiltinESMExports();
+  t.onTestFinished(() => { lookup.mockRestore(); syncBuiltinESMExports(); });
+  assert.equal(await reason(openHistoryFile(file, { create: false, write: true })), 'conflict');
 });
 
 test('a linked rollback journal is refused before probing or changing either file', async t => {

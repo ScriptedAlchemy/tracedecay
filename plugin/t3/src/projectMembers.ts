@@ -1,8 +1,10 @@
+import type { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
+import { codePath } from './core/path.ts';
 import { Members } from './core/survey.ts';
 import type { ProjectMember } from './schema.ts';
 
@@ -15,10 +17,6 @@ const decode = Schema.decodeUnknownEffect(Members);
 const maxMembers = 128;
 /** Leaves room for the reply inside the deadline of a client read. */
 const listingBudgetMs = 10_000;
-const keptFor = 60_000;
-type Reading = { readonly at: number; readonly value: typeof Members.Type };
-const readings = new Map<string, Reading>();
-const maxReadings = 1024;
 
 /**
  * T3 decides which repositories belong to a project, and the project's worker
@@ -27,35 +25,38 @@ const maxReadings = 1024;
  */
 export const listMembers = Effect.fn('TraceDecay.listMembers')(function* (
   scope: { readonly environmentId: string; readonly projectId: string }, repositories: readonly Repository[], query: Query,
+  readFolder?: FeatureServiceInvocation['Service']['readProjectFolder'], incomplete = false,
 ) {
-  const { environmentId, projectId } = scope;
+  const { environmentId } = scope;
   const started = yield* Clock.currentTimeMillis;
-  let partial = false;
-  const read = Effect.fn('TraceDecay.readMembers')(function* (selection: Selection, checkout: string) {
-    const key = JSON.stringify([environmentId, projectId, selection, checkout]);
-    const now = yield* Clock.currentTimeMillis;
-    const held = readings.get(key);
-    if (held && now - held.at < keptFor) return held.value;
-    if (now - started > listingBudgetMs) {
+  let partial = incomplete;
+  const read = Effect.fn('TraceDecay.readMembers')(function* (selection: Selection) {
+    if ((yield* Clock.currentTimeMillis) - started > listingBudgetMs) {
       partial = true;
-      return held?.value;
+      return;
     }
     const answer = yield* query(selection, { members: { environmentId } }).pipe(Effect.flatMap(decode), Effect.option);
-    readings.delete(key);
     if (Option.isNone(answer)) {
       partial = true;
       return;
     }
-    if (readings.size >= maxReadings) readings.delete(readings.keys().next().value!);
-    readings.set(key, { at: now, value: answer.value });
     return answer.value;
   });
 
-  // What stands in the project's folder can change at any time, so it is always read again.
-  const home = Option.getOrUndefined(yield* query({}, { members: { environmentId } }).pipe(Effect.flatMap(decode), Effect.option));
-  // T3 refuses to read a project folder that is not a checkout itself. The
-  // repositories it lists there are still open, without a path to an entrance.
-  if (!home) {
+  // Preserve this boundary during upstream syncs. Only T3 knows which nested
+  // repositories belong to other projects. A plain folder needs no root worker.
+  const folder = readFolder && Option.getOrUndefined(yield* Effect.option(readFolder));
+  const home = folder ? undefined : Option.getOrUndefined(yield* query({}, { members: { environmentId } })
+    .pipe(Effect.flatMap(decode), Effect.option));
+  const entrances = new Map<string, string>();
+  if (folder) {
+    partial ||= folder.partial || folder.truncated;
+    const offered = new Set(repositories.map(row => row.id));
+    for (const { path, repositoryId } of folder.repositories) {
+      if (offered.has(repositoryId) && Schema.is(codePath)(path)) entrances.set(repositoryId, path);
+      else partial = true;
+    }
+  } else if (!home) {
     if (!repositories.length) return yield* new FeatureProjectStorageError({ reason: 'unavailable' });
     partial = true;
   }
@@ -63,11 +64,12 @@ export const listMembers = Effect.fn('TraceDecay.listMembers')(function* (
   const containers: Container[] = home ? [{ selection: {}, listing: home }] : [];
   const listed = new Map<string, Member>();
   for (const { id, name } of repositories) {
-    const listing = yield* read({ repository: id }, id);
+    const listing = yield* read({ repository: id });
     // The project's own checkout is the town itself.
     if (!listing?.key) continue;
     const { key } = listing;
-    listed.set(key, { key, name, repository: id, generation: id, checkoutId: listing.checkoutId });
+    const path = entrances.get(id);
+    listed.set(key, { key, name, repository: id, generation: id, checkoutId: listing.checkoutId, ...(path && { path }) });
     containers.push({ key, selection: { repository: id }, listing });
   }
   const members = new Map<string, Member>();
@@ -83,8 +85,8 @@ export const listMembers = Effect.fn('TraceDecay.listMembers')(function* (
       const known = listed.get(key);
       if (placed.has(key)) continue;
       placed.add(key);
-      // The worker leaves out what t3.json ignores. T3 lists such a repository only when someone added it by hand.
-      if (known && (!closed || closed === 'not-listed')) {
+      // The worker's exclusion decision is newer than the repository roster.
+      if (known && !closed) {
         members.set(key, { ...known, ...entrance });
         continue;
       }
@@ -98,9 +100,13 @@ export const listMembers = Effect.fn('TraceDecay.listMembers')(function* (
         continue;
       }
       const inner = { ...selection, submodule };
+      const nested = yield* read(inner);
+      if (nested?.checkoutId !== checkoutId) {
+        partial = true;
+        continue;
+      }
       members.set(key, { key, name, ...entrance, ...inner, generation, checkoutId });
-      const nested = yield* read(inner, generation);
-      if (nested?.checkoutId === checkoutId) containers.push({ key, selection: inner, listing: nested });
+      containers.push({ key, selection: inner, listing: nested });
     }
   }
   // A repository someone added to the project from elsewhere has no entrance in its folder.
