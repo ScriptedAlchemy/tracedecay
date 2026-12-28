@@ -22,6 +22,30 @@ from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 OWNER_ID = 25274700
+# Same inputs as the T3 Code fork's native-federation-build.yml.
+NATIVE_FEDERATION_PATHS = (
+    ".github/workflows/native-federation-build.yml",
+    ".github/actions/setup-ci-deps/**",
+    ".github/actions/drop-checkout-credentials/**",
+    "apps/mobile/**",
+    "apps/server/**",
+    "packages/plugin-api/**",
+    "packages/contracts/**",
+    "packages/client-runtime/**",
+    "packages/shared/**",
+    "examples/plugin-thread-context/**",
+    "scripts/feature-plugin-smoke-selection.ts",
+    "scripts/fixtures/native-federation/**",
+    "scripts/check-native-federation-device.ts",
+    "scripts/mobile-native-client.ts",
+    "scripts/mobile-behavior/**",
+    "scripts/lib/third-party-licenses.ts",
+    "third-party-licenses.config.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "package.json",
+    "patches/**",
+)
 REPOSITORIES = {
     "ScriptedAlchemy/tracedecay": {
         "branch": "master",
@@ -157,20 +181,17 @@ REPOSITORIES = {
                 "skip_drafts": True,
                 # Optional 20-minute jobs must not hold the slots that Linux CI waits for.
                 "after": "t3forklinux",
-                # Same inputs as the fork's native-federation-build.yml.
-                "pr_paths": (
-                    ".github/workflows/native-federation-build.yml",
-                    ".github/actions/setup-ci-deps/**", ".github/actions/drop-checkout-credentials/**",
-                    "apps/mobile/**", "apps/server/**",
-                    "packages/plugin-api/**", "packages/contracts/**",
-                    "packages/client-runtime/**", "packages/shared/**",
-                    "examples/plugin-thread-context/**",
-                    "scripts/feature-plugin-smoke-selection.ts", "scripts/fixtures/native-federation/**",
-                    "scripts/check-native-federation-device.ts", "scripts/mobile-native-client.ts",
-                    "scripts/mobile-behavior/**", "scripts/lib/third-party-licenses.ts",
-                    "third-party-licenses.config.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
-                    "package.json", "patches/**",
-                ),
+                "pr_paths": NATIVE_FEDERATION_PATHS,
+            },
+            "t3ios": {
+                "status": "xyOps / T3 iOS interactions",
+                "required": False,
+                "cancel_superseded": False,
+                "verify_head_ref": True,
+                # Fork CI's iOS gate sets this label and removes it when it ends. Linux overflow can add
+                # run-ci by itself, so that label must not start a simulator run.
+                "pr_label": "t3-ios-ready",
+                "pr_paths": NATIVE_FEDERATION_PATHS,
             },
             "t3mobile": {
                 "status": "xyOps / T3 mobile native checks",
@@ -203,6 +224,7 @@ class Target(NamedTuple):
     head_ref: str
     base_sha: str = ""
     draft: bool = False
+    labels: tuple[str, ...] = ()
 
     def scope(self) -> str:
         return hashlib.sha256(f"{self.head_ref}\0{self.base}".encode()).hexdigest()[:16]
@@ -223,6 +245,7 @@ def wanted(repository: str, branch: str, pulls: list[dict], head: str) -> dict[s
             targets[f"#{pull['number']}"] = Target(
                 pull["head"]["sha"], pull["base"]["ref"], pull["head"].get("ref", ""),
                 pull["base"].get("sha", ""), pull.get("draft", False),
+                tuple(label["name"] for label in pull.get("labels", ())),
             )
     return targets
 
@@ -597,6 +620,8 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
     def launch(target: str, requested: Target) -> None:
         if patterns and target.startswith("#"):
             if event_config.get("skip_drafts") and requested.draft:
+                return
+            if event_config.get("pr_label") not in (None, *requested.labels):
                 return
             paths = pull_paths(repository, int(target[1:]), requested.sha, requested.base_sha)
             if paths is not None and not matches_paths(paths, patterns):

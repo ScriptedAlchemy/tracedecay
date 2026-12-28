@@ -19,6 +19,7 @@ T3CODE = "ScriptedAlchemy/t3code"
 LINUX_STATUS = "xyOps / T3 Linux tests"
 MAC_STATUS = "xyOps / Mac tests"
 T3_MOBILE = bridge.REPOSITORIES[T3CODE]["events"]["t3mobile"]
+T3_IOS = bridge.REPOSITORIES[T3CODE]["events"]["t3ios"]
 
 
 def pull(number, sha, user=bridge.OWNER_ID, repository=TRACEDECAY, base="master"):
@@ -388,6 +389,21 @@ class BridgeTests(unittest.TestCase):
             self.assertTrue(bridge.matches_paths((path,), patterns), path)
         for path in ("dashboard/scripts/bramblewick-index.mjs", "dashboard/scripts/other/a.mjs", "docs/Cargo.toml"):
             self.assertFalse(bridge.matches_paths((path,), patterns), path)
+
+    def test_ios_interactions_wait_for_the_gates_label(self):
+        labelled, plain, unrelated = (pull(number, f"head-{number}", repository=T3CODE, base="main") for number in (1, 2, 3))
+        labelled["labels"] = unrelated["labels"] = [{"name": "run-ci"}, {"name": "t3-ios-ready"}]
+        plain["labels"] = [{"name": "run-ci"}]
+        self.services.t3_pulls = [labelled, plain, unrelated]
+        self.services.files = {1: [{"filename": "apps/mobile/src/App.tsx"}], 2: [{"filename": "apps/mobile/src/App.tsx"}],
+                               3: [{"filename": "docs/README.md"}]}
+        config = {T3CODE: {"branch": "main", "events": {"t3ios": T3_IOS}}}
+        with patch.object(bridge, "REPOSITORIES", config):
+            self.turn()
+            self.assertEqual(self.running(), ["head-1"])
+            plain["labels"] = [{"name": "t3-ios-ready"}]
+            self.turn()
+        self.assertEqual(self.running(), ["head-1", "head-2"])
 
     def test_mobile_native_tests_each_main_commit_while_an_older_one_waits(self):
         config = {T3CODE: {"branch": "main", "events": {"t3mobile": T3_MOBILE}}}
