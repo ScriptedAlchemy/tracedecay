@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
@@ -10,11 +11,11 @@ import { messagesOf, setSummaries } from './projectSummaryFixture.mjs';
 import { note, path, prepareCitation, reviewFixture } from './reviewFixture.mjs';
 import { exchange } from './summaryExchange.mjs';
 
-export async function providerJourney(t, { driver, instanceId, model, binaryPath, homePath, environment, checkInput }) {
+export async function providerJourney(t, { root, phase }, { driver, instanceId, model, binaryPath, homePath, environment, checkInput }) {
   const projectId = 'provider-accounting-' + driver;
-  const host = await currentFixtureHost(t, projectId);
+  const host = await currentFixtureHost(t, projectId, root);
   const scope = { environmentId: host.environmentId, projectId, threadId: 'author' };
-  await prepareCitation(host);
+  if (phase === 0) await prepareCitation(host);
   const { client, seed } = reviewFixture(host, scope);
   const { load, require } = serverImports();
   const { SqlClient } = await import(require.resolve('effect/sql/SqlClient'));
@@ -40,7 +41,7 @@ export async function providerJourney(t, { driver, instanceId, model, binaryPath
       Effect.provide(layerTest(host.workspaceRoot, { prefix: 'feature-adapter-' })));
     return yield* adapter.generateFeature(request);
   });
-  const providers = await providerLayer(host.infrastructure, { instanceId, model }, generate);
+  const providers = await providerLayer(host.infrastructure, { instanceId, model }, generate, [], join(root, 'provider-home'));
   const services = host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provideMerge(providers));
   const drain = await drainGeneration(Layer.empty);
   const ledger = Effect.gen(function* () {
@@ -58,7 +59,7 @@ export async function providerJourney(t, { driver, instanceId, model, binaryPath
 }
 
 // The driver is confined to two synthetic inputs. Replays must not even enter the adapter.
-export async function reviewAndSummary(t, config) {
+export async function reviewAndSummary(t, config, restart) {
   const question = 'Which color did the team choose?';
   const answer = 'We chose blue.';
   const checkInput = (index, prompt) => {
@@ -69,8 +70,25 @@ export async function reviewAndSummary(t, config) {
     } else assert.deepEqual(messagesOf({ prompt }).map(row => row.text), [question, answer]);
   };
   const { host, scope, client, seed, services, drain, calls, ledger, EffectOutboxV2 } =
-    await providerJourney(t, { ...config, checkInput });
-  const before = await host.run(Effect.gen(function* () {
+    await providerJourney(t, restart, { ...config, checkInput });
+  if (restart.phase) {
+    const before = restart.previous;
+    await host.run(Effect.gen(function* () {
+      yield* (yield* EffectOutboxV2).reconcileAfterProcessLoss;
+      const { read, write } = yield* client;
+      assert.equal((yield* write('ask', 'decision-review', 'request-review', before.input)).replayed, true);
+      const { duplicate } = exchange(scope.threadId, 1, DateTime.makeUnsafe(before.startedAt));
+      yield* (yield* host.Sink.EventSinkV2).write({ events: [duplicate] });
+      assert.equal(yield* drain, 0);
+      assert.deepEqual(yield* read('model-review', before.binding), before.review);
+      assert.deepEqual((yield* read('project-summaries', {})).summaries, [before.publication]);
+      assert.deepEqual(yield* read('project-summary', before.citation), before.expanded);
+      assert.deepEqual(yield* ledger, before.rows);
+      assert.equal(calls.length, 0);
+    }), services);
+    return;
+  }
+  return host.run(Effect.gen(function* () {
     const binding = yield* seed;
     const { read, write } = yield* client;
     const [choice] = yield* read('generation-models', {});
@@ -94,7 +112,8 @@ export async function reviewAndSummary(t, config) {
     const vote = yield* read('decision-curation', { path, digest: binding.digest, worktree: binding.worktree });
     assert.deepEqual(vote.feedback, [{ decisionRevision: 1, verdict: 'unhelpful' }]);
     yield* setSummaries(host, scope.projectId, { enabled: true, modelSelection: choice });
-    const turn = exchange(scope.threadId, 1, yield* DateTime.now, {
+    const startedAt = yield* DateTime.now;
+    const turn = exchange(scope.threadId, 1, startedAt, {
       input: { text: question }, replies: [{ text: answer }],
     });
     yield* (yield* host.Sink.EventSinkV2).write({ events: [turn.started, ...turn.terminal] });
@@ -118,19 +137,7 @@ export async function reviewAndSummary(t, config) {
       assert.equal(row.model, config.model);
       assert.equal(row.route_revision, choice.revision);
     }
-    return { rows, review, binding, input, publication, citation, expanded, duplicate: turn.duplicate };
-  }), services);
-  await host.run(Effect.gen(function* () {
-    yield* (yield* EffectOutboxV2).reconcileAfterProcessLoss;
-    const { read, write } = yield* client;
-    assert.equal((yield* write('ask', 'decision-review', 'request-review', before.input)).replayed, true);
-    yield* (yield* host.Sink.EventSinkV2).write({ events: [before.duplicate] });
-    assert.equal(yield* drain, 0);
-    assert.deepEqual(yield* read('model-review', before.binding), before.review);
-    assert.deepEqual((yield* read('project-summaries', {})).summaries, [before.publication]);
-    assert.deepEqual(yield* read('project-summary', before.citation), before.expanded);
-    assert.deepEqual(yield* ledger, before.rows);
     assert.equal(calls.length, 2);
+    return { rows, review, binding, input, publication, citation, expanded, startedAt: DateTime.formatIso(startedAt) };
   }), services);
-  return before.rows;
 }

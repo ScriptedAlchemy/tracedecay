@@ -10,7 +10,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import { TestClock } from 'effect/testing';
-import { captureProcess, macosGit, runGit, windowsGit } from '../../src/core/git.mjs';
+import { captureProcess, macosGit, runGit, windowsGit, worktreeList } from '../../src/core/git.mjs';
 
 async function fixture(t: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-git-')));
@@ -121,6 +121,51 @@ test('Git retries one transient spawn failure and never replays a started comman
     spawn.mockRestore();
     syncBuiltinESMExports();
   }
+});
+
+test('Git without NUL-delimited worktree lists gives the same list, and other failures stand', async t => {
+  const root = await fixture(t);
+  const main = join(root, 'main');
+  await mkdir(main);
+  const git = (...args: string[]) => runGit(main, ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', ...args]);
+  await git('init', '--quiet');
+  await git('commit', '--quiet', '--allow-empty', '-m', 'first');
+  const posix = process.platform !== 'win32';
+  await git('worktree', 'add', '--quiet', '-b', 'odd', join(root, posix ? '"quoted" \\t é' : 'spaced é'));
+  await git('worktree', 'add', '--quiet', '--detach', join(root, 'locked'));
+  await git('worktree', 'lock', '--reason', 'away', join(root, 'locked'));
+  await git('worktree', 'add', '--quiet', '-b', 'gone', join(root, 'gone'));
+  await rm(join(root, 'gone'), { recursive: true });
+  const list = (cwd = main) => Effect.runPromise(worktreeList(cwd));
+  const modern = await list();
+  assert.equal(modern.split('\0\0').length, 5);
+
+  // Git 2.34 answers `worktree list -z` like this. Every other command reaches the installed Git.
+  const { execFile } = childProcess;
+  let refusal = "error: unknown switch `z'\nusage: git worktree list [<options>]\n";
+  const spawn = rs.spyOn(childProcess, 'execFile').mockImplementation((...args) => {
+    const [, command, ...rest] = args as unknown as [string, string[], ...unknown[]];
+    if (command.includes('worktree') && command.includes('-z')) return Reflect.apply(execFile, childProcess,
+      [process.execPath, ['-e', 'process.stderr.write(process.argv[1]); process.exitCode = 129;', refusal], ...rest]);
+    return Reflect.apply(execFile, childProcess, args);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(await list(), modern);
+    await assert.rejects(list(root), { code: 128 });
+    if (posix) {
+      await git('worktree', 'add', '--quiet', '-b', 'broken', join(root, 'two\nlines'));
+      await assert.rejects(list(), { code: 129 }, 'A path with a line break is refused, not cut short');
+    }
+    refusal = 'usage: git worktree list [<options>]\n';
+    spawn.mockClear();
+    await assert.rejects(list(), { code: 129 });
+    assert.equal(spawn.mock.calls.length, 1, 'Only the missing option is answered another way');
+  } finally {
+    spawn.mockRestore();
+    syncBuiltinESMExports();
+  }
+  await assert.rejects(list(root), { code: 128 });
 });
 
 test('a missing executable reports its launch error', async t => {

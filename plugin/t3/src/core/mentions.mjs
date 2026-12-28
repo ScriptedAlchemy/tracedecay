@@ -64,6 +64,7 @@ const loadersOf = Effect.fn('TraceDecay.loadersOf')(function* ({ path, name }, {
  */
 export const openMentions = Effect.fn('TraceDecay.openMentions')(function* ({ root, operation, selected, used, followed, sample, uses, explain, budget }) {
   const { listed, nested, tier } = uses, words = yield* uses.everyWord(budget);
+  if (words.tooMany) return [`Other mentions were not looked for in ${words.pending} files, because T3 limits how many files one question can read.`];
   if (words.pending) return [`There was no time to look for other mentions in ${words.pending} files. Ask again to continue.`];
 
   // The index knows words. The parts of a name around a `$` are words of their own.

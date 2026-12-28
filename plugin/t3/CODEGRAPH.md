@@ -196,6 +196,12 @@ same reader for capture, verification, word discovery and working-file evidence.
 A refused or changed file stays unavailable. Older T3 hosts refuse the release.
 Standalone readers keep the local source reader.
 
+The word index leaves 64 reads and 8 MiB of that limit for the files of the answer.
+When it needs more, the question ends in a retryable timeout and the next one goes on
+from there. The index keeps the words, so T3 only confirms the versions of files that
+it sent before. When a checkout has more text files than one question may read, the
+answer says that other mentions were not looked for.
+
 When T3 cancels a query, it sends `{"id":<request id>,"cancel":true}`. The
 worker interrupts the matching read and stops its Git subprocess before
 replying with a null value. A late cancellation cannot stop the next query.
