@@ -209,6 +209,13 @@ BLOOD_HOSTS = {
 ]
 
 http_archive(
+    name = "blood_windows_x86_64",
+    urls = ["https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-windows-x86_64.zip"],
+    sha256 = "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914",
+    build_file_content = """filegroup(name = "compiler", srcs = ["bin/blood.exe"] + glob(["share/blood/std-store/**"]), visibility = ["//visibility:public"])""",
+)
+
+http_archive(
     name = "blood_verify",
     urls = ["https://codeload.github.com/anomalyco/blood/tar.gz/refs/tags/v0.0.25"],
     type = "tar.gz",

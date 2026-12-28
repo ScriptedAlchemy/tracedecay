@@ -1,4 +1,5 @@
 load("@rules_cc//cc:cc_import.bzl", "cc_import")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
 config_setting(
     name = "linux_arm",
@@ -9,22 +10,19 @@ alias(
     name = "toolchain",
     actual = select({
         "@platforms//os:macos": "@blood_macos_arm64//:compiler",
+        "@platforms//os:windows": "@blood_windows_x86_64//:compiler",
         ":linux_arm": "@blood_linux_arm64//:compiler",
         "@platforms//os:linux": "@blood_linux_x86_64//:compiler",
     }),
 )
 
-genrule(
-    name = "archive",
-    srcs = glob(["*.blood"]) + ["@blood_verify//:sources"],
-    tools = [":toolchain"],
-    outs = ["libengine.a", "engine.h"],
-    cmd = """
+_STAGE = """
     root=$$PWD
     if command -v clang-18 >/dev/null; then export BLOOD_CC=$$(command -v clang-18); fi
     set -- $(locations :toolchain)
     compiler="$$root/$$1"
     HOME=$$(mktemp -d "$$root/blood.XXXXXXXX")
+    if command -v cygpath >/dev/null; then HOME=$$(cygpath -m "$$HOME"); fi
     export HOME TMPDIR="$$HOME"
     trap 'rm -rf "$$HOME"' EXIT
     mkdir -p "$$HOME/src/pkg/verify" "$$HOME/src/pkg/engine"
@@ -35,12 +33,74 @@ genrule(
     "$$compiler" check
     "$$compiler" lint engine
     "$$compiler" test --release --engine native engine
+"""
+
+_SOURCES = glob(["*.blood"]) + ["@blood_verify//:sources"]
+
+alias(
+    name = "archive",
+    actual = select({
+        "@platforms//os:windows": ":windows_archive",
+        "//conditions:default": ":unix_archive",
+    }),
+)
+
+genrule(
+    name = "unix_archive",
+    tags = ["manual"],
+    srcs = _SOURCES,
+    tools = [":toolchain"],
+    outs = ["libengine.a", "engine.h"],
+    cmd = _STAGE + """
     "$$compiler" build engine --release --emit staticlib --emit-header "$$root/$(location engine.h)" -o "$$root/$(location libengine.a)"
     """,
 )
 
+# Blood 0.0.25 emits library IR for MSVC but has no COFF archive writer.
+# Keep the runtime in the addon by archiving the same shards as its DLL build.
+genrule(
+    name = "windows_archive",
+    tags = ["manual"],
+    srcs = _SOURCES,
+    tools = [":toolchain"],
+    outs = ["engine.lib"],
+    cmd = _STAGE + """
+    "$$compiler" build engine --release --emit-ir --cdylib --target x86_64-pc-windows-msvc -o "$$HOME/ir"
+    cd "$$HOME/ir"
+    cc=$${BLOOD_CC:-clang}
+    librarian=$$(command -v llvm-lib || command -v llvm-lib-18)
+    read -ra flags <<< "$$(sed -n 's/^cflags: //p' MANIFEST.txt | tr -d '\r')"
+    for shard in ./*.ll; do
+        "$$cc" "$${flags[@]}" -c "$$shard" -o "$${shard%.ll}.obj"
+    done
+    "$$librarian" -out:engine.lib ./*.obj
+    mv engine.lib "$$root/$@"
+    """,
+)
+
 cc_import(
+    name = "native",
+    static_library = select({
+        "@platforms//os:windows": "engine.lib",
+        "//conditions:default": "libengine.a",
+    }),
+)
+
+cc_library(
     name = "engine",
-    static_library = "libengine.a",
+    deps = [":native"],
+    linkopts = select({
+        "@platforms//os:windows": [
+            "kernel32.lib",
+            "synchronization.lib",
+            "bcrypt.lib",
+            "ws2_32.lib",
+            "legacy_stdio_definitions.lib",
+            "msvcrt.lib",
+            "ucrt.lib",
+            "vcruntime.lib",
+        ],
+        "//conditions:default": [],
+    }),
     visibility = ["//crates/tracedecay-code-extraction:__pkg__"],
 )

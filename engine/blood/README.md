@@ -13,9 +13,13 @@ TRACEDECAY_ENGINE_ADDON=bazel-bin/crates/tracedecay-engine-node/tracedecay_engin
   node --test crates/tracedecay-engine-node/tests/*.cjs
 ```
 
-Blood 0.0.25 cannot emit a Windows static library. The current target cannot
-ship as the Windows addon. A Windows build needs a separate linking and
-packaging solution before this change can land.
+On Windows x64 the archive target uses Blood's library-mode LLVM IR because
+0.0.25 cannot emit COFF archives directly. Clang compiles each shard with
+the target flags from Blood's manifest, then llvm-lib bundles the objects
+into engine.lib for the same addon. Both tools must be on PATH alongside
+the MSVC toolchain and Windows SDK. Linux with LLVM can cross-build the
+archive with `bazel build //engine/blood:windows_archive`. Only a Windows
+build can verify the final link and run the Node tests on that platform.
 
 ## Ownership
 
