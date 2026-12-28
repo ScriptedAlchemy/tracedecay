@@ -45,7 +45,7 @@ type Visit = { from: string; destination: string; qualifiedPageId: string; scope
 type Survey = typeof projectSurvey.output.Type;
 type PlacesPage = Extract<typeof projectPlaces.output.Type, { state: 'page' }>;
 type Graph = typeof projectGraph.output.Type;
-type ReadInput = Partial<{ directory: string; offset: number; locate: string; path: string; checkoutId: string; head: string; generation: string; paths: string[] }>;
+type ReadInput = Partial<{ directory: string; offset: number; locate: string; path: string; checkoutId: string; head: string; generation: string; paths: string[]; repository: string }>;
 type ReadValue = Partial<Pick<Survey, 'head' | 'total' | 'checkoutId' | 'partial' | 'entries'>> & { state?: string };
 type ReadResult = ({ ok: true; value: ReadValue; code?: never; reason?: never } |
   { ok: false; value?: never; code: string; retryable: boolean; reason?: string });
@@ -1232,13 +1232,13 @@ async function travel(t: TestContext, id: CaseId) {
 
           // Both checkouts share a commit and a repository. T3 leaves the other one out of this project's worktrees.
           assert.equal(primary.head, other.head);
-          const listed = await rs.waitFor(() => {
-            const call = calls.findLast(call => call.operationId === 'project-worktrees' && call.scope.projectId === origin.id && call.result?.ok);
-            assert.ok(call?.result?.ok, 'T3 lists the worktrees of the project');
-            return call.result.value as unknown as { state: string; worktrees: unknown[] };
+          assert.ok(current.repository);
+          await rs.waitFor(() => {
+            const call = calls.findLast(call => call.operationId === 'project-worktrees' &&
+              call.scope.projectId === origin.id && call.input.repository === current.repository && call.result?.ok);
+            assert.ok(call?.result?.ok, 'T3 lists the worktrees of the surveyed repository');
+            assert.deepEqual(call.result.value, { state: 'listed', incomplete: false, worktrees: [] });
           }, { timeout: 30_000 });
-          assert.equal(listed.state, 'listed');
-          assert.deepEqual(listed.worktrees, []);
           await noLanding();
 
           // Withdraw the import before asking the other project for its own copy of the same street.
@@ -1266,6 +1266,7 @@ async function travel(t: TestContext, id: CaseId) {
           const read = mapReads(since, second, 'project-map', '')[0]!;
           assert.equal(read.route, 'project-navigation');
           const survey = read.result.value;
+          assert.equal(survey.repository, current.repository);
           assert.deepEqual([survey.checkoutId, survey.head, survey.branch], [checkout, other.head, 'sprout']);
           await renderedGate({ address });
           await rs.waitFor(() => assert.ok(calls.slice(since).some(call => call.operationId === 'project-graph' &&
