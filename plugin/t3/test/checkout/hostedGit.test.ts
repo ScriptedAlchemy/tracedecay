@@ -30,7 +30,7 @@ test('Git and file reads share a scoped worker channel', async () => {
     const evidence = yield* readHostGit(host, root);
     return yield* evidence.compare('requested.txt', oid, oid);
   });
-  const result = await Effect.runPromise(Effect.result(channel.during(2, root, use, 1)));
+  const result = await Effect.runPromise(Effect.result(channel.during(2, root, use as Effect.Effect<unknown, unknown>, 1)));
   assert.equal(result._tag, 'Failure');
   assert.deepEqual(result.failure, { state: 'unavailable', cause: 'stale', retryable: true });
   assert.deepEqual(sent.map(frame => Object.keys(frame.read)), [['checkoutFiles'], ['checkoutGit'], ['checkoutGit']]);
@@ -39,7 +39,7 @@ test('Git and file reads share a scoped worker channel', async () => {
 test('scoped surveys and change comparisons consume T3 evidence without worker Git metadata scans', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'td-host-git-')));
   const sibling = root + '-private';
-  t.onTestFinished(() => Promise.all([root, sibling].map(path => rm(path, { force: true, recursive: true }))));
+  t.onTestFinished(async () => { await Promise.all([root, sibling].map(path => rm(path, { force: true, recursive: true }))); });
   const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', ...args],
     { cwd: root, encoding: 'utf8', env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).trim();
   git('init', '-qb', 'main', '--template=');
@@ -123,7 +123,7 @@ test('scoped surveys and change comparisons consume T3 evidence without worker G
   }));
   let id = 0;
   const query = (input: object, frame: object = { worktreePath: null }, capability: number | null = 1, hostRoot = root) =>
-    Effect.runPromise(host.during(++id, hostRoot, worker.read({ ...frame, input }), capability ?? undefined));
+    Effect.runPromise(host.during(++id, hostRoot, worker.read({ ...frame, input }) as Effect.Effect<any, unknown>, capability ?? undefined));
 
   const thread = await query({ survey });
   assert.equal(thread.baseline, 'upstream/trunk');
