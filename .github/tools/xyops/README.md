@@ -267,8 +267,8 @@ fleet --on K3XJYYYX7H -- sh -c 'pnpm build && pnpm test'
 | `--clean` | Use an empty workspace |
 | `--allow-secrets` | Send new files that look like secrets |
 
-**Machines.** `any` can use ubuntu-main, mini-linux, K3XJYYYX7H or the MacBook Pro.
-`linux` selects between ubuntu-main and mini-linux.
+**Machines.** `any` can use ubuntu-main, K3XJYYYX7H or the MacBook Pro.
+`linux` selects ubuntu-main.
 `mac` selects between the two Macs. xyOps picks the eligible worker with
 the lowest measured CPU usage. When all are busy or offline the request
 can wait up to an hour. Up to 50 commands can wait per target set.
@@ -276,7 +276,9 @@ Local commands on K3XJYYYX7H still exclude headless browsers. Use
 `--on ubuntu-main` for local browser tests. The isolated Mac CI launcher has
 its own browser cache. Windows and the Mac Studio take no fleet jobs.
 
-**MINI.** `--on mini-linux` uses Ubuntu on WSL1 under a dedicated
+**MINI.** Fleet uses MINI only when you name it. On 2026-12-27 package
+downloads inside WSL1 ran at 3 to 50 KB/s, one install took over 13 minutes,
+and 2 of 49 jobs passed. `--on mini-linux` uses Ubuntu on WSL1 under a dedicated
 nonadministrator Windows account. The Linux user is `builder`. Windows
 drive mounts and interop are disabled. WSL1 shares the Windows kernel.
 Keep this worker out of the Linux PR group and send only trusted local
@@ -345,7 +347,7 @@ and the event's script depend on each other, so update both together:
 2. Paste [fleet-worker.py](fleet-worker.py) into the script of the xyOps event
    `fleetrun`, a manual Shell Script event with log timestamps off.
 
-The event targets K3XJYYYX7H, the Linux builders group, mini-linux by ID and the MacBook Pro, with
+The event targets K3XJYYYX7H, the Linux builders group and the MacBook Pro, with
 the algorithm `monitor:cpu_usage` and the CPU and memory checks above. Its limits match those in `fleet`. The worker
 script also refuses Macs that it does not know. Run the tests with
 `python3 .github/tools/xyops/test-fleet.py`.

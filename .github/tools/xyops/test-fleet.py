@@ -446,8 +446,8 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
             "windows-id": {"title": "MINI", "groups": ["windows"]},
             fleet.MINI_LINUX: {"title": "mini-linux", "groups": ["main"]},
         }
-        self.assertEqual(fleet.targets("any", workers), ["linux", fleet.MINI_LINUX, fleet.K3X, fleet.MACBOOK])
-        self.assertEqual(fleet.targets("linux", workers), ["linux", fleet.MINI_LINUX])
+        self.assertEqual(fleet.targets("any", workers), ["linux", fleet.K3X, fleet.MACBOOK])
+        self.assertEqual(fleet.targets("linux", workers), ["linux"])
         self.assertEqual(fleet.targets("mini-linux", workers), [fleet.MINI_LINUX])
         self.assertEqual(fleet.targets("mac", workers), [fleet.K3X, fleet.MACBOOK])
         self.assertEqual(fleet.targets("UBUNTU-MAIN", workers), ["linux-id"])
