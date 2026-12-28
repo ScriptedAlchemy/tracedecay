@@ -74,9 +74,8 @@ commit selected for testing.
 
 `tdmac` runs the native-engine and packaged-T3 canary for the owner's pull
 requests that change the paths in `td-remote-t3-bazel.yml`. Use the same fields and
-Shell Script with `set -- tdmac`. Target the MacBook by its exact xyOps ID.
-Add K3XJYYYX7H once a build passes there. Its SealSuite proxy re-signs
-`static.crates.io`, and Bazel's Java does not trust that certificate. Select `monitor:cpu_usage` and require
+Shell Script with `set -- tdmac`. Target the MacBook and K3XJYYYX7H by
+their exact xyOps IDs. Select `monitor:cpu_usage` and require
 `info.monitors.mac_canary_ready == 1 && info.monitors.cpu_usage < 100 && info.memory.available >= 17179869184`.
 Install [mac-canary-ready.sh](mac-canary-ready.sh) as the Mac group's
 `/bin/sh` text monitor plugin. Its integer monitor reads
@@ -142,11 +141,13 @@ The worker has its own memory budget even when the host has free RAM.
 
 Add `ci_pressure` the same way as a float monitor, using
 [ci-pressure.sh](ci-pressure.sh). It reports the percentage of recent time in
-which work on ubuntu-main waited for the disk, or half of it for CPU. Checkouts and package
+which work on ubuntu-main waited for CPU or disk. Checkouts and package
 installs can saturate the disk while most CPUs are idle. On 2026-12-27 CPU
 usage alone admitted 14 to 18 heavy jobs at once. Steps then took two to six
 times as long, and 18 of 20 runs failed, mostly on test timeouts. New jobs
-wait while the value is 20 or more.
+wait while the value is 20 or more. CPU counted half on 2026-12-28. The
+CPUs were then 90% busy, single test steps took two to three times as long,
+and tests ran into their time limits.
 
 xyOps takes one sample a minute, so a good sample admits every waiting job.
 Install [ci-admit.py](ci-admit.py) on ubuntu-main to read the load again as
