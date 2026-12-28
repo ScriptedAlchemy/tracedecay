@@ -2,7 +2,7 @@ import { summaryPrompt, summaryRetry, validSummary } from '../automation/summary
 import type { PluginOperationScope, RunId } from '@t3tools/contracts';
 import {
   defineFeatureTask, FeatureTaskContext, implementFeatureDomainCommand, implementFeatureProjectCommand,
-  type FeatureDomainImplementation, type FeatureDomainPlan, type FeatureStoredRecord, type FeatureTaskRequest,
+  type FeatureDomainImplementation, type FeatureDomainPlan, type FeatureProjectDecisionInput, type FeatureStoredRecord, type FeatureTaskRequest,
 } from '@t3tools/plugin-api/feature-domain';
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureFinalizationInput } from '@t3tools/plugin-api/feature-finalization';
@@ -25,7 +25,8 @@ import { digest, readRunSources, readSummaryRun, scopeKey, threadActivity, works
 import { halveSummarySources, promptMessage, selectSummarySources, summaryExcerpt } from './turnSelection.ts';
 import { readCited } from './projectEvidence.ts';
 import {
-  deleteProjectSummaries, maxFailuresInRow, prepareProjectSummary, projectSummaryCollection, projectSummaryDomain, ProjectSummaryRecord,
+  conversationSummariesScreen, deleteProjectSummaries, maxFailuresInRow, prepareProjectSummary, ProjectSummaryChange,
+  projectSummaryCollection, projectSummaryDomain, ProjectSummaryRecord, saveConversationSummaries, SummaryCleanupIds,
   ProjectSummarySettings, ProjectSummaryState, ProjectSummaryUsage, setProjectSummaries, type StopReason, SummaryId, SummaryOutput,
   summarizeEarlierTurns, writeProjectSummary,
 } from './projectDefinition.ts';
@@ -372,35 +373,65 @@ const writeTurn = defineFeatureTask({
 });
 
 const keys = (...names: readonly string[]) => names.map(key => ({ collectionId, key }));
+const settingsWrites = ({ command, records, logicalTime }: FeatureProjectDecisionInput<typeof ProjectSummaryChange.Type>) => {
+  const [row, usageRow] = records ?? [];
+  const previous = settingsOf(row);
+  const save = (settings: Settings) => [{
+    collectionId, mutationId: 'set-project-summaries', expectedRevision: row?.revision ?? 0,
+    changes: [{ type: 'put', key: settingsKey, value: settings }, { type: 'put', key: usageKey,
+      value: { ...Option.getOrElse(decodeUsage(usageRow?.record?.value), () => noUsage), failedInRow: 0 } }],
+  }] as const;
+  if (!command.enabled) {
+    if (!previous) return [];
+    const { stopped: _stopped, ...rest } = previous;
+    return save({ ...rest, enabled: false, changedAt: logicalTime });
+  }
+  const { modelSelection, hourlyLimit } = command;
+  // The same model goes on with the turns that wait. Anything else starts with new turns only.
+  const goesOn = previous?.enabled && sameProviderChoice(previous.modelSelection, modelSelection);
+  return save({ enabled: true, modelSelection, hourlyLimit, changedAt: logicalTime,
+    ...(goesOn ? { since: previous.since, optIn: previous.optIn } : { since: logicalTime, optIn: (row?.revision ?? 0) + 1 }) });
+};
+
+const decodeScreenChange = Schema.decodeUnknownOption(Schema.fromJsonString(ProjectSummaryChange));
+const decodeCleanupIds = Schema.decodeUnknownOption(SummaryCleanupIds);
+const cleanupIds = ({ ids }: typeof deleteProjectSummaries.input.Type['parameters']) =>
+  typeof ids === 'string' ? Option.getOrUndefined(decodeCleanupIds(ids.split(','))) : undefined;
+const screenMatchesProject = ({ command, scope }: FeatureProjectDecisionInput<typeof saveConversationSummaries.input.Type>) =>
+  command.screenId === conversationSummariesScreen.localId && command.parameters.projectId === scope.projectId;
+const wrongScreen = { message: 'Open Conversation summaries for this project and try again.' };
+const readSettingsRows = { reads: () => keys(settingsKey, usageKey) };
 export const projectSummaries = {
   declaration: projectSummaryDomain, state: ProjectSummaryState, initialState: noneWaiting, events: [], tasks: [prepareTurn, writeTurn],
   commands: [
-    implementFeatureProjectCommand(setProjectSummaries, ({ command, records, logicalTime }) => {
-      const [row, usageRow] = records ?? [];
-      const previous = settingsOf(row);
-      const result = { enabled: command.enabled };
-      const save = (settings: Settings) => Result.succeed({ result, projectWrites: [{
-        collectionId, mutationId: 'set-project-summaries', expectedRevision: row?.revision ?? 0,
-        changes: [{ type: 'put', key: settingsKey, value: settings }, { type: 'put', key: usageKey,
-          value: { ...Option.getOrElse(decodeUsage(usageRow?.record?.value), () => noUsage), failedInRow: 0 } }],
-      }] as const });
-      if (!command.enabled) {
-        if (!previous) return Result.succeed({ result });
-        const { stopped: _stopped, ...rest } = previous;
-        return save({ ...rest, enabled: false, changedAt: logicalTime });
-      }
-      const { modelSelection, hourlyLimit } = command;
-      // The same model goes on with the turns that wait. Anything else starts with new turns only.
-      const goesOn = previous?.enabled && sameProviderChoice(previous.modelSelection, modelSelection);
-      return save({ enabled: true, modelSelection, hourlyLimit, changedAt: logicalTime,
-        ...(goesOn ? { since: previous.since, optIn: previous.optIn } : { since: logicalTime, optIn: (row?.revision ?? 0) + 1 }) });
-    }, undefined, { reads: () => keys(settingsKey, usageKey) }),
-    implementFeatureProjectCommand(deleteProjectSummaries, ({ command: { ids }, records }) => {
-      const [first, ...others] = [...new Set(ids)].map(id => ({ type: 'delete', key: summaryKey(id) } as const));
-      return Result.succeed({ result: { deleted: others.length + 1 }, projectWrites: [{
-        collectionId, mutationId: 'delete-project-summaries', expectedRevision: records?.[0]?.revision ?? 0, changes: [first!, ...others],
+    implementFeatureProjectCommand(setProjectSummaries, input => Result.succeed({
+      result: { enabled: input.command.enabled }, projectWrites: settingsWrites(input),
+    }), undefined, readSettingsRows),
+    implementFeatureProjectCommand(saveConversationSummaries, input => {
+      if (!screenMatchesProject(input)) return Result.fail(wrongScreen);
+      const command = Option.getOrUndefined(decodeScreenChange(input.command.parameters.change));
+      if (command === undefined) return Result.fail({ message: 'Review your model and hourly limit and try again.' });
+      return Result.succeed({
+        result: { message: command.enabled ? 'Summary settings saved.' : 'Summaries paused.' },
+        projectWrites: settingsWrites({ ...input, command }),
+      });
+    }, undefined, readSettingsRows),
+    implementFeatureProjectCommand(deleteProjectSummaries, input => {
+      if (!screenMatchesProject(input)) return Result.fail(wrongScreen);
+      const ids = cleanupIds(input.command.parameters);
+      if (ids === undefined) return Result.fail({ message: 'Refresh the list of summaries to delete and try again.' });
+      const [first, ...others] = ids;
+      const remove = (id: string) => ({ type: 'delete', key: summaryKey(id) } as const);
+      return Result.succeed({ result: { message: 'Saved summaries deleted.' }, projectWrites: [{
+        collectionId, mutationId: 'delete-project-summaries', expectedRevision: input.records?.[0]?.revision ?? 0,
+        changes: [remove(first), ...others.map(remove)],
       }] });
-    }, undefined, { reads: ({ ids }) => keys(summaryKey(ids[0])) }),
+    }, undefined, {
+      reads: ({ parameters }) => {
+        const ids = cleanupIds(parameters);
+        return ids ? keys(summaryKey(ids[0])) : [];
+      },
+    }),
     implementFeatureDomainCommand(summarizeEarlierTurns, ({ command: { optIn, turns }, snapshot, records }) => {
       const settings = settingsOf(records?.[0]);
       if (!runs(settings)) return Result.fail('off' as const);

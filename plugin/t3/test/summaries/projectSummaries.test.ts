@@ -22,7 +22,7 @@ import { citationKey, digest, scopeKey, type Source } from '../../src/lcm/turnEv
 import * as selection from '../../src/lcm/turnSelection.ts';
 import { exchange } from '../summaryExchange.mjs';
 import { identity } from '../../src/schema.ts';
-import { prepareProjectSummary, projectSummaryDomain } from '../../src/lcm/projectDefinition.ts';
+import { conversationSummariesScreen, deleteProjectSummaries, prepareProjectSummary, projectSummaryDomain } from '../../src/lcm/projectDefinition.ts';
 import { longAnswer, longQuestion, messagesOf, model, projectSummaryHost, scripted, shown } from '../projectSummaryFixture.mjs';
 
 const hostTest = test.skipIf(!process.env.T3_ROOT);
@@ -472,7 +472,9 @@ hostTest('a deleted or archived thread gets no summary, and its saved text is wi
     // Only the deleted thread's summary is offered for removal. An archived thread can come back.
     const { orphans } = ready(yield* app.settings);
     assert.deepEqual(orphans, [ids.b]);
-    yield* app.command(app.project, 'delete-project-summaries', { ids: orphans });
+    yield* app.command(app.project, deleteProjectSummaries.localId, {
+      screenId: conversationSummariesScreen.localId, parameters: { projectId: app.project.projectId, ids: orphans.join(',') },
+    }, { version: deleteProjectSummaries.version, confirmed: true });
     assert.equal(record(app, 'b-1'), undefined);
     assert.equal(present(record(app, 'a-1')).status, 'published');
     assert.deepEqual(ready(yield* app.settings).orphans, []);

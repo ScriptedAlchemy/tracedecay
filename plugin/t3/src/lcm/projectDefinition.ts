@@ -1,6 +1,6 @@
 import { MessageId, NodeId, RunId, ThreadId, TurnItemId } from '@t3tools/contracts';
-import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
-import { defineFeatureCommand, type FeatureDomainDeclaration, type FeatureTaskDeclaration } from '@t3tools/plugin-api/feature-domain';
+import { defineFeatureOperation, defineFeatureScreenOperation } from '@t3tools/plugin-api/feature';
+import { defineFeatureCommand, defineFeatureScreenCommand, type FeatureDomainDeclaration, type FeatureTaskDeclaration } from '@t3tools/plugin-api/feature-domain';
 import type { FeatureFinalizationDeclaration } from '@t3tools/plugin-api/feature-finalization';
 import type { FeatureProjectCollectionDeclaration } from '@t3tools/plugin-api/feature-project-storage';
 import type { FeatureToolDeclaration } from '@t3tools/plugin-api/feature-release';
@@ -34,7 +34,7 @@ export const SummaryOutput = Schema.Struct({
 
 export const defaultHourlyLimit = 20;
 export const maxHourlyLimit = 50;
-const HourlyLimit = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxHourlyLimit }));
+export const HourlyLimit = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxHourlyLimit }));
 /** Turns one request for earlier turns may add. Each uses at least one model request. */
 export const maxEarlierTurns = 8;
 export const maxFailuresInRow = 3;
@@ -95,20 +95,39 @@ export const writeProjectSummary = { ...taskPolicy, localId: 'write-project-summ
 
 const Turn = Schema.Struct({ runId: RunId, completedAt: Schema.String });
 const refused = Schema.Literals(['changed', 'off']);
+export const ProjectSummaryChange = Schema.Union([
+  Schema.Struct({ enabled: Schema.Literal(false) }),
+  Schema.Struct({ enabled: Schema.Literal(true), modelSelection: ProviderChoice, hourlyLimit: HourlyLimit }),
+]);
 export const setProjectSummaries = defineFeatureCommand({
   localId: 'set-project-summaries', version: '1', scope: 'project',
-  input: Schema.Union([
-    Schema.Struct({ enabled: Schema.Literal(false) }),
-    // There is no default model. A caller that names none cannot turn summaries on.
-    Schema.Struct({ enabled: Schema.Literal(true), modelSelection: ProviderChoice, hourlyLimit: HourlyLimit }),
-  ]),
-  output: Schema.Struct({ enabled: Schema.Boolean }), error: Schema.Never,
+  input: ProjectSummaryChange, output: Schema.Struct({ enabled: Schema.Boolean }), error: Schema.Never,
 });
-export const deleteProjectSummaries = defineFeatureCommand({
-  localId: 'delete-project-summaries', version: '1', scope: 'project',
-  input: Schema.Struct({ ids: Schema.NonEmptyArray(SummaryId).check(Schema.isMaxLength(64)) }),
-  output: Schema.Struct({ deleted: Count }), error: Schema.Never,
+
+export const conversationSummariesScreen = {
+  localId: 'summaries', title: 'Conversation summaries', operationId: 'conversation-summaries-screen',
+  description: 'Manage the summary model and hourly limit for this project.',
+} as const;
+export const readConversationSummariesScreen = defineFeatureScreenOperation({
+  localId: conversationSummariesScreen.operationId, version: '1', scope: 'project',
 });
+export const saveConversationSummaries = defineFeatureScreenCommand({
+  localId: 'save-conversation-summaries', version: '1', scope: 'project',
+});
+export const deleteProjectSummaries = defineFeatureScreenCommand({
+  localId: 'delete-project-summaries', version: '2', scope: 'project',
+  confirm: {
+    title: 'Delete saved summaries?',
+    message: 'The selected summaries from deleted threads will be permanently removed.',
+    button: 'Delete summaries',
+    destructive: true,
+  },
+});
+// The host limits each string parameter to 4,096 characters.
+export const maxSummaryCleanup = 60;
+export const SummaryCleanupIds = Schema.NonEmptyArray(SummaryId).check(
+  Schema.isUnique(), Schema.isMaxLength(maxSummaryCleanup),
+);
 export const summarizeEarlierTurns = defineFeatureCommand({
   localId: 'summarize-earlier-turns', version: '1',
   input: Schema.Struct({ optIn: Count, turns: Schema.NonEmptyArray(Turn).check(Schema.isMaxLength(maxEarlierTurns)) }),
@@ -120,7 +139,9 @@ export const ProjectSummaryState = Schema.Struct({ waiting: Schema.Array(Schema.
 export const projectSummaryDomain = {
   localId: 'project-summaries', stateVersion: 1, events: [], tasks: [prepareProjectSummary, writeProjectSummary],
   commands: [
-    ...[setProjectSummaries, deleteProjectSummaries].map(({ localId, version }) => ({ localId, version, scope: 'project' as const })),
+    { localId: setProjectSummaries.localId, version: setProjectSummaries.version, scope: setProjectSummaries.scope },
+    { localId: saveConversationSummaries.localId, version: saveConversationSummaries.version, scope: saveConversationSummaries.scope },
+    { localId: deleteProjectSummaries.localId, version: deleteProjectSummaries.version, scope: deleteProjectSummaries.scope, confirm: deleteProjectSummaries.confirm },
     { localId: summarizeEarlierTurns.localId, version: summarizeEarlierTurns.version },
   ],
 } as const satisfies FeatureDomainDeclaration;
