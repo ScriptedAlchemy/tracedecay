@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
 import * as Schema from 'effect/Schema';
-import { createReader } from '../../engine.mjs';
+import { createWorker } from '../../engine.mjs';
 import { readCode } from '../../src/codeQueryDefinition.ts';
 import { openPanel } from '../openPanel.mjs';
 import { nativeAddon } from '../engineResources.mjs';
@@ -58,9 +59,9 @@ async function fixture(t: TestContext) {
   });
   await writeFile(join(root, 'lib.ts'), text);
   await writeFile(join(root, 'lib.test.ts'), "import { run } from './lib';\nit('works', () => { run(); });\n");
-  const reader = createReader({ projectId: scope.projectId, workspaceRoot: root }, nativeAddon);
+  const reader = createWorker({ projectId: scope.projectId, workspaceRoot: root }, createRequire(import.meta.url)(nativeAddon));
   t.onTestFinished(() => reader.close());
-  return { root, query: async (input: Query) => decodeResult(await reader.query(null, { projectCode: input })) };
+  return { root, query: async (input: Query) => decodeResult(await reader.query({ input: { projectCode: input } })) };
 }
 
 test.skipIf(!process.env.T3_ROOT)('the emitted file action distinguishes native direct callers from transitive tests and discards stale reads', async t => {

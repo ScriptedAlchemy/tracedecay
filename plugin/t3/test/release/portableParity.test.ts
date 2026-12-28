@@ -240,13 +240,21 @@ test.skipIf(!process.env.T3_ROOT)('isolated standalone and selected host agree o
 
     const localMap = read<typeof StandaloneSurvey.Type>(main, 'map-after', '--survey', JSON.stringify(map));
     const hostedMap = yield* invoke('checkout-map', map);
-    const mapEvidence = ({ checkoutId, observedAt, tips, ...value }: typeof Survey.Type) => ({ ...value, tips: tips.map(tip => {
-      const { checkoutId, ...branch } = tip;
-      return branch;
-    }) });
+    // Standalone sees Git's worktrees. A hosted directory read is scoped to its selected checkout.
+    const at = Number(git('show', '-s', '--format=%ct', head).trim()) * 1000;
+    const current = { name: 'main', current: true, primary: true, prunable: false, at, ahead: 0, behind: 0 };
     assert.notEqual(localMap.checkoutId, hostedMap.checkoutId);
     assert.equal(localMap.checkoutId, hash(JSON.stringify(['standalone', checkout])));
     assert.equal(hostedMap.checkoutId, hash(JSON.stringify([scope.environmentId, checkout])));
+    assert.deepEqual(hostedMap.tips, [{ ...current, checkoutId: hostedMap.checkoutId, worktree: null }]);
+    assert.deepEqual(localMap.tips, [
+      { ...current, checkoutId: localMap.checkoutId, worktree: 'checkout' },
+      ...linked.map(({ root, branch }) => ({
+        name: branch, checkoutId: hash(JSON.stringify(['standalone', root])), worktree: branch,
+        current: false, primary: false, prunable: false, at, ahead: 0, behind: 0,
+      })),
+    ]);
+    const mapEvidence = ({ checkoutId, observedAt, tips, ...value }: typeof Survey.Type) => value;
     const { generation: localGeneration, next, ...localEvidence } = localMap;
     assert.match(localGeneration, /^[0-9a-f]{64}$/);
     assert.equal(next, null);

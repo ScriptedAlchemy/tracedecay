@@ -98,6 +98,34 @@ you pass one of its SQLite databases to `--history`, the command answers
 | Code index, in `projects/<id>/` | Not used. |
 | `.git/tracedecay-project.json` in each repository | Ignored. You can delete it. |
 
+### Resolve interrupted source edits before upgrading
+
+If the Rust application returned `"effect_unknown": true` for an edit, keep
+its daemon, checkout, journal and original response available. An interrupted
+edit can leave some files changed. The new CLI cannot resolve that journal.
+
+Use the original installation's
+[`tracedecay_source_edit_reconcile` tool](https://github.com/ScriptedAlchemy/tracedecay/blob/v1.0.0-beta.141/plugin/skills/editing-safely/references/operations.md)
+in the same project. Use `effect.effect_id` for `effect_id`. From
+`effect.receipt`, pass `operation` as `original_operation` and reuse
+`idempotency_key` and `input_digest`. Start with `disposition` set to
+`inspect` and `confirm` set to `false`. Choose a fresh
+`attempt_idempotency_key` distinct from the edit key for each inspection
+or conclusion. Reusing an attempt key can replay an earlier observation.
+
+Review the returned paths and compare the files with the original preview.
+Only then set `confirm` to `true` and choose the matching disposition.
+
+| File state | Disposition | State to send |
+| --- | --- | --- |
+| Still at the original state | `confirm_unchanged` | Omit both state fields. |
+| Exactly matches the predicted edit | `confirm_committed` | Pass the original `predicted_state` as `committed_state`. |
+| Partially changed | `acknowledge_partial` | Pass the inspection's `observed_state`. |
+
+Reconciliation records the outcome without rewriting files or retrying the
+edit. If the files change during review, inspect again. If you cannot verify
+the outcome, keep the old installation and its data intact.
+
 ### Upgrade steps
 
 Run steps 1 to 4 with the old `tracedecay`, before you install the new one.

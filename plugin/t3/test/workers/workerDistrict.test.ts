@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { test } from '@rstest/core';
 import { bundleWorker } from '../../bundleWorker.mjs';
 import { engineResourceDirectory, nativeAddon, stageFixtureAddon } from '../engineResources.mjs';
+import { gitSnapshot } from '../hostGitFixture.mjs';
 import { mapHost, noRecords } from '../mapHost.mjs';
 
 test('a new project worker restores only live parcels from project storage', async t => {
@@ -51,12 +52,15 @@ test('a new project worker restores only live parcels from project storage', asy
     child.stderr.on('data', bytes => { errors += bytes; });
     const send = (frame: object) => child.stdin.write(JSON.stringify(frame) + '\n');
     const reader = { async query(frame: object) {
-      send({ ...frame, id: ++id });
-      const line = await lines.next();
-      assert.equal(line.done, false, errors);
-      const reply = JSON.parse(line.value);
-      assert.equal(reply.id, id);
-      return reply.value;
+      send({ ...frame, id: ++id, checkoutGit: 1 });
+      while (true) {
+        const line = await lines.next();
+        assert.equal(line.done, false, errors);
+        const reply = JSON.parse(line.value);
+        assert.equal(reply.id, id);
+        if (!reply.read) return reply.value;
+        send({ id, read: gitSnapshot(workspaceRoot, env) });
+      }
     } };
     const host = grant && mapHost(records, directory, { projectId: 'project', environmentId: 'fixture' });
     const pages = [];

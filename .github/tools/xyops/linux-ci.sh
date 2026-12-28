@@ -8,12 +8,12 @@ exec </dev/null
 cache=$HOME/cache
 tools=$HOME/tools
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/tdlinuxci.XXXXXXXX")
+scripts_pid=
 # The package tests limit each npm command to 60 seconds. On the shared disk npm waits for
 # the ext4 journal, which the fsyncs of other jobs keep busy, so those tests write to memory.
 # A killed job cannot clean up. Remove what it left there.
 find /dev/shm -maxdepth 1 -user "$(id -un)" -name 'td-package.*' -mmin +720 -exec rm -rf -- {} +
 package_tmp=$(mktemp -d /dev/shm/td-package.XXXXXX)
-scripts_pid=
 cleanup() {
   if [[ -n $scripts_pid ]]; then
     pkill -P "$scripts_pid" || true

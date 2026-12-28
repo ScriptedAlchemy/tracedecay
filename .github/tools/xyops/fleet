@@ -28,8 +28,8 @@ MACBOOK_IP = "100.92.175.123"
 MACBOOK = "smy69j4d5ozw958h"  # MacBook Pro, which also runs the Mac CI jobs
 MINI_LINUX = "smy6tmeqgb9ncsr2"  # WSL builder only. The Windows relay is a separate worker.
 TARGETS = {  # xyOps selects the eligible worker with the lowest CPU usage.
-    "any": ["linux", MINI_LINUX, K3X, MACBOOK],
-    "linux": ["linux", MINI_LINUX],
+    "any": ["linux", K3X, MACBOOK],
+    "linux": ["linux"],
     "mac": [K3X, MACBOOK],
 }
 # xyOps only revisits queued work when job.amount is positive. Use its
