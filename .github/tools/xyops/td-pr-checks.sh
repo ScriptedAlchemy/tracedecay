@@ -19,7 +19,12 @@ C=$HOME/cache TOOLS=$HOME/tools
 G=$C/git/tracedecay.git
 mkdir -p "$HOME/pr-checks" "$TOOLS/bin"
 W=$(mktemp -d "$HOME/pr-checks/$JOB_ID.XXXXXX")
-cleanup() { cd /; chmod -R u+w "$W" 2>/dev/null || true; rm -rf -- "$W"; }
+# The package tests limit each npm command to 60 seconds. On the shared disk npm waits for
+# the ext4 journal, which the fsyncs of other jobs keep busy, so those tests write to memory.
+# A killed job cannot clean up. Remove what it left there.
+find /dev/shm -maxdepth 1 -user "$(id -un)" -name 'td-package.*' -mmin +720 -exec rm -rf -- {} +
+package_tmp=$(mktemp -d /dev/shm/td-package.XXXXXX)
+cleanup() { cd /; chmod -R u+w "$W" 2>/dev/null || true; rm -rf -- "$W" "$package_tmp"; }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -229,7 +234,7 @@ sdk_conformance() {
     printf 'The standalone package was built from a modified checkout\n%s\n' "$dirty"
     return 1
   fi
-  TD_NPM_PACKAGES="$standalone_dir/npm" TD_STANDALONE_PLATFORM=x86_64-linux TEST_JOBS=1 \
+  TMPDIR=$package_tmp TD_NPM_PACKAGES="$standalone_dir/npm" TD_STANDALONE_PLATFORM=x86_64-linux TEST_JOBS=1 \
     node .github/tools/remote-canary/run-tests.mjs plugin/t3/test/release/standalonePackage.test.ts \
       plugin/t3/test/release/npmPackages.test.ts
 
