@@ -22,7 +22,7 @@ export function wordIndex({ WordIndex }) {
   clearTimeout(idle);
   idle = setTimeout(() => {
     shared?.clear();
-    cached.clear();
+    held = undefined;
     known.clear();
   }, Duration.toMillis(readerIdleTime)).unref();
   return shared ??= new WordIndex();
@@ -73,15 +73,17 @@ export const openWords = Effect.fn('TraceDecay.openWords')(function* (api, root,
     }));
     if (budget !== undefined) left = Math.max(0, Math.round(budget - ((yield* Clock.currentTimeMillis) - started)));
   }
-  if (hosted && budget !== undefined)
-    left = Math.max(0, Math.round(budget - ((yield* Clock.currentTimeMillis) - started)));
-  const view = yield* drain(() => index.refresh(root, paths, ticket, buffers, left, fromGit, hosted?.files),
+  // The budget is for reading. What T3 already sent is always indexed, or the next question would ask for it again.
+  const view = yield* drain(() => index.refresh(root, paths, ticket, buffers, hosted ? undefined : left, fromGit, hosted?.files),
     Effect.sync(() => index.cancel(ticket)));
+  if (hosted) held = hosted.held;
   if (!hosted) known.set(root, Math.max(known.get(root) ?? 0, paths.length - view.pending));
   const holders = names => view.holders(names).map(({ files, evidence }) => new Map(Array.from(files, (at, i) => [paths[at], evidence[i]])));
   return {
     /** How many files there was no time for. */
     pending: view.pending + (hosted?.pending ?? 0),
+    /** Whether T3 lets no single question check this many files. */
+    tooMany: hosted?.tooMany ?? false,
     /** Files that are too large, cannot be read or found no room in the index. */
     leftOut: Array.from(view.leftOut(), at => paths[at]),
     /** Files with NUL bytes, whose words are not known. */
@@ -107,32 +109,42 @@ export const openWords = Effect.fn('TraceDecay.openWords')(function* (api, root,
   };
 });
 
-// Keep exact bytes only for files that can be reused without another transfer.
-let cachedRoot;
-let cached = new Map();
-const cacheLimit = 16 * 1024 * 1024;
+/** The files of the last hosted checkout whose words the index has, and the question that last checked them. */
+let held;
+// T3 limits the reads and bytes of one question. The files of the answer still have to be read and checked.
+const reserve = { reads: 64, bytes: 8 * 1024 * 1024 }, batchFiles = 32;
 export const readWordSources = Effect.fnUntraced(function* (root, paths, budget, retain = true) {
   const host = yield* sourceHost(root);
   if (!host) return undefined;
-  const previous = retain && root === cachedRoot ? cached : new Map();
-  const files = [], next = new Map();
-  let held = 0;
-  const load = hostSourceBatches(host, paths.map(path => ({ path, stamp: previous.get(path)?.version })), (path, row) =>
-    Effect.sync(() => {
-      const file = row.state === 'unchanged' && previous.get(path)?.size === row.size ? previous.get(path) :
-        row.state === 'read' ? { path, size: row.size, bytes: Buffer.from(row.bytes), version: row.version, missing: false } :
-        { path, size: Math.min(row.size ?? 0, 0xffffffff), missing: row.state === 'missing' };
-      files.push(file);
-      if (retain && file.bytes && held + file.size <= cacheLimit) {
-        next.set(path, file);
-        held += file.size;
-      }
-    }));
+  const previous = retain && held?.root === root ? held : undefined;
+  const files = [], versions = new Map();
+  const add = file => {
+    files.push(file);
+    if (file.version) versions.set(file.path, { path: file.path, size: file.size, version: file.version, missing: false });
+  };
+  const wanted = [];
+  for (const path of paths) {
+    const file = previous?.host === host && previous.versions.get(path);
+    if (file) add(file);
+    else wanted.push(path);
+  }
+  const left = () => host.left?.() ?? { reads: Infinity, bytes: Infinity };
+  // Every question checks every file, so asking again would not complete these either.
+  const tooMany = wanted.length / batchFiles > left().reads - reserve.reads;
+  const load = Effect.gen(function* () {
+    for (let at = 0; !tooMany && at < wanted.length && left().reads > reserve.reads && left().bytes > reserve.bytes; at += batchFiles) {
+      const batch = wanted.slice(at, at + batchFiles).map(path => ({ path, stamp: previous?.versions.get(path)?.version }));
+      yield* hostSourceBatches(host, batch, (path, row) => Effect.sync(() => {
+        // T3 had no bytes left for this file. It stays pending.
+        if (row.state === 'oversized' && row.reason === 'budget') return;
+        const known = previous?.versions.get(path);
+        add(row.state === 'unchanged' && known?.size === row.size ? known :
+          row.state === 'read' ? { path, size: row.size, bytes: Buffer.from(row.bytes), version: row.version, missing: false } :
+          { path, size: Math.min(row.size ?? 0, 0xffffffff), missing: row.state === 'missing' });
+      }));
+    }
+  });
   if (budget === undefined) yield* load;
   else if (budget > 0) yield* Effect.timeoutOption(load, budget);
-  if (retain) {
-    cachedRoot = root;
-    cached = next;
-  }
-  return { files, pending: paths.length - files.length };
+  return { files, pending: paths.length - files.length, tooMany, held: { root, host, versions } };
 });
