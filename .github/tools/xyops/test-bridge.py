@@ -13,6 +13,9 @@ from pathlib import Path
 spec = importlib.util.spec_from_file_location("bridge", Path(__file__).with_name("bridge.py"))
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
+spec = importlib.util.spec_from_file_location("ci_admit", Path(__file__).with_name("ci-admit.py"))
+ci_admit = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ci_admit)
 
 
 TRACEDECAY = "ScriptedAlchemy/tracedecay"
@@ -758,6 +761,24 @@ class JobScriptTests(unittest.TestCase):
         result = self.pressure(cpu=("3.10", "4.20"))
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
+
+    def admit(self, reading, **options):
+        for name in ("cpu", "io"):
+            (self.folder / name).write_text(f"some avg10={reading} avg60=99.00 avg300=99.00 total=1\n")
+        return ci_admit.admit(self.folder / "turn", self.folder, **options)
+
+    def test_jobs_start_one_after_the_other(self):
+        self.assertLess(self.admit("3.00", settle=2), 1)
+        self.assertGreater(self.admit("3.00", settle=0), 1)
+
+    def test_a_job_waits_for_room_but_not_forever(self):
+        self.assertGreaterEqual(self.admit("45.00", patience=0.3), 0.3)
+
+    def test_a_job_starts_as_soon_as_there_is_room(self):
+        readings = iter([45.0, 45.0, 3.0])
+        with patch.object(ci_admit, "pressure", lambda _: next(readings)):
+            self.assertLess(ci_admit.admit(self.folder / "turn", self.folder, settle=0), 10)
+        self.assertIsNone(next(readings, None))
 
 
 if __name__ == "__main__":
