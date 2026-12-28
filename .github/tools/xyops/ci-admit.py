@@ -19,12 +19,9 @@ PATIENCE = 900  # Seconds. The wait counts toward the time limit of the job. An 
 
 
 def pressure(folder):
-    """Return the share of time in which work waited for the disk, or half of it for CPU.
-
-    Work often waits a moment for a CPU when all of them are busy, which is what we want.
-    """
-    cpu, io = (float((folder / name).read_text().split("avg10=", 1)[1].split()[0]) for name in ("cpu", "io"))
-    return max(cpu / 2, io)
+    """Return the larger share of time in which work waited for CPU or disk."""
+    readings = [(folder / name).read_text().split("avg10=", 1)[1].split()[0] for name in ("cpu", "io")]
+    return max(map(float, readings))
 
 
 def expire(*_):
