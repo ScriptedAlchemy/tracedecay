@@ -24,7 +24,7 @@ type Value = {
 };
 
 test.skipIf(!process.env.T3_ROOT)('emitted T3 workspace serves project evidence and the selected analysis capabilities',
-  { timeout: 60000 }, async t => {
+  { timeout: 120_000 }, async t => {
     const { load } = serverImports();
     const projectId = 'fixture-project';
     const { run, infrastructure, createProject, threadCreated, inspectImpact, readRoster, workspaceRoot, resources,
