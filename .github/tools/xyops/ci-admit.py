@@ -43,6 +43,23 @@ def expire(*_):
     raise TimeoutError
 
 
+def report_progress(expected, job):
+    """Print the share of the job's usual duration that has passed, as xyOps expects it, until the job ends."""
+    if os.fork():
+        return
+    try:
+        began, shown = time.monotonic(), 0
+        while True:
+            os.kill(job, 0)  # Raises once the job is gone. Its output must not stay open after that.
+            percent = min(95, int(100 * (time.monotonic() - began) / expected))
+            if percent > shown:
+                print(f"{percent}%", flush=True)
+                shown = percent
+            time.sleep(1)
+    finally:
+        os._exit(0)
+
+
 def admit(lock_path, folder=Path("/proc/pressure"), *, patience=PATIENCE, settle=None):
     began = time.monotonic()
     previous = signal.signal(signal.SIGALRM, expire)
@@ -67,6 +84,8 @@ def admit(lock_path, folder=Path("/proc/pressure"), *, patience=PATIENCE, settle
 
 if __name__ == "__main__":
     try:
+        if (expected := int(os.environ.get("data_expected") or 0)) > 0:  # From bridge.py.
+            report_progress(expected, os.getppid())
         waited = admit(f"/run/lock/ci-admit-turn-{os.getuid()}.lock",
                        patience=int(sys.argv[1]) if len(sys.argv) > 1 else PATIENCE)
         print(f"Waited {waited:.0f} s for ubuntu-main to have room", flush=True)
