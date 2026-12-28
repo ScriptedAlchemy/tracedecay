@@ -136,7 +136,7 @@ if (!process.env.TD_INSTALLED_PHASE) {
   });
 }
 
-test.skipIf(options.skip)('host writes reject malformed feedback, receipts and facts', { timeout: options.timeout }, async t => {
+testInstalled('host writes reject malformed feedback, receipts and facts', options, async t => {
   const host = await setupContext(t, undefined, { phase: 0 });
   await host.run(Effect.gen(function* () {
     const collections = [decisionFeedbackStorage, decisionReviewReceiptStorage, factsStorage];
