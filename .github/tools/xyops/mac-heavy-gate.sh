@@ -6,9 +6,13 @@ ci="$HOME/ci-heavy"
 . "$ci/heavy.sh"
 
 if [[ ${1:-} != --reserved ]]; then
+  # Take turns with GitHub's iOS job. It cannot start while queued xyOps jobs keep the lock.
+  waited=$SECONDS
+  while [[ $(last) != ios ]] && ios_waits && (( SECONDS - waited < LONGEST_WAIT )); do sleep 2; done
   exec /usr/bin/lockf -k -t "$LONGEST_WAIT" "$HEAVY/xyops.lock" /bin/bash "$0" --reserved "$@"
 fi
 shift
+echo xyops > "$HEAVY/last"
 
 # Wait for the TraceDecay listener itself to go away so it cannot admit more work.
 td_listening() {
