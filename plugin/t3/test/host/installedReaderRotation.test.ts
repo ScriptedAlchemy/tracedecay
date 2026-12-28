@@ -305,8 +305,8 @@ test.skipIf(!store || !process.env.T3_ROOT)('installed checkout batches preserve
 
   const input = { operation: 'symbols', filePath: definitionPath };
   const pair = Effect.fnUntraced(function* (bytes: Buffer) {
-    const actual: ProjectCodeAnswer = yield* query(input);
-    const expected: ProjectCodeAnswer = yield* Effect.promise(() => standalone.query(null, { projectCode: input }));
+    const actual = (yield* query(input)) as ProjectCodeAnswer;
+    const expected = (yield* Effect.promise(() => standalone.query(null, { projectCode: input }))) as ProjectCodeAnswer;
     assert.deepEqual(actual.coverage, expected.coverage);
     assert.deepEqual(actual.sourceDigests, expected.sourceDigests);
     assert.deepEqual(actual.nodes.map(({ name, path }) => ({ name, path })),
@@ -331,10 +331,10 @@ test.skipIf(!store || !process.env.T3_ROOT)('installed checkout batches preserve
     assert.ok(batches.length <= 12);
 
     yield* Effect.promise(() => writeFile(join(workspaceRoot, definitionPath), edited));
-    hold = yield* Deferred.make();
-    crossed = yield* Deferred.make();
+    hold = yield* Deferred.make<void>();
+    const validating = crossed = yield* Deferred.make<void>();
     const pending = yield* Effect.forkChild(query(input));
-    yield* Deferred.await(crossed);
+    yield* Deferred.await(validating);
     yield* Fiber.interrupt(pending);
     hold = undefined;
     crossed = undefined;
@@ -342,9 +342,9 @@ test.skipIf(!store || !process.env.T3_ROOT)('installed checkout batches preserve
     assert.equal((yield* indexes()).length, 1, 'Cancellation during validation cannot promote a generation');
 
     const release = hold = yield* Deferred.make<void>();
-    crossed = yield* Deferred.make();
+    const verifying = crossed = yield* Deferred.make<void>();
     const revoked = yield* Effect.forkChild(Effect.result(query(input)));
-    yield* Deferred.await(crossed);
+    yield* Deferred.await(verifying);
     const metadata = join(workspaceRoot, '.git'), withheld = join(scratch, 'withheld-git');
     yield* Effect.promise(() => rename(metadata, withheld));
     const withheldReply = yield* Effect.gen(function* () {

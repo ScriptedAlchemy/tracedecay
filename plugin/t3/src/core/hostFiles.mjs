@@ -89,6 +89,7 @@ export const hostNames = Effect.fn('TraceDecay.hostNames')(function* (host) {
 }, Effect.timeoutOrElse({ duration: patienceMs, orElse: () => Effect.fail(slow()) }));
 
 /** The byte reader for one authorized invocation. */
+/** @type {Context.Reference<undefined | { root: string, read: (query: any) => Effect.Effect<any, Error> }>} */
 export const HostSources = Context.Reference('TraceDecay.HostSources', { defaultValue: () => undefined });
 export const hostReadRefused = () => Object.assign(new Error('T3 refused the checkout read'), { code: 'EACCES', hostRead: true });
 
@@ -101,6 +102,7 @@ export function hostReader(write) {
       if (waiting?.id === id) waiting.receive(read);
     },
     end: () => { ended = true; waiting?.end(); },
+    /** @type {(id: number, root: string, use: Effect.Effect<any, any>) => Effect.Effect<any, any>} */
     during: (id, root, use) => Effect.scoped(Effect.gen(function* () {
       const scope = yield* Effect.scope, turn = Semaphore.makeUnsafe(1);
       let reads = 1024;

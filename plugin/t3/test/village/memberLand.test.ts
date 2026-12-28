@@ -26,7 +26,7 @@ const quick: Clock.Clock = { monotonicTimeNanosUnsafe: monotonic, monotonicTimeN
 /** One T3 process over saved records. The land registry is loaded afresh, as a restart does. */
 async function start(t: TestContext, store: ReturnType<typeof empty>) {
   const { keepLand, readLand } = await import(new URL('../../src/land.ts?process=' + ++processes, import.meta.url).href) as typeof import('../../src/land.ts');
-  const storage: typeof FeatureProjectStorage.Service = { read: () => Effect.die('Unexpected land read'), list: (_, { prefix } = {}) => Effect.sync(() => ({ revision: store.revision, complete: true,
+  const storage: typeof FeatureProjectStorage.Service = { read: () => Effect.die('Unexpected land read'), scan: () => Effect.die('Unexpected land scan'), list: (_, { prefix } = {}) => Effect.sync(() => ({ revision: store.revision, complete: true,
     records: [...store.rows].filter(([key]) => key.startsWith(prefix ?? '')).sort().map(([key, value]) => ({ key, schemaVersion: 1, value: copy(value) })) })) };
   const writer: typeof FeatureProjectStorageWriter.Service = { commit: (_, { changes }) => Effect.sync(() => {
     for (const change of changes) {

@@ -113,7 +113,8 @@ test('hosted recovery uses a checkpointed answer and rejects publication on stal
 test('an unavailable host is distinguishable from a duplicate or potentially sent request', async () => {
   const h = hostedTask();
   const { withDispatchAdmission: _, ...unsupported } = h.adapter();
-  assert.deepEqual(await h.run(unsupported), { state: 'unavailable' });
+  // Exercise the runtime refusal for a host missing the admission capability.
+  assert.deepEqual(await h.run(unsupported as Service), { state: 'unavailable' });
   const duplicate = hostedTask({ reserved: true });
   assert.deepEqual(await duplicate.run(duplicate.adapter()), { state: 'uncertain' });
   assert.equal(duplicate.sends(), 0);

@@ -301,8 +301,9 @@ test('a hosted batch exposes exact bytes only after a valid terminal frame and r
   await Effect.runPromise(reader.during(1, root, Effect.gen(function* () {
     assert.ok(yield* HostSources);
     const result = yield* readSources(root, [{ path: 'file.ts' }], { raw: true });
-    const file = result.get('file.ts')?.success;
-    assert.ok(file);
+    const observed = result.get('file.ts');
+    assert.equal(observed?._tag, 'Success');
+    const file = observed.success;
     assert.deepEqual(file.source, bytes);
     assert.equal(file.sha, digest(bytes));
     mode = 'validate';

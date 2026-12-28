@@ -79,6 +79,11 @@ export const sourceHost = Effect.fnUntraced(function* (root) {
 });
 
 /** Split at the path and JSON frame limits. Only retry files the host explicitly deferred for space. */
+/**
+ * @type {(host: NonNullable<typeof HostSources.Service>, files: readonly { path: string, stamp?: string }[],
+ * use: (path: string, result: any) => Effect.Effect<void>,
+ * options?: { validateOnly?: boolean, maxBytes?: number }) => Effect.Effect<void, Error>}
+ */
 export const hostSourceBatches = Effect.fnUntraced(function* (host, files, use, { validateOnly = false, maxBytes = maxSourceBytes } = {}) {
   const limit = Math.max(0, Math.min(maxBytes, maxSourceBytes));
   let group = [], frameBytes = 0;
@@ -112,6 +117,10 @@ export const hostSourceBatches = Effect.fnUntraced(function* (host, files, use, 
   yield* flush();
 });
 
+/**
+ * @type {(root: string, requests: readonly { path: string, budget?: number, cached?: any }[],
+ * options?: { raw?: boolean, batchBytes?: number }) => Effect.Effect<Map<string, Result.Result<any, Error>>, Error>}
+ */
 export const readSources = Effect.fnUntraced(function* (root, requests, { raw = false, batchBytes = maxSourceBytes } = {}) {
   const host = yield* sourceHost(root);
   const files = new Map();
@@ -150,11 +159,13 @@ export const readSources = Effect.fnUntraced(function* (root, requests, { raw = 
   return files;
 });
 
+/** @type {(root: string, path: string, options?: { budget?: number, cached?: any, raw?: boolean }) => Effect.Effect<any, Error>} */
 export const readSource = Effect.fnUntraced(function* (root, path, { budget, cached, raw = false } = {}) {
   const files = yield* readSources(root, [{ path, budget, cached }], { raw, batchBytes: budget });
   return yield* Effect.fromResult(files.get(path));
 });
 
+/** @type {(root: string, files: readonly { path: string, stamp?: string, missing?: boolean }[]) => Effect.Effect<boolean, Error>} */
 export const checkSources = Effect.fnUntraced(function* (root, files) {
   const host = yield* sourceHost(root);
   if (!host) {
