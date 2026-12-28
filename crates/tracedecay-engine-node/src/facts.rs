@@ -16,9 +16,10 @@ use tracedecay_domain::{
 };
 
 use crate::capture::{PreparedFile, Roster};
+use crate::declarations::Anchor;
 use crate::generation::NotRead;
 use crate::selector::GenerationIndex;
-use crate::{Control, native_error, production_error};
+use crate::{Control, blood, native_error, production_error};
 
 #[napi(object, object_from_js = false)]
 pub struct Language {
@@ -272,26 +273,29 @@ pub(crate) fn imports<'a>(
     }))
 }
 
-const MAX_TRANSFER_BYTES: usize = 8 * 1024 * 1024;
+#[repr(C)]
+#[derive(Default)]
+struct FactInput {
+    text: usize,
+    symbols: usize,
+    references: usize,
+    imports: usize,
+    admitted: bool,
+}
 
-/// Files whose rows fit the transfer together. The smallest go first, so an
-/// oversized file can only leave out itself and others at least as large.
-fn fitting(costs: &[Option<usize>], mut budget: usize) -> Vec<bool> {
-    let mut order = costs
-        .iter()
-        .enumerate()
-        .filter_map(|(file, cost)| cost.map(|cost| (cost, file)))
-        .collect::<Vec<_>>();
-    order.sort_unstable();
-    let mut fits = vec![false; costs.len()];
-    for (cost, file) in order {
-        let Some(rest) = budget.checked_sub(cost) else {
-            break;
-        };
-        budget = rest;
-        fits[file] = true;
-    }
-    fits
+unsafe extern "C" {
+    fn td_plan_facts(
+        files: *const FactInput,
+        count: usize,
+        pairs: *const u64,
+        edges: usize,
+        anchors: *const Anchor,
+        symbols: usize,
+        fits: *mut u8,
+        len: usize,
+        context: u64,
+        check: u64,
+    ) -> bool;
 }
 
 // Admit or leave out each file as a unit. Truncating its census would silently
@@ -309,44 +313,28 @@ pub(crate) fn read(
     for (file, row) in snapshot.iter().enumerate() {
         control.checkpoint()?;
         paths.insert(row.logical_path.as_str(), file);
-        costs.push(
-            index
-                .admitted_file(file)
-                .then(|| 128 + row.logical_path.len()),
-        );
+        costs.push(FactInput {
+            text: row.logical_path.len(),
+            admitted: index.admitted_file(file),
+            ..FactInput::default()
+        });
     }
-    let mut charge = |file: usize, size: usize| {
-        if let Some(cost) = &mut costs[file] {
-            *cost += size;
-        }
-    };
     for (ordinal, row) in sealed.symbols().symbols.iter().enumerate() {
         control.checkpoint()?;
         let file = index
             .file_of(ordinal)
             .ok_or_else(|| native_error("missing sealed symbol span"))?;
-        charge(
-            file,
-            256 + snapshot[file].logical_path.len()
-                + row.simple_name.len()
-                + row.qualified_name.len()
-                + row.signature.as_ref().map_or(0, String::len),
-        );
+        costs[file].symbols += 1;
+        costs[file].text += snapshot[file].logical_path.len()
+            + row.simple_name.len()
+            + row.qualified_name.len()
+            + row.signature.as_ref().map_or(0, String::len);
     }
-    let mut edges = Vec::with_capacity(sealed.edges().len());
-    for (edge, from, to) in index.relations() {
-        control.checkpoint()?;
-        if let (Some(source), Some(target)) = (index.file_of(from), index.file_of(to)) {
-            charge(source, 256);
-            edges.push((edge, source, target));
-        }
-    }
-    let mut references = Vec::new();
     for row in index.unbound(control) {
         let (row, source) = row?;
         if let Some(file) = source.and_then(|id| index.file_of(id)) {
-            charge(file, 160 + row.reference_name.len());
-            references.push((row, file));
+            costs[file].references += 1;
+            costs[file].text += row.reference_name.len();
         }
     }
     let mut bindings = Vec::new();
@@ -357,26 +345,45 @@ pub(crate) fn read(
         let file = *paths
             .get(row.logical_path.as_str())
             .ok_or_else(|| native_error("sealed import names a missing file"))?;
-        charge(
-            file,
-            192 + row.logical_path.len()
-                + row.module_specifier.len()
-                + import.target_path.map_or(0, str::len)
-                + import
-                    .target_symbol
-                    .as_ref()
-                    .map_or(0, |id| id.as_str().len())
-                + row.imported_name.as_ref().map_or(0, String::len),
-        );
+        costs[file].imports += 1;
+        costs[file].text += row.logical_path.len()
+            + row.module_specifier.len()
+            + import.target_path.map_or(0, str::len)
+            + import
+                .target_symbol
+                .as_ref()
+                .map_or(0, |id| id.as_str().len())
+            + row.imported_name.as_ref().map_or(0, String::len);
         bindings.push((import, file));
     }
 
-    let fits = fitting(&costs, MAX_TRANSFER_BYTES);
+    let (pairs, _, anchors) = index.graph_inputs();
+    let mut flags = vec![0u8; costs.len()];
+    // SAFETY: Blood borrows the immutable generation and fills one byte per file.
+    let valid = blood::checked(unsafe {
+        td_plan_facts(
+            costs.as_ptr(),
+            costs.len(),
+            pairs.as_ptr(),
+            pairs.len(),
+            anchors.as_ptr(),
+            anchors.len(),
+            flags.as_mut_ptr(),
+            flags.len(),
+            control as *const Control as u64,
+            blood::check_control as *const () as u64,
+        )
+    })?;
+    control.checkpoint()?;
+    if !valid {
+        return Err(native_error("invalid generation fact plan"));
+    }
+    let fits = |file: usize| flags[file] == 1;
     let mut facts = Facts::default();
     for (file, row) in snapshot.iter().enumerate() {
-        if fits[file] {
+        if fits(file) {
             facts.files.push(self::file(row)?);
-        } else if costs[file].is_some() {
+        } else if costs[file].admitted {
             facts.not_read.push(NotRead {
                 path: row.logical_path.clone(),
                 reason: "its facts did not fit the 8 MiB transfer budget".to_owned(),
@@ -385,7 +392,7 @@ pub(crate) fn read(
     }
     for (ordinal, row) in sealed.symbols().symbols.iter().enumerate() {
         control.checkpoint()?;
-        if !index.file_of(ordinal).is_some_and(|file| fits[file]) {
+        if !index.file_of(ordinal).is_some_and(fits) {
             continue;
         }
         let (path, span) = index
@@ -395,22 +402,22 @@ pub(crate) fn read(
         entry.potential_test = index.tests.potential(ordinal);
         facts.symbols.push(entry);
     }
-    for (edge, source, target) in edges {
+    for (edge, source, target) in index.relations() {
         control.checkpoint()?;
         // A relation needs both of its declarations in the same read.
-        if fits[source] && fits[target] {
+        if index.file_of(source).is_some_and(fits) && index.file_of(target).is_some_and(fits) {
             facts.relations.push(relation(edge)?);
         }
     }
-    for (row, file) in references {
-        control.checkpoint()?;
-        if fits[file] {
+    for row in index.unbound(control) {
+        let (row, source) = row?;
+        if source.and_then(|id| index.file_of(id)).is_some_and(fits) {
             facts.unresolved.push(reference(row));
         }
     }
     for (import, file) in bindings {
         control.checkpoint()?;
-        if !fits[file] {
+        if !fits(file) {
             continue;
         }
         let row = import.row;

@@ -1,0 +1,90 @@
+namespace engine
+
+// Variable-width strings are measured by the provider in UTF-8 bytes.
+// Fixed row charges and the whole-file transfer policy live here.
+@repr(C) @derive(Copy)
+pub struct FactInput {
+    text: u64
+    symbols: u64
+    references: u64
+    imports: u64
+    admitted: bool
+}
+
+@derive(Copy)
+priv struct FileCost {
+    bytes: u64
+    file: u64
+}
+
+// Smaller files go first. Canonical file order breaks ties. A rejected
+// file must never contribute half a symbol census to name resolution.
+priv fn fit_files(costs: [u64], budget: u64, mut fits: [u8])
+requires costs.len() == fits.len()
+{
+    let order = Vec.new<FileCost>()
+    for i in 0..costs.len() {
+        fits[i] = 0
+        if costs[i] > 0 { order.push(FileCost { bytes: costs[i], file: i }) }
+    }
+    order.sort_by { a, b =>
+        if a.bytes != b.bytes { a.bytes.cmp(b.bytes) } else { a.file.cmp(b.file) }
+    }
+    let left = budget
+    for row in order {
+        if row.bytes > left { break }
+        left -= row.bytes
+        fits[row.file] = 1
+    }
+}
+
+priv fn plan_facts(files: [FactInput], pairs: [u64], anchors: [Anchor], mut fits: [u8],
+                   check: () -> u32) -> bool {
+    if files.len() != fits.len() { return false }
+    let costs = Vec.filled(files.len(), 0u64)
+    for i in 0..files.len() {
+        let row = files[i]
+        if !row.admitted { continue }
+        costs[i] = 128 + row.text + 256 * row.symbols + 160 * row.references + 192 * row.imports
+    }
+    for i in 0..pairs.len() {
+        if i % 1024 == 0 && check() == 0 { return false }
+        let source = pairs[i] & 0xffffffffu64
+        let target = pairs[i] >> 32
+        if source == 0 || target == 0 { continue }
+        if source > anchors.len() || target > anchors.len() { return false }
+        let slot = anchors[source - 1].file_slot.to_u64()
+        if slot == 0 || anchors[target - 1].file_slot == 0 { continue }
+        if slot > costs.len() { return false }
+        if costs[slot - 1] != 0 { costs[slot - 1] += 256 }
+    }
+    fit_files(costs, 8 * 1024 * 1024, mut fits)
+    true
+}
+
+@export("td_plan_facts")
+pub fn fact_transfer(files: [FactInput], pairs: [u64], anchors: [Anchor], mut fits: [u8],
+                     context: u64, check: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { Graph } {
+            plan_facts(files, pairs, anchors, mut fits, { => Graph.check(check, context) })
+        }
+    }
+}
+
+test "each admitted file fits after every cheaper file and earlier tie" {
+    for code in 0..64 {
+        let costs = [code % 4, (code / 4) % 4, code / 16]
+        for budget in 0..10 {
+            let fits = [9u8; 3]
+            fit_files(costs, budget, mut fits)
+            for i in 0..3 {
+                let through = costs[i]
+                for j in 0..3 {
+                    if costs[j] < costs[i] || (costs[j] == costs[i] && j < i) { through += costs[j] }
+                }
+                assert (fits[i] == 1) == (costs[i] != 0 && through <= budget)
+            }
+        }
+    }
+}

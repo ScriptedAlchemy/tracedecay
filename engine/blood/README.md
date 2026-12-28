@@ -77,6 +77,10 @@ lends no confirmed roots to route selection.
 - [Index planning](index.blood) uses canonical scope and file comparisons to
   decide which files need extraction. The Rust index provider captures and
   seals snapshots, resolves references and stores parsed documents.
+- [Fact transfer](facts.blood) charges fixed row costs, derives relation counts
+  from the retained graph and admits complete files in increasing byte order.
+  Canonical file order breaks ties. Rust measures provider strings and emits
+  only relations whose endpoints both survived admission.
 - [Query dispatch](query.blood) validates bounded selectors and filters, checks
   generation availability, resolves path endpoints in order and selects the
   traversal view. Ambiguous or missing endpoints stop the search. A withheld
@@ -130,6 +134,11 @@ traversal and every hop of each reconstructed route.
 Separate examples exercise interruption, truncation and early termination.
 The declaration property compares the ordered prefix and total against
 a line-by-line scan on generated cases. This is sampled evidence.
+
+The fact transfer test enumerates three file costs from zero through three
+and budgets from zero through nine. It checks each admission against the sum
+of all cheaper files and earlier ties. Addon tests exercise the full transfer
+limit with 15,000 declarations and check omission reports and endpoint closure.
 
 The roster model explores 85 sequences of up to three attempts against two
 slots and a two-byte budget. It checks capacity, readable counts and byte
