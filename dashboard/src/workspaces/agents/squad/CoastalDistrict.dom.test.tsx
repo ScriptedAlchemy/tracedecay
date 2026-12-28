@@ -6,6 +6,7 @@ import { Group, type WebGLRenderer } from 'three';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { SquadView } from './SquadView.tsx';
 import {
+  FileAccessError,
   SourceVerificationError, type Actor, type GraphQuery, type MapQuery, type ProjectWork, type PullRequest, type RepositoryEntry,
   type RepositoryGraph, type RepositorySurvey, type Squad, type VerifiedSource,
 } from './model.ts';
@@ -1736,6 +1737,42 @@ it('retries the exact street after a failed census without leaving the current f
   fireEvent.click(within(walk).getByRole('button', { name: 'Retry directory' }));
   await within(walk).findByRole('option', { name: 'garden/rose.ts' });
   expect(readMap.mock.calls.filter(([query]) => query.directory === 'garden')).toHaveLength(2);
+});
+
+it('names missing file access and advises a repair only for a checkout that could not be read', async () => {
+  let failure = new Error('Repository map unavailable');
+  const readMap = async () => { throw failure; };
+  render(squad({ startOnFoot: true, readMap, findWorktree: vi.fn() }));
+  const walk = within(await standingWalk());
+  await walk.findByText(/could not read this checkout.*git worktree repair/);
+  expect(walk.queryByText(/file access/)).toBeNull();
+  failure = new FileAccessError('Repository map unavailable');
+  fireEvent.click(walk.getByRole('button', { name: 'Retry directory' }));
+  await walk.findByText(/does not allow this view to read project files/);
+  expect(walk.queryByText(/git worktree repair|core\.worktree/)).toBeNull();
+  expect(walk.getByRole('button', { name: 'Retry directory' })).toBeTruthy();
+});
+
+it('returns from a request to the walk or the map that the user left, even from a saved roster', async () => {
+  const owner = { environmentId: 'env', projectId: 'here', threadId: 'thread', requestId: 'one' };
+  const request: Squad['requests'][number] = { owner, implicated: null, kind: 'approval', reason: null, response: { type: 'live' } };
+  const model = { ...live, requests: [request] };
+  const readMap = async () => projectMap([entry('one.ts')]);
+  const rememberView = vi.fn();
+  const left = render(squad({ startOnFoot: true, readMap, rememberView }, model));
+  const walk = await standingWalk();
+  expect(rememberView).toHaveBeenLastCalledWith(true);
+  fireEvent.click(within(walk).getByRole('button', { name: 'Map overview' }));
+  expect(rememberView).toHaveBeenLastCalledWith(false);
+  left.unmount();
+  for (const returnOnFoot of [true, false]) for (const stale of [false, true]) {
+    const back = render(<SquadView model={{ ...model, coverage: { ...live.coverage, stale } }} selectedId={null} onSelect={vi.fn()}
+      returnToRequest={owner} projectWork={{ startOnFoot: true, readMap, returnOnFoot, rememberView }} />);
+    expect(screen.getByRole('region', { name: 'Attention' })).toBeTruthy();
+    if (returnOnFoot) await standingWalk();
+    expect(rememberView).toHaveBeenLastCalledWith(returnOnFoot);
+    back.unmount();
+  }
 });
 
 // A checkout with real lots: a folder with a subfolder, and a chain that holds no files on the way.

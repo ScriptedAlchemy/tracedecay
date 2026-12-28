@@ -155,7 +155,7 @@ export const Checkpoint = Schema.Struct({
 export const identity = {
   pluginId: 'tracedecay/workspace',
   // Release Please writes the product version here. Nobody edits it by hand.
-  releaseId: 'tracedecay-v1.0.0-beta.154', // x-release-please-version
+  releaseId: 'tracedecay-v1.0.0-beta.155', // x-release-please-version
   hostApiVersion: '1',
 } as const;
 
@@ -217,8 +217,11 @@ export const readSquad = defineFeatureOperation({
   error: FeatureProjectStorageError,
 });
 
+/** T3 left its file reads out of this invocation, as it does for a connection without file access. */
+export const FileAccessRefusal = Schema.Struct({ state: Schema.Literal('forbidden') });
 const survey = {
-  version: '1', access: 'read', input: surveyInput, output: Survey, error: Schema.Union([FeatureProjectStorageError, QueryFailure]),
+  version: '1', access: 'read', input: surveyInput, output: Survey,
+  error: Schema.Union([FeatureProjectStorageError, QueryFailure, FileAccessRefusal]),
 } as const;
 const projectRepositoryId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}\.[a-f0-9]{64}$/));
 /** A checkout inside the project: a repository T3 lists, then submodules that it or the project's own checkout records. */

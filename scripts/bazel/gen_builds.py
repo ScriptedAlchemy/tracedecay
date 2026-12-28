@@ -1431,7 +1431,14 @@ def main():
 
     outputs = {}
     for p in meta["packages"]:
-        outputs[Path(p["manifest_path"]).parent / "BUILD.bazel"] = render_build(p)
+        manifest_path = Path(p["manifest_path"])
+        rendered = render_build(p)
+        manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest["package"].get("version") == {"workspace": True}:
+            # Release Please bumps the workspace version and every marked line.
+            version = f'    version = "{p["version"]}",'
+            rendered = rendered.replace(version, version + "  # x-release-please-version")
+        outputs[manifest_path.parent / "BUILD.bazel"] = rendered
 
     def package_rules(pkg_dir, exports):
         """Generated rules for the out-of-package sources under pkg_dir,

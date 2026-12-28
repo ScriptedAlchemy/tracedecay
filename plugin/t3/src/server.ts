@@ -46,7 +46,7 @@ import { projectSummaries, projectSummaryStorage } from './lcm/projectSummaries.
 import { peerActivity, threadActivity } from './peerActivity.ts';
 import { listMembers } from './projectMembers.ts';
 import { MappedPage, MemberIdentity, type surveyInput } from './core/survey.ts';
-import { Checkpoint, ThreadSummary, rowFormat, generationModels, identity, openIssues, openPullRequests, readSquad, projectRepositories, projectWorktrees, projectMembers, projectLand, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
+import { Checkpoint, ThreadSummary, rowFormat, generationModels, identity, openIssues, openPullRequests, readSquad, projectRepositories, projectWorktrees, projectMembers, projectLand, projectSurvey, threadSurvey, Survey, FileAccessRefusal, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
 import { heldAfter, rememberAnswer, rosterDifference } from './heldRosters.ts';
 import { askRoster, demandFor, nowMs, projectKey, settleWants, untilAsked } from './rosterDemand.ts';
 import {
@@ -984,9 +984,11 @@ const readSurvey = Effect.fn(function* (value: unknown) {
 });
 const mapFailure = (error: unknown) =>
   isQueryFailure(error) || (isStorageError(error) && error.reason === 'incompatible') ? error : unavailableMap();
+const refuseFiles = Effect.fail<typeof FileAccessRefusal.Type>({ state: 'forbidden' });
 const projectMap = implementFeatureOperation(projectSurvey, Effect.fn('TraceDecay.projectMap')(function* ({ repository, submodule, worktree, ...input }) {
   const invocation = yield* FeatureServiceInvocation;
   if (invocation.scope.type !== 'project') return yield* unavailableMap();
+  if (!invocation.queryProjectRoot) return yield* refuseFiles;
   return yield* placedProject(invocation, memberOf({ repository, submodule, worktree }), input)
     .pipe(Effect.flatMap(readSurvey), Effect.filterOrFail(survey => (!repository && !submodule && !worktree) || !survey.source), Effect.mapError(mapFailure));
 }));
@@ -1012,7 +1014,7 @@ const landReader = implementFeatureOperation(projectLand, Effect.fn('TraceDecay.
 // returns. An unknown or withdrawn ID fails there. The plugin never receives or sends a path.
 const checkoutMap = implementFeatureOperation(threadSurvey, Effect.fn('TraceDecay.checkoutMap')(function* ({ repository, ...input }) {
   const { queryProjectWorker, scope } = yield* FeatureInvocation;
-  if (!queryProjectWorker) return yield* unavailableMap();
+  if (!queryProjectWorker) return yield* refuseFiles;
   // A thread names a repository by an ID of its own, which says nothing about the member of the project.
   return yield* readPlaced(scope, repository === undefined ? 'project' : undefined, { ...input, environmentId: scope.environmentId },
     input => queryProjectWorker('project', 'engine', input, repository),

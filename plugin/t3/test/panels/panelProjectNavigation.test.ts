@@ -574,6 +574,79 @@ test.skipIf(Boolean(skip))('another project’s agents are read in its own scope
     assert.equal(travel?.readRegionSquad, reader, 'A render does not restart the reads');
   }, 30000);
 
+test.skipIf(Boolean(skip))('the cited file’s button keeps focus while its source opens, so the host can return to it', async t => {
+    const { decisionResultKey } = await load();
+    const shown = Promise.withResolvers<object>();
+    const origins: (Element | null)[] = [];
+    let reads = 0, reread = Promise.withResolvers<void>();
+    const decision = { path: 'src/account.ts', revision: 7, note: 'Check totals', threadId: 'author',
+      digest: 'a'.repeat(64), worktree: 'b'.repeat(64) };
+    const panel = await mount(t, 'navigation.page', { scope: origin, resultKey: decisionResultKey(decision.path, decision.revision),
+      actions: { openSource() { origins.push(document.activeElement); return shown.promise; } } }, async () => {
+      if (reads++) await reread.promise;
+      return { ok: true, value: { state: 'ready', decisions: [decision] } };
+    });
+    const button = [...panel.container.querySelectorAll('button')].find(row => row.textContent === 'Open cited file');
+    assert.ok(button);
+    button.focus();
+    await panel.act(() => button.click());
+    // A browser moves focus to the page body when the focused control becomes disabled.
+    assert.equal(button.disabled, false);
+    assert.equal(button.getAttribute('aria-disabled'), 'true');
+    await panel.act(() => button.click());
+    await panel.act(async () => reread.resolve());
+    await panel.settle();
+    assert.equal(reads, 2, 'A second press while opening does nothing');
+    assert.equal(origins.length, 1);
+    assert.ok(origins[0] === button);
+    await panel.act(async () => shown.resolve({ status: 'completed' }));
+    assert.equal(button.getAttribute('aria-disabled'), 'false');
+  }, 30000);
+
+test.skipIf(Boolean(skip))('the project page returns from a request to the walk that the user left', async t => {
+    const { dom } = await load();
+    class Observer { observe() {} disconnect() {} }
+    const browser = { WebGL2RenderingContext: class {}, IntersectionObserver: Observer, ResizeObserver: Observer };
+    Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: true, ...browser });
+    Object.assign(dom.window, { matchMedia: () => Object.assign(new dom.window.EventTarget(), { matches: true }) });
+    t.onTestFinished(() => { for (const key of ['__TRACEDECAY_HAS_ENGINE__', ...Object.keys(browser)]) Reflect.deleteProperty(globalThis, key); });
+    const scope = { environmentId: 'env', projectId: 'alpha' };
+    const lead = { name: 'Lead', id: JSON.stringify(['thread', 'lead']), provider: 'codex', parentId: null,
+      link: 'root', status: 'waiting', startedAt: null, endedAt: null };
+    const read: Read = async ({ localId }) => localId !== 'squad' ? forbidden : { ok: true, value: {
+      revision: 1, state: 'ready', next: null, threads: [{ type: 'thread', threadId: 'lead', revision: '1', watermark: 1, gaps: [],
+        actors: [lead], operations: [], requests: [{ owner: { ...scope, threadId: 'lead', requestId: 'review' }, kind: 'command',
+          reason: 'Check', implicated: { actorId: lead.id, precision: 'exact' }, response: { type: 'live' } }] }],
+    } };
+    const focus = Promise.withResolvers<WorkspaceActionResult>();
+    const visit = () => mount(t, 'navigation.page', { scope, projectNavigation: destinations().navigation,
+      actions: { openRuntimeRequest: () => focus.promise } }, read);
+    const press = (container: Element, label: string) => {
+      const found = [...container.querySelectorAll('button')].find(row => (row.getAttribute('aria-label') ?? row.textContent) === label);
+      assert.ok(found, label);
+      found.click();
+    };
+    // Without a renderer the village gives up soon after its first render. Only the map offers to start a walk.
+    const views: string[] = [];
+    const watch = new MutationObserver(records => {
+      for (const node of records.flatMap(record => [...record.addedNodes])) {
+        const town = node instanceof Element && (node.matches('.td-town') ? node : node.querySelector('.td-town'));
+        if (town) views.push(town.querySelector('button[aria-label="Walk Bramblewick"]') ? 'map' : 'walk');
+      }
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+    t.onTestFinished(() => watch.disconnect());
+    const first = await visit();
+    assert.deepEqual(views.splice(0), ['walk']);
+    await first.act(() => press(first.container, 'Requests'));
+    await first.act(() => press(first.container, 'Open request'));
+    await first.unmount();
+    await first.act(async () => focus.resolve({ status: 'completed' }));
+    const back = await visit();
+    assert.match(back.container.querySelector('[aria-label="Attention"]')?.textContent ?? '', /Open request/);
+    assert.deepEqual(views, ['walk']);
+  }, 30000);
+
 test.skipIf(Boolean(skip))('a selected decision can travel without forwarding its thread, result or source actions', async t => {
     const { decisionResultKey } = await load();
     const host = destinations();

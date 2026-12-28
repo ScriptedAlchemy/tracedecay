@@ -2,7 +2,7 @@ import type { Survey } from './schema.ts';
 
 type Unkept = NonNullable<typeof Survey.Type['unkept']>;
 type Answer = { readonly ok: true; readonly value: typeof Survey.Type } |
-  { readonly ok: false; readonly pluginError?: { readonly reason: string } | { readonly state: 'unavailable' } | undefined };
+  { readonly ok: false; readonly pluginError?: { readonly reason: string } | { readonly state: 'unavailable' | 'forbidden' } | undefined };
 const messages: Record<Unkept | 'refused', string> = {
   refused: 'A newer TraceDecay saved this map. Update TraceDecay to open its streets. The saved map is unchanged.',
   newer: 'A newer TraceDecay saves this project’s maps, so new places are not kept. Update TraceDecay. Saved places are unchanged.',

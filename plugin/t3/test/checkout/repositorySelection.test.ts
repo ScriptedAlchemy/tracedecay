@@ -181,6 +181,14 @@ test('a hosted map passes a safe worker failure through to the caller', async t 
   await assert.rejects(invoke('project-map', root), failure);
 });
 
+test('a map says so when T3 withholds file reads, and reads nothing else', async () => {
+  const invoke = await projectReads({ scope: project });
+  await assert.rejects(invoke('project-map', root), { state: 'forbidden' });
+  const { handle } = handler(await Effect.runPromise(featurePlugin.activate), 'checkout-map');
+  await assert.rejects(Effect.runPromise(handle(root).pipe(
+    Effect.provideService(FeatureInvocation, double<Invocation>({ scope }))) as Effect.Effect<unknown, unknown>), { state: 'forbidden' });
+});
+
 test('an opened project can survey a registered checkout and inspect its graph and places without a thread', async t => {
   const { temp, api, web, registered, readers, queryProjectWorker } = await repositories(t);
   const catalog = new Map([[token('api'), api], [token('web'), web]]);

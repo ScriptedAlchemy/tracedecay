@@ -72,19 +72,101 @@ mobile job. The launcher uses an empty environment and an isolated job home.
 The job script comes from T3 Code's main branch, independently of the
 commit selected for testing.
 
+`tdmac` runs the native-engine and packaged-T3 canary for the owner's pull
+requests that change the paths in `td-remote-t3-bazel.yml`. Use the same MacBook
+target, fields and Shell Script with `set -- tdmac`. Set
+the job limit to one with the shared capacity key `macbookproheavy`, queue
+depth 50, six hours of queue wait, and three hours of execution time. Keep
+the GitHub release and publication paths available for their artifacts.
+
+`t3ios` runs T3 Code's iOS simulator interactions from that repository's
+`xyops-ios.sh`. Configure it like `tdmac`, with `set -- t3ios` and the same
+capacity key. It takes the same heavy slot, so only one of the two runs at a time.
+It runs for the owner's pull requests that have the `t3-ios-ready` label and change
+the paths in `native-federation-build.yml`. That workflow's iOS gate sets the label
+when someone adds `run-ci` and removes it when it ends. Linux overflow never sets it.
+
+While GitHub still uses the Mac, install [mac-heavy-gate.sh](mac-heavy-gate.sh)
+in the worker's `~/ci-heavy`. The gate holds `xyops.lock` with macOS `lockf`.
+In the existing `heavy.sh`, make `td_yields` true while that lock is held
+and require the lock to be free in both `ios_gate` checks before a GitHub
+iOS job starts. The TraceDecay listener must yield by signaling the exact
+listener PID it started, after confirming no worker has accepted a job.
+Reload the drained TraceDecay listener before creating `xyops-heavy-ready`
+in the same directory. A heavy xyOps run refuses to start without that file.
+
 ## Provision a TraceDecay PR check
 
 Create a manually triggered Shell Script event in the General category. Use
 `pr-event.sh` as its source with `MODE=<check>` set immediately after the
 shebang. Declare the `ref` and `merge` text fields with defaults `master` and
-an empty string. Target the `linux` group with `fewest_jobs`. The script
-requires the `ubuntu-main` hostname. Keep log annotation off. The terrain check attaches
+an empty string. Target the `linux` group. The script requires the
+`ubuntu-main` hostname. Keep log annotation off. The terrain check attaches
 its captures and report to the job.
 
-Set a queue limit of 20 with a one-hour wait and a time limit for each event.
-Plugin validation, hermetic evaluation, Bramblewick terrain, and the Blender
-round trip use weight one. The Bazel compatibility build and installed SDK
-conformance use weight two and the shared capacity key `ubuntu-heavy`.
+## Schedule Linux jobs by load
+
+The conductor chooses an eligible server using `monitor:cpu_usage`. Keep
+the existing targets for each event. Only ubuntu-main runs Linux CI.
+Set Max Jobs on that server to 22 weighted slots. Give Linux CI events
+independent queues with Max Jobs 16, Max Queue 50 and six hours of queue
+wait, except for the 90-second queue wait on `t3forklinux`. That leaves room for a six-slot server suite even when 16 one-slot
+jobs from a single event are running. Keep each job's execution timeout. Leave the shared capacity key
+empty so a large build cannot block an unrelated job that fits.
+
+Create a Linux monitor plugin named `ci_headroom` using `/bin/sh`, text
+output and [ci-headroom.sh](ci-headroom.sh). Create a bytes monitor with
+the same ID and source `commands.ci_headroom`. Check that it reports a
+value before installing the target expressions. It measures how much
+more memory the worker can use before systemd starts throttling it.
+The worker has its own memory budget even when the host has free RAM.
+
+| Event | Weight | CPU below | Available host GiB | Worker headroom GiB |
+| --- | ---: | ---: | ---: | ---: |
+| `t3forklinux` | 6 | 70% | 56 | 48 |
+| `tdlinuxci`, `t3linux` | 4 | 70% | 36 | 28 |
+| `tdsdkconformance`, `tdupstreamcompat` | 1 | 70% | 18 | 10 |
+| `t3nativebundles` | 1 | 85% | 16 | 8 |
+| Plugin, hermetic, terrain and Blender | 1 | 85% | 12 | 4 |
+| `fleetrun` | 1 | 85% | 8 | 8 on Linux |
+
+Use the following target expression for `tdlinuxci` and `t3linux`.
+Substitute the CPU and memory thresholds above for the other events.
+Memory values in the expression are bytes.
+
+```js
+info.monitors.cpu_usage < 70 && info.memory.available >= 38654705664 && info.monitors.load_avg < info.cpu.cores && info.monitors.ci_headroom >= 30064771072
+```
+
+For `fleetrun`, use `(info.platform != 'linux' || info.monitors.ci_headroom >= 8589934592)`
+as the last condition. The client supplies its own concurrency and queue limits.
+For the events in the first four rows, set the start rate to one per event
+per minute. This spreads starts across monitor samples. Already running jobs
+keep their allocations when load rises.
+
+## T3 Code Linux overflow
+
+Set the queue limit duration on `t3forklinux` to 90 seconds, leaving its
+one-hour execution timeout unchanged. Keep its queue independent. This
+gives xyOps a full monitor cycle to find capacity. The conductor expires
+unassigned jobs atomically. The bridge handles this result and a full queue
+by selecting GitHub for that PR revision. It never moves a running job or
+retries test failures on another machine.
+
+Install T3 Code's Fork CI support first. The bridge uses the owner's existing
+GitHub login to set the scoped route status and apply `t3-linux-ready` on
+the owner's same-repository PR. GitHub verifies the decision before allowing
+any Linux checks to be skipped. After a local pass GitHub still runs the
+remaining gates. For overflow the bridge waits for the matching hosted run
+and a successful Fork Check before reporting success and starting optional
+native bundles. Superseded results cannot advance the new revision.
+
+The bridge reuses a running or completed hosted suite for the same PR,
+repository, head and base. It checks both **Checks and build** and **Fork
+Check** before accepting a hosted pass. Only people request the full
+`run-ci` suite. That label starts hosted native builds too, so the bridge
+does not queue a second set of optional bundles. Ignored labels never
+trigger a broader suite.
 
 ## Route TraceDecay Linux CI
 
@@ -92,10 +174,8 @@ Provision `tdlinuxci` as a manually triggered Shell Script event targeting
 ubuntu-main. Use `ci-event.sh` verbatim and declare six text fields in the
 event's user-defined fields. xyOps exports the bridge's arguments only for
 declared fields. Leave `ref`, `merge`, and `base_sha` empty by default. Set
-`head_ref` to `master` and `draft` and `benchmarks` to `false`. Use the shared
-`ubuntu-heavy` cap of
-three concurrent jobs with weight two. At the worker's weighted limit of ten,
-that leaves four slots for small checks and interactive fleet requests.
+`head_ref` to `master` and `draft` and `benchmarks` to `false`. Use the Linux scheduling
+settings above.
 Core jobs share a Bazel server within a checkout and read from the NativeLink
 action cache. The master job also uploads compiled outputs. Set
 `benchmarks=true` on a manual event to exercise the engine benchmark inputs.
@@ -106,6 +186,19 @@ suite even if the head SHA stayed the same. GitHub Actions reads the source
 status only if the repository owner's account created it, verifies the hosted
 job results for other pull requests, and publishes `TraceDecay CI` without
 running pull request code.
+
+The bridge runs that relay when a job finishes. For a new job it runs the relay
+only if the commit may already have a combined result to replace. A commit
+without one stays blocked. When xyOps refuses a job because its queue is full,
+the status stays pending and the bridge asks again.
+
+After fixing a machine or a job script, run a failed job again on the same commit
+by naming its xyOps job ID. The bridge starts it on its next turn if the pull
+request still points at that commit. Never edit `bridge-state.json` while it runs.
+
+```sh
+mkdir -p ~/.config/xyops/retry && touch ~/.config/xyops/retry/JOB_ID
+```
 
 Set `TD_XYOPS_LINUX=shadow` to verify the relay while the hosted jobs still
 run. After GitHub Actions has reported a pass and a failure on real PRs, add
@@ -135,10 +228,10 @@ fleet --on K3XJYYYX7H -- sh -c 'pnpm build && pnpm test'
 | `--clean` | Use an empty workspace |
 | `--allow-secrets` | Send new files that look like secrets |
 
-**Machines.** `any` tries ubuntu-main, then K3XJYYYX7H, then the MacBook Pro. `mac`
-tries K3XJYYYX7H, then the MacBook Pro, which also runs CI jobs. A machine that is
-offline, full or under heavy load is skipped, and the job waits up to an hour if none is
-free. At most 8 fleet jobs run and 50 wait. K3XJYYYX7H takes no CI jobs. It must not start
+**Machines.** `any` can use ubuntu-main, K3XJYYYX7H or the MacBook Pro.
+`mac` selects between the two Macs. xyOps picks the eligible worker with
+the lowest measured CPU usage. When all are busy or offline the request
+can wait up to an hour. At most 8 fleet jobs run and 50 wait. K3XJYYYX7H takes no CI jobs. It must not start
 headless browsers, so Playwright and Puppeteer find none there. Use `--on linux`
 for browser tests. Windows and the Mac Studio take no fleet jobs.
 
@@ -169,9 +262,11 @@ ignored ones such as `node_modules`. If a reused workspace may be the problem, u
 `--clean`. A worker keeps up to 12 workspaces, drops those idle for seven days, and
 drops more if less than 20 GiB of disk space is free.
 
-**Accounts.** On a Mac, jobs run as its owner and can read that person's keychain, SSH
-keys and logins. If the root-owned program `/usr/local/libexec/xyops-mac-fleet` is
-installed, fleet uses it to run jobs as `xyops-ci`, which cannot.
+**Accounts.** The MacBook Pro requires the root-owned launcher
+`/usr/local/libexec/xyops-mac-fleet` and runs jobs as `xyops-ci`. Set its system
+hostname to `MacBook-pro` so a Bonjour conflict cannot change the name used
+by the worker. K3XJYYYX7H runs
+local work as its owner unless the launcher is installed there too.
 
 To install it on a Mac that has the `xyops-ci` account, copy
 [xyops-mac-fleet](xyops-mac-fleet) there and run this as an administrator. Replace
@@ -199,6 +294,6 @@ and the event's script depend on each other, so update both together:
    `fleetrun`, a manual Shell Script event with log timestamps off.
 
 The event targets K3XJYYYX7H, the Linux builders group and the MacBook Pro, with
-the algorithm `prefer_first_natural`. Its limits match those in `fleet`. The worker
+the algorithm `monitor:cpu_usage` and the load and memory checks above. Its limits match those in `fleet`. The worker
 script also refuses Macs that it does not know. Run the tests with
 `python3 .github/tools/xyops/test-fleet.py`.

@@ -4,7 +4,7 @@ import * as Schema from 'effect/Schema';
 import { FeatureProjectStorageRecord } from '@t3tools/plugin-api/feature-project-storage';
 import type { PluginSearchQuery } from '@t3tools/plugin-api/ui';
 import {
-  boundedDecisionTitle, decisionResultKey, readDecisionResultKey, searchDecisions, stableDecisionKey,
+  boundedDecisionTitle, decisionResultKey, decisionThreadKey, readDecisionResultKey, searchDecisions, stableDecisionKey,
 } from '../../src/decisionSearchSource.ts';
 import { readDecisions } from '../../src/decisionSearch.ts';
 import { decisionKey } from '../../src/impactHost.ts';
@@ -22,6 +22,7 @@ function invokeStub(result: Awaited<ReturnType<PluginSearchQuery>>, abort?: Abor
   return { calls, invoke };
 }
 
+const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
 const ready = {
   state: 'ready', projectRevision: 7, coverage: 'complete', more: false,
   scanned: 1, next: null, mode: 'list', decisions: [],
@@ -40,7 +41,7 @@ test('search source maps ready decisions to validated palette destinations', asy
     },
   });
   const page = await searchDecisions({
-    scope: {}, query: 'foo', limit: 10, signal: new AbortController().signal, ...stub,
+    scope, query: 'foo', limit: 10, signal: new AbortController().signal, ...stub,
   });
   assert.equal(stub.calls.length, 1);
   assert.equal(stub.calls[0]?.operation, readDecisions);
@@ -59,7 +60,7 @@ test('a long decision path reopens at the selected revision without truncating t
     const { revision } = decision;
     const stub = invokeStub({ ok: true, value: { ...ready, decisions: [{ ...decision, path }] } });
     const page = await searchDecisions({
-      scope: {}, query: 'Decision', limit: 1, signal: new AbortController().signal, ...stub,
+      scope, query: 'Decision', limit: 1, signal: new AbortController().signal, ...stub,
     });
     const hit = page.results[0];
     assert.ok(hit?.destination);
@@ -99,7 +100,7 @@ test('the palette preserves the canonical collection cursor and exact destinatio
     revision: 140, prefix: '', afterKey: '360/' + '界'.repeat(360) + '/9007199254740990',
   };
   const stub = invokeStub({ ok: true, value: { ...ready, more: true, next } });
-  const request = { scope: {}, query: 'needle', limit: 10, signal: new AbortController().signal, ...stub };
+  const request = { scope, query: 'needle', limit: 10, signal: new AbortController().signal, ...stub };
   const first = await searchDecisions(request);
   assert.deepEqual(first, { results: [], nextCursor: JSON.stringify(next) });
   const second = invokeStub({ ok: true, value: {
@@ -120,20 +121,36 @@ test('the palette preserves the canonical collection cursor and exact destinatio
 test('empty queries and unavailable reads make no search invocation', async () => {
   const empty = invokeStub({ ok: true, value: ready });
   assert.deepEqual(await searchDecisions({
-    scope: {}, query: '  ', limit: 10, signal: new AbortController().signal, ...empty,
+    scope, query: '  ', limit: 10, signal: new AbortController().signal, ...empty,
   }), { results: [] });
   assert.equal(empty.calls.length, 0);
 
   const unavailable = invokeStub({ ok: false, code: 'unavailable', retryable: false });
   assert.deepEqual(await searchDecisions({
-    scope: {}, query: 'foo', limit: 10, signal: new AbortController().signal, ...unavailable,
+    scope, query: 'foo', limit: 10, signal: new AbortController().signal, ...unavailable,
   }), { results: [] });
+});
+
+test('without a thread, a search for decisions explains itself and other searches stay out of the way', async () => {
+  const { threadId: _, ...project } = scope;
+  const stub = invokeStub({ ok: true, value: ready });
+  const search = (query: string, cursor?: string) => searchDecisions({
+    scope: project, query, limit: 10, signal: new AbortController().signal, ...stub, ...(cursor && { cursor }),
+  });
+  assert.deepEqual(await search('saved decisions'), { results: [{
+    id: decisionThreadKey, title: 'Open a thread to search saved decisions',
+    destination: { pageId: 'tracedecay/workspace/squad', resultKey: decisionThreadKey },
+  }] });
+  assert.equal(readDecisionResultKey(decisionThreadKey), undefined);
+  for (const query of ['settings', 'lanternrule']) assert.deepEqual(await search(query), { results: [] });
+  assert.deepEqual(await search('decision', '{}'), { results: [] });
+  assert.equal(stub.calls.length, 0);
 });
 
 test('cancelled searches skip dispatch and discard late replies', async () => {
   const hit = { ok: true, value: { ...ready, decisions: [decision] } } as const;
   const stub = invokeStub(hit);
-  const request = { scope: {}, query: 'foo', limit: 1, signal: AbortSignal.abort(), ...stub };
+  const request = { scope, query: 'foo', limit: 1, signal: AbortSignal.abort(), ...stub };
   assert.deepEqual(await searchDecisions(request), { results: [] });
   assert.equal(stub.calls.length, 0);
   const controller = new AbortController();
