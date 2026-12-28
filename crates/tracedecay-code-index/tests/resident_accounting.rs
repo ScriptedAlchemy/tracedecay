@@ -10,11 +10,13 @@ use tracedecay_process_resources::resident_memory::{
 
 use sha2::{Digest, Sha256};
 use tracedecay_code_index::chunks::content_digest;
+use tracedecay_code_index::parallelism::install;
 use tracedecay_code_index::production::{
     CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexExecutionControlV1,
     CodeIndexProductionConfigV1, CodeIndexProductionOwnerV1, CodeIndexRepositoryParseIdentityV1,
     SharedPhysicalCodeArtifactPoolV1,
 };
+use tracedecay_domain::research::release_thread_canonical_scratch;
 use tracedecay_domain::test_fixtures::id;
 use tracedecay_domain::{
     ChunkerRevision, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, LanguageId,
@@ -56,6 +58,15 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 /// The counters are process-wide, so measurements run one at a time.
 static MEASUREMENT: Mutex<()> = Mutex::new(());
+
+/// Live bytes without the buffers a hashing thread keeps between calls. On a
+/// busy machine a worker may hash for the first time in the measured build, so
+/// a warm build cannot stand in for releasing them.
+fn settled_live() -> usize {
+    install(|| rayon::broadcast(|_| release_thread_canonical_scratch())).expect("indexing pool");
+    release_thread_canonical_scratch();
+    LIVE.load(Ordering::Relaxed)
+}
 
 struct Active;
 
@@ -160,9 +171,9 @@ fn a_built_generation_leaves_live_only_what_its_generation_charges() {
     );
 
     let owner = CodeIndexProductionOwnerV1::new(config()).expect("owner");
-    let before = LIVE.load(Ordering::Relaxed);
+    let before = settled_live();
     let generation = owner.build(request(300), None, &Active).expect("build");
-    let live = LIVE.load(Ordering::Relaxed) - before;
+    let live = settled_live() - before;
     let retained = usize::try_from(generation.retained_bytes()).expect("retained");
     assert_eq!(owner.retained_parse_stats().initial_parses, 300);
     assert!(
@@ -184,7 +195,7 @@ fn a_dropped_generation_leaves_nothing_once_the_pool_drops_its_dead_entries() {
             .expect("warm build"),
     );
     let pool = SharedPhysicalCodeArtifactPoolV1::default();
-    let before = LIVE.load(Ordering::Relaxed);
+    let before = settled_live();
     {
         let owner = CodeIndexProductionOwnerV1::new(config())
             .expect("owner")
@@ -193,9 +204,9 @@ fn a_dropped_generation_leaves_nothing_once_the_pool_drops_its_dead_entries() {
         // Only the
         // process-lifetime pool's weak entries remain in this measurement.
     }
-    let pinned = LIVE.load(Ordering::Relaxed).saturating_sub(before);
+    let pinned = settled_live().saturating_sub(before);
     pool.release_dead_entries();
-    let left = LIVE.load(Ordering::Relaxed).saturating_sub(before);
+    let left = settled_live().saturating_sub(before);
     assert_eq!(pool.stats().resident, 0);
     assert!(
         pinned >= 300 * 512,
