@@ -395,8 +395,18 @@ pub struct ExtractedGoMethodSetRowV1 {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TypeScriptReceiverV1 {
-    Named { name: String, constructor: bool },
-    AwaitedFactory { name: String },
+    Named {
+        name: String,
+        constructor: bool,
+    },
+    AwaitedFactory {
+        name: String,
+    },
+    /// A destructured CommonJS name bound at this call, never at file scope.
+    ModuleExport {
+        module_specifier: String,
+        imported_name: String,
+    },
 }
 
 /// Minimal type facts needed to bind an instance call without a compiler.

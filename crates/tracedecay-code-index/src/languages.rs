@@ -286,10 +286,12 @@ impl StaticLanguageRegistry {
             // Every language moved again when a file over the facts budget kept
             // what fits instead of nothing. Rust, TypeScript and JSON moved again
             // when more calls found their declaration across files.
+            // Module loads inside expressions now contribute dependencies in
+            // TypeScript and embedded scripts.
             let extractor_revision = match language.as_str() {
                 "rust" => 24,
-                "typescript" => 21,
-                "svelte" | "astro" => 17,
+                "typescript" => 22,
+                "svelte" | "astro" => 18,
                 "go" => 12,
                 "java" => 10,
                 "ruby" | "protobuf" | "python" | "kotlin" | "lua" | "scala" | "swift" => 9,

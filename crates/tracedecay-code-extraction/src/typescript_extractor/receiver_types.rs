@@ -19,6 +19,7 @@ use crate::extraction_artifact::{
 #[derive(Default)]
 pub(super) struct ReceiverLookup<'t> {
     bindings: HashMap<usize, HashMap<String, ScopeBinding<'t>>>,
+    local_requires: HashMap<&'t str, HashMap<usize, Option<TypeScriptReceiverV1>>>,
     var_bindings: HashMap<usize, HashSet<String>>,
     writes: HashMap<usize, HashSet<String>>,
     root: Option<TsNode<'t>>,
@@ -525,6 +526,78 @@ fn receiver<'t>(
     }
 }
 
+pub(super) fn register_require<'t>(
+    state: &mut ExtractionState<'t>,
+    declarator: TsNode<'t>,
+    pattern: TsNode<'t>,
+    specifier: &str,
+) -> bool {
+    let mut lookup = std::mem::take(&mut state.receivers);
+    let shadowed = binding_owner(state, declarator, "require", &mut lookup).is_some();
+    state.receivers = lookup;
+    if shadowed {
+        return false;
+    }
+    let mut cursor = pattern.walk();
+    for child in pattern.named_children(&mut cursor) {
+        let (key, local) = match child.kind() {
+            "shorthand_property_identifier_pattern" => (child, child),
+            "pair_pattern" => {
+                let (Some(key), Some(value)) = (
+                    child.child_by_field_name("key"),
+                    child.child_by_field_name("value"),
+                ) else {
+                    continue;
+                };
+                if key.kind() != "property_identifier" || value.kind() != "identifier" {
+                    continue;
+                }
+                (key, value)
+            }
+            _ => continue,
+        };
+        let local = state.node_text(local);
+        let imported_name = state.node_text(key).to_owned();
+        state
+            .receivers
+            .local_requires
+            .entry(local)
+            .or_default()
+            .entry(declarator.id())
+            .and_modify(|entry| *entry = None)
+            .or_insert_with(|| {
+                Some(TypeScriptReceiverV1::ModuleExport {
+                    module_specifier: specifier.to_owned(),
+                    imported_name,
+                })
+            });
+    }
+    true
+}
+
+pub(super) fn required_export<'t>(
+    state: &ExtractionState<'_>,
+    callee: TsNode<'t>,
+    lookup: &mut ReceiverLookup<'t>,
+) -> Option<TypeScriptReceiverV1> {
+    if lookup.local_requires.is_empty() || callee.kind() != "identifier" {
+        return None;
+    }
+    let name = state.node_text(callee);
+    if !lookup.local_requires.contains_key(name) {
+        return None;
+    }
+    let (declaration, scope) = binding(state, callee, name, lookup)??;
+    if declaration.end_byte() > callee.start_byte() || lookup.has_write(state, scope, name) {
+        return None;
+    }
+    lookup
+        .local_requires
+        .get(name)?
+        .get(&declaration.id())?
+        .clone()
+}
+
 pub(super) fn record_call<'t>(
     state: &mut ExtractionState<'_>,
     callee: TsNode<'t>,
@@ -556,6 +629,15 @@ pub(super) fn record_call<'t>(
     } else {
         property
     };
+    push_call(state, evidence, owner, receiver);
+}
+
+pub(super) fn push_call(
+    state: &mut ExtractionState<'_>,
+    evidence: TsNode<'_>,
+    owner: &str,
+    receiver: TypeScriptReceiverV1,
+) {
     state.typescript_types.push(ExtractedTypeScriptTypeRowV1 {
         node_id: owner.to_owned(),
         row: TypeScriptTypeRowV1::ReceiverCall {

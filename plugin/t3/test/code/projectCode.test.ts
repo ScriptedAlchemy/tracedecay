@@ -296,6 +296,46 @@ test('project queries preserve native symbol and call evidence, UTF-16 locations
   assert.deepEqual(legacy.tests.map(item => item.name), ['checks']);
 });
 
+test('callback-local requires keep same-named exports separate across tests', async t => {
+  const { root, run } = await fixture(t);
+  const suite = 'src/both.test.ts';
+  await writeFile(join(root, 'src/alpha.ts'), 'export function run(n: number) { return n + 1 }\n');
+  await writeFile(join(root, 'src/beta.ts'), 'export function run(n: number) { return n - 1 }\n');
+  await writeFile(join(root, suite), [
+    "test('first', () => {",
+    "  const { run } = require('./alpha')",
+    '  expect(run(1)).toBe(2)',
+    '})',
+    "test('second', () => {",
+    "  const { run } = require('./beta')",
+    '  expect(run(1)).toBe(0)',
+    '})',
+    "test('own', () => { const run = (n: number) => n; run(1) })",
+    "test('unknown', () => { run(1) })",
+  ].join('\n'));
+  for (const [filePath, title, line] of [['src/alpha.ts', 'first', 3], ['src/beta.ts', 'second', 7]] as const) {
+    const target = { name: 'run', filePath };
+    const callers = await run({ operation: 'callers', symbol: target });
+    assert.deepEqual(callers.edges.map(edge => [edge.kind, edge.line]), [['calls', line]]);
+    assert.deepEqual(groupNames(await run({ operation: 'tests', symbol: target }), 'tests'), [title]);
+    const refs = await run({ operation: 'references', symbol: target });
+    assert.deepEqual(refs.edges.filter(edge => edge.kind === 'calls').map(edge => edge.line), [line]);
+    const incoming = await run({ operation: 'dependencies', filePath, direction: 'imported-by' });
+    assert.deepEqual(incoming.files.map(row => row.path), [filePath, suite]);
+  }
+
+  await writeFile(join(root, suite), [
+    "import { run, run as go } from './beta'",
+    "test('renamed', () => { const { run: go } = require('./alpha'); go(1) })",
+    "test('computed', () => { const { run } = require(path); run(1) })",
+    "test('module', () => { go(1); run(1) })",
+  ].join('\n'));
+  for (const [filePath, title] of [['src/alpha.ts', 'renamed'], ['src/beta.ts', 'module']] as const) {
+    const result = await run({ operation: 'tests', symbol: { name: 'run', filePath } });
+    assert.deepEqual(groupNames(result, 'tests'), [title]);
+  }
+});
+
 test('file impact identifies colliding methods only at unique source lines', async t => {
   const { root, reader } = await fixture(t);
   const path = 'src/library.ts';
