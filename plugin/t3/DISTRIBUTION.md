@@ -200,6 +200,10 @@ the `install` command above. There is no build or fallback for such a host, and 
 command rewrites a manifest to fit one. Update T3 first, or keep the
 TraceDecay release that is installed. The standalone CLI and server need no T3.
 
+Project Memory also requires a host that supports project collection revision
+notifications (`projectStorageWatch: "1"`). The host and companion installer
+refuse a release that requires this capability if it is missing.
+
 T3 nightly 463 and earlier nightlies can select TraceDecay for T3's own project memory and
 conversation summaries. Releases after beta.153 no longer provide those services, and
 these nightlies have no fallback while TraceDecay is selected. Update T3 first, stay on
