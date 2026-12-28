@@ -59,7 +59,15 @@ async function loadFixture() {
       load(url, context, next) {
         if (url.endsWith('.css')) return { format: 'module', source: '', shortCircuit: true };
         if (url.endsWith('/squad/SquadView.tsx')) return { format: 'module', shortCircuit: true,
-          source: 'export function SquadView(props) { globalThis.tdWorld = { ...props.projectWork, onOpenRequest: props.onOpenRequest }; return null; }' };
+          source: `import { createElement } from 'react';
+            export function SquadView(props) {
+              globalThis.tdWorld = { ...props.projectWork, onOpenRequest: props.onOpenRequest };
+              return createElement('div', null,
+                createElement('button', { className: 'inspect', onKeyDown: e => {
+                  if (e.key === 'Enter') props.projectWork.inspectPath('src/a.ts');
+                } }, 'Inspect'),
+                createElement('button', { className: 'td-symbol-open' }, 'Symbols'));
+            }` };
         if (!url.endsWith('.tsx')) return next(url, context);
         const { outputText } = ts.transpileModule(readFileSync(fileURLToPath(url), 'utf8'), {
           fileName: fileURLToPath(url),
@@ -86,7 +94,7 @@ async function loadFixture() {
 
 }
 
-async function mount(t: TestContext, kind: 'workspace.panel' | 'navigation.page', scope: Scope, host: Host) {
+async function mount(t: TestContext, kind: 'workspace.panel' | 'navigation.page', scope: Scope, host: Host, popout = false) {
   const { act, createElement, createRoot, FeatureClientProvider, StrictMode, uiPlugin, onSurface, dom } = await (loaded ??= loadFixture());
   const calls: { operation: string; input: Input; scope: Scope }[] = [];
   const client = {
@@ -109,23 +117,28 @@ async function mount(t: TestContext, kind: 'workspace.panel' | 'navigation.page'
   };
   const container = document.createElement('div');
   document.body.append(container);
+  const frame = popout ? document.body.appendChild(document.createElement('iframe')) : undefined;
+  const target = frame?.contentDocument?.body ?? container;
+  const reactDom = 'react-dom';
+  const { createPortal } = await import(reactDom);
   const view = createRoot(container);
   const unmount = () => act(() => view.unmount());
-  t.onTestFinished(async () => { await unmount(); container.remove(); delete globalThis.tdWorld; });
+  t.onTestFinished(async () => { await unmount(); frame?.remove(); container.remove(); delete globalThis.tdWorld; });
   const settle = () => act(() => new Promise(done => setTimeout(done, 0)));
   const contribution = uiPlugin.contributions.find(contribution => contribution.kind === kind);
   assert.ok(contribution && 'Component' in contribution);
   const Component = contribution.Component as unknown as ComponentType<Record<string, unknown>>;
   async function render(next: Scope) {
-    await act(() => view.render(createElement(StrictMode, null,
+    const panel = createElement(StrictMode, null,
       createElement(FeatureClientProvider, { client: client as unknown as FeatureClient },
         createElement(onSurface(Component), { scope: next, ...(kind === 'workspace.panel' ? { activity, actions } : {
           projectNavigation: host.navigation, actions: host.actions,
-        }) })))));
+        }) })));
+    await act(() => view.render(frame ? createPortal(panel, target) : panel));
     await settle();
   }
   await render(scope);
-  const control = () => [...container.querySelectorAll('label')].find(label => label.firstChild?.textContent === 'Repository')
+  const control = () => [...target.querySelectorAll('label')].find(label => label.firstChild?.textContent === 'Repository')
     ?.querySelector('select');
   const world = () => {
     assert.ok(globalThis.tdWorld);
@@ -133,7 +146,7 @@ async function mount(t: TestContext, kind: 'workspace.panel' | 'navigation.page'
   };
   const signal = new AbortController().signal;
   return {
-    calls, container, control, settle, signal, unmount, render,
+    calls, container: target, act, control, settle, signal, unmount, render,
     async refresh() {
       await act(() => document.dispatchEvent(new dom.window.Event('visibilitychange')));
       await settle();
@@ -160,6 +173,54 @@ async function mount(t: TestContext, kind: 'workspace.panel' | 'navigation.page'
     },
   };
 }
+
+for (const popout of [false, true]) {
+  test.skipIf(Boolean(skip))(`Tools returns keyboard focus in the ${popout ? 'pop-out' : 'main window'}`, async t => {
+    const panel = await mount(t, 'workspace.panel', thread, {}, popout);
+    const doc = panel.container.ownerDocument;
+    const view = doc.defaultView!;
+    const drawer = panel.container.querySelector<HTMLDetailsElement>('.td-world-tools')!;
+    const origin = panel.container.querySelector<HTMLButtonElement>('.inspect')!;
+    const symbols = panel.container.querySelector<HTMLButtonElement>('.td-symbol-open')!;
+    drawer.querySelector<HTMLElement>('details')!.scrollIntoView = () => {};
+    origin.focus();
+    await panel.act(async () => {
+      origin.dispatchEvent(new view.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    await panel.settle();
+    assert.ok(drawer.open && drawer.contains(doc.activeElement));
+    await panel.act(() => symbols.click());
+    await panel.settle();
+    assert.equal(drawer.open, false);
+    assert.equal(doc.activeElement, origin);
+  });
+}
+
+test.skipIf(Boolean(skip))('only the pop-out document controls its roster refresh', async t => {
+  const { dom } = await (loaded ??= loadFixture());
+  const opener = dom.window.document;
+  Object.defineProperty(opener, 'hidden', { configurable: true, value: true });
+  t.onTestFinished(() => { Reflect.deleteProperty(opener, 'hidden'); });
+  const panel = await mount(t, 'workspace.panel', thread, {}, true);
+  const doc = panel.container.ownerDocument;
+  assert.notEqual(doc, opener);
+  const reads = () => panel.reads('squad').length;
+  assert.equal(reads(), 1);
+  async function visibility(hidden: boolean) {
+    Object.defineProperty(doc, 'hidden', { configurable: true, value: hidden });
+    await panel.act(() => doc.dispatchEvent(new doc.defaultView!.Event('visibilitychange')));
+    await panel.settle();
+  }
+  await visibility(true);
+  Reflect.deleteProperty(opener, 'hidden');
+  await panel.refresh();
+  assert.equal(reads(), 1);
+  await visibility(false);
+  assert.equal(reads(), 2);
+  await panel.unmount();
+  await visibility(false);
+  assert.equal(reads(), 2);
+});
 
 test.skipIf(Boolean(skip))('the thread panel offers registered repositories for a plain folder and reads only the chosen one', async t => {
     rs.useFakeTimers({ toFake: ['Date'], now: 0 });

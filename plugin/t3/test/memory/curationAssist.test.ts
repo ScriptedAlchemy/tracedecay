@@ -4,7 +4,7 @@ import {
   FeatureDomainPlan, FeatureTaskContext, validateFeatureDomainImplementation,
 } from '@t3tools/plugin-api/feature-domain';
 import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
-import { FeatureGeneration, FeatureGenerationError } from '@t3tools/plugin-api/feature-generation';
+import { FeatureGeneration, FeatureGenerationError, type FeatureGenerationRequest } from '@t3tools/plugin-api/feature-generation';
 import { FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageWriter } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
@@ -35,20 +35,17 @@ type Plan = {
   result?: unknown; intents: unknown[]; jobs: [Job, Job, ...Job[]]; projectWrites?: Write[];
 };
 type Reply = { state: string; attempt?: string; explanation?: string };
-type Generation = {
-  modelSelection: unknown; policy: unknown; workspaceFiles?: unknown; maxOutputTokens: number; timeoutMs: number;
-  prompt: string;
-};
+type Generation = FeatureGenerationRequest<unknown>;
 type Options = { command?: object; logicalTime?: string; otherDecision?: boolean };
 type Live = {
   digest: string; worktree: string; feedbackRevision: number; verdict: string | number | null; exists: boolean;
   checkoutBinding: string; threadRevision: string; archived: boolean; onQuery: () => unknown;
-  generate: (request?: Generation) => Effect.Effect<unknown, unknown>;
+  generate: (request: Generation) => Effect.Effect<unknown, FeatureGenerationError>;
   onReceiptRead?: () => unknown; onReceiptCommit?: () => unknown; onFinalSnapshot?: () => unknown;
-  prepare?: () => unknown; note?: string; conflict?: object; generation?: object;
+  prepare?: () => unknown; note?: string; conflict?: object;
   competingReceiptWrite?: ((outcome: string) => boolean) | undefined;
   loseReceiptReply?: ((receipt: Stored) => boolean) | undefined;
-  interruptSettlement?: boolean; refuse?: boolean; unsupportedHost?: boolean;
+  interruptSettlement?: boolean; refuse?: boolean;
 };
 
 function found<Value>(value: Value | undefined): Value {
@@ -184,7 +181,7 @@ function fixture() {
       Result.map(cancel.decide(inputFor(target) as Parameters<typeof cancel.decide>[0]), commit),
     run: (job: Job, context?: object): Effect.Effect<Plan, { reason: string }> => Effect.gen(function* () {
       const original = snapshot();
-      let admit: Effect.Effect<unknown, unknown> = Effect.die('A review requires an admission check');
+      let admit: Effect.Effect<void, FeatureGenerationError> = Effect.die('A review requires an admission check');
       const task$ = provide(task.run(decodePayload(job.payload))).pipe(
         Effect.provideService(FeatureTaskContext, partial<typeof FeatureTaskContext.Service>({
           snapshot: original, queryProjectWorker, beginThreadRevalidation: Effect.succeed(true),
@@ -204,22 +201,25 @@ function fixture() {
             return { revision: receiptRevision, replayed: false };
           }),
         })),
-        Effect.provideService(FeatureGeneration, partial<typeof FeatureGeneration.Service>(live.generation ?? {
-          ...(!live.unsupportedHost && { withDispatchAdmission: (check: Effect.Effect<unknown, unknown>,
-            operation: Effect.Effect<unknown, unknown>) => Effect.suspend(() => {
+        Effect.provideService(FeatureGeneration, {
+          capabilities: () => Effect.die('Unexpected capabilities request'),
+          withDispatchAdmission: (check, operation) => Effect.suspend(() => {
             admit = check;
             return operation;
-          }) }),
-          generate: (request: Generation) => Effect.gen(function* () {
+          }),
+          generate: request => Effect.gen(function* () {
             yield* Effect.sync(() => live.prepare?.());
             if (!live.refuse) {
               if (original.revision !== revision) return yield* new FeatureGenerationError({ code: 'stale', retryable: false });
               yield* admit;
             }
             calls.push(request);
-            return yield* live.generate(request);
+            const answer = yield* live.generate(request);
+            return yield* Schema.decodeUnknownEffect(request.output)(answer, { onExcessProperty: 'error' }).pipe(
+              Effect.mapError(() => new FeatureGenerationError({ code: 'invalid-output', retryable: false })),
+            );
           }),
-        })),
+        }),
       );
       const plan = (yield* task$ as Effect.Effect<unknown, { reason: string }>) as Plan;
       if (original.revision === revision && !live.interruptSettlement) {
@@ -360,7 +360,7 @@ test('an explicit request generates once in isolation and returns only a recomme
     assert.deepEqual(generation.policy, { history: 'isolated', tools: 'none', workspace: 'none', userInstructions: 'none' });
     assert.equal(generation.workspaceFiles, undefined);
     assert.equal(generation.maxOutputTokens, 512);
-    assert.ok(generation.timeoutMs <= 15_000);
+    assert.ok(found(generation.timeoutMs) <= 15_000);
     assert.deepEqual(JSON.parse(found(generation.prompt.split('\n').at(-1))), { decision: note });
     assert.ok(!generation.prompt.includes(path));
     assert.deepEqual(yield* host.read(), { state: 'ready', ...recommendation });
@@ -459,7 +459,7 @@ test('a T3 refusal names its reason, holds no attempt and allows a new request',
 
 test('unsupported, malformed and abandoned generations settle without retries', () =>
   Effect.runPromise(Effect.gen(function* () {
-    const failures: [generate: () => Effect.Effect<unknown, unknown>, expected: string][] = [
+    const failures: [generate: () => Effect.Effect<unknown, FeatureGenerationError>, expected: string][] = [
       [() => Effect.fail(new FeatureGenerationError({ code: 'unsupported', retryable: false })), 'unavailable'],
       [() => Effect.succeed({ ...recommendation, tool: 'perform-an-action' }), 'no-recommendation'],
       [() => Effect.succeed({ ...recommendation, explanation: 'a'.repeat(361) }), 'no-recommendation'],
@@ -620,7 +620,7 @@ test('a review publication conflict reuses only the validated answer for the sam
       assert.deepEqual((found(saved).checkpoint as { output: unknown }).output, recommendation);
       assert.ok(!JSON.stringify(saved).includes(note));
       host.live.interruptSettlement = false;
-      host.live.unsupportedHost = true;
+      host.live.generate = () => Effect.die('A saved review must not be sent again');
       if (change === 'retracted') host.live.exists = false;
       if (change === 'replaced') host.live.checkoutBinding = 'e'.repeat(64);
       const original = yield* Clock.Clock;
@@ -820,15 +820,4 @@ test('a new review pads over an answer an earlier attempt left', () =>
     yield* host.run(job);
     assert.equal(host.calls.length, 1);
     assert.deepEqual(yield* host.read(), { state: 'ready', ...recommendation });
-  })));
-
-test('a host without a transport admission hook cannot receive a review note', () =>
-  Effect.runPromise(Effect.gen(function* () {
-    const host = fixture();
-    host.live.unsupportedHost = true;
-    const { jobs: [job] } = yield* host.request();
-    yield* host.run(job);
-    assert.deepEqual(yield* host.read(), { state: 'unavailable' });
-    assert.equal(host.calls.length, 0);
-    assert.equal(host.receipts.size, 0);
   })));

@@ -194,7 +194,7 @@ export const earlierTurns = implementFeatureOperation(readEarlierTurns, () => Ef
 }).pipe(Effect.catch(() => Effect.succeed(unavailable))));
 
 const median = (values: readonly number[]) => values.length ? [...values].sort((a, b) => a - b)[Math.floor((values.length - 1) / 2)]! : null;
-export const projectSummarySettings = implementFeatureOperation(readProjectSummarySettings, () => Effect.gen(function* () {
+export const projectSummaryReport = Effect.gen(function* () {
   const { generationModels } = yield* FeatureServiceInvocation;
   const models = yield* readProviderChoices(generationModels);
   const settings = (yield* readProjectSettings()) ?? null;
@@ -211,7 +211,8 @@ export const projectSummarySettings = implementFeatureOperation(readProjectSumma
   return { state: 'ready', models, settings, sentLastHour: sentLastHour(usage, yield* Clock.currentTimeMillis), calls: usage.took.length,
     medianMs: median(usage.took), skipped: usage.skipped, saved: published.length,
     orphans: published.filter(row => gone.has(row.threadId)).map(({ id }) => id).slice(0, 64) } as const;
-}).pipe(Effect.catch(() => Effect.succeed(unavailable))));
+}).pipe(Effect.catch(() => Effect.succeed(unavailable)));
+export const projectSummarySettings = implementFeatureOperation(readProjectSummarySettings, () => projectSummaryReport);
 
 /**
  * The user waits for this. T3 gives all context plugins three seconds together, so a repeat gets more time than

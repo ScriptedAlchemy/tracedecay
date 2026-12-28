@@ -4,6 +4,7 @@ import {
   districtPlaces, districtRoute, regionStreet, streetFork, streetStyle, surveySize, type DistrictSite,
 } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
+import { hillsideRay } from './hillsideRay.testHelper.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { dispose, v } from './models.ts';
 import { streetKit } from './streetKit.ts';
@@ -99,9 +100,10 @@ it('supports every gate on a one-file lane and on the same street after streamin
       scene.traverseVisible(mesh => {
         if (mesh instanceof T.Mesh) meshes.push({ mesh, bounds: new T.Box3().setFromObject(mesh) });
       });
-      return meshes;
+      const hills = meshes.filter(({ mesh }) => mesh.name === 'street-hillside').map(({ mesh }) => mesh);
+      return { meshes, castAtZ: hillsideRay(hills) };
     }
-    function checkPath(plot: DistrictSite, meshes: ReturnType<typeof geometry>, covered: DistrictSite[] = []) {
+    function checkPath(plot: DistrictSite, { meshes, castAtZ }: ReturnType<typeof geometry>, covered: DistrictSite[] = []) {
       const road = districtRoute(plot);
       const ray = new T.Raycaster(v(), v(0, -1, 0), 0, WALK_EYE_HEIGHT + .01);
       // Retrace only the final metre before a previously tested junction.
@@ -115,7 +117,7 @@ it('supports every gate on a one-file lane and on the same street after streamin
           const candidates = meshes.filter(({ bounds }) => bounds.max.y >= at.y - .01 &&
             bounds.min.y <= ray.ray.origin.y && bounds.min.x <= at.x && at.x <= bounds.max.x &&
             bounds.min.z <= at.z && at.z <= bounds.max.z);
-          const hit = ray.intersectObjects(candidates.map(({ mesh }) => mesh), false)[0];
+          const hit = castAtZ(at.z, () => ray.intersectObjects(candidates.map(({ mesh }) => mesh), false)[0]);
           if (!hit || (hit.object as T.Mesh).material !== paving || Math.abs(at.y - hit.point.y) > .002) {
             throw new Error([plot.label, side, at.toArray(), hit?.object.name, hit?.point.toArray()].join(' / '));
           }

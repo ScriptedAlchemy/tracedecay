@@ -3,6 +3,7 @@
   "private": true,
   "packageManager": "pnpm@12.31.0",
   "scripts": {
+    "postinstall": "node plugin/t3/prepare-contracts.mjs",
     "lint:commit": "commitlint --config commitlint.config.cjs"
   },
   "devDependencies": {

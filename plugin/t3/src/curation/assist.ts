@@ -22,7 +22,7 @@ import { configuredModel, storeModel } from '../generationModel.ts';
 import { Decision, decisions } from '../impact.ts';
 import { decisionKey } from '../impactHost.ts';
 import {
-  cancelReview, decisionReviewDomain, decisionReviewReceiptCollection, decisionReviewTask, readModelReview, requestReview,
+  cancelReview, decisionReviewDomain, decisionReviewReceiptCollection, decisionReviewTask, readModelReview, requestReview, ReviewReceipt,
   ReviewBinding, ReviewJob, ReviewProviderOutput, ReviewRecommendation, ReviewState,
 } from './assistDefinition.ts';
 import { clearCheckpoint, collectionId, receiptKey, storedReceipt, withoutAnswer, type Receipt } from './reviewReceipt.ts';
@@ -318,8 +318,8 @@ const settlementJob = (current: State, key: string | undefined) =>
   }] : [];
 
 export const decisionReviewReceiptStorage = {
-  // T3 fails a whole page if this schema rejects one record. `storedReceipt` checks each record instead.
-  declaration: decisionReviewReceiptCollection, schema: Schema.Json,
+  declaration: decisionReviewReceiptCollection,
+  schema: ReviewReceipt,
   migrations: [],
 } satisfies FeatureProjectCollectionImplementation;
 

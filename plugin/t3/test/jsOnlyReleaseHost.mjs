@@ -5,6 +5,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
+import * as Layer from 'effect/Layer';
 import { remember } from '../src/impact.ts';
 import { currentFixtureHost, fixtureHost } from './fixtureHost.mjs';
 import { generationWorker } from './generationFixture.mjs';
@@ -21,6 +22,8 @@ const host = phase === 'restart' ? await fixtureHost(undefined, projectId, 'cach
 const scope = { environmentId: host.environmentId, projectId, threadId: 'conversation' };
 
 if (phase === 'save') {
+  // T3 can wait on work that does not hold the event loop. This script must not exit before it settles.
+  await host.run(Effect.promise(() => new Promise(resolve => { setTimeout(resolve, 20).unref(); })), Layer.empty);
   const git = (...args) => execFileSync('git', args, { cwd: host.workspaceRoot,
     env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
   git('init', '-q', '-b', 'main');

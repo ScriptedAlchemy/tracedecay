@@ -97,7 +97,7 @@ test.skipIf(!t3)('a launched generic ACP command replay attributes its one comma
     await run(Effect.andThen(createProject, commit(domainEvents)), infrastructure);
     const summary = await run(Effect.gen(function* () {
       const host = yield* Evidence.FeatureEvidenceHost;
-      const project = host.bindProject({ projectId, workerId: 'replay', version: '2', isCurrent: Effect.succeed(true) });
+      const project = host.bindProject({ projectId, workerId: 'replay', version: '2', latestCompaction: true, isCurrent: Effect.succeed(true) });
       return yield* readThread(yield* project.thread(threadId), ThreadId.make(threadId));
     }), infrastructure);
     assert.deepEqual(summary.gaps, []);

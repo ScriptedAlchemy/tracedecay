@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { ProjectTravel, ProjectWork, RepositorySurvey, TravelPlace } from '../model.ts';
 import { fileAddress, gateAddress, openable, regionStreet, surveySize, withoutGlimpses, type DistrictSite } from './coastalDistrict.ts';
 import { addresses as landmarks } from './coastalRoutes.ts';
@@ -77,7 +77,7 @@ function overlapping(all: readonly DistrictSite[]) {
 
 export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, home?: HomeStreets, homeRows = 0,
   /** The host has not listed yet what the page's new owner can read. */
-  holding = false) {
+  holding = false, town?: RefObject<HTMLElement | null>) {
   const { places, currentId, readRegion, readRegionGraph: readGraph, regionPlaces } = travel ?? {};
   const canRead = !!readRegion;
   const activeId = currentId ?? '';
@@ -340,7 +340,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   }
   async function run() {
     const centre = walker.current?.lane;
-    if (centre === undefined || job.current || document.hidden) return;
+    if (centre === undefined || job.current || (town?.current?.ownerDocument ?? document).hidden) return;
     trim(centre);
     const next = nextPage(centre);
     const street = next ? undefined : held.current.find(row => row.rows && !row.profiled && row.survey !== home?.page);
@@ -385,10 +385,11 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     wake(settleDelay);
   }, []);
   useEffect(() => {
-    const resume = () => { if (!document.hidden) stream.current(); };
-    document.addEventListener('visibilitychange', resume);
-    return () => document.removeEventListener('visibilitychange', resume);
-  }, []);
+    const doc = town?.current?.ownerDocument ?? document;
+    const resume = () => { if (!doc.hidden) stream.current(); };
+    doc.addEventListener('visibilitychange', resume);
+    return () => doc.removeEventListener('visibilitychange', resume);
+  }, [town]);
   // The focused page is already verified. Losing focus must not take its doors away.
   const adopt = useCallback((address: PageAddress, survey: RepositorySurvey, profiles?: ReadonlyMap<string, BuildingProfile>) => {
     latestAdmit.current(address, survey, profiles);

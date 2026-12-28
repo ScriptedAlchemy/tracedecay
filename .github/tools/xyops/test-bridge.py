@@ -4,6 +4,7 @@
 import importlib.util
 import json
 import re
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -43,6 +44,7 @@ class Services:
         self.labels = []
         self.runs = []
         self.run_queries = 0
+        self.cancelled_runs = []
         self.checks = []
 
     def github(self, repository, path, **fields):
@@ -51,6 +53,9 @@ class Services:
         if path.startswith("actions/workflows/fork-ci.yml/runs?"):
             self.run_queries += 1
             return {"workflow_runs": self.runs}
+        if path.endswith("/force-cancel"):
+            self.cancelled_runs.append((path, fields))
+            return {}
         if path.startswith("actions/runs/"):
             return {"jobs": self.checks}
         if path.startswith("issues/"):
@@ -258,6 +263,27 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(self.services.labels, [])
             self.assertTrue(json.loads(self.state.read_text())["github-101"]["passed"])
 
+    def test_pending_manual_suite_releases_only_the_old_final_gate(self):
+        config = {"status": "Linux", "required": True, "pull_requests_only": True}
+        pr = pull(3, "a", repository=T3CODE, base="main")
+        pr["head"]["ref"] = "work"
+        self.services.t3_pulls = [pr, pull(4, "shared", user=7, repository="other/repo", base="main")]
+        run = dict(id=101, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
+                   status="pending", conclusion=None, display_title="Manual", pull_requests=[pr])
+        old = dict(run, id=100, status="queued", head_sha="obsolete", pull_requests=[])
+        self.services.runs = [run, old, dict(old, id=99, head_sha="shared"),
+                              dict(old, id=98, head_branch="other"), dict(old, id=102),
+                              dict(old, id=97, head_repository={"full_name": "other/repo"})]
+        self.services.checks = [{"name": "Fork Check", "status": "queued"},
+                                {"name": "Server tests", "status": "in_progress"}]
+        with patch.object(bridge, "REPOSITORIES", {T3CODE: {"branch": "main", "events": {"t3forklinux": config}}}):
+            self.turn()
+            self.assertEqual(self.services.cancelled_runs, [])
+            self.services.checks[1]["status"] = "completed"
+            self.turn()
+            self.assertEqual(self.services.cancelled_runs, [("actions/runs/100/force-cancel", {"method": "POST"})])
+            self.assertEqual(self.running(), [])
+
     def test_t3_pending_replacement_wins_over_cancelled_run_without_relabeling(self):
         self.t3_run(code="abort", description="Job queue is maxed out")
         run = dict(id=101, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
@@ -287,6 +313,32 @@ class BridgeTests(unittest.TestCase):
         self.turn()
         self.assertEqual(len(self.services.labels), 2)
         self.assertEqual(json.loads(self.state.read_text())["j1"]["route"], "local")
+
+    def test_t3_closed_pr_releases_only_its_own_unfinished_fork_check(self):
+        self.t3_run(code="abort", description="Job queue is maxed out")
+        self.turn()
+        run = dict(id=42, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
+                   created_at="2026-12-01T00:00:01Z", status="queued", conclusion=None,
+                   display_title="T3 Linux PR 3", pull_requests=[self.services.t3_pulls[0]])
+        self.services.runs = [run]
+        self.turn()
+        self.services.t3_pulls = []
+        run["pull_requests"] = []
+        self.services.runs += [dict(run, id=43, head_sha="b"), dict(run, id=44, status="completed"),
+                               dict(run, id=45, head_repository={"full_name": "other/repo"}),
+                               dict(run, id=46, head_branch="other")]
+        self.turn()
+        self.turn()
+        self.assertEqual(self.services.cancelled_runs, [("actions/runs/42/force-cancel", {"method": "POST"})])
+
+    def test_t3_shared_commit_keeps_its_hosted_run(self):
+        self.t3_run(code=0, server="ubuntu")
+        self.turn()
+        self.services.runs = [dict(id=77, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
+                                   status="queued", display_title="T3 Linux PR 3", pull_requests=[])]
+        self.services.t3_pulls = [pull(7, "a", user=7, repository="other/repo", base="main")]
+        self.turn()
+        self.assertEqual(self.services.cancelled_runs, [])
 
     def test_t3_failed_tests_never_overflow(self):
         self.t3_run(code=1, server="ubuntu")
@@ -664,6 +716,48 @@ class GitHubTests(unittest.TestCase):
             self.assertEqual(bridge.github(TRACEDECAY, "commits/master"), {"sha": "m1"})
             self.assertEqual(bridge.github(TRACEDECAY, "commits/master"), {"sha": "m1"})
         self.assertEqual(run.call_args.args[0], ["gh", "api", "--include", endpoint, "-H", 'If-None-Match: W/"a"'])
+
+
+class JobScriptTests(unittest.TestCase):
+    scripts = Path(__file__).parent
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def step(self, *command):
+        """Run one t3-linux.sh step that is named after a branch with a slash."""
+        source = (self.scripts / "t3-linux.sh").read_text()
+        function = re.search(r"^step\(\) \{\n.*?^\}\n", source, re.M | re.S).group()
+        (self.folder / "temp").mkdir()
+        return subprocess.run(["bash", "-c", f'set -euo pipefail\nW=$1; shift\n{function}step "$@"', "bash",
+                               self.folder, "merge-into-t3/some-branch", *command], capture_output=True, text=True)
+
+    def test_a_step_named_after_a_branch_with_a_slash_runs(self):
+        result = self.step("touch", str(self.folder / "ran"))
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertTrue((self.folder / "ran").exists())
+
+    def test_a_failed_step_named_after_a_branch_shows_its_log(self):
+        result = self.step("sh", "-c", "echo conflict; exit 3")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("conflict", result.stdout)
+
+    def pressure(self, **readings):
+        for name, (short, long) in readings.items():
+            (self.folder / name).write_text(f"some avg10={short} avg60={long} avg300=99.00 total=1\n"
+                                            "full avg10=98.00 avg60=98.00 avg300=98.00 total=1\n")
+        return subprocess.run(["sh", self.scripts / "ci-pressure.sh", self.folder], capture_output=True, text=True)
+
+    def test_pressure_is_the_worst_recent_wait_for_cpu_or_disk(self):
+        self.assertEqual(self.pressure(cpu=("3.10", "4.20"), io=("9.00", "37.80")).stdout, "37.80\n")
+        self.assertEqual(self.pressure(cpu=("41.50", "4.20"), io=("9.00", "7.80")).stdout, "41.50\n")
+
+    def test_pressure_without_both_readings_reports_nothing(self):
+        result = self.pressure(cpu=("3.10", "4.20"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
 
 
 if __name__ == "__main__":

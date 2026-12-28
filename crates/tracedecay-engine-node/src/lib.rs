@@ -21,6 +21,7 @@ use tracedecay_process_resources::resident_memory::{
 };
 
 mod accounts;
+mod blobs;
 mod capture;
 mod facts;
 mod generation;

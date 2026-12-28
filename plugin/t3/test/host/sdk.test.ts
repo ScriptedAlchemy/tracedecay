@@ -27,7 +27,7 @@ test('an incompatible SDK never falls back to the development checkout', async t
   const sdk = await mkdtemp(join(tmpdir(), 'td-incompatible-sdk-'));
   t.onTestFinished(() => rm(sdk, { recursive: true, force: true }));
   const descriptor = { format: 1, hostApiVersion: '1', platform: process.platform, arch: process.arch };
-  for (const mismatch of [{ format: 2 }, { platform: 'unknown' }, { arch: 'unknown' }, { hostApiVersion: '0' }]) {
+  for (const mismatch of [{ format: 2 }, { hostApiVersion: '0' }]) {
     await writeFile(join(sdk, 'feature-sdk.json'), JSON.stringify({ ...descriptor, ...mismatch }));
     await assert.rejects(featureSdk(sdk), /Incompatible T3 feature SDK/);
   }
@@ -41,6 +41,15 @@ test.skipIf(!process.env.TD_TEST_SDK_EXPORT)('a clean consumer builds, packages 
   const exporter = join(await realpath(host), 'scripts/export-feature-sdk.ts');
   await run(process.execPath, [exporter, join(directory, 'export')]);
   await rename(join(directory, 'export'), sdk);
+  const descriptor = join(sdk, 'feature-sdk.json');
+  const text = await readFile(descriptor, 'utf8');
+  const target = JSON.parse(text);
+  for (const mismatch of [{ platform: 'unknown' }, { arch: 'unknown' },
+    ...(target.platform === 'linux' ? [{ libc: undefined }, { libc: target.libc === 'glibc' ? 'musl' : 'glibc' }] : [])]) {
+    await writeFile(descriptor, JSON.stringify({ ...target, ...mismatch }));
+    await assert.rejects(featureSdk(sdk), /Feature SDK requires .* Build machine reports/);
+  }
+  await writeFile(descriptor, text);
   const cwd = join(directory, 'consumer');
   const plugin = await copyPluginSource(cwd);
   const addon = await realpath(nativeAddon);

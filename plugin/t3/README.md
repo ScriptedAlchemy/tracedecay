@@ -118,17 +118,17 @@ Saved threads fall behind while nobody asks, so the first answer after a pause i
 
 ### Native mobile apps
 
-TraceDecay has no screens in T3's iOS and Android apps. The workspace panel, squad page, file actions and search results load only in T3's web and desktop clients. TraceDecay publishes a Node remote and a web remote. The mobile app does not load web remotes. It accepts separate [native releases](https://github.com/ScriptedAlchemy/t3code/blob/273e77b4e7063c7604753d10c5bae0b4cabb8609/docs/operations/federated-provider-pilot.md#native-mobile-ui-releases) chosen when the app is built, and TraceDecay does not publish one.
+On T3 hosts that support plugin screens, open **Settings → Plugins → TraceDecay → Conversation summaries** for the selected project. The same host-drawn screen is available on web, desktop, iOS and Android, including Nitro. Review your model and hourly limit before saving. The screen shows why summaries stopped and lets you pause or retry them. T3 asks you to confirm before deleting saved summaries from deleted threads.
 
-The server side does not depend on the client. Agents in a thread you opened on a phone can still use the enabled TraceDecay tools, because those run on the execution host. A `tracedecay recall <path>` message sent from the mobile app is accepted like one sent from the web. To review a decision, manage summaries or enter Bramblewick, use the web or desktop client.
+Summary settings are shared by every client connected to that project. T3 manages **Background model calls** and the plugin's daily quota separately under **Model use** in Settings. To summarize earlier turns, open Tools in a thread’s TraceDecay panel.
 
-T3 also limits what a native release could offer today. Its pages open only from Settings and the thread composer, and they can read from the server but not write to it. The Nitro mobile client does not load native releases.
+The workspace panel, squad page, file actions and search results use the web remote in T3's web and desktop clients. The mobile clients can still use enabled TraceDecay tools in a conversation because those run on the execution host. A `tracedecay recall <path>` message sent from a phone is accepted like one sent from the web.
 
 ### Provider lifecycle and compaction
 
 The hosted plugin installs no provider hooks. See [hosted evidence and standalone hooks](HOSTED-EVIDENCE.md) for the source of each observation and the workflows that still need a standalone client. T3 records runs, messages, file changes, tool activity and pending requests. The TraceDecay worker uses the host's project change feed to refresh its view. A change can cover several events, so consumers must reread the current records.
 
-When a provider reports compaction, the Agents panel shows the last status and time T3 recorded for this thread. The worker queries `FeatureEvidence` for `kind: 'turn-item'` with `turnItemFilter: 'compactions'` at the same revision as the thread. It uses the status and timestamp without loading the provider's summary. A provider can report completion without a start, or no compaction at all. A truncated page, conflicting latest statuses or missing metadata leave the indicator blank. Compaction alone never triggers a model call, session replacement or memory write.
+When a provider reports compaction, the Agents panel shows the last status and time T3 recorded for the owning thread. The worker uses the host's bounded `readLatestCompaction` at the thread's revision without loading the provider's summary. Conflicting latest statuses or unavailable evidence leave the indicator blank and report a coverage gap. The provider stays unconfirmed when T3 cannot identify the originating provider instance. Compaction alone never triggers a model call, session replacement or memory write.
 
 ## Inspect a worktree and save a decision
 
@@ -166,7 +166,7 @@ In a T3 conversation, open **Code impact and decisions** in the Agents panel. Su
 | --- | --- |
 | `impact` | Inspects a path and optional symbol in the admitted checkout. Reading source requires filesystem read permission. |
 | `code-query` | Runs a bounded code query through the native worker with filesystem read permission. Use `dead-code` with a file path for conservative [review hints](CODEGRAPH.md). |
-| `code-repositories` | Returns repository IDs and names authorized for this thread. Pass the selected ID as `repository`. |
+| `code-repositories` | Returns all authorized checkout IDs and display names for this thread in one call. Names can repeat. Pass the selected ID as `repository`. |
 | `code-lineage` | Checks recorded tool edits against saved lines and declaration ranges for a file and optional symbol. |
 | `discover-delegation` | Finds local delegated threads. Follow `next` even when a path filter gives an empty page. |
 | `expand-delegation` | Reads one authorized descendant’s repository list or edit evidence. [Follow an edit to its run](HOSTED-EVIDENCE.md). |
@@ -272,9 +272,9 @@ Use `yield* provider.models` inside a task to check eligibility before reserving
 
 Summaries are off after an installation or an update. Until you turn them on, nothing is summarized and no model is called.
 
-They need a T3 with project model lists for plugins (`FeatureServiceInvocation.generationModels`), project commands and handoff summaries. A T3 without them, or without the [file index](DISTRIBUTION.md#the-t3-that-a-release-needs) that TraceDecay reads, refuses this release.
+They need a T3 with plugin screens, project model lists for plugins (`FeatureServiceInvocation.generationModels`), project commands and handoff summaries. A T3 without them, or without the [file index](DISTRIBUTION.md#the-t3-that-a-release-needs) that TraceDecay reads, refuses this release.
 
-Open **Settings → Plugins → TraceDecay → Conversation summaries** and select one project at the top of Settings. Choose a model from T3’s list and a limit for requests per hour, then select **Turn on summaries**. Your provider settings determine whether requests use subscription quota or incur API charges. There is no default model, and no other model is used in its place. T3 also has its own switch and daily limit for a plugin’s model calls, under **Model use** on the same page. That switch must be on too. It applies to all projects: select **All projects** at the top of Settings, turn on **Background model calls**, then select your project again. T3 does not tell TraceDecay whether the switch is on, so the summary settings show only your choice for the project and, after a stop, why it stopped at that time. If summaries stopped, select **Try again** afterwards.
+Open **Settings → Plugins → TraceDecay → Conversation summaries** and select one project at the top of Settings. Choose a model from T3’s list and a limit for requests per hour, then select **Review settings** and **Enable summaries**. Your provider settings determine whether requests use subscription quota or incur API charges. There is no default model, and no other model is used in its place. T3 also has its own switch and daily limit for a plugin’s model calls, under **Model use** in the TraceDecay plugin settings. That switch must be on too. It applies to all projects: select **All projects** at the top of Settings, turn on **Background model calls**, then select your project again. T3 does not tell TraceDecay whether the switch is on, so the summary settings show only your choice for the project and, after a stop, why it stopped at that time. If summaries stopped, review the model and limit again, then select **Retry summaries**.
 
 A choice is tied to the provider’s account and settings. If they change, T3 no longer accepts the saved choice, and the settings ask you to choose again. For a Claude instance with a custom endpoint, set `T3CODE_CLAUDE_PIN_ROUTE=1` in its environment next to the endpoint and token. Without it, T3 cannot recognize the instance after a restart, and you have to choose the model again each time.
 
@@ -288,13 +288,13 @@ After each finished turn, one task chooses the messages and a second one sends t
 | The hourly limit is reached, or the thread is busy | The turn waits. It continues after the thread’s next finished turn, or when you start it under **Check this thread’s earlier turns**. Nothing polls. |
 | A request takes too long | After dispatch, TraceDecay tries once more with a shorter prompt, keeping the beginning and end of each long message. If the same text would be sent again, it skips the turn. If T3 confirms that nothing was sent, TraceDecay retries with the full text. After a second timeout of the same kind, the turn is skipped and counted. |
 | Three turns in a row fail | Summaries stop, and the settings show why. |
-| The model is missing, reports an error, or T3 refuses the call | Summaries stop at once. Select **Try again** when the cause is gone. |
+| The model is missing, reports an error, or T3 refuses the call | Summaries stop at once. Select **Retry summaries** after reviewing your settings when the cause is gone. |
 | T3 stops during a request | The request is never repeated, because it may have been charged. |
 | You turn summaries off or change the model | Nothing more is sent under the old choice, including earlier turns you had started. Saved summaries stay in place. While summaries are off, TraceDecay skips thread checks and hides saved summaries until you turn them back on. |
 
 The settings show how many requests went out in the last hour and the median time of the last 50.
 
-Every read checks a summary against the messages it cites. If a message changed, or its thread is archived or deleted, the summary is hidden. Records hold references to messages, not their text. Reading a summary shows which part of a long message the model did not see. The settings offer to delete the summaries of deleted threads.
+Every read checks a summary against the messages it cites. If a message changed, or its thread is archived or deleted, the summary is hidden. Records hold references to messages, not their text. Reading a summary shows which part of a long message the model did not see. The settings offer to delete the summaries of deleted threads after you confirm the cleanup in T3.
 
 When a thread moves to another provider and its history does not fit, T3 asks for summaries that can stand in for messages. TraceDecay offers saved ones for messages that the model saw in full, and only while summaries are on. A message with an attachment is never replaced. It answers within a second and starts no model. If T3 asks again about the same messages, as a context restart does, it gets the same summaries as long as the messages are unchanged. T3’s own handoff covers everything else.
 

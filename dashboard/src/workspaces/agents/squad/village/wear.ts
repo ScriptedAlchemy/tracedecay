@@ -29,6 +29,7 @@ export function boatWear({ snapshot }: PullRequest) {
 
 export function tipLabel(tip: BranchTip, observed: number, baseline: string | null) {
   const days = age(tip.at, observed);
+  const against = tip.divergenceRef ?? baseline;
   return [
     wearNames[branchWear(tip, observed)],
     tip.prunable && 'Git marks this worktree prunable',
@@ -37,7 +38,7 @@ export function tipLabel(tip: BranchTip, observed: number, baseline: string | nu
     days !== null && (days === 0 ? 'Commit within a day' : 'Last commit ' + days + 'd ago'),
     tip.behind === null || tip.ahead === null
       ? 'Distance unknown'
-      : tip.ahead + ' ahead · ' + tip.behind + ' behind' + (baseline ? ' ' + baseline : ''),
+      : tip.ahead + ' ahead · ' + tip.behind + ' behind' + (against ? ' ' + against : ''),
   ]
     .filter(Boolean)
     .join(' · ');

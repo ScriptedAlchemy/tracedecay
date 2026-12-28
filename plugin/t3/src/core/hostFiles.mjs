@@ -15,6 +15,7 @@ import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Semaphore from 'effect/Semaphore';
 import { physicalPath } from './checkoutRoot.ts';
+import { HostGit } from './hostGit.mjs';
 import { retainedCheckouts } from './codeEngines.mjs';
 import { queryFrameBytes } from './queryFrame.ts';
 
@@ -161,9 +162,9 @@ export function hostReader(write) {
     end: () => { ended = true; deliver({ state: 'unavailable' }); },
     /**
      * Lets `use` read evidence for `root` until it returns. T3 refuses a read after the reply.
-     * @type {(id: number, root: string, use: Effect.Effect<any, any>) => Effect.Effect<any, any>}
+     * @type {(id: number, root: string, use: Effect.Effect<any, any>, checkoutGit?: number) => Effect.Effect<any, any>}
      */
-    during: (id, root, use) => Effect.scoped(Effect.gen(function* () {
+    during: (id, root, use, checkoutGit) => Effect.scoped(Effect.gen(function* () {
       const scope = yield* Effect.scope, turn = Semaphore.makeUnsafe(1);
       const exchange = read => turn.withPermits(1)(Effect.suspend(() => {
         if (ended) return Effect.succeed({ state: 'unavailable' });
@@ -174,11 +175,14 @@ export function hostReader(write) {
       }));
       // T3 answers a read whose caller was cancelled too, and the next one has to wait for that.
       const read = query => Effect.flatMap(Effect.forkIn(exchange(query), scope), Fiber.join);
-      return yield* Effect.provideService(use, HostFiles, {
-        root,
-        read: query => read({ checkoutFiles: query }),
-        readExclusions: paths => read({ checkoutExclusions: { paths } }),
-      });
+      return yield* use.pipe(
+        Effect.provideService(HostFiles, {
+          root,
+          read: query => read({ checkoutFiles: query }),
+          readExclusions: paths => read({ checkoutExclusions: { paths } }),
+        }),
+        Effect.provideService(HostGit, { root, read: checkoutGit === 1 ? query => read({ checkoutGit: query }) : null }),
+      );
     })),
   };
 }

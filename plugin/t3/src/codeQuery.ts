@@ -4,17 +4,14 @@ import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/featu
 import { FeatureDomainReadError, FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { ProjectCodeQueryResult } from './core/projectCode.ts';
+import { HostedEngineCodeResult } from './core/projectCode.ts';
 import { activeWorkspace, registeredWorkspace, repositoryChoice, repositoryRoot } from './workspaceScope.ts';
 import { readCode, readRepositories } from './codeQueryDefinition.ts';
 
 export { readCode, readRepositories };
 
-const decodeResult = Schema.decodeUnknownEffect(ProjectCodeQueryResult, { onExcessProperty: 'error' });
+const decodeResult = Schema.decodeUnknownEffect(HostedEngineCodeResult, { onExcessProperty: 'error' });
 
-// T3's version 1 result has no `identity`, and PR Lens refuses unknown fields. Only the standalone dashboard reads it.
-type CodeSymbol = typeof ProjectCodeQueryResult.Type['nodes'][number];
-const hostSymbol = ({ identity: _identity, ...symbol }: CodeSymbol) => symbol;
 const unavailable = () => new FeatureDomainReadError({ reason: 'unavailable' });
 
 export const codeQuery = implementFeatureOperation(readCode, Effect.fn('TraceDecay.codeQuery')(function* ({ repository, ...projectCode }) {
@@ -37,12 +34,7 @@ export const codeQuery = implementFeatureOperation(readCode, Effect.fn('TraceDec
   if (isQueryFailure(value)) return yield* Effect.fail(value);
   const result = yield* decodeResult(value).pipe(Effect.mapError(unavailable));
   if (result.operation !== projectCode.operation || result.checkoutPath !== resolve(checkout)) return yield* unavailable();
-  return {
-    ...result,
-    matches: result.matches.map(match => ({ ...match, symbol: hostSymbol(match.symbol) })),
-    nodes: result.nodes.map(hostSymbol),
-    selection: { ...result.selection, candidates: result.selection.candidates.map(hostSymbol) },
-  };
+  return result;
 }));
 
 export const codeRepositories = implementFeatureOperation(readRepositories, Effect.fn('TraceDecay.repositories')(function* () {

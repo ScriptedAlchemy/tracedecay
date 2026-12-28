@@ -3,13 +3,14 @@ import { maxPages, maxScan, pageSize, ranked, readDecisions, saved, score } from
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import {
   FeatureProjectStorage, FeatureProjectStorageCursor, FeatureProjectStorageError,
-  type FeatureProjectStoragePage,
+  type FeatureProjectStoragePage, type FeatureProjectStorageScanPage,
 } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import * as Option from 'effect/Option';
 import { Decision, decisions } from './impact.ts';
 import { decisionKey, prefix } from './impactHost.ts';
 import { decisionCandidates, queryTokens } from './recall/rank.ts';
@@ -73,43 +74,53 @@ const rank = Effect.fn('TraceDecay.rankDecisions')(function* (
 }, Effect.catch(() => Effect.succeed(undefined)));
 
 const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
+const decodeScannedDecision = Schema.decodeUnknownOption(saved, { onExcessProperty: 'error' });
 const decodeDecision = Schema.decodeUnknownEffect(saved, { onExcessProperty: 'error' });
 const validRevision = Schema.is(Decision.fields.revision);
 const conflict = () => new FeatureProjectStorageError({ reason: 'conflict' });
 
 // Every page belongs to the first page's collection revision; the host refuses a cursor from an older one.
-export const scan = Effect.fn('TraceDecay.scanDecisions')(function* (path: string | undefined, revision: number | undefined) {
+export const scan = Effect.fn('TraceDecay.scanDecisions')(function* (
+  path: string | undefined, revision: number | undefined, allowUnreadable = false,
+) {
   const storage = yield* FeatureProjectStorage;
   const items: (typeof saved.Type)[] = [];
   const revisions = new Set<number>();
-  let cursor: FeatureProjectStoragePage['nextCursor'];
+  let cursor: FeatureProjectStorageScanPage['nextCursor'];
   let scanned = 0;
+  let unreadable = 0;
   let previousKey = '';
   for (let pages = 0; pages < maxPages; pages++) {
-    const page: FeatureProjectStoragePage = yield* storage.list(decisions.localId, {
-      limit: pageSize, ...(path && { prefix: prefix(path) }), ...(cursor && { cursor }),
-    });
-    if (!validRevision(page.revision) || page.records.length > pageSize) return yield* invalid();
+    const query = { limit: pageSize, ...(path && { prefix: prefix(path) }), ...(cursor && { cursor }) };
+    const page: FeatureProjectStorageScanPage = yield* (allowUnreadable ? storage.scan(decisions.localId, query)
+      : storage.list(decisions.localId, query).pipe(Effect.map(({ records, ...page }) => ({
+        ...page, entries: records.map(record => ({ ...record, type: 'record' as const })),
+      }))));
+    if (!validRevision(page.revision) || page.entries.length > pageSize) return yield* invalid();
     if (cursor && page.revision !== cursor.revision) return yield* conflict();
-    for (const record of page.records) {
-      const item = yield* decodeDecision(record.value).pipe(Effect.mapError(invalid));
-      if (record.schemaVersion !== decisions.schemaVersion || (path !== undefined && path !== item.path) ||
-        item.revision < 1 || item.revision > page.revision || revisions.has(item.revision) ||
-        record.key !== decisionKey(item.path, item.revision) || !keyAfter(record.key, previousKey))
-        return yield* invalid();
-      revisions.add(item.revision);
+    for (const record of page.entries) {
+      if (!keyAfter(record.key, previousKey)) return yield* invalid();
       previousKey = record.key;
+      const item = record.type === 'record' && record.schemaVersion === decisions.schemaVersion
+        ? Option.getOrUndefined(decodeScannedDecision(record.value)) : undefined;
+      if (!item || (path !== undefined && path !== item.path) || item.revision < 1 || item.revision > page.revision ||
+        revisions.has(item.revision) || record.key !== decisionKey(item.path, item.revision)) {
+        if (!allowUnreadable) return yield* invalid();
+        unreadable++;
+        continue;
+      }
+      revisions.add(item.revision);
       if (revision === undefined || item.revision === revision) items.push(item);
     }
-    scanned += page.records.length;
+    scanned += page.entries.length;
     // Revisions are unique, so a reopened revision needs no further pages.
     if (page.complete || (revision !== undefined && items.length))
-      return { revision: page.revision, items, scanned, complete: true };
-    if (!page.nextCursor || !page.records.length || page.nextCursor.revision !== page.revision ||
+      return { revision: page.revision, items, scanned, unreadable, complete: true };
+    if (!page.nextCursor || !page.entries.length || page.nextCursor.revision !== page.revision ||
       page.nextCursor.afterKey !== previousKey) return yield* invalid();
     cursor = page.nextCursor;
   }
-  return { revision: cursor!.revision, items, scanned, complete: false };
+  return { revision: cursor!.revision, items, scanned, unreadable, complete: false };
 });
 
 // Sparse matches can span several storage pages. Stop before a result cannot
