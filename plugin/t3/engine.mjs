@@ -23,7 +23,7 @@ import { seekCheckout } from './src/core/seekCheckout.mjs';
 import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { argumentBatches, listNames } from './src/core/checkoutListing.mjs';
 import { HostFiles, hostReader } from './src/core/hostFiles.mjs';
-import { HostGit, readHostGit } from './src/core/hostGit.mjs';
+import { HostGit, readHostGit, submoduleHost } from './src/core/hostGit.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { DeadlineExceeded } from './src/core/deadline.ts';
 import { workerReads } from './src/core/readLimits.ts';
@@ -437,8 +437,9 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   const member = selection?.member === 'repository' ? memberKey(yield* physicalFolder(projectFolder), root) : selection?.member && '';
   const mark = selection && (yield* folderMark(commonDirectory));
   if (selection?.seek !== undefined) return yield* Effect.fail(new MapAsk({ stands: mark === selection.seek }));
-  const host = yield* HostGit;
-  if (host && standalone) return invalidInput;
+  const bound = yield* HostGit;
+  if (bound && standalone) return invalidInput;
+  const host = bound?.submodule ? undefined : bound;
   const hostSnapshot = host ? yield* Effect.cached(readHostGit(host, checkoutPath).pipe(Effect.map(evidence => evidence.snapshot))) : null;
   const checkout = placed && selection ? {
     id: mark,
@@ -1550,7 +1551,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const { environmentId, checkoutId, head, path, search, generation, offset = 0 } = request;
     if (checkoutId !== digest(JSON.stringify([environmentId, checkoutPath]))) return invalidInput;
     const host = yield* HostGit;
-    const evidence = host && (request.change || request.proposal) ? yield* readHostGit(host, checkoutPath, !request.proposal) : null;
+    const evidence = host && !host.submodule && (request.change || request.proposal) ? yield* readHostGit(host, checkoutPath, !request.proposal) : null;
     if (head !== (evidence ? evidence.snapshot.head.oid : ((yield* readHead(root)) ?? null))) return staleRead;
 
     if (path && !(yield* own([{ path }])).length) return missingFile;
@@ -1698,7 +1699,9 @@ export function createWorker(project, api, cache, limits = workerReads, { standa
       Effect.orElseSucceed(() => null));
     const before = yield* resolveSubmodule;
     if (!before) return missingFile;
-    const answer = yield* inspect ? inspect(before.root) : readCheckout({ repositoryRoot: before.root, input });
+    const host = submoduleHost(yield* HostGit, resolve(base));
+    const answer = yield* (inspect ? inspect(before.root) : readCheckout({ repositoryRoot: before.root, input }))
+      .pipe(Effect.provideService(HostGit, host));
     return sameCheckout(before, yield* resolveSubmodule) ? answer : checkoutChanged;
   });
   const readCheckout = Effect.fn('TraceDecay.readSelectedCheckout')(function* ({ repositoryRoot: root, worktreePath, input }, editorDocuments) {
