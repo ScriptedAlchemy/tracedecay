@@ -1,6 +1,6 @@
 //! Bounded project-code reads over the retained sealed generation.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use napi::Result;
 use napi_derive::napi;
@@ -16,7 +16,7 @@ use tracedecay_domain::{
     SourceSpan, SymbolOccurrenceId,
 };
 
-use crate::capture::PreparedFile;
+use crate::capture::Roster;
 use crate::declarations::{
     Anchor, Chunk, Directory, EvidenceTable, Layout, QueryWindow, RelationInput, Site, SymbolInfo,
 };
@@ -209,7 +209,7 @@ impl TestRoots {
 impl GenerationIndex {
     pub(crate) fn prepare(
         sealed: CodeIndexPublishedGenerationV1,
-        prepared: &BTreeMap<String, PreparedFile>,
+        prepared: &Roster,
         control: &Control,
     ) -> Result<Self> {
         let snapshot = &sealed.snapshot().files;
@@ -527,7 +527,7 @@ impl GenerationIndex {
 
     pub(crate) fn select(
         &self,
-        prepared: &BTreeMap<String, PreparedFile>,
+        prepared: &Roster,
         query: &Query,
         control: &Control,
     ) -> Result<Selection> {
@@ -659,7 +659,7 @@ impl GenerationIndex {
 
 struct Render<'a> {
     index: &'a GenerationIndex,
-    prepared: &'a BTreeMap<String, PreparedFile>,
+    prepared: &'a Roster,
     query: &'a Query,
     control: &'a Control,
     limit: usize,

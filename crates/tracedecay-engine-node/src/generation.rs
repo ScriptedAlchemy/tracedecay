@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
@@ -20,11 +20,11 @@ use tracedecay_process_resources::resident_memory::{
 };
 
 use crate::accounts::{Account, account};
-use crate::capture::{Capture, PreparedFile, SourceFile, capture};
+use crate::capture::{Capture, Roster, SourceFile, capture};
 use crate::facts::{self, Facts, Syntax};
 use crate::selector::{GenerationIndex, Query, Reached, Selection, Summary};
 use crate::traversal::{Direction, Follow, Graph, GraphScope, Node, Routes};
-use crate::{Control, Scope, blood, native_error, production_error};
+use crate::{Control, Scope, native_error, production_error};
 
 const RESULT_LIMIT: usize = 256;
 
@@ -89,14 +89,14 @@ pub(crate) struct Generation {
     // Absent when no source could be read. A seal needs at least one language,
     // but the caller still needs the reason each file was left out.
     sealed: Option<Sealed>,
-    prepared: BTreeMap<String, PreparedFile>,
+    prepared: Roster,
     coverage: Coverage,
 }
 
 /// Replace the previous generation with one that has only omissions.
 fn unread_generation(
     snapshot: &CodeSnapshotV1,
-    prepared: BTreeMap<String, PreparedFile>,
+    prepared: Roster,
     not_read: Vec<NotRead>,
 ) -> Result<(Generation, Indexed)> {
     let omissions = not_read
@@ -208,16 +208,8 @@ pub(crate) fn outline(
         commit,
         control,
     )?;
-    let captured = prepared
-        .values_mut()
-        .filter_map(|row| row.captured.take())
-        .collect::<Vec<_>>();
-    let rows = snapshot
-        .files
-        .iter()
-        .map(|row| (row.logical_path.clone(), row.clone()))
-        .collect::<BTreeMap<_, _>>();
-    let listed = rows.len() + not_read.len();
+    let captured = prepared.take_sources();
+    let listed = prepared.len() + not_read.len();
     let outlines = if captured.is_empty() {
         Vec::new()
     } else {
@@ -240,8 +232,9 @@ pub(crate) fn outline(
             ParseOutcomeV1::Partial { .. } => partial_paths.push(outline.path.clone()),
             _ => {}
         }
-        let row = rows
+        let row = prepared
             .get(&outline.path)
+            .map(|row| &row.file)
             .ok_or_else(|| native_error("outlined a file that was not supplied"))?;
         files.push(facts::file(row)?);
         let test_file = is_test_file(&outline.path);
@@ -262,9 +255,10 @@ pub(crate) fn outline(
             symbols.push(facts::symbol(symbol, &outline.path, *span, test));
         }
     }
-    let unsupported = rows
-        .values()
-        .filter(|row| row.disposition == SnapshotFileDispositionV1::UnsupportedLanguage)
+    let unsupported = prepared
+        .rows()
+        .iter()
+        .filter(|row| row.file.disposition == SnapshotFileDispositionV1::UnsupportedLanguage)
         .count();
     let coverage = Coverage {
         state: "partial".to_owned(),
@@ -298,7 +292,7 @@ pub(crate) fn build_generation(
 ) -> Result<(Generation, Indexed)> {
     let Capture {
         snapshot,
-        prepared,
+        mut prepared,
         mut not_read,
     } = capture(
         files,
@@ -314,29 +308,14 @@ pub(crate) fn build_generation(
     let previous_seal = previous.and_then(|prior| prior.sealed.as_ref());
     let compatible =
         previous_seal.is_some_and(|seal| owner.can_reuse(&seal.index.sealed, &generation_scope));
-    let mut files = Vec::with_capacity(prepared.len());
-    for (path, row) in &prepared {
-        control.checkpoint()?;
-        let matches = previous
-            .and_then(|prior| prior.prepared.get(path))
-            .is_some_and(|prior| prior.file == row.file);
-        files.push(u8::from(row.captured.is_some()) | (u8::from(matches) << 1));
-    }
-    // SAFETY: Blood rewrites one byte per manifest entry in place.
-    let incumbent = match blood::checked(unsafe {
-        blood::td_plan(compatible, files.as_mut_ptr(), files.len())
-    })? {
+    control.checkpoint()?;
+    let incumbent = match prepared.plan(compatible)? {
         1 => return unread_generation(&snapshot, prepared, not_read),
         2 if compatible => previous_seal,
         3 => None,
         _ => return Err(native_error("invalid Blood index plan")),
     };
-    let captured_files = prepared
-        .values()
-        .zip(files)
-        .filter(|(_, extract)| *extract == 1)
-        .filter_map(|(row, _)| row.captured.clone())
-        .collect();
+    let captured_files = prepared.extraction_inputs();
     let request = build_request(snapshot, captured_files, memory)?;
 
     let sealed = owner
@@ -346,15 +325,9 @@ pub(crate) fn build_generation(
     control.checkpoint()?;
     let index = GenerationIndex::prepare(sealed, &prepared, control)?;
     let test_attribution_limited = index.tests.limited();
-    let resident_bytes = NonZeroU64::new(
-        index.retained_bytes().saturating_add(
-            prepared
-                .values()
-                .map(PreparedFile::retained_source_bytes)
-                .sum(),
-        ),
-    )
-    .ok_or_else(|| native_error("indexed generation reported no resident bytes"))?;
+    let resident_bytes =
+        NonZeroU64::new(index.retained_bytes().saturating_add(prepared.bytes()))
+            .ok_or_else(|| native_error("indexed generation reported no resident bytes"))?;
     let sealed = &index.sealed;
     let resident_memory = memory
         .reserve(

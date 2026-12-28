@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,6 +17,9 @@ use tracedecay_domain::{
 
 use crate::generation::NotRead;
 use crate::{Control, invalid_input, native_error, production_error};
+
+mod roster;
+pub(crate) use roster::Roster;
 
 pub(crate) const MAX_PATH_BYTES: usize = 4096;
 const MAX_FILES: u32 = 512;
@@ -131,7 +134,7 @@ impl PreparedFile {
 pub(crate) struct Capture {
     pub not_read: Vec<NotRead>,
     pub snapshot: CodeSnapshotV1,
-    pub prepared: BTreeMap<String, PreparedFile>,
+    pub prepared: Roster,
 }
 
 pub(crate) fn owned_string(value: JsString<'_>, limit: usize) -> Result<String> {
@@ -202,7 +205,7 @@ pub(crate) fn source_files(
 
 pub(crate) fn capture(
     files: Vec<SourceFile>,
-    previous: Option<&BTreeMap<String, PreparedFile>>,
+    previous: Option<&Roster>,
     repository: RepositoryId,
     worktree: WorktreeId,
     head_commit: Option<CommitId>,
@@ -220,8 +223,7 @@ pub(crate) fn capture(
     let registry = StaticLanguageRegistry::new();
     let mut not_read = Vec::new();
     let mut roster = Vec::with_capacity(files.len());
-    let mut prepared = BTreeMap::new();
-    let mut total = 0;
+    let mut prepared = Roster::new(files.len())?;
     for (
         index,
         SourceFile {
@@ -233,6 +235,7 @@ pub(crate) fn capture(
     {
         control.checkpoint()?;
         let rank = path_rank.unwrap_or(index as u32);
+        let prior = previous.and_then(|files| files.get(&path));
         let row = match input {
             SourceInput::TooLarge => {
                 not_read.push(NotRead {
@@ -251,8 +254,7 @@ pub(crate) fn capture(
             }
             SourceInput::Retained(digest) => PreparedFile {
                 rank,
-                ..previous
-                    .and_then(|files| files.get(&path))
+                ..prior
                     .filter(|file| file.digest == digest)
                     .cloned()
                     .ok_or_else(|| {
@@ -260,14 +262,11 @@ pub(crate) fn capture(
                     })?
             },
         };
-        total += row.bytes;
-        if total > MAX_SOURCE_BYTES {
-            return Err(invalid_input("source exceeds the 8 MiB roster limit"));
-        }
+        let identical = prior.is_some_and(|old| old.file == row.file);
         roster.push(row.file.clone());
-        prepared.insert(path, row);
+        prepared.push(row, identical)?;
     }
-    if not_read.is_empty() && !prepared.values().any(|row| row.captured.is_some()) {
+    if not_read.is_empty() && !prepared.readable() {
         return Err(invalid_input("the source roster has no admissible files"));
     }
     let identity = canonical_sha256(&("node.source-roster.v2", &roster)).map_err(native_error)?;

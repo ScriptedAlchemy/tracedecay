@@ -1,7 +1,7 @@
 //! Bounded read of the same sealed occurrences and relations used by impact.
 //! Byte spans refer exclusively to the file digest returned with them.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use napi::Result;
@@ -15,7 +15,7 @@ use tracedecay_domain::{
     CanonicalRelationEdgeV1, CodeSnapshotFileV1, SourceSpan, SymbolOccurrenceId,
 };
 
-use crate::capture::PreparedFile;
+use crate::capture::{PreparedFile, Roster};
 use crate::generation::NotRead;
 use crate::selector::GenerationIndex;
 use crate::{Control, native_error, production_error};
@@ -241,7 +241,7 @@ pub(crate) struct ImportRow<'a> {
 /// Sealed import rows with their targets, when the caller asks to resolve them.
 pub(crate) fn imports<'a>(
     index: &'a GenerationIndex,
-    prepared: &'a BTreeMap<String, PreparedFile>,
+    prepared: &'a Roster,
     resolve: bool,
     control: &'a Control,
 ) -> Result<impl Iterator<Item = Result<ImportRow<'a>>>> {
@@ -298,7 +298,7 @@ fn fitting(costs: &[Option<usize>], mut budget: usize) -> Vec<bool> {
 // turn ambiguous names into hits, so every file left out is named in the result.
 pub(crate) fn read(
     index: &GenerationIndex,
-    prepared: &BTreeMap<String, PreparedFile>,
+    prepared: &Roster,
     control: &Control,
     resolve_imports: bool,
 ) -> Result<Facts> {

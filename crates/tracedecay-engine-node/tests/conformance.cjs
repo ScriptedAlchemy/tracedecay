@@ -242,6 +242,23 @@ test('admission rejects invalid and oversized source rosters', async t => {
   assert.equal((await engine.impact('src/lib.rs')).selection, 'file');
 });
 
+test('retained bytes share the roster limit and refusal leaves the active files readable', async t => {
+  const engine = new CodeEngine('fixture.budget', 'checkout');
+  t.after(() => engine.close());
+  const target = { path: 'z.rs', source: 'fn target() {}' };
+  await engine.index([target]);
+  const keep = [{ path: target.path, digest: digest(target.source) }];
+  const before = await engine.impact(target.path, 'target');
+  const block = 'x'.repeat(1024 * 1024);
+  const additions = Array.from({ length: 8 }, (_, i) => ({ path: i + '.unknown', source: block }));
+  await assert.rejects(engine.indexRetained(additions, keep), /8 MiB roster limit/);
+  assert.deepEqual(await engine.impact(target.path, 'target'), before);
+  additions[0].source = block.slice(target.source.length);
+  const restored = await engine.indexRetained(additions, keep);
+  assert.equal(restored.coverage.filesUnsupported, 8);
+  assert.deepEqual((await engine.impact(target.path, 'target')).symbols, before.symbols);
+});
+
 test('a roster with no readable source explains every file and stays usable', async t => {
   const engine = new CodeEngine('fixture.unread', 'checkout');
   t.after(() => engine.close());

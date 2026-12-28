@@ -22,7 +22,7 @@ use tracedecay_code_index::name_sites::{NameRole, NameSite, NameSites, mentions,
 use tracedecay_code_index::{ParserRegistry, is_test_framework_callback};
 use tracedecay_domain::{CanonicalRelationEdgeV1, RelationEdgeKindV1};
 
-use crate::capture::PreparedFile;
+use crate::capture::Roster;
 use crate::selector::{GenerationIndex, Operation, Query};
 use crate::words::{CheckoutSource, Contents, decode, is_minified, read};
 use crate::{Control, blood, facts, native_error};
@@ -101,7 +101,7 @@ struct Accountant<'a> {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn account(
     index: &GenerationIndex,
-    prepared: &BTreeMap<String, PreparedFile>,
+    prepared: &Roster,
     query: &Query,
     sources: Vec<(String, String)>,
     root: &str,
@@ -277,7 +277,7 @@ fn read_all(
 impl<'a> Accountant<'a> {
     fn new(
         index: &'a GenerationIndex,
-        prepared: &'a BTreeMap<String, PreparedFile>,
+        prepared: &'a Roster,
         query: &Query,
         wanted: BTreeMap<String, Wanted>,
         control: &'a Control,

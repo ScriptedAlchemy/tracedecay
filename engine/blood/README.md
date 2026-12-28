@@ -40,6 +40,15 @@ releasing the sample. Closing the last owner releases both generations before
 the worker runtime and allocator pages. Rust owns the host mutex, cancellation
 atomic and the canonical extraction records inside each generation.
 
+The [file roster](roster.blood) allocates contiguous slots for the sorted
+provider records and their extraction flags. Blood checks capacity and the
+combined byte budget for new and retained files before each insertion.
+Rust initializes the granted slot immediately, borrows its canonical logical
+path for binary search and destroys the initialized prefix before Blood frees
+the block. The extraction provider retains the strings, source buffers and
+statement spans within those records. Outlines use the same roster. Source
+validation at the Node boundary still bounds incoming JavaScript strings.
+
 [Source indexing](anchors.blood) allocates one zeroed layout for file ranks,
 admission and symbol anchors. Each file uses eight bytes and each symbol
 uses twenty. A zero file slot distinguishes an absent anchor from file zero.
@@ -121,6 +130,11 @@ traversal and every hop of each reconstructed route.
 Separate examples exercise interruption, truncation and early termination.
 The declaration property compares the ordered prefix and total against
 a line-by-line scan on generated cases. This is sampled evidence.
+
+The roster model explores 85 sequences of up to three attempts against two
+slots and a two-byte budget. It checks capacity, readable counts and byte
+charges after each accepted or refused file. Node exercises a retained file
+with new input one file over the budget and at exactly eight MiB.
 
 The projection model checks 32 combinations of endpoint anchors, scope,
 direction and near restriction across three views. Its fixed rows include

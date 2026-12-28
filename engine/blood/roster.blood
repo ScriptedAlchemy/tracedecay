@@ -1,0 +1,85 @@
+namespace engine
+
+// One allocation holds provider records followed by one extraction flag per
+// slot. The bridge initializes a granted slot before lending the roster again.
+@repr(C) @derive(Copy)
+pub struct Roster {
+    address: u64
+    capacity: u64
+    count: u64
+    remaining: u64
+    readable: u64
+}
+
+@derive(Copy)
+priv enum RosterError { Full, SourceLimit, InvalidStorage }
+
+priv fn admit_file(state: Roster, bytes: u64, readable: bool) -> Roster fails { RosterError } {
+    if state.address == 0 || state.readable > state.count { fail .InvalidStorage }
+    if state.count >= state.capacity { fail .Full }
+    if bytes > state.remaining { fail .SourceLimit }
+    Roster {
+        address: state.address,
+        capacity: state.capacity,
+        count: state.count + 1,
+        remaining: state.remaining - bytes,
+        readable: state.readable + if readable { 1u64 } else { 0 },
+    }
+}
+
+@export("td_roster")
+pub fn roster(mut state: Roster, capacity: u64, stride: u64, budget: u64) -> u32 {
+    if state.address != 0 || stride == 0 || stride >= std.i64.MAX.to_u64() { return 0 }
+    if capacity > std.i64.MAX.to_u64() / (stride + 1) { return 0 }
+    provide { IndexMemory } {
+        let address = IndexMemory.zeroed(1, std.num.max(1u64, capacity * (stride + 1)))
+        if address == 0 { return 0 }
+        state = Roster { address, capacity, count: 0, remaining: budget, readable: 0 }
+        1
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct FileAdmission {
+    bytes: u64
+    readable: bool
+    identical: bool
+}
+
+@export("td_append_file")
+pub fn append_file(mut state: Roster, mut flags: [u8], input: [FileAdmission]) -> u32 {
+    if flags.len() != state.capacity || input.len() != 1 { return 0 }
+    let FileAdmission { bytes, readable, identical } = input[0]
+    let next = admit_file(state, bytes, readable) catch {
+        RosterError.Full => return 0,
+        RosterError.InvalidStorage => return 0,
+        RosterError.SourceLimit => return 2,
+    }
+    let identity = if identical { 2u8 } else { 0 }
+    flags[state.count] = if readable { identity | 1 } else { identity }
+    state = next
+    1
+}
+
+@export("td_release_roster")
+pub fn release_roster(mut state: Roster) {
+    let address = state.address
+    state = Roster { address: 0, capacity: 0, count: 0, remaining: 0, readable: 0 }
+    if address != 0 {
+        provide { IndexMemory } { IndexMemory.release(address) }
+    }
+}
+
+test "refused files leave capacity, prefix and budget available for the next file" {
+    let state = Roster { address: 0, capacity: 0, count: 0, remaining: 0, readable: 0 }
+    assert roster(mut state, 2, 8, 10) == 1
+    let flags = [9u8; 2]
+    assert append_file(mut state, mut flags, [FileAdmission { bytes: 4, readable: false, identical: false }]) == 1
+    assert append_file(mut state, mut flags, [FileAdmission { bytes: 7, readable: true, identical: false }]) == 2
+    assert flags[1] == 9 && state.count == 1 && state.remaining == 6 && state.readable == 0
+    assert append_file(mut state, mut flags, [FileAdmission { bytes: 6, readable: true, identical: true }]) == 1
+    assert append_file(mut state, mut flags, [FileAdmission { bytes: 0, readable: false, identical: false }]) == 0
+    assert state.remaining == 0 && state.readable == 1 && flags[0] == 0 && flags[1] == 3
+    release_roster(mut state)
+    assert state.address == 0 && state.count == 0
+}
