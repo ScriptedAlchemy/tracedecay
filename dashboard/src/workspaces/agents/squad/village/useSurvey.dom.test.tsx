@@ -16,6 +16,28 @@ function map(checkout: Checkout, path: string): RepositorySurvey {
   };
 }
 
+it('starts a survey when the mounted board becomes visible', async () => {
+  vi.useFakeTimers();
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const doc = frame.contentDocument!;
+  const hidden = vi.spyOn(doc, 'hidden', 'get').mockReturnValue(true);
+  const board = { current: doc.body };
+  const read = vi.fn(async () => map(original, 'file.ts'));
+  const { unmount } = renderHook(() => useSurvey(read, '', original, 'thread', board));
+  try {
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(read).not.toHaveBeenCalled();
+    hidden.mockReturnValue(false);
+    doc.dispatchEvent(new Event('visibilitychange'));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(read).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    hidden.mockRestore();
+    frame.remove();
+  }
+});
+
 it.each([
   { change: 'checkout', checkout: { ...original, id: 'other-worktree' }, actorId: 'thread' },
   { change: 'branch', checkout: { ...original, branch: 'other-branch' }, actorId: 'thread' },

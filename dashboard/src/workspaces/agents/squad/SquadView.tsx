@@ -507,6 +507,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const rosterScope = projectWork?.arriving ? scope + ' arriving' : scope;
   const headingId = useId();
   const unavailableId = useId();
+  const board = useRef<HTMLElement>(null);
   const mapHeading = useRef<HTMLHeadingElement>(null);
   const rosterHeading = useRef<HTMLHeadingElement>(null);
   const focusRosterOnOpen = useRef(false);
@@ -612,7 +613,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const [showDoors, setShowDoors] = useScopedState(scope, () => false);
   const survey = useSurvey(
     !villageAvailable && !showDoors && projectWork?.source === 'indexed' ? undefined : readMap,
-    fileKey, checkout, currentActorId,
+    fileKey, checkout, currentActorId, board,
   );
   const snapshot = survey.rootData;
   const homes = useMemo(() => currentHomes(model.actors, snapshot), [model.actors, snapshot]);
@@ -753,7 +754,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   );
 
   return (
-    <section className="td-squad" aria-labelledby={headingId} data-display={villageAvailable ? 'village' : 'fallback'}
+    <section ref={board} className="td-squad" aria-labelledby={headingId} data-display={villageAvailable ? 'village' : 'fallback'}
       {...press.handlers}
       onKeyDownCapture={event => {
         if (drawer && event.key === 'Escape') {

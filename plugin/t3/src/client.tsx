@@ -227,8 +227,10 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
     }
   }, [returning, model, panel, selectedId, sourceReturn]);
 
+  const world = useRef<HTMLDivElement>(null);
   const noticeActivity = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
+    const doc = world.current!.ownerDocument;
     const scope = { type: 'project' as const, environmentId, projectId };
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -241,7 +243,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
     // Whether this mount has read a current roster. Until then, saved threads are of unknown age.
     let confirmed = false;
     function schedule(delay: number) {
-      if (abort.signal.aborted || document.hidden) return;
+      if (abort.signal.aborted || doc.hidden) return;
       if (busy) {
         dirty = true;
         return;
@@ -254,7 +256,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
     }
     async function refresh() {
       scheduledAt = Infinity;
-      if (document.hidden || abort.signal.aborted) return;
+      if (doc.hidden || abort.signal.aborted) return;
       busy = true;
       dirty = false;
       let waiting: string | undefined;
@@ -346,13 +348,13 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
       updatingSince = undefined;
       schedule(0);
     };
-    document.addEventListener('visibilitychange', visibility);
+    doc.addEventListener('visibilitychange', visibility);
     schedule(0);
     return () => {
       abort.abort();
       clearTimeout(timer);
       noticeActivity.current = undefined;
-      document.removeEventListener('visibilitychange', visibility);
+      doc.removeEventListener('visibilitychange', visibility);
     };
   }, [client, environmentId, projectId, panel, threadId, repositories]);
   // T3 can wrap the same activity in a new object on every render. That must not restart the read above.
@@ -403,8 +405,8 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
   function inspectPath(path: string, symbol?: string) {
     const drawer = tools.current;
     if (!drawer || !inspect.current) return;
-    const origin = drawer.ownerDocument.activeElement;
-    inspectionOrigin.current = origin instanceof HTMLElement && !drawer.contains(origin) &&
+    const { activeElement: origin, defaultView } = drawer.ownerDocument;
+    inspectionOrigin.current = defaultView && origin instanceof defaultView.HTMLElement && !drawer.contains(origin) &&
       drawer.closest('.td-project-world')?.contains(origin) ? origin : null;
     drawer.open = true;
     inspect.current(path, symbol);
@@ -437,7 +439,8 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
     if (event.key !== 'Escape') return;
     // Tools is closed here. A drawer still open in the village closes as if the key was pressed there.
     const village = event.currentTarget.closest('.td-project-world')?.querySelector('.td-squad');
-    if (village?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) === false)
+    const view = village?.ownerDocument.defaultView;
+    if (view && village?.dispatchEvent(new view.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) === false)
       event.preventDefault();
   }}>
     {model && <button ref={loomButton} type="button" onClick={() => {
@@ -447,10 +450,10 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
     {toolsDrawer}
   </div>;
 
-  return <div className={`td-project-world${shown ? '' : ' td-project-world-loading'}`}
+  return <div ref={world} className={`td-project-world${shown ? '' : ' td-project-world-loading'}`}
     onClickCapture={event => {
-      if (tools.current?.open && event.target instanceof Element && event.target.closest('.td-symbol-open')) {
-        inspectionOrigin.current = null;
+      const view = event.currentTarget.ownerDocument.defaultView;
+      if (tools.current?.open && view && event.target instanceof view.Element && event.target.closest('.td-symbol-open')) {
         tools.current.open = false;
       }
     }}
