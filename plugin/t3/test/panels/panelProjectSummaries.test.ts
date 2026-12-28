@@ -30,7 +30,7 @@ type SettingsState = {
   commands: { domain: string; command: string; input: SettingsInput; commandId: string; scope: RequestScope }[];
   lose: boolean;
   writable: boolean;
-  report: ReadyReport | { state: 'unsupported' };
+  report: ReadyReport | { state: 'unavailable' };
 };
 type SearchInput = { query?: string; source?: number; offset?: number };
 type SearchAnswer = null | { state: 'off' | 'source-changed' | 'unavailable' | 'not-found' };
@@ -181,10 +181,11 @@ test.skipIf(!process.env.T3_ROOT)('the settings page turns summaries on only wit
   await page.getByText(/Summaries are off for this project/).waitFor();
   assert.deepEqual((await commands()).at(-1)?.input, { enabled: false });
 
-  await page.evaluate(() => { window.summaries.report = { state: 'unsupported' }; });
+  await page.evaluate(() => { window.summaries.report = { state: 'unavailable' }; });
   await page.getByRole('button', { name: 'Refresh' }).click();
-  await page.getByText(/This version of T3 Code is too old for conversation summaries/).waitFor();
-  assert.equal(await page.getByRole('button').count(), 0, 'an old T3 gets no switch');
+  await page.getByText(/The settings could not be read/).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Refresh' }).isEnabled(), true);
+  assert.equal(await page.getByLabel('Model').count(), 0);
   assert.deepEqual(errors, []);
 });
 

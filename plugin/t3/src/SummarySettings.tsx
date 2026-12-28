@@ -122,7 +122,6 @@ function ProjectSettings({ environmentId, projectId }: { environmentId: string; 
   const writable = client.commandAvailability(identity, projectSummaryDomain.localId, setProjectSummaries, scope).available;
   let body: ReactNode;
   if (!report) body = <p role="status">Reading the settings…</p>;
-  else if (report.state === 'unsupported') body = <p role="status">This version of T3 Code is too old for conversation summaries. Update T3 Code to use them.</p>;
   else if (report.state !== 'ready') body = <p role="status">The settings could not be read. Nothing was changed.</p>;
   else body = <>
     <Status report={report} />
@@ -140,7 +139,7 @@ function ProjectSettings({ environmentId, projectId }: { environmentId: string; 
     {body}
     {pending && <p role="alert">T3 has not confirmed the change. <button type="button" disabled={busy} onClick={pending}>Retry the same change</button></p>}
     {notice && <p role="alert">{notice}</p>}
-    {report && report.state !== 'unsupported' && <button type="button" disabled={busy} onClick={() => { setNotice(''); setRefresh(value => value + 1); }}>Refresh</button>}
+    {report && <button type="button" disabled={busy} onClick={() => { setNotice(''); setRefresh(value => value + 1); }}>Refresh</button>}
   </>;
 }
 

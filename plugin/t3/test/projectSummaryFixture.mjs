@@ -80,8 +80,7 @@ export const setSummaries = (host, projectId, input) => Effect.gen(function* () 
 
 /**
  * T3's own stores, outbox, task fences, provider route and handoff coordinator. Only the provider's answer is
- * scripted, and this fixture counts what the plugin reads from threads. `modelLists: false` stands for an
- * older T3, which gives project operations no model list.
+ * scripted, and this fixture counts what the plugin reads from threads. `modelLists: false` omits the project model read.
  * @param {import('@rstest/core').TestContext} t
  * @param {string} projectId
  * @param {{ root?: string, answer?: ScriptAnswer, modelLists?: boolean }} [options]

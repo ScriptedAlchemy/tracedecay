@@ -7,7 +7,7 @@ import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { ProjectCodeQueryResult } from './core/projectCode.ts';
-import { activeWorkspace, registeredWorkspace, repositoryRoot } from './workspaceScope.ts';
+import { activeWorkspace, registeredWorkspace, repositoryChoice, repositoryRoot } from './workspaceScope.ts';
 import { readCode, readRepositories } from './codeQueryDefinition.ts';
 
 export { readCode, readRepositories };
@@ -59,7 +59,7 @@ export const codeRepositories = implementFeatureOperation(readRepositories, Effe
   const workspace = yield* registeredWorkspace(evidence);
   if (!activeWorkspace(workspace, scope) || !workspace.repositories) return yield* unavailable();
   return {
-    repositories: workspace.repositories.slice(0, 64).map(({ id, name }) => ({ id, name: name.slice(0, 256) })),
-    partial: workspace.repositories.length > 64,
+    repositories: workspace.repositories.map(repositoryChoice),
+    partial: false,
   };
 }));

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureProjectStorage, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import type { FeatureToolDeclaration } from '@t3tools/plugin-api/feature-release';
-import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
+import { FeatureDomainReadError, FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { codePath } from '../core/path.ts';
@@ -15,10 +15,6 @@ import { Checkpoint, ThreadSummary } from '../schema.ts';
 export const rosterCollection = 'execution';
 const PREFIX = 'thread/';
 
-// Depth per call below the requested subtree root. A continuation may start up to
-// discoveryMaxWalk verified hops below the caller.
-export const discoveryMaxDepth = 16;
-export const discoveryMaxWalk = 64;
 export const discoveryMaxRecords = 96;
 export const discoveryMaxPaths = 16;
 export const discoveryMaxCandidates = 25;
@@ -57,7 +53,7 @@ const Match = Schema.Struct({
 });
 const Candidate = Schema.Struct({
   threadId: id, parentThreadId: id,
-  depth: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: discoveryMaxWalk + discoveryMaxDepth })),
+  depth: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   provider: Schema.String, status: nullable, startedAt: nullable, endedAt: nullable,
   children: Schema.Struct({ threads: count, inline: count }),
   edits: Schema.Struct({
@@ -102,7 +98,7 @@ export const readDelegationDiscovery = defineFeatureOperation({
 export const discoverDelegationTool = {
   localId: readDelegationDiscovery.localId, access: 'read', operationId: readDelegationDiscovery.localId,
   title: 'Find delegates to expand',
-  description: `Rank subagent threads delegated from this thread, directly or through other subagents, up to ${discoveryMaxDepth} levels per call. Optionally filter by repository-relative file or directory paths to rank recorded edits. Forks, siblings and other project threads are excluded. Results come from the synchronized project roster; check coverage, follow next even on an empty filtered page, then expand a candidate's threadId or continue an unexplored one with underThreadId.`,
+  description: "Rank T3's verified subagent threads by recorded edits. Optionally restrict to a delegate and its descendants with underThreadId or filter by repository-relative file or directory paths. Check coverage and follow next even on an empty filtered page. Expand a candidate using its threadId.",
 } satisfies FeatureToolDeclaration;
 
 const decodeThread = Schema.decodeUnknownEffect(ThreadSummary);
@@ -114,7 +110,6 @@ const decodeCursor = Schema.decodeUnknownEffect(Schema.fromJsonString(Cursor));
 const encodeCursor = Schema.encodeSync(Schema.fromJsonString(Cursor));
 const failure = (reason: FeatureProjectStorageError['reason']) => new FeatureProjectStorageError({ reason });
 type Thread = ThreadSummary;
-type Actor = Thread['actors'][number];
 
 const parentOf = (key: string) => {
   try {
@@ -130,25 +125,8 @@ const covers = (filters: readonly string[], path: string | undefined) =>
 const partialFiles = (thread: Thread) => thread.gaps.some(gap => /file (history|observations)/i.test(gap));
 const activeStatus = (status: string | null) => ['running', 'waiting', 'pending'].includes(status ?? '');
 
-// A root actor identifies its thread. Only the host's subagent relationship links it to a parent.
-function linkedParent(thread: Thread): string | null {
-  const root = thread.actors[0];
-  if (!root || root.id !== threadKey(thread.threadId) || root.link !== 'linked' || root.parentId === null) return null;
-  return parentOf(root.parentId);
-}
-function listedChildren(thread: Thread) {
-  const self = threadKey(thread.threadId);
-  const threads: { threadId: string; actor: Actor }[] = [];
-  let inline = 0;
-  for (const actor of thread.actors.slice(1)) {
-    if (actor.id === self || actor.link !== 'linked') continue;
-    const child = parentOf(actor.id);
-    if (child === null) inline++;
-    else if (child !== thread.threadId && !threads.some(row => row.threadId === child)) threads.push({ threadId: child, actor });
-  }
-  threads.sort((a, b) => a.threadId < b.threadId ? -1 : a.threadId > b.threadId ? 1 : 0);
-  return { threads, inline };
-}
+const inlineCount = (thread: Thread) =>
+  thread.actors.slice(1).filter(actor => actor.link === 'linked' && parentOf(actor.id) === null).length;
 
 // A request digest pins a cursor to the same root and filters. The limit may change between pages.
 const requestKey = (root: string, paths: readonly string[]) =>
@@ -164,7 +142,7 @@ function descendants(family: Links, anchor: string) {
 }
 
 const traverse = Effect.fn('TraceDecay.discoverDelegation.traverse')(function* (
-  caller: string, under: string | undefined, filters: readonly string[], current: boolean, family?: Links, window = 0,
+  caller: string, batch: Links['links'], filters: readonly string[], current: boolean, childCounts: ReadonlyMap<string, number>,
 ) {
   const storage = yield* FeatureProjectStorage;
   let revision: number | null = null;
@@ -190,143 +168,54 @@ const traverse = Effect.fn('TraceDecay.discoverDelegation.traverse')(function* (
   const roster = !checkpoint.record ? 'unavailable' as const : current ? 'ready' as const : 'rebuilding' as const;
 
   const own = yield* read(caller);
-  // Every hop from the requested subtree root must be confirmed by both records.
-  let root = own;
-  let rootDepth = 0;
-  let rootLink: { parentThreadId: string; actor: Actor } | null = null;
-  if (!family && under !== undefined && under !== caller) {
-    const start = own && (yield* read(under));
-    let at = start;
-    while (at && at.threadId !== caller && rootDepth < discoveryMaxWalk) {
-      const parentId = linkedParent(at);
-      const parent: Thread | null = parentId === null ? null : yield* read(parentId);
-      const listed = parent && listedChildren(parent).threads.find(row => row.threadId === at!.threadId);
-      if (!parent || !listed) {
-        at = null;
-        break;
-      }
-      rootLink ??= { parentThreadId: parent.threadId, actor: listed.actor };
-      rootDepth++;
-      at = parent;
-    }
-    // A non-descendant and a missing thread fail alike, so the read reveals no sibling.
-    if (!at || at.threadId !== caller) return yield* failure('invalid-input');
-    root = start;
-  }
-
-  // The ancestor walk has its own bound, so a deep continuation keeps a full traversal budget.
-  const budget = recordsRead + discoveryMaxRecords;
   const candidates: (DelegationCandidate & { rank: readonly [number, number, string] })[] = [];
-  const unexplored: DelegationDiscovery['unexplored'][number][] = [];
-  const seen = new Set<string>([caller]);
-  let depthLimitReached = false;
-  let recordLimitReached = false;
-  let unexploredCount = 0;
   let missing = 0;
   let unlinked = 0;
   let inline = 0;
   let partial = false;
-  let queue = root ? [{ thread: root, depth: rootDepth }] : [];
-  if (root) seen.add(root.threadId);
-  const defer = (threadId: string, parentThreadId: string, reason: 'depth-limit' | 'record-limit') => {
-    unexploredCount++;
-    if (unexplored.length < maxUnexplored) unexplored.push({ threadId, parentThreadId, reason });
-  };
-  const describe = (child: Thread, parentThreadId: string, actor: Actor, depth: number) => {
-    const own = child.actors[0]!;
-    const files = child.actors.flatMap(actor => actor.files ?? []);
-    const historyPartial = partialFiles(child);
-    partial ||= historyPartial;
-    const matched = filters.length === 0 ? [] :
-      files.filter(file => covers(filters, file.path) || covers(filters, file.previousPath));
-    matched.sort((a, b) => b.at.localeCompare(a.at) || a.path.localeCompare(b.path));
-    const latestAt = (filters.length ? matched : [...files].sort((a, b) => b.at.localeCompare(a.at)))[0]?.at ?? null;
-    const grandchildren = listedChildren(child);
-    const status = actor.status ?? own.status;
-    candidates.push({
-      threadId: child.threadId, parentThreadId, depth, provider: own.provider, status,
-      startedAt: actor.startedAt ?? own.startedAt, endedAt: actor.endedAt ?? own.endedAt,
-      children: { threads: grandchildren.threads.length, inline: grandchildren.inline },
-      edits: { total: files.length, matched: matched.length, latestAt, history: historyPartial ? 'partial' : 'complete' },
-      matches: matched.slice(0, maxMatches).map(file => ({
-        path: file.path, ...(file.previousPath !== undefined && { previousPath: file.previousPath }),
-        kind: file.kind, ...(file.action !== undefined && { action: file.action }), at: file.at,
-        ...(file.additions !== undefined && { additions: file.additions }),
-        ...(file.deletions !== undefined && { deletions: file.deletions }),
-      })),
-      rank: [filters.length ? matched.length : files.length, activeStatus(status) ? 1 : 0, child.threadId],
-    });
-  };
-  // Display rosters omit older actors in busy threads. The scoped host index
-  // verifies both ends of each edge independently of that display budget.
-  let nextWindow: number | undefined;
-  if (family) {
-    queue = [];
-    const anchor = under ?? caller;
-    if (anchor !== caller && !family.links.some(row => row.threadId === anchor)) return yield* failure('invalid-input');
-    const eligible = descendants(family, anchor);
-    if (window > eligible.length || window % discoveryMaxRecords !== 0) return yield* failure('invalid-input');
-    const batch = eligible.slice(window, window + discoveryMaxRecords);
-    if (window + batch.length < eligible.length) nextWindow = window + batch.length;
-    recordLimitReached = nextWindow !== undefined || family.partial || window > 0;
-    unexploredCount = eligible.length - batch.length;
-    if (own) {
-      for (const { threadId, parentThreadId, depth } of batch) {
-        const child = yield* read(threadId);
-        if (!child) {
-          missing++;
-          continue;
-        }
-        if (linkedParent(child) !== parentThreadId) {
-          unlinked++;
-          continue;
-        }
-        inline += listedChildren(child).inline;
-        describe(child, parentThreadId, child.actors[0]!, depth);
+  if (own) {
+    inline = inlineCount(own);
+    for (const { threadId, parentThreadId, depth } of batch) {
+      const child = yield* read(threadId);
+      if (!child) {
+        missing++;
+        continue;
       }
-      inline += listedChildren(own).inline;
-    }
-  }
-  if (root && rootLink) describe(root, rootLink.parentThreadId, rootLink.actor, rootDepth);
-  while (queue.length) {
-    const nextQueue: typeof queue = [];
-    for (const { thread, depth } of queue) {
-      const listed = listedChildren(thread);
-      inline += listed.inline;
-      for (const { threadId: childId, actor } of listed.threads) {
-        if (seen.has(childId)) continue;
-        seen.add(childId);
-        if (depth + 1 - rootDepth > discoveryMaxDepth) {
-          depthLimitReached = true;
-          defer(childId, thread.threadId, 'depth-limit');
-          continue;
-        }
-        if (recordsRead >= budget) {
-          recordLimitReached = true;
-          defer(childId, thread.threadId, 'record-limit');
-          continue;
-        }
-        const child = yield* read(childId);
-        if (!child) {
-          missing++;
-          continue;
-        }
-        if (linkedParent(child) !== thread.threadId) {
-          unlinked++;
-          continue;
-        }
-        describe(child, thread.threadId, actor, depth + 1);
-        nextQueue.push({ thread: child, depth: depth + 1 });
+      const actor = child.actors[0];
+      if (!actor || actor.id !== threadKey(threadId) || actor.link !== 'linked' || actor.parentId !== threadKey(parentThreadId)) {
+        unlinked++;
+        continue;
       }
+      const childInline = inlineCount(child);
+      inline += childInline;
+      const files = child.actors.flatMap(actor => actor.files ?? []);
+      const historyPartial = partialFiles(child);
+      partial ||= historyPartial;
+      const matched = filters.length === 0 ? [] :
+        files.filter(file => covers(filters, file.path) || covers(filters, file.previousPath));
+      matched.sort((a, b) => b.at.localeCompare(a.at) || a.path.localeCompare(b.path));
+      const latestAt = (filters.length ? matched : [...files].sort((a, b) => b.at.localeCompare(a.at)))[0]?.at ?? null;
+      const { provider, status, startedAt, endedAt } = actor;
+      candidates.push({
+        threadId, parentThreadId, depth, provider, status, startedAt, endedAt,
+        children: { threads: childCounts.get(threadId) ?? 0, inline: childInline },
+        edits: { total: files.length, matched: matched.length, latestAt, history: historyPartial ? 'partial' : 'complete' },
+        matches: matched.slice(0, maxMatches).map(file => ({
+          path: file.path, ...(file.previousPath !== undefined && { previousPath: file.previousPath }),
+          kind: file.kind, ...(file.action !== undefined && { action: file.action }), at: file.at,
+          ...(file.additions !== undefined && { additions: file.additions }),
+          ...(file.deletions !== undefined && { deletions: file.deletions }),
+        })),
+        rank: [filters.length ? matched.length : files.length, activeStatus(status) ? 1 : 0, child.threadId],
+      });
     }
-    queue = nextQueue;
   }
   return {
-    moved, revision: revision!, candidates, unexplored, nextWindow,
+    moved, revision: revision!, candidates,
     coverage: {
       roster, caller: own ? 'present' as const : 'missing' as const, recordsRead, threadsVerified: candidates.length,
       threadsMatched: filters.length ? candidates.filter(row => row.edits.matched > 0).length : candidates.length,
-      depthLimitReached, recordLimitReached, unexplored: unexploredCount, missing, unlinked, inline,
+      missing, unlinked, inline,
       editHistory: partial ? 'partial' as const : 'complete' as const,
     },
   };
@@ -335,7 +224,8 @@ const traverse = Effect.fn('TraceDecay.discoverDelegation.traverse')(function* (
 export const delegationDiscovery = implementFeatureOperation(readDelegationDiscovery, Effect.fn('TraceDecay.discoverDelegation')(
   function* (input) {
     const { scope, readDelegationLinks } = yield* FeatureInvocation;
-    const family = readDelegationLinks ? yield* readDelegationLinks : undefined;
+    if (!readDelegationLinks) return yield* new FeatureDomainReadError({ reason: 'unavailable' });
+    const family = yield* readDelegationLinks;
     const caller = scope.threadId;
     const filters = [...new Set(input.paths ?? [])];
     const root = input.underThreadId ?? caller;
@@ -345,17 +235,24 @@ export const delegationDiscovery = implementFeatureOperation(readDelegationDisco
     if (cursor && cursor.k !== key) return yield* failure('invalid-input');
     const limit = input.limit ?? 10;
 
-    // Without the host's links, only the rows themselves say which threads this reads.
+    if (root !== caller && !family.links.some(row => row.threadId === root)) return yield* failure('invalid-input');
+    const eligible = descendants(family, root);
     const window = cursor?.window ?? 0;
-    const current = yield* awaitRoster(projectKey(scope), family
-      ? [caller, ...descendants(family, root).slice(window, window + discoveryMaxRecords).map(row => row.threadId)] : null, rosterWaitMs);
-    let result = yield* traverse(caller, input.underThreadId, filters, current, family, cursor?.window);
+    if (window > eligible.length || window % discoveryMaxRecords !== 0) return yield* failure('invalid-input');
+    const batch = eligible.slice(window, window + discoveryMaxRecords);
+    const nextWindow = window + batch.length;
+    const childCounts = new Map<string, number>();
+    for (const { parentThreadId } of family.links)
+      childCounts.set(parentThreadId, (childCounts.get(parentThreadId) ?? 0) + 1);
+    const current = yield* awaitRoster(projectKey(scope), [caller, ...batch.map(row => row.threadId)], rosterWaitMs);
+    const readWindow = traverse(caller, batch, filters, current, childCounts);
+    let result = yield* readWindow;
     for (let attempt = 1; result.moved && attempt < attempts; attempt++)
-      result = yield* traverse(caller, input.underThreadId, filters, current, family, cursor?.window);
+      result = yield* readWindow;
     if (result.moved) return yield* failure('conflict');
     if (cursor && cursor.r !== result.revision) return yield* failure('stale');
 
-    if (readDelegationLinks && JSON.stringify(yield* readDelegationLinks) !== JSON.stringify(family))
+    if (JSON.stringify(yield* readDelegationLinks) !== JSON.stringify(family))
       return yield* failure('stale');
     const ranked = [...result.candidates].sort((a, b) =>
       b.rank[0] - a.rank[0] || b.rank[1] - a.rank[1] || a.depth - b.depth ||
@@ -366,18 +263,20 @@ export const delegationDiscovery = implementFeatureOperation(readDelegationDisco
     const page = visible.slice(offset, offset + limit).map(({ rank: _rank, ...row }) => row);
     const end = offset + page.length;
     const { coverage } = result;
+    const recordLimitReached = family.partial || batch.length < eligible.length;
     return {
       revision: result.revision,
       rootThreadId: root,
       candidates: page,
-      unexplored: result.unexplored,
+      unexplored: eligible.slice(nextWindow, nextWindow + maxUnexplored).map(({ threadId, parentThreadId }) =>
+        ({ threadId, parentThreadId, reason: 'record-limit' as const })),
       coverage: {
-        ...coverage,
-        complete: coverage.roster === 'ready' && coverage.caller === 'present' && !coverage.depthLimitReached &&
-          !coverage.recordLimitReached && coverage.missing === 0 && coverage.unlinked === 0 && coverage.editHistory === 'complete',
+        ...coverage, depthLimitReached: false, recordLimitReached, unexplored: eligible.length - batch.length,
+        complete: coverage.roster === 'ready' && coverage.caller === 'present' &&
+          !recordLimitReached && coverage.missing === 0 && coverage.unlinked === 0 && coverage.editHistory === 'complete',
       },
-      next: end < visible.length ? encodeCursor({ v: 1, r: result.revision, k: key, o: end, window: cursor?.window ?? 0 }) :
-        result.nextWindow !== undefined ? encodeCursor({ v: 1, r: result.revision, k: key, o: 0, window: result.nextWindow }) : null,
+      next: end < visible.length ? encodeCursor({ v: 1, r: result.revision, k: key, o: end, window }) :
+        nextWindow < eligible.length ? encodeCursor({ v: 1, r: result.revision, k: key, o: 0, window: nextWindow }) : null,
     };
   },
 ));

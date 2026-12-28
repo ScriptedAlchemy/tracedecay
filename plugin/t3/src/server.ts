@@ -9,7 +9,7 @@ import {
   FeatureProjectWorker, FeatureProjectWorkerError,
 } from '@t3tools/plugin-api/feature-project-workers';
 import {
-  FeatureInvocation, implementFeatureOperation, type ServerFeaturePlugin,
+  FeatureDomainReadError, FeatureInvocation, implementFeatureOperation, type ServerFeaturePlugin,
 } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceError, FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Clock from 'effect/Clock';
@@ -35,7 +35,7 @@ import { clearLeftoverAnswers } from './curation/leftoverAnswers.ts';
 import { decisionCuration, decisionCurationReader, decisionFeedbackStorage } from './curation/host.ts';
 import { decisionSearch } from './decisionSearch.ts';
 import { interruptedScanGap, maxRefusals, readThread, type MessageScan, type ThreadHistory } from './evidence.ts';
-import { ProviderChoice } from './generationModel.ts';
+import { readProviderChoices } from './generationModel.ts';
 import { Decision, decisions } from './impact.ts';
 import { issueWork, openPullRequestWork } from './threadWork.ts';
 import { impact, inspectBoat, knowledge } from './impactHost.ts';
@@ -53,7 +53,7 @@ import {
   askedSince, currentOutsideWindow, isUnattended, lookAgain, parentHolds, partialPosition, resumedWindow,
   revisionSequence, rowsHoldThrough, savedStart, threadCurrent, type SavedRow, type Scan,
 } from './core/scanRules.ts';
-import { registeredWorkspace, activeWorkspace } from './workspaceScope.ts';
+import { activeWorkspace, registeredWorkspace, repositoryChoice } from './workspaceScope.ts';
 
 const PREFIX = 'thread/';
 const CHECKPOINT_KEY = 'checkpoint';
@@ -926,9 +926,7 @@ function projectSelection({ scope, readProjectRepositories, queryProjectReposito
 const readRepositories = (selection: NonNullable<ReturnType<typeof projectSelection>>) =>
   selection.readProjectRepositories.pipe(Effect.map(rows => ({
     partial: !!rows.incomplete || rows.some(row => row.checkoutUnavailable),
-    repositories: rows.filter(row => !row.checkoutUnavailable).map(({ id, name }) => ({
-      id, name: /[/\\]/.test(name) ? 'Repository' : name.slice(0, 96).replace(/[\u0000-\u001f\ud800-\udfff]/gu, ' '),
-    })),
+    repositories: rows.filter(row => !row.checkoutUnavailable).map(repositoryChoice),
   })));
 const listProjectRepositories = implementFeatureOperation(projectRepositories, Effect.fn('TraceDecay.projectRepositories')(function* () {
   const selection = projectSelection(yield* FeatureServiceInvocation);
@@ -1073,8 +1071,9 @@ const checkoutDirectory = implementFeatureOperation(threadPlaces, Effect.fn('Tra
 
 const modelChoices = implementFeatureOperation(generationModels, Effect.fn('TraceDecay.modelChoices')(function* () {
   const { generationModels } = yield* FeatureInvocation;
-  // One unsupported model ID must not hide other usable choices.
-  return generationModels ? (yield* generationModels).filter(Schema.is(ProviderChoice)) : [];
+  const choices = yield* readProviderChoices(generationModels);
+  if (!choices) return yield* new FeatureDomainReadError({ reason: 'unavailable' });
+  return choices;
 }));
 
 export const featurePlugin = {

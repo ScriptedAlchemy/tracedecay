@@ -1,19 +1,23 @@
-import { ProviderInstanceId } from '@t3tools/contracts';
 import { FeatureProviderSelection } from '@t3tools/plugin-api/feature-generation';
+import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 
-export const ModelTarget = Schema.Struct({
-  instanceId: ProviderInstanceId,
-  model: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed(), Schema.isMaxLength(256)),
-});
+// Consent binds the exact listed ID. Reject padding before the SDK decoder can trim it.
+const { instanceId, model, revision } = FeatureProviderSelection.fields;
+const target = { instanceId, model: Schema.toType(model).check(Schema.isTrimmed()) };
+export const ProviderChoice = Schema.Struct({ ...target, revision });
+const isChoice = Schema.is(ProviderChoice);
+
+/** A successful empty list is distinct from a failed or unavailable invocation read. */
+export const readProviderChoices = <E>(read: Effect.Effect<readonly FeatureProviderSelection[], E> | undefined) =>
+  read ? read.pipe(Effect.map(choices => choices.filter(isChoice)), Effect.orElseSucceed(() => null)) : Effect.succeed(null);
+
 /** T3 ended a request before this plugin's dispatch check, so no reservation is held and nothing
  * was sent. `not-started` covers every code this release does not know. */
 export const generationRefusals = ['background-off', 'daily-limit', 'not-started'] as const;
 export type GenerationRefusal = (typeof generationRefusals)[number];
-const { revision } = FeatureProviderSelection.fields;
-export const ProviderChoice = Schema.Struct({ ...ModelTarget.fields, revision });
 const selection = Schema.Struct({
-  ...ModelTarget.fields,
+  ...target,
   source: Schema.optionalKey(Schema.Literal('provider')),
   revision: Schema.optionalKey(revision),
 });

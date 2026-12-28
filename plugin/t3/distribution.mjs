@@ -7,7 +7,7 @@ import { featureSdk } from './sdk.mjs';
 import { gunzipSync } from 'node:zlib';
 import * as Schema from 'effect/Schema';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
-import * as featureRelease from '@t3tools/plugin-api/feature-release';
+import { decodeFeaturePluginSelection, validateFeatureHostCompatibility } from '@t3tools/plugin-api/feature-release';
 import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
 import { FeatureProjectWorkerResource } from '@t3tools/plugin-api/feature-project-workers';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
@@ -339,7 +339,7 @@ export function requireFileIndex(protocol = FeatureProjectWorkerResource.fields.
 
 export function decodeRelease(release, mismatch) {
   requireFileIndex();
-  const selection = featureRelease.decodeFeaturePluginSelection(selectionFor(release));
+  const selection = decodeFeaturePluginSelection(selectionFor(release));
   const decoded = selection.plugins[0].release;
   if (canonicalArtifactJson(decoded) !== canonicalArtifactJson(release)) throw new Error(mismatch);
   return decoded;
@@ -366,11 +366,10 @@ export async function pinnedVariants({ directory, pin }) {
   if (!bytes.equals(Buffer.from(canonicalArtifactJson(canonical))))
     throw new Error('Companion is not canonical or mixes release identities.');
   // Inspection verifies the declared API and singleton versions. The execution
-  // host checks supported formats at activation. Older SDKs combined these checks.
-  const validateVersions = featureRelease.validateFeatureHostCompatibility ?? featureRelease.validateFeatureReleaseCompatibility;
+  // host checks supported formats at activation.
   for (const { release } of canonical.variants) {
     decodeRelease(release, 'Unexpected release fields.');
-    validateVersions(release, featureHostCompatibility);
+    validateFeatureHostCompatibility(release, featureHostCompatibility);
   }
   return canonical.variants.map(variant => ({ ...variant, directory }));
 }

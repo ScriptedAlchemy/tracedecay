@@ -134,8 +134,7 @@ export const readProjectSummarySettings = defineFeatureOperation({
   localId: 'project-summary-settings', version: '1', scope: 'project', access: 'read',
   input: Schema.Record(Schema.String, Schema.Never),
   output: Schema.Union([
-    /** `unsupported`: this T3 cannot list models for a project, so summaries cannot be turned on. */
-    Schema.Struct({ state: Schema.Literals(['unsupported', 'unavailable']) }),
+    Schema.Struct({ state: Schema.Literal('unavailable') }),
     Schema.Struct({
       state: Schema.Literal('ready'), models: Schema.NullOr(Schema.Array(ProviderChoice)),
       settings: Schema.NullOr(ProjectSummarySettings),

@@ -4,6 +4,7 @@ import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import * as SchemaTransformation from 'effect/SchemaTransformation';
+import { projectRepositories } from './schema.ts';
 import { projectCodeQuerySchema, ProjectCodeQueryResult } from './core/projectCode.ts';
 
 const repository = Schema.String.check(Schema.isBetweenLength(1, 512));
@@ -22,11 +23,7 @@ export const readCode = defineFeatureOperation({
 
 export const readRepositories = defineFeatureOperation({
   localId: 'code-repositories', version: '1', scope: 'thread', access: 'read',
-  input: Schema.Record(Schema.String, Schema.Never),
-  output: Schema.Struct({
-    repositories: Schema.Array(Schema.Struct({ id: repository, name: Schema.String.check(Schema.isMaxLength(256)) }))
-      .check(Schema.isMaxLength(64)),
-    partial: Schema.Boolean,
-  }),
+  input: projectRepositories.input,
+  output: projectRepositories.output,
   error: Schema.Never,
 });

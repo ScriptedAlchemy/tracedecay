@@ -172,11 +172,14 @@ hostTest('turning summaries on needs a model and starts with new turns only', op
   }));
 });
 
-hostTest('on a T3 that cannot list models the settings say so', options, async t => {
-  const app = await projectSummaryHost(t, 'project-old', { modelLists: false });
+hostTest('an unavailable model read preserves summary settings without listing eligible models', options, async t => {
+  const app = await projectSummaryHost(t, 'project-no-model-read', { modelLists: false });
   await app.run(Effect.gen(function* () {
     yield* app.start('a');
-    assert.deepEqual(yield* app.settings, { state: 'unsupported' });
+    const report = ready(yield* app.settings);
+    assert.equal(report.models, null);
+    assert.equal(report.settings, null);
+    assert.deepEqual(app.requests, []);
   }));
 });
 

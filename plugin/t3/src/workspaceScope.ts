@@ -22,3 +22,9 @@ export function repositoryRoot(workspace: FeatureEvidenceWorkspace, repository?:
   const matches = workspace.repositories?.filter(folder => folder.id === repository);
   return matches?.length === 1 ? matches[0]?.root : undefined;
 }
+
+// The root and 128 tracked folders must fit in one 64 KiB plugin response.
+// Keep opaque IDs intact and avoid path disclosure and six-byte JSON escapes.
+export function repositoryChoice({ id, name }: { readonly id: string; readonly name: string }) {
+  return { id, name: /[/\\]/.test(name) ? 'Repository' : name.slice(0, 96).replace(/[\u0000-\u001f\ud800-\udfff]/gu, ' ') };
+}

@@ -3,12 +3,12 @@ import { test } from '@rstest/core';
 import { ThreadId } from '@t3tools/contracts';
 import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureProjectStorage } from '@t3tools/plugin-api/feature-project-storage';
-import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
+import { FeatureDomainReadError, FeatureInvocation } from '@t3tools/plugin-api/feature-server';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import {
-  DelegationDiscovery, delegationDiscovery, discoverDelegationTool, discoveryMaxDepth, discoveryMaxRecords,
+  DelegationDiscovery, delegationDiscovery, discoverDelegationTool, discoveryMaxRecords,
   readDelegationDiscovery, rosterCollection,
 } from '../../src/delegation/discover.ts';
 import { collection } from '../../src/release.ts';
@@ -63,6 +63,11 @@ interface RosterState {
   records: Map<string, unknown>;
   bump: ((state: RosterState) => void) | null;
 }
+const link = (id: string, parent = 'caller', depth = 1) =>
+  ({ threadId: ThreadId.make(id), parentThreadId: ThreadId.make(parent), depth });
+const hostLinks = (...links: ReturnType<typeof link>[]) => Effect.succeed({ links, partial: false });
+const treeLinks = hostLinks(link('A'), link('B'), link('M'), link('X'), link('A1', 'A', 2));
+
 interface RosterOptions {
   cursor?: string;
   revision?: number;
@@ -115,8 +120,10 @@ function roster(records: readonly ReturnType<typeof thread>[],
 // caller's parent P also delegated sibling S; U is an unrelated project thread.
 const tree = () => [
   thread('P', { children: ['caller', 'S'] }),
-  thread('caller', { parent: 'P', children: ['A', 'B', 'F', 'M', 'X'], inline: 1,
+  thread('caller', { parent: 'P', children: ['A', 'B', 'F', 'M', 'X', 'archived', 'side-chat'], inline: 1,
     files: [file('src/lib/own.ts', '2026-12-03T00:00:00.000Z')] }),
+  thread('archived', { parent: 'caller' }),
+  thread('side-chat', { parent: 'caller' }),
   thread('S', { parent: 'P', files: [file('src/lib/x.ts', '2026-12-09T00:00:00.000Z')] }),
   thread('U', { files: [file('src/lib/x.ts', '2026-12-09T00:00:00.000Z')] }),
   thread('A', { parent: 'caller', children: ['A1'], status: 'running',
@@ -154,16 +161,26 @@ test('input is bounded, exact and repository-relative', () => {
     { paths: ['src/lib'], limit: 25, underThreadId: 'A' });
 });
 
+test('missing or refused host authority never falls back to matching cached rows', async () => {
+  for (const options of [{}, { readDelegationLinks: Effect.fail(new FeatureDomainReadError({ reason: 'unavailable' })) }]) {
+    const fixture = roster(tree(), options);
+    await assert.rejects(fixture.run({ underThreadId: 'A' }),
+      error => error instanceof FeatureDomainReadError && error.reason === 'unavailable');
+    assert.deepEqual(fixture.state.reads, []);
+    assert.deepEqual(fixture.state.asked, []);
+  }
+});
+
 test('lists only verified subagent descendants with honest coverage', async () => {
-  const fixture = roster(tree());
+  const fixture = roster(tree(), { readDelegationLinks: treeLinks });
   const result = await fixture.run();
   assert.deepEqual(result.candidates.map(row => [row.threadId, row.parentThreadId, row.depth]),
     [['A', 'caller', 1], ['A1', 'A', 2], ['B', 'caller', 1]], 'equal edit counts rank the running delegate first');
   assert.equal(result.rootThreadId, 'caller');
   assert.equal(result.revision, 7);
   assert.deepEqual(result.coverage, {
-    roster: 'ready', caller: 'present', complete: false, recordsRead: 7, threadsVerified: 3, threadsMatched: 3,
-    depthLimitReached: false, recordLimitReached: false, unexplored: 0, missing: 1, unlinked: 2, inline: 1,
+    roster: 'ready', caller: 'present', complete: false, recordsRead: 6, threadsVerified: 3, threadsMatched: 3,
+    depthLimitReached: false, recordLimitReached: false, unexplored: 0, missing: 1, unlinked: 1, inline: 1,
     editHistory: 'complete',
   });
   assert.deepEqual(result.unexplored, []);
@@ -171,12 +188,13 @@ test('lists only verified subagent descendants with honest coverage', async () =
   const a = result.candidates.find(row => row.threadId === 'A');
   assert.ok(a);
   assert.deepEqual(a.children, { threads: 1, inline: 0 });
-  assert.equal(a.status, 'completed', 'the delegation status comes from the parent record');
+  assert.equal(a.status, 'running', 'use the current child status');
+  assert.equal(result.candidates.find(row => row.threadId === 'A1')?.children.threads, 0, 'ignore cached cycles');
   assert.deepEqual(a.edits, { total: 2, matched: 0, latestAt: '2026-12-04T00:00:01.000Z', history: 'complete' });
   assert.deepEqual(a.matches, []);
   // Only the caller's own subtree is read: never the parent, sibling, unrelated or forged record.
   assert.deepEqual(new Set(fixture.state.reads),
-    new Set(['checkpoint', 'thread/caller', 'thread/A', 'thread/B', 'thread/F', 'thread/M', 'thread/X', 'thread/A1']));
+    new Set(['checkpoint', 'thread/caller', 'thread/A', 'thread/B', 'thread/M', 'thread/X', 'thread/A1']));
   assert.equal(fixture.state.listed, 0);
   const text = JSON.stringify(result);
   for (const hidden of ['"S"', '"U"', '"P"', '"G"', '"F"', '"X"', SECRET, 'own.ts', 'inline.ts'])
@@ -184,7 +202,7 @@ test('lists only verified subagent descendants with honest coverage', async () =
 });
 
 test('path filters rank recorded edits, including renames, and omit unmatched delegates', async () => {
-  const { run } = roster(tree());
+  const { run } = roster(tree(), { readDelegationLinks: treeLinks });
   const result = await run({ paths: ['src/lib', 'src/old/y.ts', 'src/lib'] });
   assert.deepEqual(result.candidates.map(row => row.threadId), ['A1']);
   const [a1] = result.candidates;
@@ -199,22 +217,23 @@ test('path filters rank recorded edits, including renames, and omit unmatched de
 });
 
 test('a subtree continuation is accepted only through verified links to the caller', async () => {
-  const fixture = roster(tree());
+  const fixture = roster(tree(), { readDelegationLinks: treeLinks });
   const sub = await fixture.run({ underThreadId: 'A' });
   assert.equal(sub.rootThreadId, 'A');
   assert.deepEqual(sub.candidates.map(row => [row.threadId, row.depth]), [['A', 1], ['A1', 2]]);
   assert.deepEqual((await fixture.run({ underThreadId: 'caller' })).candidates.length, 3);
-  // Sibling, ancestor, unrelated, fork, forged, mislinked and unknown threads fail alike.
-  for (const underThreadId of ['S', 'P', 'U', 'F', 'G', 'X', 'M', 'nope'])
+  // Only the scoped host index establishes subtree membership.
+  for (const underThreadId of ['S', 'P', 'U', 'F', 'G', 'archived', 'side-chat', 'nope'])
     await fixture.fail({ underThreadId }, 'invalid-input');
   // A delegate sees its own subtree, not its parent's.
-  const child = await fixture.run({}, 'A');
+  const childScope = roster(tree(), { readDelegationLinks: hostLinks(link('A1', 'A')) });
+  const child = await childScope.run({}, 'A');
   assert.deepEqual(child.candidates.map(row => row.threadId), ['A1']);
-  await fixture.fail({ underThreadId: 'B' }, 'invalid-input', 'A');
+  await childScope.fail({ underThreadId: 'B' }, 'invalid-input', 'A');
 });
 
 test('pages are stable for one roster revision and reject changed requests or revisions', async () => {
-  const fixture = roster(tree());
+  const fixture = roster(tree(), { readDelegationLinks: treeLinks });
   const first = await fixture.run({ limit: 2 });
   assert.deepEqual(first.candidates.map(row => row.threadId), ['A', 'A1']);
   assert.equal(typeof first.next, 'string');
@@ -224,12 +243,15 @@ test('pages are stable for one roster revision and reject changed requests or re
   await fixture.fail({ limit: 2, cursor: first.next, paths: ['src'] }, 'invalid-input');
   await fixture.fail({ cursor: first.next, underThreadId: 'A' }, 'invalid-input');
   await fixture.fail({ cursor: 'not-a-cursor' }, 'invalid-input');
+  const changed = roster(tree(), { readDelegationLinks: hostLinks(link('A')) });
+  await changed.fail({ cursor: first.next }, 'invalid-input');
+  assert.deepEqual(changed.state.reads, []);
   fixture.state.revision = 8;
   await fixture.fail({ limit: 2, cursor: first.next }, 'stale');
 });
 
 test('a roster that changes during a read retries, then reports a conflict', async () => {
-  const fixture = roster(tree());
+  const fixture = roster(tree(), { readDelegationLinks: treeLinks });
   let bumps = 1;
   fixture.state.bump = state => {
     if (state.reads.at(-1) === 'thread/A' && bumps-- > 0) state.revision++;
@@ -260,9 +282,9 @@ test('saved rows never pass as complete without an answer from the worker', { ti
 
 test('roster state, missing caller and truncated edit history are reported as incomplete', async () => {
   const records = tree();
-  const absent = await roster(records, { cursor: 'none' }).run();
+  const absent = await roster(records, { cursor: 'none', readDelegationLinks: treeLinks }).run();
   assert.equal(absent.coverage.roster, 'unavailable');
-  const missing = await roster(records).run({}, 'gone');
+  const missing = await roster(records, { readDelegationLinks: hostLinks() }).run({}, 'gone');
   assert.deepEqual([missing.candidates, missing.coverage.caller, missing.coverage.complete], [[], 'missing', false]);
 
   const clean = [
@@ -270,37 +292,30 @@ test('roster state, missing caller and truncated edit history are reported as in
     thread('A', { parent: 'caller', gaps: ['Some file history exceeded the thread display budget.'],
       files: [file('src/a.ts', '2026-12-04T00:00:00.000Z')] }),
   ];
-  const truncated = await roster(clean).run();
+  const truncated = await roster(clean, { readDelegationLinks: hostLinks(link('A')) }).run();
   assert.equal(truncated.candidates[0]?.edits.history, 'partial');
   assert.equal(truncated.coverage.editHistory, 'partial');
   assert.equal(truncated.coverage.complete, false);
   clean[1] = thread('A', { parent: 'caller', files: [file('src/a.ts', '2026-12-04T00:00:00.000Z')] });
-  assert.equal((await roster(clean).run()).coverage.complete, true);
+  assert.equal((await roster(clean, { readDelegationLinks: hostLinks(link('A')) }).run()).coverage.complete, true);
 });
 
-test('deep chains stop at the depth bound and continue from an unexplored delegate', async () => {
-  const ids = Array.from({ length: discoveryMaxDepth + 4 }, (_, index) => `d${index + 1}`);
-  const records = [thread('caller', { children: ids.slice(0, 1) })];
-  ids.forEach((id, index) => records.push(thread(id, {
-    parent: ids[index - 1] ?? 'caller', children: ids.slice(index + 1, index + 2),
-    files: [file(`src/${id}.ts`, '2026-12-04T00:00:00.000Z')],
-  })));
-  const fixture = roster(records);
-  const first = await fixture.run({ limit: 25 });
-  assert.equal(first.candidates.length, discoveryMaxDepth);
-  assert.equal(Math.max(...first.candidates.map(row => row.depth)), discoveryMaxDepth);
-  assert.equal(first.coverage.depthLimitReached, true);
-  assert.deepEqual(first.unexplored, [{ threadId: ids[discoveryMaxDepth], parentThreadId: ids[discoveryMaxDepth - 1], reason: 'depth-limit' }]);
-  const next = await fixture.run({ underThreadId: first.unexplored[0]?.threadId });
-  assert.deepEqual(next.candidates.map(row => [row.threadId, row.depth] as const).sort((a, b) => a[1] - b[1]),
-    ids.slice(discoveryMaxDepth).map((id, index) => [id, discoveryMaxDepth + 1 + index]));
-  assert.equal(next.coverage.complete, true);
+test('partial host links bound discovery even when the roster lists deeper descendants', async () => {
+  const fixture = roster(tree(), { readDelegationLinks: Effect.succeed({ links: [link('A')], partial: true }) });
+  const result = await fixture.run();
+  assert.deepEqual(result.candidates.map(row => row.threadId), ['A']);
+  assert.equal(result.candidates[0]?.children.threads, 0);
+  assert.equal(result.coverage.complete, false);
+  assert.equal(result.coverage.recordLimitReached, true);
+  assert.equal(result.next, null);
+  await fixture.fail({ underThreadId: 'A1' }, 'invalid-input');
+  assert.deepEqual(fixture.state.reads, ['checkpoint', 'thread/caller', 'thread/A']);
 });
 
 test('wide trees stop at the record budget and report what remains', async () => {
   const children = Array.from({ length: discoveryMaxRecords + 10 }, (_, index) => `w${String(index).padStart(3, '0')}`);
   const records = [thread('caller', { children }), ...children.map(id => thread(id, { parent: 'caller' }))];
-  const fixture = roster(records);
+  const fixture = roster(records, { readDelegationLinks: hostLinks(...children.map(id => link(id))) });
   const result = await fixture.run({ limit: 25 });
   assert.equal(result.coverage.recordLimitReached, true);
   assert.equal(result.coverage.recordsRead, discoveryMaxRecords + 1);
@@ -315,7 +330,7 @@ test('wide trees stop at the record budget and report what remains', async () =>
 
 test('a corrupt or mismatched descendant record fails instead of guessing', async () => {
   const records = tree();
-  const fixture = roster(records);
+  const fixture = roster(records, { readDelegationLinks: treeLinks });
   fixture.state.records.set('thread/A', { ...records.find(row => row.threadId === 'A1') });
   await fixture.fail({}, 'invalid-record');
   fixture.state.records.set('thread/A', { type: 'thread' });
