@@ -1899,7 +1899,7 @@ impl TypeScriptExtractor {
         fn_node_id: &str,
     ) {
         let mut shadows = ShadowedCallNames::default();
-        Self::collect_shadowed_names(state, function, function, &mut shadows);
+        Self::collect_shadowed_names(state, function, function, &mut shadows, false);
         shadows.retain_unshadowed_calls(&mut state.unresolved_refs, fn_node_id);
         state
             .value_uses
@@ -1914,7 +1914,7 @@ impl TypeScriptExtractor {
         test_id: &str,
     ) {
         let mut locals = ShadowedCallNames::default();
-        Self::collect_shadowed_names(state, callback, callback, &mut locals);
+        Self::collect_shadowed_names(state, callback, callback, &mut locals, true);
         let mut shadows = ShadowedCallNames::default();
         for name in state
             .imports
@@ -1933,7 +1933,11 @@ impl TypeScriptExtractor {
         node: TsNode<'_>,
         function: TsNode<'_>,
         shadows: &mut ShadowedCallNames,
+        in_test: bool,
     ) {
+        if in_test && node.kind() == "shorthand_property_identifier_pattern" {
+            shadows.record(state.node_text(node));
+        }
         if let Some(binding) = Self::declared_binding(node, function) {
             record_binding_pattern(binding, state.source, shadows);
         }
@@ -1943,7 +1947,7 @@ impl TypeScriptExtractor {
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
             loop {
-                Self::collect_shadowed_names(state, cursor.node(), function, shadows);
+                Self::collect_shadowed_names(state, cursor.node(), function, shadows, in_test);
                 if !cursor.goto_next_sibling() {
                     break;
                 }

@@ -557,20 +557,15 @@ pub(super) fn register_require<'t>(
             _ => continue,
         };
         let local = state.node_text(local);
-        let imported_name = state.node_text(key).to_owned();
-        state
-            .receivers
-            .local_requires
-            .entry(local)
-            .or_default()
+        let receiver = TypeScriptReceiverV1::ModuleExport {
+            module_specifier: specifier.to_owned(),
+            imported_name: state.node_text(key).to_owned(),
+        };
+        let bindings = state.receivers.local_requires.entry(local).or_default();
+        bindings
             .entry(declarator.id())
             .and_modify(|entry| *entry = None)
-            .or_insert_with(|| {
-                Some(TypeScriptReceiverV1::ModuleExport {
-                    module_specifier: specifier.to_owned(),
-                    imported_name,
-                })
-            });
+            .or_insert(Some(receiver));
     }
     true
 }
