@@ -50,7 +50,7 @@ import { districtPlaces, districtRoute, fileAddress, focusedGraphSample, matches
 
 export type CoastalSurvey = Pick<ReturnType<typeof useSurvey>,
   'query' | 'value' | 'projectCheckout' | 'go' | 'busy' | 'error' | 'refresh'> &
-  Partial<Pick<ReturnType<typeof useSurvey>, 'nearby'>>;
+  Partial<Pick<ReturnType<typeof useSurvey>, 'nearby' | 'denied'>>;
 
 export type CoastalOuting = {
   previousCheckout?: { scope: string; actorId: string; checkout: Pick<Checkout, 'id' | 'branch'> };
@@ -1161,7 +1161,8 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
       <nav className="td-coast-pages" aria-label="Repository streets">
         {missedGate && <small role="status">The previous file gate could not be verified.</small>}
         <small>Directory unavailable</small>
-        {projectWork?.findWorktree && <small>T3 could not read this checkout. {repairHint}</small>}
+        {survey.denied ? <small>T3 does not allow this view to read project files. Check this connection’s file access, then retry.</small>
+          : projectWork?.findWorktree && <small>T3 could not read this checkout. {repairHint}</small>}
         <button type="button" onClick={event => {
           event.currentTarget.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
           survey.refresh();

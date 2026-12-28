@@ -40,10 +40,22 @@ class Services:
         self.files = {}
         self.dispatched = []
         self.combined = {}
+        self.labels = []
+        self.runs = []
+        self.checks = []
 
     def github(self, repository, path, **fields):
         if repository in self.unavailable_repos:
             raise RuntimeError("Repository is down")
+        if path.startswith("actions/workflows/fork-ci.yml/runs?"):
+            return {"workflow_runs": self.runs}
+        if path.startswith("actions/runs/"):
+            return {"jobs": self.checks}
+        if path.startswith("issues/"):
+            self.labels.append((path, fields))
+            return []
+        if re.fullmatch(r"pulls/[0-9]+", path):
+            return self.t3_pulls[0]
         if path == "dispatches":
             self.dispatched.append((repository, fields))
             return None
@@ -52,7 +64,7 @@ class Services:
                 raise RuntimeError("GitHub is down")
             self.statuses.append((path[9:], fields["state"]))
             self.reported.append((repository, path[9:], fields["context"], fields["state"]))
-            return {}
+            return {"created_at": "2026-12-01T00:00:00Z"}
         if "/status?" in path:
             return {"statuses": self.combined.get(path.split("/")[1], [])}
         if "/files?" in path:
@@ -150,6 +162,99 @@ class BridgeTests(unittest.TestCase):
             self.turn()
             self.assertEqual(self.running(), ["own"])
 
+    def t3_run(self, **result):
+        config = {"status": "Linux", "required": True, "pull_requests_only": True}
+        override = patch.object(bridge, "REPOSITORIES", {
+            T3CODE: {"branch": "main", "events": {"t3forklinux": config}},
+        })
+        override.start()
+        self.addCleanup(override.stop)
+        pr = pull(3, "a", repository=T3CODE, base="main")
+        pr["head"]["ref"] = "work"
+        pr["labels"] = [{"name": "t3-linux-ready"}]
+        self.services.t3_pulls = [pr]
+        self.turn()
+        self.services.jobs["j1"].update(final=True, **result)
+
+    def test_t3_expired_unassigned_job_runs_once_on_github_and_requires_fork_check(self):
+        self.t3_run(code="abort", description="Maximum queue wait time exceeded (1 minute).")
+        self.turn()
+        self.turn()
+        self.assertEqual(len(self.services.jobs), 1)
+        self.assertEqual(self.services.labels, [
+            ("issues/3/labels/t3-linux-ready", {"method": "DELETE"}),
+            ("issues/3/labels", {"labels[]": "t3-linux-ready"}),
+        ])
+        run = dict(id=123, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
+                   created_at="2026-12-01T00:00:01Z", status="completed", conclusion="success",
+                   display_title="T3 Linux PR 3", pull_requests=[pull(3, "a", repository=T3CODE, base="main")])
+        self.services.runs = [{**run, "head_sha": "old"}, {**run, "created_at": "2025-01-01T00:00:00Z"}]
+        self.turn()
+        self.assertFalse(json.loads(self.state.read_text())["j1"]["done"])
+        self.services.runs = [run]
+        self.services.checks = [{"name": "Fork Check", "conclusion": "success"}]
+        self.turn()
+        self.assertEqual(self.services.reported[-1], (T3CODE, "a", "Linux", "success"))
+        self.assertTrue(json.loads(self.state.read_text())["j1"]["passed"])
+
+    def test_t3_queue_full_does_not_treat_skipped_gate_as_pass(self):
+        self.t3_run(code="abort", description="Job queue is maxed out")
+        self.turn()
+        self.services.runs = [dict(id=123, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
+                                   created_at="2026-12-01T00:00:01Z", status="completed", conclusion="success",
+                                   display_title="T3 Linux PR 3", pull_requests=[pull(3, "a", repository=T3CODE, base="main")])]
+        self.services.checks = [{"name": "Fork Check", "conclusion": "skipped"}]
+        self.turn()
+        self.assertEqual(self.services.reported[-1], (T3CODE, "a", "Linux", "failure"))
+
+    def test_t3_overflow_adopts_existing_hosted_suite_without_relabeling(self):
+        self.t3_run(code="abort", description="Maximum queue wait time exceeded (90 seconds).")
+        run = dict(id=123, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
+                   created_at="2026-11-01T00:00:00Z", status="queued", conclusion=None,
+                   display_title="Original title", pull_requests=[pull(3, "a", repository=T3CODE, base="main")])
+        self.services.runs = [run]
+        self.services.checks = [{"name": "Checks and build", "conclusion": "success"}]
+        self.turn()
+        self.assertEqual(self.services.labels, [])
+        self.assertFalse(json.loads(self.state.read_text())["j1"]["done"])
+        run.update(status="completed", conclusion="success")
+        self.services.checks.append({"name": "Fork Check", "conclusion": "success"})
+        self.turn()
+        self.assertTrue(json.loads(self.state.read_text())["j1"]["passed"])
+
+    def test_t3_old_workflow_ignored_label_gets_one_legacy_trigger(self):
+        self.t3_run(code="abort", description="Maximum queue wait time exceeded (90 seconds).")
+        self.turn()
+        run = dict(id=123, head_sha="a", head_branch="work", head_repository={"full_name": T3CODE},
+                   created_at="2026-12-01T00:00:00Z", status="completed", conclusion="skipped",
+                   display_title="Original title", pull_requests=[pull(3, "a", repository=T3CODE, base="main")])
+        self.services.runs = [run]
+        self.turn()
+        self.turn()
+        self.assertEqual(self.services.labels[-1], ("issues/3/labels", {"labels[]": "run-ci"}))
+        self.assertEqual(len(self.services.labels), 3)
+        self.assertFalse(json.loads(self.state.read_text())["j1"]["done"])
+
+    def test_t3_local_pass_only_requests_remaining_checks(self):
+        self.t3_run(code=0, server="ubuntu")
+        self.turn()
+        self.turn()
+        self.assertEqual(len(self.services.labels), 2)
+        self.assertEqual(json.loads(self.state.read_text())["j1"]["route"], "local")
+
+    def test_t3_failed_tests_never_overflow(self):
+        self.t3_run(code=1, server="ubuntu")
+        self.turn()
+        self.assertEqual(self.services.labels, [])
+        self.assertEqual(self.services.reported[-1], (T3CODE, "a", "Linux", "failure"))
+
+    def test_t3_stale_queue_expiry_never_triggers_another_revision(self):
+        self.t3_run(code="abort", description="Maximum queue wait time exceeded (1 minute).")
+        self.services.t3_pulls[0]["head"]["sha"] = "new"
+        self.turn()
+        self.assertEqual(self.services.labels, [])
+        self.assertEqual(self.running(), ["new"])
+
     def test_sdk_file_globs_match_only_the_configured_directory(self):
         patterns = (".github/tools/remote-canary/package*.json",)
         self.assertTrue(bridge.matches_paths((".github/tools/remote-canary/package-lock.json",), patterns))
@@ -174,6 +279,64 @@ class BridgeTests(unittest.TestCase):
         self.turn()
         self.assertEqual(self.running(), ["m1", "b"])
         self.assertIn(("a", "error"), self.services.statuses)
+
+    def test_moving_a_pull_request_to_another_base_tests_it_again(self):
+        self.services.pulls = [pull(1, "same", base="parent")]
+        self.turn()
+        self.services.pulls = [pull(1, "same", base="master")]
+        self.turn()
+        runs = [(job["params"]["merge"], job.get("code"))
+                for job in self.services.jobs.values() if job["event"] == "t3linux" and job["params"]["ref"] == "same"]
+        self.assertEqual(runs, [("parent", "abort"), ("master", None)])
+
+    def test_an_optional_job_waits_until_the_job_before_it_passes(self):
+        events = {"first": {"status": "First", "required": True, "pull_requests_only": True},
+                  "second": {"status": "Second", "required": False, "pull_requests_only": True, "after": "first"}}
+        with patch.object(bridge, "REPOSITORIES", {TRACEDECAY: {"branch": "master", "events": events}}):
+            self.services.pulls = [pull(1, "good"), pull(2, "bad")]
+            self.turn()
+            self.turn()
+            self.assertEqual([job["event"] for job in self.services.jobs.values()], ["first", "first"])
+            for job in self.services.jobs.values():
+                job.update(final=True, code=0 if job["params"]["ref"] == "good" else 1)
+            self.turn()
+            self.turn()
+        second = [job["params"]["ref"] for job in self.services.jobs.values() if job["event"] == "second"]
+        self.assertEqual(second, ["good"])
+
+    def test_merges_into_the_base_do_not_restart_a_pull_request(self):
+        event = {"status": "Linux", "required": True}
+        catalog = {TRACEDECAY: {"branch": "master", "events": {
+            "plain": event, "tdlinuxci": {**event, "pull_metadata": True}}}}
+        with patch.object(bridge, "REPOSITORIES", catalog):
+            request = pull(1, "a")
+            self.services.pulls = [request]
+            for merge in range(5):
+                request["base"]["sha"] = self.services.master = f"m{merge}"
+                self.turn()
+        jobs = [job for job in self.services.jobs.values() if job["params"]["ref"] == "a"]
+        self.assertEqual([(job["event"], job["final"]) for job in jobs], [("plain", False), ("tdlinuxci", False)])
+
+    def test_a_retry_request_runs_a_finished_job_once_more(self):
+        self.services.pulls = [pull(1, "a"), pull(2, "b")]
+        self.turn()
+        for job in self.services.jobs.values():
+            job.update(final=True, code=1)
+        self.turn()
+        failed, = [key for key, job in self.services.jobs.items() if job["params"]["ref"] == "a"]
+        retry = self.state.parent / "retry"
+        retry.mkdir()
+        (retry / failed).touch()
+        (retry / "unknown").touch()
+        self.turn()
+        self.turn()
+        self.assertEqual(self.running(), ["a"])
+        self.assertEqual(list(retry.iterdir()), [])
+
+    def test_a_job_recorded_without_a_base_is_not_repeated(self):
+        targets = {"#1": bridge.Target("same", "master", "feature")}
+        jobs = {"old": {"event": "t3linux", "target": "#1", "sha": "same", "done": True}}
+        self.assertEqual(bridge.plan("master", targets, jobs), ([], []))
 
     def test_closing_a_pull_request_stops_its_job(self):
         self.services.pulls = [pull(1, "a")]
