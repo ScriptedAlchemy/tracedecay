@@ -165,6 +165,14 @@ only if the commit may already have a combined result to replace. A commit
 without one stays blocked. When xyOps refuses a job because its queue is full,
 the status stays pending and the bridge asks again.
 
+After fixing a machine or a job script, run a failed job again on the same commit
+by naming its xyOps job ID. The bridge starts it on its next turn if the pull
+request still points at that commit. Never edit `bridge-state.json` while it runs.
+
+```sh
+mkdir -p ~/.config/xyops/retry && touch ~/.config/xyops/retry/JOB_ID
+```
+
 Set `TD_XYOPS_LINUX=shadow` to verify the relay while the hosted jobs still
 run. After GitHub Actions has reported a pass and a failure on real PRs, add
 `TraceDecay CI` to branch protection with GitHub Actions as its source. Enable
