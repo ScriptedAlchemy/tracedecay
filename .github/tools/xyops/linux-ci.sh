@@ -1,6 +1,9 @@
 #!/bin/bash
 # TraceDecay CI on the private Linux worker. ci-event.sh supplies a clean environment.
 set -euo pipefail
+# xyOps passes the job's data on stdin. A test that reads stdin, such as one that
+# runs git mktree, must find it empty as it does on GitHub.
+exec </dev/null
 
 cache=$HOME/cache
 tools=$HOME/tools
