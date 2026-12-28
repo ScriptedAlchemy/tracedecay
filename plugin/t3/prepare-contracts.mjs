@@ -17,11 +17,15 @@ export async function prepareContracts() {
     await mkdir(cache, { recursive: true });
     const temp = await mkdtemp(join(cache, 'fetch-'));
     try {
-      const repository = join(temp, 'repository');
+      const repository = await localCheckout(pin) ?? join(temp, 'repository');
       const run = (...args) => git('git', args, { cwd: repository, timeout: 90_000 });
-      await mkdir(repository);
-      await run('init', '-q');
-      await run('fetch', '-q', '--depth=1', 'https://github.com/ScriptedAlchemy/t3code.git', pin);
+      if (!await exists(repository)) {
+        await mkdir(repository);
+        await run('init', '-q');
+        await run('remote', 'add', 'origin', 'https://github.com/ScriptedAlchemy/t3code.git');
+        // Without file contents this is small. Reading a file below then downloads only that file.
+        await run('fetch', '-q', '--depth=1', '--filter=blob:none', 'origin', pin);
+      }
       const source = join(temp, 'source');
       const read = async path => (await run('show', `${pin}:${path}`)).stdout;
       const pkg = JSON.parse(await read('packages/contracts/package.json'));
@@ -61,6 +65,13 @@ export async function prepareContracts() {
     });
   }
   return { directory, entry: join(directory, 'src/projectCode.ts'), package: JSON.parse(await readFile(manifest, 'utf8')) };
+}
+
+/** A T3 checkout that already has the pinned commit saves the download. */
+async function localCheckout(pin) {
+  const root = process.env.T3_ROOT;
+  if (!root) return;
+  return git('git', ['cat-file', '-e', pin + '^{commit}'], { cwd: root }).then(() => root, () => undefined);
 }
 
 async function exists(path) {
