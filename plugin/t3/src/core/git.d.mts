@@ -14,6 +14,8 @@ export function git(cwd: string, args: ReadonlyArray<string>, options?: {
   patterns?: ReadonlyArray<string>; timeoutMs?: number; maxBuffer?: number; requireUtf8?: boolean;
 }): Effect.Effect<string, ProcessError>;
 
+export function worktreeList(cwd: string): Effect.Effect<string, ProcessError>;
+
 export function gitLines(stdout: string): string[];
 
 // Runs Git without system or global configuration, optional locks or the
