@@ -33,12 +33,13 @@ priv fn correct_binding(state: u64) -> bool {
     let missing = 0u64
     for i in 0..6 {
         if present(state, i) {
-            edges.push(RelationInput { site: sites[i], target: 1 })
-            edges.push(RelationInput { site: sites[i], target: 2 })
+            edges.push(RelationInput { site: sites[i], target: 1, authority: 1, role: 1 })
+            edges.push(RelationInput { site: sites[i], target: 2, authority: 4, role: 1 })
         } else { missing += 1 }
     }
     let rows = Vec.filled(edges.len() + 6, 0u64)
-    let count = bind_sites(2, edges, sites, mut rows, { => 1u32 }) catch { BindingError.InvalidShape => return false, BindingError.Interrupted => return false }
+    let classes = Vec.filled(edges.len(), 0u8)
+    let count = bind_sites(2, edges, sites, mut rows, mut classes, { => 1u32 }) catch { BindingError.InvalidShape => return false, BindingError.Interrupted => return false }
     if count != missing { return false }
     let at = 0u64
     for i in 0..6 {
@@ -46,6 +47,7 @@ priv fn correct_binding(state: u64) -> bool {
         let reference = rows[edges.len() + i]
         if present(state, i) {
             if reference != std.u64.MAX || rows[at] != (2u64 << 32) + slot || rows[at + 1] != slot { return false }
+            if classes[at] != 1 || classes[at + 1] != 0 { return false }
             at += 2
         } else if reference != slot { return false }
     }
@@ -60,7 +62,8 @@ test "all subsets of six sites preserve identity and canonical order" {
 test "interruption rejects an incomplete join" {
     let site = Site { source: 0, kind: 1, start: 4, end: 8 }
     let rows = [0u64; 1]
-    let stopped = bind_sites(1, [], [site], mut rows, { => 0u32 }) catch {
+    let classes = Vec.new<u8>()
+    let stopped = bind_sites(1, [], [site], mut rows, mut classes, { => 0u32 }) catch {
         BindingError.Interrupted => 2u64,
         BindingError.InvalidShape => 3u64,
     }

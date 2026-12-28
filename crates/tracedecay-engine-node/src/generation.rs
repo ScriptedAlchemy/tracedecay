@@ -23,7 +23,7 @@ use crate::accounts::{Account, account};
 use crate::capture::{Capture, PreparedFile, SourceFile, capture};
 use crate::facts::{self, Facts, Syntax};
 use crate::selector::{GenerationIndex, Query, Reached, Selection, Summary};
-use crate::traversal::{Direction, Follow, Graph, Node, Routes};
+use crate::traversal::{Direction, Follow, Graph, GraphScope, Node, Routes};
 use crate::{Control, Scope, blood, native_error, production_error};
 
 const RESULT_LIMIT: usize = 256;
@@ -580,14 +580,13 @@ impl Generation {
             Direction::Incoming,
             Follow::Calls,
             None,
-            |_| true,
+            GraphScope::Published,
             control,
         )?;
         let mut callers = BTreeSet::new();
         let walk = calls.with_rows(control, |rows| {
             let walk = rows.walk(
                 targets.iter().copied(),
-                Follow::Calls,
                 u32::MAX,
                 usize::MAX,
                 Routes::None,

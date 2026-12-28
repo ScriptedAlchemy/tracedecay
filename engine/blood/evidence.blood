@@ -14,6 +14,23 @@ pub struct Site {
 pub struct RelationInput {
     site: Site
     target: u64
+    authority: u32
+    role: u32
+}
+
+// Stable provider tags. Only exact syntax, name resolution and compiler
+// resolution authorize a walk. An annotation binds sites but is not a use.
+priv fn relation_class(authority: u32, role: u32) -> u8
+ensures { c => c == 0 || c == 1 || c == 2 || c == 4 }
+{
+    if authority < 1 || authority > 3 { return 0 }
+    match role {
+        1 => 1,
+        2 => 4,
+        3 => 0,
+        4 => 2,
+        _ => 0,
+    }
 }
 
 priv fn published(id: u64, symbols: u64) -> u64
@@ -27,22 +44,23 @@ ensures { slot => slot <= symbols && (slot == 0) == (id >= symbols) }
 // in canonical order, with MAX reserved for an already explained site.
 @export("td_evidence_storage")
 pub fn evidence_storage(edges: u64, references: u64) -> u64 {
-    if edges > std.u32.MAX.to_u64() || references > std.u64.MAX / 8 - edges { return 0 }
-    provide { IndexMemory } { IndexMemory.zeroed(std.num.max(1u64, edges + references), 8) }
+    if edges > std.u32.MAX.to_u64() || references > (std.u64.MAX - edges) / 8 - edges { return 0 }
+    provide { IndexMemory } { IndexMemory.zeroed(1, std.num.max(1u64, edges + references) * 8 + edges) }
 }
 
 @derive(Copy)
 priv enum BindingError { InvalidShape, Interrupted }
 
-priv fn bind_sites(symbols: u64, edges: [RelationInput], references: [Site], mut rows: [u64],
+priv fn bind_sites(symbols: u64, edges: [RelationInput], references: [Site], mut rows: [u64], mut classes: [u8],
                    check: () -> u32) -> u64 fails { BindingError } {
-    if symbols > std.u32.MAX.to_u64() || edges.len() > rows.len() ||
+    if symbols > std.u32.MAX.to_u64() || classes.len() != edges.len() || edges.len() > rows.len() ||
         references.len() != rows.len() - edges.len() { fail .InvalidShape }
     let sites = Set.new<Site>()
     for i in 0..edges.len() {
         if i % 1024 == 0 && check() == 0 { fail .Interrupted }
         let edge = edges[i]
         sites.insert(edge.site)
+        classes[i] = relation_class(edge.authority, edge.role)
         rows[i] = published(edge.site.source, symbols) | (published(edge.target, symbols) << 32)
     }
     let pending = 0u64
@@ -60,12 +78,12 @@ priv fn bind_sites(symbols: u64, edges: [RelationInput], references: [Site], mut
 }
 
 @export("td_bind_sites")
-pub fn bind_evidence(symbols: u64, edges: [RelationInput], references: [Site], mut rows: [u64],
+pub fn bind_evidence(symbols: u64, edges: [RelationInput], references: [Site], mut rows: [u64], mut classes: [u8],
                      context: u64, check: u64, mut result: [u64]) -> u32 {
     if result.len() != 1 { return 0 }
     provide { std.Unsafe } {
         provide { Graph } {
-            let count = bind_sites(symbols, edges, references, mut rows,
+            let count = bind_sites(symbols, edges, references, mut rows, mut classes,
                 { => Graph.check(check, context) }) catch {
                 BindingError.InvalidShape => return 0,
                 BindingError.Interrupted => return 2,

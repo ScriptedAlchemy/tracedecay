@@ -133,7 +133,7 @@ priv fn execute_query(op: Operation, admitted: bool, limited: bool,
             },
         }
     }
-    // The graph provider uses the same view numbers as td_relations.
+    // The graph provider uses the same view numbers as relations.
     let view = if op == .References { 3u64 } else if op == .Impact { 2 } else { 1 }
     let mode = if op == .Callees { 4u64 } else if op == .Tests { 8 } else { 0 }
     let walk = rendered(run(WALK, seed, view | mode, mut reply), .Matched)?

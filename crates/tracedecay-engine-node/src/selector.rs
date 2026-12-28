@@ -12,8 +12,8 @@ use tracedecay_code_index::production::{
 use tracedecay_code_index::test_attribution::GenerationTestJoinDispositionV1;
 use tracedecay_code_index::{ImportNamespaceV1, is_test_file, is_test_marker};
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, RelationEdgeKindV1, SnapshotFileDispositionV1, SourceSpan,
-    SymbolOccurrenceId,
+    CanonicalRelationEdgeV1, EdgeAuthorityV1, RelationEdgeKindV1, SnapshotFileDispositionV1,
+    SourceSpan, SymbolOccurrenceId,
 };
 
 use crate::capture::PreparedFile;
@@ -21,7 +21,7 @@ use crate::declarations::{
     Anchor, Chunk, Directory, EvidenceTable, Layout, QueryWindow, RelationInput, Site, SymbolInfo,
 };
 use crate::facts::{self, File, Reference, Relation, Symbol};
-use crate::traversal::{Direction, Edge, Evidence, Follow, Graph, Node, Routes, Rows};
+use crate::traversal::{Direction, Edge, Evidence, Follow, Graph, GraphScope, Node, Routes, Rows};
 use crate::{Control, blood::OrdinalSet, native_error, production_error};
 
 const VISIT_LIMIT: usize = 2000;
@@ -322,6 +322,25 @@ impl GenerationIndex {
             edges.push(RelationInput {
                 site: site(intern(&edge.from_occurrence), edge.kind, edge.evidence_span),
                 target: intern(&edge.to_occurrence),
+                authority: match edge.authority {
+                    EdgeAuthorityV1::SyntaxExact => 1,
+                    EdgeAuthorityV1::NameResolved => 2,
+                    EdgeAuthorityV1::CompilerOrLspResolved => 3,
+                    EdgeAuthorityV1::DynamicObserved => 4,
+                    EdgeAuthorityV1::HeuristicCandidate => 5,
+                    EdgeAuthorityV1::UnknownUnsupported => 6,
+                },
+                role: match edge.kind {
+                    RelationEdgeKindV1::Calls => 1,
+                    RelationEdgeKindV1::Contains => 2,
+                    RelationEdgeKindV1::Annotates => 3,
+                    RelationEdgeKindV1::Uses
+                    | RelationEdgeKindV1::TypeOf
+                    | RelationEdgeKindV1::Implements
+                    | RelationEdgeKindV1::Extends
+                    | RelationEdgeKindV1::Returns
+                    | RelationEdgeKindV1::Receives => 4,
+                },
             });
             if edge.kind == RelationEdgeKindV1::Annotates && markers.contains(&edge.from_occurrence)
             {
@@ -415,6 +434,14 @@ impl GenerationIndex {
 
     fn selectable(&self, index: usize) -> Option<&Anchor> {
         self.layout.anchor(index)
+    }
+
+    pub(crate) fn graph_inputs(&self) -> (&[u64], &[u8], &[Anchor]) {
+        (
+            self.evidence.pairs(),
+            self.evidence.classes(),
+            self.layout.anchor_slots(),
+        )
     }
 
     pub(crate) fn relations(
@@ -544,13 +571,12 @@ impl GenerationIndex {
             Direction::Incoming,
             follow,
             None,
-            |id| self.selectable(id).is_some(),
+            GraphScope::Anchored,
             control,
         )?;
         let walk = graph.with_rows(control, |rows| {
             rows.walk(
                 seeds.into_iter().map(Node::Symbol),
-                follow,
                 query.depth,
                 VISIT_LIMIT,
                 Routes::None,
@@ -811,7 +837,7 @@ impl<'a> Render<'a> {
             direction,
             follow,
             near,
-            |id| index.selectable(id).is_some(),
+            GraphScope::Anchored,
             self.control,
         )
     }
@@ -909,7 +935,6 @@ impl<'a> Render<'a> {
             let (walk, contained) = graph.with_rows(self.control, |rows| {
                 let walk = rows.walk(
                     [Node::Symbol(id)],
-                    follow,
                     depth,
                     VISIT_LIMIT,
                     Routes::None,
@@ -1025,7 +1050,6 @@ impl<'a> Render<'a> {
         let graph = rows.graph;
         let walk = rows.walk(
             [seed],
-            Follow::Calls,
             self.query.depth,
             VISIT_LIMIT,
             Routes::Tests(self.index.tests.routes()),
@@ -1120,7 +1144,6 @@ impl<'a> Render<'a> {
         let walk = graph.with_rows(self.control, |rows| {
             rows.walk(
                 [seed],
-                Follow::Calls,
                 self.query.depth,
                 VISIT_LIMIT,
                 Routes::To(stop),

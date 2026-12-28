@@ -170,11 +170,13 @@ impl Layout {
         self.file(id).admitted == 1
     }
 
-    pub(crate) fn anchor(&self, id: usize) -> Option<&Anchor> {
+    pub(crate) fn anchor_slots(&self) -> &[Anchor] {
         // SAFETY: the zeroed suffix contains one slot per symbol, including missing anchors.
         unsafe { slice::from_raw_parts(self.anchors(), self.symbols) }
-            .get(id)
-            .filter(|row| row.file_slot != 0)
+    }
+
+    pub(crate) fn anchor(&self, id: usize) -> Option<&Anchor> {
+        self.anchor_slots().get(id).filter(|row| row.file_slot != 0)
     }
 
     pub(crate) fn anchored_files(&self) -> impl Iterator<Item = usize> + '_ {
@@ -385,6 +387,8 @@ pub(crate) struct Site {
 pub(crate) struct RelationInput {
     pub site: Site,
     pub target: usize,
+    pub authority: u32,
+    pub role: u32,
 }
 
 unsafe extern "C" {
@@ -397,6 +401,8 @@ unsafe extern "C" {
         references_len: usize,
         rows: *mut u64,
         rows_len: usize,
+        classes: *mut u8,
+        classes_len: usize,
         context: u64,
         check: u64,
         pending: *mut usize,
@@ -420,9 +426,9 @@ impl EvidenceTable {
         let len = edges
             .len()
             .checked_add(references.len())
-            .filter(|n| *n <= isize::MAX as usize / size_of::<u64>())
+            .filter(|n| *n <= (isize::MAX as usize - edges.len()) / size_of::<u64>())
             .ok_or_else(|| native_error("evidence table too large"))?;
-        // SAFETY: Blood allocates one word per record, including a releasable empty table.
+        // SAFETY: Blood allocates the word prefix and a class byte per edge.
         let address =
             blood::checked(unsafe { td_evidence_storage(edges.len(), references.len()) })?;
         if address == 0 {
@@ -445,6 +451,8 @@ impl EvidenceTable {
                 references.len(),
                 address as *mut u64,
                 len,
+                table.classes_ptr(),
+                edges.len(),
                 control as *const Control as u64,
                 blood::check_control as *const () as u64,
                 &mut pending,
@@ -459,7 +467,22 @@ impl EvidenceTable {
     }
 
     pub(crate) fn bytes(&self) -> usize {
-        self.len.max(1) * size_of::<u64>()
+        self.len.max(1) * size_of::<u64>() + self.edges
+    }
+
+    fn classes_ptr(&self) -> *mut u8 {
+        (self.address as *mut u64)
+            .wrapping_add(self.len.max(1))
+            .cast()
+    }
+
+    pub(crate) fn classes(&self) -> &[u8] {
+        // SAFETY: binding wrote the trailing class byte for each canonical edge.
+        unsafe { slice::from_raw_parts(self.classes_ptr(), self.edges) }
+    }
+
+    pub(crate) fn pairs(&self) -> &[u64] {
+        &self.rows()[..self.edges]
     }
 
     fn rows(&self) -> &[u64] {
@@ -468,7 +491,7 @@ impl EvidenceTable {
     }
 
     pub(crate) fn endpoints(&self) -> impl Iterator<Item = (Option<usize>, Option<usize>)> {
-        self.rows()[..self.edges].iter().map(|&pair| {
+        self.pairs().iter().map(|&pair| {
             (
                 (pair as u32 as usize).checked_sub(1),
                 ((pair >> 32) as usize).checked_sub(1),

@@ -72,11 +72,21 @@ priv fn build_rows(count: u64, supply: (mut [u64]) -> u32, check: () -> u32) -> 
 }
 
 @export("td_graph_query")
-pub fn graph_query(count: u64, context: u64, supply: u64, check: u64, query: u64) -> u32 {
+pub fn graph_query(pairs: [u64], selected: [u32], incoming: bool, extra: u64, context: u64, supply: u64, check: u64, query: u64) -> u32 {
     provide { std.Unsafe } {
         provide { Graph } {
+            let count = selected.len() + extra
             let .Some(rows) = build_rows(count,
-                { mut keys => Graph.keys(supply, context, mut keys) },
+                { mut keys =>
+                    for i in 0..selected.len() {
+                        if i % 1024 == 0 && Graph.check(check, context) == 0 { return 0 }
+                        let pair = pairs[selected[i].to_u64()]
+                        let slot = if incoming { pair >> 32 } else { pair & 0xffffffffu64 }
+                        keys[i] = (slot - 1) << 1
+                    }
+                    if extra == 0 { return 1 }
+                    Graph.keys(supply, context, mut keys[selected.len()..count])
+                },
                 { => Graph.check(check, context) }) else { return 0 }
             Graph.query(query, context, rows.base, rows.offsets, mut rows.ids)
         }
@@ -180,8 +190,7 @@ pub fn walk(seeds: [u64], depth: u32, budget: u64, stop: u64,
 // Each graph view admits a subset of verified relation classes. A zero
 // class covers heuristics, observations, annotations and unsupported links.
 // Bit 0 is a call, bit 1 a dependency, bit 2 containment.
-@export("td_relations")
-pub fn relations(view_kind: u32) -> u32 {
+priv fn relations(view_kind: u32) -> u8 {
     match view_kind {
         1 => 1,
         2 => 3,

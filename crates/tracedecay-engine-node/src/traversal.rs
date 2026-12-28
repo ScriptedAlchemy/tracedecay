@@ -8,8 +8,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
 
 use napi::Result;
-use tracedecay_domain::{CanonicalRelationEdgeV1, EdgeAuthorityV1, RelationEdgeKindV1, SourceSpan};
+use tracedecay_domain::{CanonicalRelationEdgeV1, SourceSpan};
 
+use crate::declarations::Anchor;
 use crate::selector::GenerationIndex;
 use crate::{Control, blood, native_error};
 
@@ -17,8 +18,33 @@ use crate::{Control, blood, native_error};
 const _: () = assert!(usize::BITS == u64::BITS);
 
 unsafe extern "C" {
-    fn td_relations(view_kind: u32) -> u32;
-    fn td_graph_query(count: usize, context: u64, supply: u64, check: u64, query: u64) -> u32;
+    fn td_select_relations(
+        view: *const GraphView,
+        view_len: usize,
+        pairs: *const u64,
+        pairs_len: usize,
+        classes: *const u8,
+        classes_len: usize,
+        anchors: *const Anchor,
+        anchors_len: usize,
+        context: u64,
+        check: u64,
+        result: *mut usize,
+        result_len: usize,
+    ) -> u32;
+    fn td_release_projection(table: *mut u32);
+    fn td_graph_query(
+        pairs: *const u64,
+        pairs_len: usize,
+        selected: *const u32,
+        selected_len: usize,
+        incoming: bool,
+        extra: usize,
+        context: u64,
+        supply: u64,
+        check: u64,
+        query: u64,
+    ) -> u32;
     fn td_walk(
         seeds: *const u64,
         seeds_len: usize,
@@ -60,48 +86,17 @@ pub(crate) enum Follow {
     Everything,
 }
 
-impl Follow {
-    fn relations(self) -> Result<Relations> {
-        let kind = match self {
-            Self::Calls => 1,
-            Self::Dependencies => 2,
-            Self::Everything => 3,
-        };
-        // SAFETY: the view is a scalar and the returned mask is validated.
-        match blood::checked(unsafe { td_relations(kind) })? {
-            mask @ 1..=7 => Ok(Relations(mask)),
-            _ => Err(native_error("invalid Blood graph view")),
-        }
-    }
+pub(crate) enum GraphScope {
+    Anchored,
+    Published,
 }
 
-struct Relations(u32);
-
-impl Relations {
-    fn admits_relation(&self, edge: &CanonicalRelationEdgeV1) -> bool {
-        if !matches!(
-            edge.authority,
-            EdgeAuthorityV1::SyntaxExact
-                | EdgeAuthorityV1::NameResolved
-                | EdgeAuthorityV1::CompilerOrLspResolved
-        ) {
-            return false;
-        }
-        let class = match edge.kind {
-            RelationEdgeKindV1::Calls => 1,
-            RelationEdgeKindV1::Contains => 4,
-            RelationEdgeKindV1::Annotates => 0,
-            _ => 2,
-        };
-        self.0 & class != 0
-    }
-
-    fn admits(&self, edge: &Edge<'_>) -> bool {
-        match edge.evidence {
-            Evidence::Relation(row) => self.admits_relation(row),
-            Evidence::Import { .. } | Evidence::Membership => self.0 & 2 != 0,
-        }
-    }
+#[repr(C)]
+struct GraphView {
+    near: usize,
+    kind: u32,
+    incoming: bool,
+    anchored: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -129,7 +124,11 @@ pub(crate) struct Edge<'a> {
 pub(crate) struct Graph<'a> {
     index: &'a GenerationIndex,
     direction: Direction,
-    edges: Vec<Edge<'a>>,
+    pairs: &'a [u64],
+    selected: usize,
+    count: usize,
+    follow_imports: bool,
+    extra: Vec<Edge<'a>>,
 }
 
 // Blood owns both slices. Their borrow ends before the query callback returns.
@@ -187,44 +186,89 @@ impl<'a> Graph<'a> {
         direction: Direction,
         follow: Follow,
         near: Option<usize>,
-        admit: impl Fn(usize) -> bool,
+        scope: GraphScope,
         control: &Control,
     ) -> Result<Self> {
-        let mut graph = Self {
-            index,
-            direction,
-            edges: Vec::new(),
+        control.checkpoint()?;
+        let (pairs, classes, anchors) = index.graph_inputs();
+        let view = GraphView {
+            near: near.map_or(0, |id| id + 1),
+            kind: match follow {
+                Follow::Calls => 1,
+                Follow::Dependencies => 2,
+                Follow::Everything => 3,
+            },
+            incoming: direction == Direction::Incoming,
+            anchored: matches!(scope, GraphScope::Anchored),
         };
-        let follow = follow.relations()?;
-        for (row, source, target) in index.relations() {
-            control.checkpoint()?;
-            let start = match direction {
-                Direction::Incoming => target,
-                Direction::Outgoing => source,
-            };
-            if follow.admits_relation(row)
-                && near.is_none_or(|id| id == start)
-                && admit(source)
-                && admit(target)
-            {
-                graph.insert(Edge {
-                    source: Node::Symbol(source),
-                    target: Node::Symbol(target),
-                    evidence: Evidence::Relation(row),
-                });
+        let mut result = [0; 3];
+        // SAFETY: all inputs belong to the borrowed generation. Blood transfers
+        // an immutable array of canonical relation IDs only on success.
+        let status = blood::checked(unsafe {
+            td_select_relations(
+                &view,
+                1,
+                pairs.as_ptr(),
+                pairs.len(),
+                classes.as_ptr(),
+                classes.len(),
+                anchors.as_ptr(),
+                anchors.len(),
+                control as *const Control as u64,
+                blood::check_control as *const () as u64,
+                result.as_mut_ptr(),
+                result.len(),
+            )
+        })?;
+        match status {
+            1 => Ok(Self {
+                index,
+                direction,
+                pairs,
+                selected: result[0],
+                count: result[1],
+                follow_imports: result[2] == 1,
+                extra: Vec::new(),
+            }),
+            2 => Err(native_error("invalid generation relation endpoint")),
+            3 => {
+                control.checkpoint()?;
+                Err(native_error("interrupted graph selection"))
             }
+            4 => Err(native_error("cannot allocate graph selection")),
+            _ => Err(native_error("invalid Blood graph view")),
         }
-        Ok(graph)
+    }
+
+    fn selected(&self) -> &[u32] {
+        if self.count == 0 {
+            return &[];
+        }
+        // SAFETY: the graph keeps the selection alive until Drop.
+        unsafe { slice::from_raw_parts(self.selected as *const u32, self.count) }
+    }
+
+    fn len(&self) -> usize {
+        self.count + self.extra.len()
     }
 
     pub(crate) fn insert(&mut self, edge: Edge<'a>) -> usize {
-        let id = self.edges.len();
-        self.edges.push(edge);
+        let id = self.len();
+        self.extra.push(edge);
         id
     }
 
     pub(crate) fn edge(&self, id: usize) -> Edge<'a> {
-        self.edges[id]
+        if id >= self.count {
+            return self.extra[id - self.count];
+        }
+        let ordinal = self.selected()[id] as usize;
+        let pair = self.pairs[ordinal];
+        Edge {
+            source: Node::Symbol(pair as u32 as usize - 1),
+            target: Node::Symbol((pair >> 32) as usize - 1),
+            evidence: Evidence::Relation(&self.index.sealed.edges()[ordinal]),
+        }
     }
 
     pub(crate) fn with_rows<T, F>(&self, control: &Control, run: F) -> Result<T>
@@ -245,7 +289,12 @@ impl<'a> Graph<'a> {
         // The closure's result cannot borrow the temporary adjacency slices.
         let status = blood::checked(unsafe {
             td_graph_query(
-                self.edges.len(),
+                self.pairs.as_ptr(),
+                self.pairs.len(),
+                self.selected().as_ptr(),
+                self.count,
+                self.direction == Direction::Incoming,
+                self.extra.len(),
                 std::ptr::from_mut(&mut query) as u64,
                 supply_keys::<F, T> as *const () as u64,
                 check_build::<F, T> as *const () as u64,
@@ -259,6 +308,15 @@ impl<'a> Graph<'a> {
             Some(Err(error)) => Err(error),
             Some(Ok(value)) if status == 1 => Ok(value),
             _ => Err(native_error("Blood graph query failed")),
+        }
+    }
+}
+
+impl Drop for Graph<'_> {
+    fn drop(&mut self) {
+        if self.selected != 0 {
+            // SAFETY: the query and all walks ended before the graph is dropped.
+            unsafe { td_release_projection(self.selected as *mut u32) }
         }
     }
 }
@@ -279,28 +337,23 @@ impl Rows<'_, '_> {
     pub(crate) fn walk(
         &mut self,
         seeds: impl IntoIterator<Item = Node>,
-        follow: Follow,
         depth: u32,
         budget: usize,
         routes: Routes<'_>,
         control: &Control,
     ) -> Result<Walk> {
         let seeds = seeds.into_iter().map(Node::key).collect::<Vec<_>>();
-        let follow = follow.relations()?;
         let tests = match routes {
             Routes::Tests(bits) => bits,
             _ => &[],
         };
         let mut cursor = Cursor {
-            index: self.graph.index,
-            direction: self.graph.direction,
-            edges: &self.graph.edges,
+            graph: self.graph,
             ids: self.ids,
             checkpoint: Checkpoint {
                 control,
                 error: None,
             },
-            follow,
             walk: Walk {
                 visited: Vec::new(),
                 edges: Vec::new(),
@@ -407,12 +460,9 @@ impl Checkpoint<'_> {
 }
 
 struct Cursor<'g, 'a> {
-    index: &'a GenerationIndex,
-    direction: Direction,
-    edges: &'g [Edge<'a>],
+    graph: &'g Graph<'a>,
     ids: &'g mut [usize],
     checkpoint: Checkpoint<'g>,
-    follow: Relations,
     walk: Walk,
 }
 
@@ -425,11 +475,11 @@ unsafe extern "C" fn check_build<F, T>(context: u64) -> u32 {
 unsafe extern "C" fn supply_keys<F, T>(context: u64, keys: *mut u64, len: usize) -> u32 {
     // SAFETY: Blood lends its initialized key buffer exclusively for this call.
     let query = unsafe { &mut *(context as *mut Query<'_, '_, F, T>) };
-    if keys.is_null() || len != query.graph.edges.len() {
+    if keys.is_null() || len != query.graph.extra.len() {
         return 0;
     }
     let keys = unsafe { slice::from_raw_parts_mut(keys, len) };
-    for (block, edges) in keys.chunks_mut(1024).zip(query.graph.edges.chunks(1024)) {
+    for (block, edges) in keys.chunks_mut(1024).zip(query.graph.extra.chunks(1024)) {
         if !query.checkpoint.check() {
             return 0;
         }
@@ -459,7 +509,7 @@ where
     };
     if offsets.is_null()
         || offsets_len == 0
-        || ids_len != query.graph.edges.len()
+        || ids_len != query.graph.len()
         || (ids_len != 0 && ids.is_null())
     {
         return 0;
@@ -498,7 +548,7 @@ unsafe extern "C" fn prepare(context: u64, start: u64, end: u64) -> u32 {
     let Some(ids) = cursor.ids.get_mut(start as usize..end as usize) else {
         return 0;
     };
-    ids.sort_by_key(|&id| order(cursor.index, cursor.edges[id]));
+    ids.sort_by_key(|&id| order(cursor.graph.index, cursor.graph.edge(id)));
     1
 }
 
@@ -512,15 +562,15 @@ unsafe extern "C" fn inspect(context: u64, position: u64, out: *mut u64, len: us
     let Some(&id) = cursor.ids.get(position as usize) else {
         return 0;
     };
-    let edge = cursor.edges[id];
-    if !cursor.follow.admits(&edge) {
+    if id >= cursor.graph.count && !cursor.graph.follow_imports {
         return 2;
     }
+    let edge = cursor.graph.edge(id);
     cursor.walk.edges.push(id);
     // SAFETY: The output has two words as checked above.
     unsafe {
         out.cast::<[u64; 2]>()
-            .write([cursor.direction.far(edge).key(), id as u64]);
+            .write([cursor.graph.direction.far(edge).key(), id as u64]);
     }
     3
 }
@@ -545,7 +595,7 @@ unsafe extern "C" fn path(context: u64, key: u64, ids: *const usize, len: usize)
         // SAFETY: Blood initialized all len words before delivery.
         unsafe { slice::from_raw_parts(ids, len) }.to_vec()
     };
-    if route.iter().any(|&id| id >= cursor.edges.len()) {
+    if route.iter().any(|&id| id >= cursor.graph.len()) {
         return 0;
     }
     cursor.walk.routes.push((Node::from_key(key), route));

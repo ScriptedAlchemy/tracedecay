@@ -53,7 +53,8 @@ or failed preparation.
 [Evidence binding](evidence.blood) joins references against relation sites
 by source occurrence, kind and both byte offsets. Rust interns canonical
 occurrences, including distinct IDs for unpublished sources. Blood retains
-one eight-byte word per edge or reference, with a minimum of one word.
+one eight-byte word per edge or reference, with a minimum of one word,
+plus a class byte per edge.
 An edge stores two one-based symbol slots. An unresolved reference stores
 its source slot. Zero denotes a missing endpoint and the maximum 64-bit
 word denotes a bound reference. Traversal, facts and name accounting borrow
@@ -88,6 +89,12 @@ lends no confirmed roots to route selection.
   breadth-first traversal. Blood returns a bitmap of same-name candidates
   reachable from those owners. Rust supplies the name comparisons and retains
   the canonical relation rows for reporting individual source locations.
+- [Relation selection](projection.blood) admits verified edges by view, direction,
+  endpoint, and anchor availability. Blood stores a four-byte canonical ID
+  per selected relation and builds row keys directly from generation slots.
+  File impact may cross published symbols without anchors. Project queries
+  require both anchors. Import and membership evidence is supplied separately
+  by Rust so an import can be displayed without becoming a caller.
 - [Graph construction and traversal](graph.blood) allocate compressed rows
   in Blood for the duration of a query. The key scratch buffer is released
   before traversal. Grouped walks share the rows and each gets a fresh
@@ -114,6 +121,10 @@ traversal and every hop of each reconstructed route.
 Separate examples exercise interruption, truncation and early termination.
 The declaration property compares the ordered prefix and total against
 a line-by-line scan on generated cases. This is sampled evidence.
+
+The projection model checks 32 combinations of endpoint anchors, scope,
+direction and near restriction across three views. Its fixed rows include
+unpublished endpoints, an annotation and an observed call.
 
 The binding model checks all 64 subsets of six reference sites against the
 production join, including two targets per site, unpublished occurrences and
