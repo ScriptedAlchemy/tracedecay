@@ -10,8 +10,6 @@ import { digest, readSource } from './workerSources.mjs';
 const changeRowBytes = 36_000;
 const maxDeclarations = 64;
 const maxLineLength = 400;
-const examinedCheckpoints = 24;
-const checkpointRefs = 'refs/t3/orchestration-v2/checkpoints';
 
 const blobId = (bytes, head) => createHash(head?.length === 64 ? 'sha256' : 'sha1')
   .update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
@@ -166,19 +164,6 @@ export const readProposal = Effect.fn('TraceDecay.readProposal')(function* (root
   return { state: 'proposal', checkoutId, head, path, proposal, touches };
 });
 
-/** The newest saved checkpoint whose tree holds this exact blob. */
-const checkpointOf = Effect.fn('TraceDecay.changeCheckpoint')(function* (root, path, blob) {
-  if (!blob) return null;
-  const refs = yield* git(root, ['for-each-ref', '--sort=-creatordate', '--count=' + examinedCheckpoints,
-    '--format=%(objectname) %(creatordate:unix)', checkpointRefs]);
-  const saved = refs.split('\n').filter(Boolean).map(line => line.split(' '));
-  if (!saved.length) return null;
-  const listed = yield* git(root, ['cat-file', '--batch-check=%(objectname)'],
-    { patterns: saved.map(([commit]) => commit + ':' + path) });
-  const at = listed.split('\n').findIndex(line => line === blob);
-  return at < 0 ? null : { commit: saved[at][0], at: Number(saved[at][1]) * 1000 };
-});
-
 const renamedFrom = (listed, path) => {
   const parts = listed.split('\0');
   for (let i = 0; i < parts.length - 1;) {
@@ -319,17 +304,26 @@ export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (
     if (from) before = yield* entryAt(root, head, from);
   }
   const base = yield* baseBranch(root);
-  const comparable = !after || after.blob !== null;
   const facts = {
     comparison, dirty, conflict, commit: commit && { oid: commit.oid, parent: commit.parent, at: commit.at },
     committed: !!after === !!headEntry && (!after || after.blob === headEntry.blob),
     base: base && { ...base, standing: yield* landing(root, head, base, path, shallow, { comparison, before, after, commit }) },
-    checkpoint: comparable ? yield* checkpointOf(root, path, after?.blob) : null,
   };
   // Large files have no content identity here, so their size and time stand in only to notice an edit.
   const revision = digest(JSON.stringify([path, head, side(before), side(after), facts,
     file?.stamp ?? (stat.missing ? null : [stat.size, stat.mtimeMs])]));
-  if (request.known === revision) return { ...address, state: 'unchanged', revision };
+  // A checkpoint query uses the blob of the compared bytes, even when Git's
+  // stored form of the working file differs. Filtered files have no shown bytes.
+  const checkpointBlob = request.checkpointEvidence && !conflict && after?.regular && (
+    comparison === 'commit' ? after.blob : !filtered && afterBytes && blobId(afterBytes, head));
+  const evidence = {
+    checkpoint: null,
+    ...(checkpointBlob && {
+      checkpointInput: { checkoutDigest: digest(root), blobOid: checkpointBlob },
+    }),
+  };
+  const finish = result => Effect.map(confirm(file ? [file] : []), still => still ? result : stale);
+  if (request.known === revision) return yield* finish({ ...address, state: 'unchanged', revision, ...evidence });
   if (request.revision !== undefined && request.revision !== revision) return stale;
 
   const beforeBytes = yield* blobBytes(root, before, head);
@@ -337,13 +331,14 @@ export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (
   else if (!after) afterBytes = Buffer.alloc(0);
   const plain = { rows: [], total: 0, hunks: 0, offset: 0, next: null, added: null, removed: null,
     declarations: null, declarationsOmitted: 0, outside: null, endings: false };
-  const finish = body => Effect.map(confirm(file ? [file] : []), still => still
-    ? { ...address, state: 'change', revision, before: side(before), after: side(after), ...facts, ...body } : stale);
-  if ([before, after].some(entry => entry && !entry.regular)) return yield* finish({ ...plain, shape: 'special' });
-  if (filtered && comparison === 'working') return yield* finish({ ...plain, shape: 'filtered' });
-  if ([before, after].some(entry => entry && entry.size > maxSourceBytes)) return yield* finish({ ...plain, shape: 'large' });
+  const complete = body => finish({
+    ...address, state: 'change', revision, before: side(before), after: side(after), ...facts, ...evidence, ...body,
+  });
+  if ([before, after].some(entry => entry && !entry.regular)) return yield* complete({ ...plain, shape: 'special' });
+  if (filtered && comparison === 'working') return yield* complete({ ...plain, shape: 'filtered' });
+  if ([before, after].some(entry => entry && entry.size > maxSourceBytes)) return yield* complete({ ...plain, shape: 'large' });
   const texts = [beforeBytes, afterBytes].map(bytes => bytes && isText(bytes) && Buffer.from(bytes.toString('utf8')).equals(bytes) ? bytes : null);
-  if (texts.some(bytes => bytes === null)) return yield* finish({ ...plain, shape: 'binary' });
+  if (texts.some(bytes => bytes === null)) return yield* complete({ ...plain, shape: 'binary' });
 
   const raw = texts.map(linesOf);
   const trimmed = raw.map(lines => lines.map(line => line.replace(/\r$/, '')));
@@ -367,6 +362,6 @@ export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (
     if (page.length && bytes > changeRowBytes) break;
     page.push(shown);
   }
-  return yield* finish({ ...plain, ...counts, endings, shape: 'text', rows: page, total: rows.length, hunks, offset,
+  return yield* complete({ ...plain, ...counts, endings, shape: 'text', rows: page, total: rows.length, hunks, offset,
     next: offset + page.length < rows.length ? offset + page.length : null, ...named });
 });

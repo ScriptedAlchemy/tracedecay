@@ -322,7 +322,7 @@ export interface FileChange extends CheckoutAddress {
      * `changed` has other edits of the file, or moved it, so whole files cannot show whether it took them. */
     readonly standing: 'landed' | 'already' | 'undone' | 'replaced' | 'changed' | 'absent' | null;
   } | null;
-  readonly checkpoint: { readonly commit: string; readonly at: number } | null;
+  readonly checkpoint: SavedFileVersion | null;
   readonly shape: 'text' | 'binary' | 'large' | 'filtered' | 'special';
   readonly added: number | null;
   readonly removed: number | null;
@@ -336,6 +336,7 @@ export interface FileChange extends CheckoutAddress {
   readonly declarationsOmitted: number;
   readonly outside: { readonly added: number; readonly removed: number } | null;
 }
+export interface SavedFileVersion { readonly observationId: string; readonly capturedAt: string }
 export interface ChangeSide { readonly path: string; readonly blob: string | null; readonly size: number; readonly digest?: string }
 export interface ChangedLine {
   readonly hunk: number;
@@ -387,7 +388,7 @@ export type PlaceResult =
   | { state: 'unavailable'; cause?: 'timeout' | 'missing' | 'unreadable' | 'stale' | 'invalid-input' | 'limit' | 'internal'; retryable?: boolean }
   | FileChange
   | FileReach
-  | (CheckoutAddress & { state: 'unchanged'; path: string; revision: string })
+  | (CheckoutAddress & { state: 'unchanged'; path: string; revision: string; checkpoint: SavedFileVersion | null })
   | (CheckoutAddress & { state: 'proposal'; path: string; proposal: string; touches: boolean | null })
   | (CheckoutAddress & { state: 'search'; hits: readonly PlaceHit[]; next: number | null; limitations: readonly string[] })
   | (CheckoutAddress & PlaceSourceSpan & { state: 'source'; text: string; truncated: boolean; nextLine: number | null; eofLine?: number })

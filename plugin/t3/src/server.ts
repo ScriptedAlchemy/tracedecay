@@ -45,7 +45,7 @@ import { earlierTurns, projectSummaryReader, projectSummarySearch, projectSummar
 import { projectSummaries, projectSummaryStorage } from './lcm/projectSummaries.ts';
 import { peerActivity, threadActivity } from './peerActivity.ts';
 import { listMembers } from './projectMembers.ts';
-import { MappedPage, MemberIdentity, type surveyInput } from './core/survey.ts';
+import { FileCheckpointInput, MappedPage, MemberIdentity, type surveyInput } from './core/survey.ts';
 import { Checkpoint, ThreadSummary, rowFormat, generationModels, identity, openIssues, openPullRequests, readSquad, projectRepositories, projectWorktrees, projectMembers, projectLand, projectSurvey, threadSurvey, Survey, FileAccessRefusal, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
 import { heldAfter, rememberAnswer, rosterDifference } from './heldRosters.ts';
 import { askRoster, demandFor, nowMs, projectKey, settleWants, untilAsked } from './rosterDemand.ts';
@@ -1064,12 +1064,49 @@ const projectDirectory = implementFeatureOperation(projectPlaces, Effect.fn('Tra
   return yield* queryProjectEngine(invocation, memberOf({ repository, submodule, worktree }), { worldPlaces: { ...input, environmentId: invocation.scope.environmentId } })
     .pipe(Effect.flatMap(decodePlaces), Effect.map(scopedPlaces(input)), Effect.orElseSucceed(unavailablePlaces));
 }));
+const checkpointInput = Schema.decodeUnknownOption(FileCheckpointInput);
 const checkoutDirectory = implementFeatureOperation(threadPlaces, Effect.fn('TraceDecay.checkoutPlaces')(function* ({ repository, ...input }) {
   const { queryProjectWorker, scope } = yield* FeatureInvocation;
   if (!queryProjectWorker) return unavailablePlaces();
-  return yield* queryProjectWorker('project', 'engine', { worldPlaces: { ...input, environmentId: scope.environmentId } }, repository)
-    .pipe(Effect.flatMap(decodePlaces), Effect.map(scopedPlaces(input)), Effect.orElseSucceed(unavailablePlaces));
-}));
+
+  const service = yield* Effect.serviceOption(FeatureEvidence);
+  const evidence = Option.getOrUndefined(service);
+  const readVersion = evidence?.readCheckpointFileVersion;
+  const readIdentity = evidence?.readCheckoutIdentity;
+  const change = 'change' in input && input.change ? input : undefined;
+  // Start with the invocation's own checkout before asking the worker.
+  // A selected repository can be another checkout, even with identical bytes.
+  const bound = change && change.revision === undefined && readVersion && readIdentity && evidence
+    ? yield* Effect.gen(function* () {
+      const workspace = yield* evidence.readWorkspace;
+      if (!activeWorkspace(workspace, scope)) return undefined;
+      const { revision } = workspace;
+      return { revision, identity: yield* readIdentity(revision) };
+    }).pipe(Effect.orElseSucceed(() => undefined))
+    : undefined;
+
+  const reply = yield* queryProjectWorker('project', 'engine', {
+    worldPlaces: { ...input, environmentId: scope.environmentId, ...(bound && { checkpointEvidence: true }) },
+  }, repository);
+  const result = scopedPlaces(input)(yield* decodePlaces(reply));
+  if (result.state !== 'change' && result.state !== 'unchanged') return result;
+
+  const candidate = checkpointInput(reply);
+  const checkpoint = bound && readVersion && readIdentity && result.path === change?.path &&
+    Option.isSome(candidate) && candidate.value.checkpointInput.checkoutDigest === bound.identity.digest
+    ? yield* Effect.gen(function* () {
+      const found = yield* readVersion({
+        revision: bound.revision, checkoutBinding: bound.identity.binding, path: result.path,
+        blobOid: candidate.value.checkpointInput.blobOid,
+      });
+      if (found._tag !== 'match') return null;
+      const current = yield* readIdentity(bound.revision);
+      return current.binding === bound.identity.binding && current.digest === bound.identity.digest
+        ? { observationId: found.observationId, capturedAt: found.capturedAt } : null;
+    }).pipe(Effect.orElseSucceed(() => null))
+    : null;
+  return { ...result, checkpoint };
+}, Effect.orElseSucceed(unavailablePlaces)));
 
 const modelChoices = implementFeatureOperation(generationModels, Effect.fn('TraceDecay.modelChoices')(function* () {
   const { generationModels } = yield* FeatureInvocation;

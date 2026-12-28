@@ -44,7 +44,7 @@ export const worker = projectWorker(typeof __TRACEDECAY_RESOURCES__ === 'undefin
 export function traceDecayRelease(nodeEntry: string, webEntry: string, resources: readonly FeatureProjectWorkerResource[] = []): FeaturePluginRelease {
   return {
     ...identity, ...featureHostCompatibility, format: 29,
-    evidence: { version: '3', openIssues: true, projectThreads: true, openPullRequests: true, projectWorktrees: true, projectFolder: true },
+    evidence: { version: '3', checkpointFileVersions: true, openIssues: true, projectThreads: true, openPullRequests: true, projectWorktrees: true, projectFolder: true },
     projectWorkers: [projectWorker(resources), landWorker],
     projectStorage: [collection, decisions, decisionFeedbackCollection,
       decisionReviewReceiptCollection, landCollection, mapCollection, factsCollection, projectSummaryCollection],

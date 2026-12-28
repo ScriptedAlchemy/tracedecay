@@ -317,7 +317,7 @@ hostTest('a task that waited for its thread uses the settings of that moment', o
     // On its last attempt, a task goes on after the wait instead of starting again.
     const task = prepare.run({ runId: RunId.make('run'), completedAt: on.since, earlier: 1, phase: 'terminal', status: 'completed', checkpointId: null, resultText: '', resultTruncated: false }).pipe(
       Effect.provideService(FeatureTaskContext, { claim: { ...owner, generation: 'g', taskId: 'task', workerId: 'worker', commandId: 'command', attempt: prepare.maxAttempts }, snapshot: { ...owner, state: { waiting: [] }, revision: 5, stateVersion: 1, relations: [] }, logicalTime: on.since, allocatedIds: [] }),
-      Effect.provideService(FeatureProjectStorage, { read: (_collection, key) => Effect.sync(() => ({ revision: 1, record: { key, schemaVersion: 1, value: settings } })), list: () => read }),
+      Effect.provideService(FeatureProjectStorage, { read: (_collection, key) => Effect.sync(() => ({ revision: 1, record: { key, schemaVersion: 1, value: settings } })), list: () => read, scan: () => read }),
       Effect.provideService(FeatureEvidence, { readWorkspace: read, query: () => read, readRecord: () => read, readChanges: () => read, readLinkedPullRequest: () => read }),
       Effect.provideService(FeatureServiceInvocation, { scope: { type: 'thread', ...scope }, principal: { taskId: 'task', commandId: 'command' }, pluginId: identity.pluginId, consumerPluginId: identity.pluginId }),
       Effect.provide(Layer.mergeAll(
