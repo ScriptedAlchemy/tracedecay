@@ -8,6 +8,7 @@ import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
 import { drain } from './codeEngines.mjs';
 import { git, gitCommand, gitLines } from './git.mjs';
+import { hostSourceBatches, sourceHost } from './sourceReader.mjs';
 import { readerIdleTime } from './standaloneQuerySession.ts';
 
 let shared, idle, tickets = 0;
@@ -19,7 +20,11 @@ const manyFiles = process.platform === 'win32' ? 1024 : Infinity;
 /** One index serves every reader and checkout of this process. It gives its memory back when nobody asks. */
 export function wordIndex({ WordIndex }) {
   clearTimeout(idle);
-  idle = setTimeout(() => { shared?.clear(); known.clear(); }, Duration.toMillis(readerIdleTime)).unref();
+  idle = setTimeout(() => {
+    shared?.clear();
+    cached.clear();
+    known.clear();
+  }, Duration.toMillis(readerIdleTime)).unref();
   return shared ??= new WordIndex();
 }
 
@@ -55,21 +60,28 @@ export const gitIndex = Effect.fn('TraceDecay.gitIndex')(function* (root, paths)
 
 /** Brings the index up to date with these files and answers about them. */
 export const openWords = Effect.fn('TraceDecay.openWords')(function* (api, root, names, documents, budget, many = manyFiles) {
-  const index = wordIndex(api), paths = [...names], ticket = tickets = (tickets + 1) % 2 ** 32;
+  const index = wordIndex(api), requested = [...names], ticket = tickets = (tickets + 1) % 2 ** 32;
   const buffers = [...documents ?? []].filter(([, document]) => document).map(([path, { text }]) => ({ path, text }));
-  // ponytail: after a branch switch the many changed files still come from disk. The addon would have to count them first.
-  let left = budget, fromGit;
-  if (budget !== 0 && paths.length - (known.get(root) ?? 0) >= many) {
-    const started = yield* Clock.currentTimeMillis;
-    fromGit = yield* gitIndex(root, paths).pipe(Effect.timeoutOrElse({ duration: Math.min(2000, budget ?? 2000), orElse: () => Effect.succeed(undefined) }));
+  const started = yield* Clock.currentTimeMillis;
+  const hosted = yield* readWordSources(root, requested.filter(path => !documents?.get(path)), budget);
+  const supplied = hosted && new Set(hosted.files.map(file => file.path));
+  const paths = supplied ? requested.filter(path => supplied.has(path) || documents?.get(path)) : requested;
+  let fromGit, left = budget;
+  if (!hosted && budget !== 0 && paths.length - (known.get(root) ?? 0) >= many) {
+    fromGit = yield* gitIndex(root, paths).pipe(Effect.timeoutOrElse({
+      duration: Math.min(2000, budget ?? 2000), orElse: () => Effect.succeed(undefined),
+    }));
     if (budget !== undefined) left = Math.max(0, Math.round(budget - ((yield* Clock.currentTimeMillis) - started)));
   }
-  const view = yield* drain(() => index.refresh(root, paths, ticket, buffers, left, fromGit), Effect.sync(() => index.cancel(ticket)));
-  known.set(root, Math.max(known.get(root) ?? 0, paths.length - view.pending));
+  if (hosted && budget !== undefined)
+    left = Math.max(0, Math.round(budget - ((yield* Clock.currentTimeMillis) - started)));
+  const view = yield* drain(() => index.refresh(root, paths, ticket, buffers, left, fromGit, hosted?.files),
+    Effect.sync(() => index.cancel(ticket)));
+  if (!hosted) known.set(root, Math.max(known.get(root) ?? 0, paths.length - view.pending));
   const holders = names => view.holders(names).map(({ files, evidence }) => new Map(Array.from(files, (at, i) => [paths[at], evidence[i]])));
   return {
     /** How many files there was no time for. */
-    pending: view.pending,
+    pending: view.pending + (hosted?.pending ?? 0),
     /** Files that are too large, cannot be read or found no room in the index. */
     leftOut: Array.from(view.leftOut(), at => paths[at]),
     /** Files with NUL bytes, whose words are not known. */
@@ -93,4 +105,34 @@ export const openWords = Effect.fn('TraceDecay.openWords')(function* (api, root,
     /** How many Rust files seem to declare a function or type of this name. */
     rustDeclarations: name => [...holders([name])[0]].filter(([path, evidence]) => evidence & 4 && path.endsWith('.rs')).length,
   };
+});
+
+// Keep exact bytes only for files that can be reused without another transfer.
+let cachedRoot;
+let cached = new Map();
+const cacheLimit = 16 * 1024 * 1024;
+export const readWordSources = Effect.fnUntraced(function* (root, paths, budget, retain = true) {
+  const host = yield* sourceHost(root);
+  if (!host) return undefined;
+  const previous = retain && root === cachedRoot ? cached : new Map();
+  const files = [], next = new Map();
+  let held = 0;
+  const load = hostSourceBatches(host, paths.map(path => ({ path, stamp: previous.get(path)?.version })), (path, row) =>
+    Effect.sync(() => {
+      const file = row.state === 'unchanged' && previous.get(path)?.size === row.size ? previous.get(path) :
+        row.state === 'read' ? { path, size: row.size, bytes: Buffer.from(row.bytes), version: row.version, missing: false } :
+        { path, size: Math.min(row.size ?? 0, 0xffffffff), missing: row.state === 'missing' };
+      files.push(file);
+      if (retain && file.bytes && held + file.size <= cacheLimit) {
+        next.set(path, file);
+        held += file.size;
+      }
+    }));
+  if (budget === undefined) yield* load;
+  else if (budget > 0) yield* Effect.timeoutOption(load, budget);
+  if (retain) {
+    cachedRoot = root;
+    cached = next;
+  }
+  return { files, pending: paths.length - files.length };
 });

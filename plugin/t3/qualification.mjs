@@ -63,17 +63,18 @@ const projects = [{ ...expectedQuery, source: fixture }, { ...expectedPeer, sour
 
 async function syntheticRepository(directory, { path, source }) {
   await mkdir(join(directory, 'src'), { recursive: true });
-  await writeFile(join(directory, path), source);
+  const files = new Map([[path, Buffer.from(source)]]);
   // Put the declaration beyond the initial 64 files so both runtimes exercise Git discovery.
-  await Promise.all(Array.from({ length: 65 }, (_, i) =>
-    writeFile(join(directory, 'a' + i + '.ts'), 'export const filler' + i + ' = 0;\n')));
+  for (let i = 0; i < 65; i++) files.set('a' + i + '.ts', Buffer.from('export const filler' + i + ' = 0;\n'));
+  await Promise.all([...files].map(([name, bytes]) => writeFile(join(directory, name), bytes)));
   const env = { ...runtimeEnvironment(directory, false), GIT_AUTHOR_NAME: 'q', GIT_AUTHOR_EMAIL: 'q@example.invalid',
     GIT_COMMITTER_NAME: 'q', GIT_COMMITTER_EMAIL: 'q@example.invalid' };
   for (const args of [['init', '-q'], ['add', '.'], ['commit', '-qm', 'fixture']]) await run('git', args, { cwd: directory, env });
+  return files;
 }
 
-// Drive the shipped helper over query-v2 exactly as a T3 worker host would.
-async function workerQuery(runtime, electron, resources, repository, home, timeoutMs, name) {
+// Qualify the staged binary and exact bytes with fixtures owned by this process.
+async function workerQuery(runtime, electron, resources, repository, home, timeoutMs, name, sources) {
   const queries = [{ operation: 'symbols', name }, { operation: 'search', text: name, limit: 20 }];
   if (name === expectedQuery.name) queries.push({ operation: 'impact', symbol: { name: expectedImpact.name, filePath: expectedImpact.path } });
   const started = performance.now();
@@ -90,6 +91,22 @@ async function workerQuery(runtime, electron, resources, repository, home, timeo
   createInterface({ input: pending.child.stdout }).on('line', line => {
     let frame;
     try { frame = JSON.parse(line); } catch { return pending.child.kill(); }
+    const read = frame.read?.checkoutBytes;
+    if (read) {
+      let budget = read.maxBytes;
+      const results = read.files.map(file => {
+        const bytes = sources.get(file.path);
+        if (!bytes) return { state: 'missing' };
+        const size = bytes.length, version = sha256(bytes);
+        if (file.version === version) return { state: 'unchanged', size, version };
+        if (read.validateOnly) return { state: 'changed' };
+        if (size > budget) return { state: 'oversized', size, reason: 'budget' };
+        budget -= size;
+        send({ id: frame.id, read: { checkoutBytes: { data: bytes.toString('base64') } } });
+        return { state: 'read', size, version, sha256: version };
+      });
+      return send({ id: frame.id, read: { checkoutBytes: { state: 'ready', results } } });
+    }
     // Git tracks every file of the fixture, so T3's file index has nothing to add.
     if (frame.read) return send({ id: frame.id, read: { state: 'ready', kind: 'snapshot', files: [], more: false, gaps: [], observedAt: new Date().toISOString() } });
     firstReplyMs ??= Math.round(performance.now() - started);
@@ -141,8 +158,8 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
     const settlements = await Promise.allSettled(projects.map(async (project, index) => {
       const root = join(work, `project-${index}`);
       await mkdir(join(root, 'home'), { recursive: true });
-      await syntheticRepository(join(root, 'repository'), project);
-      return workerQuery(runtime, electron, staged, join(root, 'repository'), join(root, 'home'), timeoutMs, project.name);
+      const sources = await syntheticRepository(join(root, 'repository'), project);
+      return workerQuery(runtime, electron, staged, join(root, 'repository'), join(root, 'home'), timeoutMs, project.name, sources);
     }));
     const results = settlements.map((settlement, index) => {
       if (settlement.status === 'rejected') throw settlement.reason;

@@ -190,6 +190,7 @@ type FileWords = Arc<[u32]>;
 struct FileRow {
     stamp: Stamp,
     settled: bool,
+    version: Option<String>,
     seen: u32,
     /// Absent when the words are not known.
     words: Option<FileWords>,
@@ -239,6 +240,16 @@ struct Batch {
 pub struct Buffer {
     pub path: String,
     pub text: String,
+}
+
+/// An invocation-scoped host read, including paths whose bytes were withheld.
+#[napi(object)]
+pub struct CheckoutSource {
+    pub path: String,
+    pub bytes: Option<Uint8Array>,
+    pub version: Option<String>,
+    pub size: u32,
+    pub missing: bool,
 }
 
 fn is_script(path: &str) -> bool {
@@ -342,7 +353,7 @@ pub(crate) fn read(path: &Path) -> Contents {
     }
 }
 
-fn decode(bytes: Vec<u8>) -> Contents {
+pub(crate) fn decode(bytes: Vec<u8>) -> Contents {
     let wide = |unit: fn([u8; 2]) -> u16| {
         let units = bytes[2..].as_chunks::<2>().0.iter().copied().map(unit);
         char::decode_utf16(units)
@@ -405,6 +416,7 @@ struct Reader<'a> {
     keys: &'a RandomState,
     buffers: &'a HashMap<&'a str, &'a str>,
     clean: Option<&'a CleanFiles<'a>>,
+    hosted: Option<&'a HashMap<&'a str, &'a CheckoutSource>>,
     next: &'a AtomicUsize,
     stop: &'a AtomicBool,
     /// When to go on with what there is.
@@ -489,6 +501,7 @@ impl Reader<'_> {
         let mut row = FileRow {
             stamp: Stamp::default(),
             settled: false,
+            version: None,
             seen: 0,
             words: None,
             kind: Kind::Text,
@@ -496,6 +509,30 @@ impl Reader<'_> {
         if let Some(&text) = self.buffers.get(path) {
             row.stamp.size = text.len() as u64;
             return Some((row, Some(text.to_owned())));
+        }
+        if let Some(hosted) = self.hosted {
+            let Some(input) = hosted.get(path) else {
+                return Some((row, None));
+            };
+            if let Some(version) = &input.version
+                && self.known.get(&key).and_then(|row| row.version.as_ref()) == Some(version)
+            {
+                return None;
+            }
+            row.version.clone_from(&input.version);
+            row.stamp.size = u64::from(input.size);
+            return Some(match &input.bytes {
+                Some(bytes) => match decode(bytes.to_vec()) {
+                    Contents::Text(text) => (row, Some(text)),
+                    Contents::Data(_) => {
+                        row.kind = Kind::Data;
+                        (row, Some(String::new()))
+                    }
+                    Contents::Unreadable => (row, None),
+                },
+                None if input.missing => (row, Some(String::new())),
+                None => (row, None),
+            });
         }
         let file = self.root.join(path);
         let metadata = std::fs::symlink_metadata(&file).ok();
@@ -543,12 +580,14 @@ impl Reader<'_> {
 
 impl Words {
     /// Reads the listed files that changed. An interruption keeps what was read.
+    #[allow(clippy::too_many_arguments)]
     fn refresh(
         &mut self,
         root: &str,
         paths: &[String],
         buffers: &[Buffer],
         git: Option<&GitIndex>,
+        hosted: Option<&[CheckoutSource]>,
         stop: &AtomicBool,
         until: Option<Instant>,
     ) -> WordView {
@@ -566,7 +605,13 @@ impl Words {
             .iter()
             .map(|buffer| (buffer.path.as_str(), buffer.text.as_str()))
             .collect::<HashMap<_, _>>();
-        let clean = git.map(CleanFiles::new);
+        let clean = git.filter(|_| hosted.is_none()).map(CleanFiles::new);
+        let hosted = hosted.map(|files| {
+            files
+                .iter()
+                .map(|file| (file.path.as_str(), file))
+                .collect()
+        });
         let next = AtomicUsize::new(0);
         let reader = Reader {
             root: Path::new(root),
@@ -575,6 +620,7 @@ impl Words {
             keys: &self.keys,
             buffers: &buffers,
             clean: clean.as_ref(),
+            hosted: hosted.as_ref(),
             next: &next,
             stop,
             until,
@@ -770,6 +816,7 @@ pub struct RefreshJob {
     paths: Vec<String>,
     buffers: Vec<Buffer>,
     git: Option<GitIndex>,
+    hosted: Option<Vec<CheckoutSource>>,
     ticket: u32,
     stop: Arc<AtomicBool>,
     budget: Option<Duration>,
@@ -785,6 +832,7 @@ impl Task for RefreshJob {
             &self.paths,
             &self.buffers,
             self.git.as_ref(),
+            self.hosted.as_deref(),
             &self.stop,
             self.budget.map(|budget| Instant::now() + budget),
         );
@@ -886,6 +934,8 @@ impl WordIndex {
     /// `ticket` names this refresh for `cancel`. After `budgetMs` the view tells in
     /// `pending` how many files are missing from it. The next refresh reads those.
     /// With `git`, unchanged files are read from Git's objects.
+    /// A hosted refresh uses only the supplied bytes and editor buffers.
+    #[allow(clippy::too_many_arguments)]
     #[napi(ts_return_type = "Promise<WordView>")]
     pub fn refresh(
         &self,
@@ -895,6 +945,7 @@ impl WordIndex {
         buffers: Option<Vec<Buffer>>,
         budget_ms: Option<u32>,
         git: Option<GitIndex>,
+        hosted: Option<Vec<CheckoutSource>>,
     ) -> Result<AsyncTask<RefreshJob>> {
         let stop = Arc::new(AtomicBool::new(false));
         self.shared
@@ -908,6 +959,7 @@ impl WordIndex {
             paths,
             buffers: buffers.unwrap_or_default(),
             git,
+            hosted,
             ticket,
             stop,
             budget: budget_ms.map(|budget| Duration::from_millis(budget.into())),

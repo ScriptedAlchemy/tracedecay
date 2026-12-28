@@ -112,8 +112,8 @@ const personalEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).f
 
 // Set `requireUtf8` when stdout names a path. Decoding other bytes would name a different one.
 // Set `personal` only to ask which attributes apply.
-export const git = (cwd, args, { patterns, timeoutMs = 5000, maxBuffer = maxOutputBytes, requireUtf8, personal } = {}) => Effect.suspend(() => {
-  const input = patterns === undefined ? undefined : patterns.join('\n') + '\n';
+export const git = (cwd, args, { patterns, bytes, timeoutMs = 5000, maxBuffer = maxOutputBytes, requireUtf8, personal } = {}) => Effect.suspend(() => {
+  const input = patterns === undefined ? bytes : patterns.join('\n') + '\n';
   return Effect.try(gitCommand).pipe(
     Effect.flatMap(({ program, args: first, env }) => captureProcess(program, [...first, ...args], {
       cwd, env: personal ? personalEnv() : env, input, timeoutMs, maxBuffer, requireUtf8,

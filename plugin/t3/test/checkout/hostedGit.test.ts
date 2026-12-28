@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import childProcess, { execFileSync } from 'node:child_process';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
@@ -86,6 +88,23 @@ test('scoped surveys and change comparisons consume T3 evidence without worker G
   let revision = 'one', next = revision, partial = false, shallow = false, staleComparison = false;
   let association: Record<string, string> = { threadId: 'thread' };
   const host = hostReader(({ id, read }) => Effect.sync(() => {
+    if (read.checkoutBytes) {
+      const query = read.checkoutBytes;
+      const bytes: Buffer[] = [];
+      const results = query.files.map(({ path, version }: { path: string; version?: string }) => {
+        if (path === 'gone.txt') return { state: 'missing' };
+        assert.ok(['conflict.txt', 'new.txt', 'skip.txt', 'untracked.txt'].includes(path));
+        const body = readFileSync(join(root, path));
+        const sha256 = createHash('sha256').update(body).digest('hex');
+        if (version === sha256) return { state: 'unchanged', size: body.length, version };
+        assert.equal(query.validateOnly, undefined);
+        bytes.push(body);
+        return { state: 'read', size: body.length, version: sha256, sha256 };
+      });
+      if (bytes.length) host.receive({ id, read: { checkoutBytes: { data: Buffer.concat(bytes).toString('base64') } } });
+      host.receive({ id, read: { checkoutBytes: { state: 'ready', results } } });
+      return;
+    }
     assert.deepEqual(Object.keys(read), ['checkoutGit']);
     const query = read.checkoutGit;
     requests.push(query);

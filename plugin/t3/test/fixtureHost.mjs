@@ -92,7 +92,7 @@ export async function currentFixtureHost(t, projectId, retainedRoot, configureIn
   return fixtureHost(t, projectId, selected.release, retainedRoot, configureInfrastructure);
 }
 
-export async function fixtureHost(t, projectId, packaged, retainedRoot, configureInfrastructure = layer => layer) {
+export async function fixtureHost(t, projectId, packaged, retainedRoot, configureInfrastructure = layer => layer, observeCheckoutReads) {
   const { load, require } = serverImports();
   const platform = name => import(pathToFileURL(require.resolve('@effect/platform-node/' + name)).href);
   const NodeServices = await platform('NodeServices');
@@ -195,9 +195,12 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
   const base = Host.layerEvents.pipe(Layer.provide(layerPeekabooAccess(undefined)), Layer.provideMerge(services));
   const home = join(await realpath(root), 'test-home');
   const cacheRoot = join(home, 'userdata', 'plugin-project-cache');
+  const files = await workspaceFiles();
+  const checkoutBytes = Layer.effect(Workers.CheckoutBytes, Effect.map(files.WorkspaceFileSystem, fs =>
+    observeCheckoutReads ? observeCheckoutReads(fs.readCheckoutBytes) : fs.readCheckoutBytes)).pipe(Layer.provide(files.layer));
   const servicesForDomains = Layer.mergeAll(
     (await load('plugins/DomainRegistry')).layer, (await load('plugins/TaskRegistry')).layer,
-    Host.layerProjects, Sink.layerFromStoresWithDomains, coordinator,
+    Host.layerProjects.pipe(Layer.provide(checkoutBytes)), Sink.layerFromStoresWithDomains, coordinator,
   ).pipe(Layer.provideMerge(base));
   const infrastructure = configureInfrastructure(Domain.layer.pipe(Layer.provideMerge(servicesForDomains)), Workers);
   const platformServices = Layer.merge(Config.layerTest(workspaceRoot, home), VcsProcess.layer).pipe(

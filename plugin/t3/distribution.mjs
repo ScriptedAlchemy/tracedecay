@@ -193,9 +193,9 @@ export function workerResources(release) {
   const resources = release.projectWorkers.flatMap(worker => worker.resources ?? []);
   const engine = resources.find(resource => resource.localId === 'engine');
   const addon = resources.find(resource => resource.localId === 'addon');
-  if (resources.length !== 2 || engine?.kind !== 'node-worker' || engine.protocol !== 'query-v2'
+  if (resources.length !== 2 || engine?.kind !== 'node-worker' || engine.protocol !== 'query-v3'
     || engine.path !== 'engine.mjs' || addon?.kind !== 'data' || addon.path !== 'engine.node.gz')
-    throw new Error('Expected the query-v2 engine and its compressed addon.');
+    throw new Error('Expected the query-v3 engine and its compressed addon.');
   if (!addon.gzip) throw new Error('The expanded addon size and SHA-256 pin are required.');
   return [engine, addon];
 }
@@ -333,17 +333,17 @@ export async function publish(output, produce) {
 const selectionFor = release => ({ format: 1, plugins: [{ enabled: true, release }] });
 
 /**
- * In T3 the engine never has Git scan a checkout, and needs T3's file index when a disk is slow. A
+ * The hosted engine needs T3-owned checkout byte reads and the T3 file index. A
  * host whose schema lacks the protocol refuses the release anyway, but its message names only a field.
  * @param {Schema.Constraint} protocol
  */
-export function requireFileIndex(protocol = FeatureProjectWorkerResource.fields.protocol) {
-  if (!Schema.is(protocol)('query-v2'))
-    throw new Error('This T3 does not share its file index with plugins (query-v2), which TraceDecay requires. Update T3 first, or keep the TraceDecay release that is installed.');
+export function requireCheckoutReads(protocol = FeatureProjectWorkerResource.fields.protocol) {
+  if (!Schema.is(protocol)('query-v3'))
+    throw new Error('This T3 does not provide checkout reads to plugins (query-v3), which TraceDecay requires. Update T3 first, or keep the TraceDecay release that is installed.');
 }
 
 export function decodeRelease(release, mismatch) {
-  requireFileIndex();
+  requireCheckoutReads();
   const selection = decodeFeaturePluginSelection(selectionFor(release));
   const decoded = selection.plugins[0].release;
   if (canonicalArtifactJson(decoded) !== canonicalArtifactJson(release)) throw new Error(mismatch);
@@ -362,13 +362,14 @@ export async function stageSelection(stage, directory, store, variant) {
 }
 
 async function inspectCompanion(bytes, directory) {
-  requireFileIndex();
+  requireCheckoutReads();
   const manifest = await Effect.runPromise(decodeCompanionManifest(bytes));
   if (manifest.pluginId !== identity.pluginId) throw new Error('Invalid TraceDecay companion.');
   const canonical = companionManifest(manifest.variants);
   if (!bytes.equals(Buffer.from(canonicalArtifactJson(canonical))))
     throw new Error('Companion is not canonical or mixes release identities.');
   for (const variant of manifest.variants) {
+    workerResources(variant.release);
     await Effect.runPromise(validateCompanionHostCompatibility(variant));
   }
   return canonical.variants.map(variant => ({ ...variant, directory }));

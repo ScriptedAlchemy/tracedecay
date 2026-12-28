@@ -38,6 +38,8 @@ import { capture, captureWalk, digest, extensions, impactPath, largerThanSample,
 import { CitedPaths } from './src/core/impact.ts';
 import { HostedEngineCodeResult, ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
+import { readWordSources } from './src/core/wordIndex.mjs';
+import { readSources, sourceHost } from './src/core/sourceReader.mjs';
 import { readSourceRange } from './src/core/sourceRange.ts';
 import { maxSourceBytes } from './src/core/path.ts';
 import { checkoutIndex, checkoutMark, checkoutMembers, dropMemberFiles, insideMember, folderCensus, maxFolderFiles, maxMembers, ownSample, submoduleCheckout, localExclusions } from './src/core/memberCheckouts.mjs';
@@ -72,6 +74,7 @@ function failedRead(input, error) {
   if (slowPlace(cause) || slowPlace(error)) failure = timedOut;
   else if (cause instanceof CheckoutExclusionsUnavailable) failure = unavailable;
   else if (cause?.reason === 'out-of-range' || cause?.reason === 'invalid-input') failure = invalidInput;
+  else if (cause?.code === 'ESTALE') failure = checkoutChanged;
   else if (['ENOENT', 'ENOTDIR'].includes(cause?.code)) failure = missingFile;
   else if (['EACCES', 'EPERM', 'EILSEQ'].includes(cause?.code) ||
     (typeof cause?.code === 'number' && typeof cause.stderr === 'string')) failure = unreadable;
@@ -143,6 +146,10 @@ function sameCheckout(a, b) {
 // Only disclose file presence for canonical paths admitted by the same Git
 // inventory as capture. A directory is never a file-impact target.
 const unavailableImpact = Effect.fn('TraceDecay.unavailableImpact')(function* (root, path) {
+  if (yield* sourceHost(root)) {
+    const observed = yield* Effect.result(readSource(root, path, { raw: true }));
+    return observed.failure?.code === 'ENOENT' ? missingFile : observed.success ? { state: 'unindexed' } : unreadable;
+  }
   const file = join(root, path);
   const stat = yield* Effect.tryPromise({ try: async () =>
     await physicalPath(file) === file ? lstat(file) : null, catch: error => error,
@@ -839,6 +846,7 @@ const proveLineage = Effect.fn('TraceDecay.proveLineage')(function* (root, check
     '--exclude-standard', '-z', '--', filePath]).pipe(Effect.orElseSucceed(() => null));
   if (names === null) return empty;
   if (!names.split('\0').includes(filePath)) {
+    if (yield* sourceHost(root)) return { ...empty, ...missingFile, state: 'missing' };
     return yield* Effect.promise(() => lstat(join(root, filePath)).then(() => empty, error =>
       error.code === 'ENOENT' ? { ...empty, ...missingFile, state: 'missing' } : empty));
   }
@@ -1144,7 +1152,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     }
     const previous = yield* retainedSlot(checkout);
     const retained = previous?.current;
-    if (input.citedFiles) return yield* readCited(root, input.citedFiles, previous, own);
+    if (input.citedFiles) return yield* readCited(root, input.citedFiles, previous, own, confirmSample);
     if (input.worldPlaces) return yield* readPlaces(checkout, checkoutPath, input.worldPlaces, confirmSample, own);
     if (input.codeLineage) return yield* engines.temporary(root, native =>
       proveLineage(root, checkoutPath, input.codeLineage, native, confirmSample, own));
@@ -1230,6 +1238,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     // the whole checkout, the next question can use that graph.
     const outlined = Boolean(inspect ? retained?.outline : code?.operation === 'search' && snapshot.omitted > 0);
     const reused = retained?.fingerprint === snapshot.fingerprint && Boolean(retained.outline) === outlined;
+    const hosted = yield* sourceHost(root);
+    if (hosted && !(yield* confirmSample(snapshot.head, snapshot.files))) return checkoutChanged;
     let slot = reused ? previous : yield* (outlined ? engines.outline : engines.index)(checkout, snapshot, sampleSelector);
     // The retained sample holds these names from here on.
     if (code) unfinishedNames(checkout).clear();
@@ -1237,9 +1247,12 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     // Until this question makes a generation of its own, the last one belongs to an earlier answer.
     const answered = retained?.generation;
     const walked = code && followed.has(code.operation) && (walk || (!graph && !path && snapshot.omitted > 0))
-      ? yield* followWalk({ code, asked, key: walkKey, walk, sampled: snapshot, native, sampleWalk, index: next =>
-        engines.index(checkout, next.snapshot, { ...sampleSelector, relevant: next.snapshot.relevant, walk: next.walk },
-          slot.current.generation !== answered) }) : undefined;
+      ? yield* followWalk({ code, asked, key: walkKey, walk, sampled: snapshot, native, sampleWalk, index: next => Effect.gen(function* () {
+        if (hosted && !(yield* confirmSample(next.snapshot.head, next.snapshot.files)))
+          return yield* Effect.fail(Object.assign(new Error('Checkout changed before indexing'), { code: 'ESTALE' }));
+        return yield* engines.index(checkout, next.snapshot, { ...sampleSelector, relevant: next.snapshot.relevant, walk: next.walk },
+          slot.current.generation !== answered);
+      }) }) : undefined;
     if (walked) {
       slot = walked.slot ?? slot;
       snapshot = walked.snapshot;
@@ -1249,9 +1262,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     // Identical samples can have distinct selectors. Refresh follows the most recent one.
     if ((reused || walked) && sampleSelector) Object.assign(current, sampleSelector);
     const verifySnapshot = verified(root, snapshot, confirmSample).pipe(Effect.tap(checked => Effect.sync(() => {
-      // The retained hint contains no raw source. Render only from checked bytes.
-      current.sourceStamps = checked && new Map(checked.files.filter(file => !file.editor).map(({ path, sha, size, stamp }) =>
-        [path, { path, sha, size, stamp }]));
+      // Hosted versions can validate these exact bytes without transferring them again.
+      current.sourceStamps = checked && new Map(checked.files.filter(file => !file.editor).map(({ path, sha, size, stamp, bytes }) =>
+        [path, { path, sha, size, stamp, ...(bytes && { bytes, source: bytes.toString('utf8') }) }]));
     })));
     if (graph) {
       const facts = yield* native(engine => engine.facts(true));
@@ -1378,22 +1391,25 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
   // A citation is judged by the bytes of its file. Finding the callers and tests of each one, as impact does,
   // samples and indexes the checkout once per file. The files that count are the same: listed by Git, in this
   // checkout, readable, and accepted by the engine. A large file is not parsed to find out whether it gives up on it.
-  const readCited = Effect.fn('TraceDecay.readCitedFiles')(function* (root, cited, previous, own) {
+  const readCited = Effect.fn('TraceDecay.readCitedFiles')(function* (root, cited, previous, own, confirmSample) {
+    const head = yield* readHead(root);
     const names = yield* git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
       '--exclude-standard', '-z', '--', ...new Set(cited.flatMap(path => [path, ...manifestsAbove(path)]))]);
     const listed = new Set(names.split('\0')), suffixes = new Set(catalog().languages.flatMap(row => row.extensions));
     const ours = yield* own([...new Set(cited)].filter(path => listed.has(path) && source(path) && suffixes.has(placeSuffix(path)))
       .map(path => ({ path })));
-    const open = path => readSource(root, path).pipe(Effect.orElseSucceed(() => null));
-    const files = (yield* Effect.forEach(ours, ({ path }) => Effect.gen(function* () {
-      const manifest = manifestsAbove(path).find(name => listed.has(name));
-      const file = yield* open(path);
-      return file && { ...file, manifest: manifest && (yield* open(manifest))?.sha };
-    }), { concurrency: sample.concurrency })).filter(Boolean);
+    const manifests = new Map(ours.map(({ path }) => [path, manifestsAbove(path).find(name => listed.has(name))]));
+    const paths = new Set([...manifests.keys(), ...[...manifests.values()].filter(Boolean)]);
+    const read = yield* readSources(root, [...paths].map(path => ({ path })));
+    const files = ours.flatMap(({ path }) => {
+      const file = read.get(path)?.success;
+      return file ? [{ ...file, manifest: read.get(manifests.get(path))?.success?.sha }] : [];
+    });
     const [large, small] = [files.filter(file => file.size > citedParseBytes), files.filter(file => file.size <= citedParseBytes)];
     const parse = engine => engine.outline(small.map(({ path, source }) => ({ path, source })));
     const parsed = !small.length ? [] : (yield* previous ? engines.runNative(previous, parse) :
       engines.temporary(root, native => native(parse))).files.map(file => file.path);
+    if (!(yield* confirmSample(head, [...read.values()].map(result => result.success).filter(Boolean)))) return checkoutChanged;
     return { state: 'cited-files', worktree: digest(root),
       files: [...large, ...small.filter(file => parsed.includes(file.path))]
         .map(({ path, sha, manifest }) => ({ path, digest: sha, ...(manifest && { manifest }) })) };
@@ -1422,8 +1438,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       const key = stamps && JSON.stringify([code.operation, depth, selector.filePath, selector.name, filter,
         files.map(({ path, sha }) => [path, sha]), others, stamps]);
       if (key && current.explained?.key === key) return current.explained.account;
+      const bytes = yield* readWordSources(root, others, undefined, false);
       const account = yield* native(engine => engine.account(code.operation, depth,
-        sample.map(({ path, source }) => ({ path, source })), root, others, selector.filePath, selector.name, filter));
+        sample.map(({ path, source }) => ({ path, source })), root, others, selector.filePath, selector.name, filter, bytes?.files));
       if (key && !account.unreadable.length) current.explained = { key, account };
       return account;
     });
@@ -1771,7 +1788,11 @@ function serve() {
   const dispatch = Effect.fn('TraceDecay.workerFrame')(function* ({ frame, cancelled }) {
     if (!worker) {
       if (frame.format !== 1 || !frame.project?.projectId) return yield* Effect.fail(new Error('Expected a worker envelope'));
-      worker = yield* acquireReader(Effect.try(() => createWorker(frame.project, loadStagedEngine(), frame.cache, workerReads)));
+      worker = yield* acquireReader(Effect.try(() => {
+        const api = loadStagedEngine();
+        verifyEngineAddon(api, { hosted: true });
+        return createWorker(frame.project, api, frame.cache, workerReads);
+      }));
       project = frame.project;
       return;
     }
@@ -1819,6 +1840,16 @@ const placeBoundary = Effect.fn('TraceDecay.placeBoundary')(function* (root, pat
   const names = yield* git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
     '--exclude-standard', '-z', '--', path]);
   if (!names.split('\0').includes(path)) return missingFile;
+  if (yield* sourceHost(root)) {
+    const observed = yield* Effect.result(readSource(root, path, { raw: true }));
+    const error = observed.failure;
+    if (error?.code === 'ENOENT') return missingFile;
+    if (error?.code === 'EFBIG') return {
+      digest: digest(JSON.stringify([path, error.size])),
+      limitation: `This file is ${fileSize(error.size)}. Files over ${fileSize(maxSourceBytes)} are not read.`,
+    };
+    return observed.success ? staleRead : unreadable;
+  }
   const file = join(root, path);
   return yield* Effect.tryPromise({ try: async () => {
     if (await physicalPath(dirname(file)) !== dirname(file)) return unreadable;

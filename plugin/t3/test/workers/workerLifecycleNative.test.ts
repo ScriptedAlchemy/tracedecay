@@ -48,6 +48,42 @@ async function project(name: string) {
   return { workspaceRoot, projectId: name };
 }
 
+// These process tests bypass T3. The repository has one source, supplied by the test host.
+async function portableReply(lines: AsyncIterator<string>, send: (frame: object) => void, root: string) {
+  for (;;) {
+    const line = await lines.next();
+    assert.equal(line.done, false);
+    const frame = JSON.parse(line.value);
+    if (!frame.read) return frame;
+    if (frame.read.checkoutGit) {
+      assert.equal(frame.read.checkoutGit.kind, 'snapshot');
+      send({ id: frame.id, read: {
+        state: 'ready', kind: 'snapshot', revision: 'fixture', head: { ref: null, oid: null },
+        refs: [], defaultRef: null, shallow: false, partial: false, divergence: null, association: {},
+        changes: [{ path: 'lib.rs', previousPath: null, index: '?', working: '?' }],
+      } });
+      continue;
+    }
+    const query = frame.read.checkoutBytes;
+    if (!query) {
+      send({ id: frame.id, read: { state: 'ready', kind: 'snapshot', files: ['lib.rs'], more: false, gaps: [],
+        observedAt: new Date().toISOString() } });
+      continue;
+    }
+    const bytes = await fs.readFile(join(root, 'lib.rs'));
+    const version = createHash('sha256').update(bytes).digest('hex');
+    type File = { path: string; version?: string };
+    const results = query.files.map((file: File) => {
+      if (file.path !== 'lib.rs') return { state: 'missing' };
+      if (file.version === version) return { state: 'unchanged', version, size: bytes.length };
+      if (query.validateOnly) return { state: 'changed' };
+      send({ id: frame.id, read: { checkoutBytes: { data: bytes.toString('base64') } } });
+      return { state: 'read', sha256: version, version, size: bytes.length };
+    });
+    send({ id: frame.id, read: { checkoutBytes: { state: 'ready', results } } });
+  }
+}
+
 test('one owner admits only one read, aliases share its generation and other projects remain live', async t => {
   const first = await project('first');
   const second = await project('second');
@@ -207,11 +243,9 @@ test('a damaged saved map fails its own read and leaves the portable worker serv
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const send = (frame: object) => child.stdin.write(JSON.stringify(frame) + '\n');
   const ask = async (id: number, input: object) => {
-    send({ id, input });
-    const line = await lines.next();
-    assert.equal(line.done, false, stderr);
-    const frame = JSON.parse(line.value);
-    assert.equal(frame.id, id);
+    send({ id, input, checkoutGit: 1 });
+    const frame = await portableReply(lines, send, repo.workspaceRoot);
+    assert.equal(frame.id, id, stderr);
     return frame.value;
   };
   const survey = { environmentId: 'fixture', directory: '', offset: 0, branches: false };
@@ -331,12 +365,11 @@ _extensions['.node'] = (module, filename) => {
     let stderr = '';
     child.stderr.on('data', bytes => { stderr += bytes; });
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-    child.stdin.write(JSON.stringify({ format: 1, project: repo }) + '\n');
-    child.stdin.write(JSON.stringify({ id: 1, input }) + '\n' + JSON.stringify({ id: 2, input }) + '\n');
+    const send = (frame: object) => child.stdin.write(JSON.stringify(frame) + '\n');
+    send({ format: 1, project: repo });
     for (const id of [1, 2]) {
-      const line = await lines.next();
-      assert.equal(line.done, false, stderr);
-      const frame = JSON.parse(line.value);
+      send({ id, input });
+      const frame = await portableReply(lines, send, repo.workspaceRoot);
       assert.equal(frame.id, id);
       assert.equal(frame.value.nodes[0].name, 'portable');
     }

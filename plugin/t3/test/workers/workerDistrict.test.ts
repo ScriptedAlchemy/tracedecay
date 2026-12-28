@@ -59,6 +59,7 @@ test('a new project worker restores only live parcels from project storage', asy
         const reply = JSON.parse(line.value);
         assert.equal(reply.id, id);
         if (!reply.read) return reply.value;
+        assert.equal(reply.read.checkoutGit?.kind, 'snapshot');
         send({ id, read: gitSnapshot(workspaceRoot, env) });
       }
     } };
@@ -97,7 +98,7 @@ test('a new project worker restores only live parcels from project storage', asy
     await writeFile(arrival, 'private contents ' + i);
     commit();
   }
-  // Every restart runs an independent copy of the staged query-v2 process.
+  // Every restart runs an independent copy of the staged query-v3 process.
   const unbound = await restart(null);
   assert.notEqual(unbound.lots.get('0-earlier'), grown.lots.get('0-earlier'));
   assert.deepEqual(await restart(), grown);

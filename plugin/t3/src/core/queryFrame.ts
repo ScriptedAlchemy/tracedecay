@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 
 export const queryFrameBytes = 65_536;
-// Reserve the query-v2 envelope and numeric request ID.
+// Reserve the query-v3 envelope and numeric request ID.
 export const queryResultBytes = queryFrameBytes - 64;
 
 const encoder = new TextEncoder();

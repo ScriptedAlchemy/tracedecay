@@ -117,7 +117,7 @@ async function stageEngine() {
     await execute(process.execPath, ["--input-type=module", "-e", `
 import { createRequire } from "node:module";
 import { verifyEngineAddon } from ${JSON.stringify(new URL("./src/core/verifyEngineAddon.mjs", import.meta.url).href)};
-verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]));
+verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]), { hosted: true });
 `, staged], { timeout: 30_000 });
   } finally {
     await rm(temporary, { recursive: true, force: true });
@@ -134,7 +134,7 @@ verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]));
     resources.push({
       localId, kind, path: name, size: bytes.length, sha256: sha256(bytes),
       platforms: [target.platform], architectures: [target.architecture], maxInputBytes: 65536, maxFrameBytes: 65536,
-      ...(kind === "node-worker" && { protocol: "query-v2" }),
+      ...(kind === "node-worker" && { protocol: "query-v3" }),
       ...(kind === "data" && { gzip: { size: binary.length, sha256: binarySha256 } }),
     });
   }

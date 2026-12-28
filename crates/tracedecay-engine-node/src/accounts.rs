@@ -24,7 +24,7 @@ use tracedecay_domain::{CanonicalRelationEdgeV1, RelationEdgeKindV1};
 
 use crate::capture::PreparedFile;
 use crate::selector::{GenerationIndex, Operation, Query};
-use crate::words::{Contents, is_minified, read};
+use crate::words::{CheckoutSource, Contents, decode, is_minified, read};
 use crate::{Control, facts};
 
 /// A place that holds a followed name and that nothing explains.
@@ -98,6 +98,7 @@ struct Accountant<'a> {
     imports: HashMap<usize, Vec<Import<'a>>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn account(
     index: &GenerationIndex,
     prepared: &BTreeMap<String, PreparedFile>,
@@ -105,6 +106,7 @@ pub(crate) fn account(
     sources: Vec<(String, String)>,
     root: &str,
     others: &[String],
+    hosted: Option<&[CheckoutSource]>,
     control: &Control,
 ) -> Result<Account> {
     let (rows, truncated) = index.reached(query, control)?;
@@ -148,7 +150,21 @@ pub(crate) fn account(
         .map(|(path, _)| path.clone())
         .chain(others.iter().cloned())
         .collect::<Vec<_>>();
-    let found = read_all(&parsers, Path::new(root), &files, &texts, &names, control)?;
+    let hosted = hosted.map(|files| {
+        files
+            .iter()
+            .map(|file| (file.path.as_str(), file))
+            .collect()
+    });
+    let found = read_all(
+        &parsers,
+        Path::new(root),
+        &files,
+        &texts,
+        &names,
+        hosted.as_ref(),
+        control,
+    )?;
     let accountant = Accountant::new(index, prepared, query, wanted, control)?;
     for (at, (path, reading)) in files.iter().zip(&found).enumerate() {
         control.checkpoint()?;
@@ -172,6 +188,7 @@ fn read_all(
     files: &[String],
     texts: &HashMap<&str, &str>,
     names: &BTreeSet<&str>,
+    hosted: Option<&HashMap<&str, &CheckoutSource>>,
     control: &Control,
 ) -> Result<Vec<Option<Option<Reading>>>> {
     let holds = |text: &str| {
@@ -192,7 +209,13 @@ fn read_all(
             }
             let (text, data) = match texts.get(path.as_str()) {
                 Some(text) => ((*text).to_owned(), false),
-                None => match read(&root.join(path)) {
+                None => match match hosted {
+                    None => read(&root.join(path)),
+                    Some(files) => files
+                        .get(path.as_str())
+                        .and_then(|file| file.bytes.as_ref())
+                        .map_or(Contents::Unreadable, |bytes| decode(bytes.to_vec())),
+                } {
                     Contents::Text(text) => (text, false),
                     Contents::Data(bytes) => {
                         // UTF-16 without a mark, or source with a stray NUL.
