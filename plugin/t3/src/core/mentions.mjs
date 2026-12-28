@@ -16,11 +16,12 @@ const short = path => path.length > 128 ? '…' + path.slice(-127) : path;
 const list = rows => rows.slice(0, 5).map(short).join(', ') + (rows.length > 5 ? `, … and ${rows.length - 5} more` : '');
 
 /** What belongs to the folder of the checkout and was not searched. */
-const notSearched = Effect.fn('TraceDecay.notSearched')(function* (root, { nested, links, unreadable, skipped }) {
+const notSearched = Effect.fn('TraceDecay.notSearched')(function* (root, { nested, links, unreadable, skipped, searched }) {
   const tagged = (yield* git(root, ['ls-files', '-t', '-z'])).split('\0');
   const folders = yield* Effect.filter(links, path => Effect.promise(() => lstat(join(root, path)).then(stat => stat.isDirectory(), () => false)), { concurrency: 16 });
   const rows = ['all files that Git ignores'], add = (label, paths) => { if (paths.length) rows.push(`${label}: ${list(paths)}`); };
-  if (skipped) rows.unshift(`${skipped} images, fonts, archives and the like`);
+  if (searched) rows.unshift('binary files and UTF-16 text', 'folders that T3 excludes');
+  else if (skipped) rows.unshift(`${skipped} images, fonts, archives and the like`);
   add('submodules and other repositories', [...nested, ...folders]);
   add('files that this sparse checkout leaves out', tagged.filter(row => row.startsWith('S ')).map(row => row.slice(2)));
   add('files that could not be read', unreadable);
@@ -45,12 +46,16 @@ const loadersOf = Effect.fn('TraceDecay.loadersOf')(function* ({ path, name }, {
   const stem = file => file.replace(/\.[^./]+$/, '').replace(/\/(?:index|__init__|mod)$/, ''), home = stem(path), module = posix.basename(home), tail = RegExp.escape(module);
   const loads = new RegExp(`(?:\\*\\s*as\\s+[\\w$]+\\s+from|\\b(?:import|require|import_module|__import__)\\s*\\()\\s*(?:/\\*[^]*?\\*/\\s*)*(['"\`])((?:[^'"\`\\n]*[/.])?${tail}(?:/index)?(?:\\.\\w+)?)\\1`, 'g');
   const python = new RegExp(`^\\s*(?:import\\s[^\\n]*\\b${tail}\\b|from\\s+[\\w.]+\\s+import\\s*(?:\\([^)]*|[^\\n(]*)\\b${tail}\\b)`, 'm');
-  const [holders, named] = words.holders([module.split(/[^\w]+/).reduce((a, b) => b.length > a.length ? b : a), name]);
-  const candidates = [...holders.keys()].filter(file => file !== path && !named.has(file) && tier(file) < 2).slice(0, mostHolders);
+  const [holders, named] = yield* words.find([module.split(/[^\w]+/).reduce((a, b) => b.length > a.length ? b : a), name]);
+  // T3 only says that a file can hold the name.
+  const spelled = new RegExp(`(?<![\\w$])${RegExp.escape(name)}(?![\\w$])`);
+  const candidates = [...holders.keys()].filter(file => file !== path && (words.searched || !named.has(file)) && tier(file) < 2)
+    .sort((a, b) => named.has(a) - named.has(b)).slice(0, mostHolders);
   yield* prepare(candidates);
   const found = [];
   for (const file of candidates) {
     const text = (yield* read(file)) ?? '';
+    if (named.has(file) && spelled.test(text)) continue;
     const leads = specifier => !/^\.\.?\//.test(specifier) || stem(posix.join(posix.dirname(file), specifier)) === home || !listed.has(file);
     if (path.endsWith('.py') ? python.test(text) : text.matchAll(loads).some(([, , specifier]) => leads(specifier))) found.push(file);
   }
@@ -70,7 +75,7 @@ export const openMentions = Effect.fn('TraceDecay.openMentions')(function* ({ ro
   // The index knows words. The parts of a name around a `$` are words of their own.
   const names = [...new Set(followed.map(row => row.name))].filter(name => /^[A-Za-z_$][\w$]*$/.test(name) && /\w/.test(name));
   const word = name => name.split('$').reduce((a, b) => b.length > a.length ? b : a);
-  const holding = new Set(words.holders(names.map(word)).flatMap(found => [...found.keys()]));
+  const holding = new Set((yield* words.find(names.map(word))).flatMap(found => [...found.keys()]));
   const sampled = new Set(sample.map(file => file.path));
   const unknown = [...words.leftOut, ...words.data], opaque = unknown.filter(path => !media.test(path)), skipped = unknown.length - opaque.length;
   const kind = path => tier(path) * 4 + (source(path) ? 0 : /\.(?:mdx?|txt|rst|adoc)$/i.test(path) ? 2 : 1);
@@ -85,7 +90,7 @@ export const openMentions = Effect.fn('TraceDecay.openMentions')(function* ({ ro
   const shown = [...new Set(perFile.map(({ path, line, name, form }) => `${short(path)}${line ? ':' + line : ''}${several ? ' ' + name.slice(0, 64) : ''} (${form})`))].slice(0, placesShown);
   if (open) reasons.push(`${open} ${open === 1 ? 'place holds' : 'places hold'} ${several ? 'one of the followed names' : 'the name'} and ${open === 1 ? 'was' : 'were'} not resolved: ` +
     shown.join(', ') + (open > shown.length ? `, … and ${open - shown.length} more` : ''));
-  if (left) reasons.push(`${left} more files hold the name and were not looked at`);
+  if (left) reasons.push(`${left} more files can hold the name and were not looked at`);
   for (const row of selected.slice(0, 5)) {
     const text = (yield* uses.read(row.path)) ?? '', marks = marksOn(row, text);
     if (marks.length) reasons.push(`\`${row.name.slice(0, 64)}\` has ${marks.slice(0, 3).join(', ').slice(0, 120)}, so a framework or other code can call it without naming it`);
@@ -97,5 +102,5 @@ export const openMentions = Effect.fn('TraceDecay.openMentions')(function* ({ ro
   const what = operation === 'tests' ? ['test', 'untested'] : ['use', 'unused'];
   return [(used ? `There can be more uses of ${subject} than shown: ` : operation === 'path' ? `No route to ${subject} was found. That does not show that there is none: ` :
     `No ${what[0]} of ${subject} was found. That does not show that it is ${what[1]}: `) + reasons.join('; ') + '.',
-  yield* notSearched(root, { nested, links: words.links, unreadable, skipped })].map(note => note.slice(0, 2000));
+  yield* notSearched(root, { nested, links: words.links, unreadable, skipped, searched: words.searched })].map(note => note.slice(0, 2000));
 });

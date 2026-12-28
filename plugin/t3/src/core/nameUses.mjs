@@ -4,6 +4,7 @@
 // becomes an edge.
 import { posix } from 'node:path';
 import * as Effect from 'effect/Effect';
+import { longestWord, starExport, wholeModule } from './wordIndex.mjs';
 
 const script = /\.(?:d\.)?[cm]?[jt]sx?$/i;
 const scriptFamily = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i;
@@ -71,8 +72,6 @@ function destinations(packageOf) {
   };
 }
 
-const longestWord = text => text.split(/[^\w$]+/).reduce((a, b) => b.length > a.length ? b : a);
-
 /** Whether another file can name this declaration at all. */
 function leavesFile({ name, visibility, kind }, source) {
   if (visibility === 'public' || kind === 'method' || kind === 'field') return true;
@@ -90,38 +89,40 @@ function* enclosingModules(path, source, listed) {
   }
 }
 
-const scriptUses = Effect.fn('TraceDecay.scriptUses')(function* (wanted, { search, stars, read, prepare, packageOf, keep }) {
+const scriptUses = Effect.fn('TraceDecay.scriptUses')(function* (wanted, { holding, search, stars, read, prepare, packageOf, keep }) {
   const outside = [];
   yield* prepare(wanted.map(row => row.path));
   for (const row of wanted) if (leavesFile(row, (yield* read(row.path)) ?? '')) outside.push(row);
   if (!outside.length) return { files: [], support: [] };
   const named = new Set(outside.map(row => row.name)), homes = new Set(outside.map(row => row.path));
-  const mentions = search([...named]), whole = new Set(), near = new Set();
+  const mentions = yield* search([...named]), whole = new Set(), near = new Set();
   const listsOne = new RegExp(`(?<![\\w$])(?:${[...named].map(RegExp.escape).join('|')})(?![\\w$])`);
   const to = destinations(packageOf), imports = new Map(), barrels = new Set(), asked = new Set();
   // An export under another name is used by that name. A default export can be
   // used by any, so look for the name of its file.
-  const renames = (path, source) => {
+  const renames = Effect.fnUntraced(function* (path, source) {
     const file = posix.basename(path).replace(scriptFamily, ''), others = [];
     for (const [, list] of source.matchAll(/\bexport\s*(?:type\s*)?\{([^}]*)\}/g))
       for (const [, name, other] of list.matchAll(/([\w$]+)\s+as\s+([\w$]+)/g)) if (named.has(name)) others.push(other === 'default' ? file : other);
     const [, main] = /\bexport\s+default\s+(?:async\s+)?(?:function\*?\s+|class\s+)?([\w$]+)/.exec(source) ?? [];
     if (homes.has(path) && named.has(main)) others.push(file);
-    if (others.length) for (const path of search(others)) mentions.add(path);
-  };
+    if (others.length) for (const path of yield* search(others)) mentions.add(path);
+  });
   for (const path of homes) {
     to.add(path);
-    renames(path, (yield* read(path)) ?? '');
+    yield* renames(path, (yield* read(path)) ?? '');
   }
   for (let size = -1; size !== mentions.size + asked.size + barrels.size;) {
     size = mentions.size + asked.size + barrels.size;
     // Many files can hold a common name. Read those that also hold the name of a module that leads here.
     const tails = [...to.tails()].filter(name => !asked.has(name));
     for (const name of tails) asked.add(name);
-    for (const path of search(tails.map(longestWord).filter(Boolean))) near.add(path);
+    const words = tails.map(longestWord).filter(Boolean), modules = tails.map(name => wholeModule + name);
+    const held = yield* holding([...words, ...modules]);
+    for (const word of words) for (const path of held.get(word)) near.add(path);
     // `import * as rows from` with `export { rows }`, or `export const all = { rows }`, forwards a module without
     // naming what is in it. The index marks such a file by the names of its modules.
-    for (const path of search(tails.map(name => 'whole module ' + name))) whole.add(path);
+    for (const name of modules) for (const path of held.get(name)) whole.add(path);
     const candidates = [...new Set([...mentions, ...stars, ...whole])]
       .filter(path => !imports.has(path) && !homes.has(path) && keep(path) && (near.has(path) || to.beside(path)));
     yield* prepare(candidates);
@@ -132,7 +133,7 @@ const scriptUses = Effect.fn('TraceDecay.scriptUses')(function* (wanted, { searc
       if (whole.has(path)) for (const [, name, , text] of source.matchAll(namespace))
         if (new RegExp(`\\bexport\\b[^;]{0,200}?(?<![\\w$.])${RegExp.escape(name)}(?![\\w$]|\\s*\\.)`).test(source)) rows.push({ forwards: true, ...target(path, text) });
       imports.set(path, rows);
-      renames(path, source);
+      yield* renames(path, source);
     }
     for (const [path, rows] of imports) {
       if (barrels.has(path) || !rows.some(row => row.forwards && to.leads(row))) continue;
@@ -155,14 +156,14 @@ const crateOf = (path, listed) => nearest(path, 'Cargo.toml', listed)?.slice(0, 
 const moduleFolder = path => /(?:^|\/)(?:mod|lib|main)\.rs$/.test(path) ? posix.dirname(path) + '/' : path.slice(0, -3) + '/';
 
 const rustUses = Effect.fn('TraceDecay.rustUses')(function* (wanted, { listed, holding, search, read, prepare, crateName, keep }) {
-  const mentions = search(wanted.map(row => row.name));
   const targets = wanted.map(row => {
     const crate = crateOf(row.path, listed);
     // The engine binds `Owner::method`. A call through a value has no type to follow.
     const owner = row.kind === 'method' ? /([A-Za-z_]\w*)(?:<[^:]*>)?>?::[^:]+$/.exec(row.qualifiedName)?.[1] : undefined;
     return { ...row, crate, crateIdent: crateName(crate), owner, folder: row.visibility === 'private' ? moduleFolder(row.path) : undefined };
   });
-  const held = holding(targets.flatMap(row => [row.name, row.owner, row.crateIdent]).filter(Boolean));
+  const held = yield* holding(targets.flatMap(row => [row.name, row.owner, row.crateIdent]).filter(Boolean));
+  const mentions = new Set(targets.flatMap(row => [...held.get(row.name)]));
   const files = [], support = new Set(), known = new Set(wanted.map(row => row.path));
   for (const path of mentions) {
     if (known.has(path) || !keep(path)) continue;
@@ -215,9 +216,9 @@ const crateNames = names => crate =>
 function lookup(words, test) {
   const holding = names => {
     const unique = [...new Set(names)];
-    return new Map(words.holders(unique).map((found, i) => [unique[i], new Set(found.keys().filter(test))]));
+    return Effect.map(words.find(unique), rows => new Map(rows.map((found, i) => [unique[i], new Set(found.keys().filter(test))])));
   };
-  return { holding, search: names => new Set(holding(names).values().flatMap(found => found)) };
+  return { holding, search: names => Effect.map(holding(names), rows => new Set(rows.values().flatMap(found => found))) };
 }
 
 // `pub use a::name as other;` and `from a import name as other`. A walk that finds more files than this is cut anyway.
@@ -227,7 +228,7 @@ const renamed = Effect.fn('TraceDecay.renamedUses')(function* (wanted, { words, 
   const found = [];
   for (const row of wanted) {
     const family = familyOf(row.path), pattern = renames[family.name]?.(RegExp.escape(row.name));
-    const holders = pattern ? [...lookup(words, family.test).search([row.name])].filter(keep) : [];
+    const holders = pattern ? [...yield* lookup(words, family.test).search([row.name])].filter(keep) : [];
     if (holders.length > 400) continue;
     yield* prepare(holders);
     for (const path of holders) for (const [, name] of ((yield* read(path)) ?? '').matchAll(pattern))
@@ -242,16 +243,18 @@ const renamed = Effect.fn('TraceDecay.renamedUses')(function* (wanted, { words, 
  */
 export const usesOf = Effect.fn('TraceDecay.usesOf')(function* (wanted, { listed, words, read, prepare = () => Effect.void, keep }) {
   const names = yield* packageNames(wanted, { listed, read, prepare });
+  // Later lookups of these ask T3 nothing.
+  const [stars] = yield* words.find([starExport, ...wanted.map(row => row.name)]);
   wanted = [...wanted, ...yield* renamed(wanted, { words, read, prepare, keep })];
   const files = new Set(), direct = new Set(), support = new Set();
   for (const [name, rows] of Map.groupBy(wanted, row => familyOf(row.path).name)) {
     const family = familyOf(rows[0].path);
     const { holding, search } = lookup(words, family.test);
-    const context = { listed, holding, search, stars: [...words.starExports()].filter(family.test), read, prepare, keep,
+    const context = { listed, holding, search, stars: [...stars.keys()].filter(family.test), read, prepare, keep,
       packageOf: path => names.get(nearest(path, 'package.json', listed)),
       crateName: crateNames(names) };
     const found = name === 'script' ? yield* scriptUses(rows, context) : name === 'rust' ? yield* rustUses(rows, context) :
-      { files: [...search(rows.map(row => row.name))].filter(keep), support: [] };
+      { files: [...yield* search(rows.map(row => row.name))].filter(keep), support: [] };
     for (const path of found.support) support.add(path);
     for (const path of found.direct ?? found.files) direct.add(path);
     for (const path of found.files) files.add(path);
