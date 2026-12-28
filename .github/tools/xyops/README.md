@@ -157,7 +157,7 @@ sudo install -o root -g root -m 755 ci-admit.py /usr/local/bin/ci-admit
 
 The TraceDecay events and `fleetrun` call it first. It starts one job at a time,
 ten seconds apart, while the last ten seconds of pressure are below 20. A CI
-job that has waited 30 minutes starts anyway, and a `fleet` command after five. The wait counts toward its
+job that has waited 30 minutes starts anyway, and a `fleet` command after 15. The wait counts toward its
 time limit. T3 Code's own events do not call it.
 
 | Event | Available host GiB | Worker headroom GiB |

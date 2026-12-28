@@ -199,9 +199,10 @@ def delete_retired():
     if cleaner:
         with cleaner:
             # The child keeps the lock. If it is stopped, the next job continues its work.
-            # Bazel leaves read-only directories.
+            # Bazel leaves read-only directories, which need a second try.
             return subprocess.Popen(
-                ["nice", "sh", "-c", 'chmod -R u+rwX "$1"; rm -rf "$1"/*', "cleanup", str(ROOT / "retired")],
+                ["nice", "sh", "-c", 'for old in "$1"/*; do rm -rf "$old" || '
+                 '{ chmod -R u+rwX "$old"; rm -rf "$old"; }; done', "cleanup", str(ROOT / "retired")],
                 pass_fds=[cleaner.fileno()], start_new_session=True,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -551,7 +552,7 @@ def execute():
             "TMPDIR": str(job_dir), "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
             "BAZELISK_HOME": str(home / "bazelisk"),
-            "npm_config_store_dir": str(package_store()),
+            "pnpm_config_store_dir": str(package_store()),  # pnpm 11 and later ignore npm_config_ names.
             "PYTHONUNBUFFERED": "1",
         }
         if host == NO_BROWSER:

@@ -15,7 +15,7 @@ from pathlib import Path
 
 LIMIT = 20  # Percent of the last ten seconds, as in ci_pressure.
 SETTLE = 10  # Seconds between two starts.
-PATIENCE = 300  # Seconds. The wait counts toward the time limit of the job. An argument replaces it.
+PATIENCE = 900  # Seconds. The wait counts toward the time limit of the job. An argument replaces it.
 
 
 def pressure(folder):

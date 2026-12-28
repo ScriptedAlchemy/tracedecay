@@ -193,6 +193,11 @@ class FleetTests(TestCase):
             server = subprocess.Popen(["sh", "-c", "sleep 60; :", str(slot)], start_new_session=True)
         self.assertNotEqual(server.wait(timeout=10), 0)
 
+    def test_pnpm_uses_the_shared_package_store(self):
+        code, log = self.run_fleet('printf "store=%s\\n" "$pnpm_config_store_dir"')
+        self.assertEqual(code, 0, log)
+        self.assertIn(f"store={worker.package_store()}\n", log)
+
     def test_workspaces_share_one_package_store_and_old_stores_go(self):
         with worker.workspace("repo", False):
             for week in ("2020-01", "2020-02"):
