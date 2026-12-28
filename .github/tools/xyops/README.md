@@ -264,8 +264,10 @@ also work by name. Other tools must come from the setup.
 **Workspaces.** Clones and worktrees with the same `origin` share warm workspaces,
 one job at a time each. Every run resets tracked and untracked files and keeps
 ignored ones such as `node_modules`. If a reused workspace may be the problem, use
-`--clean`. A worker keeps up to 12 workspaces, drops those idle for seven days, and
-drops more if less than 20 GiB of disk space is free.
+`--clean`. The worker can create extra workspaces when all are busy. As new
+jobs arrive, it removes idle workspaces to bring the cache back to 12. It also
+drops workspaces idle for seven days and frees more space if less than 20 GiB
+is available. It never evicts a running job.
 
 **Accounts.** The MacBook Pro requires the root-owned launcher
 `/usr/local/libexec/xyops-mac-fleet` and runs jobs as `xyops-ci`. Set its system

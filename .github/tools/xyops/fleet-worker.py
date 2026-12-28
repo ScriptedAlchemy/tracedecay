@@ -25,7 +25,7 @@ from pathlib import Path
 
 ROOT = Path.home() / ".cache" / "xyops-fleet"
 WORKSPACES = ROOT / "workspaces"
-MAX_WORKSPACES = 12
+WORKSPACE_CACHE_SIZE = 12
 MAX_AGE = 7 * 86400
 MIN_FREE = 20 * 2**30
 MAX_PACK = 256 * 2**20
@@ -157,11 +157,14 @@ def workspace(repo, clean):
                 lease = lock(slot / "lock", wait=False)
                 if lease:
                     break
+        # Keep the warm cache small, but never reject a dispatch because
+        # every existing checkout is leased. Trim bursts on the next use.
+        keep = WORKSPACE_CACHE_SIZE if lease else WORKSPACE_CACHE_SIZE - 1
         for old in reversed(slots):
             if lease and old == slot:
                 continue
             expired = time.time() - old.stat().st_mtime > MAX_AGE
-            if expired or low_space() or (not lease and len(slots) >= MAX_WORKSPACES):
+            if expired or low_space() or len(slots) > keep:
                 idle = lock(old / "lock", wait=False)
                 if idle:
                     with idle:
@@ -170,8 +173,6 @@ def workspace(repo, clean):
         if low_space():
             raise WorkerError(f"worker has less than {MIN_FREE // 2**30} GiB free")
         if not lease:
-            if len(slots) >= MAX_WORKSPACES:
-                raise WorkerError("all fleet workspaces are in use")
             slot = Path(tempfile.mkdtemp(prefix=repo + "-", dir=WORKSPACES))
             lease = lock(slot / "lock")
     with lease:

@@ -159,6 +159,19 @@ class FleetTests(TestCase):
         self.assertGreater(self.sent[0], 100_000)
         self.assertLess(max(self.sent[1:]), 1000)
 
+    def test_cache_size_does_not_limit_active_workspaces(self):
+        with patch.object(worker, "WORKSPACE_CACHE_SIZE", 1):
+            with worker.workspace("repo", False) as first:
+                marker = first / "active"
+                marker.touch()
+                with worker.workspace("repo", False) as second:
+                    self.assertNotEqual(first, second)
+                    self.assertTrue(marker.exists())
+                self.assertTrue(marker.exists())
+            with worker.workspace("repo", False) as reused:
+                self.assertIn(reused, (first, second))
+                self.assertEqual(list(worker.WORKSPACES.iterdir()), [reused])
+
     def test_commands_can_compare_with_the_base_branch(self):
         def commit(name):
             (self.src / name).write_text(name)
