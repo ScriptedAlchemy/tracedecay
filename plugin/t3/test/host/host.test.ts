@@ -189,7 +189,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted T3 workspace serves project evidence 
         operationId: 'project-map', operationVersion: '1', requestId: 'denied-map', scope: rootScope, input: query },
       { ...principal, scopes: [AuthOrchestrationReadScope] }).pipe(Effect.flip);
       assert.equal(deniedMap.code, 'plugin-error');
-      assert.equal(deniedMap.pluginError.reason, 'unavailable');
+      assert.deepEqual(deniedMap.pluginError, { state: 'forbidden' });
       const checks = yield* invokeRead('boat-checks', scope, linkKey);
       assert.deepEqual(checks.attention, [
         { name: 'unit', status: 'failure' }, { name: 'publish', status: 'action-required' },
