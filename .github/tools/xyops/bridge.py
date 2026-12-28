@@ -17,6 +17,7 @@ import time
 import urllib.request
 from fnmatch import fnmatchcase
 from functools import lru_cache
+from itertools import takewhile
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -25,6 +26,7 @@ REPOSITORIES = {
     "ScriptedAlchemy/tracedecay": {
         "branch": "master",
         "status_dispatch": "tracedecay-xyops-result",
+        "relay_status": "TraceDecay CI",
         "events": {
             "t3linux": {"status": "xyOps / T3 Linux tests", "required": False},
             "tdmac": {
@@ -149,12 +151,33 @@ REPOSITORIES = {
                 "required": True,
                 "pull_requests_only": True,
             },
+            "t3nativebundles": {
+                "status": "xyOps / T3 native federation bundles",
+                "required": False,
+                "skip_drafts": True,
+                # Same inputs as the fork's native-federation-build.yml.
+                "pr_paths": (
+                    ".github/workflows/native-federation-build.yml",
+                    ".github/actions/setup-ci-deps/**", ".github/actions/drop-checkout-credentials/**",
+                    "apps/mobile/**", "apps/server/**",
+                    "packages/plugin-api/**", "packages/contracts/**",
+                    "packages/client-runtime/**", "packages/shared/**",
+                    "examples/plugin-thread-context/**",
+                    "scripts/feature-plugin-smoke-selection.ts", "scripts/fixtures/native-federation/**",
+                    "scripts/check-native-federation-device.ts", "scripts/mobile-native-client.ts",
+                    "scripts/mobile-behavior/**", "scripts/lib/third-party-licenses.ts",
+                    "third-party-licenses.config.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
+                    "package.json", "patches/**",
+                ),
+            },
             "t3mobile": {
                 "status": "xyOps / T3 mobile native checks",
                 "required": False,
                 "cancel_superseded": False,
                 "verify_head_ref": True,
                 "check_default_branch": True,
+                # Fork CI waits for this status on the commit of each run, also when main has moved on.
+                "every_default_commit": True,
                 # Same inputs as MOBILE_NATIVE in the fork's ci-changes.cjs.
                 "pr_paths": (
                     "apps/mobile/**/*.swift", "apps/mobile/**/*.kt", "apps/mobile/**/*.kts",
@@ -334,7 +357,16 @@ def xyops(call: str, body: dict | None = None) -> dict:
     return answer
 
 
-def report(repository: str, status: str, job: dict, state: str, description: str) -> None:
+def relayed(repository: str, sha: str) -> bool:
+    """Whether GitHub Actions already published a combined result for this commit."""
+    context = REPOSITORIES[repository].get("relay_status")
+    if context is None:
+        return False
+    statuses = github(repository, f"commits/{sha}/status?per_page=100")["statuses"]
+    return any(status["context"] == context for status in statuses)
+
+
+def report(repository: str, status: str, job: dict, state: str, description: str, *, relay: bool = True) -> None:
     if "scope" in job and job["target"].startswith("#"):
         status = f"{status} ({job['target']}, {job['scope']})"
     github(
@@ -343,7 +375,7 @@ def report(repository: str, status: str, job: dict, state: str, description: str
     )
     config = REPOSITORIES[repository]
     dispatch = config.get("status_dispatch")
-    if dispatch and job["target"].startswith("#") and config["events"][job["event"]]["required"]:
+    if relay and dispatch and job["target"].startswith("#") and config["events"][job["event"]]["required"]:
         github(repository, "dispatches", event_type=dispatch, **{"client_payload[sha]": job["sha"]})
 
 
@@ -357,6 +389,10 @@ def settle(repository: str, status: str, job: dict) -> None:
         if job.get("pending_reported") is False:
             report(repository, status, job, "pending", "Waiting or running on the owner's machines")
             job["pending_reported"] = True
+        return
+    if result.get("code") == "abort" and "queue is maxed out" in (result.get("description") or ""):
+        # The queue was full, so nothing ran. The commit is still waiting, and the next turn asks again.
+        job.update(done=True, stopped=True, refused=True)
         return
     minutes = f"{round((result.get('elapsed') or 0) / 60)} min"
     if result.get("code") == 0:
@@ -412,15 +448,25 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
     stop, start = plan(branch, targets, event_jobs, metadata=metadata,
                        cancel_superseded=event_config.get("cancel_superseded", True))
 
+    launches = [(name, targets[name]) for name in start]
+    if event_config.get("every_default_commit") and branch in targets:
+        recorded = {job["sha"] for job in event_jobs.values()
+                    if job["target"] == branch and not job.get("stopped")}
+        if recorded:
+            commits = [commit["sha"] for commit in github(repository, f"commits?sha={branch}&per_page=20")]
+            missed = list(takewhile(lambda sha: sha not in recorded, commits))
+            launches = [item for item in launches if item[0] != branch]
+            launches += [(branch, targets[branch]._replace(sha=sha)) for sha in reversed(missed)]
+
     def halt(job: dict) -> None:
         xyops("abort_job/v1", {"id": job["id"]})
         job.update(done=True, stopped=True)
         save()
         if job["sha"] not in {target.sha for target in targets.values()}:
-            report(repository, status, job, "error", "Stopped: a newer commit replaced this one, or the pull request closed")
+            report(repository, status, job, "error", "Stopped: a newer commit replaced this one, or the pull request closed",
+                   relay=False)
 
-    def launch(target: str) -> None:
-        requested = targets[target]
+    def launch(target: str, requested: Target) -> None:
         if patterns and target.startswith("#"):
             if event_config.get("skip_drafts") and requested.draft:
                 return
@@ -435,17 +481,30 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
         job = {"id": job_id, "event": event, "target": target, "sha": sha, "done": False, "pending_reported": False}
         if metadata:
             job.update(scope=requested.scope(), draft=requested.draft)
+        earlier = any(old["event"] == event and old["sha"] == sha for old in jobs.values())
+        request = ("event", "target", "sha", "scope")
+        refused = next((key for key, old in jobs.items() if old.get("refused")
+                        and all(old.get(name) == job.get(name) for name in request)), None)
+        if refused:
+            # Its pending status still stands. Repeating it every turn would reach
+            # GitHub's limit of 1000 statuses for one commit and context.
+            job["pending_reported"] = jobs.pop(refused)["pending_reported"]
         jobs[job_id] = job
         save()
         print(f"{repository} {event} {target} {sha[:10]} started {job_id}", flush=True)
-        report(repository, status, job, "pending", "Waiting or running on the owner's machines")
+        if job["pending_reported"]:
+            return
+        # A missing combined result blocks a merge as well as a pending one. Only an
+        # earlier result for this commit has to be replaced.
+        relay = event_config["required"] and (earlier or relayed(repository, sha))
+        report(repository, status, job, "pending", "Waiting or running on the owner's machines", relay=relay)
         job["pending_reported"] = True
         save()
 
     for key in stop:
         attempt(halt, jobs[key])
-    for target in start:
-        attempt(launch, target)
+    for target, requested in launches:
+        attempt(launch, target, requested)
 
 
 def main() -> None:

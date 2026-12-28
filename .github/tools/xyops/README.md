@@ -123,6 +123,11 @@ status only if the repository owner's account created it, verifies the hosted
 job results for other pull requests, and publishes `TraceDecay CI` without
 running pull request code.
 
+The bridge runs that relay when a job finishes. For a new job it runs the relay
+only if the commit may already have a combined result to replace. A commit
+without one stays blocked. When xyOps refuses a job because its queue is full,
+the status stays pending and the bridge asks again.
+
 Set `TD_XYOPS_LINUX=shadow` to verify the relay while the hosted jobs still
 run. After GitHub Actions has reported a pass and a failure on real PRs, add
 `TraceDecay CI` to branch protection with GitHub Actions as its source. Enable
