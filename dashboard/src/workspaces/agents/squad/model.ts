@@ -134,6 +134,18 @@ export interface Neighbourhood {
 /** `missing` is a complete answer. `unknown` means the host could not read every worktree. */
 export type WorktreeSearch = { readonly state: 'missing' | 'unknown' | 'unsupported' } |
   { readonly state: 'found'; readonly enter: () => void };
+/** A linked worktree that the host offers. Without a `checkoutId` its address was not read. */
+export interface LinkedWorktree {
+  /** Names one checkout until it is removed, replaced or moved. */
+  readonly id: string;
+  /** The checkout's folder name. */
+  readonly name: string;
+  readonly branch: string | null;
+  readonly checkoutId?: string;
+}
+/** `incomplete` means a worktree can be missing here without being gone. */
+export type WorktreeListing = { readonly state: 'unsupported' | 'denied' } |
+  { readonly state: 'listed'; readonly incomplete: boolean; readonly worktrees: readonly LinkedWorktree[] };
 export interface RepositoryEntry {
   readonly ordinal?: number;
   /** Physical slot of a file in the checkout census, independent of query order. */
@@ -155,6 +167,8 @@ export interface RepositoryEntry {
 }
 export type RepositorySurvey = {
   readonly checkoutId: string;
+  /** Names the repository that this checkout shares with its worktrees. */
+  readonly repository?: string;
   readonly branch: string | null;
   readonly head: string | null;
   readonly baseline: string | null;
@@ -432,6 +446,8 @@ export interface ProjectWork {
   readonly selectedRepository?: string;
   /** Set while the streets belong to a linked worktree. */
   readonly worktree?: { readonly id: string; readonly leave: () => void };
+  /** Lists the linked worktrees of one surveyed repository. */
+  readWorktrees?: (repository: string, signal: AbortSignal) => Promise<WorktreeListing>;
   findWorktree?: (tip: BranchTip, signal: AbortSignal) => Promise<WorktreeSearch>;
   readonly currentActorId?: string;
   readonly operator?: OperatorVisit;

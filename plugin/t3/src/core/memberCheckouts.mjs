@@ -37,9 +37,10 @@ const leaves = path => path === '..' || path.startsWith('..' + sep) || isAbsolut
  * the repository's, so it is known by its own and has land of its own beside it.
  */
 export const checkoutMark = Effect.fn('TraceDecay.checkoutMark')(function* ({ root, commonDirectory }) {
-  if (!(yield* isLinked(root, commonDirectory))) return { id: yield* folderMark(commonDirectory) };
+  const repository = yield* folderMark(commonDirectory);
+  if (!(yield* isLinked(root, commonDirectory))) return { id: repository, repository };
   const own = yield* gitPath(root, ['rev-parse', '--path-format=absolute', '--absolute-git-dir']);
-  return { id: yield* folderMark(yield* drain(() => physicalPath(own))), linked: true };
+  return { id: yield* folderMark(yield* drain(() => physicalPath(own))), repository, linked: true };
 });
 
 /** The folder as the disk spells it, without links. One that cannot be resolved keeps its name. */

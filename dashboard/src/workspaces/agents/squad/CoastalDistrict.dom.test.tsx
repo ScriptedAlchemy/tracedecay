@@ -3716,13 +3716,16 @@ it('offers no way into a worktree from a project that only matches its branch an
   expect(card().queryByRole('button')).toBeNull();
 });
 
-it('walks from a landing into a linked worktree without leaving the spot, and back', async () => {
+it.each(['its survey', 'the host’s list'])('walks from a landing named by %s into a linked worktree without leaving the spot, and back', async source => {
+  const hosted = source !== 'its survey';
   const main = { name: 'main', worktree: 'app', checkoutId: 'project', current: true, primary: true,
     prunable: false, at: null, ahead: 0, behind: 0 };
   const topic = { ...main, current: false, primary: false, checkoutId: 'linked', worktree: 'lib', name: 'topic' };
-  const home = { ...projectMap([entry('one.ts')]), tips: [main, topic] };
-  const away: RepositorySurvey = { ...projectMap([entry('two.ts')]), checkoutId: 'linked', branch: 'topic',
-    tips: [{ ...topic, current: true }, { ...main, current: false }] };
+  const home = { ...projectMap([entry('one.ts')]), repository: 'repository', tips: hosted ? [main] : [main, topic] };
+  const away: RepositorySurvey = { ...projectMap([entry('two.ts')]), repository: 'repository', checkoutId: 'linked', branch: 'topic',
+    tips: [{ ...topic, current: true }, ...(hosted ? [] : [{ ...main, current: false }])] };
+  const readWorktrees = vi.fn<NonNullable<ProjectWork['readWorktrees']>>(async () => ({ state: 'listed', incomplete: false,
+    worktrees: [{ id: 'tree', name: 'lib', branch: 'topic', checkoutId: 'linked' }] }));
   const readHome = vi.fn(async () => home), readAway = vi.fn(async () => away);
   const leave = vi.fn(), enter = vi.fn();
   let answer: 'missing' | 'found' = 'missing';
@@ -3730,7 +3733,7 @@ it('walks from a landing into a linked worktree without leaving the spot, and ba
     answer === 'found' ? { state: 'found', enter } : { state: 'missing' });
   const model = { ...live, actors: [active] };
   const page = (visiting: boolean) => squad({ findWorktree, readMap: visiting ? readAway : readHome,
-    ...(visiting && { selectedRepository: 'tree', worktree: { id: 'tree', leave } }) }, model);
+    ...(hosted && { readWorktrees }), ...(visiting && { selectedRepository: 'tree', worktree: { id: 'tree', leave } }) }, model);
   const view = render(page(false));
   const walk = await openWalk();
   const ui = within(walk);
@@ -3753,6 +3756,8 @@ it('walks from a landing into a linked worktree without leaving the spot, and ba
   view.rerender(page(false));
   await ui.findByRole('option', { name: 'one.ts' });
   expect(walk.dataset.road).toBe(spot);
+  expect(await ui.findByText('Linked worktree · topic')).toBeTruthy();
+  expect(readWorktrees).toHaveBeenCalledTimes(hosted ? 1 : 0);
 });
 
 it('rejects a branch page from another revision without withdrawing the directory', async () => {

@@ -9,7 +9,8 @@ export type MemberRow = MemberProof & { readonly path: string; readonly kind: 'r
 
 export const maxMembers: number;
 export const maxFolderFiles: number;
-export type CheckoutMark = { readonly id: string; readonly linked?: true };
+/** `repository` is the physical Git folder that a checkout shares with its worktrees. */
+export type CheckoutMark = { readonly id: string; readonly repository: string; readonly linked?: true };
 export function checkoutMark(checkout: Pick<Checkout, 'root' | 'commonDirectory'>): Effect.Effect<CheckoutMark, Error>;
 export function proveMember(root: string, path: string): Effect.Effect<MemberProof, Error>;
 export function isBare(folder: string): Effect.Effect<boolean, Error>;

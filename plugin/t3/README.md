@@ -50,7 +50,9 @@ Choose **Code warnings** in the square to check the surveyed buildings. A gold s
 
 Code links at a gate identify both endpoints and the evidence for each direction. **Guide me** traces a route to the other building. The native engine checks the checkout, HEAD, source digests and graph generation. It withholds stale, conflicting and guessed links. Coverage remains partial. Traffic counts come from recorded work. Walking around the world adds no traffic.
 
-A survey can include up to twelve worktrees for matching homes. Branch wear uses the observed age and the distance from the locally known base branch. Missing distance stays unknown.
+The coast has gates for up to twelve checkouts of one repository. Inside T3 a survey reads only its own checkout, and T3 lists the linked worktrees beside it. Their gates can therefore appear a little after the streets. **Walk into worktree** opens one, and **Return to the project’s checkout** leads back. If the list is late, incomplete or could not be read, the walk says so and keeps the gates it already has. A worktree that T3 has registered as another project has no gate here. Use that project’s own gate.
+
+Branch wear uses the observed age and the distance from the locally known base branch. Missing distance stays unknown. T3 gives neither for a linked worktree, so its gate shows no wear until you walk in.
 
 | Visible wear | Age at observation | Commits behind |
 | --- | --- | --- |
@@ -118,7 +120,7 @@ Saved threads fall behind while nobody asks, so the first answer after a pause i
 
 ### Native mobile apps
 
-On T3 hosts that support plugin screens, open **Settings → Plugins → TraceDecay → Conversation summaries** for the selected project. The same host-drawn screen is available on web, desktop, iOS and Android, including Nitro. Review your model and hourly limit before saving. The screen shows why summaries stopped and lets you pause or retry them. T3 asks you to confirm before deleting saved summaries from deleted threads.
+On T3 hosts that support plugin screens, open **Settings → Plugins → TraceDecay → Conversation summaries** for the selected project. On a phone, first choose the project under **Applies to** on the TraceDecay plugin page. The screen stays hidden while **All projects** is selected. The same host-drawn screen is available on web, desktop, iOS and Android, including Nitro. Review your model and hourly limit before saving. The screen shows why summaries stopped and lets you pause or retry them. T3 asks you to confirm before deleting saved summaries from deleted threads.
 
 Summary settings are shared by every client connected to that project. T3 manages **Background model calls** and the plugin's daily quota separately under **Model use** in Settings. To summarize earlier turns, open Tools in a thread’s TraceDecay panel.
 
