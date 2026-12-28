@@ -23,12 +23,13 @@ from pathlib import Path
 
 EVENT = "fleetrun"
 STOP_SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}  # Ctrl-C, a caller's timeout, a closed terminal
-K3X = "smy6eptos9ttbpr9"  # K3XJYYYX7H: 18 cores, only fleet runs, no browsers, at home only
+K3X = "smy6eptos9ttbpr9"  # K3XJYYYX7H: local commands and isolated TraceDecay CI
 MACBOOK_IP = "100.92.175.123"
 MACBOOK = "smy69j4d5ozw958h"  # MacBook Pro, which also runs the Mac CI jobs
+MINI_LINUX = "smy6tmeqgb9ncsr2"  # WSL builder only. The Windows relay is a separate worker.
 TARGETS = {  # xyOps selects the eligible worker with the lowest CPU usage.
-    "any": ["linux", K3X, MACBOOK],
-    "linux": ["linux"],
+    "any": ["linux", MINI_LINUX, K3X, MACBOOK],
+    "linux": ["linux", MINI_LINUX],
     "mac": [K3X, MACBOOK],
 }
 # xyOps only revisits queued work when job.amount is positive. Use its
@@ -233,7 +234,7 @@ def targets(selector, servers):
             continue
         names = [key, server.get("hostname", ""), server.get("title", "")]
         if selector.casefold() in [name.casefold() for name in names]:
-            if key in TARGETS["mac"] or "linux" in server.get("groups", []):
+            if key == MINI_LINUX or key in TARGETS["mac"] or "linux" in server.get("groups", []):
                 return [key]
     raise FleetError(f"no fleet worker {selector!r} is online. Use any, linux, mac, the MacBook IP or another worker's name")
 

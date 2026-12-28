@@ -138,9 +138,12 @@ def lock(path, wait=True):
 
 
 def discard(path):
-    # Bazel and other tools leave read-only folders, which rmtree cannot empty.
-    subprocess.run(["chmod", "-R", "u+rwX", str(path)], stderr=subprocess.DEVNULL)
-    shutil.rmtree(path)
+    try:
+        shutil.rmtree(path)
+    except PermissionError:
+        # Bazel can leave read-only directories. Avoid a second tree walk otherwise.
+        subprocess.run(["chmod", "-R", "u+rwX", str(path)], stderr=subprocess.DEVNULL)
+        shutil.rmtree(path)
 
 
 def low_space():
@@ -150,6 +153,8 @@ def low_space():
 @contextlib.contextmanager
 def workspace(repo, clean):
     WORKSPACES.mkdir(parents=True, exist_ok=True)
+    retired = ROOT / "retired"
+    retired.mkdir(exist_ok=True)
     with lock(ROOT / "workspace.lock"):
         slots = sorted(WORKSPACES.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
         lease = None
@@ -161,22 +166,32 @@ def workspace(repo, clean):
         # Keep the warm cache small, but never reject a dispatch because
         # every existing checkout is leased. Trim bursts on the next use.
         keep = WORKSPACE_CACHE_SIZE if lease else WORKSPACE_CACHE_SIZE - 1
+        remaining = len(slots)
         for old in reversed(slots):
             if lease and old == slot:
                 continue
             expired = time.time() - old.stat().st_mtime > MAX_AGE
-            if expired or low_space() or len(slots) > keep:
+            if expired or low_space() or remaining > keep:
                 idle = lock(old / "lock", wait=False)
                 if idle:
-                    with idle:
-                        discard(old)
-                    slots.remove(old)
-        if low_space():
-            raise WorkerError(f"worker has less than {MIN_FREE // 2**30} GiB free")
+                    # WSL1 cannot rename a directory with an open lease file.
+                    # The global lock still prevents anyone acquiring this slot.
+                    idle.close()
+                    old.rename(retired / old.name)
+                    remaining -= 1
         if not lease:
             slot = Path(tempfile.mkdtemp(prefix=repo + "-", dir=WORKSPACES))
             lease = lock(slot / "lock")
     with lease:
+        # A stopped cleaner leaves its work for the next dispatch. Other jobs
+        # can acquire workspaces and start immediately while it runs.
+        cleaner = lock(ROOT / "cleanup.lock", wait=False)
+        if cleaner:
+            with cleaner:
+                for old in retired.iterdir():
+                    discard(old)
+        if low_space():
+            raise WorkerError(f"worker has less than {MIN_FREE // 2**30} GiB free")
         os.utime(slot)
         if clean:
             for path in slot.iterdir():
