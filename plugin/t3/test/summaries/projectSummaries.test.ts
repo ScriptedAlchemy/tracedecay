@@ -4,25 +4,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from '@rstest/core';
-import { FeatureTaskContext } from '@t3tools/plugin-api/feature-domain';
-import { FeatureResources } from '@t3tools/plugin-api/feature-resources';
-import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
-import { FeatureGeneration, FeatureGenerationError } from '@t3tools/plugin-api/feature-generation';
-import { FeatureServiceInvocation, FeatureServices } from '@t3tools/plugin-api/feature-services';
-import { FeatureProjectStorage, FeatureProjectStorageWriter } from '@t3tools/plugin-api/feature-project-storage';
-import { EnvironmentId, MessageId, ProjectId, RunId, TextGenerationError, ThreadId, TurnItemId } from '@t3tools/contracts';
+import { FeatureGenerationError } from '@t3tools/plugin-api/feature-generation';
+import { MessageId, RunId, TextGenerationError, ThreadId, TurnItemId } from '@t3tools/contracts';
 import * as DateTime from 'effect/DateTime';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Layer from 'effect/Layer';
-import { isQueued, projectSummaries } from '../../src/lcm/projectSummaries.ts';
-import { inThreadTurn } from '../../src/lcm/threadTurn.ts';
-import { citationKey, digest, scopeKey, type Source } from '../../src/lcm/turnEvidence.ts';
+import { isQueued } from '../../src/lcm/projectSummaries.ts';
+import { drainGeneration } from '../generationFixture.mjs';
+import { citationKey, digest, type Source } from '../../src/lcm/turnEvidence.ts';
 import * as selection from '../../src/lcm/turnSelection.ts';
 import { exchange } from '../summaryExchange.mjs';
 import { identity } from '../../src/schema.ts';
-import { prepareProjectSummary, projectSummaryDomain } from '../../src/lcm/projectDefinition.ts';
+import { prepareProjectSummary, writeProjectSummary } from '../../src/lcm/projectDefinition.ts';
 import { longAnswer, longQuestion, messagesOf, model, projectSummaryHost, scripted, shown } from '../projectSummaryFixture.mjs';
 
 const hostTest = test.skipIf(!process.env.T3_ROOT);
@@ -304,38 +299,46 @@ hostTest('earlier turns that failed or could not be read come after the untried 
   }));
 });
 
-hostTest('a task that waited for its thread uses the settings of that moment', options, async () => {
-  const scope = { environmentId: EnvironmentId.make('env'), projectId: ProjectId.make('project'), threadId: ThreadId.make('waiting-thread') };
-  const on = { enabled: true, modelSelection: { ...model, revision: 'r1' }, hourlyLimit: 20, since: '2026-12-26T00:00:00.000Z', optIn: 1, changedAt: '2026-12-26T00:00:00.000Z' };
-  for (const changed of [{ ...on, optIn: 2 }, { ...on, enabled: false }]) {
-    let settings = on;
-    let reads = 0;
-    const read = Effect.suspend(() => { reads++; return Effect.die('no thread may be read'); });
-    const other = Deferred.makeUnsafe<void>();
-    const prepare = present(projectSummaries.tasks.find(task => task.localId === prepareProjectSummary.localId));
-    const owner = { scope, pluginId: identity.pluginId, domainId: projectSummaryDomain.localId };
-    // On its last attempt, a task goes on after the wait instead of starting again.
-    const task = prepare.run({ runId: RunId.make('run'), completedAt: on.since, earlier: 1, phase: 'terminal', status: 'completed', checkpointId: null, resultText: '', resultTruncated: false }).pipe(
-      Effect.provideService(FeatureTaskContext, { claim: { ...owner, generation: 'g', taskId: 'task', workerId: 'worker', commandId: 'command', attempt: prepare.maxAttempts }, snapshot: { ...owner, state: { waiting: [] }, revision: 5, stateVersion: 1, relations: [] }, logicalTime: on.since, allocatedIds: [] }),
-      Effect.provideService(FeatureProjectStorage, { read: (_collection, key) => Effect.sync(() => ({ revision: 1, record: { key, schemaVersion: 1, value: settings } })), list: () => read }),
-      Effect.provideService(FeatureEvidence, { readWorkspace: read, query: () => read, readRecord: () => read, readChanges: () => read, readLinkedPullRequest: () => read }),
-      Effect.provideService(FeatureServiceInvocation, { scope: { type: 'thread', ...scope }, principal: { taskId: 'task', commandId: 'command' }, pluginId: identity.pluginId, consumerPluginId: identity.pluginId }),
-      Effect.provide(Layer.mergeAll(
-        Layer.mock(FeatureGeneration)({}), Layer.mock(FeatureServices)({}),
-        Layer.mock(FeatureProjectStorageWriter)({}), Layer.mock(FeatureResources)({}),
-      )),
-      Effect.scoped);
-    const plan = await Effect.runPromise(Effect.gen(function* () {
-      yield* Effect.forkChild(inThreadTurn({ thread: scopeKey(scope), runId: 'other', activation: 'g', revision: 4, retries: false }, Deferred.await(other)));
-      yield* Effect.sleep('20 millis');
-      const waiting = yield* Effect.forkChild(task);
-      yield* Effect.sleep('20 millis');
-      settings = changed;
-      yield* Deferred.succeed(other, undefined);
-      return yield* Fiber.join(waiting);
-    }));
-    assert.deepEqual([plan.jobs, plan.state, reads], [[], { waiting: [] }, 0]);
-  }
+hostTest('terminal and manual preparations wait for a write to commit without claiming an attempt', options, async t => {
+  const app = await projectSummaryHost(t, 'project-queue');
+  const held = Deferred.makeUnsafe<void>();
+  const release = Deferred.makeUnsafe<void>();
+  const write = await drainGeneration(Layer.empty, 1, () =>
+    Deferred.succeed(held, undefined).pipe(Effect.andThen(Deferred.await(release))));
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a', 'b');
+    yield* app.say('a', 1);
+    yield* app.settle;
+    yield* app.on();
+    const earlier = ready(yield* app.earlier('a'));
+    yield* app.say('a', 2);
+    assert.equal(yield* app.drain, 1);
+    app.starts.length = 0;
+    const worker = yield* Effect.forkChild(write);
+    yield* Deferred.await(held);
+    assert.equal(app.requests.length, 1);
+    yield* app.say('a', 3);
+    yield* app.summarizeEarlier('a', earlier);
+    assert.equal(yield* app.drain, 0);
+    yield* app.say('b', 1);
+    assert.equal(yield* app.drain, 1);
+    assert.deepEqual(app.starts.map(({ thread, task }) => [thread, task]),
+      [['a', writeProjectSummary.localId], ['b', prepareProjectSummary.localId]]);
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(worker);
+    yield* app.settle;
+    const turns = app.starts.filter(({ thread }) => thread === 'a');
+    const first = turns[0]!.revision;
+    assert.deepEqual(turns.map(({ task, attempt, revision }) => [task, attempt, revision - first]), [
+      [writeProjectSummary.localId, 1, 0],
+      [prepareProjectSummary.localId, 1, 1],
+      [prepareProjectSummary.localId, 1, 2],
+      [writeProjectSummary.localId, 1, 3],
+      [writeProjectSummary.localId, 1, 4],
+    ]);
+    assert.deepEqual(published(app), ['a-1', 'a-2', 'a-3', 'b-1']);
+    assert.equal(app.requests.length, 4);
+  }));
 });
 
 hostTest('a waiting turn can be started unless a task is on its way to it', options, async t => {

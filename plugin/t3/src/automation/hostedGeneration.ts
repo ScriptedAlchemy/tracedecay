@@ -15,15 +15,6 @@ export const providerIsAvailable = Effect.fn('TraceDecay.providerIsAvailable')(f
   );
 });
 
-/** T3 installs this on its task-scoped generation service when adapters can
- * run an evidence fence at the actual provider transport boundary. */
-export interface HostedDispatchAdmission {
-  readonly withDispatchAdmission: <A, E, R>(
-    beforeDispatch: Effect.Effect<void, FeatureGenerationError>,
-    operation: Effect.Effect<A, E, R>,
-  ) => Effect.Effect<A, E, R>;
-}
-
 type HostedRequest<A> =
   | { readonly route: 'provider'; readonly request: FeatureProviderRequest<A> }
   | { readonly route: 'configured'; readonly request: FeatureGenerationRequest<A> };
@@ -43,12 +34,9 @@ export type HostedGenerationResult<A> =
   | { readonly state: 'unavailable' | 'invalid-output' }
   | { readonly state: 'stale'; readonly dispatched: boolean };
 
-// Older hosts never send the first two codes and their types omit them, so compare plain strings.
-const refusalFor = (code: string): GenerationRefusal =>
+const refusalFor = (code: FeatureGenerationError['code']): GenerationRefusal =>
   code === 'background-off' || code === 'daily-limit' ? code : 'not-started';
 const stale = () => new FeatureGenerationError({ code: 'stale', retryable: false });
-const hostAdmission = (service: FeatureGeneration['Service']) =>
-  (service as FeatureGeneration['Service'] & Partial<HostedDispatchAdmission>).withDispatchAdmission;
 
 /**
  * Runs one hosted task using T3's task-scoped route and dispatch ledger. The
@@ -69,14 +57,13 @@ export const runHostedAutomationGeneration = Effect.fn('TraceDecay.runHostedAuto
   if (input.receipt.state === 'uncertain') return { state: 'uncertain' };
   const current = assertGenerationBinding(input.binding, input.readBinding, stale);
   const generation = yield* FeatureGeneration;
-  const withAdmission = hostAdmission(generation);
   const present = (output: A) => current.pipe(
     Effect.as({ state: 'ready', output } as const),
     Effect.catchTag('FeatureGenerationError', () => Effect.succeed({ state: 'stale', dispatched: true } as const)),
   );
   if (input.receipt.state === 'completed') return input.accepts(input.receipt.output)
     ? yield* present(input.receipt.output) : { state: 'invalid-output' };
-  if (!withAdmission || (input.route === 'provider' && !generation.provider)) return { state: 'unavailable' };
+  if (input.route === 'provider' && !generation.provider) return { state: 'unavailable' };
 
   const admitted = yield* current.pipe(
     Effect.as(true),
@@ -101,7 +88,7 @@ export const runHostedAutomationGeneration = Effect.fn('TraceDecay.runHostedAuto
     ? generation.provider.generate(input.request)
     : input.route === 'configured' ? generation.generate(input.request)
       : Effect.fail(new FeatureGenerationError({ code: 'unsupported', retryable: false })));
-  const returned = yield* checkpointGeneration(Effect.result(withAdmission(beforeDispatch, call)), result =>
+  const returned = yield* checkpointGeneration(Effect.result(generation.withDispatchAdmission(beforeDispatch, call)), result =>
     Result.isSuccess(result) && dispatch.passed && input.accepts(result.success)
       ? input.checkpoint(result.success) : Effect.void,
   );
@@ -118,7 +105,7 @@ export const runHostedAutomationGeneration = Effect.fn('TraceDecay.runHostedAuto
     // The host runs the check before every send. Without a reservation there was no send. With one,
     // even a refusal can follow an earlier send of the same request, so it stays uncertain.
     if (!dispatch.reservation) return { state: 'refused', reason: refusalFor(code), code,
-      ...((code as string) === 'dispatch-already-claimed' && { claimed: true as const }) };
+      ...(code === 'dispatch-already-claimed' && { claimed: true as const }) };
     return { state: 'uncertain', code, ...(notSent && { notSent }) };
   }
   if (!dispatch.passed) return { state: 'uncertain' };

@@ -125,7 +125,7 @@ export const projectSummaryDomain = {
   ],
 } as const satisfies FeatureDomainDeclaration;
 export const projectSummaryFinalization = {
-  localId: prepareProjectSummary.localId, version: 1, phase: 'terminal', statuses: ['completed'], includeResultText: false,
+  localId: prepareProjectSummary.localId, version: 2, serializationKey: 'project-summary', phase: 'terminal', statuses: ['completed'], includeResultText: false,
   domainId: projectSummaryDomain.localId, taskId: prepareProjectSummary.localId, taskVersion: prepareProjectSummary.version,
 } as const satisfies FeatureFinalizationDeclaration;
 
