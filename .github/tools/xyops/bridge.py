@@ -265,8 +265,9 @@ def plan(branch: str, targets: dict[str, Target], jobs: dict[str, dict],
 
     stop = [
         key for key, job in jobs.items()
-        if cancel_superseded and not job["done"] and job["target"] != branch
-        and (job["target"] not in targets or request(targets[job["target"]]) != recorded(job))
+        if not job["done"] and job["target"] != branch
+        and (job["target"] not in targets
+             or (cancel_superseded and request(targets[job["target"]]) != recorded(job)))
     ]
     known = {(job["target"], recorded(job)) for key, job in jobs.items() if not job.get("stopped") and key not in stop}
     busy = {job["target"] for key, job in jobs.items() if not job["done"] and key not in stop}

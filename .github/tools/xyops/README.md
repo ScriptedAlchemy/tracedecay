@@ -31,7 +31,7 @@ repository. Configure branch protection on GitHub.
 
 A push or close cancels a pull request's older jobs by default. Events with
 `cancel_superseded: false` let each run finish before testing a newer
-revision of the same pull request. Pull requests from forks and from other
+revision of the same pull request. Closing the pull request still cancels them. Pull requests from forks and from other
 people run on GitHub's runners.
 
 ## Security

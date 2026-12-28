@@ -461,6 +461,9 @@ class BridgeTests(unittest.TestCase):
             self.turn()
             self.assertEqual(self.running(), ["t3-main", "b"])
             self.assertIn((T3CODE, "a", MAC_STATUS, "success"), self.services.reported)
+            self.services.t3_pulls = []
+            self.turn()
+            self.assertEqual(self.running(), ["t3-main"])
 
     def test_mobile_native_runs_main_and_only_affected_owner_pull_requests(self):
         affected = pull(1, "swift", repository=T3CODE, base="main")
