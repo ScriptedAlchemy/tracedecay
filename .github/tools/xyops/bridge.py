@@ -410,19 +410,44 @@ def report(repository: str, status: str, job: dict, state: str, description: str
         github(repository, "dispatches", event_type=dispatch, **{"client_payload[sha]": job["sha"]})
 
 
-def fork_runs(repository: str, recent: dict, number: int, target: Target) -> list[dict]:
+def fork_page(repository: str, recent: dict, sha: str, head_ref: str) -> list[dict]:
     """Share one page per turn, including the jobs GitHub hasn't started yet."""
     path = "actions/workflows/fork-ci.yml/runs?event=pull_request"
     if not recent:
         recent.update(github(repository, f"{path}&per_page=100"))
     rows = recent["workflow_runs"]
-    same_head = [r for r in rows if r["head_sha"] == target.sha]
-    if len(rows) == 100 and not any(r["head_branch"] == target.head_ref for r in same_head):
-        same_head = github(repository, f"{path}&head_sha={target.sha}&per_page=30")["workflow_runs"]
+    same_head = [r for r in rows if r["head_sha"] == sha]
+    if len(rows) == 100 and not any(r["head_branch"] == head_ref for r in same_head):
+        return github(repository, f"{path}&head_sha={sha}&per_page=30")["workflow_runs"]
+    return same_head
+
+
+def fork_runs(repository: str, recent: dict, number: int, target: Target) -> list[dict]:
+    same_head = fork_page(repository, recent, target.sha, target.head_ref)
     return sorted((r for r in same_head if r["head_sha"] == target.sha and r["head_branch"] == target.head_ref
                    and (r.get("head_repository") or {}).get("full_name") == repository
                    and any(p["number"] == number and p["base"]["ref"] == target.base and p["head"]["sha"] == target.sha
                            for p in r.get("pull_requests", []))), key=lambda r: r["id"], reverse=True)
+
+
+def retire_fork_run(repository: str, job: dict, recent: dict) -> None:
+    """A cancelled test can leave the always-running final gate ahead of a new revision."""
+    run_id = job.get("hosted_run")
+    if job.get("manual") or not (run_id or job.get("dispatched")):
+        return
+    for run in fork_page(repository, recent, job["sha"], job.get("head_ref", "")):
+        if (run["status"] == "completed" or run["head_sha"] != job["sha"]
+                or (run.get("head_repository") or {}).get("full_name") != repository):
+            continue
+        # Closed PRs lose their GitHub associations. Use the ID recorded by
+        # fork_runs, or require the dedicated PR title and branch for a run
+        # that was superseded before its first observation.
+        if run["id"] != run_id and not (
+                job.get("head_ref") and run["head_branch"] == job["head_ref"]
+                and run["display_title"] == f"T3 Linux PR {job['target'][1:]}"):
+            continue
+        github(repository, f"actions/runs/{run['id']}/force-cancel", method="POST")
+        print(f"Retired obsolete Fork CI {run['id']} for {job['target']}", flush=True)
 
 
 def hosted_passed(run: dict, checks: list[dict]) -> bool:
@@ -570,11 +595,12 @@ def reconcile_repository(repository: str, config: dict, jobs: dict[str, dict], s
     for event, event_config in events.items():
         event_targets = {name: target for name, target in targets.items()
                          if not event_config.get("pull_metadata") or not target.head_ref.startswith("release-please--")}
-        attempt(reconcile_event, repository, branch, event, event_config, event_targets, jobs, save)
+        attempt(reconcile_event, repository, branch, event, event_config, event_targets, jobs, save,
+                {p["head"]["sha"] for p in pulls})
 
 
 def reconcile_event(repository: str, branch: str, event: str, event_config: dict,
-                    targets: dict[str, Target], jobs: dict[str, dict], save) -> None:
+                    targets: dict[str, Target], jobs: dict[str, dict], save, open_heads: set[str]) -> None:
     status = event_config["status"]
     metadata = event_config.get("pull_metadata", False)
     patterns = event_config.get("pr_paths")
@@ -605,7 +631,9 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
             xyops("abort_job/v1", {"id": job["id"]})
         job.update(done=True, stopped=True)
         save()
-        if job["sha"] not in {target.sha for target in targets.values()}:
+        if job["sha"] not in open_heads:
+            if event == "t3forklinux":
+                attempt(retire_fork_run, repository, job, recent)
             report(repository, status, job, "error", "Stopped: a newer commit replaced this one, or the pull request closed",
                    relay=False)
 
@@ -652,8 +680,10 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
         request = ("event", "target", "sha", "scope")
         refused = next((key for key, old in jobs.items() if old.get("refused")
                         and all(old.get(name) == job.get(name) for name in request)), None)
-        if event == "t3forklinux" and earlier:
-            job["retry"] = True
+        if event == "t3forklinux":
+            job["head_ref"] = requested.head_ref
+            if earlier:
+                job["retry"] = True
         if refused:
             # Its pending status still stands. Repeating it every turn would reach
             # GitHub's limit of 1000 statuses for one commit and context.

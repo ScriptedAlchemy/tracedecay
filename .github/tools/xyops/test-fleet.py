@@ -400,6 +400,16 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
         workers[fleet.K3X] = {"title": "K3XJYYYX7H", "groups": ["mac"]}
         self.assertEqual(fleet.targets("k3xjyyyx7h", workers), [fleet.K3X])
 
+    def test_portable_commands_do_not_wait_for_a_specific_worker(self):
+        policies = [fleet.job_limit(t) for t in [*fleet.TARGETS.values(), [fleet.K3X], [fleet.MACBOOK]]]
+        self.assertEqual(len({p["cap_key"] for p in policies}), len(policies))
+        self.assertEqual(fleet.job_limit(list(reversed(fleet.TARGETS["any"]))), policies[0])
+        for policy in policies:
+            self.assertRegex(policy["cap_key"], r"^[a-z0-9_]{1,32}$")
+            self.assertEqual(policy["amount"], fleet.UNBOUNDED)
+            self.assertGreater(policy["amount"], 0)  # Zero strands queued work in xyOps.
+            self.assertNotIn("weight", policy)
+
     def test_stream_interrupt_aborts_only_its_job(self):
         api = Mock()
         api.upload.side_effect = lambda name: f"/files/user/key/{name}"
@@ -411,6 +421,7 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
         start = api.call.call_args_list[0].args
         self.assertEqual(start[0], "run_event")
         self.assertEqual(start[1]["targets"], ["linux"])
+        self.assertIn(fleet.job_limit(["linux"]), start[1]["limits"])
         manifest = json.loads(base64.b64decode(start[1]["input"]["data"]["fleet"]))
         self.assertEqual(manifest["argv"], ["echo", "$(pwd)"])
         api.call.assert_called_with("abort_job", {"id": "job1"})
