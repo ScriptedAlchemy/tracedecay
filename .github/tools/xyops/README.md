@@ -72,6 +72,22 @@ mobile job. The launcher uses an empty environment and an isolated job home.
 The job script comes from T3 Code's main branch, independently of the
 commit selected for testing.
 
+`tdmac` runs the native-engine and packaged-T3 canary. Start it by hand until
+the installed launcher accepts pull request commits and the bridge has its row.
+Use the same MacBook target, fields and Shell Script with `set -- tdmac`. Set
+the job limit to one with the shared capacity key `macbookproheavy`, queue
+depth 50, six hours of queue wait, and three hours of execution time. Keep
+the GitHub release and publication paths available for their artifacts.
+
+While GitHub still uses the Mac, install [mac-heavy-gate.sh](mac-heavy-gate.sh)
+in the worker's `~/ci-heavy`. The gate holds `xyops.lock` with macOS `lockf`.
+In the existing `heavy.sh`, make `td_yields` true while that lock is held
+and require the lock to be free in both `ios_gate` checks before a GitHub
+iOS job starts. The TraceDecay listener must yield by signaling the exact
+listener PID it started, after confirming no worker has accepted a job.
+Reload the drained TraceDecay listener before creating `xyops-heavy-ready`
+in the same directory. A heavy xyOps run refuses to start without that file.
+
 ## Provision a TraceDecay PR check
 
 Create a manually triggered Shell Script event in the General category. Use

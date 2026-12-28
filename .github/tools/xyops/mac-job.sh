@@ -9,6 +9,7 @@ exec /usr/bin/env -i HOME=/Users/xyops-ci USER=xyops-ci LANG=en_US.UTF-8 CI=true
 set -euo pipefail
 [[ $# == 4 || $# == 5 ]] || exit 2
 case $1 in
+  tdmac) repo=tracedecay; branch=master; job=.github/tools/xyops/tracedecay-mac.sh ;;
   t3mobile) repo=t3code; branch=main; job=.github/scriptedalchemy/xyops-mobile-static.sh ;;
   *) echo "Unknown macOS CI event" >&2; exit 2 ;;
 esac

@@ -1,0 +1,26 @@
+#!/bin/bash
+# Reserve the Mac against the legacy TraceDecay listener and T3 iOS start hook.
+set -eo pipefail
+ci="$HOME/ci-heavy"
+[[ -f $ci/xyops-heavy-ready ]] || { echo "GitHub heavy CI handoff is not configured" >&2; exit 2; }
+. "$ci/heavy.sh"
+
+if [[ ${1:-} != --reserved ]]; then
+  exec /usr/bin/lockf -k -t "$LONGEST_WAIT" "$HEAVY/xyops.lock" /bin/bash "$0" --reserved "$@"
+fi
+shift
+
+# Wait for the TraceDecay listener itself to go away so it cannot admit more work.
+td_listening() {
+  pgrep -f '^/Users/Apple/tracedecay-mac-runner/runner/bin[^ ]*/Runner.Listener( |$)' >/dev/null
+}
+echo "Reserved the MacBook Pro heavy CI slot; draining legacy jobs"
+start=$SECONDS
+while td_listening || td_busy || ios_runs; do
+  if (( SECONDS - start >= LONGEST_WAIT )); then
+    echo "The legacy GitHub jobs did not finish before the Mac lease deadline" >&2
+    exit 1
+  fi
+  sleep 2
+done
+exec "$@"
