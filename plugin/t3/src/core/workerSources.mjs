@@ -8,7 +8,7 @@ import { git } from './git.mjs';
 import { manifestsFor, usesOf } from './nameUses.mjs';
 import { codePath, maxSourceBytes, relativePath } from './path.ts';
 import { checkSources, digest, readSource, readSources, sourceHost, sourceSizes } from './sourceReader.mjs';
-import { openWords, wordParts } from './wordIndex.mjs';
+import { findWords, openWords, wordParts } from './wordIndex.mjs';
 
 export { digest, readSource, sourceStamps } from './sourceReader.mjs';
 export const placeSuffix = path => (posix.extname(path).slice(1) || posix.basename(path)).toLowerCase();
@@ -71,8 +71,9 @@ const readTiers = Effect.fn('TraceDecay.readTiers')(function* (root, paths, home
  * The words of all these files. An index without some of them would hide users,
  * so past `wordsBy` this is a timeout. The next question reads the rest.
  */
-const completeWords = Effect.fn('TraceDecay.completeWords')(function* (api, root, paths, documents, wordsBy) {
-  const words = yield* openWords(api, root, paths, documents, wordsBy && Math.max(0, wordsBy - (yield* Clock.currentTimeMillis)));
+const completeWords = Effect.fn('TraceDecay.completeWords')(function* (api, root, paths, documents, wordsBy, uses) {
+  const budget = wordsBy && Math.max(0, wordsBy - (yield* Clock.currentTimeMillis));
+  const words = yield* uses ? findWords(api, root, paths, documents, budget, uses) : openWords(api, root, paths, documents, budget);
   return words.pending ? yield* Effect.fail(new Cause.TimeoutError('The word index is not complete')) : words;
 });
 
@@ -515,9 +516,10 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
 
 // Every question proves its listing. One that still holds is the same object, so its names are sorted out once.
 const sorted = new WeakMap();
-function sortNames({ cached, others, note }) {
+function sortNames({ cached, others, note, modules, links }) {
   const plain = names => names.filter(name => logicalPath(name));
   const names = { note, cached: plain(cached), others: plain(others),
+    tracked: new Set(cached).difference(modules).difference(links),
     // Git lists another repository in this folder as one name.
     nested: others.filter(name => name.endsWith('/')),
     odd: [...cached, ...others].filter(name => !name.endsWith('/') && !logicalPath(name)) };
@@ -544,8 +546,8 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
     if (!memo.has(key)) memo.set(key, yield* read());
     return memo.get(key);
   });
-  const { head, cached, others, nested, odd, note } = yield* once('listing', () => listCheckout(root, memo.get('named') ?? starts));
-  const listed = new Set([...cached, ...others]);
+  const { head, cached, others, nested, odd, note, tracked } = yield* once('listing', () => listCheckout(root, memo.get('named') ?? starts));
+  const listed = new Set([...cached, ...others]), unread = yield* once('unread', () => Effect.succeed(new Set()));
   for (const [name, document] of editorDocuments ?? []) document ? listed.add(name) : listed.delete(name);
   const roots = starts.map(path => copiedPackage(path, listed)).filter(Boolean);
   const tier = path => {
@@ -565,13 +567,16 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
     if (!(yield* sourceHost(root))) return;
     const batch = [...new Set(paths)].filter(path => !memo.has(path) && !editorDocuments?.get(path));
     const reads = yield* readSources(root, batch.map(path => ({ path, cached: cached?.get(path) })));
-    for (const [path, result] of reads) memo.set(path, result.success);
+    for (const [path, result] of reads) {
+      memo.set(path, result.success);
+      if (!result.success && result.failure?.code !== 'ENOENT') unread.add(path);
+    }
   });
   const read = path => load(path).pipe(Effect.map(file => file?.source));
   const keep = path => source(path) && listed.has(path) && tier(path) < 2;
-  const sourceWords = () => once('words', () => completeWords(api, root, [...listed].filter(keep), editorDocuments, wordsBy));
+  const sourceWords = () => once('words', () => completeWords(api, root, [...listed].filter(keep), editorDocuments, wordsBy, { tracked, unread }));
   // A name in a page, a script or a setting is no use that the engine sees, but it can be one.
-  const everyWord = budget => once('every word', () => openWords(api, root, [...listed, ...odd], editorDocuments, budget));
+  const everyWord = budget => once('every word', () => findWords(api, root, [...listed, ...odd], editorDocuments, budget, { tracked, unread }));
   return { head, note, once, memo, listed, nested, sourceWords, everyWord, keep, read, load, prepare, tier, roots };
 });
 
@@ -655,6 +660,6 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
   return { files, head, fingerprint: fingerprint(root, head, files), declarations: retained?.declarations, limited: false, note, tier,
     omitted: listed.size - files.length, listed: listed.size, candidates: order.size, failed,
     // Before the first round nobody knows whether another file declares the same name.
-    ...(rounds ? { leftOut: words?.leftOut.length, rustDeclarations: words?.rustDeclarations ?? (() => Infinity),
+    ...(rounds ? { leftOut: words?.leftOut.length, rustDeclarations: words?.rustDeclarations ?? (() => Effect.succeed(Infinity)),
       relevant: { rounds: tally, vendoredFolders: copies } } : { relevant: { alone: true } }) };
 });

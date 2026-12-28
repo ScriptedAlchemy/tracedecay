@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createRequire } from 'node:module';
+import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { test } from '@rstest/core';
+import * as Cause from 'effect/Cause';
+import * as Deferred from 'effect/Deferred';
+import * as Effect from 'effect/Effect';
+import * as Fiber from 'effect/Fiber';
+import { HostSources, hostReader } from '../../src/core/hostFiles.mjs';
+import { findWords } from '../../src/core/wordIndex.mjs';
+import { checkoutAddon, nativeAddon } from '../engineResources.mjs';
+import { hostReadFrames } from '../hostGitFixture.mjs';
+import { installStandalone } from '../standaloneFixture.mjs';
+
+const root = '/hosted-search';
+type Words = { find(names: string[]): Effect.Effect<{ keys(): Iterable<string> }[], unknown>; readonly leftOut: string[] };
+
+test('only a complete reply to a negotiated search names files', async () => {
+  const ask = (frames: object[], negotiated: number | null = 1) => {
+    const sent: { read: object }[] = [];
+    const reader = hostReader((frame: { id: number; read: object }) => Effect.sync(() => {
+      sent.push(frame);
+      for (const checkoutSearch of frames) reader.receive({ id: frame.id, read: { checkoutSearch } });
+      if (!frames.length) reader.end();
+    }));
+    const use = Effect.gen(function* () {
+      const host = yield* HostSources;
+      return host?.search ? yield* host.search([['one'], ['* as', 'two']]) : 'no search';
+    });
+    return Effect.runPromise(Effect.result(reader.during(1, root, use, 1, negotiated ?? undefined))).then(result => ({ result, sent }));
+  };
+  const row = { found: [{ path: 'a.ts', terms: [0, 1] }] }, ready = { state: 'ready' };
+
+  const { result, sent } = await ask([row, { unsearched: ['c.ts'] }, { found: [{ path: 'b.ts', terms: [1] }] }, { unsearched: ['d.ts'] }, ready]);
+  assert.deepEqual(sent.map(frame => frame.read), [{ checkoutSearch: { terms: [['one'], ['* as', 'two']] } }]);
+  assert.ok(result._tag === 'Success');
+  assert.deepEqual(result.success, { found: [new Set(['a.ts']), new Set(['a.ts', 'b.ts'])], unsearched: ['c.ts', 'd.ts'] });
+
+  const old = await ask([ready], null);
+  assert.ok(old.result._tag === 'Success');
+  assert.deepEqual([old.result.success, old.sent], ['no search', []]);
+
+  const partial = await ask([row, { state: 'unavailable' }]);
+  assert.ok(partial.result._tag === 'Success');
+  assert.equal(partial.result.success, undefined);
+
+  for (const frames of [[row, { state: 'denied' }], [{ found: [{ path: 'a.ts', terms: [2] }] }, ready], [{ found: [{ terms: [0] }] }, ready], [{}, ready], []])
+    assert.equal((await ask(frames)).result._tag, 'Failure', JSON.stringify(frames));
+});
+
+test('the index covers what T3 did not search, and everything when T3 cannot search', async () => {
+  const api = createRequire(import.meta.url)(nativeAddon);
+  // What stands on disk. T3 searched an older `edited.ts`, and never saw `new.ts`.
+  const disk: Record<string, string> = { 'clean.ts': 'plugins()', 'edited.ts': 'gone()', 'korean.md': 'see /plugins를', 'new.ts': 'plugins()',
+    'none.ts': 'other()', 'link.ts': 'link', 'unsaved.ts': 'other()' };
+  const paths = Object.keys(disk), tracked = new Set(paths.filter(path => !['new.ts', 'link.ts'].includes(path)));
+  const ask = <A>(use: (words: Words) => Effect.Effect<A, unknown>,
+    { state = 'ready', room = Infinity, late = false } = {}) => {
+    const sent: string[] = [], searches: string[][][] = [];
+    const read = ({ files }: { files: { path: string }[] }) => Effect.sync(() => files.map(({ path }) => {
+      const bytes = Buffer.from(disk[path] ?? '');
+      if (path === 'link.ts') return { state: 'denied' };
+      sent.push(path);
+      return { state: 'read', size: bytes.length, version: path.padStart(64, '0'), bytes };
+    }));
+    const search = (terms: string[][]) => {
+      searches.push(terms);
+      const holders = ['clean.ts', 'edited.ts', 'unsaved.ts'];
+      if (state === 'silent') return Effect.never;
+      return Effect.succeed(state === 'unavailable' ? undefined : {
+        found: terms.map(([text]) => new Set(text === 'plugins' ? holders : [])),
+        // T3 can learn of an edit between two searches.
+        unsearched: ['korean.md', ...late && searches.length === 1 ? [] : ['edited.ts']],
+      });
+    };
+    const host = { root, read, search, left: () => ({ reads: room, bytes: Infinity }), searched: { found: new Map(), unsearched: new Set<string>(), failed: false } };
+    const documents = new Map([['unsaved.ts', { text: 'plugins()' }]]);
+    const words = findWords(api, root, paths, documents, state === 'silent' ? 50 : 60_000, { tracked, unread: new Set(['clean.ts']) }) as unknown as Effect.Effect<Words, unknown>;
+    return Effect.runPromise(Effect.result(words.pipe(Effect.flatMap(use), Effect.provideService(HostSources, host)))).then(result => ({ result, sent, searches }));
+  };
+  const plugins = (words: Words) => Effect.map(words.find(['plugins']), ([found]) => [...found?.keys() ?? []].sort());
+
+  for (const late of [false, true]) {
+    const { result, sent } = await ask(plugins, { late });
+    assert.ok(result._tag === 'Success');
+    assert.deepEqual(result.success, ['clean.ts', 'korean.md', 'new.ts', 'unsaved.ts'], 'an edited file counts as it is now');
+    assert.ok(!sent.includes('clean.ts') && !sent.includes('none.ts'), 'files that T3 searched are not sent');
+  }
+  const unread = await ask(words => Effect.succeed([...words.leftOut].sort()));
+  assert.ok(unread.result._tag === 'Success');
+  assert.deepEqual(unread.result.success, ['clean.ts', 'link.ts'], 'a candidate without its text is not passed over');
+
+  // The search is asked once, and a partial reply names nothing. The bytes of every file answer instead.
+  const refused = await ask(plugins, { state: 'unavailable' });
+  assert.ok(refused.result._tag === 'Success');
+  assert.deepEqual(refused.result.success, ['clean.ts', 'new.ts', 'unsaved.ts']);
+  assert.deepEqual([refused.searches.length, refused.sent.length], [1, 5]);
+
+  for (const limits of [{ room: 0 }, { state: 'silent' }]) {
+    const { result } = await ask(plugins, limits);
+    assert.ok(result._tag === 'Failure' && Cause.isTimeoutError(result.failure), 'an unfinished search is a timeout and no answer');
+  }
+
+  const many = await ask(words => words.find([...Array.from({ length: 40 }, (_, i) => 'name' + i), 'whole module plugins']));
+  assert.deepEqual(many.searches.map(terms => terms.length), [1, 32, 14]);
+  assert.ok(many.searches.flat().some(term => term.join('|') === '* as|from|plugins"'));
+  const long = await ask(words => words.find(['x'.repeat(257)]));
+  assert.deepEqual([long.result._tag, long.searches.length, long.sent.length], ['Success', 1, 5], 'T3 takes no term this long');
+});
+
+test('a cancelled question leaves its search, and the late reply reaches no other', async () => {
+  const sent: number[] = [], asked = Deferred.makeUnsafe<void>();
+  const reply = (id: number, path: string) => {
+    for (const checkoutSearch of [{ found: [{ path, terms: [0] }] }, { state: 'ready' }]) reader.receive({ id, read: { checkoutSearch } });
+  };
+  const reader = hostReader(({ id }: { id: number }) => Effect.sync(() => {
+    sent.push(id);
+    if (id === 1) { Deferred.doneUnsafe(asked, Effect.void); return; }
+    reply(1, 'late.ts');
+    reply(2, 'own.ts');
+  }));
+  const search = Effect.gen(function* () {
+    const host = yield* HostSources;
+    return host?.search && (yield* host.search([['one']]));
+  });
+  const value = await Effect.runPromise(Effect.gen(function* () {
+    const first = yield* Effect.forkChild(reader.during(1, root, search, 1, 1));
+    yield* Deferred.await(asked);
+    yield* Fiber.interrupt(first);
+    return yield* reader.during(2, root, search, 1, 1);
+  }).pipe(Effect.timeout('5 seconds')));
+  assert.deepEqual([sent, value.found], [[1, 2], [new Set(['own.ts'])]]);
+});
+
+test('a worker finds every user of a declaration in its first answer and reads no unrelated file', async t => {
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-hosted-search-')));
+  t.onTestFinished(() => rm(scratch, { recursive: true, force: true }));
+  const staged = await installStandalone(scratch), plugin = join(staged.root, 'plugin/t3'), workspaceRoot = join(scratch, 'repository');
+  await copyFile(checkoutAddon(staged.root), join(plugin, 'engine.node'));
+  const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: scratch, NODE_NO_WARNINGS: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  await mkdir(workspaceRoot);
+  const put = (path: string, text: string) => writeFile(join(workspaceRoot, path), text);
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: workspaceRoot, env });
+  const user = "import { target } from './lib';\nexport const use = () => target();\n";
+  await Promise.all(Array.from({ length: 70 }, (_, i) => put(`pad${i}.ts`, `export const pad${i} = 1;\n`)));
+  await Promise.all([put('lib.ts', 'export function target() {}\n'), put('clean.ts', user), put('edited.ts', '\n'), put('dropped.ts', user)]);
+  git('init', '-q');
+  git('add', '-A');
+  await Promise.all([put('edited.ts', user), put('untracked.ts', user), put('dropped.ts', '\n')]);
+
+  const callers = async (offer: object) => {
+    const child = spawn(process.execPath, [join(plugin, 'engine.mjs')], { cwd: scratch, env, stdio: ['pipe', 'pipe', 'inherit'] });
+    const kinds = new Set<string>(), read = new Set<string>(), send = (frame: object) => child.stdin.write(JSON.stringify(frame) + '\n');
+    send({ format: 1, project: { projectId: 'hosted-search', workspaceRoot } });
+    send({ id: 1, worktreePath: null, checkoutGit: 1, ...offer, input: { projectCode: { operation: 'callers', symbol: { name: 'target', filePath: 'lib.ts' } } } });
+    for await (const line of createInterface({ input: child.stdout })) {
+      const frame = JSON.parse(line);
+      if (!frame.read) {
+        child.stdin.end();
+        await once(child, 'exit');
+        const paths: string[] = frame.value.nodes.map((node: { path: string }) => node.path);
+        return { paths: [...new Set(paths)].sort(), kinds, read };
+      }
+      for (const kind of Object.keys(frame.read)) kinds.add(kind);
+      for (const { path } of frame.read.checkoutBytes?.files ?? []) read.add(path);
+      if (frame.read.checkoutExclusions) send({ id: 1, read: { state: 'ready', decisions: frame.read.checkoutExclusions.paths.map(() => 'included') } });
+      else for (const reply of hostReadFrames(frame.read, workspaceRoot, env)) send({ id: 1, read: reply });
+    }
+    throw new Error('The worker ended without an answer');
+  };
+  const [searched, old] = await Promise.all([callers({ checkoutSearch: 1 }), callers({})]);
+  const users = ['clean.ts', 'edited.ts', 'lib.ts', 'untracked.ts'];
+  assert.deepEqual([searched.paths, old.paths], [users, users]);
+  assert.deepEqual([searched.kinds.has('checkoutSearch'), old.kinds.has('checkoutSearch')], [true, false]);
+  assert.deepEqual([...searched.read].filter(path => path.startsWith('pad')), []);
+  assert.equal([...old.read].filter(path => path.startsWith('pad')).length, 70);
+});
