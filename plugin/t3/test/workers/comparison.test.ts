@@ -33,7 +33,9 @@ test.skipIf(!process.env.T3_ROOT)('selected host and direct reader agree on chan
         }
         assert.equal(result.index.generation, local.index.generation);
         assert.deepEqual(result.index.changedPaths, local.index.changedPaths);
-        assert.deepEqual(result.coverage, local.coverage);
+        // T3 searches for the names first, so its answer also says what that search leaves out.
+        assert.deepEqual(result.coverage, { ...local.coverage, limitations: local.coverage.limitations.map((note: string) =>
+          note.replace(/^Not searched: (?=all files that Git ignores\.$)/, '$&binary files and UTF-16 text; folders that T3 excludes; ')) });
         assert.deepEqual(result.sourceDigests, local.sourceDigests);
         // T3's result has no field for the logical identity that the engine adds.
         assert.deepEqual(result.nodes, local.nodes.map(({ identity: _identity, ...node }: Node) => node));
