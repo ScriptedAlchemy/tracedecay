@@ -139,6 +139,14 @@ value before installing the target expressions. It measures how much
 more memory the worker can use before systemd starts throttling it.
 The worker has its own memory budget even when the host has free RAM.
 
+Add `ci_pressure` the same way as a float monitor, using
+[ci-pressure.sh](ci-pressure.sh). It reports the percentage of recent time in
+which work on ubuntu-main waited for CPU or disk. Checkouts and package
+installs can saturate the disk while most CPUs are idle. On 2026-12-27 CPU
+usage alone admitted 14 to 18 heavy jobs at once. Steps then took two to six
+times as long, and 18 of 20 runs failed, mostly on test timeouts. New jobs
+wait while the value is 20 or more.
+
 | Event | Available host GiB | Worker headroom GiB |
 | --- | ---: | ---: |
 | `t3forklinux` | 56 | 48 |
@@ -150,20 +158,20 @@ The worker has its own memory budget even when the host has free RAM.
 
 Use this expression for `tdlinuxci` and `t3linux`. Substitute the memory
 thresholds above in bytes for other events. Load average includes tasks
-waiting on I/O, so it can stay high while CPUs are idle.
+waiting on I/O without showing how much time they lose.
 
 ```js
-info.monitors.cpu_usage < 100 && info.memory.available >= 38654705664 && info.monitors.ci_headroom >= 30064771072
+info.monitors.cpu_usage < 100 && info.memory.available >= 38654705664 && info.monitors.ci_headroom >= 30064771072 && info.monitors.ci_pressure < 20
 ```
 
 For `fleetrun`, check free space on the Mac data volume before dispatch.
 Use a Mac text monitor plugin called `mac_data_free` running
 `df -k /System/Volumes/Data | awk 'END {printf "%.0f\n", $4 * 1024}'`
 with a bytes monitor reading `commands.mac_data_free`. Only the dedicated
-WSL worker is exempt from the Linux cgroup check. Set the expression to
+WSL worker is exempt from the two Linux worker checks. Set the expression to
 
 ```js
-info.monitors.cpu_usage < 100 && info.memory.available >= 8589934592 && (info.platform != 'linux' || id == 'smy6tmeqgb9ncsr2' || info.monitors.ci_headroom >= 8589934592) && (info.platform != 'darwin' || info.monitors.mac_data_free >= 21474836480)
+info.monitors.cpu_usage < 100 && info.memory.available >= 8589934592 && (info.platform != 'linux' || id == 'smy6tmeqgb9ncsr2' || (info.monitors.ci_headroom >= 8589934592 && info.monitors.ci_pressure < 20)) && (info.platform != 'darwin' || info.monitors.mac_data_free >= 21474836480)
 ```
 
 The client groups waiting commands by target set
@@ -206,7 +214,8 @@ event's user-defined fields. xyOps exports the bridge's arguments only for
 declared fields. Leave `ref`, `merge`, and `base_sha` empty by default. Set
 `head_ref` to `master` and `draft` and `benchmarks` to `false`. Use the Linux scheduling
 settings above.
-Core jobs share a Bazel server within a checkout and read from the NativeLink
+The repository scripts overlap the Bazel steps, and their output is printed
+after those steps. Core jobs share a Bazel server within a checkout and read from the NativeLink
 action cache. The master job also uploads compiled outputs. Set
 `benchmarks=true` on a manual event to exercise the engine benchmark inputs.
 
