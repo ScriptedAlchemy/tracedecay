@@ -1,0 +1,109 @@
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const { appendFileSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join, resolve } = require('node:path');
+const { test } = require('node:test');
+const { setTimeout: wait } = require('node:timers/promises');
+
+const addon = process.env.TRACEDECAY_ENGINE_ADDON;
+assert.ok(addon, 'Set TRACEDECAY_ENGINE_ADDON to the Bazel-built .node file');
+const { WordIndex } = require(resolve(addon));
+
+const nowhere = process.platform === 'win32' ? 'NUL' : '/dev/null';
+const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
+  GIT_CONFIG_GLOBAL: nowhere, GIT_CONFIG_NOSYSTEM: '1' };
+
+const sources = {
+  'plain.ts': 'export const plain = 1;\n',
+  'bare.ts': 'export const bare = 1;',
+  'accents.ts': '// Größe\nexport const größe = "\\nused";\n',
+  'marked.ts': '\ufeffexport const marked = 1;\n',
+  'latin.c': Buffer.from('// caf\xe9\nint latin(void);\n', 'latin1'),
+  'wide.cs': Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('class Wide {}\n', 'utf16le')]),
+  'data.c': 'int data;\0\n',
+  'empty.ts': '',
+  'mixed.ts': 'export const one = 1;\r\nexport const two = 2;\n',
+  'generated.ts': '// @generated\nexport const made = 1;\n',
+};
+const states = ['edited', 'restored', 'staged', 'stagedThenEdited', 'assumed', 'skipped', 'deleted'];
+
+/** A linked worktree as `git checkout` leaves it, with or without carriage returns. */
+function checkout(t, crlf) {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'td-blobs-')));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const main = join(folder, 'main'), root = join(folder, 'tree');
+  const run = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args],
+    { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  run(folder, 'init', '-q', main);
+  for (const [path, text] of Object.entries(sources)) writeFileSync(join(main, path), text);
+  for (const state of states) writeFileSync(join(main, state + '.ts'), `export const before = '${state}';\n`);
+  run(main, '-c', 'core.autocrlf=false', 'add', '.');
+  run(main, 'commit', '-qm', 'one');
+  run(main, 'config', 'core.autocrlf', String(crlf));
+  run(main, 'worktree', 'add', '-q', '--detach', root);
+  return { root, git: (...args) => run(root, ...args) };
+}
+
+const gitIndex = (git, before, args = ['cat-file', '--batch']) =>
+  ({ program: 'git', args, env, entries: git('ls-files', '--stage', '--debug', '-z'), before, converted: [] });
+
+/** All that a view tells about these files. */
+function told(view) {
+  const names = ['plain', 'bare', 'größe', 'used', 'marked', 'latin', 'Wide', 'data', 'one', 'two', 'made', 'generated header', 'before', 'after', ...states];
+  return { holders: view.holders(names), sizes: view.sizes(), leftOut: view.leftOut(), data: view.data(), links: view.links(), rank: view.rank(['before']) };
+}
+
+for (const crlf of [false, true]) test(`unchanged files read from Git hold the same words as on disk ${crlf ? 'with' : 'without'} carriage returns`, async t => {
+  const { root, git } = checkout(t, crlf);
+  const paths = readdirSync(root).filter(name => name !== '.git');
+  assert.equal(paths.length, Object.keys(sources).length + states.length);
+  // The files were written just before the index. A later time stands for an index that was written later.
+  const later = Date.now() + 60_000;
+  const both = async (paths, index) => {
+    const git = await new WordIndex().refresh(root, paths, 1, undefined, undefined, index);
+    assert.deepEqual(told(git), told(await new WordIndex().refresh(root, paths, 1)));
+    return git.fromGit;
+  };
+  assert.equal(statSync(join(root, 'plain.ts')).size, sources['plain.ts'].length + Number(crlf));
+  assert.equal(await both(paths, gitIndex(git, later)), paths.length);
+  assert.equal(await both(paths, gitIndex(git, 0)), 0, 'an index as old as the files proves nothing');
+  assert.equal(await both(paths, { ...gitIndex(git, later), converted: ['plain.ts'] }), paths.length - 1);
+  // A shallow or partial clone can lack a blob, and Git can fail or be gone.
+  const lost = gitIndex(git, later);
+  const [blob] = git('rev-parse', 'HEAD:plain.ts').split('\n');
+  assert.equal(await both(paths, { ...lost, entries: lost.entries.replace(blob, '1'.repeat(40)) }), paths.length - 1);
+  assert.equal(await both(paths, gitIndex(git, later, ['--no-such-option'])), 0);
+  assert.equal(await both(paths, { ...lost, program: join(root, 'no-git') }), 0);
+
+  const settled = Date.now() + 1;
+  await wait(20);
+  const file = state => join(root, state + '.ts'), text = state => `export const after! = '${state}';\n`;
+  writeFileSync(file('edited'), text('edited'));
+  const { atime, mtime } = statSync(file('restored'));
+  writeFileSync(file('restored'), `export const after! = 'restored';${crlf ? '\r' : ''}\n`);
+  utimesSync(file('restored'), atime, mtime);
+  writeFileSync(file('staged'), text('staged'));
+  writeFileSync(file('stagedThenEdited'), text('staged'));
+  git('-c', 'core.safecrlf=false', 'add', 'staged.ts', 'stagedThenEdited.ts');
+  appendFileSync(file('stagedThenEdited'), 'after\n');
+  git('update-index', '--assume-unchanged', 'assumed.ts');
+  git('update-index', '--skip-worktree', 'skipped.ts');
+  writeFileSync(file('assumed'), text('assumed'));
+  writeFileSync(file('skipped'), text('skipped'));
+  rmSync(file('deleted'));
+  writeFileSync(join(root, 'untracked.ts'), text('untracked'));
+  writeFileSync(join(root, 'intended.ts'), text('intended'));
+  git('add', '-N', 'intended.ts');
+  // Only the unchanged files and the staged one count, once the index is newer than them.
+  const all = [...paths, 'untracked.ts', 'intended.ts'];
+  const now = await both(all, gitIndex(git, process.platform === 'win32' ? settled : later));
+  assert.equal(now, Object.keys(sources).length + Number(process.platform !== 'win32'));
+
+  // Git only fills the index. After that, the times on disk decide as before.
+  const index = new WordIndex();
+  await index.refresh(root, ['plain.ts'], 1, undefined, undefined, gitIndex(git, later));
+  writeFileSync(join(root, 'plain.ts'), 'export const fresh = 1;\n');
+  const [holder] = (await index.refresh(root, ['plain.ts'], 2, undefined, undefined, gitIndex(git, later))).holders(['fresh']);
+  assert.deepEqual([...holder.files], [0]);
+});
