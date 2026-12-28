@@ -48,20 +48,12 @@ OWNER_MAC = (
     "github.event.pull_request.head.repo.full_name == github.repository)) && "
     "'tracedecay-m1-pro'"
 )
-# Only this repository's workflows can start a run as github-actions[bot].
-RELEASE_TAG_MAC = (
-    "github.repository == 'ScriptedAlchemy/tracedecay' && "
-    "github.actor_id == '41898282' && "
-    "github.event_name == 'workflow_dispatch' && "
-    "startsWith(github.ref, 'refs/tags/v') && "
-    "'tracedecay-m1-pro'"
-)
 
 # Validate the entire selector. Neither a caller nor a release manifest can
 # supply the private label directly, even for a job that also runs on macOS.
 MAC_JOBS = {
     ("ci.yml", "macos-test"): OWNER_MAC + " || 'macos-26'",
-    ("td-remote-t3-bazel.yml", "integration"): RELEASE_TAG_MAC + " || " + OWNER_MAC + " || 'macos-26'",
+    ("td-remote-t3-bazel.yml", "integration"): OWNER_MAC + " || 'macos-26'",
     ("t3-companion-rehearsal.yml", "rehearse"):
         "matrix.target == 'darwin-arm64' && " + OWNER_MAC + " || fromJSON(matrix.runner)",
     **{

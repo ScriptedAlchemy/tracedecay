@@ -178,8 +178,8 @@ jobs:
     steps:
       # The release workflows run on master, where the build caches and the npm
       # trust are. The remotes run on the tag, so they build its commit.
-      # GitHub starts these runs as github-actions[bot]. The remotes still use the
-      # owner's Mac. The standalone release uses a hosted one, unless the owner starts it.
+      # GitHub starts these runs as github-actions[bot], and their Mac jobs use a
+      # hosted runner. Only runs that the owner starts can use the owner's Mac.
       - name: Dispatch the standalone release and the T3 remotes
         env:
           GH_TOKEN: ${{ github.token }}

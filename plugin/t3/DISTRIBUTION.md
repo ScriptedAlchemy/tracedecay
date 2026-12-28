@@ -522,9 +522,8 @@ same npm gives the same bytes. If they differ, publication stops.
    earlier run compiled from the same inputs. `provenance.json` names the commit
    that compiled it as `engineRevision`.
 3. The standalone release and the remotes each start **T3 companion release** when
-   they finish. It stops with a notice while the other can still finish, so the
-   later one continues. It fails when no remotes run of the tagged commit
-   qualified and none is running.
+   they finish. It stops with a notice until the GitHub release is public and a
+   remotes run of the tagged commit has qualified, so the later one continues.
 4. It merges the four targets, checks every Node and Electron receipt and packs the
    npm packages. It compares them with npm, then rehearses installation, upgrade
    from the previous published companion, offline restart and rollback on each

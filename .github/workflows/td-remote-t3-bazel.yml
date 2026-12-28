@@ -50,16 +50,8 @@ concurrency:
 jobs:
   integration:
     name: Native engine and packaged T3 remotes
-    # release-please.yml starts this on a new tag as github-actions[bot] (41898282).
-    # GitHub drops a job when it has no hosted Mac for 15 minutes. The owner's Mac
-    # keeps it queued for up to a day.
     runs-on: >-
       ${{ github.repository == 'ScriptedAlchemy/tracedecay' &&
-      github.actor_id == '41898282' &&
-      github.event_name == 'workflow_dispatch' &&
-      startsWith(github.ref, 'refs/tags/v') &&
-      'tracedecay-m1-pro' ||
-      github.repository == 'ScriptedAlchemy/tracedecay' &&
       github.actor_id == github.repository_owner_id &&
       (github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
@@ -583,11 +575,10 @@ jobs:
           if-no-files-found: error
 
   # The standalone release starts the same workflow. Whichever finishes last publishes.
-  # After a failure it starts too, and fails because nothing can publish the companion.
   publish-companion:
     name: Start the companion release
     needs: companion-candidate
-    if: always() && startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

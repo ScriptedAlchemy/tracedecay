@@ -3,10 +3,9 @@
 # Nobody has to start this. The standalone release (release.yml or
 # release-beta.yml) and the "TraceDecay T3 remotes" run of the tag each start it
 # when they finish. The first one finds the other missing and stops. The second
-# one fails if no remotes run qualified the tag. Otherwise it packs the exact
-# files that the remotes run built and qualified, rehearses them on every target,
-# publishes them, checks what npm serves and adds t3-companion.json to the
-# GitHub release.
+# one packs the exact files that the remotes run built and qualified, rehearses
+# them on every target, publishes them, checks what npm serves and adds
+# t3-companion.json to the GitHub release.
 #
 # npm never lets a published version change. Every run is safe to repeat:
 #   gh workflow run t3-companion-release.yml --ref master -f release_tag=vX.Y.Z
