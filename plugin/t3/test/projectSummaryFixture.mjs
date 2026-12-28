@@ -87,9 +87,10 @@ export const setSummaries = (host, projectId, input) => Effect.gen(function* () 
  * @param {{ root?: string, answer?: ScriptAnswer, modelLists?: boolean, otherModels?: string[], account?: () => string, beforeScreenModelRead?: Effect.Effect<void> }} [options]
  */
 export async function projectSummaryHost(t, projectId, { root, answer = scripted(), modelLists = true, otherModels, account, beforeScreenModelRead = Effect.void } = {}) {
-  const host = await fixtureHost(t, projectId, undefined, root);
+  const manifest = traceDecayRelease('http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json');
+  const host = await fixtureHost(t, projectId, manifest, root);
   const { featurePlugin } = await import('../src/server.ts');
-  const release = withoutWorkers(traceDecayRelease('http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json'));
+  const release = withoutWorkers(manifest);
   const { projectWorkers: _registered, ...source } = featurePlugin;
   const { load } = serverImports();
   const { EffectOutboxV2 } = await load('orchestration-v2/EffectOutbox');
