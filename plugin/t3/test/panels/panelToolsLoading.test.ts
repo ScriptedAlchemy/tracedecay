@@ -15,7 +15,8 @@ declare const window: Window & {
     scope: Scope;
     activity: { subscribe: (refresh: () => void) => () => void };
     actions: { openResource?: () => { status: 'completed' }; openSource?: () => Promise<{ status: 'completed' }> };
-  }) => Promise<void>;
+  }, kind?: 'navigation.page') => Promise<void>;
+  mountThemePanel: () => Promise<void>;
   state: 'retrying' | 'ready';
   inspected: string[];
   refresh: () => void;
@@ -89,3 +90,115 @@ test.skipIf(!process.env.T3_ROOT)('Tools opened while the village loads is usabl
     assert.equal(await tools.isVisible(), false, 'the Loom covers the toolbar');
     assert.deepEqual(errors, []);
   }, 60000);
+
+test.skipIf(!process.env.T3_ROOT)('host palette updates both Bramblewick surfaces and keeps the open Tools form focused', async t => {
+  const page = await openPanel(t, { pageOptions: { reducedMotion: 'reduce' } });
+  await page.addStyleTag({ content: `
+    :root {
+      color-scheme: light;
+      --toolbar-background: rgb(239 234 228);
+      --toolbar-foreground: rgb(44 28 24);
+      --toolbar-border: rgb(132 97 84);
+      --toolbar-control: rgb(255 246 239);
+      --toolbar-control-foreground: rgb(85 38 29);
+      --toolbar-control-hover: rgb(250 229 212);
+      --popover: rgb(255 252 244);
+      --popover-foreground: rgb(52 30 27);
+      --contrast-ring: rgb(118 30 57);
+    }
+    :root.dark {
+      color-scheme: dark;
+      --toolbar-background: rgb(24 29 42);
+      --toolbar-foreground: rgb(221 231 250);
+      --toolbar-control: rgb(45 52 67);
+      --toolbar-control-foreground: rgb(222 234 246);
+      --toolbar-control-hover: rgb(60 66 93);
+      --popover: rgb(28 33 46);
+      --popover-foreground: rgb(212 219 254);
+      --contrast-ring: rgb(167 188 255);
+    }
+  ` });
+  await page.evaluate(async () => {
+    const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
+    const client: Client = {
+      async invoke(_identity, operation) {
+        if (operation.localId === 'squad')
+          return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
+        return { ok: false, code: 'unavailable', retryable: true };
+      },
+    };
+    const projects = [{ projectId: scope.projectId, label: 'Library' }];
+    const props = {
+      scope,
+      activity: { subscribe: () => () => {} },
+      actions: {},
+      projectNavigation: {
+        getSnapshot: () => projects,
+        subscribe: () => () => {},
+        openProject: async () => ({ status: 'completed' }),
+      },
+    };
+    await window.mount(client, props, 'navigation.page');
+    window.mountThemePanel = () => window.mount(client, props);
+  });
+  const project = page.getByLabel('Project', { exact: true });
+  const visit = page.getByRole('button', { name: 'Visit project' });
+  await project.waitFor();
+  assert.equal(await visit.isDisabled(), true);
+  const colors = (element: Element) => {
+    const { backgroundColor, color, colorScheme } = getComputedStyle(element);
+    return [backgroundColor, color, colorScheme];
+  };
+  assert.deepEqual(await project.evaluate(colors), ['rgb(255, 246, 239)', 'rgb(85, 38, 29)', 'light']);
+  await page.keyboard.press('Tab');
+  assert.equal(await project.evaluate(element => element === document.activeElement), true);
+  await page.evaluate(() => document.documentElement.classList.add('dark'));
+  assert.deepEqual(await project.evaluate(colors), ['rgb(45, 52, 67)', 'rgb(222, 234, 246)', 'dark']);
+  assert.deepEqual(await project.evaluate(element => {
+    const style = getComputedStyle(element);
+    return [element === document.activeElement, style.outlineWidth, style.outlineColor];
+  }), [true, '2px', 'rgb(167, 188, 255)']);
+  assert.deepEqual(await project.locator('option').evaluate(colors), ['rgb(28, 33, 46)', 'rgb(212, 219, 254)', 'dark']);
+
+  await page.evaluate(() => window.mountThemePanel());
+  const tools = page.locator('.td-world-tools');
+  const drawer = tools.locator('.td-world-tools-content');
+  const summary = tools.locator(':scope > summary');
+  const loom = page.getByRole('button', { name: 'Loom', exact: true });
+  await loom.hover();
+  assert.deepEqual(await loom.evaluate(colors), ['rgb(60, 66, 93)', 'rgb(222, 234, 246)', 'dark']);
+  await summary.click();
+  await tools.getByText('Code impact and decisions', { exact: true }).click();
+  const path = tools.getByLabel('Repository path');
+  const inspect = tools.getByRole('button', { name: 'Inspect', exact: true });
+  assert.equal(await inspect.isDisabled(), true);
+  await path.fill('src/theme.ts');
+  await path.evaluate(element => (element as HTMLInputElement).setSelectionRange(0, 0));
+  const world = page.locator('.td-project-world');
+  const worldColors = await world.evaluate(colors);
+  await page.evaluate(() => document.documentElement.classList.remove('dark'));
+  assert.deepEqual(await drawer.evaluate(colors), ['rgb(255, 252, 244)', 'rgb(52, 30, 27)', 'light']);
+  assert.deepEqual((await world.evaluate(colors)).slice(0, 2), worldColors.slice(0, 2));
+  assert.deepEqual(await path.evaluate(element => {
+    const input = element as HTMLInputElement;
+    return [input === document.activeElement, input.value, input.selectionStart, getComputedStyle(input).outlineColor];
+  }), [true, 'src/theme.ts', 0, 'rgb(118, 30, 57)']);
+  await page.emulateMedia({ forcedColors: 'active' });
+  assert.deepEqual(await path.evaluate(element => {
+    const style = getComputedStyle(element);
+    return [element === document.activeElement, style.outlineWidth, style.outlineColor];
+  }), [true, '2px', await page.evaluate(() => {
+    // Resolve the system color of the browser's current high-contrast palette.
+    const probe = document.createElement('span');
+    probe.style.outlineColor = 'Highlight';
+    document.body.append(probe);
+    const color = getComputedStyle(probe).outlineColor;
+    probe.remove();
+    return color;
+  })]);
+  await path.fill('');
+  assert.equal(await inspect.evaluate(element => getComputedStyle(element).opacity), '1');
+  await page.keyboard.press('Escape');
+  assert.equal(await tools.evaluate(element => (element as HTMLDetailsElement).open), false);
+  assert.equal(await summary.evaluate(element => element === document.activeElement), true);
+}, 60000);
