@@ -50,7 +50,9 @@ export const installedTest = filename => (name, { phases = 1, timeout, priorStor
       })
         .catch(error => assert.fail(`${name}, phase ${phase}\n${error.stdout}${error.stderr}`));
       if (process.env.TD_PARITY_BENCH === '1') {
-        for (const line of result.stdout.split('\n')) if (line.startsWith('timings ')) console.log(line);
+        for (const line of result.stdout.split('\n')) {
+          if (/^((checkout|lifecycle) )?timings /.test(line)) console.log(line);
+        }
       }
     }
   });
