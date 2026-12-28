@@ -163,7 +163,7 @@ fn typescript_module_edits_invalidate_receiver_proof_in_unchanged_functions() {
 
 #[test]
 fn dynamic_imports_keep_only_literal_module_paths_after_edits() {
-    let before = "export function load() { return import('./page'); }\n";
+    let before = "beforeAll(async () => { exports.app = await import('./page'); });\n";
     let (mut document, opened) = RetainedParseDocument::open(
         typescript_identity("commit-a", "tree-a", RepositoryDirtyStateV1::Clean),
         "typescript",

@@ -519,7 +519,6 @@ fn binding_name(state: &mut ExtractionState<'_>, node: TsNode<'_>) -> Option<Str
     }
 }
 
-/// The literal proves a file dependency even when the promise is never awaited.
 pub(super) fn visit_dynamic_import(state: &mut ExtractionState<'_>, call: TsNode<'_>) {
     let Some((TypeScriptModuleReferenceKind::DynamicImport, Some(argument))) =
         module_call(state.source, call)

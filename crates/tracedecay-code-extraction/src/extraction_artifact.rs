@@ -491,6 +491,7 @@ impl ExtractionArtifactV1 {
     pub(crate) fn canonicalize_order(&mut self) {
         self.result.canonicalize_order();
         self.imports.sort();
+        self.imports.dedup();
         self.callable_arities.sort();
         self.go_method_sets.sort();
         self.typescript_types.sort();
