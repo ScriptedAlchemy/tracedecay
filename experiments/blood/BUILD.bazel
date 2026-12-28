@@ -2,7 +2,7 @@ load("@rules_python//python:defs.bzl", "py_binary")
 
 genrule(
     name = "kernel",
-    srcs = ["lib.blood", "package.blood", "poll.c"],
+    srcs = ["lib.blood", "package.blood", "package.lock", "walk_tests.blood", "bench.blood"],
     outs = ["libwalk.dylib", "walk.h"],
     cmd = """
     root=$$PWD
@@ -10,7 +10,14 @@ genrule(
     HOME=$$(mktemp -d)
     export HOME
     trap 'rm -rf "$$HOME"' EXIT
-    "$(BLOOD_BIN)" build walk.walk --release --emit cdylib --emit-header "$$root/$(location walk.h)" -o "$$root/$(location libwalk.dylib)"
+    blood="$(BLOOD_BIN)"
+    "$$blood" pkg fetch
+    "$$blood" check --frozen
+    "$$blood" lint --frozen
+    "$$blood" test --frozen --release --engine native
+    "$$blood" bench -k cycle --samples 6 --warmup-ms 1 --min-ms 1
+    "$$blood" profile lib.blood --prove --limit 5
+    "$$blood" build walk.walk --release --opt 2 --emit cdylib --emit-header "$$root/$(location walk.h)" -o "$$root/$(location libwalk.dylib)"
     """,
     tags = ["manual", "local"],
 )

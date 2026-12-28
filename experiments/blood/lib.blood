@@ -1,47 +1,99 @@
 namespace walk
 
-extern service Control {
-    fn poll(callback: u64, context: u64) -> u32 = "td_poll";
+extern service Host {
+    @indirect priv fn poll(callback: u64, context: u64) -> u32;
 }
 
-// Rows hold triples (far, edge id + 2, admitted). via reserves 0 for
-// unseen and 1 for seeds. Counts are updated in place, even on early exit.
-@export("td_walk")
-pub fn walk(offsets: [u32], rows: [u32], seeds: [u32], mut via: [u32],
+priv service Control {
+    fn cancelled(step: u64, callback: u64, context: u64) -> bool;
+}
+
+priv layer Control.Live: Control needs { Host } {
+    fn cancelled(_step: u64, callback: u64, context: u64) -> bool {
+        Host.poll(callback, context) != 0
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Outcome { Complete, Truncated, Cancelled }
+
+// Rows hold triples (destination, edge id + 2, admission bit).
+// Predecessors reserve 0 for unseen nodes and 1 for seeds.
+priv fn bfs(offsets: [u32], rows: [u32], seeds: [u32], mut via: [u32],
             mut queue: [u32], mut edges: [u32], mut counts: [u64],
-            depth: u64, budget: u64, stop: u32, callback: u64, context: u64) -> u32
-needs { Control } {
+            depth: u64, budget: u64, stop: u32, cancelled: u64 -> bool) -> Outcome
+requires offsets.len() == via.len() + 1 && queue.len() == via.len()
+requires counts.len() == 2 && counts[0] == 0 && counts[1] == 0
+requires rows.len() == edges.len() * 3
+{
+    let visited: u64 = 0
+    let followed: u64 = 0
     for seed in seeds {
         if via[seed.to_u64()] == 0 {
             via[seed.to_u64()] = 1
-            queue[counts[0]] = seed
-            counts[0] += 1
+            queue[visited] = seed
+            visited += 1
         }
     }
-    if stop.to_u64() < via.len() && via[stop.to_u64()] != 0 { return 1 }
+    counts[0] = visited
+    if stop.to_u64() < via.len() && via[stop.to_u64()] != 0 { return .Complete }
     let start: u64 = 0
+    let step: u64 = 0
     for _ in 0..depth {
-        let end = counts[0]
+        let end = visited
         if start == end { break }
         for i in start..end {
-            if Control.poll(callback, context) != 0 { return 3 }
+            if cancelled(step) { return .Cancelled }
+            step += 1
             let node = queue[i].to_u64()
             for j in offsets[node].to_u64()..offsets[node + 1].to_u64() {
-                if Control.poll(callback, context) != 0 { return 3 }
-                if rows[j * 3 + 2] == 0 { continue }
-                let far = rows[j * 3]
-                let id = rows[j * 3 + 1]
-                edges[counts[1]] = id - 2
-                counts[1] += 1
+                if cancelled(step) { return .Cancelled }
+                step += 1
+                let p = 3 * j
+                if rows[p + 2] == 0 { continue }
+                let far = rows[p]
+                let id = rows[p + 1]
+                edges[followed] = id - 2
+                followed += 1
+                counts[1] = followed
                 if via[far.to_u64()] != 0 { continue }
-                if counts[0] >= budget { return 2 }
+                if visited >= budget { return .Truncated }
                 via[far.to_u64()] = id
-                queue[counts[0]] = far
-                counts[0] += 1
-                if far == stop { return 1 }
+                queue[visited] = far
+                visited += 1
+                counts[0] = visited
+                if far == stop { return .Complete }
             }
         }
         start = end
     }
-    1
+    .Complete
+}
+
+priv fn controlled(offsets: [u32], rows: [u32], seeds: [u32], mut via: [u32],
+                   mut queue: [u32], mut edges: [u32], mut counts: [u64],
+                   depth: u64, budget: u64, stop: u32, callback: u64, context: u64) -> Outcome
+needs { Control } {
+    bfs(offsets, rows, seeds, mut via, mut queue, mut edges, mut counts, depth, budget, stop) {
+        step => Control.cancelled(step, callback, context)
+    }
+}
+
+@export("td_walk")
+pub fn walk(offsets: [u32], rows: [u32], seeds: [u32], mut via: [u32],
+            mut queue: [u32], mut edges: [u32], mut counts: [u64],
+            depth: u64, budget: u64, stop: u32, callback: u64, context: u64) -> u32 {
+    // Only the isolated kernel measurement omits host checkpoints.
+    let outcome = if callback == 0 {
+        bfs(offsets, rows, seeds, mut via, mut queue, mut edges, mut counts,
+            depth, budget, stop, { _ => false })
+    } else {
+        provide { std.Unsafe } {
+            provide { Host, Control.Live } {
+                controlled(offsets, rows, seeds, mut via, mut queue, mut edges, mut counts,
+                           depth, budget, stop, callback, context)
+            }
+        }
+    }
+    match outcome { .Complete => 1, .Truncated => 2, .Cancelled => 3 }
 }

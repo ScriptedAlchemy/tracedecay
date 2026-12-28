@@ -31,6 +31,11 @@ unsafe extern "C" {
     fn blood_last_trap_code() -> i32;
 }
 
+pub(super) struct Layout {
+    offsets: Vec<u32>,
+    rows: Vec<u32>,
+}
+
 struct Input {
     symbols: usize,
     offsets: Vec<u32>,
@@ -50,7 +55,7 @@ struct Output {
 
 impl Input {
     fn prepare(
-        graph: &Graph<'_>,
+        graph: &mut Graph<'_>,
         seeds: &[Node],
         follow: Follow,
         depth: u32,
@@ -67,15 +72,26 @@ impl Input {
             Node::Symbol(i) => i as u32,
             Node::File(i) => (symbols + i) as u32,
         };
-        let mut input = Self {
-            symbols,
+        // Direction and generation belong to the Graph. Insertion invalidates
+        // its cached layout, and a policy change invalidates admission bits.
+        let cached = graph.compact.take().filter(|(policy, _)| *policy == follow);
+        let reused = cached.is_some();
+        let Layout { offsets, rows } = cached.map(|(_, layout)| layout).unwrap_or_else(|| Layout {
             offsets: Vec::with_capacity(size + 1),
             rows: Vec::with_capacity(graph.edges.len() * 3),
+        });
+        let mut input = Self {
+            symbols,
+            offsets,
+            rows,
             seeds: seeds.iter().copied().map(ordinal).collect(),
             depth,
             budget,
             stop: stop.map_or(u32::MAX, ordinal),
         };
+        if reused {
+            return Ok(input);
+        }
         input.offsets.push(0);
         for i in 0..size {
             control.checkpoint()?;
@@ -105,7 +121,7 @@ impl Input {
         }
     }
 
-    fn rust(&self, out: &mut Output, control: &Control) -> Result<bool> {
+    fn rust(&self, out: &mut Output, control: Option<&Control>) -> Result<bool> {
         let [visited, followed] = &mut out.counts;
         for &seed in &self.seeds {
             if out.via[seed as usize] == 0 {
@@ -124,10 +140,14 @@ impl Input {
                 break;
             }
             for i in start..end {
-                control.checkpoint()?;
+                if let Some(control) = control {
+                    control.checkpoint()?;
+                }
                 let node = out.queue[i] as usize;
                 for j in self.offsets[node]..self.offsets[node + 1] {
-                    control.checkpoint()?;
+                    if let Some(control) = control {
+                        control.checkpoint()?;
+                    }
                     let p = 3 * j as usize;
                     if self.rows[p + 2] == 0 {
                         continue;
@@ -155,7 +175,7 @@ impl Input {
         Ok(false)
     }
 
-    fn blood(&self, out: &mut Output, control: &Control) -> Result<bool> {
+    fn blood(&self, out: &mut Output, control: Option<&Control>) -> Result<bool> {
         extern "C" fn poll(context: u64) -> u32 {
             // SAFETY: td_walk calls synchronously with the borrowed Control.
             let control = unsafe { &*(context as *const Control) };
@@ -182,15 +202,17 @@ impl Input {
                 self.depth.into(),
                 self.budget as u64,
                 self.stop,
-                poll as *const () as u64,
-                std::ptr::from_ref(control) as u64,
+                control.map_or(0, |_| poll as *const () as u64),
+                control.map_or(0, |c| std::ptr::from_ref(c) as u64),
             )
         };
         match status {
             1 => Ok(false),
             2 => Ok(true),
             3 => {
-                control.checkpoint()?;
+                if let Some(c) = control {
+                    c.checkpoint()?;
+                }
                 Err(native_error("unexpected Blood interruption"))
             }
             // SAFETY: read thread-local trap state on the calling thread.
@@ -201,7 +223,7 @@ impl Input {
         }
     }
 
-    fn run(&self, blood: bool, control: &Control, report: Option<Instant>) -> Result<Walk> {
+    fn run(&self, blood: bool, control: Option<&Control>, report: Option<Instant>) -> Result<Walk> {
         let n = self.offsets.len() - 1;
         let mut out = Output {
             via: vec![0; n],
@@ -224,12 +246,12 @@ impl Input {
             .iter()
             .map(|&i| i as usize)
             .collect();
-        let via = out
-            .via
+        let via = out.queue[..out.counts[0] as usize]
             .iter()
-            .enumerate()
-            .filter(|&(_, &id)| id != 0)
-            .map(|(i, &id)| (self.node(i), id.checked_sub(2).map(|v| v as usize)))
+            .map(|&i| {
+                let id = out.via[i as usize];
+                (self.node(i as usize), id.checked_sub(2).map(|v| v as usize))
+            })
             .collect();
         if let Some(origin) = report {
             let bytes = 4
@@ -274,6 +296,7 @@ fn cases(graph: &Graph<'_>) -> Result<()> {
             direction,
             edges: Vec::new(),
             adjacent: Default::default(),
+            compact: None,
         };
         for (source, target) in [(a, d), (a, c), (b, c), (c, d), (d, a), (c, c)] {
             g.insert(Edge {
@@ -292,19 +315,19 @@ fn cases(graph: &Graph<'_>) -> Result<()> {
             (vec![a], Follow::Everything, 0, 0, None),
             (vec![], Follow::Everything, 4, 4, None),
         ] {
-            let input = Input::prepare(&g, &seeds, follow, depth, budget, stop, &control)?;
+            let input = Input::prepare(&mut g, &seeds, follow, depth, budget, stop, &control)?;
             let expected = g.native(seeds, follow, depth, budget, stop, &control)?;
             for blood in [false, true] {
-                verify(&expected, &input.run(blood, &control, None)?)?;
+                verify(&expected, &input.run(blood, Some(&control), None)?)?;
             }
         }
-        let input = Input::prepare(&g, &[a], Follow::Everything, 4, 4, None, &control)?;
+        let input = Input::prepare(&mut g, &[a], Follow::Everything, 4, 4, None, &control)?;
         let cancelled = Control::new();
         cancelled.cancel();
         for result in [
             g.native([a], Follow::Everything, 4, 4, None, &cancelled),
-            input.run(false, &cancelled, None),
-            input.run(true, &cancelled, None),
+            input.run(false, Some(&cancelled), None),
+            input.run(true, Some(&cancelled), None),
         ] {
             if !matches!(result, Err(e) if e.status == napi::Status::Cancelled) {
                 return Err(native_error("expected cancellation"));
@@ -335,43 +358,59 @@ pub(super) fn compare(
         );
         return Ok(walk);
     }
+    let reused = graph
+        .compact
+        .as_ref()
+        .is_some_and(|(policy, _)| *policy == follow);
     let mut input = Input::prepare(graph, &seeds, follow, depth, budget, stop, control)?;
     let prep = start.elapsed();
-    if mode == "verify" || mode == "cases" {
+    let walk = if mode == "verify" || mode == "cases" {
         let expected = graph.native(seeds, follow, depth, budget, stop, control)?;
-        verify(&expected, &input.run(false, control, None)?)?;
-        verify(&expected, &input.run(true, control, None)?)?;
+        for checks in [Some(control), None] {
+            for blood in [false, true] {
+                verify(&expected, &input.run(blood, checks, None)?)?;
+            }
+        }
         if mode == "cases" {
             if graph.index.sealed.snapshot().files.len() < 4 {
                 return Err(native_error("need four indexed files"));
             }
             cases(graph)?;
         }
-        // Estimate the fixed wrapper cost without callbacks or graph work.
         input.seeds.clear();
         input.depth = 0;
+        input.stop = u32::MAX;
         let mut empty = Output {
-            via: vec![],
-            queue: vec![],
-            edges: vec![],
+            via: vec![0; input.offsets.len() - 1],
+            queue: vec![0; input.offsets.len() - 1],
+            edges: vec![0; input.rows.len() / 3],
             counts: [0; 2],
         };
-        input.stop = u32::MAX;
         let before = Instant::now();
-        input.blood(&mut empty, control)?;
-        let boundary = before.elapsed();
+        input.blood(&mut empty, None)?;
         println!(
             "verified empty_ns={} nodes={} edges={}",
-            boundary.as_nanos(),
+            before.elapsed().as_nanos(),
             expected.visited.len(),
             expected.edges.len()
         );
-        return Ok(expected);
-    }
-    if !matches!(mode.as_str(), "rust" | "blood") {
-        return Err(native_error("unknown probe mode"));
-    }
-    let walk = input.run(mode == "blood", control, Some(start))?;
-    println!("prepared ns={}", prep.as_nanos());
+        expected
+    } else {
+        let checks = match mode.as_str() {
+            "rust" | "blood" => Some(control),
+            "rust-only" | "blood-only" => None,
+            _ => return Err(native_error("unknown probe mode")),
+        };
+        let walk = input.run(mode.starts_with("blood"), checks, Some(start))?;
+        println!("prepared ns={} reused={reused}", prep.as_nanos());
+        walk
+    };
+    graph.compact = Some((
+        follow,
+        Layout {
+            offsets: input.offsets,
+            rows: input.rows,
+        },
+    ));
     Ok(walk)
 }

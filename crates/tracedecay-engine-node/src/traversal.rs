@@ -91,6 +91,8 @@ pub(crate) struct Graph<'a> {
     direction: Direction,
     edges: Vec<Edge<'a>>,
     adjacent: HashMap<Node, Vec<usize>>,
+    #[cfg(blood_probe)]
+    compact: Option<(Follow, probe::Layout)>,
 }
 
 pub(crate) struct Walk {
@@ -124,6 +126,8 @@ impl<'a> Graph<'a> {
             direction,
             edges: Vec::new(),
             adjacent: HashMap::new(),
+            #[cfg(blood_probe)]
+            compact: None,
         };
         let near = near.map(|id| &index.sealed.symbols().symbols[id].occurrence);
         for row in index.sealed.edges() {
@@ -152,6 +156,10 @@ impl<'a> Graph<'a> {
     }
 
     pub(crate) fn insert(&mut self, edge: Edge<'a>) -> usize {
+        #[cfg(blood_probe)]
+        {
+            self.compact = None;
+        }
         let id = self.edges.len();
         let near = match self.direction {
             Direction::Incoming => edge.target,

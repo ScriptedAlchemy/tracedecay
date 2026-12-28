@@ -1,0 +1,29 @@
+namespace walk
+
+// Cycle with one forward and one back edge per node. Keep the start
+// opaque and consume the predecessor so the traversal cannot fold away.
+pub fn bench_cycle(mut b: std.perf.Bencher) -> u64 {
+    let offsets = [0u32; 65]
+    let rows = [0u32; 384]
+    for i in 0..64 {
+        offsets[i + 1] = 2 * (i.to_u32() + 1)
+        for j in 0..2 {
+            let edge = 2 * i + j
+            rows[3 * edge] = ((i + 1 + 62 * j) % 64).to_u32()
+            rows[3 * edge + 1] = edge.to_u32() + 2
+            rows[3 * edge + 2] = 1
+        }
+    }
+    let acc: u64 = 0
+    while b.step() {
+        let via = [0u32; 64]
+        let queue = [0u32; 64]
+        let edges = [0u32; 128]
+        let counts = [0u64; 2]
+        let seed = 0u32.black_box()
+        let _ = bfs(offsets, rows, [seed], mut via, mut queue, mut edges,
+                    mut counts, 64, 64, 64, { _ => false })
+        acc += via[32].to_u64() + counts[1]
+    }
+    acc
+}

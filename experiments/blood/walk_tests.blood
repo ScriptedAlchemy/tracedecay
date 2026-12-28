@@ -1,0 +1,99 @@
+namespace walk
+
+// Nine edge bits (including self-loops) and three seed bits. Adding one
+// bit at a time gives verify a path to every graph and seed subset.
+@derive(Copy)
+priv struct Graphs {}
+
+impl verify.Model<u64, u64> for Graphs {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        for i in 0..12 {
+            let bit = 1u64 << i
+            if state & bit == 0 { out.push(bit) }
+        }
+    }
+    fn step(_m: Self, state: u64, bit: u64) -> Option<u64> { .Some(state | bit) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !correct(state) {
+            broken.push(verify.FailureId.invariant("route", .Custom("non-shortest or missing route")))
+        }
+    }
+}
+
+priv fn present(state: u64, bit: u64) -> bool { (state & (1u64 << bit)) != 0 }
+
+// An independent oracle. A shortest simple path on three nodes has at
+// most two edges. Enumerate paths by length, then seed and neighbor order.
+priv fn predecessor(state: u64, target: u64, depth: u64) -> u32 {
+    if present(state, 9 + target) { return 1 }
+    if depth == 0 { return 0 }
+    for seed in 0..3 {
+        let edge = seed * 3 + target
+        if present(state, 9 + seed) && present(state, edge) { return edge.to_u32() + 2 }
+    }
+    if depth == 1 { return 0 }
+    for seed in 0..3 {
+        if !present(state, 9 + seed) { continue }
+        for mid in 0..3 {
+            let edge = mid * 3 + target
+            if present(state, seed * 3 + mid) && present(state, edge) { return edge.to_u32() + 2 }
+        }
+    }
+    0
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn correct(state: u64) -> bool {
+    let rows = [0u32; 27]
+    for i in 0..9 {
+        rows[3 * i] = (i % 3).to_u32()
+        rows[3 * i + 1] = i.to_u32() + 2
+        rows[3 * i + 2] = if present(state, i) { 1 } else { 0 }
+    }
+    let seeds = [0u32; 3]
+    let n: u64 = 0
+    for i in 0..3 {
+        if present(state, 9 + i) { seeds[n] = i.to_u32(); n += 1 }
+    }
+    for depth in 0..4 {
+        let via = [0u32; 3]
+        let queue = [0u32; 3]
+        let edges = [0u32; 9]
+        let counts = [0u64; 2]
+        let result = bfs([0, 3, 6, 9], rows, seeds[0..n], mut via, mut queue,
+                         mut edges, mut counts, depth, 3, 3, { _ => false })
+        if result != .Complete { return false }
+        let expected: u64 = 0
+        for i in 0..3 {
+            if via[i] != predecessor(state, i, depth) { return false }
+            if via[i] != 0 { expected += 1 }
+        }
+        if counts[0] != expected { return false }
+    }
+    true
+}
+
+test "every three-node admission mask and seed set has shortest first predecessors" {
+    let spec = verify.spec<Graphs, u64, u64>(Graphs {})
+    let space = spec.explore(.{})
+    assert space.is_exhausted()
+    assert space.states_len() == 4096
+}
+
+priv layer Control.Interrupt: Control {
+    fn cancelled(step: u64, _callback: u64, context: u64) -> bool { step == context }
+}
+
+test "cancellation after discovery stops before the next edge" {
+    provide { Control.Interrupt } {
+        let via = [0u32; 3]
+        let queue = [0u32; 3]
+        let edges = [0u32; 2]
+        let counts = [0u64; 2]
+        let result = controlled([0, 2, 2, 2], [1, 2, 1, 2, 3, 1], [0],
+            mut via, mut queue, mut edges, mut counts, 2, 3, 3, 0, 2)
+        assert result == .Cancelled
+        assert counts[0] == 2 && counts[1] == 1 && via[2] == 0
+    }
+}

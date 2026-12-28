@@ -1,11 +1,42 @@
-# Blood traversal experiment
+# Checking shortest routes with Blood
 
-This manual macOS arm64 target runs the production Node selector on the top-level
-Rust files in the engine addon. Rust extracts and seals the generation, selects
-evidence, orders adjacency and renders results. Only BFS crosses the C ABI.
-The ordinary addon has no Blood dependency. To remove the experiment, delete
-this directory and the traversal probe module, then inline Graph::native back
-into Graph::walk and remove the conditional module declaration.
+TraceDecay reports a route from the first predecessor of each discovered
+node. A later edge must never overwrite it, even in a cycle or when two
+seeds reach the same declaration. This manual macOS arm64 experiment uses
+Blood to check that rule and compares the same kernel with Rust through
+the Node addon. Rust still owns extraction, sealing, evidence, adjacency
+order and rendering. The default addon has no Blood dependency.
+
+## What was verified
+
+[The model](walk_tests.blood) uses Blood's [verify package](https://github.com/anomalyco/blood/tree/v0.0.25/pkg/verify).
+One transition admits an edge or adds a seed. Exploration starts with no
+edges or seeds. It must exhaust all 512 directed edge masks (including
+self-loops) crossed with all eight seed sets on three nodes.
+
+For each state and depth 0 through 3 the test runs the actual [BFS](lib.blood)
+with capacity for all nodes and no stop. Its independent oracle enumerates
+paths of length zero, one and two. No shortest simple path in this space can
+be longer. It checks every encoded predecessor, seed, unreachable node and
+the discovery count. The vertices, seeds and neighbors have ascending order.
+All 4,096 states passed, covering 16,384 walks. This finite result leaves
+larger graphs, arbitrary permutations, parallel edges, budgets, early stops
+and the C boundary outside the proof.
+
+A separate Control layer cancels after the first discovery and checks the
+partial output before the second edge. The live layer uses Blood's
+`@indirect` operation to call Rust synchronously at each node and edge.
+The export wires it under `std.Unsafe`. Both layers use the same controlled
+walk. The C shim is gone. The model uses the underlying pure kernel.
+
+Blood's slice contracts caught an invalid caller during development. The
+empty-call measurement used full adjacency with zero-length scratch arrays.
+It now passes matching scratch capacity and no seeds. The model helper has
+zero heap-allocation and buffer-copy budgets. The compiler's proof report
+classified 24 sites as proved and 12 as runtime checked in the analyzed
+code. It skipped one non-closed function and lacked a checked body for
+five of eight definitions. These counts concern individual operations,
+independently of the shortest-route property.
 
 ## Run once
 
@@ -32,80 +63,61 @@ bazel run --define=BLOOD_BIN="$tools/blood" \
 
 The runner preloads the dylib only in the child Node process. The instrumented
 addon requires those symbols and must never be packaged. The generated walk.h
-in the Bazel output describes the ABI. The u64 callback and context require a
-64-bit host. The C trampoline calls Rust synchronously for the same per-node
-and per-edge cancellation and deadline checks as the production walk.
+in the Bazel output describes the ABI.
 
-## Method
+The build fetches the locked test dependency into a disposable home, runs
+Blood check, lint, native release tests, a 64-node cycle microbenchmark and
+`profile --prove`, then builds the library. The dependency fetch needs network access.
+The separate Blood microbenchmark ran at its default level 3 without
+Node or host checks. It reported a median of 297 ns per cycle traversal and
+2.1 MiB peak RSS for the benchmark process.
 
-One differential pass per query compares ordered visited nodes, all followed
-edge IDs, first predecessors and truncation against native Rust. Each mode then
-runs once through Node and must return a deeply equal response. A small directed
-graph over four real file ordinals exercises duplicate and empty seeds, cycles,
-self-loops, competing paths, filtered membership edges, zero and bounded depth,
-budget exhaustion, stop at seed and discovery, and pre-cancelled controls in
-both directions. This does not test a concurrent cancellation race.
+## Application comparison
 
-CSR offsets index triples of destination, encoded edge ID and admission bit.
-Rust materializes all rows in source order for each walk. Both compact kernels
-use the same zeroed output buffers. Native Rust sorts only expanded rows and
-builds the final Walk directly. The compact totals include preparation, buffer
-allocation, kernel and reconstruction of Walk. Node times also include graph
-collection, scheduling, result rendering and diagnostic output. Indexing is
-outside these times. An empty Blood call estimates fixed ABI cost including
-timer noise. It excludes callbacks, which remain in the timed Blood kernel.
+The runner indexed 47 Rust files from the engine addon and code-index crate.
+The engine reported partial static coverage with 1,435 edge abstentions.
+Seven queries covered callees in both crates, callers, impact, references,
+multi-source file impact and affected declarations. The first pass compared
+26 walks with native Rust, including ordered nodes, all followed edge IDs,
+first predecessors and truncation. Separate directed cases exercised duplicate
+and empty seeds, cycles, both directions, filtering, limits, stop at seed and
+at discovery, and a pre-cancelled host. All timed Node responses also matched.
 
-## Observed on macOS arm64
+Each query used all six orders of the three integrated implementations after
+the differential pass. Two additional measurements alternated compact Rust
+and Blood without host checkpoints to separate graph work from clock reads
+and callbacks. These still include the Blood export boundary. The table gives
+the median of six block totals, each summing one observation per query.
+Both kernels used optimization level 2 and overflow checks. Times are in ms.
 
-A single bounded run used Bazel fastbuild (addon opt-level 2 with checks)
-and Blood release. All 11 supplied files indexed. The engine reported partial
-static evidence with 400 edge abstentions. All 25 walks and six Node responses
-matched. The file query started from 38 declarations. The affected-file query
-alone made 20 walks, mostly visiting just the seed.
+| Implementation | Preparation | Kernel with checks | Complete walk | Node query total |
+|---|---:|---:|---:|---:|
+| Current Rust | included | included | 0.095 | 35.48 |
+| Compact Rust | 3.959 | 0.017 | 4.018 | 39.67 |
+| Blood | 3.880 | 0.040 | 3.959 | 40.23 |
 
-| Query | Current Rust ms | Compact Rust ms | Blood ms |
-|---|---:|---:|---:|
-| Callees of project_query | 1.852 | 1.086 | 1.276 |
-| Callers of native_error | 1.508 | 1.692 | 1.454 |
-| Impact of owned_string | 2.263 | 2.470 | 2.637 |
-| References to invalid_input | 2.778 | 2.836 | 2.893 |
-| File impact of capture.rs | 0.592 | 0.540 | 0.491 |
-| Affected by capture.rs | 1.341 | 3.088 | 3.226 |
-| **Total** | **10.335** | **11.712** | **11.976** |
+The compact layout stores destination, encoded predecessor and admission
+bit for each edge. Both variants sort all adjacency once per graph and
+policy. Insertion invalidates it. The affected-file query reused the layout
+19 times across 20 walks. Native Rust sorts only the rows it visits.
+Compact totals include buffer allocation and reconstruction of the Rust
+walk. Node timings include collection, scheduling, rendering and measurement
+output. They exclude initial indexing. Columns are independent medians.
 
-| Sum over 25 walks, µs | Current Rust | Compact Rust | Blood |
-|---|---:|---:|---:|
-| Prepare compact input | — | 2219.6 | 2276.7 |
-| Compact kernel | — | 16.0 | 35.1 |
-| Complete walk | 101.2 | 2290.9 | 2366.3 |
+Without host checkpoints the compact kernel totals were 7.29 µs in Rust and
+30.50 µs in Blood. Empty exports summed to 2.21 µs in the differential pass.
+Timing resolution and the different sampling windows make that an estimate
+of fixed call cost only. The experiment cannot establish under 5% FFI overhead.
+Both compact layouts added 79,668 to 144,516 bytes of logical buffers per
+walk, including reused rows. This excludes sort temporaries and allocator
+overhead. No 25% peak memory saving or 1.5× complete walk speedup was shown.
 
-## What this run can support
+**Keep the production Rust walk.** This sample favors lazy adjacency. The
+useful Blood result was an executable specification and a reproducible
+cancellation test. Those exposed more behavior than the first translation
+did, but writing the host integration and model took extra work. This
+experiment cannot establish a general language productivity ranking.
 
-**Keep the current Rust walk.** Walking took 0.10 ms of the 10.3 ms spent on
-these queries, about 1%. Even a free walk would barely change query time.
-
-Parity is the other firm result. All 25 walks and six responses matched.
-
-**This run does not compare the speed of the two languages.** The kernel times
-are 16.0 µs for compact Rust and 35.1 µs for Blood, but:
-
-- The Blood kernel calls back into Rust through `poll.c` before every node and
-  edge. Compact Rust runs the same check without crossing the C ABI. Both
-  checks read the clock, so neither time isolates graph work.
-- `poll.c` is unnecessary. Blood can call a function pointer directly through
-  an `@indirect` service operation.
-- Each mode ran once, in a fixed order, without warmup. Blood's benchmark tool
-  needs at least six interleaved pairs before it names a winner.
-- The kernel was never run through `blood check`, `lint`, `test`, `bench` or
-  `profile`, and has no tests in Blood.
-
-The complete compact walks are also pessimistic. Each one rebuilt adjacency for
-the whole graph, including 20 times on one graph for the affected-file query.
-The run did not measure adjacency reused across walks. Eleven source files are
-too few to represent a typical project.
-
-| Exploratory goal | Result |
-|---|---|
-| Traversal 1.5× faster | Not shown. The complete compact walks were slower, and the kernel times are not comparable. |
-| Memory 25% lower | Not shown. Compact arrays added 18,020–35,268 bytes per walk. Peak RSS was not measured. |
-| FFI overhead below 5% | Not shown. Empty calls came to 6.7% of Blood kernel time, including timer noise and excluding callbacks. |
+To remove the experiment, delete this directory and the traversal probe,
+remove the conditional layout and invalidation in traversal.rs, and inline
+Graph::native back into Graph::walk.

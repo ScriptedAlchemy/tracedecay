@@ -1,8 +1,8 @@
 Package {
     name: "walk"
     version: "0.1.0"
+    test_deps: [Dep { name: "verify", source: .Blood }]
     ffi: Ffi {
-        symbols: ["td_walk", "td_poll"]
-        common: Link { c_sources: ["poll.c"] }
+        symbols: ["td_walk", "@indirect"]
     }
 }
