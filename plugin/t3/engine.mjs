@@ -1693,7 +1693,11 @@ function serve() {
   const dispatch = Effect.fn('TraceDecay.workerFrame')(function* ({ frame, cancelled }) {
     if (!worker) {
       if (frame.format !== 1 || !frame.project?.projectId) return yield* Effect.fail(new Error('Expected a worker envelope'));
-      worker = yield* acquireReader(Effect.try(() => createWorker(frame.project, loadStagedEngine(), frame.cache, workerReads)));
+      worker = yield* acquireReader(Effect.try(() => {
+        const api = loadStagedEngine();
+        verifyEngineAddon(api, { hosted: true });
+        return createWorker(frame.project, api, frame.cache, workerReads);
+      }));
       project = frame.project;
       return;
     }

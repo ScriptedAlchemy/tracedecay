@@ -114,7 +114,7 @@ async function stageEngine() {
     await execute(process.execPath, ["--input-type=module", "-e", `
 import { createRequire } from "node:module";
 import { verifyEngineAddon } from ${JSON.stringify(new URL("./src/core/verifyEngineAddon.mjs", import.meta.url).href)};
-verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]));
+verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]), { hosted: true });
 `, staged], { timeout: 30_000 });
   } finally {
     await rm(temporary, { recursive: true, force: true });

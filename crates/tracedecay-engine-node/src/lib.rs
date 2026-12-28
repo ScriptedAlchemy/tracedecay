@@ -232,6 +232,10 @@ impl Lifecycle {
     }
 }
 
+// A hosted worker must reject an addon that still opens its own checkout files.
+#[napi]
+pub const CHECKOUT_SOURCE_INPUTS: bool = true;
+
 #[napi]
 pub struct CodeEngine {
     lifecycle: Mutex<Lifecycle>,
