@@ -7,20 +7,18 @@ extern service Graph {
     @indirect priv fn visit(callback: u64, context: u64, node: u64, via: u64) -> u32;
 }
 
-// Count rows, then scatter backwards to preserve the order of their incoming
-// evidence. The scatter turns cumulative ends into row starts.
-priv fn construct(keys: [u64], order: [u64], base: u64, mut offsets: [u64], mut ids: [u64],
+// Each key's position is its evidence ID. Scatter backwards to preserve
+// insertion order while turning cumulative ends into row starts.
+priv fn construct(keys: [u64], base: u64, mut offsets: [u64], mut ids: [u64],
                   check: () -> u32) -> u32 {
-    if offsets.len() == 0 || keys.len() != order.len() || order.len() != ids.len() { return 0 }
+    if offsets.len() == 0 || keys.len() != ids.len() { return 0 }
     for i in 0..offsets.len() {
         if i % 1024 == 0 && check() == 0 { return 0 }
         offsets[i] = 0
     }
-    for i in 0..order.len() {
+    for i in 0..keys.len() {
         if i % 1024 == 0 && check() == 0 { return 0 }
-        let id = order[i]
-        if id >= keys.len() { return 0 }
-        let key = keys[id]
+        let key = keys[i]
         if key < base || key - base >= offsets.len() - 1 { return 0 }
         offsets[key - base + 1] += 1
     }
@@ -28,13 +26,13 @@ priv fn construct(keys: [u64], order: [u64], base: u64, mut offsets: [u64], mut 
         if row % 1024 == 0 && check() == 0 { return 0 }
         offsets[row] += offsets[row - 1]
     }
-    let i = order.len()
+    let i = keys.len()
     while i > 0 {
         i -= 1
         if i % 1024 == 0 && check() == 0 { return 0 }
-        let end = keys[order[i]] - base + 1
+        let end = keys[i] - base + 1
         offsets[end] -= 1
-        ids[offsets[end]] = order[i]
+        ids[offsets[end]] = i
     }
     for row in 1..offsets.len() {
         if row % 1024 == 0 && check() == 0 { return 0 }
@@ -45,11 +43,11 @@ priv fn construct(keys: [u64], order: [u64], base: u64, mut offsets: [u64], mut 
 }
 
 @export("td_graph_construct")
-pub fn graph_construct(keys: [u64], order: [u64], base: u64, mut offsets: [u64], mut ids: [u64],
+pub fn graph_construct(keys: [u64], base: u64, mut offsets: [u64], mut ids: [u64],
                        context: u64, check: u64) -> u32 {
     provide { std.Unsafe } {
         provide { Graph } {
-            construct(keys, order, base, mut offsets, mut ids, { => Graph.check(check, context) })
+            construct(keys, base, mut offsets, mut ids, { => Graph.check(check, context) })
         }
     }
 }

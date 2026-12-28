@@ -51,18 +51,16 @@ priv fn correct(state: u64) -> bool {
     let keys = Vec.new<u64>()
     let targets = Vec.new<u64>()
     let evidence = Vec.new<u64>()
-    let order = Vec.new<u64>()
     for id in 0..9 {
         if present(state, id) {
-            order.push(keys.len())
             keys.push(id / 3)
             targets.push(id % 3)
             evidence.push(id)
         }
     }
     let offsets = [0u64; 4]
-    let ids = Vec.filled(order.len(), 0u64)
-    let constructed = construct(keys, order, 0, mut offsets, mut ids, { => 1 })
+    let ids = Vec.filled(keys.len(), 0u64)
+    let constructed = construct(keys, 0, mut offsets, mut ids, { => 1 })
     if constructed != 1 { return false }
     for depth in 0..4 {
         let seen = Map.new<u64, u64>()
@@ -92,14 +90,14 @@ test "all three-node graphs and seed subsets preserve shortest first predecessor
     assert space.states_len() == 4096
 }
 
-test "construction preserves evidence order across rows and appended edges" {
+test "construction preserves evidence order within interleaved rows" {
     let offsets = [0u64; 5]
     let ids = [0u64; 4]
-    let status = construct([42, 40, 42, 42], [2, 1, 0, 3], 40, mut offsets, mut ids, { => 1 })
+    let status = construct([42, 40, 42, 42], 40, mut offsets, mut ids, { => 1 })
     assert status == 1
     assert offsets[0] == 0 && offsets[1] == 1 && offsets[2] == 1
     assert offsets[3] == 4 && offsets[4] == 4
-    assert ids[0] == 1 && ids[1] == 2 && ids[2] == 0 && ids[3] == 3
+    assert ids[0] == 1 && ids[1] == 0 && ids[2] == 2 && ids[3] == 3
 }
 
 test "discovery skips excluded evidence, stops at a target, and enforces the budget" {
@@ -126,4 +124,18 @@ test "an interrupted row cannot report a completed traversal" {
     let seen = Map.new<u64, u64>()
     assert traverse([0], 1, 3, 2, 0, [0, 1], { _, _ => 1 },
         { _, mut _edge => 0 }, { => 1 }, mut seen) == 0
+}
+
+test "construction refuses invalid rows, mismatched storage and cancellation during scatter" {
+    let offsets = [0u64; 3]
+    let ids = [0u64; 2]
+    assert construct([4, 5], 5, mut offsets, mut ids, { => 1 }) == 0
+    assert construct([5, 7], 5, mut offsets, mut ids, { => 1 }) == 0
+    assert construct([5], 5, mut offsets, mut ids, { => 1 }) == 0
+    let checks: u32 = 0
+    assert construct([5, 6], 5, mut offsets, mut ids, { =>
+        checks += 1
+        if checks == 3 { 0 } else { 1 }
+    }) == 0
+    assert checks == 3
 }

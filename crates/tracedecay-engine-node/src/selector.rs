@@ -1054,7 +1054,7 @@ impl<'a> Render<'a> {
     // A top-level declaration has no containing symbol. Its file is the place
     // that holds it.
     fn membership(&mut self, graph: &mut Graph<'a>, id: usize) -> Result<()> {
-        let contained = graph.at(Node::Symbol(id)).any(|&edge| {
+        let contained = graph.at(Node::Symbol(id)).any(|edge| {
             matches!(graph.edge(edge).evidence, Evidence::Relation(row)
                 if row.kind == RelationEdgeKindV1::Contains)
         });
@@ -1096,7 +1096,7 @@ impl<'a> Render<'a> {
         };
         if direct {
             let mut callers = HashSet::new();
-            for &edge in graph.at(seed) {
+            for edge in graph.at(seed) {
                 let Edge {
                     source, evidence, ..
                 } = graph.edge(edge);
@@ -1159,7 +1159,7 @@ impl<'a> Render<'a> {
         }
         // Keep import context separate from the direct caller and test lists.
         for id in selected {
-            for &edge in graph.at(Node::Symbol(id)) {
+            for edge in graph.at(Node::Symbol(id)) {
                 if matches!(graph.edge(edge).evidence, Evidence::Import { .. }) {
                     self.connect(&graph, edge)?;
                 }

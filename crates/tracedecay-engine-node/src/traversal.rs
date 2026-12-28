@@ -5,7 +5,6 @@
 //! is visited.
 
 use std::collections::HashMap;
-use std::slice::Iter;
 
 use napi::Result;
 use tracedecay_domain::{CanonicalRelationEdgeV1, EdgeAuthorityV1, RelationEdgeKindV1, SourceSpan};
@@ -21,8 +20,6 @@ unsafe extern "C" {
     fn td_graph_construct(
         keys: *const u64,
         keys_len: usize,
-        order: *const usize,
-        order_len: usize,
         base: u64,
         offsets: *mut usize,
         offsets_len: usize,
@@ -146,25 +143,6 @@ pub(crate) struct Graph<'a> {
     ids: Vec<usize>,
 }
 
-pub(crate) struct Adjacent<'g, 'a> {
-    row: Iter<'g, usize>,
-    pending: Iter<'g, usize>,
-    edges: &'g [Edge<'a>],
-    direction: Direction,
-    near: Node,
-}
-
-impl<'g> Iterator for Adjacent<'g, '_> {
-    type Item = &'g usize;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.row.next().or_else(|| {
-            self.pending
-                .find(|&&id| self.direction.near(self.edges[id]) == self.near)
-        })
-    }
-}
-
 impl Direction {
     fn near(self, edge: Edge<'_>) -> Node {
         match self {
@@ -244,7 +222,6 @@ impl<'a> Graph<'a> {
 
     pub(crate) fn insert(&mut self, edge: Edge<'a>) -> usize {
         let id = self.edges.len();
-        self.ids.push(id);
         self.edges.push(edge);
         id
     }
@@ -253,25 +230,20 @@ impl<'a> Graph<'a> {
         self.edges[id]
     }
 
-    pub(crate) fn at(&self, node: Node) -> Adjacent<'_, 'a> {
-        let indexed = self.offsets[self.offsets.len() - 1];
+    pub(crate) fn at(&self, node: Node) -> impl Iterator<Item = usize> + '_ {
         let row = match node.key().checked_sub(self.base).map(|row| row as usize) {
             Some(row) if row < self.offsets.len() - 1 => {
                 &self.ids[self.offsets[row]..self.offsets[row + 1]]
             }
             _ => &[],
         };
-        Adjacent {
-            row: row.iter(),
-            pending: self.ids[indexed..].iter(),
-            edges: &self.edges,
-            direction: self.direction,
-            near: node,
-        }
+        let pending = (self.ids.len()..self.edges.len())
+            .filter(move |&id| self.direction.near(self.edges[id]) == node);
+        row.iter().copied().chain(pending)
     }
 
     fn construct(&mut self, control: &Control) -> Result<()> {
-        if self.offsets[self.offsets.len() - 1] == self.ids.len() {
+        if self.edges.len() == self.ids.len() {
             return Ok(());
         }
         let mut keys = Vec::with_capacity(self.edges.len());
@@ -287,19 +259,17 @@ impl<'a> Graph<'a> {
             }
         }
         let mut offsets = vec![0; (max_key - min_key) as usize + 2];
-        let mut ids = vec![0; self.ids.len()];
+        let mut ids = vec![0; self.edges.len()];
         let mut checkpoint = Checkpoint {
             control,
             error: None,
         };
-        // SAFETY: Both inputs and outputs are disjoint, and the synchronous
+        // SAFETY: The input and both outputs are disjoint, and the synchronous
         // check callback only borrows the checkpoint.
         let status = blood::checked(unsafe {
             td_graph_construct(
                 keys.as_ptr(),
                 keys.len(),
-                self.ids.as_ptr(),
-                self.ids.len(),
                 min_key,
                 offsets.as_mut_ptr(),
                 offsets.len(),

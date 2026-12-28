@@ -602,7 +602,7 @@ impl Generation {
         )?;
         let mut callers = BTreeSet::new();
         for &target in &targets {
-            for &edge in calls.at(target) {
+            for edge in calls.at(target) {
                 keep(&mut callers, related(calls.edge(edge).source)?);
             }
         }
