@@ -247,20 +247,13 @@ const checkCitations = Effect.fn('TraceDecay.checkCitations')(function* (citatio
 });
 
 export const memorySearch = implementFeatureOperation(searchMemory, Effect.fn('TraceDecay.memorySearch')(
-  function* ({ query, id, superseded = false, offset = 0, limit = 8, knownRevision }) {
+  function* ({ query, id, superseded = false, offset = 0, limit = 8 }) {
     const { scope } = yield* FeatureInvocation;
     const service = yield* FeatureServiceInvocation;
     const evidence = yield* FeatureEvidence;
     const before = yield* evidence.readWorkspace;
     if (service.scope.type !== 'thread' || !sameScope(scope, service.scope) || !activeWorkspace(before, scope))
       return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
-
-    // An open panel asks every few seconds. One keyed read says whether there is anything new to load.
-    if (knownRevision !== undefined) {
-      const { revision, recall } = yield* readSettings();
-      if (revision === knownRevision) return { unchanged: true as const, memoryRevision: revision, recall,
-        unreadable: 0, coverage: 'partial' as const, next: null, items: [] };
-    }
 
     const memory = yield* loadFacts();
     const decided = yield* scan(undefined, undefined, true);
@@ -293,6 +286,7 @@ export const memorySearch = implementFeatureOperation(searchMemory, Effect.fn('T
         memoryRevision: memory.revision, recall: memory.recall, unreadable: memory.unreadable + decided.unreadable,
         coverage: decided.complete && !memory.unreadable && !decided.unreadable ? 'complete' as const : 'partial' as const,
         next: end < matches.length ? end : null, items,
+        decisionRevision: decided.revision,
       };
     };
     while (items.length > 1 && bytes(answer()) > PLUGIN_OPERATION_MAX_BYTES) items.pop();

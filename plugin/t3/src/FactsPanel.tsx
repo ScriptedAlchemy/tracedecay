@@ -3,8 +3,9 @@ import type { FeatureDomainCommandDefinition } from '@t3tools/plugin-api/feature
 import type { WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import {
-  editFact, FactKind, type FactRefusal, factsDomain, forgetFact, recalledCommand, saveFact, searchMemory, setRecall, type MemoryItem,
+  editFact, FactKind, type FactRefusal, factsCollection, factsDomain, forgetFact, recalledCommand, saveFact, searchMemory, setRecall, type MemoryItem,
 } from './facts/definition.ts';
+import { decisions } from './impact.ts';
 import { identity } from './schema.ts';
 import './ImpactPanel.css';
 
@@ -13,12 +14,17 @@ type Answer = typeof searchMemory.output.Type;
 type Item = typeof MemoryItem.Type;
 type Fact = Extract<Item, { type: 'fact' }>;
 type Citation = Fact['citations'][number];
-type Draft = { fact?: Fact; kind: Fact['kind']; statement: string; tags: string };
+type Draft = { kind: Fact['kind']; statement: string; tags: string } & (
+  { fact: Fact; memoryRevision: number } | { fact?: undefined; memoryRevision?: undefined }
+);
 type Outcome = { ok: boolean; uncertain?: boolean; code?: string; pluginError?: typeof FactRefusal.Type };
 type Change = { id: string; done: string; send: (id: string) => Promise<Outcome> };
 
 const blank: Draft = { kind: 'decision', statement: '', tags: '' };
-const checkInterval = 5000;
+const watches = [
+  [factsCollection.localId, 'memoryRevision'],
+  [decisions.localId, 'decisionRevision'],
+] as const;
 const gone = 'This fact was forgotten or superseded elsewhere, so it is closed here. Nothing was saved.';
 const uncertain = 'T3 did not confirm this change. Retry the same change to find out.';
 const states: Record<Citation['state'], string> = {
@@ -37,65 +43,92 @@ function Details({ scope }: { scope: Scope }) {
   const [pending, setPending] = useState<Change>();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  const [failedClient, setFailedClient] = useState<typeof client>();
+  const watching = useRef<AbortSignal | undefined>(undefined);
   const reading = useRef<AbortController | null>(null);
+  const opening = useRef<AbortController | null>(null);
   const shown = useRef({ query: '', offset: 0 });
+  const latest = useRef<Answer | undefined>(undefined);
   const writable = client.commandAvailability(identity, factsDomain.localId, saveFact, scope).available;
   const locked = busy || !!pending;
 
-  const read = useCallback(async (input: typeof searchMemory.input.Type, quiet = false) => {
+  const read = useCallback(async (input: typeof searchMemory.input.Type, signal: AbortSignal) => {
+    const result = await client.invoke(identity, searchMemory, input,
+      { scope: { environmentId, projectId, threadId }, signal, deadlineMs: 20000 }).catch(() => undefined);
+    return !signal.aborted && result?.ok ? result.value : undefined;
+  }, [client, environmentId, projectId, threadId]);
+
+  const search = useCallback(async (text: string, offset: number, editing: Draft, quiet = false) => {
     reading.current?.abort();
     const controller = new AbortController();
     reading.current = controller;
-    const result = await client.invoke(identity, searchMemory, input,
-      { scope: { environmentId, projectId, threadId }, signal: controller.signal, deadlineMs: 20000 }).catch(() => undefined);
-    if (controller.signal.aborted) return undefined;
-    reading.current = null;
-    if (!result?.ok && !quiet) setNotice('Project memory is unavailable. Search again.');
-    return result?.ok ? result.value : undefined;
-  }, [client, environmentId, projectId, threadId]);
-  const search = useCallback(async (text: string, offset = 0, quiet = false) => {
-    const next = await read({ ...(text.trim() && { query: text.trim() }), ...(offset && { offset }) }, quiet);
-    if (!next) return;
     shown.current = { query: text, offset };
+    const { signal } = controller;
+    const next = await read({ ...(text.trim() && { query: text.trim() }), ...(offset && { offset }) }, signal);
+    if (signal.aborted) return;
+    if (!next) {
+      if (!quiet) setNotice('Project memory is unavailable. Search again.');
+      return;
+    }
+    latest.current = next;
     setAnswer(next);
-  }, [read]);
-  useEffect(() => {
-    void search('');
-    return () => reading.current?.abort();
-  }, [search]);
-
-  // T3 does not announce a change another conversation made to the project's records, so an open panel looks for it.
-  const follow = useEffectEvent(async () => {
-    if (!answer || locked || reading.current || document.visibilityState !== 'visible') return;
-    const editing = draft.fact;
-    const latest = await read({ knownRevision: answer.memoryRevision, ...(editing ? { id: editing.id } : { limit: 1 }) }, true);
-    if (!latest || latest.memoryRevision === answer.memoryRevision) return;
-    if (editing) {
-      const [current] = latest.items;
-      const replace = (next: (open: Draft) => Draft) => setDraft(open => open.fact?.id === editing.id ? next(open) : open);
-      if (current?.type !== 'fact' || current.supersededBy) {
-        replace(() => blank);
-        setNotice(gone);
-      } else if (current.revision !== editing.revision) {
-        replace(open => ({ ...open, fact: current }));
-        setNotice('This fact was changed elsewhere. Saving replaces the new text with yours.');
+    if (editing.fact && editing.memoryRevision !== next.memoryRevision) {
+      const detail = await read({ id: editing.fact.id }, signal);
+      if (signal.aborted) return;
+      if (detail?.memoryRevision === next.memoryRevision) {
+        const [fact] = detail.items;
+        const current = fact?.type === 'fact' && !fact.supersededBy ? fact : undefined;
+        setDraft(open => open.fact === editing.fact
+          ? current ? { ...open, fact: current, memoryRevision: detail.memoryRevision } : blank
+          : open);
+        if (!current) setNotice(gone);
+        else if (current.revision !== editing.fact.revision)
+          setNotice('This fact was changed elsewhere. Saving replaces the new text with yours.');
       }
     }
-    await search(shown.current.query, shown.current.offset, true);
+  }, [read]);
+
+  const refresh = useEffectEvent((revisionField?: typeof watches[number][1], revision?: number) => {
+    if (revisionField && latest.current?.[revisionField] === revision) return;
+    const { query, offset } = shown.current;
+    void search(query, offset, draft, latest.current !== undefined);
   });
+
   useEffect(() => {
-    const check = () => void follow();
-    const timer = setInterval(check, checkInterval);
-    window.addEventListener('focus', check);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener('focus', check);
+    const controller = new AbortController();
+    const { signal } = controller;
+    watching.current = signal;
+    const scope = { environmentId, projectId, threadId };
+    const ready = new Set<string>();
+    const stop = () => {
+      controller.abort();
+      reading.current?.abort();
+      opening.current?.abort();
     };
-  }, []);
+    const failed = () => {
+      if (signal.aborted) return;
+      stop();
+      setFailedClient(client);
+    };
+    for (const [collection, revisionField] of watches) {
+      void client.watchProjectCollection(identity, collection, {
+        scope, signal, onUpdate(update, attempt) {
+          if (signal.aborted || attempt.signal.aborted) return;
+          if (update.type === 'resync') refresh();
+          else if (ready.size === watches.length) refresh(revisionField, update.revision);
+          else {
+            ready.add(collection);
+            // A replacement client starts with two snapshots. Either collection may have moved.
+            if (ready.size === watches.length) refresh();
+          }
+        },
+      }).then(failed, failed);
+    }
+    return stop;
+  }, [client, environmentId, projectId, threadId]);
 
   async function apply(change: Change) {
-    reading.current?.abort();
-    reading.current = null;
+    const signal = watching.current;
     setBusy(true);
     setPending(change);
     setNotice('Saving…');
@@ -111,7 +144,8 @@ function Details({ scope }: { scope: Scope }) {
     setNotice(result.ok ? change.done : lost ? gone : refused ? refused.message : result.code === 'invalid-input'
       ? 'Nothing was saved. Use up to 16 tags of 64 characters, and shorten a very long fact.'
       : 'Project memory changed, so nothing was saved. Check the list and try again.');
-    await search(query);
+    const { query: text, offset } = shown.current;
+    if (!signal?.aborted) await search(text, offset, result.ok || lost ? blank : draft);
   }
   function change<Input, Output>(command: FeatureDomainCommandDefinition<Input, Output, typeof FactRefusal.Type>, input: Input, done: string) {
     void apply({ id: crypto.randomUUID(), done,
@@ -120,22 +154,30 @@ function Details({ scope }: { scope: Scope }) {
   function save() {
     if (!answer) return;
     const content = {
-      kind: draft.kind, statement: draft.statement.trim(), memoryRevision: answer.memoryRevision,
+      kind: draft.kind, statement: draft.statement.trim(), memoryRevision: draft.memoryRevision ?? answer.memoryRevision,
       tags: [...new Set(draft.tags.split(',').map(tag => tag.trim()).filter(Boolean))],
     };
     if (draft.fact) change(editFact, { ...content, id: draft.fact.id, citations: draft.fact.citations.map(stored) }, 'Fact updated.');
     else change(saveFact, content, 'Fact saved for this project.');
   }
   async function edit(item: Fact) {
+    if (!answer) return;
+    opening.current?.abort();
+    const controller = new AbortController();
+    opening.current = controller;
     // The list cuts long facts. Saving a cut one would lose the rest.
-    const full = item.truncated ? (await read({ id: item.id }))?.items[0] : item;
-    if (full?.type !== 'fact') return setNotice('This fact is no longer available. Search again.');
+    const detail = item.truncated ? await read({ id: item.id }, controller.signal) : answer;
+    const full = item.truncated ? detail?.items[0] : item;
+    if (controller.signal.aborted) return;
+    if (full?.type !== 'fact' || full.supersededBy || !detail)
+      return setNotice('This fact is no longer available. Search again.');
     setNotice('');
-    setDraft({ fact: full, kind: full.kind, statement: full.text, tags: full.tags.join(', ') });
+    setDraft({ fact: full, memoryRevision: detail.memoryRevision, kind: full.kind, statement: full.text, tags: full.tags.join(', ') });
   }
 
+  if (failedClient === client) return <p role="status">Live project memory is unavailable. Reopen Project memory to reconnect.</p>;
   return <>
-    <form onSubmit={event => { event.preventDefault(); setNotice(''); void search(query); }}>
+    <form onSubmit={event => { event.preventDefault(); setNotice(''); void search(query, 0, draft); }}>
       <fieldset disabled={locked}>
         <label>Search project memory<input type="search" maxLength={1024} value={query} onChange={event => setQuery(event.target.value)} /></label>
         <button>Search</button>
@@ -163,7 +205,7 @@ function Details({ scope }: { scope: Scope }) {
             <button type="button" disabled={locked} onClick={() => setForgetting(item)}>Forget</button>
           </p>)}
       </article>)}
-      {answer.next !== null && <button type="button" disabled={locked} onClick={() => void search(query, answer.next!)}>Next results</button>}
+      {answer.next !== null && <button type="button" disabled={locked} onClick={() => void search(shown.current.query, answer.next!, draft)}>Next results</button>}
       {answer.coverage === 'partial' && <p>Some saved records could not be read, so this list is incomplete.</p>}
     </section>}
     {answer && writable && <>
@@ -195,7 +237,8 @@ function Details({ scope }: { scope: Scope }) {
 export function FactsPanel({ scope }: Pick<WorkspacePanelProps, 'scope'>) {
   const client = useFeatureClient();
   const [open, setOpen] = useState(false);
-  if (client.availability?.(identity, searchMemory, scope).available !== true) return null;
+  if (client.availability?.(identity, searchMemory, scope).available !== true ||
+      watches.some(([collection]) => client.projectCollectionAvailability?.(identity, collection, scope).available !== true)) return null;
   return <details className="td-impact" onToggle={event => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); }}>
     <summary>Project memory</summary>
     {open && <Details key={JSON.stringify([scope.environmentId, scope.projectId, scope.threadId])} scope={scope} />}

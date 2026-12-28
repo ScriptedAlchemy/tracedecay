@@ -43,7 +43,7 @@ export const worker = projectWorker(typeof __TRACEDECAY_RESOURCES__ === 'undefin
 
 export function traceDecayRelease(nodeEntry: string, webEntry: string, resources: readonly FeatureProjectWorkerResource[] = []): FeaturePluginRelease {
   return {
-    ...identity, ...featureHostCompatibility, format: 29,
+    ...identity, ...featureHostCompatibility, format: 29, projectStorageWatch: '1',
     evidence: { version: '3', messageTurnItems: true, openIssues: true, projectThreads: true, openPullRequests: true, projectWorktrees: true, projectFolder: true, latestCompaction: true },
     projectWorkers: [projectWorker(resources), landWorker],
     projectStorage: [collection, decisions, decisionFeedbackCollection,

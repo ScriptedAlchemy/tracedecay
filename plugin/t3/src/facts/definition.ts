@@ -103,17 +103,15 @@ export const MemoryItem = Schema.Union([
 ]);
 export const maxResults = 16;
 export const searchMemory = defineFeatureOperation({
-  localId: 'memory-search', version: '1', scope: 'thread', access: 'read',
+  localId: 'memory-search', version: '2', scope: 'thread', access: 'read',
   input: Schema.Struct({
     query: Schema.optionalKey(DecisionQuery), id: Schema.optionalKey(FactId),
     superseded: Schema.optionalKey(Schema.Boolean), offset: Schema.optionalKey(count),
     limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxResults }))),
-    /** The `memoryRevision` the caller holds. While it is current, the answer is `unchanged` and nothing is searched. */
-    knownRevision: Schema.optionalKey(revision),
   }),
   output: Schema.Struct({
-    unchanged: Schema.optionalKey(Schema.Literal(true)),
-    memoryRevision: revision, recall: Schema.Boolean, coverage: Schema.Literals(['complete', 'partial']),
+    /** Only the facts collection revision is used as a fact write precondition. */
+    memoryRevision: revision, decisionRevision: revision, recall: Schema.Boolean, coverage: Schema.Literals(['complete', 'partial']),
     /** Records this release cannot read. They are left alone. */
     unreadable: count, next: Schema.NullOr(count),
     items: Schema.Array(MemoryItem).check(Schema.isMaxLength(maxResults)),
