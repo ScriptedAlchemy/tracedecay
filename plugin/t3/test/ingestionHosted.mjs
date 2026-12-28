@@ -71,6 +71,8 @@ export async function hosted(t, { root, phase, time }, backlog, run) {
     const runtime = yield* host.Runtime.FeatureRuntime;
     assert.equal(runtime.catalog[0].available, true);
     const readyMs = performance.now() - start;
+    // The worker waits for a roster reader before draining the backlog.
+    yield* host.keepReading(projectId);
     const evidence = yield* host.Evidence.FeatureEvidenceHost;
     const workers = yield* host.Workers.FeatureProjectWorkers;
     const execute = Effect.runPromiseWith(yield* Effect.context());

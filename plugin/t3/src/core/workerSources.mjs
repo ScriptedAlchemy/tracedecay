@@ -472,6 +472,25 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     files.push(file);
     yield* noteDeclaration(name);
   }
+  // The resolver places an import of another package or an alias by these files. They come
+  // after the sources, so they displace none. A search or a map would show their keys as declarations.
+  if (!placeExtensions && !visiblePaths && !terms?.search && !terms?.only) {
+    const sampled = [...files.map(file => file.path), ...[...editorDocuments?.keys() ?? []].filter(name => paths.has(name))];
+    const found = [...new Set(sampled.flatMap(name => manifestsFor(name, listed)))].filter(name => !paths.has(name) && logicalPath(name));
+    for (const name of found) paths.add(name);
+    const wanted = found.filter(name => !editorDocuments?.has(name))
+      .slice(0, Math.max(0, Math.min(sample.relevant.files - files.length, sample.opens - opens)));
+    for (let at = 0; at < wanted.length && size < sample.relevant.bytes; at += 32) {
+      const budget = sample.relevant.bytes - size;
+      const reads = yield* readSources(root, wanted.slice(at, at + 32).map(path => ({ path, budget, cached: cachedSource(path) })));
+      for (const { _tag, success: file } of reads.values()) {
+        if (_tag === 'Failure') failed++;
+        if (!file || size + file.size > sample.relevant.bytes) continue;
+        size += file.size;
+        files.push(file);
+      }
+    }
+  }
   for (const [path, document] of editorDocuments ?? []) {
     if (document && paths.has(path) && (!declared || hints.mentions.has(path))) {
       files.push({ path, source: document.text, size: document.size, sha: document.digest, editor: true });

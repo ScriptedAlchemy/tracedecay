@@ -193,7 +193,7 @@ test('staged companion and asset bytes are acquired over HTTPS before handing of
     const inventory = `plugin-artifacts/installed/${provenance.targets[0]!.inventorySha256}/inventory.json`;
     const staging = join(root, 'releases');
     await mkdir(staging);
-    await assert.rejects(stageReviewedCandidate(incoming, staging, '0'.repeat(64)), /trusted SHA-256 pin/);
+    await assert.rejects(stageReviewedCandidate(incoming, staging, '0'.repeat(64)), /SHA-256 differs from the trusted pin/);
     const { directory } = await stageReviewedCandidate(incoming, staging, pin);
     const canonicalProvenance = canonicalArtifactJson(provenance);
     await writeFile(join(incoming, 'provenance.json'), canonicalProvenance + '\n');
@@ -220,7 +220,7 @@ test('staged companion and asset bytes are acquired over HTTPS before handing of
     const url = `${origin}${prefix}${companionName}`;
     const verify = (expected = pin) => run(process.execPath, [script, 'verify-hosted', directory, url, expected],
       { env: { PATH: process.env.PATH, NODE_EXTRA_CA_CERTS: cert } });
-    await assert.rejects(verify('0'.repeat(64)), /trusted SHA-256 pin/);
+    await assert.rejects(verify('0'.repeat(64)), /SHA-256 differs from the trusted pin/);
     assert.deepEqual(paths, []);
     assert.deepEqual(JSON.parse((await verify()).stdout),
       { manifestUrl: url, releaseId, companionSha256: pin, assets: Object.keys(payloads).length });
@@ -425,7 +425,7 @@ test('a packed candidate has reproducible packages and is reviewed again after a
     const pinFile = join(outputs[0]!, 'pin.json');
     const pin = JSON.parse(await readFile(pinFile, 'utf8'));
     assert.deepEqual(pin, JSON.parse(await readFile(join(outputs[1]!, 'pin.json'), 'utf8')));
-    await assert.rejects(packCandidate(incoming, root, '0'.repeat(64)), /trusted SHA-256 pin/);
+    await assert.rejects(packCandidate(incoming, root, '0'.repeat(64)), /SHA-256 differs from the trusted pin/);
 
     // Nobody downloads another target's files, and npm refuses other hosts.
     const file = (target: string) => packageFile(releaseId, target);
@@ -467,7 +467,7 @@ test('a packed candidate has reproducible packages and is reviewed again after a
     fault = undefined;
     await assert.rejects(verify(undefined, { packages: { ...pin.packages, 'darwin-arm64': integrity('d') } }),
       /darwin-arm64 companion package differs/);
-    await assert.rejects(verify(undefined, { companionSha256: '0'.repeat(64) }), /companion differs from the trusted/);
+    await assert.rejects(verify(undefined, { companionSha256: '0'.repeat(64) }), /SHA-256 differs from the trusted pin/);
     await assert.rejects(verify(undefined, { traceDecayRevision: 'f'.repeat(40) }), /belong to another release or commit/);
     await assert.rejects(verify('http://127.0.0.1:1/'), /HTTPS registry without credentials/);
     assert.equal(existsSync(output), false);
@@ -503,18 +503,23 @@ test('the worker bundle does not depend on where the T3 packages were unpacked',
   const root = await realpath(await fixture(t));
   const checkout = join(import.meta.dirname, '../../../..');
   const copy = join(root, 'checkout');
-  const effect = await realpath(join(checkout, 'plugin/t3/node_modules/effect'));
+  const names = ['effect', '@t3tools/contracts'];
+  const installed = await Promise.all(names.map(name => realpath(join(checkout, 'plugin/t3/node_modules', name))));
   for (const path of ['plugin/t3/src', 'plugin/t3/engine.mjs', 'plugin/t3/bundleWorker.mjs', 'dashboard/scripts', 'dashboard/package.json'])
     await cp(join(checkout, path), join(copy, path), { recursive: true });
   await symlink(await realpath(join(checkout, 'dashboard/node_modules')), join(copy, 'dashboard/node_modules'), 'junction');
-  await mkdir(join(copy, 'plugin/t3/node_modules'));
+  await mkdir(join(copy, 'plugin/t3/node_modules/@t3tools'), { recursive: true });
   const { bundleWorker } = await import(pathToFileURL(join(copy, 'plugin/t3/bundleWorker.mjs')).href);
   const digests = [];
   for (const packages of [join(root, 'sdk'), join(copy, 't3code')]) {
-    await cp(effect, join(packages, 'effect'), { recursive: true });
-    const link = join(copy, 'plugin/t3/node_modules/effect');
-    await rm(link, { force: true });
-    await symlink(join(packages, 'effect'), link, 'junction');
+    for (const [index, name] of names.entries()) {
+      const source = installed[index]!;
+      // The contracts must use the Effect that was unpacked beside them.
+      await cp(source, join(packages, name), { recursive: true, filter: path => path !== join(source, 'node_modules') });
+      const link = join(copy, 'plugin/t3/node_modules', name);
+      await rm(link, { force: true });
+      await symlink(join(packages, name), link, 'junction');
+    }
     digests.push(sha256(await bundleWorker()));
   }
   assert.equal(digests[0], digests[1]);
