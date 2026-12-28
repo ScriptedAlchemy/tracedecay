@@ -410,7 +410,7 @@ impl Rows<'_, '_> {
 
 // Ordinals index in-memory arrays and therefore fit in 63 bits.
 impl Node {
-    fn key(self) -> u64 {
+    pub(crate) fn key(self) -> u64 {
         match self {
             Self::Symbol(i) => (i as u64) << 1,
             Self::File(i) => ((i as u64) << 1) | 1,

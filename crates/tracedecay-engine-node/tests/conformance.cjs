@@ -1261,3 +1261,20 @@ test('accounting distinguishes type references from calls without hiding unresol
     ]);
   }
 });
+
+test('impact follows module imports after bindings and excludes function-local uses', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  await engine.index([
+    { path: 'a.ts', source: 'export function target() {}' },
+    { path: 'b.ts', source: "import {target} from './a'; export function run(){target()}" },
+    { path: 'c.ts', source: "import {target} from './a'; export const value = 1;" },
+    { path: 'd.ts', source: "import './b'; import './c';" },
+  ]);
+  const select = operation => engine.selectProjectCodeV1(operation, 50, 4, 'a.ts', 'target');
+  const imports = result => result.relations.filter(row => row.kind === 'imports')
+    .map(row => [row.source, row.name, row.authority]);
+  const bindings = [['file:b.ts', 'target', 'name_resolved'], ['file:c.ts', 'target', 'name_resolved']];
+  assert.deepEqual(imports(await select('impact')), [...bindings, ['file:d.ts', './c', 'module_resolved']]);
+  assert.deepEqual(imports(await select('references')), bindings);
+});

@@ -178,10 +178,6 @@ impl Layout {
     pub(crate) fn anchor(&self, id: usize) -> Option<&Anchor> {
         self.anchor_slots().get(id).filter(|row| row.file_slot != 0)
     }
-
-    pub(crate) fn anchored_files(&self) -> impl Iterator<Item = usize> + '_ {
-        (0..self.symbols).filter_map(|id| self.anchor(id).map(Anchor::file))
-    }
 }
 
 impl Drop for Layout {

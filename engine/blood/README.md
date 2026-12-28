@@ -135,8 +135,16 @@ lends no confirmed roots to route selection.
   endpoint, and anchor availability. Blood stores a four-byte canonical ID
   per selected relation and builds row keys directly from generation slots.
   File impact may cross published symbols without anchors. Project queries
-  require both anchors. Import and membership evidence is supplied separately
-  by Rust so an import can be displayed without becoming a caller.
+  require both anchors.
+- [Dependency projection](dependencies.blood) joins resolved bindings to
+  anchors, deduplicates module statements, and orders direct uses before
+  transitive module imports. A local use, type import, or re-export cannot
+  alone propagate impact to a whole module. Rust supplies resolved paths,
+  statement spans, UTF-16 lengths, membership edges and temporary FFI rows.
+  The 32-state import model varies anchor presence, binding length,
+  re-export, type and module flags for a repeated statement. It assumes
+  correct input from language resolution. Eight cases check propagation
+  through one intermediate file.
 - [Graph construction and traversal](graph.blood) allocate compressed rows
   in Blood for the duration of a query. The key scratch buffer is released
   before traversal. Grouped walks share the rows and each gets a fresh

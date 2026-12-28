@@ -10,7 +10,7 @@ use tracedecay_code_index::production::{
     CodeIndexProductionErrorV1, CodeIndexPublishedGenerationV1,
 };
 use tracedecay_code_index::test_attribution::GenerationTestJoinDispositionV1;
-use tracedecay_code_index::{ImportNamespaceV1, is_test_file, is_test_marker};
+use tracedecay_code_index::{is_test_file, is_test_marker};
 use tracedecay_domain::{
     CanonicalRelationEdgeV1, EdgeAuthorityV1, RelationEdgeKindV1, SnapshotFileDispositionV1,
     SourceSpan, SymbolOccurrenceId,
@@ -27,6 +27,7 @@ use crate::{Control, blood::OrdinalSet, native_error, production_error};
 const VISIT_LIMIT: usize = 2000;
 const MEMBER_CALL_LIMIT: usize = 200;
 
+mod dependencies;
 mod dispatch;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -844,79 +845,6 @@ impl<'a> Render<'a> {
         )
     }
 
-    // An importing file is evidence of a dependency, never a caller.
-    fn add_imports(&mut self, graph: &mut Graph<'a>, modules: bool) -> Result<()> {
-        let index = self.index;
-        let files = index
-            .sealed
-            .snapshot()
-            .files
-            .iter()
-            .enumerate()
-            .filter(|(id, _)| index.admitted_file(*id))
-            .map(|(id, row)| (row.logical_path.as_str(), id))
-            .collect::<HashMap<_, _>>();
-        let short = |name: &&str| name.encode_utf16().count() <= 512;
-        // A file that only forwards names uses none of them itself. Whoever
-        // imports one through it has an edge to the declaration.
-        let mut uses = index.layout.anchored_files().collect::<HashSet<_>>();
-        uses.extend(
-            index
-                .sealed
-                .imports()
-                .iter()
-                .filter(|row| !row.is_public)
-                .filter_map(|row| files.get(row.logical_path.as_str())),
-        );
-        let mut statements = HashSet::new();
-        for import in facts::imports(index, self.prepared, true, self.control)? {
-            let import = import?;
-            self.result.unresolved_imports |= import.target_path.is_none();
-            let row = import.row;
-            let Some(&source) = files.get(row.logical_path.as_str()) else {
-                continue;
-            };
-            let name = row.imported_name.as_deref().filter(short);
-            if let Some(target) = import
-                .target_symbol
-                .as_ref()
-                .and_then(|id| index.ordinal(id))
-                && index.selectable(target).is_some()
-                && name.is_some_and(|name| !name.is_empty())
-            {
-                graph.insert(Edge {
-                    source: Node::File(source),
-                    target: Node::Symbol(target),
-                    evidence: Evidence::Import {
-                        start: row.span.start_byte,
-                        name,
-                        module: false,
-                        forwards: row.is_public || row.namespace == ImportNamespaceV1::Type,
-                    },
-                });
-            }
-            if modules
-                && let Some(statement) = import.statement
-                && statements.insert((source, statement.start_byte))
-                && let Some(&target) = import.target_path.and_then(|path| files.get(path))
-                && target != source
-                && uses.contains(&target)
-            {
-                graph.insert(Edge {
-                    source: Node::File(source),
-                    target: Node::File(target),
-                    evidence: Evidence::Import {
-                        start: statement.start_byte,
-                        name: Some(row.module_specifier.as_str()).filter(short),
-                        module: true,
-                        forwards: false,
-                    },
-                });
-            }
-        }
-        Ok(())
-    }
-
     fn related(&mut self, id: usize, mode: usize) -> Result<bool> {
         let depth = self.query.depth;
         self.add(Node::Symbol(id))?;
@@ -950,21 +878,12 @@ impl<'a> Render<'a> {
                 Ok((walk, contained))
             })?;
             self.result.truncated |= walk.truncated;
-            // A file that imports the module may never use the declaration, so
-            // it takes room only after the uses.
-            let module = |edge: &usize| {
-                matches!(
-                    graph.edge(*edge).evidence,
-                    Evidence::Import { module: true, .. }
-                )
-            };
             let edges = if follow == Follow::Dependencies {
-                self.top_level(&graph, id, walk.edges)
+                self.dependency_order(&graph, id, walk.edges)?
             } else {
                 walk.edges
             };
-            let (modules, uses): (Vec<_>, Vec<_>) = edges.into_iter().partition(module);
-            for edge in uses.into_iter().chain(modules) {
+            for edge in edges {
                 self.connect(&graph, edge)?;
             }
             if follow == Follow::Everything && !contained {
@@ -972,64 +891,6 @@ impl<'a> Render<'a> {
             }
         }
         Ok(true)
-    }
-
-    /// Drops imports of a whole file whose own top level does not depend on the
-    /// declaration. When only a function in that file uses it, whoever imports
-    /// the file for something else does not depend on it.
-    fn top_level(&self, graph: &Graph<'a>, id: usize, edges: Vec<usize>) -> Vec<usize> {
-        let used_within = edges
-            .iter()
-            .filter_map(|&edge| {
-                let Edge {
-                    source: Node::Symbol(source),
-                    target,
-                    ..
-                } = graph.edge(edge)
-                else {
-                    return None;
-                };
-                Some((self.index.file_of(source)?, target))
-            })
-            .collect::<HashSet<_>>();
-        let mut kept = HashSet::from([Node::Symbol(id)]);
-        let mut open = HashSet::new();
-        // The walk lists an edge only after the one that reached its target.
-        edges
-            .into_iter()
-            .filter(|&edge| {
-                let Edge {
-                    source,
-                    target,
-                    evidence,
-                } = graph.edge(edge);
-                let (module, forwards) = match evidence {
-                    Evidence::Import {
-                        module, forwards, ..
-                    } => (module, forwards),
-                    _ => (false, false),
-                };
-                if !kept.contains(&target) || module && !open.contains(&target) {
-                    return false;
-                }
-                kept.insert(source);
-                // A lazy import of its own module says nothing about its top level.
-                // Nor does a re-export: whoever imports the name through it has an
-                // edge to the declaration. An import of a type runs nothing.
-                let own = |file| match target {
-                    Node::File(target) => target == file,
-                    Node::Symbol(target) => self.index.file_of(target) == Some(file),
-                };
-                if let Node::File(file) = source
-                    && !own(file)
-                    && !forwards
-                    && (module || !used_within.contains(&(file, target)))
-                {
-                    open.insert(source);
-                }
-                true
-            })
-            .collect()
     }
 
     // A top-level declaration has no containing symbol. Its file is the place

@@ -1,0 +1,133 @@
+namespace engine
+
+// Slots are one-based. A missing statement is distinct from byte zero.
+@repr(C) @derive(Copy)
+pub struct ImportFact {
+    source: u64
+    file: u64
+    symbol: u64
+    start: u64
+    units: u64
+    module_units: u64
+    statement: bool
+    public_binding: bool
+    type_only: bool
+    binding: bool
+    module: bool
+    forwards: bool
+    show_module: bool
+}
+
+@derive(Copy, Eq, Hash)
+priv struct FileUse { file: u64, target: u64 }
+
+priv fn join_imports(mut rows: [ImportFact], anchors: [Anchor], modules: bool,
+                     check: () -> u32) -> bool {
+    let active = Set.new<u64>()
+    if modules {
+        for i in 0..anchors.len() {
+            if i % 1024 == 0 && check() == 0 { return false }
+            if anchors[i].file_slot != 0 { active.insert(anchors[i].file_slot.to_u64()) }
+        }
+        for i in 0..rows.len() {
+            if i % 1024 == 0 && check() == 0 { return false }
+            if !rows[i].public_binding { active.insert(rows[i].source) }
+        }
+    }
+    let seen = Set.new<FileUse>()
+    for i in 0..rows.len() {
+        if i % 1024 == 0 && check() == 0 { return false }
+        let row = rows[i]
+        if row.symbol > anchors.len() { return false }
+        rows[i].binding = row.source != 0 && row.symbol != 0 && row.units > 0 && row.units <= 512 &&
+            anchors[row.symbol - 1].file_slot != 0
+        rows[i].forwards = row.public_binding || row.type_only
+        rows[i].module = false
+        rows[i].show_module = row.module_units <= 512
+        if !modules || row.source == 0 || !row.statement { continue }
+        let key = FileUse { file: row.source, target: row.start }
+        if seen.contains(key) { continue }
+        seen.insert(key)
+        rows[i].module = row.file != 0 && row.file != row.source && active.contains(row.file)
+    }
+    true
+}
+
+@export("td_join_imports")
+pub fn import_projection(mut rows: [ImportFact], anchors: [Anchor], modules: bool,
+                         context: u64, check: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { Graph } {
+            join_imports(mut rows, anchors, modules, { => Graph.check(check, context) })
+        }
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct Dependency {
+    source: u64
+    target: u64
+    module: bool
+    forwards: bool
+}
+
+// Graph keys encode files as odd and symbols as even. Keep that distinction
+// when a file and its first declaration have the same ordinal.
+priv fn file_key(node: u64, anchors: [Anchor]) -> u64 {
+    if node & 1 != 0 { return node }
+    let id = node >> 1
+    if id >= anchors.len() || anchors[id].file_slot == 0 { return 0 }
+    (anchors[id].file_slot.to_u64() - 1) * 2 + 1
+}
+
+// The walk reaches each target before its incoming edges. A use within a
+// declaration suppresses propagation to importers of the whole module.
+priv fn dependency_order(seed: u64, rows: [Dependency], anchors: [Anchor], mut ids: [u64],
+                         check: () -> u32) -> u64
+requires ids.len() == rows.len()
+ensures { n => n == std.u64.MAX || n <= rows.len() }
+{
+    let local = Set.new<FileUse>()
+    for i in 0..rows.len() {
+        if i % 1024 == 0 && check() == 0 { return std.u64.MAX }
+        let row = rows[i]
+        if row.source & 1 == 0 {
+            local.insert(FileUse { file: file_key(row.source, anchors), target: row.target })
+        }
+    }
+    let kept = Set.new<u64>()
+    let opened = Set.new<u64>()
+    let later = Vec.new<u64>()
+    kept.insert(seed)
+    let count = 0u64
+    for i in 0..rows.len() {
+        if i % 1024 == 0 && check() == 0 { return std.u64.MAX }
+        let row = rows[i]
+        if !kept.contains(row.target) || (row.module && !opened.contains(row.target)) { continue }
+        kept.insert(row.source)
+        if row.source & 1 != 0 && row.source != file_key(row.target, anchors) && !row.forwards &&
+            (row.module || !local.contains(FileUse { file: row.source, target: row.target })) {
+            opened.insert(row.source)
+        }
+        if row.module { later.push(ids[i]) } else {
+            ids[count] = ids[i]
+            count += 1
+        }
+    }
+    for id in later {
+        ids[count] = id
+        count += 1
+    }
+    count
+}
+
+@export("td_dependency_order")
+pub fn order_dependencies(seed: u64, rows: [Dependency], anchors: [Anchor], mut ids: [u64],
+                          context: u64, check: u64) -> u64 {
+    if ids.len() != rows.len() { return std.u64.MAX }
+    provide { std.Unsafe } {
+        provide { Graph } {
+            dependency_order(seed, rows, anchors, mut ids, { => Graph.check(check, context) })
+        }
+    }
+}

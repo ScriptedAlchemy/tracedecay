@@ -54,3 +54,58 @@ test "graph views respect source authority, anchors, direction and near restrict
     let space = verify.spec<Projections, u64, u64>(Projections {}).explore(.{})
     assert space.is_exhausted() && space.states_len() == 32
 }
+
+// A binding may be forwarded, local to a function, or in its own file.
+// Only an external top-level binding opens the next module hop.
+test "dependency order keeps direct evidence ahead of transitive module imports" {
+    for state in 0..8 {
+        let anchors = [empty_anchor(); 2]
+        anchors[0].file_slot = if present(state, 0) { 2 } else { 1 }
+        anchors[1].file_slot = if present(state, 1) { 2 } else { 3 }
+        let rows = [
+            Dependency { source: 3, target: 0, module: false, forwards: present(state, 2) },
+            Dependency { source: 5, target: 3, module: true, forwards: false },
+            Dependency { source: 2, target: 0, module: false, forwards: false },
+        ]
+        let ids = [11u64, 12, 13]
+        let count = dependency_order(0, rows, anchors, mut ids, { => 1u32 })
+        assert count == (if state == 0 { 3u64 } else { 2 })
+        assert ids[0] == 11 && ids[1] == 13
+        if state == 0 { assert ids[2] == 12 }
+    }
+}
+
+@derive(Copy)
+priv struct ImportChoices {}
+
+impl verify.Model<u64, u64> for ImportChoices {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        for bit in 0..5 {
+            if !present(state, bit) { out.push(1u64 << bit) }
+        }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state | action) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        let anchors = [empty_anchor(); 1]
+        if present(state, 0) { anchors[0].file_slot = 2 }
+        let row = ImportFact { source: 1, file: 2, symbol: 1, start: 0,
+            units: if present(state, 1) { 513 } else { 512 }, module_units: 513,
+            statement: true, public_binding: present(state, 2), type_only: present(state, 3),
+            binding: false, module: false, forwards: false, show_module: true }
+        let rows = [row; 2]
+        let valid = join_imports(mut rows, anchors, present(state, 4), { => 1u32 })
+        let binding = present(state, 0) && !present(state, 1)
+        let module = present(state, 0) && present(state, 4)
+        if !valid || rows[0].binding != binding || rows[1].binding != binding ||
+            rows[0].module != module || rows[1].module || rows[0].show_module ||
+            rows[0].forwards != (present(state, 2) || present(state, 3)) {
+            broken.push(verify.FailureId.invariant("imports", .Custom("binding or module mismatch")))
+        }
+    }
+}
+
+test "import statements are selected once while bindings retain their own evidence" {
+    let space = verify.spec<ImportChoices, u64, u64>(ImportChoices {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 32
+}
