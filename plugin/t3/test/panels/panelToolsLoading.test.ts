@@ -93,6 +93,8 @@ test.skipIf(!process.env.T3_ROOT)('Tools opened while the village loads is usabl
 
 test.skipIf(!process.env.T3_ROOT)('host palette updates both Bramblewick surfaces and keeps the open Tools form focused', async t => {
   const page = await openPanel(t, { pageOptions: { reducedMotion: 'reduce' } });
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
   await page.addStyleTag({ content: `
     :root {
       color-scheme: light;
@@ -121,6 +123,7 @@ test.skipIf(!process.env.T3_ROOT)('host palette updates both Bramblewick surface
   await page.evaluate(async () => {
     const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
     const client: Client = {
+      commandAvailability: () => ({ available: false }),
       async invoke(_identity, operation) {
         if (operation.localId === 'squad')
           return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
@@ -201,4 +204,5 @@ test.skipIf(!process.env.T3_ROOT)('host palette updates both Bramblewick surface
   await page.keyboard.press('Escape');
   assert.equal(await tools.evaluate(element => (element as HTMLDetailsElement).open), false);
   assert.equal(await summary.evaluate(element => element === document.activeElement), true);
+  assert.deepEqual(errors, []);
 }, 60000);
