@@ -52,6 +52,16 @@ each provider or allocation step. It checks cleanup across two closes.
 The model assumes synchronous callbacks that honor the initialization
 contract. It cannot verify Rust destructors or pointer validity.
 
+The [word index](words.blood) admits up to 33,554,432 packed entries
+(128 MiB of identifiers and evidence). Blood allocates immutable rows,
+ranks declarations and titles, checks part coverage and looks up exact
+evidence. A zero evidence mask denotes a use, so missing names need a
+separate value. Rust interns vocabulary and rows, computes Unicode text
+matches and pins shared rows across views with Arc. The last view returns
+each allocation to Blood even after the checkout cache has been cleared.
+The two-identifier model exhausts the evidence bits for split search terms.
+It does not model concurrent refreshes or Unicode normalization.
+
 The [file roster](roster.blood) allocates contiguous slots for the sorted
 provider records and their extraction flags. Blood checks capacity and the
 combined byte budget for new and retained files before each insertion.

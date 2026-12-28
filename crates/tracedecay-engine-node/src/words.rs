@@ -23,14 +23,13 @@ use tracedecay_code_index::name_sites::mentions;
 use tracedecay_process_resources::resident_memory::release_process_allocator_memory_v1;
 
 use crate::blobs::{Blobs, CleanFiles, GitIndex};
-use crate::tokens::{BINDS, DECLARES, TITLE, USES, identifiers};
+use crate::tokens::{USES, identifiers};
+mod rows;
 use crate::{blood, cancelled, native_error};
+use rows::{FileWords, Mark};
 
 /// Larger files are not parsed either.
 pub(crate) const MAX_FILE_BYTES: u64 = 1024 * 1024;
-/// The index holds at most this many entries, about 128 MiB. T3 Code has six
-/// million in 35,000 files.
-const MAX_ENTRIES: usize = 32 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CHECKOUTS: usize = 16;
 /// A file changed this recently may change again within one clock tick.
@@ -177,10 +176,6 @@ impl Stamp {
         (stamp, modified)
     }
 }
-
-/// Word number and evidence, as `number << 3 | evidence`, one per word and in
-/// order. Files with the same words share one list, in every checkout.
-type FileWords = Arc<[u32]>;
 
 struct FileRow {
     stamp: Stamp,
@@ -682,7 +677,13 @@ impl Words {
             }
         };
         for (key, mut row, words) in numbered {
-            row.words = words.and_then(|words| self.share(words));
+            row.words = match words.map(|words| self.share(&words)).transpose() {
+                Ok(row) => row.flatten(),
+                Err(error) => {
+                    self.checkouts.insert(root.to_owned(), checkout);
+                    return Err(error);
+                }
+            };
             checkout.files.insert(key, row);
         }
         let (mut left_out, mut data, mut links) = (Vec::new(), Vec::new(), Vec::new());
@@ -787,21 +788,24 @@ impl Words {
     }
 
     /// The one stored list equal to `words`, or nothing when the index is full.
-    fn share(&mut self, words: Vec<u32>) -> Option<FileWords> {
-        if let Some(known) = self.contents.get(words.as_slice()) {
-            return Some(Arc::clone(known));
+    fn share(&mut self, words: &[u32]) -> Result<Option<FileWords>> {
+        if let Some(known) = self.contents.get(words) {
+            return Ok(Some(known.clone()));
         }
-        if self.entries + words.len() > MAX_ENTRIES {
-            self.contents.retain(|words| Arc::strong_count(words) > 1);
-            self.entries = self.contents.iter().map(|words| words.len()).sum();
-            if self.entries + words.len() > MAX_ENTRIES {
-                return None;
+        let stored = match FileWords::store(self.entries, words)? {
+            Some(row) => row,
+            None => {
+                self.contents.retain(FileWords::in_use);
+                self.entries = self.contents.iter().map(FileWords::len).sum();
+                let Some(row) = FileWords::store(self.entries, words)? else {
+                    return Ok(None);
+                };
+                row
             }
-        }
-        let words = FileWords::from(words);
-        self.entries += words.len();
-        self.contents.insert(Arc::clone(&words));
-        Some(words)
+        };
+        self.entries += stored.len();
+        self.contents.insert(stored.clone());
+        Ok(Some(stored))
     }
 
     /// About how much memory the index holds.
@@ -811,9 +815,9 @@ impl Words {
             .values()
             .map(|checkout| table_bytes::<(u64, FileRow)>(checkout.files.capacity()))
             .sum::<usize>();
-        // Each list has two counters, and the allocator keeps a word for itself.
+        // Arc counters and descriptor plus one allocator word for each block.
         self.entries * size_of::<u32>()
-            + self.contents.len() * 24
+            + self.contents.len() * 48
             + table_bytes::<FileWords>(self.contents.capacity())
             + rows
             + self.vocabulary.lock().map_or(0, |words| words.bytes())
@@ -918,25 +922,10 @@ struct Scorer {
     joined: String,
 }
 
-/// A title can be the words of a search, which is their best match.
-const BEST_TITLE: u8 = 7;
-/// What a title with more words than the search is worth.
-const TITLE_SCORE: u8 = 3;
-
 impl Scorer {
-    /// One bit for each of the first eight parts that a word contains.
-    fn held(&self, word: &str) -> u8 {
-        held(&self.parts, &word.to_lowercase())
-    }
-
-    fn all(&self) -> u8 {
-        u8::MAX >> (8 - self.parts.len().clamp(1, 8))
-    }
-
     fn score(&self, word: &str) -> u8 {
-        let word = word.to_lowercase();
         if let [text] = self.parts.as_slice() {
-            return if word == *text {
+            return if word == text {
                 4
             } else if word.starts_with(text) {
                 3
@@ -952,13 +941,13 @@ impl Scorer {
             .count();
         if compact == self.joined {
             7
-        } else if named == self.parts.len() && self.parts.contains(&word) {
+        } else if named == self.parts.len() && self.parts.iter().any(|part| part == word) {
             6
         } else if compact.starts_with(&self.joined) {
             5
         } else if named == self.parts.len() {
             4
-        } else if self.parts.contains(&word) {
+        } else if self.parts.iter().any(|part| part == word) {
             3
         } else {
             u8::from(named > 0) * 2
@@ -1104,56 +1093,29 @@ impl WordView {
             joined: parts.concat(),
             parts,
         };
-        let single = scorer.parts.len() == 1;
-        let marks = self.mark(|text| (scorer.score(text), scorer.held(text)))?;
-        let all = scorer.all();
-        let mut ranked = [const { Vec::new() }; 4];
+        let marks = self.mark(|text| {
+            let lower = text.to_lowercase();
+            Mark {
+                score: scorer.score(&lower),
+                parts: held(&scorer.parts, &lower),
+            }
+        })?;
+        let (mut files, mut scores, mut declared, mut every) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (index, words) in self.rows() {
-            let (mut any, mut own, mut held, mut titled) = (0, 0, 0, 0);
-            for word in words.iter() {
-                let (score, parts) = marks[(word >> 3) as usize];
-                if score == 0 {
-                    continue;
-                }
-                any = score.max(any);
-                held |= parts;
-                if word & TITLE != 0 {
-                    titled |= parts;
-                    // A title of one word is marked as a declaration.
-                    own = own.max(if single { score.min(TITLE_SCORE) } else { 0 });
-                }
-                // Of several words, a name has to hold each one.
-                if word & (BINDS | DECLARES) != 0 && (single || parts == all) {
-                    own = score.max(own);
-                }
-            }
-            if any == 0 {
-                continue;
-            }
-            // One title may hold all parts, but names come before titles.
-            if !single && titled == all {
-                own = own.max(TITLE_SCORE);
-                any = BEST_TITLE;
-            }
-            for (list, value) in
-                ranked
-                    .iter_mut()
-                    .zip([index, any.into(), own.into(), u32::from(held == all)])
-            {
-                list.push(value);
+            let hit = words.rank(&marks, scorer.parts.len(), false)?;
+            if hit.best != 0 {
+                files.push(index);
+                scores.push(hit.best);
+                declared.push(hit.declared);
+                every.push(hit.every);
             }
         }
-        let [files, scores, declared, every] = ranked;
-        let small = |list: Vec<u32>| {
-            list.into_iter()
-                .map(|value| value as u8)
-                .collect::<Vec<_>>()
-        };
         Ok(Ranked {
             files: files.into(),
-            scores: small(scores).into(),
-            declared: small(declared).into(),
-            every: small(every).into(),
+            scores: scores.into(),
+            declared: declared.into(),
+            every: every.into(),
         })
     }
 
@@ -1161,20 +1123,17 @@ impl WordView {
     #[napi]
     pub fn holding_parts(&self, parts: Vec<String>) -> Result<Uint32Array> {
         let parts = &parts[..parts.len().min(8)];
-        let marks = self.mark(|text| held(parts, &text.to_lowercase()))?;
-        let all = u8::MAX >> (8 - parts.len().max(1));
-        Ok(self
-            .rows()
-            .filter(|(_, words)| {
-                let mut held = 0;
-                words.iter().any(|word| {
-                    held |= marks[(word >> 3) as usize];
-                    held == all
-                })
-            })
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>()
-            .into())
+        let marks = self.mark(|text| Mark {
+            score: 0,
+            parts: held(parts, &text.to_lowercase()),
+        })?;
+        let mut files = Vec::new();
+        for (index, words) in self.rows() {
+            if words.rank(&marks, parts.len(), true)?.every != 0 {
+                files.push(index);
+            }
+        }
+        Ok(files.into())
     }
 
     /// For each of `names`, the files that hold it as a whole identifier.
@@ -1193,14 +1152,17 @@ impl WordView {
             .collect::<HashMap<_, _>>();
         let mut wanted = held.keys().copied().collect::<Vec<_>>();
         wanted.sort_unstable();
-        for (index, words) in self.rows() {
-            for &number in &wanted {
-                let at = words.partition_point(|word| word >> 3 < number);
-                if let Some(word) = words.get(at).filter(|word| *word >> 3 == number)
-                    && let Some((files, evidence)) = held.get_mut(&number)
-                {
-                    files.push(index);
-                    evidence.push((word & 7) as u8);
+        let mut hits = vec![0; wanted.len()];
+        if !wanted.is_empty() {
+            for (index, words) in self.rows() {
+                words.evidence(&wanted, &mut hits)?;
+                for (&number, &hit) in wanted.iter().zip(&hits) {
+                    if hit != 8
+                        && let Some((files, evidence)) = held.get_mut(&number)
+                    {
+                        files.push(index);
+                        evidence.push(hit);
+                    }
                 }
             }
         }

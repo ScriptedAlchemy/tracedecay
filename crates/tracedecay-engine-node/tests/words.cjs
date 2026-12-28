@@ -140,3 +140,31 @@ test('a stopped refresh hides cached words until their files are checked again',
   assert.equal(resumed.pending, 0);
   assert.deepEqual([...resumed.holders(['updated'])[0].files], paths.map((_, i) => i));
 });
+
+test('retained word queries survive replacement and clearing shared rows', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'td-words-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const index = new WordIndex();
+  const paths = ['one.ts', 'two.ts', 'split.ts', 'empty.ts'];
+  const buffers = paths.map((path, i) => ({ path, text: [
+    'export function alpha_beta() { return used; }',
+    'export function alpha_beta() { return used; }',
+    'const alpha = 1; const beta = 2;',
+    '',
+  ][i] }));
+  const old = await index.refresh(root, paths, 1, buffers);
+  const current = await index.refresh(root, paths, 2, [{path: paths[0], text: 'const replaced = 42;'}, ...buffers.slice(1)]);
+  index.clear();
+  assert.deepEqual([...current.holdingParts(['alpha', 'beta'])], [1, 2]);
+  assert.deepEqual([...old.holdingParts(['alpha', 'beta'])], [0, 1, 2]);
+  const ranked = old.rank(['alpha', 'beta']);
+  assert.deepEqual([...ranked.files], [0, 1, 2]);
+  assert.deepEqual([...ranked.scores], [7, 7, 3]);
+  assert.deepEqual([...ranked.every], [1, 1, 1]);
+  assert.equal(ranked.declared[2], 0);
+  const [use, missing, repeated] = old.holders(['used', 'absent', 'used']);
+  assert.deepEqual([...use.files], [0, 1]);
+  assert.deepEqual([...use.evidence], [0, 0]);
+  assert.deepEqual(repeated, use);
+  assert.equal(missing.files.length, 0);
+});
