@@ -107,7 +107,7 @@ The conductor chooses an eligible server using `monitor:cpu_usage`. Keep
 the existing targets for each event. Only ubuntu-main runs Linux CI.
 Set Max Jobs on that server to 22 weighted slots. Give Linux CI events
 independent queues with Max Jobs 16, Max Queue 50 and six hours of queue
-wait. That leaves room for a six-slot server suite even when 16 one-slot
+wait, except for the 90-second queue wait on `t3forklinux`. That leaves room for a six-slot server suite even when 16 one-slot
 jobs from a single event are running. Keep each job's execution timeout. Leave the shared capacity key
 empty so a large build cannot block an unrelated job that fits.
 
@@ -140,6 +140,23 @@ as the last condition. The client supplies its own concurrency and queue limits.
 For the events in the first four rows, set the start rate to one per event
 per minute. This spreads starts across monitor samples. Already running jobs
 keep their allocations when load rises.
+
+## T3 Code Linux overflow
+
+Set the queue limit duration on `t3forklinux` to 90 seconds, leaving its
+one-hour execution timeout unchanged. Keep its queue independent. This
+gives xyOps a full monitor cycle to find capacity. The conductor expires
+unassigned jobs atomically. The bridge handles this result and a full queue
+by selecting GitHub for that PR revision. It never moves a running job or
+retries test failures on another machine.
+
+Install T3 Code's Fork CI support first. The bridge uses the owner's existing
+GitHub login to set the scoped route status and apply `t3-linux-ready` on
+the owner's same-repository PR. GitHub verifies the decision before allowing
+any Linux checks to be skipped. After a local pass GitHub still runs the
+remaining gates. For overflow the bridge waits for the matching hosted run
+and a successful Fork Check before reporting success and starting optional
+native bundles. Superseded results cannot advance the new revision.
 
 ## Route TraceDecay Linux CI
 
