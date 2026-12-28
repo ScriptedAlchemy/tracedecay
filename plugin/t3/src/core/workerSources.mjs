@@ -428,7 +428,8 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     unread ||= scores.get(name) === best;
   };
   const hosted = yield* sourceHost(root);
-  const cachedSource = name => compare || (terms?.search && paths.size > sample.context.files) || retained?.outline
+  // T3 reopens each file and checks its version. Standalone freshness reads the bytes again.
+  const cachedSource = name => (compare && !hosted) || (terms?.search && paths.size > sample.context.files) || retained?.outline
     ? undefined : retained?.sourceStamps?.get(name);
   let prefetched = new Map(), holding = -1;
   for (const [at, { name, priority, tier }] of candidates.entries()) {
