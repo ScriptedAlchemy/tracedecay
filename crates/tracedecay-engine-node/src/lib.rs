@@ -75,21 +75,16 @@ impl Control {
         Ok(())
     }
 
-    fn run<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
-        let result = self.checkpoint().and_then(|()| work());
-        // N-API keeps the job alive while settling the promise. Mark failures
-        // terminal here too, so cancel() can only win before the outcome is set.
-        self.finish(result)
-    }
-
-    fn finish<T>(&self, result: Result<T>) -> Result<T> {
+    fn claim(&self) -> u32 {
         let claimed = self
             .state
             .compare_exchange(RUNNING, COMPLETED, Ordering::AcqRel, Ordering::Acquire)
             .is_ok();
-        let flags = u32::from(claimed)
-            | (u32::from(self.is_deadline_exceeded()) << 1)
-            | (u32::from(result.is_ok()) << 2);
+        u32::from(claimed) | (u32::from(self.is_deadline_exceeded()) << 1)
+    }
+
+    fn finish<T>(&self, result: Result<T>) -> Result<T> {
+        let flags = self.claim() | (u32::from(result.is_ok()) << 2);
         // SAFETY: only the observed outcome crosses the boundary. The candidate
         // is dropped here unless settlement explicitly permits publication.
         match (blood::checked(unsafe { blood::td_settle(flags) })?, result) {
@@ -147,31 +142,36 @@ struct Scope {
 struct EngineState {
     scope: Scope,
     runtime: Option<CodeIndexWorkerRuntimeV1>,
-    generation: Option<Generation>,
-    retained: Option<Generation>,
+    state: blood::Engine,
+    resources: [Option<Box<Generation>>; 3],
 }
 
 impl EngineState {
-    fn sample(&mut self, begin: bool) -> Result<()> {
-        // SAFETY: only occupancy bits cross the boundary under the engine lock.
-        match blood::checked(unsafe {
-            blood::td_sample(
-                u32::from(self.generation.is_some()) | (u32::from(self.retained.is_some()) << 1),
-                begin,
-            )
-        })? {
-            1 => self.retained = self.generation.take(),
-            2 => self.generation = self.retained.take(),
-            0 if begin => return Err(native_error("expected a retained generation")),
-            0 => return Err(native_error("no active sample")),
-            _ => return Err(native_error("invalid Blood sample transition")),
+    fn release_unused(&mut self) {
+        for (i, resource) in self.resources.iter_mut().enumerate() {
+            if !self.state.holds(i as u32 + 1) {
+                *resource = None;
+            }
         }
+    }
+
+    fn sample(&mut self, begin: bool) -> Result<()> {
+        self.state.sample(begin)?;
+        self.release_unused();
         Ok(())
+    }
+
+    fn generation(&self, slot: u32) -> Result<&Generation> {
+        self.resources
+            .get(slot.wrapping_sub(1) as usize)
+            .and_then(Option::as_deref)
+            .ok_or_else(|| native_error("unavailable Blood generation handle"))
     }
 
     fn enter_workers(
         &mut self,
         selection: CodeIndexWorkerSelectionV1,
+        workers: u32,
     ) -> Result<EnteredCodeIndexWorkerRuntimeV1> {
         if self
             .runtime
@@ -185,27 +185,13 @@ impl EngineState {
             slot @ None => slot.insert(
                 CodeIndexWorkerRuntimeV1::build(
                     selection,
-                    std::thread::available_parallelism().map_or(1, |cpus| cpus.get().min(4)),
+                    workers as usize,
                     resident_memory().limit_bytes(),
                 )
                 .map_err(native_error)?,
             ),
         };
         Ok(runtime.enter())
-    }
-
-    fn build(
-        &mut self,
-        files: Vec<SourceFile>,
-        commit: Option<CommitId>,
-        control: &Control,
-    ) -> Result<(Generation, Indexed)> {
-        let _entered = self.enter_workers(CodeIndexWorkerSelectionV1::Exact { workers: 1 })?;
-        // Stay on the worker. libuv would run each build on any of its threads,
-        // and every one of them would keep its own scratch memory.
-        let (scope, previous) = (&self.scope, self.generation.as_ref());
-        install(|| build_generation(scope, files, commit, previous, resident_memory(), control))
-            .map_err(native_error)?
     }
 }
 
@@ -222,8 +208,7 @@ impl Drop for EngineState {
     // host would otherwise hold its largest build until exit.
     fn drop(&mut self) {
         let indexed = self.runtime.take().is_some();
-        self.generation = None;
-        self.retained = None;
+        self.resources = [None, None, None];
         if indexed {
             let _ = release_process_allocator_memory_v1();
         }
@@ -236,14 +221,29 @@ struct Job {
 }
 
 impl Job {
+    fn execute<T>(
+        &self,
+        operation: blood::Operation,
+        work: impl FnOnce(&mut EngineState, u32, u32, u32) -> Result<T>,
+    ) -> Result<T> {
+        let mut engine = self.engine.lock().map_err(native_error)?;
+        let mut next = engine.state;
+        let result = blood::dispatch(
+            &mut next,
+            &self.control,
+            operation,
+            |source, destination, workers| work(&mut engine, source, destination, workers),
+        );
+        if result.is_ok() {
+            engine.state = next;
+        }
+        engine.release_unused();
+        result
+    }
+
     fn read<T>(&self, query: impl FnOnce(&Generation, &Control) -> Result<T>) -> Result<T> {
-        self.control.run(|| {
-            let engine = self.engine.lock().map_err(native_error)?;
-            let generation = engine
-                .generation
-                .as_ref()
-                .ok_or_else(|| native_error("code engine has no indexed generation"))?;
-            query(generation, &self.control)
+        self.execute(blood::Operation::Read, |engine, source, _, _| {
+            query(engine.generation(source)?, &self.control)
         })
     }
 }
@@ -287,8 +287,8 @@ impl CodeEngine {
                 worktree,
             },
             runtime: None,
-            generation: None,
-            retained: None,
+            state: blood::Engine::default(),
+            resources: [None, None, None],
         };
         Ok(Self {
             lifecycle: Mutex::new(Lifecycle {
@@ -543,11 +543,12 @@ impl Task for DiscoveryJob {
 
     fn compute(&mut self) -> Result<Self::Output> {
         let control = &self.job.control;
-        control.run(|| {
-            let mut engine = self.job.engine.lock().map_err(native_error)?;
-            let _entered = engine.enter_workers(CodeIndexWorkerSelectionV1::Automatic {})?;
-            capture::discover(std::mem::take(&mut self.files), control)
-        })
+        self.job
+            .execute(blood::Operation::Discover, |engine, _, _, workers| {
+                let _entered =
+                    engine.enter_workers(CodeIndexWorkerSelectionV1::Automatic {}, workers)?;
+                capture::discover(std::mem::take(&mut self.files), control)
+            })
     }
 
     fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -567,17 +568,18 @@ impl Task for OutlineJob {
 
     fn compute(&mut self) -> Result<Self::Output> {
         let control = &self.job.control;
-        control.run(|| {
-            let mut engine = self.job.engine.lock().map_err(native_error)?;
-            let _entered = engine.enter_workers(CodeIndexWorkerSelectionV1::Automatic {})?;
-            outline(
-                &engine.scope,
-                std::mem::take(&mut self.files),
-                self.commit.take(),
-                resident_memory(),
-                control,
-            )
-        })
+        self.job
+            .execute(blood::Operation::Discover, |engine, _, _, workers| {
+                let _entered =
+                    engine.enter_workers(CodeIndexWorkerSelectionV1::Automatic {}, workers)?;
+                outline(
+                    &engine.scope,
+                    std::mem::take(&mut self.files),
+                    self.commit.take(),
+                    resident_memory(),
+                    control,
+                )
+            })
     }
 
     fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -594,17 +596,42 @@ pub struct IndexJob {
 impl IndexJob {
     fn build(&mut self) -> Result<Indexed> {
         let job = &self.job;
-        let (mut engine, next, indexed) = job.control.run(|| {
-            let mut engine = job.engine.lock().map_err(native_error)?;
-            let (next, indexed) = engine.build(
-                std::mem::take(&mut self.files),
-                self.commit.take(),
-                &job.control,
-            )?;
-            Ok((engine, next, indexed))
-        })?;
-        engine.generation = Some(next);
-        Ok(indexed)
+        job.execute(
+            blood::Operation::Index,
+            |engine, source, destination, workers| {
+                let width = u16::try_from(workers).map_err(native_error)?;
+                let _entered = engine.enter_workers(
+                    CodeIndexWorkerSelectionV1::Exact { workers: width },
+                    workers,
+                )?;
+                let previous = if source == 0 {
+                    None
+                } else {
+                    Some(engine.generation(source)?)
+                };
+                let files = std::mem::take(&mut self.files);
+                let commit = self.commit.take();
+                let scope = &engine.scope;
+                let (next, indexed) = install(|| {
+                    build_generation(
+                        scope,
+                        files,
+                        commit,
+                        previous,
+                        resident_memory(),
+                        &job.control,
+                    )
+                })
+                .map_err(native_error)??;
+                let slot = engine
+                    .resources
+                    .get_mut(destination.wrapping_sub(1) as usize)
+                    .filter(|slot| slot.is_none())
+                    .ok_or_else(|| native_error("invalid Blood candidate slot"))?;
+                *slot = Some(Box::new(next));
+                Ok(indexed)
+            },
+        )
     }
 }
 

@@ -1054,7 +1054,7 @@ impl<'a> Render<'a> {
     // A top-level declaration has no containing symbol. Its file is the place
     // that holds it.
     fn membership(&mut self, graph: &mut Graph<'a>, id: usize) -> Result<()> {
-        let contained = graph.at(Node::Symbol(id)).iter().any(|&edge| {
+        let contained = graph.at(Node::Symbol(id)).any(|&edge| {
             matches!(graph.edge(edge).evidence, Evidence::Relation(row)
                 if row.kind == RelationEdgeKindV1::Contains)
         });

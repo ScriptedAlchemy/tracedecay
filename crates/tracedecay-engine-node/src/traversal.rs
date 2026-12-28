@@ -5,12 +5,48 @@
 //! is visited.
 
 use std::collections::HashMap;
+use std::slice::Iter;
 
 use napi::Result;
 use tracedecay_domain::{CanonicalRelationEdgeV1, EdgeAuthorityV1, RelationEdgeKindV1, SourceSpan};
 
 use crate::selector::GenerationIndex;
 use crate::{Control, blood, native_error};
+
+// Blood's graph arrays use 64-bit words on every supported native target.
+const _: () = assert!(usize::BITS == u64::BITS);
+
+unsafe extern "C" {
+    fn td_relations(view_kind: u32) -> u32;
+    fn td_graph_construct(
+        keys: *const u64,
+        keys_len: usize,
+        order: *const usize,
+        order_len: usize,
+        base: u64,
+        offsets: *mut usize,
+        offsets_len: usize,
+        ids: *mut usize,
+        ids_len: usize,
+        context: u64,
+        check: u64,
+    ) -> u32;
+    fn td_walk(
+        seeds: *const u64,
+        seeds_len: usize,
+        depth: u32,
+        budget: u64,
+        stop: u64,
+        base: u64,
+        offsets: *const usize,
+        offsets_len: usize,
+        context: u64,
+        prepare: u64,
+        inspect: u64,
+        check: u64,
+        emit: u64,
+    ) -> u32;
+}
 
 /// Symbols and files are addressed by their ordinal in the sealed generation.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -41,7 +77,7 @@ impl Follow {
             Self::Everything => 3,
         };
         // SAFETY: the view is a scalar and the returned mask is validated.
-        match blood::checked(unsafe { blood::td_relations(kind) })? {
+        match blood::checked(unsafe { td_relations(kind) })? {
             mask @ 1..=7 => Ok(Relations(mask)),
             _ => Err(native_error("invalid Blood graph view")),
         }
@@ -103,7 +139,46 @@ pub(crate) struct Graph<'a> {
     index: &'a GenerationIndex,
     direction: Direction,
     edges: Vec<Edge<'a>>,
-    adjacent: HashMap<Node, Vec<usize>>,
+    // Blood builds the compressed rows. New evidence follows those rows in
+    // insertion order until the next walk, so direct reads can see it too.
+    base: u64,
+    offsets: Vec<usize>,
+    ids: Vec<usize>,
+}
+
+pub(crate) struct Adjacent<'g, 'a> {
+    row: Iter<'g, usize>,
+    pending: Iter<'g, usize>,
+    edges: &'g [Edge<'a>],
+    direction: Direction,
+    near: Node,
+}
+
+impl<'g> Iterator for Adjacent<'g, '_> {
+    type Item = &'g usize;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.row.next().or_else(|| {
+            self.pending
+                .find(|&&id| self.direction.near(self.edges[id]) == self.near)
+        })
+    }
+}
+
+impl Direction {
+    fn near(self, edge: Edge<'_>) -> Node {
+        match self {
+            Self::Incoming => edge.target,
+            Self::Outgoing => edge.source,
+        }
+    }
+
+    fn far(self, edge: Edge<'_>) -> Node {
+        match self {
+            Self::Incoming => edge.source,
+            Self::Outgoing => edge.target,
+        }
+    }
 }
 
 pub(crate) struct Walk {
@@ -136,7 +211,9 @@ impl<'a> Graph<'a> {
             index,
             direction,
             edges: Vec::new(),
-            adjacent: HashMap::new(),
+            base: 0,
+            offsets: vec![0],
+            ids: Vec::new(),
         };
         let follow = follow.relations()?;
         let near = near.map(|id| &index.sealed.symbols().symbols[id].occurrence);
@@ -167,11 +244,7 @@ impl<'a> Graph<'a> {
 
     pub(crate) fn insert(&mut self, edge: Edge<'a>) -> usize {
         let id = self.edges.len();
-        let near = match self.direction {
-            Direction::Incoming => edge.target,
-            Direction::Outgoing => edge.source,
-        };
-        self.adjacent.entry(near).or_default().push(id);
+        self.ids.push(id);
         self.edges.push(edge);
         id
     }
@@ -180,42 +253,72 @@ impl<'a> Graph<'a> {
         self.edges[id]
     }
 
-    pub(crate) fn at(&self, node: Node) -> &[usize] {
-        self.adjacent.get(&node).map_or(&[], Vec::as_slice)
+    pub(crate) fn at(&self, node: Node) -> Adjacent<'_, 'a> {
+        let indexed = self.offsets[self.offsets.len() - 1];
+        let row = match node.key().checked_sub(self.base).map(|row| row as usize) {
+            Some(row) if row < self.offsets.len() - 1 => {
+                &self.ids[self.offsets[row]..self.offsets[row + 1]]
+            }
+            _ => &[],
+        };
+        Adjacent {
+            row: row.iter(),
+            pending: self.ids[indexed..].iter(),
+            edges: &self.edges,
+            direction: self.direction,
+            near: node,
+        }
     }
 
-    // Source order depends only on supplied paths and bytes. Sealed order
-    // follows occurrence digests and changes with the project identity.
-    fn sort(&mut self, node: Node) {
-        let Some(mut ids) = self.adjacent.remove(&node) else {
-            return;
+    fn construct(&mut self, control: &Control) -> Result<()> {
+        if self.offsets[self.offsets.len() - 1] == self.ids.len() {
+            return Ok(());
+        }
+        let mut keys = Vec::with_capacity(self.edges.len());
+        let mut min_key = u64::MAX;
+        let mut max_key = 0;
+        for block in self.edges.chunks(1024) {
+            control.checkpoint()?;
+            for &edge in block {
+                let key = self.direction.near(edge).key();
+                min_key = min_key.min(key);
+                max_key = max_key.max(key);
+                keys.push(key);
+            }
+        }
+        let mut offsets = vec![0; (max_key - min_key) as usize + 2];
+        let mut ids = vec![0; self.ids.len()];
+        let mut checkpoint = Checkpoint {
+            control,
+            error: None,
         };
-        ids.sort_by(|&a, &b| self.order(a).cmp(&self.order(b)));
-        self.adjacent.insert(node, ids);
-    }
-
-    fn order(&self, id: usize) -> impl Ord + use<'a> {
-        let edge = self.edges[id];
-        let (span, authority) = match edge.evidence {
-            Evidence::Relation(row) => (Some(row.evidence_span), Some(row.authority)),
-            Evidence::Import { start, .. } => (
-                Some(SourceSpan {
-                    start_byte: start,
-                    end_byte: start,
-                }),
-                None,
-            ),
-            Evidence::Membership => (None, None),
-        };
-        (
-            !matches!(edge.evidence, Evidence::Relation(_)),
-            self.index.place(edge.source),
-            span,
-            self.index.declaration(edge.source),
-            authority,
-            self.index.place(edge.target),
-            self.index.declaration(edge.target),
-        )
+        // SAFETY: Both inputs and outputs are disjoint, and the synchronous
+        // check callback only borrows the checkpoint.
+        let status = blood::checked(unsafe {
+            td_graph_construct(
+                keys.as_ptr(),
+                keys.len(),
+                self.ids.as_ptr(),
+                self.ids.len(),
+                min_key,
+                offsets.as_mut_ptr(),
+                offsets.len(),
+                ids.as_mut_ptr(),
+                ids.len(),
+                std::ptr::from_mut(&mut checkpoint) as u64,
+                check_build as *const () as u64,
+            )
+        })?;
+        if let Some(error) = checkpoint.error {
+            return Err(error);
+        }
+        if status != 1 {
+            return Err(native_error("Blood graph construction failed"));
+        }
+        self.base = min_key;
+        self.offsets = offsets;
+        self.ids = ids;
+        Ok(())
     }
 
     /// Visit nodes breadth first. A predecessor is kept only for the first
@@ -230,33 +333,45 @@ impl<'a> Graph<'a> {
         control: &Control,
     ) -> Result<Walk> {
         let seeds = seeds.into_iter().map(Node::key).collect::<Vec<_>>();
+        let follow = follow.relations()?;
+        self.construct(control)?;
         let mut cursor = Cursor {
-            graph: self,
-            control,
-            follow: follow.relations()?,
+            index: self.index,
+            direction: self.direction,
+            edges: &self.edges,
+            ids: &mut self.ids,
+            checkpoint: Checkpoint {
+                control,
+                error: None,
+            },
+            follow,
             walk: Walk {
                 visited: Vec::new(),
                 edges: Vec::new(),
                 truncated: false,
                 via: HashMap::new(),
             },
-            error: None,
         };
-        // SAFETY: callbacks are synchronous and serialized, the cursor stays
-        // live for the entire call, and the immutable seeds never alias it.
+        // SAFETY: Blood borrows the offsets and calls synchronously. Only
+        // the cursor borrows the disjoint ID storage during the call.
         let state = blood::checked(unsafe {
-            blood::td_walk(
+            td_walk(
                 seeds.as_ptr(),
                 seeds.len(),
                 depth,
                 budget as u64,
                 stop.map_or(u64::MAX, Node::key),
+                self.base,
+                self.offsets.as_ptr(),
+                self.offsets.len(),
                 std::ptr::from_mut(&mut cursor) as u64,
-                pull as *const () as u64,
+                prepare as *const () as u64,
+                inspect as *const () as u64,
+                check_walk as *const () as u64,
                 visit as *const () as u64,
             )
         })?;
-        if let Some(error) = cursor.error {
+        if let Some(error) = cursor.checkpoint.error {
             return Err(error);
         }
         cursor.walk.truncated = match state {
@@ -273,10 +388,7 @@ impl<'a> Graph<'a> {
         let mut cursor = node;
         while let Some(&Some(id)) = walk.via.get(&cursor) {
             route.push(id);
-            cursor = match self.direction {
-                Direction::Incoming => self.edges[id].target,
-                Direction::Outgoing => self.edges[id].source,
-            };
+            cursor = self.direction.near(self.edges[id]);
         }
         route.reverse();
         route
@@ -302,49 +414,102 @@ impl Node {
     }
 }
 
-struct Cursor<'g, 'a> {
-    graph: &'g mut Graph<'a>,
-    control: &'g Control,
-    follow: Relations,
-    walk: Walk,
+// Source order depends only on supplied paths and bytes. Sealed order
+// follows occurrence digests and changes with the project identity.
+fn order<'a>(index: &'a GenerationIndex, edge: Edge<'_>) -> impl Ord + use<'a> {
+    let (span, authority) = match edge.evidence {
+        Evidence::Relation(row) => (Some(row.evidence_span), Some(row.authority)),
+        Evidence::Import { start, .. } => (
+            Some(SourceSpan {
+                start_byte: start,
+                end_byte: start,
+            }),
+            None,
+        ),
+        Evidence::Membership => (None, None),
+    };
+    (
+        !matches!(edge.evidence, Evidence::Relation(_)),
+        index.place(edge.source),
+        span,
+        index.declaration(edge.source),
+        authority,
+        index.place(edge.target),
+        index.declaration(edge.target),
+    )
+}
+
+struct Checkpoint<'a> {
+    control: &'a Control,
     error: Option<napi::Error>,
 }
 
-unsafe extern "C" fn pull(
-    context: u64,
-    near: u64,
-    position: u64,
-    out: *mut u64,
-    len: usize,
-) -> u32 {
-    // SAFETY: td_walk returns our cursor and a disjoint two-word Blood slice.
+impl Checkpoint<'_> {
+    fn check(&mut self) -> bool {
+        match self.control.checkpoint() {
+            Ok(()) => true,
+            Err(error) => {
+                self.error = Some(error);
+                false
+            }
+        }
+    }
+}
+
+struct Cursor<'g, 'a> {
+    index: &'a GenerationIndex,
+    direction: Direction,
+    edges: &'g [Edge<'a>],
+    ids: &'g mut [usize],
+    checkpoint: Checkpoint<'g>,
+    follow: Relations,
+    walk: Walk,
+}
+
+unsafe extern "C" fn check_build(context: u64) -> u32 {
+    // SAFETY: The constructor returns its caller's live checkpoint.
+    let checkpoint = unsafe { &mut *(context as *mut Checkpoint<'_>) };
+    u32::from(checkpoint.check())
+}
+
+unsafe extern "C" fn check_walk(context: u64) -> u32 {
+    // SAFETY: The walk returns its caller's live cursor.
     let cursor = unsafe { &mut *(context as *mut Cursor<'_, '_>) };
-    if len != 2 || out.is_null() {
+    u32::from(cursor.checkpoint.check())
+}
+
+unsafe extern "C" fn prepare(context: u64, start: u64, end: u64) -> u32 {
+    // SAFETY: The walk returns its caller's live cursor.
+    let cursor = unsafe { &mut *(context as *mut Cursor<'_, '_>) };
+    if !cursor.checkpoint.check() {
         return 0;
     }
-    if let Err(error) = cursor.control.checkpoint() {
-        cursor.error = Some(error);
+    let Some(ids) = cursor.ids.get_mut(start as usize..end as usize) else {
         return 0;
-    }
-    let node = Node::from_key(near);
-    if position == 0 {
-        cursor.graph.sort(node);
-    }
-    let Some(&id) = cursor.graph.at(node).get(position as usize) else {
-        return 1;
     };
-    let edge = cursor.graph.edge(id);
+    ids.sort_by_key(|&id| order(cursor.index, cursor.edges[id]));
+    1
+}
+
+unsafe extern "C" fn inspect(context: u64, position: u64, out: *mut u64, len: usize) -> u32 {
+    // SAFETY: The walk returns its caller's live cursor and a disjoint
+    // two-word output slice.
+    let cursor = unsafe { &mut *(context as *mut Cursor<'_, '_>) };
+    if !cursor.checkpoint.check() || len != 2 || out.is_null() {
+        return 0;
+    }
+    let Some(&id) = cursor.ids.get(position as usize) else {
+        return 0;
+    };
+    let edge = cursor.edges[id];
     if !cursor.follow.admits(&edge) {
         return 2;
     }
     cursor.walk.edges.push(id);
-    let far = match cursor.graph.direction {
-        Direction::Incoming => edge.source,
-        Direction::Outgoing => edge.target,
-    };
-    // SAFETY: length checked above. Blood does not alias mutable slices.
+    // SAFETY: The output has two words as checked above.
     unsafe {
-        out.cast::<[u64; 2]>().write([far.key(), id as u64]);
+        out.cast::<[u64; 2]>()
+            .write([cursor.direction.far(edge).key(), id as u64]);
     }
     3
 }

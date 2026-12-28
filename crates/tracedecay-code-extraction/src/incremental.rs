@@ -15,7 +15,8 @@ use tracedecay_domain::{
     CommitId, ContentDigest, ManifestDigest, ProjectId, RefId, RepositoryDirtyStateV1,
     RepositoryId, TreeId, WorktreeId,
 };
-use tree_sitter::{InputEdit, Language, ParseOptions, Parser, Point, Tree};
+use tree_sitter::{InputEdit, ParseOptions, Parser, Point, Tree};
+use tree_sitter_language::LanguageFn;
 
 use crate::parsed_extraction::{SyntaxRecoveryV1, syntax_recovery};
 use crate::ts_provider;
@@ -303,7 +304,7 @@ pub struct RetainedParseDocument {
     /// Each parse takes a fresh parser: a retained parser keeps its parse
     /// stacks, which outweigh the tree (12.2 MB across 38 retained
     /// documents), and the retained tree alone carries incremental reuse.
-    language: Language,
+    language_fn: LanguageFn,
     grammar: recovery::Grammar,
     // A repaired tree was built from temporary bytes. Never apply raw edits
     // to it, even if an edit appears to be outside the repaired region.
@@ -388,14 +389,14 @@ impl RetainedParseDocument {
         if let Some(parsed) = parsed_source.as_deref() {
             validate_prepared_source(&source, parsed)?;
         }
-        let (language, mut parser) = crate::observe::measure_language(|| {
-            let language = ts_provider::try_language(&grammar_key).map_err(|_| {
+        let (language_fn, mut parser) = crate::observe::measure_language(|| {
+            let language_fn = ts_provider::try_grammar(&grammar_key).map_err(|_| {
                 ParseError::UnsupportedLanguage {
                     language_id: language_id.clone(),
                 }
             })?;
-            let parser = parser_for(&language_id, &language)?;
-            Ok::<_, ParseError>((language, parser))
+            let parser = parser_for(&language_id, language_fn)?;
+            Ok::<_, ParseError>((language_fn, parser))
         })?;
         let parse_text = parsed_source.as_deref().unwrap_or(&source);
         let grammar = recovery::Grammar::for_key(&grammar_key);
@@ -428,7 +429,7 @@ impl RetainedParseDocument {
                 language_id,
                 source,
                 parsed_source,
-                language,
+                language_fn,
                 grammar,
                 recovered: parsed.recovered,
                 cut: parsed.cut,
@@ -519,7 +520,7 @@ impl RetainedParseDocument {
         }
         let parse_text = new_parsed_source.as_deref().unwrap_or(&new_source);
         let parsed = parse_with_deadline(
-            &mut parser_for(&self.language_id, &self.language)?,
+            &mut parser_for(&self.language_id, self.language_fn)?,
             self.grammar,
             parse_text,
             Some(&edited_tree),
@@ -644,7 +645,7 @@ impl RetainedParseDocument {
         }
         let parse_text = new_parsed_source.as_deref().unwrap_or(&new_source);
         let parsed = parse_with_deadline(
-            &mut parser_for(&self.language_id, &self.language)?,
+            &mut parser_for(&self.language_id, self.language_fn)?,
             self.grammar,
             parse_text,
             None,
@@ -696,10 +697,10 @@ impl RetainedParseDocument {
     }
 }
 
-fn parser_for(language_id: &str, language: &Language) -> Result<Parser, ParseError> {
-    crate::ts_provider::configured_parser(language).map_err(|detail| ParseError::GrammarRejected {
+fn parser_for(language_id: &str, language_fn: LanguageFn) -> Result<Parser, ParseError> {
+    ts_provider::configured_parser(language_fn).map_err(|error| ParseError::GrammarRejected {
         language_id: language_id.to_owned(),
-        detail,
+        detail: error.to_string(),
     })
 }
 
@@ -1160,8 +1161,8 @@ mod tests {
     #[cfg(feature = "lang-objc")]
     #[test]
     fn objc_limits_open_blocks_but_ignores_comments_and_literals() {
-        let grammar = ts_provider::try_language("objc").unwrap();
-        let mut parser = parser_for("objc", &grammar).unwrap();
+        let grammar = ts_provider::try_grammar("objc").unwrap();
+        let mut parser = parser_for("objc", grammar).unwrap();
         let nested = "{-".repeat(5000);
         assert!(matches!(
             parse_fresh(&mut parser, "objc", &nested),
@@ -1176,8 +1177,8 @@ mod tests {
     #[cfg(feature = "lang-elixir")]
     #[test]
     fn elixir_blank_prefix_preserves_positions_and_does_not_survive_reuse() {
-        let grammar = ts_provider::try_language("elixir").unwrap();
-        let mut parser = parser_for("elixir", &grammar).unwrap();
+        let grammar = ts_provider::try_grammar("elixir").unwrap();
+        let mut parser = parser_for("elixir", grammar).unwrap();
         let prefix = "  \r\n".repeat(16_384);
         let source = format!("{prefix}  defmodule Tiny do end\n");
         let tree = parse_fresh(&mut parser, "elixir", &source).unwrap();
@@ -1193,8 +1194,8 @@ mod tests {
     #[cfg(any(feature = "medium-grammars", feature = "large-grammars"))]
     #[test]
     fn exhausted_scanner_input_cannot_publish_a_truncated_tree() {
-        let grammar = ts_provider::try_language("rust").unwrap();
-        let mut parser = parser_for("rust", &grammar).unwrap();
+        let grammar = ts_provider::try_grammar("rust").unwrap();
+        let mut parser = parser_for("rust", grammar).unwrap();
         let source = format!("/*{}*/ fn intact() {{}}", "x".repeat(4096));
         let fuel = std::cell::Cell::new(2);
         let parsed = parse_with_deadline_unmeasured(

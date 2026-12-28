@@ -10,7 +10,7 @@ manifests. Build with Clang 16 or newer on Apple silicon macOS or Linux.
 bazel build //engine/blood:archive
 bazel build //crates/tracedecay-engine-node:addon
 TRACEDECAY_ENGINE_ADDON=bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node \
-  node --test crates/tracedecay-engine-node/tests/conformance.cjs
+  node --test crates/tracedecay-engine-node/tests/*.cjs
 ```
 
 Blood 0.0.25 cannot emit a Windows static library. The current target cannot
@@ -19,28 +19,41 @@ packaging solution before this change can land.
 
 ## Ownership
 
-- The Rust bridge holds the generation lock, allocation reservations and
-  atomic job state. Blood decides how to settle a job after the atomic claim
-  and clock read. A candidate remains private until that decision succeeds.
-- Blood plans which readable files require extraction using the host's
-  canonical scope and file comparisons. Rust still captures and seals
-  snapshots, resolves references, and owns retained parse trees.
-- Blood checks grammar ABI and parseability and calls Tree-sitter's C API to
-  install the grammar. Rust supplies feature-selected grammar handles and
-  runs the parser with the existing fuel, progress and cancellation callbacks.
-- Blood selects relation classes, walks a graph lazily and records the first
-  predecessor of each node. Rust supplies source-ordered adjacency and keeps
-  the evidence for every followed edge, including repeats. A callback borrows
-  the cursor exclusively for one synchronous call. No pointer is retained.
-- Blood controls batch admission and computes score components and rounded
-  millionths. Rust owns permit release, text encoding and cosine similarity.
+The [Node bridge](../../crates/tracedecay-engine-node/src/blood.rs) supplies
+a scoped callback and an exclusive copy of the current engine state to
+[the Blood dispatcher](engine.blood). Blood selects the active generation,
+chooses a free slot for builds, bounds the workers, invokes the provider
+and requests an atomic completion claim. Only a successful settlement can
+publish a new handle. The bridge commits the returned state and drops every
+unreferenced allocation. Rust pointers never become generation identifiers.
+
+A sample holds the navigation handle aside. Replacing a sample can therefore
+require three slots during the build. After settlement, at most two survive.
+Cancellation and failed builds leave both previously live handles unchanged.
+The Rust bridge owns the mutex and the compare-exchange against cancellation.
+
+- [Index planning](index.blood) uses canonical scope and file comparisons to
+  decide which files need extraction. The Rust index provider captures and
+  seals snapshots, resolves references and stores parsed documents.
+- [Grammar setup](parser.blood) calls the selected C grammar entry point,
+  checks ABI and parseability and installs it through Tree-sitter. Rust drives
+  parsing with the established fuel, deadline and cancellation callbacks.
+- [Graph construction and traversal](graph.blood) group edge identifiers into
+  compressed rows in bridge-owned buffers. Blood visits rows breadth first.
+  Rust provides source-order comparisons and the typed evidence for each
+  edge. The result keeps every followed edge and the first predecessor.
+- [Ranking](ranking.blood) requests MAP-C similarities from Rust in candidate
+  order, then computes score components and rounded millionths.
+- [Source readers](readers.blood) schedule and join bounded parallel tasks.
+  The Rust provider claims whole file chunks and stores one batch per task.
+  Blood bounds header scanning and delegates regex matching to Rust.
 
 ## Verification boundary
 
 The archive action runs the native Blood tests before linking. The graph
 model explores all directed three-node graphs including loops, every seed
 subset and depths zero through three. Its oracle enumerates paths in order
-of length, seed and neighbor. It checks the same traversal used by Node.
+of length, seed and neighbor. It checks the same graph constructor and traversal used by Node.
 Separate examples exercise interruption, truncation and early termination.
 
 The publication model explores build failure, successful preparation,

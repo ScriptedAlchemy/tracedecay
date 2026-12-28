@@ -6,19 +6,28 @@ pub struct Grammar { priv raw: u64 }
 pub struct Parser { priv raw: u64 }
 
 extern service TreeSitter {
+    @indirect priv fn language(entry: u64) -> Grammar;
     priv fn version(language: Grammar) -> u32 = "ts_language_abi_version";
     priv fn parseable(language: Grammar) -> bool = "ts_language_is_parseable";
     priv fn install(parser: Parser, language: Grammar) -> bool = "ts_parser_set_language";
 }
 
-// Both handles belong to the caller. The grammar comes from the same
-// feature-selected provider used for retained and fresh documents.
+// The entry point returns the grammar's static C parse table. The caller
+// retains ownership of the parser and the ABI version output.
 @export("td_set_grammar")
-pub fn set_grammar(parser: Parser, language: Grammar, minimum: u32, maximum: u32) -> u32
-needs { TreeSitter } {
-    let version = TreeSitter.version(language)
-    if version < minimum || version > maximum { return 2 }
-    if !TreeSitter.parseable(language) { return 3 }
-    if !TreeSitter.install(parser, language) { return 4 }
-    1
+pub fn set_grammar(parser: Parser, entry: u64, minimum: u32, maximum: u32,
+                   mut rejected_version: [u32]) -> u32 {
+    provide { std.Unsafe } {
+        provide { TreeSitter } {
+            let language = TreeSitter.language(entry)
+            let version = TreeSitter.version(language)
+            if version < minimum || version > maximum {
+                rejected_version[0] = version
+                return 2
+            }
+            if !TreeSitter.parseable(language) { return 3 }
+            if !TreeSitter.install(parser, language) { return 4 }
+            1
+        }
+    }
 }

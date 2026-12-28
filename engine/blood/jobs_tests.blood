@@ -32,8 +32,11 @@ impl verify.Model<u64, u64> for Publication {
 
     fn step(_m: Self, s: u64, event: u64) -> Option<u64> {
         if event != SETTLED { return .Some(s | event) }
-        let decision = settle(s & CLAIMED != 0, s & EXPIRED != 0, s & BUILT != 0)
-        .Some(s | SETTLED | (decision.to_u64() << 8) | if decision == 1 { PUBLISHED } else { 0 })
+        let state = Engine { active: 1, retained: 2 }
+        let flags = (if s & CLAIMED != 0 { 1u32 } else { 0 }) | (if s & EXPIRED != 0 { 2u32 } else { 0 })
+        let decision = publish(mut state, 3, flags, s & BUILT != 0)
+        let committed = if state.active == 3 { PUBLISHED } else { 0 }
+        .Some(s | SETTLED | (decision.to_u64() << 8) | committed)
     }
 
     fn check(_m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
@@ -58,4 +61,46 @@ test "capacity and candidate bounds are independent" {
         assert permit(n, 33) == 3
         assert permit(n, 32) == if n < 2 { 1 } else { 2 }
     }
+}
+
+test "every live pair protects its retained slot through failure, replacement and restore" {
+    for held in 0..4 {
+        for live in 0..4 {
+            if held == live && held != 0 { continue }
+            let before = Engine { active: live.to_u32(), retained: held.to_u32() }
+            for flags in 0..4 {
+                for result in 0..2 {
+                    let state = before
+                    let status = execute(mut state, INDEX, 8,
+                        { source, dest, width =>
+                            if source != before.active || dest == source || dest == before.retained || width != 1 {
+                                return 0
+                            }
+                            result.to_u32()
+                        }, { => flags.to_u32() })
+                    if flags == 1 && result == 1 {
+                        assert status == 1 && state.active != before.active && state.active != 0
+                    } else {
+                        assert status != 1 && state == before
+                    }
+                    assert valid(state) && state.retained == before.retained
+                    if held != 0 {
+                        assert sample(mut state, true) == 0
+                        assert sample(mut state, false) == 1
+                        assert state.active == before.retained && state.retained == 0
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a sample isolates navigation until the host restores it" {
+    let state = Engine { active: 1, retained: 0 }
+    assert sample(mut state, true) == 1
+    assert execute(mut state, READ, 1, { _, _, _ => 1 }, { => 1 }) == 5
+    assert execute(mut state, INDEX, 1, { _, _, _ => 1 }, { => 1 }) == 1
+    assert state.active != 1 && state.retained == 1
+    assert sample(mut state, false) == 1
+    assert state.active == 1 && state.retained == 0
 }

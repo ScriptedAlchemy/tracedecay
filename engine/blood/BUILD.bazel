@@ -21,6 +21,7 @@ genrule(
     outs = ["libengine.a", "engine.h"],
     cmd = """
     root=$$PWD
+    if command -v clang-18 >/dev/null; then export BLOOD_CC=$$(command -v clang-18); fi
     set -- $(locations :toolchain)
     compiler="$$root/$$1"
     HOME=$$(mktemp -d "$$root/blood.XXXXXXXX")

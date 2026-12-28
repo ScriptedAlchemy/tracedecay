@@ -7,39 +7,128 @@ extern service Math {
     priv fn rounded(x: f64) -> f64 = "round";
 }
 
-@export("td_rank")
-pub fn rank(fts: f64, jaccard: f64, cosine: f64, trust: f64, updated: f64,
-            now: f64, count: u64, mut result: [f64]) -> u32 needs { Math } {
-    if result.len() != 4 { return 0 }
-    let midpoint = std.num.clamp((cosine + 1.0) * 0.5, 0.0, 1.0)
-    let age = std.num.max((now - updated) * 1000.0, 0.0)
-    let decay = if updated <= 0.0 { 1.0 } else {
-        std.num.clamp(Math.power(0.5, age / 86400000000.0 / 365.0), 0.1, 1.0)
-    }
-    let boost = 1.0 + std.num.min(0.02 * Math.log_one_plus(count.to_f64()), 0.5)
-    let relevance = Math.fused(fts, 0.4, Math.fused(jaccard, 0.3, midpoint * 0.3))
-    let score = relevance * std.num.clamp(trust, 0.0, 1.0) * decay * boost
-    result[0] = midpoint
-    result[1] = decay
-    result[2] = boost
-    result[3] = score
-    Math.rounded(std.num.clamp(score, 0.0, 1.5) * 1000000.0).to_u32()
+extern service Mapc {
+    @indirect priv fn cosine(callback: u64, context: u64, candidate: u32,
+                             mut result: [f64]) -> u32;
 }
 
-test "preserves the fused millionth boundary" {
-    provide { Math } {
-        let result = Vec.filled<f64>(4, 0.0)
-        assert rank(0.6225797407729144, 0.21927807219278073, 0.23456788022, 1.0, 0.0, 0.0, 0, mut result) == 500001
+// Inputs hold four values per candidate: FTS, Jaccard, trust and updated-at
+// milliseconds. Outputs hold raw cosine, holographic midpoint, decay,
+// reinforcement and the combined score. MAP-C owns only the encoding and
+// similarity calculation; Blood owns batch order, scoring and admission shape.
+priv fn drive(inputs: [f64], counts: [u64], now: f64,
+              similarity: (u32, mut [f64]) -> u32,
+              mut outputs: [f64], mut millionths: [u32]) -> u32 needs { Math } {
+    let candidates = counts.len()
+    if candidates > 32 || inputs.len() != candidates * 4 ||
+        outputs.len() != candidates * 5 || millionths.len() != candidates {
+        return 0
+    }
+    for i in 0..candidates {
+        let raw_cosine = [0.0f64; 1]
+        if similarity(i.to_u32(), mut raw_cosine) != 1 { return 2 }
+        let input = i * 4
+        let fts = inputs[input]
+        let jaccard = inputs[input + 1]
+        let trust = inputs[input + 2]
+        let updated = inputs[input + 3]
+        let cosine = raw_cosine[0]
+        let midpoint = std.num.clamp((cosine + 1.0) * 0.5, 0.0, 1.0)
+        let age = std.num.max((now - updated) * 1000.0, 0.0)
+        let decay = if updated <= 0.0 { 1.0 } else {
+            std.num.clamp(Math.power(0.5, age / 86400000000.0 / 365.0), 0.1, 1.0)
+        }
+        let boost = 1.0 + std.num.min(0.02 * Math.log_one_plus(counts[i].to_f64()), 0.5)
+        let relevance = Math.fused(fts, 0.4, Math.fused(jaccard, 0.3, midpoint * 0.3))
+        let score = relevance * std.num.clamp(trust, 0.0, 1.0) * decay * boost
+        let output = i * 5
+        outputs[output] = cosine
+        outputs[output + 1] = midpoint
+        outputs[output + 2] = decay
+        outputs[output + 3] = boost
+        outputs[output + 4] = score
+        millionths[i] = Math.rounded(std.num.clamp(score, 0.0, 1.5) * 1000000.0).to_u32()
+    }
+    1
+}
+
+@export("td_rank_batch")
+pub fn rank_batch(inputs: [f64], counts: [u64], now: f64,
+                  context: u64, callback: u64,
+                  mut outputs: [f64], mut millionths: [u32]) -> u32 {
+    provide { std.Unsafe } {
+        provide { Math, Mapc } {
+            drive(inputs, counts, now,
+                { candidate, mut result =>
+                    Mapc.cosine(callback, context, candidate, mut result) },
+                mut outputs, mut millionths)
+        }
     }
 }
 
-test "trust clamps and timestamps preserve fractional milliseconds and the annual half-life" {
+test "batch driver preserves fused score arithmetic and candidate order" {
     provide { Math } {
-        let result = Vec.filled<f64>(4, 0.0)
         let year = 31536000000.0
-        assert rank(1.0, 1.0, 1.0, 2.0, 0.25, year + 0.25, 0, mut result) == 500000
-        assert result[1] == 0.5
-        assert rank(1.0, 1.0, 1.0, -1.0, 0.25, year * 10.0, 20, mut result) == 0
-        assert result[1] == 0.1
+        let inputs: Vec<f64> = [
+            0.6225797407729144, 0.21927807219278073, 1.0, 0.0,
+            1.0, 1.0, 2.0, 9.0 * year + 0.25,
+            1.0, 1.0, -1.0, 0.25,
+        ]
+        let counts: Vec<u64> = [0, 0, 20]
+        let outputs = Vec.filled<f64>(15, -1.0)
+        let millionths = Vec.filled<u32>(3, 99)
+        let state = drive(inputs, counts, 10.0 * year + 0.25,
+            { candidate, mut result =>
+                if candidate == 0 { result[0] = 0.23456788022 } else { result[0] = 1.0 }
+                1
+            }, mut outputs, mut millionths)
+        assert state == 1
+        assert outputs[0] == 0.23456788022
+        assert outputs[1] == 0.61728394011
+        assert outputs[2] == 1.0
+        assert outputs[3] == 1.0
+        assert millionths[0] == 500001
+        assert outputs[7] == 0.5
+        assert millionths[1] == 500000
+        assert outputs[12] == 0.1
+        assert millionths[2] == 0
+    }
+}
+
+test "batch driver stops on interruption and reports invalid shapes" {
+    provide { Math } {
+        let inputs: Vec<f64> = [1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0]
+        let counts: Vec<u64> = [0, 0]
+        let outputs = Vec.filled<f64>(10, -1.0)
+        let millionths = Vec.filled<u32>(2, 99)
+        let state = drive(inputs, counts, 1.0,
+            { candidate, mut result =>
+                if candidate == 1 { return 0 }
+                result[0] = 0.0
+                1
+            }, mut outputs, mut millionths)
+        assert state == 2
+        assert millionths[0] == 850000
+        assert millionths[1] == 99
+    }
+
+    provide { Math } {
+        let inputs = Vec.filled<f64>(33 * 4, 0.0)
+        let counts = Vec.filled<u64>(33, 0)
+        let outputs = Vec.filled<f64>(33 * 5, 0.0)
+        let millionths = Vec.filled<u32>(33, 0)
+        assert drive(inputs, counts, 1.0,
+            { _, mut result => { result[0] = 0.0; 1 } },
+            mut outputs, mut millionths) == 0
+    }
+
+    provide { Math } {
+        let inputs: Vec<f64> = [1.0, 1.0, 1.0, 0.0]
+        let counts: Vec<u64> = [0, 0]
+        let outputs = Vec.filled<f64>(10, 0.0)
+        let millionths = Vec.filled<u32>(2, 0)
+        assert drive(inputs, counts, 1.0,
+            { _, mut result => { result[0] = 0.0; 1 } },
+            mut outputs, mut millionths) == 0
     }
 }

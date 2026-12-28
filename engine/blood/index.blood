@@ -16,26 +16,6 @@ pub fn plan(compatible: bool, mut files: [u8]) -> u32 {
     if compatible { 2 } else { 3 }
 }
 
-// The host stores two generation handles. A sample protects its incumbent
-// even before the first successful sample build. Only completed jobs publish.
-@export("td_sample")
-pub fn sample(occupancy: u32, begin: bool) -> u32 {
-    if begin {
-        if occupancy == 1 { 1 } else { 0 }
-    } else {
-        if occupancy == 2 || occupancy == 3 { 2 } else { 0 }
-    }
-}
-
-test "sampling cannot overwrite the incumbent and can unwind a failed build" {
-    assert sample(1, true) == 1
-    assert sample(2, true) == 0
-    assert sample(3, true) == 0
-    assert sample(2, false) == 2
-    assert sample(3, false) == 2
-    assert sample(1, false) == 0
-}
-
 test "a scope change invalidates every readable file" {
     let files: Vec<u8> = [3, 1, 2, 0]
     assert plan(false, mut files) == 3

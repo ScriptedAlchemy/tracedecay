@@ -376,6 +376,14 @@ test('a scoped sample on the same engine restores its sealed generation even aft
   await assert.rejects(engine.facts(), /no indexed generation/);
   await engine.index([{ path, source: 'pub fn sampled() {}' }]);
   assert.equal((await engine.impact(path)).symbols[0].name, 'sampled');
+  // Replacing a sample exercises the third slot while navigation stays pinned.
+  const replacement = await engine.index([{ path, source: 'pub fn replacement() {}' }]);
+  const cancelled = engine.index([{ path, source: 'pub fn discarded() {}' }]);
+  assert.equal(engine.cancel(), true);
+  await assert.rejects(cancelled, { code: 'Cancelled' });
+  const current = await engine.impact(path);
+  assert.equal(current.generation, replacement.generation);
+  assert.equal(current.symbols[0].name, 'replacement');
   engine.endSample();
   assert.equal((await engine.impact(path)).generation, original.generation);
   engine.beginSample();

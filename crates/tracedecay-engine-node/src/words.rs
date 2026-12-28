@@ -9,9 +9,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, BuildHasherDefault, Hasher, RandomState};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use napi::bindgen_prelude::{AsyncTask, Uint8Array, Uint32Array};
@@ -24,11 +25,10 @@ use tracedecay_process_resources::resident_memory::release_process_allocator_mem
 
 use crate::blobs::{Blobs, CleanFiles, GitIndex};
 use crate::tokens::{BINDS, DECLARES, TITLE, USES, identifiers};
-use crate::{cancelled, native_error};
+use crate::{blood, cancelled, native_error};
 
 /// Larger files are not parsed either.
 pub(crate) const MAX_FILE_BYTES: u64 = 1024 * 1024;
-const MAX_THREADS: usize = 8;
 /// The index holds at most this many entries, about 128 MiB. T3 Code has six
 /// million in 35,000 files.
 const MAX_ENTRIES: usize = 32 * 1024 * 1024;
@@ -36,7 +36,6 @@ const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CHECKOUTS: usize = 16;
 /// A file changed this recently may change again within one clock tick.
 const SETTLING: Duration = Duration::from_secs(2);
-const HEADER_LINES: usize = 10;
 const LONGEST_WORD: usize = 512;
 /// How many files a thread takes at once.
 const CHUNK: usize = 32;
@@ -44,7 +43,7 @@ const CHUNK: usize = 32;
 /// One of the first lines says that the file is generated.
 const HEADER: &str = "generated header";
 /// The line has to say it of the file itself, not of what the file works with.
-static GENERATED: LazyLock<Option<RegexSet>> = LazyLock::new(|| {
+static GENERATED: LazyLock<std::result::Result<RegexSet, regex::Error>> = LazyLock::new(|| {
     RegexSet::new([
         r"(?i)@generated\b",
         r"(?i)\bcode generated\b.*\bdo not (?:edit|modify)\b",
@@ -52,7 +51,6 @@ static GENERATED: LazyLock<Option<RegexSet>> = LazyLock::new(|| {
         r"^\W*(?:Generated|GENERATED|(?:Auto|AUTO|auto)[- ]?(?:generated|GENERATED)|Automatically generated) (?:by|from|with|using|automatically|file|code|BY|FROM|FILE|CODE)\b",
         r"(?i)^\W*do not (?:edit|modify)(?:\W*$|\W+(?:auto[- ]?)?generated\b|,? (?:this file|manually|by hand|directly)\b)",
     ])
-    .ok()
 });
 
 /// The key of a word is its hash already.
@@ -311,12 +309,36 @@ fn whole_modules(path: &str, source: &str) -> Vec<String> {
         .collect()
 }
 
-fn is_generated(source: &str) -> bool {
-    source.lines().take(HEADER_LINES).any(|line| {
-        // A minified file is one long line.
-        let line = &line[..line.floor_char_boundary(1000)];
-        GENERATED.as_ref().is_some_and(|marks| marks.is_match(line))
-    })
+unsafe extern "C" {
+    fn td_header(source: *const u8, len: usize, callback: u64) -> u32;
+    fn td_readers(files: u64, available: u64, context: u64, callback: u64) -> u64;
+}
+
+unsafe extern "C" fn matches_header(line: *const u8, len: usize) -> u32 {
+    // SAFETY: Blood lends a subslice of the synchronous td_header input.
+    if len == 0 {
+        return 1;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(line, len) };
+    let (Ok(text), Ok(marks)) = (std::str::from_utf8(bytes), GENERATED.as_ref()) else {
+        return 0;
+    };
+    1 + u32::from(marks.is_match(text))
+}
+
+fn is_generated(source: &str) -> Result<bool> {
+    // SAFETY: source remains immutable until the last regex match returns.
+    match blood::checked(unsafe {
+        td_header(
+            source.as_ptr(),
+            source.len(),
+            matches_header as *const () as u64,
+        )
+    })? {
+        1 => Ok(false),
+        2 => Ok(true),
+        _ => Err(native_error("generated header matcher failed")),
+    }
 }
 
 /// What a file holds, as far as its words are concerned.
@@ -424,8 +446,58 @@ struct Reader<'a> {
     now: SystemTime,
 }
 
+struct Lanes<'a> {
+    reader: &'a Reader<'a>,
+    batches: [OnceLock<Result<Batch>>; 8],
+}
+
+unsafe extern "C" fn read_lane(context: u64, lane: u64) -> u32 {
+    // SAFETY: Blood joins the complete scope before returning. All shared
+    // inputs are Sync, and only this lane writes its result cell.
+    let lanes = unsafe { &*(context as *const Lanes<'_>) };
+    let Some(output) = lanes.batches.get(lane as usize) else {
+        return 0;
+    };
+    let result = catch_unwind(AssertUnwindSafe(|| lanes.reader.run()))
+        .unwrap_or_else(|_| Err(native_error("word index worker panicked")));
+    u32::from(output.set(result).is_ok())
+}
+
+fn shared_context<T: Sync>(value: &T) -> u64 {
+    std::ptr::from_ref(value) as u64
+}
+
 impl Reader<'_> {
-    fn run(&self) -> Batch {
+    fn batches(&self) -> Result<Vec<Batch>> {
+        let lanes = Lanes {
+            reader: self,
+            batches: std::array::from_fn(|_| OnceLock::new()),
+        };
+        let available = std::thread::available_parallelism().map_err(native_error)?;
+        // SAFETY: the shared reference survives all scoped callbacks.
+        let count = blood::checked(unsafe {
+            td_readers(
+                self.paths.len() as u64,
+                available.get() as u64,
+                shared_context(&lanes),
+                read_lane as *const () as u64,
+            )
+        })? as usize;
+        if count == 0 || count > lanes.batches.len() {
+            return Err(native_error("invalid Blood reader count"));
+        }
+        lanes
+            .batches
+            .into_iter()
+            .take(count)
+            .map(|cell| {
+                cell.into_inner()
+                    .ok_or_else(|| native_error("missing word index batch"))?
+            })
+            .collect()
+    }
+
+    fn run(&self) -> Result<Batch> {
         let mut batch = Batch::default();
         let mut blobs = self.clean.map(|files| Blobs::new(files, self.root));
         // For each word, where the current file's list has it. `places` says
@@ -437,53 +509,55 @@ impl Reader<'_> {
             if self.until.is_some_and(|until| Instant::now() >= until)
                 || self.stop.load(Ordering::Relaxed)
             {
-                return batch;
+                return Ok(batch);
             }
             // Take a few at a time, so threads rarely meet.
             let from = self.next.fetch_add(CHUNK, Ordering::Relaxed);
             if from >= self.paths.len() {
-                return batch;
+                return Ok(batch);
             }
             for path in self.paths.iter().skip(from).take(CHUNK) {
                 let key = self.keys.hash_one(path);
                 let Some((row, source)) = self.source(path, key, &mut blobs) else {
                     continue;
                 };
-                let words = source.map(|source| {
-                    file += 1;
-                    let mut words = Vec::new();
-                    let mut record = |word: &str, evidence: u32| {
-                        let number = batch.vocabulary.number(word);
-                        if number == NO_ROOM {
-                            words.push(NO_ROOM << 3);
-                            return;
+                let words = source
+                    .map(|source| -> Result<Vec<u32>> {
+                        file += 1;
+                        let mut words = Vec::new();
+                        let mut record = |word: &str, evidence: u32| {
+                            let number = batch.vocabulary.number(word);
+                            if number == NO_ROOM {
+                                words.push(NO_ROOM << 3);
+                                return;
+                            }
+                            if number as usize == places.len() {
+                                places.push((0, 0));
+                            }
+                            let place = &mut places[number as usize];
+                            if place.0 == file {
+                                let seen: &mut u32 = &mut words[place.1];
+                                *seen |= evidence;
+                            } else {
+                                *place = (file, words.len());
+                                words.push(number << 3 | evidence);
+                            }
+                        };
+                        identifiers(path, &source, &mut record);
+                        every_word(&source, |word| {
+                            if !word.is_empty() && word.len() <= LONGEST_WORD {
+                                record(word, USES);
+                            }
+                        });
+                        for module in whole_modules(path, &source) {
+                            record(&module, USES);
                         }
-                        if number as usize == places.len() {
-                            places.push((0, 0));
+                        if is_generated(&source)? {
+                            record(HEADER, USES);
                         }
-                        let place = &mut places[number as usize];
-                        if place.0 == file {
-                            let seen: &mut u32 = &mut words[place.1];
-                            *seen |= evidence;
-                        } else {
-                            *place = (file, words.len());
-                            words.push(number << 3 | evidence);
-                        }
-                    };
-                    identifiers(path, &source, &mut record);
-                    every_word(&source, |word| {
-                        if !word.is_empty() && word.len() <= LONGEST_WORD {
-                            record(word, USES);
-                        }
-                    });
-                    for module in whole_modules(path, &source) {
-                        record(&module, USES);
-                    }
-                    if is_generated(&source) {
-                        record(HEADER, USES);
-                    }
-                    words
-                });
+                        Ok(words)
+                    })
+                    .transpose()?;
                 batch.files.push((key, row, words));
             }
             batch.from_git = blobs.as_ref().map_or(0, |blobs| blobs.taken);
@@ -590,17 +664,12 @@ impl Words {
         hosted: Option<&[CheckoutSource]>,
         stop: &AtomicBool,
         until: Option<Instant>,
-    ) -> WordView {
+    ) -> Result<WordView> {
         self.clock += 1;
         let clock = self.clock;
         let mut checkout = self.checkouts.remove(root).unwrap_or_default();
         checkout.used = clock;
         checkout.turn = checkout.turn.wrapping_add(1);
-        let threads = std::thread::available_parallelism()
-            .map_or(4, usize::from)
-            .min(MAX_THREADS)
-            .min(paths.len().div_ceil(32))
-            .max(1);
         let buffers = buffers
             .iter()
             .map(|buffer| (buffer.path.as_str(), buffer.text.as_str()))
@@ -626,14 +695,13 @@ impl Words {
             until,
             now: SystemTime::now(),
         };
-        let batches = std::thread::scope(|scope| {
-            let running = (1..threads)
-                .map(|_| scope.spawn(|| reader.run()))
-                .collect::<Vec<_>>();
-            let mut batches = vec![reader.run()];
-            batches.extend(running.into_iter().filter_map(|thread| thread.join().ok()));
-            batches
-        });
+        let batches = match reader.batches() {
+            Ok(batches) => batches,
+            Err(error) => {
+                self.checkouts.insert(root.to_owned(), checkout);
+                return Err(error);
+            }
+        };
         let checked = next.load(Ordering::Relaxed);
         let changed = batches.iter().map(|batch| batch.files.len()).sum::<usize>();
         let from_git = batches.iter().map(|batch| batch.from_git).sum::<usize>();
@@ -681,7 +749,7 @@ impl Words {
         {
             self.checkouts.remove(&oldest);
         }
-        WordView {
+        Ok(WordView {
             vocabulary: Arc::clone(&self.vocabulary),
             files,
             sizes,
@@ -692,7 +760,7 @@ impl Words {
             links,
             pending,
             bytes: self.bytes() as f64,
-        }
+        })
     }
 
     /// Replaces each thread's own word numbers by the shared ones.
@@ -841,6 +909,7 @@ impl Task for RefreshJob {
             .lock()
             .map_err(native_error)?
             .remove(&self.ticket);
+        let view = view?;
         if view.changed > 1000 {
             // The threads that read so much are gone. So is the text they held.
             let _ = release_process_allocator_memory_v1();

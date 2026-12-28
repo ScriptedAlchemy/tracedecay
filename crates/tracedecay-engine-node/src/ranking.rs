@@ -8,7 +8,23 @@ use crate::{Control, invalid_input, owned_string};
 use napi::bindgen_prelude::{AbortSignal, Array, AsyncTask, FromNapiValue, JsObjectValue, Object};
 use napi::{Env, Error, JsString, JsValue, Result, Status, Task};
 use napi_derive::napi;
-use tracedecay_memory_ranking::encoding::HolographicEncoder;
+use tracedecay_memory_ranking::encoding::{HolographicEncoder, HolographicQueryVector};
+
+unsafe extern "C" {
+    fn td_rank_batch(
+        inputs: *const f64,
+        inputs_len: usize,
+        counts: *const u64,
+        counts_len: usize,
+        now: f64,
+        context: u64,
+        cosine: u64,
+        outputs: *mut f64,
+        outputs_len: usize,
+        millionths: *mut u32,
+        millionths_len: usize,
+    ) -> u32;
+}
 
 const MAX_ENTITIES: u32 = 64;
 const MAX_TEXT_BYTES: usize = 16_384;
@@ -140,6 +156,54 @@ pub struct RankJob {
     _admission: Admission,
 }
 
+struct CosineCursor<'a> {
+    encoder: HolographicEncoder,
+    query: HolographicQueryVector,
+    candidates: &'a [Candidate],
+    control: &'a Control,
+    error: Option<Error>,
+}
+
+unsafe extern "C" fn cosine(context: u64, candidate: u32, output: *mut f64, len: usize) -> u32 {
+    // SAFETY: td_rank_batch invokes this callback synchronously with the
+    // cursor supplied by compute, and Blood provides one disjoint f64 slot.
+    let cursor = unsafe { &mut *(context as *mut CosineCursor<'_>) };
+    if len != 1 || output.is_null() {
+        cursor.error = Some(crate::native_error(
+            "invalid MAP-C similarity callback buffer",
+        ));
+        return 0;
+    }
+    if let Err(error) = cursor.control.checkpoint() {
+        cursor.error = Some(error);
+        return 0;
+    }
+    let Some(candidate) = cursor.candidates.get(candidate as usize) else {
+        cursor.error = Some(invalid_input("invalid memory ranking candidate"));
+        return 0;
+    };
+    let encoded = match cursor
+        .encoder
+        .encode_fact(&candidate.text.content, &candidate.text.entities)
+    {
+        Ok(encoded) => encoded,
+        Err(error) => {
+            cursor.error = Some(invalid_input(error));
+            return 0;
+        }
+    };
+    let similarity = match cursor.encoder.query_similarity(&cursor.query, &encoded) {
+        Ok(similarity) => similarity,
+        Err(error) => {
+            cursor.error = Some(invalid_input(error));
+            return 0;
+        }
+    };
+    // SAFETY: len is checked above and the pointer is a callback-local slot.
+    unsafe { output.write(similarity) };
+    1
+}
+
 #[napi(
     ts_args_type = "query: string, tokens: string[], candidates: Array<{ content: string; entities: string[]; trust: number; updatedAt: number; retrievalCount: number; fts: number; jaccard: number }>, now: number, signal?: AbortSignal"
 )]
@@ -198,43 +262,64 @@ impl Task for RankJob {
 
     fn compute(&mut self) -> Result<Self::Output> {
         let encoder = HolographicEncoder::new();
-        let encode = |text: &Text| {
-            self.control.checkpoint()?;
-            encoder
-                .encode_fact(&text.content, &text.entities)
-                .map_err(invalid_input)
-        };
+        self.control.checkpoint()?;
         let query = encoder
-            .prepare_query(&encode(&self.query)?)
+            .encode_fact(&self.query.content, &self.query.entities)
             .map_err(invalid_input)?;
-        let mut output = Vec::with_capacity(self.candidates.len());
+        let query = encoder.prepare_query(&query).map_err(invalid_input)?;
+        let count = self.candidates.len();
+        let mut inputs = Vec::with_capacity(count * 4);
+        let mut counts = Vec::with_capacity(count);
         for candidate in &self.candidates {
-            let raw_cosine = encoder
-                .query_similarity(&query, &encode(&candidate.text)?)
-                .map_err(invalid_input)?;
-            let mut components = [0.0; 4];
-            // SAFETY: the four output slots are exclusive until td_rank returns.
-            let score_millionths = blood::checked(unsafe {
-                blood::td_rank(
-                    candidate.fts,
-                    candidate.jaccard,
-                    raw_cosine,
-                    candidate.trust,
-                    candidate.updated_at,
-                    self.now,
-                    candidate.retrieval_count,
-                    components.as_mut_ptr(),
-                    components.len(),
-                )
-            })?;
-            let [holographic, decay, reinforcement, score] = components;
+            inputs.extend_from_slice(&[
+                candidate.fts,
+                candidate.jaccard,
+                candidate.trust,
+                candidate.updated_at,
+            ]);
+            counts.push(candidate.retrieval_count);
+        }
+        let mut outputs = vec![0.0; count * 5];
+        let mut millionths = vec![0; count];
+        let mut cursor = CosineCursor {
+            encoder,
+            query,
+            candidates: &self.candidates,
+            control: &self.control,
+            error: None,
+        };
+        // SAFETY: every slice is live for the synchronous call, the callback
+        // context is stack-local, and Blood writes only its disjoint outputs.
+        let state = blood::checked(unsafe {
+            td_rank_batch(
+                inputs.as_ptr(),
+                inputs.len(),
+                counts.as_ptr(),
+                counts.len(),
+                self.now,
+                std::ptr::from_mut(&mut cursor) as u64,
+                cosine as *const () as u64,
+                outputs.as_mut_ptr(),
+                outputs.len(),
+                millionths.as_mut_ptr(),
+                millionths.len(),
+            )
+        })?;
+        if let Some(error) = cursor.error {
+            return Err(error);
+        }
+        if state != 1 {
+            return Err(crate::native_error("Blood ranking batch failed"));
+        }
+        let mut output = Vec::with_capacity(count);
+        for (index, values) in outputs.as_chunks::<5>().0.iter().enumerate() {
             output.push(Evidence {
-                raw_cosine,
-                holographic,
-                decay,
-                reinforcement,
-                score,
-                score_millionths,
+                raw_cosine: values[0],
+                holographic: values[1],
+                decay: values[2],
+                reinforcement: values[3],
+                score: values[4],
+                score_millionths: millionths[index],
             });
         }
         Ok(output)

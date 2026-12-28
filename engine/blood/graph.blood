@@ -1,15 +1,62 @@
 namespace engine
 
-// Adjacency is pulled in source order only when a node reaches the frontier.
-// The host owns the sealed evidence and checks cancellation on each pull.
 extern service Graph {
-    @indirect priv fn next(callback: u64, context: u64, near: u64, position: u64,
-                           mut edge: [u64]) -> u32;
+    @indirect priv fn check(callback: u64, context: u64) -> u32;
+    @indirect priv fn order(callback: u64, context: u64, start: u64, end: u64) -> u32;
+    @indirect priv fn edge(callback: u64, context: u64, position: u64, mut evidence: [u64]) -> u32;
     @indirect priv fn visit(callback: u64, context: u64, node: u64, via: u64) -> u32;
 }
 
+// Count rows, then scatter backwards to preserve the order of their incoming
+// evidence. The scatter turns cumulative ends into row starts.
+priv fn construct(keys: [u64], order: [u64], base: u64, mut offsets: [u64], mut ids: [u64],
+                  check: () -> u32) -> u32 {
+    if offsets.len() == 0 || keys.len() != order.len() || order.len() != ids.len() { return 0 }
+    for i in 0..offsets.len() {
+        if i % 1024 == 0 && check() == 0 { return 0 }
+        offsets[i] = 0
+    }
+    for i in 0..order.len() {
+        if i % 1024 == 0 && check() == 0 { return 0 }
+        let id = order[i]
+        if id >= keys.len() { return 0 }
+        let key = keys[id]
+        if key < base || key - base >= offsets.len() - 1 { return 0 }
+        offsets[key - base + 1] += 1
+    }
+    for row in 1..offsets.len() {
+        if row % 1024 == 0 && check() == 0 { return 0 }
+        offsets[row] += offsets[row - 1]
+    }
+    let i = order.len()
+    while i > 0 {
+        i -= 1
+        if i % 1024 == 0 && check() == 0 { return 0 }
+        let end = keys[order[i]] - base + 1
+        offsets[end] -= 1
+        ids[offsets[end]] = order[i]
+    }
+    for row in 1..offsets.len() {
+        if row % 1024 == 0 && check() == 0 { return 0 }
+        offsets[row - 1] = offsets[row]
+    }
+    offsets[offsets.len() - 1] = ids.len()
+    1
+}
+
+@export("td_graph_construct")
+pub fn graph_construct(keys: [u64], order: [u64], base: u64, mut offsets: [u64], mut ids: [u64],
+                       context: u64, check: u64) -> u32 {
+    provide { std.Unsafe } {
+        provide { Graph } {
+            construct(keys, order, base, mut offsets, mut ids, { => Graph.check(check, context) })
+        }
+    }
+}
+
 priv fn traverse(seeds: [u64], depth: u32, budget: u64, stop: u64,
-                 next: (u64, u64, mut [u64]) -> u32,
+                 base: u64, offsets: [u64], order: (u64, u64) -> u32,
+                 edge: (u64, mut [u64]) -> u32, check: () -> u32,
                  mut seen: Map<u64, u64>) -> u32
 requires seen.len() == 0
 ensures { r => r <= 2 }
@@ -19,26 +66,32 @@ ensures { r => r <= 2 }
         if !seen.contains(seed) { seen.insert(seed, std.u64.MAX) }
     }
     if seen.contains(stop) { return 1 }
-    let edge = [0u64; 2]
+    let evidence = [0u64; 2]
     let start: u64 = 0
     for _ in 0..depth.to_u64() {
         let end = seen.len()
         if start == end { break }
         for i in start..end {
-            let position: u64 = 0
-            loop {
-                let state = next(seen.keys_view()[i], position, mut edge)
-                if state == 0 { return 0 }
-                if state == 1 { break }
-                position += 1
+            let near = seen.keys_view()[i]
+            if offsets.len() == 0 || near < base || near - base >= offsets.len() - 1 {
+                if check() == 0 { return 0 }
+                continue
+            }
+            let row = near - base
+            let first = offsets[row]
+            let last = offsets[row + 1]
+            if order(first, last) == 0 { return 0 }
+            for position in first..last {
+                let state = edge(position, mut evidence)
                 if state == 2 { continue }
                 if state != 3 { return 0 }
-                let far = edge[0]
-                if seen.contains(far) { continue }
+                let node = evidence[0]
+                if seen.contains(node) { continue }
                 if seen.len() >= budget { return 2 }
-                seen.insert(far, edge[1])
-                if far == stop { return 1 }
+                seen.insert(node, evidence[1])
+                if node == stop { return 1 }
             }
+            if first != last && check() == 0 { return 0 }
         }
         start = end
     }
@@ -47,13 +100,15 @@ ensures { r => r <= 2 }
 
 @export("td_walk")
 pub fn walk(seeds: [u64], depth: u32, budget: u64, stop: u64,
-            context: u64, pull: u64, emit: u64) -> u32 {
+            base: u64, offsets: [u64], context: u64, prepare: u64, inspect: u64,
+            check: u64, emit: u64) -> u32 {
     provide { std.Unsafe } {
         provide { Graph } {
             let seen = Map.new<u64, u64>()
-            let state = traverse(seeds, depth, budget, stop,
-                { near, pos, mut edge => Graph.next(pull, context, near, pos, mut edge) },
-                mut seen)
+            let state = traverse(seeds, depth, budget, stop, base, offsets,
+                { start, end => Graph.order(prepare, context, start, end) },
+                { position, mut evidence => Graph.edge(inspect, context, position, mut evidence) },
+                { => Graph.check(check, context) }, mut seen)
             if state == 0 { return 0 }
             for node in seen.keys_view() {
                 let .Some(via) = seen.lookup(node) else { return 0 }

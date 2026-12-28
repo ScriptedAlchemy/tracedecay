@@ -1,6 +1,6 @@
 Package {
     name: "engine"
-    caps: []
+    caps: [.Scheduler]
     test_deps: [Dep { name: "verify" }]
     version: "0.1.0"
     ffi: Ffi { symbols: ["td_*", "ts_language_abi_version", "ts_language_is_parseable", "ts_parser_set_language", "@indirect", "fma", "log1p", "pow", "round"] }

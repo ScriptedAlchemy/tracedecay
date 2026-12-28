@@ -107,3 +107,21 @@ for (const crlf of [false, true]) test(`unchanged files read from Git hold the s
   const [holder] = (await index.refresh(root, ['plain.ts'], 2, undefined, undefined, gitIndex(git, later))).holders(['fresh']);
   assert.deepEqual([...holder.files], [0]);
 });
+
+test('parallel source batches preserve complete rows and bound generated header matching', async () => {
+  const buffers = Array.from({ length: 97 }, (_, i) => {
+    const header = i === 0 ? '// @generated\r\n'
+      : i === 32 ? '\n'.repeat(9) + '// @generated\n'
+      : i === 64 ? '\n'.repeat(10) + '// @generated\n'
+      : i === 96 ? ' '.repeat(999) + 'ü @generated\n'
+      : '';
+    return { path: 'unit' + i + '.ts', text: header + 'export const item' + i + ' = 1;' };
+  });
+  const index = new WordIndex();
+  const view = await index.refresh('test', buffers.map(row => row.path), 1, buffers);
+  assert.equal(view.changed, buffers.length);
+  assert.equal(view.pending, 0);
+  const [header, ...names] = view.holders(['generated header', ...buffers.map((_, i) => 'item' + i)]);
+  assert.deepEqual([...header.files], [0, 32]);
+  names.forEach((held, i) => assert.deepEqual([...held.files], [i]));
+});
