@@ -49,9 +49,10 @@ export const installedTest = filename => (name, { phases = 1, timeout, priorStor
         signal: t.signal, env: { ...env, TD_INSTALLED_PHASE: JSON.stringify({ name, root, phase }) },
       })
         .catch(error => assert.fail(`${name}, phase ${phase}\n${error.stdout}${error.stderr}`));
-      if (process.env.TD_PARITY_BENCH === '1') {
-        for (const line of result.stdout.split('\n')) {
-          if (/^((checkout|lifecycle) )?timings /.test(line)) console.log(line);
+      const benchmark = process.env.TD_PARITY_BENCH === '1';
+      for (const line of result.stdout.split('\n')) {
+        if (line.startsWith('reader timings ') || (benchmark && /^((checkout|lifecycle) )?timings /.test(line))) {
+          console.log(line);
         }
       }
     }

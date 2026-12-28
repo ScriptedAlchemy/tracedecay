@@ -202,12 +202,31 @@ from there. The index keeps the words, so T3 only confirms the versions of files
 it sent before. When a checkout has more text files than one question may read, the
 answer says that other mentions were not looked for.
 
+#### When T3 can search
+
+A T3 host that sends `checkoutSearch: 1` with a question can search the tracked files as Git
+stored them. A question about the uses of a declaration then sends T3 the names instead of
+asking for the text of every file. `findWords` in `src/core/wordIndex.mjs` does this. A
+search takes up to 32 terms, and a question asks for each name once.
+
+- T3 names files that can hold a name. The reader still reads each one through
+  `checkoutBytes`, and the engine resolves every use in it.
+- The word index covers the files that T3 did not search: those it reports as
+  possibly changed, untracked files, links, submodules and unsaved text.
+- If the reply does not end in `ready`, nothing in it is used. The index then reads
+  every file as it does for other hosts. A refused search refuses the question.
+- T3 searches line by line. A namespace import that is broken over several lines is
+  not recognized as passing on a whole module. The notes also say that binary files, UTF-16
+  text and folders that T3 excludes were not searched.
+
+A search by name, or a question that gives a name without its file, still uses the index.
+
 When T3 cancels a query, it sends `{"id":<request id>,"cancel":true}`. The
 worker interrupts the matching read and stops its Git subprocess before
 replying with a null value. A late cancellation cannot stop the next query.
 
 `test/checkout/checkoutListing.test.ts` compares both kinds of listing with Git after
-random changes. `test/checkout/hostedListing.test.ts` covers T3's index.
+random changes. `test/checkout/hostedListing.test.ts` covers T3's index, and `test/code/hostedSearch.test.ts` its search.
 
 ### What an answer does not show
 
@@ -398,19 +417,21 @@ node plugin/t3/test/searchSpeed.mjs /path/to/large/checkout \
 
 [installedReaderRotation.test.ts](test/host/installedReaderRotation.test.ts) reads
 three worktrees through T3 and the installed worker, which retains two. It runs
-in the packaged macOS check. Each checkout has 60 TypeScript files. Saves keep
+in the installed Linux suite. Each checkout has 60 TypeScript files. Saves keep
 the file size and modification time, and HEAD does not move.
 
-| Read | Files parsed | Source opens |
+| Read | Files parsed | Direct worker source opens |
 | --- | --- | --- |
-| First read, or a return after eviction | 60 | 120 |
-| Unchanged bytes, same or different query | 0 | 60 |
-| One saved file in a retained checkout | 1 | 61 |
+| First read, or a return after eviction | 60 | 0 |
+| Unchanged bytes, same or different query | 0 | 0 |
+| One saved file in a retained checkout | 1 | 0 |
 
-The test asserts these counts. It also requires a rebuild after eviction to
-return the same nodes, edges and digests as the last incremental answer. The
-job log has a `reader timings` line for each kind of read. Timings have no limit
-and describe this small fixture on a shared runner, not a large repository.
+T3 supplies the file bytes. The probe checks that the worker never opens or
+stats the TypeScript sources directly. It does not count reads by T3.
+The test also requires a rebuild after eviction to return the same nodes,
+edges and digests as the last incremental answer. The job log has a
+`reader timings` line for each kind of read and a worker memory summary.
+The timings describe this small fixture on a shared runner.
 
 ## Review unused functions
 

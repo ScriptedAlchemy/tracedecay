@@ -46,7 +46,9 @@ function counters(pid) {
   const stat = read('stat').split(') ').at(-1).split(' ');
   const io = Object.fromEntries(read('io').trim().split('\n').map(line => line.split(': ')));
   return {
-    cpuTicks: stat.slice(11, 15).reduce((sum, value) => sum + Number(value), 0),
+    // procfs fields 14–17 follow the command name, which can contain spaces.
+    selfCpuTicks: Number(stat[11]) + Number(stat[12]),
+    waitedCpuTicks: Number(stat[13]) + Number(stat[14]),
     readBytes: Number(io.read_bytes), writeBytes: Number(io.write_bytes), readChars: Number(io.rchar),
   };
 }

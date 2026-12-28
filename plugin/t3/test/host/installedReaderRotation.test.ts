@@ -336,6 +336,15 @@ test('installed checkout batches preserve bytes and reuse the standalone generat
     assert.ok(batches.length <= 12);
 
     yield* Effect.promise(() => writeFile(join(workspaceRoot, definitionPath), edited));
+    batches.length = 0;
+    const stale = (yield* query({ operation: 'freshness' })) as ProjectCodeAnswer;
+    assert.equal(stale.index.state, 'stale');
+    assert.deepEqual(stale.index.changedPaths, [definitionPath]);
+    assert.equal(stale.index.generation, warm.actual.index.generation);
+    // Invalid UTF-8 has no retained version and may need to cross the channel again.
+    const transferred = batches.reduce((sum, batch) => sum + batch.sent, 0);
+    assert.ok(transferred <= edited.length + nonText.length, `Freshness transferred ${transferred} bytes`);
+
     hold = yield* Deferred.make<void>();
     const validating = crossed = yield* Deferred.make<void>();
     const pending = yield* Effect.forkChild(query(input));
