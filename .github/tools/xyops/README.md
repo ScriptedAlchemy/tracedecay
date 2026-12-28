@@ -156,8 +156,8 @@ sudo install -o root -g root -m 755 ci-admit.py /usr/local/bin/ci-admit
 ```
 
 The TraceDecay events and `fleetrun` call it first. It starts one job at a time,
-ten seconds apart, while the last ten seconds of pressure are below 20. A
-job that has waited five minutes starts anyway. The wait counts toward its
+ten seconds apart, while the last ten seconds of pressure are below 20. A CI
+job that has waited 30 minutes starts anyway, and a `fleet` command after five. The wait counts toward its
 time limit. T3 Code's own events do not call it.
 
 | Event | Available host GiB | Worker headroom GiB |
@@ -184,7 +184,7 @@ with a bytes monitor reading `commands.mac_data_free`. Only the dedicated
 WSL worker is exempt from the two Linux worker checks. Set the expression to
 
 ```js
-info.monitors.cpu_usage < 100 && info.memory.available >= 8589934592 && (info.platform != 'linux' || id == 'smy6tmeqgb9ncsr2' || (info.monitors.ci_headroom >= 8589934592 && info.monitors.ci_pressure < 20)) && (info.platform != 'darwin' || info.monitors.mac_data_free >= 21474836480)
+info.monitors.cpu_usage < 100 && info.memory.available >= 8589934592 && (info.platform != 'linux' || id == 'smy6tmeqgb9ncsr2' || (info.monitors.ci_headroom >= 8589934592 && info.monitors.ci_pressure < 20)) && (info.platform != 'darwin' || info.monitors.mac_data_free >= 42949672960)
 ```
 
 The client groups waiting commands by target set
@@ -321,12 +321,16 @@ also work by name. Other tools must come from the setup.
 **Workspaces.** Clones and worktrees with the same `origin` share warm workspaces,
 one job at a time each. Every run resets tracked and untracked files and keeps
 ignored ones such as `node_modules`. If a reused workspace may be the problem, use
-`--clean`. The worker can create extra workspaces when all are busy. As new
-jobs arrive, it removes idle workspaces to bring the cache back to 12. It also
-drops workspaces idle for seven days, and every idle one if less than 40 GiB is
-available. It refuses a job below 20 GiB. It never evicts a running job. Idle directories move out of
-the cache under lock. One worker deletes them after releasing the lock,
-so other jobs can start during cleanup.
+`--clean`. The worker creates extra workspaces when all are busy. As each job
+ends, the worker stops the processes it left behind and removes the oldest idle
+workspaces, down to 2 on a Mac and 12 on Linux. It also drops workspaces idle
+for seven days, and every idle one if less than 80 GiB is free. It refuses a job
+below 20 GiB and never evicts a running job. Deletion runs in the background, so
+no job waits for it.
+
+All workspaces on a machine share one pnpm store, `pnpm-stores/YEAR-WEEK`. Without
+it each new workspace wrote every package again, up to 13 GB. The worker starts a
+new store each week and keeps the previous one.
 
 **Accounts.** The MacBook Pro requires the root-owned launcher
 `/usr/local/libexec/xyops-mac-fleet` and runs jobs as `xyops-ci`. Use

@@ -15,7 +15,7 @@ from pathlib import Path
 
 LIMIT = 20  # Percent of the last ten seconds, as in ci_pressure.
 SETTLE = 10  # Seconds between two starts.
-PATIENCE = 300  # A job has its own time limit, so it does not wait here for longer.
+PATIENCE = 300  # Seconds. The wait counts toward the time limit of the job. An argument replaces it.
 
 
 def pressure(folder):
@@ -43,7 +43,8 @@ def admit(lock_path, folder=Path("/proc/pressure"), *, patience=PATIENCE, settle
 
 if __name__ == "__main__":
     try:
-        waited = admit(f"/run/lock/ci-admit-{os.getuid()}.lock")
+        waited = admit(f"/run/lock/ci-admit-{os.getuid()}.lock",
+                       patience=int(sys.argv[1]) if len(sys.argv) > 1 else PATIENCE)
         print(f"Waited {waited:.0f} s for ubuntu-main to have room", flush=True)
     except (OSError, ValueError, IndexError) as error:  # Never fail a job over this.
         print(f"ci-admit: {error}", file=sys.stderr, flush=True)
