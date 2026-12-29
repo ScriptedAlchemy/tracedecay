@@ -1725,8 +1725,12 @@ export function createWorker(project, api, cache, limits = workerReads, { standa
     if (checkout ? !sameCheckout(checkout, yield* repository(root).pipe(Effect.orElseSucceed(() => null))) : folderBinding(root) !== folder)
       return checkoutChanged;
     const home = yield* projectRoot, base = checkout?.root ?? root;
-    return { checkoutId: checkoutAddress(environmentId, root), key: memberKey(home, base), partial: !!(partial || limited),
-      members: [...memberIndex(rows, environmentId)].slice(0, maxMembers)
+    const unchecked = ({ closed }) => closed === 'not-listed' || closed === 'limit';
+    let remaining = maxMembers - rows.filter(row => !unchecked(row)).length;
+    const listed = rows.filter(row => !unchecked(row) || remaining-- > 0);
+    return { checkoutId: checkoutAddress(environmentId, root), key: memberKey(home, base),
+      partial: !!(partial || limited || listed.length < rows.length),
+      members: [...memberIndex(listed, environmentId)]
         .map(([path, member]) => ({ path, key: memberKey(home, join(base, path)), ...member })) };
   });
   const dispatch = Effect.fn('TraceDecay.dispatchWorkerRead')(function* ({ input: request, ...frame }, editorDocuments) {

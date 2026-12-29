@@ -20,6 +20,7 @@ plugin/t3/test/history/portableHistory.test.ts
 plugin/t3/test/code/projectCodeDigest.test.ts
 plugin/t3/test/village/memberLand.test.ts
 plugin/t3/test/checkout/projectMembers.test.ts
+plugin/t3/test/checkout/projectMemberLimits.test.ts
 plugin/t3/test/workers/readLimits.test.ts
 plugin/t3/test/workers/readTimeouts.test.ts
 plugin/t3/test/standalone/standaloneCallerMatrix.test.ts
