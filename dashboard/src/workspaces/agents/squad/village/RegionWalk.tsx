@@ -24,7 +24,7 @@ type Street = {
   /** Census terraces. Absent when the reader supplies no permanent lots. */
   rows?: ReadonlySet<number> | undefined;
   readAt: number;
-  /** A structure read has been requested for these buildings. */
+  /** The structure read has settled or is unavailable for these buildings. */
   profiled: boolean;
 };
 
@@ -343,7 +343,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     if (centre === undefined || job.current || (town?.current?.ownerDocument ?? document).hidden) return;
     trim(centre);
     const next = nextPage(centre);
-    const street = next ? undefined : held.current.find(row => row.rows && !row.profiled && row.survey !== home?.page);
+    const street = next ? undefined : held.current.find(row => row.rows && !row.profiled && !pending.current.has(row) && row.survey !== home?.page);
     if (!next && !street) {
       // Every step replaces the timer, so the end of a rest is set again here.
       const rests = readable().map(({ id }) => resting.current.get(id) ?? 0).filter(until => until > Date.now() && until < Infinity);
@@ -504,15 +504,17 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       if (rows) indexOf(project.id).record({ directory, offset }, survey, rows);
       if (rows) resting.current.delete(project.id);
       else resting.current.set(project.id, Infinity);
-      const fresh: Street = { project, directory, offset, survey, occupied, sites: next, rows, readAt: Date.now(), profiled: true,
+      const canProfile = readGraph && survey.source !== 'workspace';
+      const fresh: Street = { project, directory, offset, survey, occupied, sites: next, rows, readAt: Date.now(), profiled: !canProfile,
         read: survey.source === 'workspace' ? undefined : regionPlaces?.(project.id) };
       if (known) retireGraph(known);
       publish(known ? held.current.map(row => row === known ? fresh : row) : [...held.current, fresh]);
       const gate = survey.entrance && fileAddress(survey.checkoutId, survey.entrance.path);
       go((next.find(site => site.key === gate) ?? next[0]!).key);
-      if (!readGraph || survey.source === 'workspace') return;
+      if (!canProfile) return;
       const request = new AbortController();
       pending.current.set(fresh, request);
+      let sites = fresh.sites;
       try {
         const graph = await readGraph(project.id, {
           checkoutId: survey.checkoutId, head: survey.head, paths: survey.entries.map(entry => entry.path),
@@ -520,13 +522,13 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
         }, request.signal);
         if (request.signal.aborted) return;
         const { profiles } = worldMap(survey.entries, survey, graph);
-        if (!profiles.size) return;
-        const sites = decorated(fresh.sites, path => profiles.get(path));
-        publish(held.current.map(row => row === fresh ? { ...row, sites } : row));
+        if (profiles.size) sites = decorated(sites, path => profiles.get(path));
       } catch {
         if (!request.signal.aborted) tell('Project structure unavailable. You can still explore.');
       } finally {
         pending.current.delete(fresh);
+        if (!request.signal.aborted)
+          publish(held.current.map(row => row === fresh ? { ...row, sites, profiled: true } : row));
       }
     } catch {
       if (!controller.signal.aborted) invalidate('Project streets unavailable. Try again.');
