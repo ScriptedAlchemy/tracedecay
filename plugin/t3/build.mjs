@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { bundleWorker } from "./bundleWorker.mjs";
-import { updatePackageLink } from "./prepare-contracts.mjs";
+import { replacePackageLink } from "./prepare-contracts.mjs";
 import { featureSdk } from "./sdk.mjs";
 import { execFile } from "node:child_process";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -47,21 +47,20 @@ async function link(specifier, target) {
   const parent = path.join(modules, path.dirname(specifier));
   const link = path.join(modules, specifier);
   await mkdir(parent, { recursive: true });
-  await updatePackageLink(link, async replace => {
-    try {
-      await symlink(target, link, process.platform === "win32" ? "junction" : "dir");
-      return;
-    } catch (error) {
-      if (error.code !== "EEXIST") throw error;
-    }
-    if (!(await lstat(link)).isSymbolicLink()) {
-      throw new Error(`Refusing to replace ${link}: not a symlink this script created.`);
-    }
-    const existing = await realpath(link).catch(error => {
-      if (error.code !== "ENOENT") throw error;
-    });
-    if (existing !== target) await replace(target);
+  if (process.platform === "win32") return replacePackageLink(target, link);
+  try {
+    await symlink(target, link, "dir");
+    return;
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+  }
+  if (!(await lstat(link)).isSymbolicLink()) {
+    throw new Error(`Refusing to replace ${link}: not a symlink this script created.`);
+  }
+  const existing = await realpath(link).catch(error => {
+    if (error.code !== "ENOENT") throw error;
   });
+  if (existing !== target) await replacePackageLink(target, link);
 }
 
 async function prepare() {

@@ -15,9 +15,41 @@ const refresh = async attempt => {
 };
 
 if (process.platform === 'win32') {
-  await Promise.all([refresh('a'), refresh('b')]);
+  await checkJunctionRetry();
 } else {
   await checkAtomicSwap();
+}
+
+async function checkJunctionRetry() {
+  const create = fs.symlink;
+  const creating = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  let paused = false;
+  let raced;
+  fs.symlink = async (target, path, ...args) => {
+    if (path !== link || paused) return create(target, path, ...args);
+    paused = true;
+    creating.resolve();
+    await resume.promise;
+    try {
+      return await create(target, path, ...args);
+    } catch (error) {
+      raced = error.code;
+      throw error;
+    }
+  };
+  syncBuiltinESMExports();
+
+  const pending = refresh('paused');
+  try {
+    await Promise.race([creating.promise, pending.then(() => assert.fail('The junction was never refreshed'))]);
+    await refresh('first');
+    await fs.access(manifest);
+  } finally {
+    resume.resolve();
+    await pending;
+  }
+  assert.equal(raced, 'EEXIST', 'The second refresh created the junction before the first');
 }
 
 async function checkAtomicSwap() {

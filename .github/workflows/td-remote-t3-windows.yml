@@ -35,11 +35,14 @@ on:
       - "plugin/t3/distribution.mjs"
       - "plugin/t3/npm/launcher.mjs"
       - "plugin/t3/package-npm.mjs"
+      - "plugin/t3/prepare-contracts.mjs"
       - "plugin/t3/qualification.mjs"
       - "plugin/t3/src/core/dashboardLand.ts"
       - "plugin/t3/src/core/git.mjs"
       - "plugin/t3/src/historyFile.ts"
       - "plugin/t3/test/portableParityCancellation.mjs"
+      - "plugin/t3/test/release/contractLinkRace.mjs"
+      - "plugin/t3/test/release/contractLinks.test.ts"
       - "plugin/t3/test/release/portableCancellation.test.ts"
       - "plugin/t3/test/release/qualification.test.ts"
       - "scripts/bazel/gen_builds.py"
@@ -91,6 +94,10 @@ jobs:
       - uses: ./.github/actions/package-t3-companion
         env:
           T3_PIN_SHA: ${{ steps.pin.outputs.sha }}
+
+      - name: Test concurrent package link refreshes
+        shell: bash
+        run: bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release/contractLinks.test.ts
 
   installed-companion:
     name: Install the Windows companion offline

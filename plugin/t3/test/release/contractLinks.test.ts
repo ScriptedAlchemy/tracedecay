@@ -19,7 +19,7 @@ async function manifest(directory: string, name: string) {
 }
 
 async function fixture(t: TestContext, ...scripts: string[]) {
-  const root = await mkdtemp(join(tmpdir(), 'tracedecay-contracts-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-contracts-')));
   t.onTestFinished(() => rm(root, { recursive: true, force: true }));
   const plugin = join(root, 'plugin/t3');
   const link = join(plugin, 'node_modules', contracts);
