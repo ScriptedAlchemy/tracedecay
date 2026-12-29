@@ -12,7 +12,7 @@ use std::time::Instant;
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{ExtractionState, basic_identifier_text, local_node_id};
-use crate::complexity::{ComplexityMetrics, QBASIC_COMPLEXITY, count_complexity};
+use crate::complexity::{ComplexityMetrics, body_complexity};
 use crate::traversal::find_direct_child_by_kind;
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
@@ -410,9 +410,8 @@ impl QBasicExtractor {
         let text = state.node_text(node);
         let signature = text.lines().next().unwrap_or("").trim().to_string();
 
-        // Count complexity using the generic counter.
         let metrics = if node.child_count() > 0 {
-            count_complexity(node, &QBASIC_COMPLEXITY, state.source)
+            body_complexity!(state, node, Qbasic)
         } else {
             ComplexityMetrics::default()
         };

@@ -4,7 +4,7 @@
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{ExtractionState, local_node_id};
-use crate::complexity::{ComplexityMetrics, NIX_COMPLEXITY, count_complexity};
+use crate::complexity::{ComplexityMetrics, body_complexity};
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
 };
@@ -117,7 +117,7 @@ impl NixExtractor {
                 let signature = Self::extract_function_signature(state, node);
                 let metrics = if let Some(expr_node) = expr {
                     if expr_node.child_count() > 0 {
-                        count_complexity(expr_node, &NIX_COMPLEXITY, state.source)
+                        body_complexity!(state, expr_node, Nix)
                     } else {
                         ComplexityMetrics::default()
                     }

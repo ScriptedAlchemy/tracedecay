@@ -7,7 +7,7 @@ use std::time::Instant;
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{ExtractionState, docstring_from_hash_comments, local_node_id};
-use crate::complexity::{BASH_COMPLEXITY, count_complexity};
+use crate::complexity::body_complexity;
 use crate::traversal::find_direct_child_by_kind;
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
@@ -129,7 +129,7 @@ impl BashExtractor {
         let end_column = node.end_position().column as u32;
         let qualified_name = format!("{}::{name}", state.file_path);
         let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
-        let metrics = count_complexity(node, &BASH_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Bash);
 
         let graph_node = Node {
             id: id.clone(),

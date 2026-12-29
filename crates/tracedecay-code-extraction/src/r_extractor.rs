@@ -1,7 +1,7 @@
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{ExtractionState, local_node_id};
-use crate::complexity::{ComplexityMetrics, R_COMPLEXITY, count_complexity};
+use crate::complexity::{ComplexityMetrics, body_complexity};
 use crate::types::{Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility};
 
 pub struct RExtractor;
@@ -81,7 +81,7 @@ impl RExtractor {
         );
 
         let metrics = if rhs.child_count() > 0 {
-            count_complexity(rhs, &R_COMPLEXITY, state.source)
+            body_complexity!(state, rhs, R)
         } else {
             ComplexityMetrics::default()
         };

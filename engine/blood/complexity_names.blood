@@ -1,0 +1,106 @@
+namespace engine
+
+priv fn complexity_child_kind(node: TSNode) -> str needs { SyntaxWalkTree } {
+    let current = node
+    let .Some(kind) = SyntaxWalkTree.node_type(move current) else { return "" }
+    kind.to_str() ?? ""
+}
+
+priv fn complexity_identifier(kind: str) -> bool {
+    kind == "identifier" || kind == "field_identifier" || kind == "property_identifier"
+}
+
+priv fn complexity_name_span(node: TSNode, source: [u8]) -> Option<TokenSpan>
+needs { SyntaxWalkTree } {
+    let start_node = node
+    let end_node = node
+    let start = SyntaxWalkTree.node_start(move start_node).to_u64()
+    let end = SyntaxWalkTree.node_end(move end_node).to_u64()
+    if start > end || end > source.len() { return .None }
+    std.bytes.validate_utf8(source[start..end]) catch { std.Malformed { .. } => return .None }
+    .Some(TokenSpan { start, end })
+}
+
+priv fn complexity_span_flags(profile: u32, source: [u8], span: TokenSpan, is_macro: bool) -> u32 {
+    let end = span.end
+    if is_macro {
+        while end > span.start && source[end - 1] == '!' { end -= 1 }
+    }
+    // Every configured name fits in Blood's inline string storage.
+    if end - span.start > 23 { return 0 }
+    let name = std.text.from_utf8_slice(source[span.start..end]) catch {
+        std.Malformed { .. } => return 0,
+    }
+    complexity_name(profile, name)
+}
+
+priv fn complexity_rightmost_identifier(cursor: u64, source: [u8]) -> Option<TokenSpan>
+needs { SyntaxWalkTree } {
+    if !SyntaxWalkTree.first_child(cursor) { return .None }
+    let found: Option<TokenSpan> = .None
+    loop {
+        let child = SyntaxWalkTree.current_node(cursor)
+        if complexity_identifier(complexity_child_kind(child)) {
+            if complexity_name_span(child, source) is .Some(span) { found = .Some(span) }
+        }
+        if !SyntaxWalkTree.next_sibling(cursor) { break }
+    }
+    if !SyntaxWalkTree.parent(cursor) { return .None }
+    found
+}
+
+priv fn complexity_field_span(profile: u32, node: TSNode, source: [u8], cursor: u64) -> Option<TokenSpan>
+needs { SyntaxWalkTree } {
+    let field = complexity_field(profile)
+    if field.len() == 0 { return .None }
+    let call = node
+    let target = SyntaxWalkTree.node_field(move call, field, field.len().to_u32())
+    if target.id == 0 { return .None }
+    if complexity_identifier(complexity_child_kind(target)) {
+        return complexity_name_span(target, source)
+    }
+
+    if !SyntaxWalkTree.first_child(cursor) { return .None }
+    let found: Option<TokenSpan> = .None
+    loop {
+        let child = SyntaxWalkTree.current_node(cursor)
+        if child.id == target.id {
+            found = complexity_rightmost_identifier(cursor, source)
+            break
+        }
+        if !SyntaxWalkTree.next_sibling(cursor) { break }
+    }
+    if !SyntaxWalkTree.parent(cursor) { return .None }
+    found
+}
+
+priv fn complexity_call_flags(profile: u32, node: TSNode, source: [u8], is_macro: bool,
+                              cursor: u64) -> u32 needs { SyntaxWalkTree } {
+    if !is_macro {
+        if complexity_field_span(profile, node, source, cursor) is .Some(span) {
+            if span.start != span.end { return complexity_span_flags(profile, source, span, false) }
+        }
+    }
+
+    if !SyntaxWalkTree.first_child(cursor) { return 0 }
+    let found: Option<TokenSpan> = .None
+    loop {
+        let child = SyntaxWalkTree.current_node(cursor)
+        let kind = complexity_child_kind(child)
+        if is_macro {
+            if kind == "identifier" || kind == "scoped_identifier" {
+                found = complexity_name_span(child, source)
+            }
+        } else if complexity_identifier(kind) {
+            found = complexity_name_span(child, source)
+        } else if kind.contains("member_expression") || kind.contains("field_expression") {
+            if complexity_rightmost_identifier(cursor, source) is .Some(span) {
+                if span.start != span.end { found = .Some(span) }
+            }
+        }
+        if found.is_some() || !SyntaxWalkTree.next_sibling(cursor) { break }
+    }
+    if !SyntaxWalkTree.parent(cursor) { return 0 }
+    let .Some(span) = found else { return 0 }
+    complexity_span_flags(profile, source, span, is_macro)
+}

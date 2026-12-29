@@ -1,0 +1,41 @@
+namespace engine
+
+test "C and C++ share block nesting but only C++ counts catch, range loops and throw" {
+    let c: u32 = 6
+    let cpp: u32 = 7
+    assert complexity_kind(c, "compound_statement") == COMPLEXITY_NESTING
+    assert complexity_kind(cpp, "compound_statement") == COMPLEXITY_NESTING
+    assert complexity_kind(cpp, "catch_clause") == COMPLEXITY_BRANCH
+    assert complexity_kind(cpp, "for_range_loop") == COMPLEXITY_LOOP
+    assert complexity_kind(cpp, "throw_statement") == COMPLEXITY_RETURN
+    assert complexity_kind(c, "catch_clause") == 0
+    assert complexity_kind(c, "for_range_loop") == 0
+    assert complexity_kind(c, "throw_statement") == 0
+}
+
+test "expect is unchecked in Rust and an assertion in TypeScript" {
+    let rust: u32 = 1
+    let typescript: u32 = 5
+    let counts = Vec.filled<u32>(7, 0)
+    count_call_flags(complexity_name(rust, "expect"), mut counts)
+    assert counts[5] == 1 && counts[6] == 0
+    count_call_flags(complexity_name(typescript, "expect"), mut counts)
+    assert counts[5] == 1 && counts[6] == 1
+    assert complexity_kind(typescript, "non_null_assertion_expression") == COMPLEXITY_UNCHECKED
+    assert complexity_kind(rust, "non_null_assertion_expression") == 0
+}
+
+test "only macro names lose a trailing bang before assertion matching" {
+    let source = std.bytes.of_str("  assert_eq!(x, y)")
+    let span = TokenSpan { start: 2, end: 12 }
+    assert complexity_span_flags(1, source, span, true) == COMPLEXITY_ASSERTION
+    assert complexity_span_flags(1, source, span, false) == 0
+    assert complexity_span_flags(1, source, TokenSpan { start: 2, end: 2 }, true) == 0
+}
+
+test "unknown profiles give no credit for recognized syntax or calls" {
+    assert complexity_kind(0, "if_expression") == 0
+    assert complexity_name(0, "unwrap") == 0
+    assert complexity_kind(30, "if_statement") == 0
+    assert complexity_name(30, "Assert") == 0
+}

@@ -6,7 +6,7 @@ use std::time::Instant;
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{docstring_from_hash_comments, local_node_id};
-use crate::complexity::{RUBY_COMPLEXITY, count_complexity};
+use crate::complexity::body_complexity;
 use crate::extraction_artifact::{
     ExtractedImportEvidenceV1, ExtractionArtifactV1, ImportBindingV1, ImportNamespaceV1,
 };
@@ -202,7 +202,7 @@ impl RubyExtractor {
         let end_column = node.end_position().column as u32;
         let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
         let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
-        let metrics = count_complexity(node, &RUBY_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Ruby);
 
         let graph_node = Node {
             id: id.clone(),
@@ -261,7 +261,7 @@ impl RubyExtractor {
         let end_column = node.end_position().column as u32;
         let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
         let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
-        let metrics = count_complexity(node, &RUBY_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Ruby);
 
         let graph_node = Node {
             id: id.clone(),

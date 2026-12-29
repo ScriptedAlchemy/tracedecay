@@ -1,37 +1,22 @@
-use tracedecay_code_extraction::complexity::{RUST_COMPLEXITY, count_complexity};
+use tracedecay_code_extraction::complexity::{
+    ComplexityMetrics, ComplexityProfile, count_complexity,
+};
+use tracedecay_code_extraction::ts_provider::parse_extractor_source;
 
-/// Helper: parse Rust source, find the first `function_item` node, and return its complexity.
-fn rust_fn_complexity(source: &str) -> tracedecay_code_extraction::complexity::ComplexityMetrics {
-    let mut parser = tree_sitter::Parser::new();
-    parser
-        .set_language(
-            &tracedecay_code_extraction::ts_provider::try_language("rust")
-                .expect("failed to load Rust grammar"),
-        )
-        .expect("failed to load Rust grammar");
-    let tree = parser.parse(source, None).expect("parse failed");
+fn function_complexity(
+    language: &str,
+    profile: ComplexityProfile,
+    source: &str,
+) -> ComplexityMetrics {
+    let tree = parse_extractor_source(language, language, source).expect("parse function");
     let root = tree.root_node();
-    let fn_node = find_first_kind(root, "function_item").expect("no function_item found in source");
-    count_complexity(fn_node, &RUST_COMPLEXITY, source.as_bytes())
+    assert!(!root.has_error(), "invalid {language} fixture: {source}");
+    let function = root.named_child(0).expect("fixture declares a function");
+    count_complexity(function, profile, source.as_bytes()).expect("count function complexity")
 }
 
-/// Recursively find the first node of the given kind.
-fn find_first_kind<'a>(node: tree_sitter::Node<'a>, kind: &str) -> Option<tree_sitter::Node<'a>> {
-    if node.kind() == kind {
-        return Some(node);
-    }
-    let mut cursor = node.walk();
-    if cursor.goto_first_child() {
-        loop {
-            if let Some(found) = find_first_kind(cursor.node(), kind) {
-                return Some(found);
-            }
-            if !cursor.goto_next_sibling() {
-                break;
-            }
-        }
-    }
-    None
+fn rust_fn_complexity(source: &str) -> ComplexityMetrics {
+    function_complexity("rust", ComplexityProfile::Rust, source)
 }
 
 // ── Branch counting ─────────────────────────────────────────────────────────
@@ -274,6 +259,43 @@ fn checked(x: i32) {
         "expected >= 3 assertions, got {}",
         m.assertions
     );
+}
+
+#[test]
+fn rust_counts_only_the_invoked_macros() {
+    let m = rust_fn_complexity(
+        "fn check(x: i32) { debug_assert_ne!(x, 0); unwrap!(x); log!(assert_eq, expect); }",
+    );
+    assert_eq!((m.assertions, m.unchecked_calls), (1, 1));
+}
+
+#[test]
+fn rust_counts_chained_methods_by_name() {
+    let m = rust_fn_complexity(
+        r#"fn check(assert: Option<i32>) { assert.as_ref().expect("missing"); }"#,
+    );
+    assert_eq!((m.unchecked_calls, m.assertions), (1, 0));
+}
+
+#[test]
+fn typescript_counts_direct_and_member_assertions_by_callee() {
+    let m = function_complexity(
+        "typescript",
+        ComplexityProfile::TypeScript,
+        "function check(x: number) { expect(x); checks.strictEqual(x, 1); checks.unwrap(); }",
+    );
+    assert_eq!((m.assertions, m.unchecked_calls), (2, 0));
+}
+
+#[cfg(feature = "lang-lua")]
+#[test]
+fn lua_counts_only_the_direct_assertion_call() {
+    let m = function_complexity(
+        "lua",
+        ComplexityProfile::Lua,
+        "function check(x) assert_true(x); log(assert_false) end",
+    );
+    assert_eq!(m.assertions, 1);
 }
 
 // ── Combined complexity ─────────────────────────────────────────────────────

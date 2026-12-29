@@ -18,7 +18,7 @@ use crate::{
     annotations::{
         AnnotationEmitterState, emit_annotation_usage, scan_children_for_annotation_kinds,
     },
-    complexity::{JAVA_COMPLEXITY, count_complexity},
+    complexity::body_complexity,
     traversal::has_direct_child_kind,
 };
 
@@ -726,7 +726,7 @@ impl JavaExtractor {
         };
 
         let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
-        let metrics = count_complexity(node, &JAVA_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Java);
 
         let graph_node = Node {
             id: id.clone(),
@@ -792,7 +792,7 @@ impl JavaExtractor {
             &name,
             node,
         );
-        let metrics = count_complexity(node, &JAVA_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Java);
 
         let graph_node = Node {
             id: id.clone(),

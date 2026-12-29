@@ -19,7 +19,7 @@ use crate::{
     annotations::{
         AnnotationEmitterState, emit_annotation_usage, scan_children_for_annotation_kinds,
     },
-    complexity::{KOTLIN_COMPLEXITY, count_complexity},
+    complexity::body_complexity,
 };
 
 /// Annotation nodes a Kotlin declaration's `modifiers` may lead with.
@@ -939,7 +939,7 @@ impl KotlinExtractor {
         };
 
         let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
-        let metrics = count_complexity(node, &KOTLIN_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Kotlin);
 
         // For extension functions, build a richer signature including the receiver type.
         let final_signature = if is_extension {
@@ -1095,7 +1095,7 @@ impl KotlinExtractor {
             &name,
             node,
         );
-        let metrics = count_complexity(node, &KOTLIN_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Kotlin);
 
         let graph_node = Node {
             id: id.clone(),

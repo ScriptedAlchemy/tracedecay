@@ -2,7 +2,7 @@ use tree_sitter::Node as TsNode;
 
 use super::{ExtractionState, TypeScriptExtractor};
 use crate::common::local_node_id;
-use crate::complexity::{TYPESCRIPT_COMPLEXITY, count_complexity};
+use crate::complexity::{ComplexityMetrics, body_complexity};
 use crate::traversal::find_direct_child_by_kind;
 use crate::types::{Edge, EdgeKind, Node, NodeKind, Visibility};
 
@@ -167,8 +167,10 @@ pub(super) fn visit_test_call<'t>(state: &mut ExtractionState<'t>, call: TsNode<
 
     let callback = test_call_callback(args);
     let is_async = callback.is_some_and(|cb| TypeScriptExtractor::has_child_kind(cb, "async"));
-    let metrics =
-        callback.map_or_default(|cb| count_complexity(cb, &TYPESCRIPT_COMPLEXITY, state.source));
+    let metrics = match callback {
+        Some(cb) => body_complexity!(state, cb, TypeScript),
+        None => ComplexityMetrics::default(),
+    };
 
     let call_text = state.node_text(call);
     let signature = truncate_title(call_text.lines().next().unwrap_or_default());

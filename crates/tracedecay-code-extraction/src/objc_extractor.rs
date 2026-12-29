@@ -7,7 +7,7 @@ use std::time::Instant;
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{clean_c_comment, docstring_from_preceding_comments, local_node_id};
-use crate::complexity::{OBJC_COMPLEXITY, count_complexity};
+use crate::complexity::body_complexity;
 use crate::traversal::{find_descendant_by_kind, find_direct_child_by_kind};
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
@@ -1035,7 +1035,7 @@ impl ObjcExtractor {
             &name,
             node,
         );
-        let metrics = count_complexity(node, &OBJC_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Objc);
 
         let graph_node = Node {
             id: id.clone(),
@@ -1097,7 +1097,7 @@ impl ObjcExtractor {
             &name,
             node,
         );
-        let metrics = count_complexity(node, &OBJC_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Objc);
 
         let graph_node = Node {
             id: id.clone(),

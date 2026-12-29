@@ -8,7 +8,7 @@ use crate::common::{ExtractionState, local_node_id};
 use crate::types::{ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, Visibility};
 use crate::{
     common::{clean_c_comment, docstring_from_preceding_comments, extract_call_expression_sites},
-    complexity::{C_COMPLEXITY, count_complexity},
+    complexity::body_complexity,
     traversal::{find_descendant_by_kind, find_direct_child_by_kind, has_direct_child_kind},
 };
 
@@ -102,7 +102,7 @@ impl CExtractor {
             name,
             node,
         );
-        let metrics = count_complexity(node, &C_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, C);
 
         let graph_node = Node {
             id: id.clone(),

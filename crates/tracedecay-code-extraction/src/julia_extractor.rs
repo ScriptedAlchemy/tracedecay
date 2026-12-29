@@ -1,7 +1,7 @@
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{ExtractionState, local_node_id};
-use crate::complexity::{ComplexityMetrics, JULIA_COMPLEXITY, count_complexity};
+use crate::complexity::{ComplexityMetrics, body_complexity};
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
 };
@@ -119,7 +119,7 @@ impl JuliaExtractor {
         let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
 
         let metrics = if node.child_count() > 0 {
-            count_complexity(node, &JULIA_COMPLEXITY, state.source)
+            body_complexity!(state, node, Julia)
         } else {
             ComplexityMetrics::default()
         };

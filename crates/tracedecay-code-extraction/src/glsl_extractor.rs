@@ -8,7 +8,7 @@ use crate::common::{
     ExtractionState, clean_c_comment, docstring_from_preceding_comments,
     extract_call_expression_sites, local_node_id,
 };
-use crate::complexity::{C_COMPLEXITY, count_complexity};
+use crate::complexity::body_complexity;
 use crate::traversal::{find_descendant_by_kind, find_direct_child_by_kind, has_direct_child_kind};
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
@@ -68,7 +68,7 @@ impl GlslExtractor {
             &name,
             node,
         );
-        let metrics = count_complexity(node, &C_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, C);
 
         let graph_node = Node {
             id: id.clone(),

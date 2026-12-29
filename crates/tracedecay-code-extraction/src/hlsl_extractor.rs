@@ -7,7 +7,7 @@ use std::time::Instant;
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{ExtractionState, extract_call_expression_sites, local_node_id};
-use crate::complexity::{C_COMPLEXITY, count_complexity};
+use crate::complexity::{ComplexityMetrics, body_complexity};
 use crate::traversal::{find_descendant_by_kind, find_direct_child_by_kind, has_direct_child_kind};
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
@@ -85,7 +85,10 @@ impl HlslExtractor {
         );
 
         let body = node.child_by_field_name("body");
-        let metrics = body.map_or_default(|b| count_complexity(b, &C_COMPLEXITY, state.source));
+        let metrics = match body {
+            Some(body) => body_complexity!(state, body, C),
+            None => ComplexityMetrics::default(),
+        };
 
         let graph_node = Node {
             id: id.clone(),

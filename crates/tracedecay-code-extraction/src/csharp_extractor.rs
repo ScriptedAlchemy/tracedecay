@@ -6,7 +6,7 @@ use std::time::Instant;
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{declaration_start, local_node_id};
-use crate::complexity::{CSHARP_COMPLEXITY, count_complexity};
+use crate::complexity::body_complexity;
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
     Visibility,
@@ -569,7 +569,7 @@ impl CSharpExtractor {
         };
 
         let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
-        let metrics = count_complexity(node, &CSHARP_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, CSharp);
 
         let graph_node = Node {
             id: id.clone(),
@@ -632,7 +632,7 @@ impl CSharpExtractor {
             &name,
             node,
         );
-        let metrics = count_complexity(node, &CSHARP_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, CSharp);
 
         let graph_node = Node {
             id: id.clone(),

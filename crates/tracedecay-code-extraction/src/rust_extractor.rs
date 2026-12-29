@@ -10,7 +10,7 @@ use crate::incremental::{ParseGrammar, native};
 use tree_sitter::{Node as TsNode, Point, Range, Tree};
 
 use crate::common::local_node_id;
-use crate::complexity::{RUST_COMPLEXITY, count_complexity};
+use crate::complexity::body_complexity;
 use crate::extraction_artifact::{
     CallableArityV1, ExtractedCallableArityV1, ExtractedImportEvidenceV1, ExtractionArtifactV1,
     ImportNamespaceV1, ImportReexportScopeV1, import_module_kind,
@@ -332,7 +332,7 @@ impl RustExtractor {
         let end_column = node.end_position().column as u32;
         let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
         let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
-        let metrics = count_complexity(node, &RUST_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Rust);
 
         let graph_node = Node {
             id: id.clone(),

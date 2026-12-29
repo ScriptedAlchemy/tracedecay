@@ -8,7 +8,7 @@ use std::time::Instant;
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{declaration_start, local_node_id};
-use crate::complexity::{TYPESCRIPT_COMPLEXITY, count_complexity};
+use crate::complexity::body_complexity;
 use crate::extraction_artifact::{
     ExtractedImportEvidenceV1, ExtractedTypeScriptTypeRowV1, ExtractionArtifactV1,
 };
@@ -623,7 +623,7 @@ impl TypeScriptExtractor {
             &name,
             node,
         );
-        let metrics = count_complexity(node, &TYPESCRIPT_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, TypeScript);
 
         let graph_node = Node {
             id: id.clone(),
@@ -817,7 +817,7 @@ impl TypeScriptExtractor {
             &name,
             declarator,
         );
-        let metrics = count_complexity(arrow_node, &TYPESCRIPT_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, arrow_node, TypeScript);
 
         let graph_node = Node {
             id: id.clone(),
@@ -1066,7 +1066,7 @@ impl TypeScriptExtractor {
         let end_column = node.end_position().column as u32;
         let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
         let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
-        let metrics = count_complexity(node, &TYPESCRIPT_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, TypeScript);
 
         let graph_node = Node {
             id: id.clone(),

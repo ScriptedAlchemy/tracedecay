@@ -3,7 +3,7 @@ use tree_sitter::Node as TsNode;
 use super::{CppExtractor, ExtractionState};
 use crate::{
     common::local_node_id,
-    complexity::{CPP_COMPLEXITY, count_complexity},
+    complexity::body_complexity,
     traversal::{find_descendant_by_kind, find_direct_child_by_kind, has_direct_child_kind},
     types::{ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, Visibility},
 };
@@ -53,7 +53,7 @@ impl CppExtractor {
             NodeKind::Function
         };
         let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
-        let metrics = count_complexity(node, &CPP_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Cpp);
         let graph_node = Node {
             id: id.clone(),
             kind,
@@ -134,7 +134,7 @@ impl CppExtractor {
             &name,
             node,
         );
-        let metrics = count_complexity(node, &CPP_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Cpp);
         let graph_node = Node {
             id: id.clone(),
             kind: NodeKind::Constructor,
@@ -198,7 +198,7 @@ impl CppExtractor {
             &name,
             node,
         );
-        let metrics = count_complexity(node, &CPP_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Cpp);
         let graph_node = Node {
             id: id.clone(),
             kind: NodeKind::Method,
@@ -337,7 +337,7 @@ impl CppExtractor {
                 &name,
                 node,
             );
-            let metrics = count_complexity(node, &CPP_COMPLEXITY, state.source);
+            let metrics = body_complexity!(state, node, Cpp);
             let graph_node = Node {
                 id: id.clone(),
                 kind: NodeKind::Constructor,
@@ -388,7 +388,7 @@ impl CppExtractor {
             NodeKind::Method
         };
         let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
-        let metrics = count_complexity(node, &CPP_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Cpp);
         let graph_node = Node {
             id: id.clone(),
             kind,

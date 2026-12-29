@@ -6,40 +6,10 @@ use std::time::Instant;
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::local_node_id;
-use crate::complexity::{ComplexityConfig, count_complexity};
+use crate::complexity::body_complexity;
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
     Visibility,
-};
-
-/// Complexity configuration for VB.NET.
-pub static VBNET_COMPLEXITY: ComplexityConfig = ComplexityConfig {
-    branch_types: &[
-        "if_statement",
-        "select_case_statement",
-        "case_clause",
-        "catch_clause",
-    ],
-    loop_types: &[
-        "for_statement",
-        "for_each_statement",
-        "while_statement",
-        "do_statement",
-    ],
-    return_types: &[
-        "return_statement",
-        "exit_statement",
-        "continue_statement",
-        "throw_statement",
-    ],
-    nesting_types: &["statement"],
-    unsafe_types: &[],
-    unchecked_types: &[],
-    unchecked_methods: &[],
-    call_expression_types: &["invocation"],
-    call_method_field: "target",
-    assertion_names: &["Assert", "AreEqual", "IsTrue", "IsFalse"],
-    macro_invocation_types: &[],
 };
 
 /// Extracts code graph nodes and edges from VB.NET source files using tree-sitter.
@@ -573,7 +543,7 @@ impl VbNetExtractor {
         };
 
         let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
-        let metrics = count_complexity(node, &VBNET_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Vbnet);
         let signature = Self::extract_method_signature(state, node);
 
         let graph_node = Node {
@@ -634,7 +604,7 @@ impl VbNetExtractor {
             &name,
             node,
         );
-        let metrics = count_complexity(node, &VBNET_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Vbnet);
 
         let sig_text = state.node_text(node);
         let signature = sig_text.lines().next().map(|l| l.trim().to_string());

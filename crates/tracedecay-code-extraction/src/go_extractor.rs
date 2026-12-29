@@ -8,7 +8,7 @@ use tree_sitter::{Node as TsNode, Tree};
 use crate::common::{
     ExtractionState, clean_c_comment, docstring_from_preceding_comments, local_node_id,
 };
-use crate::complexity::{GO_COMPLEXITY, count_complexity};
+use crate::complexity::body_complexity;
 use crate::extraction_artifact::{
     ExtractedGoMethodSetRowV1, ExtractedImportEvidenceV1, ExtractionArtifactV1, GoMethodSetRowV1,
     GoMethodSignatureV1, GoTypeTokenV1, GoTypeV1, ImportBindingV1, ImportNamespaceV1,
@@ -378,7 +378,7 @@ impl GoExtractor {
             &name,
             node,
         );
-        let metrics = count_complexity(node, &GO_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Go);
 
         let graph_node = Node {
             id: id.clone(),
@@ -452,7 +452,7 @@ impl GoExtractor {
             &name,
             node,
         );
-        let metrics = count_complexity(node, &GO_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Go);
 
         let graph_node = Node {
             id: id.clone(),

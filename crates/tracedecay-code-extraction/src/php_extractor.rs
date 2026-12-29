@@ -6,7 +6,7 @@ use std::time::Instant;
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::local_node_id;
-use crate::complexity::{PHP_COMPLEXITY, count_complexity};
+use crate::complexity::body_complexity;
 use crate::traversal::find_direct_child_by_kind;
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
@@ -150,7 +150,7 @@ impl PhpExtractor {
             &name,
             node,
         );
-        let metrics = count_complexity(node, &PHP_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Php);
 
         let graph_node = Node {
             id: id.clone(),
@@ -218,7 +218,7 @@ impl PhpExtractor {
             &name,
             node,
         );
-        let metrics = count_complexity(node, &PHP_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Php);
 
         let graph_node = Node {
             id: id.clone(),

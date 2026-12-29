@@ -3,12 +3,14 @@
 //! counters of a partial walk as exact metrics.
 
 use tracedecay_code_extraction::complexity::{
-    RUST_COMPLEXITY, TRAVERSAL_BUDGET, count_complexity, count_complexity_bounded,
+    ComplexityMetrics, ComplexityProfile, TRAVERSAL_BUDGET, count_complexity,
+    count_complexity_bounded,
 };
 use tracedecay_code_extraction::{LanguageExtractor, RustExtractor};
 use tracedecay_domain::{ComplexityAnalysisV1, NodeKind};
 use tree_sitter::{Node, Parser, Tree};
 
+// The production parser cuts deep trees before the walker sees them.
 fn parse_rust(source: &str) -> Tree {
     let mut parser = Parser::new();
     parser
@@ -48,17 +50,65 @@ fn body_with_statements(statements: usize) -> String {
 }
 
 #[test]
+fn empty_source_skips_only_name_based_counts() {
+    let source = "fn check(v: Option<i32>) { if v.is_some() { assert!(true); v.unwrap(); } }";
+    let tree = parse_rust(source);
+    let function = first_function(&tree);
+    let full = count_complexity(function, ComplexityProfile::Rust, source.as_bytes())
+        .expect("count complexity");
+    assert_eq!(
+        (full.branches, full.assertions, full.unchecked_calls),
+        (1, 1, 1)
+    );
+    assert_eq!(
+        count_complexity(function, ComplexityProfile::Rust, &[]),
+        Ok(ComplexityMetrics {
+            assertions: 0,
+            unchecked_calls: 0,
+            ..full
+        })
+    );
+}
+
+#[test]
+fn zero_budget_is_complete_only_when_there_are_no_descendants() {
+    let source = "fn check() { return; }";
+    let tree = parse_rust(source);
+    let function = first_function(&tree);
+    let name = function.child_by_field_name("name").expect("function name");
+
+    assert_eq!(
+        count_complexity_bounded(function, ComplexityProfile::Rust, source.as_bytes(), 0),
+        Ok(ComplexityMetrics {
+            analysis: ComplexityAnalysisV1::TraversalBudgetExhausted,
+            ..ComplexityMetrics::default()
+        })
+    );
+    assert_eq!(
+        count_complexity_bounded(name, ComplexityProfile::Rust, source.as_bytes(), 0),
+        Ok(ComplexityMetrics::default())
+    );
+}
+
+#[test]
 fn budget_at_or_above_the_body_size_yields_complete_exact_metrics() {
     let source = body_with_statements(8);
     let tree = parse_rust(&source);
     let function = first_function(&tree);
     let nodes = descendant_count(function);
 
-    let unbounded = count_complexity(function, &RUST_COMPLEXITY, source.as_bytes());
+    let unbounded = count_complexity(function, ComplexityProfile::Rust, source.as_bytes())
+        .expect("count complexity");
     let exact_boundary =
-        count_complexity_bounded(function, &RUST_COMPLEXITY, source.as_bytes(), nodes);
-    let generous =
-        count_complexity_bounded(function, &RUST_COMPLEXITY, source.as_bytes(), nodes + 1);
+        count_complexity_bounded(function, ComplexityProfile::Rust, source.as_bytes(), nodes)
+            .expect("count bounded complexity");
+    let generous = count_complexity_bounded(
+        function,
+        ComplexityProfile::Rust,
+        source.as_bytes(),
+        nodes + 1,
+    )
+    .expect("count bounded complexity");
 
     assert_eq!(unbounded.analysis, ComplexityAnalysisV1::Complete);
     assert_eq!(unbounded.branches, 1);
@@ -78,17 +128,25 @@ fn budget_below_the_body_size_is_reported_incomplete_with_visited_lower_bounds()
     let function = first_function(&tree);
     let nodes = descendant_count(function);
 
-    let one_short =
-        count_complexity_bounded(function, &RUST_COMPLEXITY, source.as_bytes(), nodes - 1);
+    let one_short = count_complexity_bounded(
+        function,
+        ComplexityProfile::Rust,
+        source.as_bytes(),
+        nodes - 1,
+    )
+    .expect("count bounded complexity");
     assert_eq!(
         one_short.analysis,
         ComplexityAnalysisV1::TraversalBudgetExhausted,
         "one unvisited node must not be reported as a complete analysis"
     );
+    assert_eq!((one_short.branches, one_short.returns), (1, 1));
 
     // The `if` sits at the end of the body: a walk cut off before it visits
     // the leading statements only and reports no branch or return.
-    let early_cut = count_complexity_bounded(function, &RUST_COMPLEXITY, source.as_bytes(), 12);
+    let early_cut =
+        count_complexity_bounded(function, ComplexityProfile::Rust, source.as_bytes(), 12)
+            .expect("count bounded complexity");
     assert_eq!(
         early_cut.analysis,
         ComplexityAnalysisV1::TraversalBudgetExhausted
@@ -104,7 +162,9 @@ fn high_fanout_body_stops_after_the_budgeted_visits() {
     let tree = parse_rust(&source);
     let function = first_function(&tree);
 
-    let metrics = count_complexity_bounded(function, &RUST_COMPLEXITY, source.as_bytes(), 64);
+    let metrics =
+        count_complexity_bounded(function, ComplexityProfile::Rust, source.as_bytes(), 64)
+            .expect("count bounded complexity");
     assert_eq!(
         metrics.analysis,
         ComplexityAnalysisV1::TraversalBudgetExhausted
@@ -131,7 +191,8 @@ fn deep_nesting_is_measured_rather_than_asserted_against() {
     let tree = parse_rust(&source);
     let function = first_function(&tree);
 
-    let metrics = count_complexity(function, &RUST_COMPLEXITY, source.as_bytes());
+    let metrics = count_complexity(function, ComplexityProfile::Rust, source.as_bytes())
+        .expect("count complexity");
     assert_eq!(metrics.analysis, ComplexityAnalysisV1::Complete);
     assert_eq!(metrics.max_nesting, depth + 1);
 }

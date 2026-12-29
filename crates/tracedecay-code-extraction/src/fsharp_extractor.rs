@@ -1,7 +1,7 @@
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{ExtractionState, local_node_id};
-use crate::complexity::{ComplexityMetrics, FSHARP_COMPLEXITY, count_complexity};
+use crate::complexity::{ComplexityMetrics, body_complexity};
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
 };
@@ -59,7 +59,7 @@ impl FSharpExtractor {
         let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
 
         let metrics = if is_fn && node.child_count() > 0 {
-            count_complexity(node, &FSHARP_COMPLEXITY, state.source)
+            body_complexity!(state, node, Fsharp)
         } else {
             ComplexityMetrics::default()
         };

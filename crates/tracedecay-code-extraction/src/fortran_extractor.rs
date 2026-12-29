@@ -4,7 +4,7 @@
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{ExtractionState, local_node_id};
-use crate::complexity::{FORTRAN_COMPLEXITY, count_complexity};
+use crate::complexity::body_complexity;
 use crate::traversal::find_direct_child_by_kind;
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
@@ -145,7 +145,7 @@ impl FortranExtractor {
             .map(|l| l.trim().to_string())
             .filter(|l| !l.is_empty());
 
-        let metrics = count_complexity(node, &FORTRAN_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Fortran);
 
         let graph_node = Node {
             id: id.clone(),
@@ -209,7 +209,7 @@ impl FortranExtractor {
         );
 
         let signature = Self::extract_first_line_signature(state, node);
-        let metrics = count_complexity(node, &FORTRAN_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, node, Fortran);
 
         let graph_node = Node {
             id: id.clone(),

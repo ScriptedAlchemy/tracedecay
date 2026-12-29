@@ -6,7 +6,7 @@ use std::time::Instant;
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::local_node_id;
-use crate::complexity::{ComplexityMetrics, DART_COMPLEXITY, count_complexity};
+use crate::complexity::{ComplexityMetrics, body_complexity};
 use crate::traversal::find_direct_child_by_kind;
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
@@ -357,9 +357,10 @@ impl DartExtractor {
             &name,
             sig_node,
         );
-        let metrics = body.map_or(ComplexityMetrics::default(), |b| {
-            count_complexity(b, &DART_COMPLEXITY, state.source)
-        });
+        let metrics = match body {
+            Some(body) => body_complexity!(state, body, Dart),
+            None => ComplexityMetrics::default(),
+        };
 
         let graph_node = Node {
             id: id.clone(),
@@ -1071,9 +1072,10 @@ impl DartExtractor {
             &name,
             sig_node,
         );
-        let metrics = body.map_or(ComplexityMetrics::default(), |b| {
-            count_complexity(b, &DART_COMPLEXITY, state.source)
-        });
+        let metrics = match body {
+            Some(body) => body_complexity!(state, body, Dart),
+            None => ComplexityMetrics::default(),
+        };
 
         let graph_node = Node {
             id: id.clone(),
@@ -1148,7 +1150,7 @@ impl DartExtractor {
             &name,
             decl_node,
         );
-        let metrics = count_complexity(decl_node, &DART_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, decl_node, Dart);
 
         let graph_node = Node {
             id: id.clone(),
@@ -1251,7 +1253,7 @@ impl DartExtractor {
             &name,
             decl_node,
         );
-        let metrics = count_complexity(decl_node, &DART_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, decl_node, Dart);
 
         let graph_node = Node {
             id: id.clone(),
@@ -1336,7 +1338,7 @@ impl DartExtractor {
             &name,
             decl_node,
         );
-        let metrics = count_complexity(decl_node, &DART_COMPLEXITY, state.source);
+        let metrics = body_complexity!(state, decl_node, Dart);
 
         let graph_node = Node {
             id: id.clone(),
