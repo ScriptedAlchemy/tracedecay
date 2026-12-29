@@ -15,7 +15,7 @@
 //! In a file that did not parse, only a relation or import that leads to a followed
 //! declaration explains a place. The other forms need a tree that can be trusted.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::slice;
@@ -101,13 +101,15 @@ unsafe extern "C" {
     fn td_account_evidence(
         files: usize,
         symbols: usize,
-        followed: *const usize,
+        followed: *const AccountSymbol,
         followed_len: usize,
         pairs: *const u64,
         pairs_len: usize,
         classes: *const u8,
         classes_len: usize,
         context: usize,
+        compare: usize,
+        prepare: usize,
         group: usize,
         read: usize,
         file: usize,
@@ -135,10 +137,18 @@ unsafe extern "C" {
 }
 const MAX_PARSED: usize = 1024 * 1024;
 
-struct Wanted {
-    /// Only functions. A type is used by what looks like no call.
+#[repr(C)]
+struct AccountSymbol {
+    id: usize,
+    file: usize,
     callable: bool,
-    homes: HashSet<usize>,
+}
+
+#[repr(C)]
+struct AccountName {
+    symbol: usize,
+    callable: bool,
+    home: bool,
 }
 
 #[repr(C)]
@@ -164,6 +174,7 @@ struct AccountEdge {
 }
 
 struct Evidence<'a> {
+    names: &'a [AccountName],
     edges: &'a [AccountEdge],
     imports: &'a [AccountEdge],
 }
@@ -189,13 +200,13 @@ unsafe extern "C" fn same_name(
         return 0;
     };
     let local = if broken {
-        names.accountant.wanted.get(name).map(|(word, _)| word)
+        names.accountant.wanted.get(name).copied()
     } else {
-        names.sites.get(&start).map(|site| &site.name)
+        names.sites.get(&start).map(|site| site.name.as_str())
     };
     match local {
         None => 0,
-        Some(word) if row.local_name.as_ref() == Some(word) => 1,
+        Some(word) if row.local_name.as_deref() == Some(word) => 1,
         Some(_) => 2,
     }
 }
@@ -221,7 +232,7 @@ struct Reading {
 struct Accountant<'a> {
     index: &'a GenerationIndex,
     calls_only: bool,
-    wanted: Vec<(String, Wanted)>,
+    wanted: Vec<&'a str>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -236,9 +247,8 @@ pub(crate) fn account(
     control: &Control,
 ) -> Result<Account> {
     let symbols = &index.sealed.symbols().symbols;
-    let (truncated, wanted, followed) = index.with_reached(query, control, true, |walk| {
+    let (truncated, followed) = index.with_reached(query, control, true, |walk| {
         let mut followed = Vec::new();
-        let mut wanted = BTreeMap::<String, Wanted>::new();
         for (node, _) in walk.visited() {
             control.checkpoint()?;
             let Node::Symbol(id) = node else {
@@ -251,18 +261,13 @@ pub(crate) fn account(
             if is_test_framework_callback(record) || !is_name(&record.simple_name) {
                 continue;
             }
-            let entry = wanted
-                .entry(record.simple_name.clone())
-                .or_insert_with(|| Wanted {
-                    callable: true,
-                    homes: HashSet::new(),
-                });
-            entry.callable &= record.kind.contains("function") || record.kind.contains("method");
-            followed.push(id);
-            entry.homes.insert(file);
+            followed.push(AccountSymbol {
+                id,
+                file: file + 1,
+                callable: record.kind.contains("function") || record.kind.contains("method"),
+            });
         }
-
-        Ok((walk.truncated, wanted, followed))
+        Ok((walk.truncated, followed))
     })?;
     let mut account = Account {
         truncated,
@@ -277,7 +282,6 @@ pub(crate) fn account(
         .iter()
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect::<HashMap<_, _>>();
-    let names = wanted.keys().map(String::as_str).collect::<BTreeSet<_>>();
     let files = sources
         .iter()
         .map(|(path, _)| path.clone())
@@ -289,27 +293,30 @@ pub(crate) fn account(
             .map(|file| (file.path.as_str(), file))
             .collect()
     });
-    let found = read_all(
-        &parsers,
-        Path::new(root),
-        &files,
-        &texts,
-        &names,
-        hosted.as_ref(),
-        control,
-    )?;
+    let load = |names: &[&str]| {
+        read_all(
+            &parsers,
+            Path::new(root),
+            &files,
+            &texts,
+            names,
+            hosted.as_ref(),
+            control,
+        )
+    };
     let (pairs, classes, _) = index.graph_inputs();
     let accountant = Accountant {
         index,
         calls_only: !matches!(query.operation, Operation::References | Operation::Impact),
-        wanted: wanted.into_iter().collect(),
+        wanted: Vec::new(),
     };
-    let mut evidence = accountant.evidence_rows(prepared, control)?;
+    let mut evidence = Accountant::evidence_rows(index, prepared, control)?;
     let mut context = AccountContext {
-        accountant: &accountant,
+        accountant,
         files: &files,
         source_count: sources.len(),
-        readings: &found,
+        load: &load,
+        readings: Vec::new(),
         evidence: &mut evidence,
         account: &mut account,
         control,
@@ -328,6 +335,8 @@ pub(crate) fn account(
             classes.as_ptr(),
             classes.len(),
             std::ptr::from_mut(&mut context) as usize,
+            compare_names as *const () as usize,
+            prepare_names as *const () as usize,
             account_group as *const () as usize,
             read_evidence as *const () as usize,
             account_file as *const () as usize,
@@ -358,7 +367,7 @@ fn read_all(
     root: &Path,
     files: &[String],
     texts: &HashMap<&str, &str>,
-    names: &BTreeSet<&str>,
+    names: &[&str],
     hosted: Option<&HashMap<&str, &CheckoutSource>>,
     control: &Control,
 ) -> Result<Vec<FileReading>> {
@@ -439,10 +448,11 @@ fn read_all(
 }
 
 struct AccountContext<'a> {
-    accountant: &'a Accountant<'a>,
+    accountant: Accountant<'a>,
     files: &'a [String],
     source_count: usize,
-    readings: &'a [FileReading],
+    load: &'a dyn Fn(&[&str]) -> Result<Vec<FileReading>>,
+    readings: Vec<FileReading>,
     evidence: &'a mut dyn Iterator<Item = Result<AccountInput>>,
     account: &'a mut Account,
     control: &'a Control,
@@ -473,6 +483,48 @@ impl AccountContext<'_> {
     }
 }
 
+unsafe extern "C" fn compare_names(context: usize, left: usize, right: usize) -> u32 {
+    // SAFETY: the caller holds the sealed generation throughout sorting.
+    let ctx = unsafe { &*(context as *const AccountContext<'_>) };
+    let symbols = &ctx.accountant.index.sealed.symbols().symbols;
+    let (Some(a), Some(b)) = (symbols.get(left), symbols.get(right)) else {
+        return 0;
+    };
+    match a.simple_name.cmp(&b.simple_name) {
+        std::cmp::Ordering::Less => 1,
+        std::cmp::Ordering::Equal => 2,
+        std::cmp::Ordering::Greater => 3,
+    }
+}
+
+// SAFETY: callers must borrow only initialized, immutable rows lent by the
+// current synchronous Blood callback, and end all borrows before returning.
+unsafe fn rows<'a, T>(ptr: *const T, count: usize) -> Result<&'a [T]> {
+    if count == 0 {
+        return Ok(&[]);
+    }
+    if ptr.is_null() || count > isize::MAX as usize / size_of::<T>() {
+        return Err(native_error("invalid accounting slice"));
+    }
+    Ok(unsafe { slice::from_raw_parts(ptr, count) })
+}
+
+unsafe extern "C" fn prepare_names(context: usize, ptr: *const AccountName, count: usize) -> u32 {
+    // SAFETY: keep only strings borrowed from the generation after return.
+    let ctx = unsafe { &mut *(context as *mut AccountContext<'_>) };
+    ctx.provide(0, |ctx| {
+        let symbols = &ctx.accountant.index.sealed.symbols().symbols;
+        for name in unsafe { rows(ptr, count)? } {
+            let symbol = symbols
+                .get(name.symbol)
+                .ok_or_else(|| native_error("invalid accounting name"))?;
+            ctx.accountant.wanted.push(&symbol.simple_name);
+        }
+        ctx.readings = (ctx.load)(&ctx.accountant.wanted)?;
+        Ok(1)
+    })
+}
+
 unsafe extern "C" fn account_group(context: usize, id: usize) -> usize {
     // SAFETY: the query lends its symbols and sorted names until return.
     let ctx = unsafe { &mut *(context as *mut AccountContext<'_>) };
@@ -488,7 +540,7 @@ unsafe extern "C" fn account_group(context: usize, id: usize) -> usize {
         Ok(ctx
             .accountant
             .wanted
-            .binary_search_by(|(word, _)| word.cmp(&symbol.simple_name))
+            .binary_search(&symbol.simple_name.as_str())
             .map_or(0, |group| group + 1))
     })
 }
@@ -521,21 +573,14 @@ unsafe extern "C" fn visit_file(
     context: usize,
     at: usize,
     slot: usize,
+    names: *const AccountName,
+    name_count: usize,
     edges: *const AccountEdge,
     edge_count: usize,
     imports: *const AccountEdge,
     import_count: usize,
 ) -> u32 {
-    // SAFETY: both slices borrow the directory for the duration of this callback.
-    unsafe fn rows<'a>(ptr: *const AccountEdge, count: usize) -> Result<&'a [AccountEdge]> {
-        if count == 0 {
-            return Ok(&[]);
-        }
-        if ptr.is_null() || count > isize::MAX as usize / size_of::<AccountEdge>() {
-            return Err(native_error("invalid accounting slice"));
-        }
-        Ok(unsafe { slice::from_raw_parts(ptr, count) })
-    }
+    // SAFETY: the query lends all three slices only for this visit.
     let ctx = unsafe { &mut *(context as *mut AccountContext<'_>) };
     ctx.provide(0, |ctx| {
         let path = ctx
@@ -552,6 +597,7 @@ unsafe extern "C" fn visit_file(
             FileReading::Found(reading) => {
                 let evidence = unsafe {
                     Evidence {
+                        names: rows(names, name_count)?,
                         edges: rows(edges, edge_count)?,
                         imports: rows(imports, import_count)?,
                     }
@@ -573,12 +619,11 @@ unsafe extern "C" fn visit_file(
 
 impl Accountant<'_> {
     fn evidence_rows<'b>(
-        &'b self,
+        index: &'b GenerationIndex,
         prepared: &'b Roster,
         control: &'b Control,
     ) -> Result<impl Iterator<Item = Result<AccountInput>> + 'b> {
-        let edges = self
-            .index
+        let edges = index
             .relations()
             .enumerate()
             .filter_map(|(i, (edge, source, target))| {
@@ -595,7 +640,7 @@ impl Accountant<'_> {
                     return None;
                 }
                 Some(Ok(AccountInput {
-                    file: self.index.file_of(source)? + 1,
+                    file: index.file_of(source)? + 1,
                     start: edge.evidence_span.start_byte,
                     end: edge.evidence_span.end_byte,
                     target: target + 1,
@@ -603,17 +648,16 @@ impl Accountant<'_> {
                     call: edge.kind == RelationEdgeKindV1::Calls,
                 }))
             });
-        let imports = facts::imports(self.index, prepared, true, control)?
+        let imports = facts::imports(index, prepared, true, control)?
             .enumerate()
             .map(|(id, import)| {
                 let import = import?;
                 let target = import
                     .target_symbol
                     .as_ref()
-                    .and_then(|id| self.index.ordinal(id));
+                    .and_then(|id| index.ordinal(id));
                 Ok(AccountInput {
-                    file: self
-                        .index
+                    file: index
                         .file(&import.row.logical_path)
                         .map_or(0, |file| file + 1),
                     start: import.row.span.start_byte,
@@ -637,6 +681,9 @@ impl Accountant<'_> {
         places: &mut Vec<OpenPlace>,
         control: &Control,
     ) -> Result<u32> {
+        if evidence.names.len() != self.wanted.len() {
+            return Err(native_error("inconsistent accounting names"));
+        }
         let sites = reading
             .sites
             .iter()
@@ -694,19 +741,21 @@ impl Accountant<'_> {
             let mut fact = Mention {
                 start,
                 name,
+                home: evidence.names[name].home,
+                callable: evidence.names[name].callable,
                 module_path,
                 renamed,
                 ..Mention::default()
             };
             if let Some(site) = site {
-                self.evidence(file, path, site, &self.wanted[name].1, &mut fact);
+                Self::evidence(path, site, &mut fact);
             }
             if let Some(site) = site
                 && site.role == NameRole::Value
                 && !fact.home
                 && !fact.original
             {
-                let literal = site.name == self.wanted[name].0;
+                let literal = site.name == self.wanted[name];
                 fact.declared_here = match declaration {
                     Some((id, declared)) if literal && id == name => declared,
                     _ => {
@@ -718,12 +767,9 @@ impl Accountant<'_> {
                     }
                 };
             }
-            if reading.broken
-                && let Some(file) = file
-            {
+            if reading.broken && file.is_some() {
                 fact.role = 9;
-                fact.home = self.wanted[name].1.homes.contains(&file);
-                fact.end = start + self.wanted[name].0.len();
+                fact.end = start + self.wanted[name].len();
             }
             batch.push(fact);
             if batch.len() == 128 {
@@ -731,7 +777,7 @@ impl Accountant<'_> {
             }
             Ok(())
         };
-        for (id, (name, _)) in self.wanted.iter().enumerate() {
+        for (id, name) in self.wanted.iter().enumerate() {
             for place in mentions(&reading.text, name) {
                 let module_path = reading
                     .sites
@@ -750,7 +796,7 @@ impl Accountant<'_> {
         }
         for site in sites.values() {
             if let Some(original) = &site.original
-                && let Ok(id) = self.wanted.binary_search_by(|(name, _)| name.cmp(original))
+                && let Ok(id) = self.wanted.binary_search(&original.as_str())
             {
                 record(id, site.span.start, Some(site), false, false)?;
             }
@@ -760,7 +806,7 @@ impl Accountant<'_> {
             .get(..totals[0] as usize)
             .ok_or_else(|| native_error("invalid accounting count"))?
         {
-            let (name, _) = self
+            let name = self
                 .wanted
                 .get(hit.name)
                 .ok_or_else(|| native_error("invalid accounting name"))?;
@@ -772,22 +818,14 @@ impl Accountant<'_> {
             places.push(OpenPlace {
                 path: path.to_owned(),
                 line: hit.line,
-                name: name.clone(),
+                name: (*name).to_owned(),
                 form: form(reading, site, hit.start).to_owned(),
             });
         }
         Ok(totals[1])
     }
 
-    fn evidence(
-        &self,
-        file: Option<usize>,
-        path: &str,
-        site: &NameSite,
-        wanted: &Wanted,
-        fact: &mut Mention,
-    ) {
-        fact.callable = wanted.callable;
+    fn evidence(path: &str, site: &NameSite, fact: &mut Mention) {
         fact.scoped = is_script(path) || path.ends_with(".rs");
         fact.original = site.original.is_some();
         fact.role = match &site.role {
@@ -804,7 +842,6 @@ impl Accountant<'_> {
             NameRole::Import => 7,
             NameRole::Member { .. } | NameRole::Path | NameRole::Renamed => 8,
         };
-        fact.home = file.is_some_and(|id| wanted.homes.contains(&id));
         fact.end = site.span.end;
     }
 }

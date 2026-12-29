@@ -1,0 +1,101 @@
+namespace engine
+
+// Six independent conditions over three symbols: each symbol's presence and
+// its callable flag. Turning on one bit at a time reaches all 64 subsets.
+@derive(Copy)
+priv struct AccountNameMasks {}
+
+impl verify.Model<u64, u64> for AccountNameMasks {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        for bit in 0..6 {
+            let action = 1u64 << bit
+            if state & action == 0 { out.push(action) }
+        }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> {
+        if action >= 1 && action <= 32 && action & (action - 1) == 0 {
+            return .Some(state | action)
+        }
+        .None
+    }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !account_names_correct(state) {
+            broken.push(verify.FailureId.invariant("account_names", .Custom("incorrect account name grouping")))
+        }
+    }
+}
+
+priv fn account_names_correct(mask: u64) -> bool {
+    let ranks = [1u64, 0u64, 1u64]
+    let files = [1u64, 2u64, 2u64]
+    let input = Vec.new<AccountSymbol>()
+    for i in 0..3 {
+        if present(mask, i) {
+            input.push(AccountSymbol { id: i, file: files[i], callable: present(mask, i + 3) })
+        }
+    }
+    let names = Vec.new<AccountName>()
+    let homes = Vec.new<AccountHome>()
+    let groups = Map.new<u64, u64>()
+    if !group_accounts(3, input, { a, b =>
+        if ranks[a] < ranks[b] { 1 } else if ranks[a] == ranks[b] { 2 } else { 3 }
+    }, mut names, mut homes, mut groups) { return false }
+
+    let expected_ranks = Vec.new<u64>()
+    for rank in 0..2 {
+        let any = false
+        for j in 0..3 {
+            if present(mask, j) && ranks[j] == rank { any = true }
+        }
+        if any { expected_ranks.push(rank) }
+    }
+    if names.len() != expected_ranks.len() || groups.len() != input.len() { return false }
+
+    for i in 0..names.len() {
+        if ranks[names[i].symbol] != expected_ranks[i] { return false }
+        let expected_callable = true
+        let has = false
+        for j in 0..3 {
+            if present(mask, j) && ranks[j] == expected_ranks[i] {
+                has = true
+                if !present(mask, j + 3) { expected_callable = false }
+            }
+        }
+        if !has || names[i].callable != expected_callable { return false }
+    }
+
+    for j in 0..3 {
+        if present(mask, j) {
+            let expected_group = 0u64
+            for k in 0..expected_ranks.len() {
+                if expected_ranks[k] == ranks[j] { expected_group = k + 1 }
+            }
+            if (groups.lookup(j) ?? 0) != expected_group { return false }
+        }
+    }
+
+    for file in 0..3 {
+        set_account_homes(mut names, homes, file, true)
+        for i in 0..names.len() {
+            let expected_home = false
+            for j in 0..3 {
+                if present(mask, j) && ranks[j] == expected_ranks[i] && files[j] == file {
+                    expected_home = true
+                }
+            }
+            if names[i].home != expected_home { return false }
+        }
+        set_account_homes(mut names, homes, file, false)
+        for i in 0..names.len() {
+            if names[i].home { return false }
+        }
+    }
+    true
+}
+
+test "account names group by rank, intersect callability, map one-based groups and track file homes across all masks" {
+    let space = verify.spec<AccountNameMasks, u64, u64>(AccountNameMasks {}).explore(.{})
+    assert space.is_exhausted()
+    assert space.states_len() == 64
+}

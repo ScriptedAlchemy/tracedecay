@@ -1,0 +1,74 @@
+namespace engine
+
+// The host supplies canonical symbol attributes. A zero file slot denotes
+// unindexed text and cannot be a declaration's home.
+@repr(C) @derive(Copy)
+pub struct AccountSymbol {
+    id: u64
+    file: u64
+    callable: bool
+}
+
+@repr(C) @derive(Copy)
+pub struct AccountName {
+    symbol: u64
+    callable: bool
+    home: bool
+}
+
+@derive(Copy)
+priv struct AccountHome {
+    file: u64
+    name: u64
+}
+
+// One group per spelling, in the same lexical order used for source scans.
+// A type use is exempt from call accounting only for an all-callable group.
+priv fn group_accounts(symbols: u64, input: [AccountSymbol], compare: (u64, u64) -> u32,
+                       mut names: Vec<AccountName>, mut homes: Vec<AccountHome>,
+                       mut groups: Map<u64, u64>) -> bool
+requires names.len() == 0 && homes.len() == 0 && groups.len() == 0
+{
+    let ordered = Vec.new<AccountSymbol>()
+    for row in input {
+        if row.id >= symbols || row.file == 0 { return false }
+        ordered.push(row)
+    }
+    let valid = true
+    ordered.sort_by { a, b =>
+        match compare(a.id, b.id) {
+            1 => .Less,
+            2 => .Equal,
+            3 => .Greater,
+            _ => {
+                valid = false
+                .Equal
+            },
+        }
+    }
+    if !valid { return false }
+    for row in ordered {
+        if groups.contains(row.id) { return false }
+        let order = if names.len() == 0 { 1u32 } else { compare(names[names.len() - 1].symbol, row.id) }
+        if order == 1 {
+            names.push(AccountName { symbol: row.id, callable: row.callable, home: false })
+        } else if order == 2 {
+            let last = names.len() - 1
+            if !row.callable { names[last].callable = false }
+        } else { return false }
+        groups.insert(row.id, names.len())
+        homes.push(AccountHome { file: row.file, name: names.len() - 1 })
+    }
+    homes.sort_by { a, b => a.file.cmp(b.file) }
+    true
+}
+
+// Touch only groups declared in the current file. The caller clears the
+// same slice before lending the table to another file.
+priv fn set_account_homes(mut names: Vec<AccountName>, homes: [AccountHome], file: u64, active: bool) {
+    let start = std.slice.partition_point(homes, { row => row.file < file })
+    for i in start..homes.len() {
+        if homes[i].file != file { break }
+        names[homes[i].name].home = active
+    }
+}

@@ -6,7 +6,7 @@
 //! less, never more.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::ops::Range;
 
 use tree_sitter::{Node, Tree};
@@ -94,7 +94,7 @@ pub fn name_sites(
     parsers: &LanguageRegistry,
     path: &str,
     source: &str,
-    names: &BTreeSet<&str>,
+    names: &[&str],
 ) -> Option<NameSites> {
     let (_, parsed, tree) = parse(parsers, path, source)?;
     let mut found = Finder {
@@ -111,7 +111,7 @@ pub fn name_sites(
     if !aliases.is_empty() {
         found.names = aliases
             .into_iter()
-            .filter(|(alias, _)| !names.contains(alias.as_str()))
+            .filter(|(alias, _)| !found.names.contains_key(alias.as_str()))
             .map(|(alias, original)| (alias, Some(original)))
             .collect();
         found.read(&tree);
@@ -550,13 +550,8 @@ mod tests {
     use super::*;
 
     fn roles(path: &str, source: &str, name: &str) -> Vec<String> {
-        let found = name_sites(
-            &LanguageRegistry::new(),
-            path,
-            source,
-            &BTreeSet::from([name]),
-        )
-        .expect("a parser for the file");
+        let found = name_sites(&LanguageRegistry::new(), path, source, &[name])
+            .expect("a parser for the file");
         found
             .sites
             .iter()

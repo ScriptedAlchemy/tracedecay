@@ -288,6 +288,14 @@ lends no confirmed roots to route selection.
   and import links, and stores requested visits, evidence and routes in Blood.
   Routes share a contiguous step buffer. The bridge borrows the completed
   report for synchronous rendering and can read adjacency rows directly.
+- [Accounting names](account_names.blood) groups reached declarations by
+  canonical spelling before source reads. A name counts as callable only
+  when every declaration in its group is callable. Blood sorts home slots
+  by file and sets and clears the corresponding flags around each visit.
+  Rust compares strings and lends the extractor the ordered spellings.
+  A 64-state model checks all presence and callable combinations for three
+  symbols with two spellings across two files. It assumes a consistent
+  comparator and checks a visit to unindexed text as well as both files.
 - [Reach and accounting](accounting.blood) distinguish the public walk from
   the names whose uses still need explaining. Both count the full traversal
   against the budget. Accounting withholds truncated walks and omits names

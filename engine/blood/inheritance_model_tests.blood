@@ -91,13 +91,12 @@ priv fn correct_inheritance(state: u64) -> bool {
         { => 1 }) else { return false }
     let groups = Map.new<u64, u64>()
     let inherited = Set.new<u64>()
-    let followed = Vec.new<u64>()
     for owner in 0..3 {
-        if seeded(state, owner) { followed.push(owner + 3) }
+        if seeded(state, owner) { groups.insert(owner + 3, 1) }
     }
-    if !account_targets(16, followed, pairs, classes,
+    if !account_targets(16, pairs, classes,
         { id => if id < 6 || id >= 10 { 1 } else { 0 } },
-        { => 1 }, mut groups, mut inherited) { return false }
+        { => 1 }, groups, mut inherited) { return false }
     for id in 0..16 {
         let expected = id >= 3 && id < 6 && seeded(state, id - 3)
         if groups.contains(id) != expected { return false }

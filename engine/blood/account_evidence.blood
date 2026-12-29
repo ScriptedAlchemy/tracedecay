@@ -26,10 +26,11 @@ pub struct AccountInput {
 }
 
 extern service AccountProvider {
+    @indirect priv fn prepare(callback: u64, context: u64, names: [AccountName]) -> u32;
     @indirect priv fn group(callback: u64, context: u64, symbol: u64) -> u64;
     @indirect priv fn read(callback: u64, context: u64, mut rows: [AccountInput]) -> u64;
     @indirect priv fn file(callback: u64, context: u64, index: u64) -> u64;
-    @indirect priv fn visit(callback: u64, context: u64, index: u64, slot: u64, edges: [AccountEdge], imports: [AccountEdge]) -> u32;
+    @indirect priv fn visit(callback: u64, context: u64, index: u64, slot: u64, names: [AccountName], edges: [AccountEdge], imports: [AccountEdge]) -> u32;
     @indirect priv fn same(callback: u64, context: u64, binding: u64, name: u64, start: u64, broken: bool) -> u32;
 }
 
@@ -68,15 +69,9 @@ priv fn account_file(rows: [AccountEdge], file: u64,
     visit(rows[start..split], rows[split..end]) == 1
 }
 
-priv fn account_targets(symbols: u64, followed: [u64], pairs: [u64], classes: [u8],
+priv fn account_targets(symbols: u64, pairs: [u64], classes: [u8],
                         group: u64 -> u64, check: () -> u32,
-                        mut groups: Map<u64, u64>, mut inherited: Set<u64>) -> bool {
-    for id in followed {
-        if id >= symbols || groups.contains(id) { return false }
-        let key = group(id)
-        if key == 0 || key == std.u64.MAX { return false }
-        groups.insert(id, key)
-    }
+                        groups: Map<u64, u64>, mut inherited: Set<u64>) -> bool {
     let .Some(ids) = select_inherited(symbols, pairs, classes, { id =>
         if groups.contains(id) { return 1 }
         let key = group(id)
@@ -88,16 +83,22 @@ priv fn account_targets(symbols: u64, followed: [u64], pairs: [u64], classes: [u
 }
 
 @export("td_account_evidence")
-pub fn account_evidence(files: u64, symbols: u64, followed: [u64], pairs: [u64], classes: [u8],
-                        context: u64, group: u64, read: u64, file: u64, visit: u64,
+pub fn account_evidence(files: u64, symbols: u64, followed: [AccountSymbol], pairs: [u64], classes: [u8],
+                        context: u64, compare: u64, prepare: u64, group: u64, read: u64, file: u64, visit: u64,
                         control: u64, check: u64) -> bool {
     provide { std.Unsafe } {
         provide { AccountProvider, Graph } {
             let groups = Map.new<u64, u64>()
+            let names = Vec.new<AccountName>()
+            let homes = Vec.new<AccountHome>()
+            if !group_accounts(symbols, followed,
+                { a, b => Graph.compare(compare, context, a, b) },
+                mut names, mut homes, mut groups) { return false }
+            if AccountProvider.prepare(prepare, context, names) != 1 { return false }
             let inherited = Set.new<u64>()
-            if !account_targets(symbols, followed, pairs, classes,
+            if !account_targets(symbols, pairs, classes,
                 { id => AccountProvider.group(group, context, id) },
-                { => Graph.check(check, control) }, mut groups, mut inherited) { return false }
+                { => Graph.check(check, control) }, groups, mut inherited) { return false }
             let rows = Vec.new<AccountEdge>()
             if !index_accounts(mut rows, symbols, groups, inherited, { mut batch =>
                 AccountProvider.read(read, context, mut batch)
@@ -105,9 +106,11 @@ pub fn account_evidence(files: u64, symbols: u64, followed: [u64], pairs: [u64],
             for i in 0..files {
                 let slot = AccountProvider.file(file, context, i)
                 if slot == std.u64.MAX { return false }
+                set_account_homes(mut names, homes, slot, true)
                 if !account_file(rows, slot, { edges, imports =>
-                    AccountProvider.visit(visit, context, i, slot, edges, imports)
+                    AccountProvider.visit(visit, context, i, slot, names, edges, imports)
                 }) { return false }
+                set_account_homes(mut names, homes, slot, false)
             }
             true
         }

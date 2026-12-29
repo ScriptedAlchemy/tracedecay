@@ -1230,6 +1230,17 @@ test('parallel name accounting keeps withheld files in request order', async t =
   assert.deepEqual(account.unreadable, others.filter((_, i) => i % 2 === 1));
 });
 
+test('accounting clears declaration homes between files with identical default exports', async t => {
+  const engine = new CodeEngine('fixture.homes', 'checkout');
+  t.after(() => engine.close());
+  const sources = ['a.ts', 'b.ts'].map(path => ({ path, source: 'export default function target() {}' }));
+  await engine.index(sources);
+  for (const { path } of sources) {
+    const answer = await engine.account('callers', 1, sources, 'unused', [], path, 'target', undefined, []);
+    assert.deepEqual(answer.places.map(row => [row.path, row.form]), [[path, 'a default export']]);
+  }
+});
+
 test('accounting isolates equal import and call spans across files', async t => {
   const engine = new CodeEngine('fixture.bindings', 'checkout');
   t.after(() => engine.close());
