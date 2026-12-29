@@ -1,0 +1,94 @@
+namespace engine
+
+test "Rust binds every cfg variant of one tuple constructor but abstains across identities" {
+    let call = LOCAL_CALL | LOCAL_BARE_NAME
+    let unit = LocalTarget { group: 1, flags: TARGET_COMPATIBLE | TARGET_STRUCT }
+    let tuple = LocalTarget { group: std.u64.MAX, flags: unit.flags | TARGET_HAS_ARITY }
+    let other = LocalTarget { group: 1, flags: TARGET_COMPATIBLE | TARGET_FUNCTION }
+    let keep = [2u8; 3]
+    assert td_local_targets(LOCAL_RUST, call, [tuple, unit, tuple], mut keep) == 3
+    assert keep == [1u8, 0, 1]
+    assert td_local_targets(LOCAL_RUST, call, [tuple, other, tuple], mut keep) == 2
+    assert keep == [0u8, 0, 0]
+}
+
+test "TypeScript value imports shadow calls except inside an enclosing local scope" {
+    let outer = LocalTarget { group: 0, flags: TARGET_COMPATIBLE | TARGET_FUNCTION }
+    let inner = LocalTarget { group: 1, flags: outer.flags | TARGET_ENCLOSING_SCOPE }
+    let type_import = LOCAL_BARE_NAME | LOCAL_NAMED_IMPORT
+    let value_import = type_import | LOCAL_VALUE_IMPORT
+    let one = [2u8]
+    assert td_local_targets(LOCAL_TYPESCRIPT, LOCAL_CALL | type_import, [outer], mut one) == 3
+    assert one[0] == 1
+    assert td_local_targets(LOCAL_TYPESCRIPT, type_import, [outer], mut one) == 1
+    assert one[0] == 0
+    let keep = [2u8; 2]
+    assert td_local_targets(LOCAL_TYPESCRIPT, LOCAL_CALL | value_import, [outer, inner], mut keep) == 3
+    assert keep == [0u8, 1]
+}
+
+test "TypeScript calls can bind a module constant but never a test framework function" {
+    let call = LOCAL_CALL | LOCAL_BARE_NAME
+    let framework = LocalTarget { group: 0, flags: TARGET_COMPATIBLE | TARGET_FUNCTION | TARGET_TEST_SIGNATURE }
+    let constant = LocalTarget { group: 1, flags: TARGET_MODULE_CONSTANT }
+    let keep = [2u8; 2]
+    assert td_local_targets(LOCAL_TYPESCRIPT, call, [framework, constant], mut keep) == 3
+    assert keep == [0u8, 1]
+}
+
+test "Swift member spelling leaves a gap even with a unique free function" {
+    let call = LOCAL_CALL | LOCAL_BARE_NAME
+    let free = LocalTarget { group: 0, flags: TARGET_COMPATIBLE | TARGET_FUNCTION }
+    let keep = [2u8]
+    assert td_local_targets(LOCAL_SWIFT, call, [free], mut keep) == 3
+    assert keep[0] == 1
+    assert td_local_targets(LOCAL_SWIFT, call | LOCAL_LEADING_DOT, [free], mut keep) == 2
+    assert keep[0] == 0
+}
+
+test "Java rejects incompatible arity and leaves remaining overloads for cross-file resolution" {
+    let call = LOCAL_CALL | LOCAL_BARE_NAME
+    let unknown = LocalTarget { group: 0, flags: TARGET_COMPATIBLE | TARGET_METHOD }
+    let matching = LocalTarget { group: 0, flags: unknown.flags | TARGET_HAS_ARITY }
+    let wrong = LocalTarget { group: 0, flags: matching.flags | TARGET_ARITY_MISMATCH }
+    let keep = [2u8; 2]
+    assert td_local_targets(LOCAL_JAVA, call, [wrong, matching], mut keep) == 3
+    assert keep == [0u8, 1]
+    assert td_local_targets(LOCAL_JAVA, call, [unknown, matching], mut keep) == 1
+    assert keep == [0u8, 0]
+}
+
+test "Python bare calls skip methods and a function import hides the remaining function" {
+    let call = LOCAL_CALL | LOCAL_BARE_NAME
+    let method = LocalTarget { group: 0, flags: TARGET_COMPATIBLE | TARGET_METHOD }
+    let free = LocalTarget { group: 1, flags: TARGET_COMPATIBLE | TARGET_FUNCTION }
+    let keep = [2u8; 2]
+    assert td_local_targets(LOCAL_PYTHON, call, [method, free], mut keep) == 3
+    assert keep == [0u8, 1]
+    assert td_local_targets(LOCAL_PYTHON, call | LOCAL_FUNCTION_IMPORT, [method, free], mut keep) == 1
+    assert keep == [0u8, 0]
+    let one = [2u8]
+    assert td_local_targets(LOCAL_PYTHON, LOCAL_CALL, [method], mut one) == 3
+    assert one[0] == 1
+}
+
+test "a singleton binds with a sparse group key outside its bucket" {
+    let target = LocalTarget { group: 1, flags: TARGET_COMPATIBLE }
+    let keep = [2u8]
+    assert td_local_targets(LOCAL_RUST, 0, [target], mut keep) == 3
+    assert keep == [1u8]
+}
+
+test "local target selection distinguishes an empty bucket from invalid input" {
+    let empty = Vec.new<u8>()
+    let target = LocalTarget { group: 0, flags: TARGET_COMPATIBLE }
+    let invalid = LocalTarget { group: 1, flags: 512 }
+    let keep = [2u8; 2]
+    assert td_local_targets(0, 0, [], mut empty) == 1
+    assert td_local_targets(0, 0, [target], mut empty) == 0
+    assert td_local_targets(0, 0, [target], mut keep) == 0
+    assert td_local_targets(7, 0, [target, target], mut keep) == 0
+    assert td_local_targets(0, 64, [target, target], mut keep) == 0
+    assert td_local_targets(0, 0, [target, invalid], mut keep) == 0
+    assert keep == [2u8, 2]
+}

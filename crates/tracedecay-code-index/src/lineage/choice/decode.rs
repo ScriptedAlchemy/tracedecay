@@ -258,6 +258,7 @@ mod tests {
             (12, 1, 1, none),
             (13, 1, 1, none),
             (13, 1, 2, none),
+            (13, 1, 3, alternative),
         ] {
             let mut sink = Sink::new(&prior, &current, &[]);
             assert_eq!(deliver(&mut sink, 0, 4, 0, 1, &[]), 1);

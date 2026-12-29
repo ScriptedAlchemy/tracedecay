@@ -1,0 +1,91 @@
+namespace engine
+
+@repr(C) @derive(Copy)
+pub struct LocalTarget {
+    group: u64
+    flags: u64
+}
+
+priv const LOCAL_RUST: u32 = 1
+priv const LOCAL_JAVA: u32 = 2
+priv const LOCAL_SWIFT: u32 = 3
+priv const LOCAL_TYPESCRIPT: u32 = 4
+priv const LOCAL_PYTHON: u32 = 5
+priv const LOCAL_GO_OR_PHP: u32 = 6
+
+priv const LOCAL_CALL: u32 = 1
+priv const LOCAL_BARE_NAME: u32 = 2
+priv const LOCAL_LEADING_DOT: u32 = 4
+priv const LOCAL_FUNCTION_IMPORT: u32 = 8
+priv const LOCAL_VALUE_IMPORT: u32 = 16
+priv const LOCAL_NAMED_IMPORT: u32 = 32
+priv const LOCAL_FACTS: u32 = 63
+
+priv const TARGET_COMPATIBLE: u64 = 1
+priv const TARGET_MODULE_CONSTANT: u64 = 2
+priv const TARGET_METHOD: u64 = 4
+priv const TARGET_STRUCT: u64 = 8
+priv const TARGET_HAS_ARITY: u64 = 16
+priv const TARGET_ARITY_MISMATCH: u64 = 32
+priv const TARGET_FUNCTION: u64 = 64
+priv const TARGET_TEST_SIGNATURE: u64 = 128
+priv const TARGET_ENCLOSING_SCOPE: u64 = 256
+priv const TARGET_FLAGS: u64 = 511
+
+priv fn eligible_local_target(language: u32, facts: u32, flags: u64) -> bool {
+    let call = facts & LOCAL_CALL != 0
+    let callable_constant = language == LOCAL_TYPESCRIPT && call && flags & TARGET_MODULE_CONSTANT != 0
+    if flags & TARGET_COMPATIBLE == 0 && !callable_constant { return false }
+
+    if language == LOCAL_TYPESCRIPT {
+        if flags & TARGET_FUNCTION != 0 && flags & TARGET_TEST_SIGNATURE != 0 { return false }
+        // Only a declaration in an enclosing function can shadow a module import.
+        let binding = if call { LOCAL_VALUE_IMPORT } else { LOCAL_NAMED_IMPORT }
+        return facts & binding == 0 || flags & TARGET_ENCLOSING_SCOPE != 0
+    }
+    if language == LOCAL_JAVA { return flags & TARGET_ARITY_MISMATCH == 0 }
+    if !call { return true }
+    if language == LOCAL_PYTHON && facts & LOCAL_FUNCTION_IMPORT != 0 { return false }
+    if language == LOCAL_RUST && flags & TARGET_STRUCT != 0 && flags & TARGET_HAS_ARITY == 0 {
+        return false
+    }
+    if facts & LOCAL_BARE_NAME != 0 && flags & TARGET_METHOD != 0 {
+        return language != LOCAL_RUST && language != LOCAL_PYTHON && language != LOCAL_GO_OR_PHP
+    }
+    true
+}
+
+@export("td_local_targets")
+pub fn td_local_targets(language: u32, facts: u32, targets: [LocalTarget], mut keep: [u8]) -> u32 {
+    if language > LOCAL_GO_OR_PHP || facts & LOCAL_FACTS != facts || keep.len() != targets.len() {
+        return 0
+    }
+    for target in targets {
+        if target.flags & TARGET_FLAGS != target.flags { return 0 }
+    }
+
+    let first = targets.len()
+    let ambiguous = false
+    for i in 0..targets.len() {
+        let target = targets[i]
+        let eligible = eligible_local_target(language, facts, target.flags)
+        keep[i] = if eligible { 1 } else { 0 }
+        if !eligible { continue }
+        if first == targets.len() {
+            first = i
+        } else if language != LOCAL_RUST || target.group != targets[first].group {
+            // Rust cfg variants with the same qualified name and kind bind together.
+            ambiguous = true
+            break
+        }
+    }
+    if first == targets.len() { return 1 }
+    // A Swift member token cannot prove a same-named free function.
+    let swift_member = language == LOCAL_SWIFT && facts & LOCAL_CALL != 0 &&
+        facts & LOCAL_LEADING_DOT != 0 && targets[first].flags & TARGET_FUNCTION != 0
+    if !ambiguous && !swift_member { return 3 }
+
+    for i in 0..keep.len() { keep[i] = 0 }
+    // Java resolves overloads later using its own rules.
+    if language == LOCAL_JAVA { 1 } else { 2 }
+}

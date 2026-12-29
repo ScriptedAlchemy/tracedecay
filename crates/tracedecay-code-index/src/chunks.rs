@@ -18,7 +18,7 @@ use thiserror::Error;
 use tracedecay_code_extraction::{
     CallableArityV1, ExtractedCallableArityV1, ExtractedGoMethodSetRowV1,
     ExtractedImportEvidenceV1, ExtractedTypeScriptTypeRowV1, ExtractionArtifactV1,
-    ImportNamespaceV1, TypeScriptReceiverV1, TypeScriptTypeRowV1, is_test_framework_call_signature,
+    ImportNamespaceV1, TypeScriptReceiverV1, TypeScriptTypeRowV1,
 };
 use tracedecay_domain::{
     BoundedChunkText, CanonicalRelationEdgeV1, ChunkLogicalIdentityV1, ChunkerRevision,
@@ -40,12 +40,14 @@ use crate::extract::{ExtractionBatchV1, ParseOutcomeV1};
 mod artifacts;
 mod error_terms;
 mod fold;
+mod local_targets;
 mod plan;
 mod prefix;
 mod reference_sites;
 mod symbols;
 
 use fold::attribute_whitespace_only_windows;
+use local_targets::Selection;
 
 pub use artifacts::{
     CodeFileIndexArtifactsV1, CodeIndexCallableArityV1, CodeIndexEdgeAbstentionReasonV1,
@@ -1832,27 +1834,34 @@ fn resolve_file_references(
     ),
     ChunkingFailureV1,
 > {
-    // A TypeScript import binds one exact module and name, so a ubiquitous
-    // name (`format`, `parse`, `get`) imported explicitly is still a real
-    // cross-file candidate; only name-only binding needs the blocklist.
-    let imported_locals = imports
-        .iter()
-        .filter(|binding| !binding.is_public)
-        .filter_map(|binding| binding.local_name.as_deref())
-        .collect::<HashSet<&str>>();
-    // A Python import inside a function binds its name for that function, so
-    // a same-named module-scope function is not the callee there; the call
-    // binds cross-file through the import instead.
-    let python_imports = if language == "python" {
-        imports
-            .iter()
-            .filter(|binding| !binding.is_public)
-            .filter_map(|binding| Some((binding.local_name.as_deref()?, binding.span)))
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
+    const CALLS: u32 = 1;
+    const BARE_NAME: u32 = 2;
+    const LEADING_DOT: u32 = 4;
+    const PYTHON_FUNCTION_IMPORT: u32 = 8;
+    const TYPESCRIPT_VALUE_IMPORT: u32 = 16;
+    const TYPESCRIPT_NAMED_IMPORT: u32 = 32;
+
+    // Cross-file lookup needs every local spelling. Same-file selection also
+    // needs the scope of Python imports and the namespaces of TypeScript imports.
+    let mut imported_locals = HashSet::new();
+    let mut python_imports: HashMap<&str, Vec<SourceSpan>> = HashMap::new();
+    let mut typescript_imports: HashMap<&str, u32> = HashMap::new();
     let typescript = is_typescript_family(language);
+    for binding in imports.iter().filter(|binding| !binding.is_public) {
+        let Some(local) = binding.local_name.as_deref() else {
+            continue;
+        };
+        imported_locals.insert(local);
+        if language == "python" {
+            python_imports.entry(local).or_default().push(binding.span);
+        } else if typescript && binding.namespace != ImportNamespaceV1::SideEffect {
+            let facts = typescript_imports.entry(local).or_default();
+            *facts |= TYPESCRIPT_NAMED_IMPORT;
+            if binding.namespace == ImportNamespaceV1::Value {
+                *facts |= TYPESCRIPT_VALUE_IMPORT;
+            }
+        }
+    }
     let scoped_calls = typescript_types
         .iter()
         .filter_map(|row| match &row.row {
@@ -1863,17 +1872,6 @@ fn resolve_file_references(
             _ => None,
         })
         .collect::<HashSet<_>>();
-    let mut typescript_imports: HashMap<&str, Vec<ImportNamespaceV1>> = HashMap::new();
-    if typescript {
-        for binding in imports.iter().filter(|binding| !binding.is_public) {
-            if let Some(local) = binding.local_name.as_deref() {
-                typescript_imports
-                    .entry(local)
-                    .or_default()
-                    .push(binding.namespace);
-            }
-        }
-    }
     let mut by_name: BTreeMap<&str, Vec<&SymbolRow>> = BTreeMap::new();
     let mut by_file_relative_name: BTreeMap<String, Vec<&SymbolRow>> = BTreeMap::new();
     let mut type_path_aliases: Vec<(String, &SymbolRow)> = Vec::new();
@@ -1990,36 +1988,8 @@ fn resolve_file_references(
     let mut resolved = Vec::new();
     let mut resolved_sites = reference_sites::ResolvedSites::default();
     let mut retained = Vec::new();
-    // A receiver call is gap evidence only; one site per caller and callee
-    // spelling is all of it, so a minified loop does not retain thousands.
+    let mut targets = local_targets::Scratch::default();
     for reference in unresolved {
-        let candidates = if reference.reference_name.contains("::") {
-            by_file_relative_name.get(reference.reference_name.as_str())
-        } else {
-            by_name.get(reference.reference_name.as_str())
-        };
-        // A TypeScript import is the module-scope binding of its name; a
-        // same-named module-scope declaration would be a redeclaration error,
-        // so only a declaration nested in a function scope that encloses the
-        // reference (a helper inside a `describe` callback) shadows it.
-        let shadows_import = typescript
-            && !reference.reference_name.contains("::")
-            && typescript_imports
-                .get(reference.reference_name.as_str())
-                .is_some_and(|namespaces| {
-                    namespaces
-                        .iter()
-                        .any(|namespace| match reference.reference_kind {
-                            EdgeKind::Calls => *namespace == ImportNamespaceV1::Value,
-                            _ => *namespace != ImportNamespaceV1::SideEffect,
-                        })
-                });
-        // These languages reach a method only through a receiver or its type, so
-        // `uint64(size)`, `set()` or `drop(guard)` never means a same-named
-        // method in this file.
-        let excludes_methods = matches!(language, "go" | "php" | "python" | "rust")
-            && reference.reference_kind == EdgeKind::Calls
-            && !reference.reference_name.contains(['.', ':']);
         let from = by_node_id
             .get(reference.from_node_id.as_str())
             .copied()
@@ -2044,81 +2014,46 @@ fn resolve_file_references(
             });
             continue;
         }
-        let from_span = from.map(|from| from.span);
-        let hidden_by_function_import = reference.reference_kind == EdgeKind::Calls
-            && from.is_some_and(|from| {
-                from.kind != NodeKind::File.as_str()
-                    && python_imports.iter().any(|(local, span)| {
-                        *local == reference.reference_name
-                            && from.span.start_byte <= span.start_byte
-                            && span.end_byte <= from.span.end_byte
-                    })
-            });
-        let compatible = candidates.map_or_default(|candidates| {
-            candidates
-                .iter()
-                .copied()
-                .filter(|target| {
-                    (reference_target_kind_is_compatible(reference.reference_kind, &target.kind)
-                        // `const decode = Schema.decode(Row)` holds a function,
-                        // and a bare call of its name can only mean that value.
-                        || typescript
-                            && reference.reference_kind == EdgeKind::Calls
-                            && is_module_constant(&target.kind, &target.qualified_name))
-                        && !hidden_by_function_import
-                        && !(excludes_methods
-                            && matches!(
-                                NodeKind::from_str(&target.kind),
-                                Some(
-                                    NodeKind::Method
-                                        | NodeKind::StructMethod
-                                        | NodeKind::AbstractMethod
-                                        | NodeKind::Constructor
-                                )
-                            ))
-                        && (language != "rust"
-                            || reference.reference_kind != EdgeKind::Calls
-                            || target.kind != NodeKind::Struct.as_str()
-                            || target.arity.is_some())
-                        && (language != "java"
-                            || reference
-                                .argument_count
-                                .zip(target.arity)
-                                .is_none_or(|(arguments, arity)| arity.accepts(arguments)))
-                        && !(typescript
-                            && target.kind == NodeKind::Function.as_str()
-                            && target
-                                .signature
-                                .as_deref()
-                                .is_some_and(is_test_framework_call_signature))
-                        && (!shadows_import
-                            || from_span.is_some_and(|from| {
-                                encloses_in_function_scope(symbols, target, from)
-                            }))
-                })
-                .collect::<Vec<_>>()
-        });
-        // Swift records the last identifier of a member call. A unique free
-        // function with that spelling is still no proof of a receiver's method.
-        let swift_member = language == "swift"
-            && reference.reference_kind == EdgeKind::Calls
-            && matches!(compatible.as_slice(), [target] if target.kind == NodeKind::Function.as_str())
-            && reference_start(offsets, reference)
-                .is_some_and(|start| source.as_bytes().get(start) == Some(&b'.'));
-        match compatible.as_slice() {
-            // Rust admits one definition per name and scope, so same-named
-            // same-kind definitions are `#[cfg]` variants of one identity; the
-            // call binds it at every definition site. Other languages'
-            // overloads stay ambiguous.
-            [first, rest @ ..]
-                if (rest.is_empty() && !swift_member)
-                    || (language == "rust"
-                        && rest.iter().all(|target| {
-                            target.qualified_name == first.qualified_name
-                                && target.kind == first.kind
-                        })) =>
-            {
-                let Some(Some(from)) = by_node_id.get(reference.from_node_id.as_str()) else {
+        let name = reference.reference_name.as_str();
+        let mut facts = 0;
+        let candidates = if name.contains("::") {
+            by_file_relative_name.get(name)
+        } else {
+            facts = typescript_imports.get(name).copied().unwrap_or_default();
+            by_name.get(name)
+        };
+        let candidates = candidates.map(Vec::as_slice).unwrap_or_default();
+        if reference.reference_kind == EdgeKind::Calls {
+            facts |= CALLS;
+        }
+        if !name.contains(['.', ':']) {
+            facts |= BARE_NAME;
+        }
+        if reference_start(offsets, reference)
+            .is_some_and(|start| source.as_bytes().get(start) == Some(&b'.'))
+        {
+            facts |= LEADING_DOT;
+        }
+        if let Some(from) = from
+            && from.kind != NodeKind::File.as_str()
+            && let Some(spans) = python_imports.get(name)
+            && spans.iter().any(|span| {
+                from.span.start_byte <= span.start_byte && span.end_byte <= from.span.end_byte
+            })
+        {
+            facts |= PYTHON_FUNCTION_IMPORT;
+        }
+        let selection = targets.select(
+            language,
+            facts,
+            reference,
+            candidates,
+            symbols,
+            from.map(|row| row.span),
+        )?;
+        match selection {
+            Selection::Bound => {
+                let Some(from) = from else {
                     continue;
                 };
                 let Some(kind) = canonical_relation_kind(&reference.reference_kind) else {
@@ -2129,7 +2064,10 @@ fn resolve_file_references(
                     resolved_sites.record(&from.occurrence, kind, span);
                 }
                 let evidence_span = site.unwrap_or(from.span);
-                for target in &compatible {
+                for (index, target) in candidates.iter().enumerate() {
+                    if !targets.selected(index) {
+                        continue;
+                    }
                     if target.node_id == reference.from_node_id
                         && dotted_duplicate_sites.contains(&(
                             reference.from_node_id.as_str(),
@@ -2149,10 +2087,7 @@ fn resolve_file_references(
                     });
                 }
             }
-            // No candidate: the reference is retained for cross-file
-            // resolution. Several it cannot choose between: a disclosed
-            // caller gap. Java overloads resolve through Java's own rules.
-            _ => {
+            Selection::Unbound | Selection::Ambiguous => {
                 if let Some(mut candidate) = cross_file_reference_candidate(
                     source,
                     offsets,
@@ -2162,7 +2097,7 @@ fn resolve_file_references(
                     &imported_locals,
                     &rust_root_modules,
                 ) {
-                    candidate.ambiguous_local = !compatible.is_empty() && language != "java";
+                    candidate.ambiguous_local = matches!(selection, Selection::Ambiguous);
                     retained.push(candidate);
                 }
             }

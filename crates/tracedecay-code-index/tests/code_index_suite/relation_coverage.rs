@@ -658,6 +658,104 @@ fn a_type_path_call_with_two_inherent_candidates_makes_both_callers_partial() {
 }
 
 #[test]
+fn rust_same_file_call_binds_both_cfg_definitions() {
+    let source = r#"#[cfg(unix)]
+fn tick() -> u64 { 1 }
+#[cfg(not(unix))]
+fn tick() -> u64 { 2 }
+pub fn now() -> u64 { tick() }
+"#;
+    let graph = sealed_graph_of(&[("src/lib.rs", source)]);
+    let caller = graph.symbol("src/lib.rs::now");
+    let mut targets = graph
+        .generation
+        .edges()
+        .iter()
+        .filter(|edge| edge.from_occurrence == caller && edge.kind == RelationEdgeKindV1::Calls)
+        .map(|edge| &edge.to_occurrence)
+        .collect::<Vec<_>>();
+    let mut definitions = graph
+        .generation
+        .symbols()
+        .symbols
+        .iter()
+        .filter(|symbol| symbol.qualified_name == "src/lib.rs::tick")
+        .map(|symbol| &symbol.occurrence)
+        .collect::<Vec<_>>();
+    assert_eq!(definitions.len(), 2);
+    targets.sort_unstable();
+    definitions.sort_unstable();
+    assert_eq!(targets, definitions);
+    assert!(!graph.callees_partial("src/lib.rs::now"));
+}
+
+#[test]
+fn java_overloads_in_a_sibling_class_leave_the_static_import_available() {
+    let graph = sealed_graph_of(&[
+        (
+            "src/app/Prices.java",
+            "package app;\npublic class Prices { public static int quote(int n) { return n; } }\n",
+        ),
+        (
+            "src/app/Cart.java",
+            r#"package app;
+import static app.Prices.quote;
+
+class Other {
+    static int quote(int n) { return n * 2; }
+    static long quote(long n) { return n * 3; }
+}
+public class Cart {
+    int total() { return quote(1); }
+}
+"#,
+        ),
+    ]);
+
+    let caller = "src/app/Cart.java::Cart::total";
+    assert_eq!(
+        graph.callers("src/app/Prices.java::Prices::quote"),
+        [caller]
+    );
+    assert!(!graph.callees_partial(caller));
+}
+
+#[test]
+fn swift_member_call_discloses_a_gap_beside_a_matching_free_function() {
+    let source = r#"func lowercased() -> String { return "prefix" }
+
+class Label {
+    func render(_ value: String) {}
+    func update(text: String) {
+        let prefix = lowercased()
+        let suffix = text.lowercased()
+        self.render(prefix + suffix)
+    }
+}
+"#;
+    let graph = sealed_graph_of(&[("Label.swift", source)]);
+    let caller = "Label.swift::Label::update";
+    assert_eq!(graph.callers("Label.swift::lowercased"), [caller]);
+    assert_eq!(graph.callers("Label.swift::Label::render"), [caller]);
+
+    let gaps = graph.generation.unresolved_calls();
+    assert_eq!(gaps.len(), 1);
+    let gap = &gaps[0];
+    assert_eq!(gap.from_occurrence, graph.symbol(caller));
+    assert_eq!(gap.kind, RelationEdgeKindV1::Calls);
+    assert!(gap.ambiguous_local);
+    assert_eq!(gap.reference_name, "lowercased");
+    let start_byte = source.find(".lowercased").unwrap() as u64 + 1;
+    assert_eq!(
+        gap.evidence_span,
+        SourceSpan {
+            start_byte,
+            end_byte: start_byte + "lowercased".len() as u64,
+        }
+    );
+}
+
+#[test]
 fn a_same_file_call_with_two_candidates_makes_both_callers_partial() {
     let graph = sealed_graph_of(&[(
         "rb/units.rb",

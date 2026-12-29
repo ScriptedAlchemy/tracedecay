@@ -626,14 +626,26 @@ mod tests {
         );
         let candidates = resolver().resolve(&prior, &renamed).expect("resolution");
         assert_eq!(candidates.len(), 1);
-        let renamed = &candidates[0];
-        assert_eq!(renamed.kind, LineageKindV1::Renamed);
-        assert_eq!(renamed.method, LineageMethodV1::ContentDigestMatch);
-        assert_eq!(renamed.confidence, LineageConfidenceKindV1::Structural);
-        assert_eq!(renamed.prior_occurrence.as_str(), "sym.p2");
-        assert_eq!(renamed.alternatives.len(), 1);
-        assert_eq!(renamed.alternatives[0].as_str(), "sym.p1");
-        assert!(renamed.abstention.is_none());
+        let candidate = &candidates[0];
+        assert_eq!(candidate.kind, LineageKindV1::Renamed);
+        assert_eq!(candidate.method, LineageMethodV1::ContentDigestMatch);
+        assert_eq!(candidate.confidence, LineageConfidenceKindV1::Structural);
+        assert_eq!(candidate.prior_occurrence.as_str(), "sym.p2");
+        assert_eq!(candidate.alternatives.len(), 1);
+        assert_eq!(candidate.alternatives[0].as_str(), "sym.p1");
+        assert!(candidate.abstention.is_none());
+        assert_eq!(
+            candidate.evidence,
+            evidence(
+                &prior.generation_id,
+                &renamed.generation_id,
+                &renamed.symbols[0],
+                Some(&prior.symbols[1]),
+                LineageKindV1::Renamed,
+                LineageMethodV1::ContentDigestMatch,
+            )
+            .expect("the same-file ancestor supplies the evidence")
+        );
     }
 
     #[test]
