@@ -1,0 +1,82 @@
+namespace engine
+
+extern service RecoverySiteSink {
+    @indirect priv fn emit(callback: u64, context: u64, summary: [u64], terminators: [u32]) -> u32;
+}
+
+// Only the first unrecovered site needs a location. A nonzero kind borrows
+// the grammar's static spelling for a missing token.
+priv fn record_unrecovered(node: TSNode, kind: u64, mut summary: [u64]) needs { SyntaxWalkTree } {
+    if summary[0] == 0 {
+        let start_node = node
+        let end_node = node
+        let point_node = node
+        let point = SyntaxWalkTree.node_start_point(move point_node)
+        summary[1] = SyntaxWalkTree.node_start(move start_node).to_u64()
+        summary[2] = SyntaxWalkTree.node_end(move end_node).to_u64()
+        summary[3] = point.row.to_u64()
+        summary[4] = point.column.to_u64()
+        summary[5] = kind
+    }
+    summary[0] += 1
+}
+
+@derive(Copy)
+priv enum RecoveryScan { Full, FirstError }
+
+priv fn collect_recovery_sites(cursor: u64, scan: RecoveryScan, mut summary: [u64],
+                               mut terminators: Vec<u32>) -> bool
+needs { SyntaxWalkTree } {
+    let root = SyntaxWalkTree.current_node(cursor)
+    if root.id == 0 || root.tree == 0 { return false }
+    if !SyntaxWalkTree.node_has_error(move root) { return true }
+
+    loop {
+        let node = SyntaxWalkTree.current_node(cursor)
+        if node.id == 0 || node.tree == 0 { return false }
+        let error_node = node
+        let missing_node = node
+        let subtree = node
+        // An outer ERROR already accounts for every recovery inside it.
+        if SyntaxWalkTree.node_error(move error_node) {
+            record_unrecovered(node, 0, mut summary)
+        } else if SyntaxWalkTree.node_missing(move missing_node) {
+            let kind_node = node
+            let .Some(kind) = SyntaxWalkTree.node_type(move kind_node) else { return false }
+            let spelling = kind.to_str() catch {
+                std.Malformed { .. } => return false,
+            }
+            if spelling == ";" {
+                if scan is .Full {
+                    let start_node = node
+                    let point_node = node
+                    let point = SyntaxWalkTree.node_start_point(move point_node)
+                    terminators.push(SyntaxWalkTree.node_start(move start_node))
+                    terminators.push(point.row)
+                    terminators.push(point.column)
+                }
+            } else {
+                record_unrecovered(node, kind.as_ptr(), mut summary)
+            }
+        } else if SyntaxWalkTree.node_has_error(move subtree) && SyntaxWalkTree.first_child(cursor) {
+            continue
+        }
+        if scan is .FirstError && summary[0] != 0 { return true }
+        while !SyntaxWalkTree.next_sibling(cursor) {
+            if !SyntaxWalkTree.parent(cursor) { return true }
+        }
+    }
+}
+
+@export("td_recovery_sites")
+pub fn td_recovery_sites(cursor: u64, context: u64, finish: u64) -> u32 {
+    if cursor == 0 || context == 0 || finish == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { SyntaxWalkTree, RecoverySiteSink } {
+            let summary = [0u64; 6]
+            let terminators = Vec.new<u32>()
+            if !collect_recovery_sites(cursor, .Full, mut summary, mut terminators) { return 0 }
+            if RecoverySiteSink.emit(finish, context, summary, terminators) == 1 { 1 } else { 0 }
+        }
+    }
+}

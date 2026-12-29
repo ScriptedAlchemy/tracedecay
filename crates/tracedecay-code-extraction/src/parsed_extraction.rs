@@ -6,6 +6,10 @@
 //! names remain stable; the shared retained-document owner merges the returned
 //! delta with its prior canonical rows.
 
+mod recovery;
+
+pub use recovery::syntax_recovery;
+
 use std::collections::{BTreeSet, HashMap};
 
 use tracedecay_domain::{ExtractionResult, Node, NodeKind};
@@ -321,54 +325,5 @@ impl SyntaxRecoveryV1 {
                 }
                 furthest_end.is_none_or(|end| end <= point)
             })
-    }
-
-    fn record(&mut self, node: TreeSitterNode<'_>, kind: SyntaxRecoverySiteKindV1) {
-        self.unrecovered_sites += 1;
-        self.first_unrecovered
-            .get_or_insert_with(|| SyntaxRecoverySiteV1 {
-                kind,
-                start_byte: node.start_byte(),
-                end_byte: node.end_byte(),
-                start: node.start_position().into(),
-            });
-    }
-}
-
-/// Classify every error and inserted token in `tree`. The walk enters only
-/// subtrees that contain an error and stops at the outermost error region.
-pub fn syntax_recovery(tree: &Tree) -> SyntaxRecoveryV1 {
-    let mut recovery = SyntaxRecoveryV1::default();
-    let root = tree.root_node();
-    if !root.has_error() {
-        return recovery;
-    }
-    let mut cursor = root.walk();
-    loop {
-        let node = cursor.node();
-        let descend = if node.is_error() {
-            recovery.record(node, SyntaxRecoverySiteKindV1::Error);
-            false
-        } else if node.is_missing() {
-            if node.kind() == ";" {
-                recovery
-                    .inserted_terminators
-                    .push((node.start_byte(), node.start_position().into()));
-            } else {
-                let token = node.kind().to_owned();
-                recovery.record(node, SyntaxRecoverySiteKindV1::Missing { token });
-            }
-            false
-        } else {
-            node.has_error()
-        };
-        if descend && cursor.goto_first_child() {
-            continue;
-        }
-        while !cursor.goto_next_sibling() {
-            if !cursor.goto_parent() {
-                return recovery;
-            }
-        }
     }
 }

@@ -443,7 +443,7 @@ impl RetainedParseDocument {
             false,
             limits.max_changed_ranges,
             1,
-        );
+        )?;
         Ok((
             Self {
                 identity,
@@ -507,12 +507,13 @@ impl RetainedParseDocument {
                     detail: "an empty edit batch changed source bytes".to_owned(),
                 });
             }
+            let syntax = syntax_recovery(&self.tree)?;
             self.identity = next_identity;
             self.state_epoch = self.state_epoch.saturating_add(1);
             return Ok(ParseReport {
                 reuse: ParseReuse::Noop,
                 completeness: completeness_for(&self.tree, self.cut.as_ref(), None, None),
-                syntax: syntax_recovery(&self.tree),
+                syntax,
                 changed_ranges: Vec::new(),
                 extraction_ranges: Vec::new(),
                 source_edit: None,
@@ -554,12 +555,7 @@ impl RetainedParseDocument {
         if parsed.recovered {
             // The retry started from scratch and may change owners outside
             // the edit, so replace the entire extraction artifact too.
-            return Ok(self.install_replacement(
-                next_identity,
-                new_source,
-                new_parsed_source,
-                parsed,
-            ));
+            return self.install_replacement(next_identity, new_source, new_parsed_source, parsed);
         }
         let (changed_ranges, extraction_ranges) = crate::observe::measure_change_ranges(|| {
             let changed_ranges = edited_tree
@@ -591,7 +587,7 @@ impl RetainedParseDocument {
             true,
             self.limits.max_changed_ranges,
             next_epoch,
-        );
+        )?;
         self.identity = next_identity;
         self.source = new_source;
         self.parsed_source = new_parsed_source;
@@ -680,7 +676,7 @@ impl RetainedParseDocument {
             self.limits,
             control,
         )?;
-        Ok(self.install_replacement(next_identity, new_source, new_parsed_source, parsed))
+        self.install_replacement(next_identity, new_source, new_parsed_source, parsed)
     }
 
     fn install_replacement(
@@ -689,7 +685,7 @@ impl RetainedParseDocument {
         new_source: String,
         new_parsed_source: Option<String>,
         parsed: ParsedTree,
-    ) -> ParseReport {
+    ) -> Result<ParseReport, ParseError> {
         let ranges = if new_source.is_empty() {
             Vec::new()
         } else {
@@ -713,7 +709,7 @@ impl RetainedParseDocument {
             false,
             self.limits.max_changed_ranges,
             self.state_epoch.saturating_add(1),
-        );
+        )?;
         self.identity = next_identity;
         self.source = new_source;
         self.parsed_source = new_parsed_source;
@@ -721,7 +717,7 @@ impl RetainedParseDocument {
         self.recovered = parsed.recovered;
         self.cut = parsed.cut;
         self.state_epoch = report.state_epoch;
-        report
+        Ok(report)
     }
 }
 
@@ -862,7 +858,7 @@ fn report_for(
     reused_prior_tree: bool,
     max_changed_ranges: usize,
     state_epoch: u64,
-) -> ParseReport {
+) -> Result<ParseReport, ParseError> {
     let total_ranges = changed_ranges.len();
     let total_extraction_ranges = extraction_ranges.len();
     let changed_truncated = (total_ranges > max_changed_ranges).then_some(total_ranges);
@@ -873,7 +869,7 @@ fn report_for(
     let changed_bytes = extraction_ranges.iter().fold(0usize, |total, range| {
         total.saturating_add(range.end_byte.saturating_sub(range.start_byte))
     });
-    ParseReport {
+    Ok(ParseReport {
         reuse,
         completeness: completeness_for(
             &parsed.tree,
@@ -881,7 +877,7 @@ fn report_for(
             changed_truncated.map(|total| (changed_ranges.len(), total)),
             extraction_truncated.map(|total| (extraction_ranges.len(), total)),
         ),
-        syntax: syntax_recovery(&parsed.tree),
+        syntax: syntax_recovery(&parsed.tree)?,
         metrics: ParseMetrics {
             source_bytes,
             input_edit_count,
@@ -897,7 +893,7 @@ fn report_for(
         extraction_ranges,
         source_edit,
         state_epoch,
-    }
+    })
 }
 
 fn completeness_for(

@@ -430,7 +430,12 @@ lifetimes and unbounded cases.
   ASCII substitutions that preserve line endings before Rust retries once.
   C++ can retain a corrected prefix when Blood verifies that the
   [damaged suffix](recovery_suffix.blood) has the same top-level symbols and
-  byte ranges and Rust confirms that coverage remains partial.
+  byte ranges and still contains an unrecovered site.
+- [Syntax recovery](recovery_sites.blood) visits damaged subtrees in source
+  order. Blood counts outermost errors and missing tokens, records the first
+  diagnostic and sends inserted semicolons separately. A C++ retry needs
+  only the first definite error. Rust checks the report before publishing
+  the document and checks terminator ownership against extracted callables.
 - [Nesting limits](syntax_walk.blood) use a Tree-sitter cursor to detect a
   child beyond the extractor limit. Only then does Rust copy the source for
   repair. Blood masks the affected subtrees in place, preserving byte offsets

@@ -365,6 +365,37 @@ fn statement_macro_inside_a_callable_does_not_hide_a_later_error() {
 }
 
 #[test]
+fn mixed_insertions_keep_byte_positions_and_the_first_missing_delimiter() {
+    let source = concat!(
+        "int f(void) { return 1 }\r\n",
+        "void g(void) { emit(\"λ\", 2; }\r\n",
+        "int h(void) { return 3 }\r\n",
+        "int i(void) { return 4;\r\n",
+    );
+    let (report, _) = extract(C, source);
+    assert_eq!(
+        report.syntax.inserted_terminators,
+        vec![
+            (22, ParsePoint { row: 0, column: 22 }),
+            (80, ParsePoint { row: 2, column: 22 }),
+        ]
+    );
+    // Both the missing ')' and the final missing '}' count.
+    assert_eq!(report.syntax.unrecovered_sites, 2);
+    assert_eq!(
+        report.syntax.first_unrecovered,
+        Some(SyntaxRecoverySiteV1 {
+            kind: SyntaxRecoverySiteKindV1::Missing {
+                token: ")".to_owned(),
+            },
+            start_byte: 53,
+            end_byte: 53,
+            start: ParsePoint { row: 1, column: 27 },
+        })
+    );
+}
+
+#[test]
 fn unowned_terminator_and_truncated_body_report_the_missing_token() {
     for (file, source, token, row, column) in [
         (

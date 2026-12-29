@@ -194,7 +194,7 @@ fn unchanged_damaged_suffix(
     };
     match (status, trap) {
         (1, 0) => Ok(false),
-        (2, 0) => Ok(crate::parsed_extraction::syntax_recovery(repaired).unrecovered_sites > 0),
+        (2, 0) => Ok(true),
         _ => Err(ParseError::RecoveryFailed { status, trap }),
     }
 }
