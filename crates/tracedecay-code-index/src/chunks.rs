@@ -4098,6 +4098,110 @@ mod tests {
     }
 
     #[test]
+    fn oversized_symbol_splits_preserve_utf8_boundaries_and_chunk_ids() {
+        let mut source = String::from("pub fn utf8_window_boundary() -> &'static str {\n    \"");
+        source.push_str(&"a".repeat(16_383 - source.len()));
+        source.push('é');
+        source.push_str(&"a".repeat(81_921 - source.len()));
+        source.push_str("\"\n}\n");
+        assert!(!source.is_char_boundary(16_384));
+
+        let file = validated_file("src/lib.rs", source.as_bytes());
+        let artifacts = index_rust(&file).expect("real indexing").0;
+        artifacts.chunks.validate().expect("valid chunk set");
+        let bodies = artifacts
+            .chunks
+            .chunks
+            .iter()
+            .filter(|chunk| chunk.anchor.grain == CodeSearchChunkGrainV1::SymbolBody)
+            .collect::<Vec<_>>();
+        assert_eq!(bodies.len(), 6);
+        for chunk in &bodies {
+            let start = chunk.anchor.source_span.start_byte as usize;
+            let end = chunk.anchor.source_span.end_byte as usize;
+            assert!(source.is_char_boundary(start));
+            assert!(source.is_char_boundary(end));
+            assert_eq!(chunk.text.as_str(), &source[start..end]);
+        }
+
+        let symbol = artifacts
+            .symbols
+            .iter()
+            .find(|symbol| symbol.qualified_name == "src/lib.rs::utf8_window_boundary")
+            .expect("indexed function symbol");
+        assert!(
+            bodies.iter().all(|chunk| {
+                chunk.anchor.symbol_occurrence_id.as_ref() == Some(&symbol.occurrence)
+            }),
+            "every split body must retain its symbol occurrence"
+        );
+        let file_identity =
+            code_file_identity("repo.fixture", "src/lib.rs").expect("file identity");
+        // Published rows retain the ID but omit the split path.
+        let body_id = |split_path: Vec<u32>| {
+            code_chunk_id(ChunkLogicalIdentityV1 {
+                repository: id("repo.fixture"),
+                file_identity: file_identity.clone(),
+                symbol_identity: Some(symbol.identity.clone()),
+                grain: CodeSearchChunkGrainV1::SymbolBody,
+                split_path,
+                chunker_revision: id("chunker.v1"),
+            })
+            .expect("body chunk identity")
+        };
+        let expected = [
+            (
+                vec![0, 16_383],
+                0,
+                16_383,
+                "chunk.v1.sha256:862afff5afcf11821cedaff0dc1db76330b18caedde6552bbd7c2cd89dbad19f",
+            ),
+            (
+                vec![15_360, 16_384],
+                15_360,
+                31_744,
+                "chunk.v1.sha256:ebd18ac3562addca7a808d20fb5f55c6dceb562860e6bc9decf848b5ed154720",
+            ),
+            (
+                // Folding the trailing newline widens the span after identity planning.
+                vec![76_800, 5_124],
+                76_800,
+                81_925,
+                "chunk.v1.sha256:c91418588a2b665c0bbb47ad41fb30d71c6f7f4ce8a3601776e4158b78df98cd",
+            ),
+        ];
+        for (chunk, (split_path, start, end, final_id)) in
+            [bodies[0], bodies[1], bodies[5]].into_iter().zip(expected)
+        {
+            assert_eq!(chunk.anchor.source_span.start_byte, start);
+            assert_eq!(chunk.anchor.source_span.end_byte, end);
+            assert_eq!(chunk.id.as_str(), final_id);
+            assert_eq!(body_id(split_path).as_str(), final_id);
+        }
+
+        let signature = artifacts
+            .chunks
+            .chunks
+            .iter()
+            .find(|chunk| chunk.anchor.grain == CodeSearchChunkGrainV1::SymbolSignature)
+            .expect("indexed function signature");
+        assert_eq!(signature.anchor.source_span.start_byte, 0);
+        assert_eq!(signature.anchor.source_span.end_byte, 47);
+        assert_eq!(
+            signature.anchor.symbol_occurrence_id.as_ref(),
+            Some(&symbol.occurrence)
+        );
+        assert_eq!(
+            signature.id.as_str(),
+            "chunk.v1.sha256:015ee3908d2d339f8a67c6433bafe82d86e15e41fc7b9c0f833816c07b2367b8"
+        );
+        assert_eq!(
+            signature.anchor.parent_chunk_id.as_ref(),
+            Some(&bodies[0].id)
+        );
+    }
+
+    #[test]
     fn descriptor_and_generation_mismatch_are_typed_failures() {
         let file = validated_file("src/lib.rs", RUST_SOURCE.as_bytes());
         let extraction = extract_rust(&file);
