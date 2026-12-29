@@ -10,7 +10,6 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, BuildHasherDefault, Hasher, RandomState};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -380,7 +379,7 @@ struct Reader<'a> {
     buffers: &'a HashMap<&'a str, &'a str>,
     clean: Option<&'a CleanFiles<'a>>,
     hosted: Option<&'a HashMap<&'a str, &'a CheckoutSource>>,
-    stop: &'a AtomicBool,
+    stop: &'a blood::JobCell,
     /// When to go on with what there is.
     until: Option<Instant>,
     now: SystemTime,
@@ -408,7 +407,7 @@ impl Reader<'_> {
             self.paths.len(),
             true,
             || {
-                Ok(!self.stop.load(Ordering::Relaxed)
+                Ok(!self.stop.is_cancelled()?
                     && self.until.is_none_or(|until| Instant::now() < until))
             },
             |lane, range| {
@@ -592,7 +591,7 @@ impl Words {
         buffers: &[Buffer],
         git: Option<&GitIndex>,
         hosted: Option<&[CheckoutSource]>,
-        stop: &AtomicBool,
+        stop: &blood::JobCell,
         until: Option<Instant>,
     ) -> Result<WordView> {
         self.clock += 1;
@@ -811,7 +810,7 @@ pub struct Holders {
 struct Shared {
     words: Mutex<Words>,
     /// The refreshes that run or wait, by the caller's number.
-    running: Mutex<HashMap<u32, Arc<AtomicBool>>>,
+    running: Mutex<HashMap<u32, Arc<blood::JobCell>>>,
 }
 
 /// One index serves every checkout and every question of a process.
@@ -829,7 +828,7 @@ pub struct RefreshJob {
     git: Option<GitIndex>,
     hosted: Option<Vec<CheckoutSource>>,
     ticket: u32,
-    stop: Arc<AtomicBool>,
+    stop: Arc<blood::JobCell>,
     budget: Option<Duration>,
 }
 
@@ -857,7 +856,7 @@ impl Task for RefreshJob {
             // The checkout tasks have joined and released their source buffers.
             let _ = release_process_allocator_memory_v1();
         }
-        if self.stop.load(Ordering::Relaxed) {
+        if self.stop.is_cancelled()? {
             return Err(cancelled());
         }
         Ok(view)
@@ -894,7 +893,7 @@ impl WordIndex {
         git: Option<GitIndex>,
         hosted: Option<Vec<CheckoutSource>>,
     ) -> Result<AsyncTask<RefreshJob>> {
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(blood::JobCell::new()?);
         self.shared
             .running
             .lock()
@@ -918,7 +917,7 @@ impl WordIndex {
     pub fn cancel(&self, ticket: u32) -> Result<()> {
         let running = self.shared.running.lock().map_err(native_error)?;
         if let Some(stop) = running.get(&ticket) {
-            stop.store(true, Ordering::Relaxed);
+            stop.cancel()?;
         }
         Ok(())
     }

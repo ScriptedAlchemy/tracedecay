@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { createHook } = require('node:async_hooks');
 const { execFileSync } = require('node:child_process');
 const { appendFileSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
@@ -124,6 +125,32 @@ test('parallel source batches preserve complete rows and bound generated header 
   const [header, ...names] = view.holders(['generated header', ...buffers.map((_, i) => 'item' + i)]);
   assert.deepEqual([...header.files], [0, 32]);
   names.forEach((held, i) => assert.deepEqual([...held.files], [i]));
+});
+
+test('cancelling a queued refresh twice leaves its ticket reusable', async () => {
+  const index = new WordIndex();
+  const buffers = [{ path: 'unit.ts', text: 'export const recovered = 1;' }];
+  const refresh = () => index.refresh('test', ['unit.ts'], 7, buffers);
+  // Node creates the result promise after ticket registration and before
+  // queueing the native work. Cancel there so a fast worker cannot win.
+  const hook = createHook({
+    init(_, type) {
+      if (type !== 'PROMISE') return;
+      hook.disable();
+      index.cancel(7);
+      index.cancel(7);
+    },
+  });
+  let pending;
+  hook.enable();
+  try {
+    pending = refresh();
+  } finally {
+    hook.disable();
+  }
+  await assert.rejects(pending, { code: 'Cancelled' });
+  const view = await refresh();
+  assert.deepEqual([...view.holders(['recovered'])[0].files], [0]);
 });
 
 test('a stopped refresh hides cached words until their files are checked again', async () => {
