@@ -126,6 +126,13 @@ oversize rejection and allocation refusal. They assume the provider reports
 the initialized count truthfully. They do not verify the record layout,
 Rust destructors or nested string allocations.
 
+[Extraction budgets](extraction_budget.blood) admit up to four MiB of
+facts per file. Only oversized files need a selection table. Rust supplies
+row costs and source-ordered declarations and calls. Blood reserves a
+containment edge for each admitted declaration, then fits other edges,
+imports and calls in order. Missing endpoints cost nothing. Rust applies
+the selections to the typed records and marks incomplete evidence partial.
+
 [Parsed ranges](parsed_prefix.blood) stop at the first gap or earlier
 excluded byte. Blood computes the line starts for this prefix and
 [orders declarations](symbol_plan.blood) by span, qualified name and kind.

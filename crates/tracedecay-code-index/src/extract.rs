@@ -9,7 +9,9 @@
 //! constructs are preserved as evidence; extraction never invents successful
 //! structure.
 
-use std::collections::HashSet;
+mod budget;
+
+use budget::fit_file_budget;
 
 use serde::{Deserialize, Serialize};
 use tracedecay_code_extraction::{
@@ -628,80 +630,6 @@ fn validate_descriptor(
     Ok(())
 }
 
-/// One file may fill half of the 8 MiB facts transfer. The transfer itself
-/// admits the smallest files first, so a large file cannot push out others.
-const MAX_FILE_FACTS_BYTES: usize = 4 * 1024 * 1024;
-
-/// Cut a file's facts to its budget, before any row is hashed, chunked or
-/// resolved. Returns whether anything was left out.
-///
-/// Declarations come first in source order, each with the edge that says what
-/// contains it, so a declaration never loses the one that encloses it. Other
-/// edges, imports and then calls take what remains.
-fn fit_file_budget(artifact: &mut ExtractionArtifactV1) -> bool {
-    let declaration = |node: &tracedecay_domain::Node| {
-        256 + node.file_path.len()
-            + node.name.len()
-            + node.qualified_name.len()
-            + node.signature.as_ref().map_or(0, String::len)
-    };
-    let import = |row: &tracedecay_code_extraction::ExtractedImportEvidenceV1| {
-        512 + row.logical_path.len()
-            + row.module_specifier.len()
-            + row.imported_name.as_ref().map_or(0, String::len)
-    };
-    let call = |row: &tracedecay_domain::UnresolvedRef| 256 + row.reference_name.len();
-    let result = &artifact.result;
-    let total = result.nodes.iter().map(declaration).sum::<usize>()
-        + result.edges.len() * 256
-        + artifact.imports.iter().map(import).sum::<usize>()
-        + result.unresolved_refs.iter().map(call).sum::<usize>();
-    if total <= MAX_FILE_FACTS_BYTES {
-        return false;
-    }
-
-    let mut remaining = MAX_FILE_FACTS_BYTES;
-    // Nothing follows the first row that does not fit, so what is kept is a
-    // prefix of the file.
-    let mut fits = |cost: usize| {
-        let rest = remaining.checked_sub(cost);
-        remaining = rest.unwrap_or(0);
-        rest.is_some()
-    };
-    let result = &mut artifact.result;
-    let mut declarations = result.nodes.iter().collect::<Vec<_>>();
-    declarations.sort_by_key(|node| (node.start_line, node.start_column));
-    let kept = declarations
-        .into_iter()
-        .take_while(|node| fits(declaration(node) + 256))
-        .map(|node| node.id.clone())
-        .collect::<HashSet<_>>();
-    result.nodes.retain(|node| kept.contains(&node.id));
-    result.edges.retain(|edge| {
-        kept.contains(&edge.source)
-            && kept.contains(&edge.target)
-            && (edge.kind == tracedecay_domain::EdgeKind::Contains || fits(256))
-    });
-    artifact.imports.retain(|row| fits(import(row)));
-    result
-        .unresolved_refs
-        .sort_by_key(|row| (row.line, row.column));
-    result
-        .unresolved_refs
-        .retain(|row| kept.contains(&row.from_node_id) && fits(call(row)));
-    result.canonicalize_order();
-    artifact
-        .callable_arities
-        .retain(|row| kept.contains(&row.node_id));
-    artifact
-        .go_method_sets
-        .retain(|row| kept.contains(&row.node_id));
-    artifact
-        .typescript_types
-        .retain(|row| kept.contains(&row.node_id));
-    true
-}
-
 fn finish_extraction(
     authority: BoundCodeFileAuthorityV1,
     file: &ValidatedCodeFileV1,
@@ -711,7 +639,7 @@ fn finish_extraction(
     source_was_capped: bool,
     cancellation: &dyn ExtractionCancellation,
 ) -> Result<ExtractedCodeFileV1, ExtractionFailureV1> {
-    if fit_file_budget(&mut artifact) {
+    if fit_file_budget(&mut artifact)? {
         artifact
             .result
             .errors
@@ -807,6 +735,8 @@ fn finish_extraction(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
     use tracedecay_domain::{
         CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, ProjectId,
@@ -825,7 +755,7 @@ mod tests {
         let parser = parsers.extractor_for_file("a.ts").expect("TypeScript");
         let mut artifact = parser.extract_artifact("a.ts", &source);
         let whole = artifact.clone();
-        assert!(fit_file_budget(&mut artifact));
+        assert!(fit_file_budget(&mut artifact).unwrap());
 
         let result = &artifact.result;
         let ids = result
@@ -853,7 +783,7 @@ mod tests {
 
         let mut small = parser.extract_artifact("a.ts", "export function one() { two(); }");
         let before = small.clone();
-        assert!(!fit_file_budget(&mut small));
+        assert!(!fit_file_budget(&mut small).unwrap());
         assert_eq!(small.result.nodes.len(), before.result.nodes.len());
         assert_eq!(
             small.result.unresolved_refs.len(),
