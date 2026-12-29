@@ -170,7 +170,7 @@ type Fact = ReturnType<typeof fact>;
 const fact = (letter: string, text: string, revision: number) => ({ type: 'fact', id: letter.repeat(20), kind: 'note', tags: [] as string[], text, truncated: false,
   threadId: 't', savedAt: '2026-12-01T00:00:00Z', revision, citations: [] as unknown[], supersededBy: null,
   feedback: { helpful: 0, unhelpful: 0, irrelevant: 0 } });
-const memory = (memoryRevision: number, items: Fact[]) => ({ ok: true, value: { memoryRevision, decisionRevision: 1, recall: false,
+const memory = (memoryRevision: number, items: readonly Fact[]) => ({ ok: true, value: { memoryRevision, decisionRevision: 1, recall: false,
   coverage: 'complete', unreadable: 0, next: null, items } });
 const unavailable = { ok: false, code: 'unavailable', retryable: true };
 
