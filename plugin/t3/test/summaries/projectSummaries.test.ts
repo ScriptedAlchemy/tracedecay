@@ -20,7 +20,7 @@ import { identity } from '../../src/schema.ts';
 import {
   conversationSummariesScreen, deleteProjectSummaries, prepareProjectSummary, writeProjectSummary,
 } from '../../src/lcm/projectDefinition.ts';
-import { longAnswer, longQuestion, messagesOf, model, projectSummaryHost, scripted, shown } from '../projectSummaryFixture.mjs';
+import { longAnswer, longQuestion, messagesOf, model, projectSummaryHost, scripted, setSummaries, shown } from '../projectSummaryFixture.mjs';
 
 const hostTest = test.skipIf(!process.env.T3_ROOT);
 const options = { timeout: 60_000 };
@@ -460,8 +460,7 @@ for (const resave of [false, true]) {
       if (resave) {
         const before = present(ready(yield* second.settings).settings);
         decisionTime = before.changedAt;
-        yield* second.command(second.project, 'set-project-summaries',
-          { enabled: true, modelSelection: yield* second.choice, hourlyLimit: 20 }, { commandId: 'save-after-restart' });
+        yield* setSummaries(second.host, second.project.projectId, { enabled: true, modelSelection: yield* second.choice });
         const after = present(ready(yield* second.settings).settings);
         assert.equal(after.changedAt, before.changedAt);
         assert.equal(after.optIn, before.optIn);
