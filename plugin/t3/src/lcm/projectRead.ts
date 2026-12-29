@@ -153,23 +153,42 @@ export const projectSummarySearch = implementFeatureOperation(searchProjectSumma
   const offset = cursor?.offset ?? 0;
   const page = matches.slice(offset, offset + maxChecked);
   const checked = new Map<string, { title: string; text: boolean }>();
-  const summaries = [];
-  let used = 0;
-  // Check in small groups by thread, and only as many as this page needs.
-  while (used < page.length && summaries.length < limit) {
-    const group = page.slice(used, used + limit - summaries.length);
-    for (const thread of new Set(group.map(row => row.threadId))) {
-      const own = group.filter(row => row.threadId === thread);
-      const result = yield* verify(scope, thread, own);
-      own.forEach((row, index) => checked.set(row.id, { title: result?.title ?? '', text: !!result?.texts[index] }));
+  const fill = Effect.gen(function* () {
+    const summaries = [];
+    let used = 0;
+    // Check in small groups by thread, and only as many as this page needs.
+    while (used < page.length && summaries.length < limit) {
+      const group = page.slice(used, used + limit - summaries.length);
+      const pending = group.filter(row => !checked.has(row.id));
+      for (const thread of new Set(pending.map(row => row.threadId))) {
+        const own = pending.filter(row => row.threadId === thread);
+        const result = yield* verify(scope, thread, own);
+        own.forEach((row, index) => checked.set(row.id, { title: result?.title ?? '', text: !!result?.texts[index] }));
+      }
+      for (const row of group) {
+        used++;
+        const { title, text } = checked.get(row.id)!;
+        if (!text) continue;
+        const excerpt = summaryExcerpt(row.note, maxListedExcerpt);
+        summaries.push({ ...listing(row, title), excerpt, truncated: excerpt.length < row.note.length });
+      }
     }
-    for (const row of group) {
-      used++;
-      const { title, text } = checked.get(row.id)!;
-      if (!text) continue;
-      const excerpt = summaryExcerpt(row.note, maxListedExcerpt);
-      summaries.push({ ...listing(row, title), excerpt, truncated: excerpt.length < row.note.length });
-    }
+    return { summaries, used };
+  });
+
+  // A later thread can take long enough for an earlier citation to change. Fence the whole
+  // page with T3's project feed and redo only affected listings, once, within the same slice.
+  const project = yield* FeatureProjectEvidence;
+  let changes = yield* project.readChanges({ limit: 1 });
+  let { summaries, used } = yield* fill;
+  for (let pass = 0; summaries.length; pass++) {
+    changes = yield* project.readChanges({ cursor: changes.cursor, limit: 100 });
+    if (changes.completeness !== 'complete') return conflict;
+    const affected = summaries.filter(row => changes.items.some(item => item.subject === 'project' || item.threadId === row.threadId));
+    if (!affected.length) break;
+    if (pass > 0) return conflict;
+    for (const row of affected) checked.delete(row.id);
+    ({ summaries, used } = yield* fill);
   }
   const end = offset + used;
   return { ...answer, summaries, hidden: used - summaries.length, next: end < matches.length ? { offset: end, revision } : null };
