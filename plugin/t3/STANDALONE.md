@@ -576,6 +576,8 @@ uses in-memory text for open documents, including new files. It checks path
 policy before reading an editor buffer. Closing the document returns future
 queries to the saved file. A changed revision or lost update can yield
 `ContentModified` (−32801). After a ranged change, send the full text again.
+The server retains up to 128 open documents per connection. Queries return
+`ContentModified` while any documents opened beyond that limit are still open.
 Restart the session after an oversized notification or one that is not valid
 JSON-RPC. File reads can return `RequestFailed` (−32803) with `policy` set to
 `ignored`, `outside` or `missing`.
