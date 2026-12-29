@@ -1859,6 +1859,15 @@ it('returns from a request to the walk or the map that the user left, even from 
   }
 });
 
+it('starts a first visit on foot even when it opens with a saved roster', async () => {
+  const readMap = async () => projectMap([entry('one.ts')]);
+  const page = (stale: boolean) => squad({ startOnFoot: true, readMap }, { ...live, coverage: { ...live.coverage, stale } });
+  const { rerender } = render(page(true));
+  const walk = await standingWalk();
+  rerender(page(false));
+  expect(await standingWalk()).toBe(walk);
+});
+
 it('returns from a request to the walk after a source was opened there', async () => {
   const owner = { environmentId: 'env', projectId: 'here', threadId: 'thread', requestId: 'one' };
   const request: Squad['requests'][number] = { owner, implicated: null, kind: 'approval', reason: null, response: { type: 'live' } };

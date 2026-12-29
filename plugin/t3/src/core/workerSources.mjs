@@ -7,7 +7,7 @@ import { git } from './git.mjs';
 import { manifestsFor, usesOf } from './nameUses.mjs';
 import { codePath, maxSourceBytes, relativePath } from './path.ts';
 import { checkSources, digest, readSource, readSources, sourceHost, sourceSizes } from './sourceReader.mjs';
-import { canHold, findWords, nameParts, openWords, searchAhead, wholeIndex, wordParts } from './wordIndex.mjs';
+import { canHold, findWords, nameParts, openWords, searchAhead, starExport, wholeIndex, wordParts } from './wordIndex.mjs';
 
 export { digest, readSource, sourceStamps } from './sourceReader.mjs';
 export const placeSuffix = path => (posix.extname(path).slice(1) || posix.basename(path)).toLowerCase();
@@ -267,7 +267,9 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   const hosted = yield* sourceHost(root), freeText = terms?.search || placeExtensions;
   // T3 searches for whole names. Free text can be any part of one.
   const [{ cached, others, note, modules, links }] = yield* Effect.all([listNames(root, [path, other]),
-    freeText || visiblePaths ? Effect.void : searchAhead(root, (terms?.literals ?? []).flatMap(nameParts), sample.wordMs)], { concurrency: 2 });
+    freeText || visiblePaths || !terms?.literals?.length ? Effect.void :
+      // A walk from this name asks for these files next.
+      searchAhead(root, [...terms.literals.flatMap(nameParts), ...(terms.walks ? [starExport] : [])], sample.wordMs)], { concurrency: 2 });
   const listed = new Set([...cached, ...others]);
   for (const [name, document] of editorDocuments ?? []) {
     if (document) listed.add(name);

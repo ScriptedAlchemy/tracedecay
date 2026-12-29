@@ -655,6 +655,10 @@
   }
 }
 .td-squad[data-display='village'] .td-squad-status:empty { display: none; }
+/* The map's tools move to the top corner here. Stay below them. */
+@container td-squad (600px <= width < 760px) {
+  .td-squad[data-display='village']:has(.td-town-caption, .td-town-explore, .td-town-seek) .td-squad-status { inset-block: 6.75rem auto; }
+}
 @container td-squad (width < 760px) {
   .td-squad[data-display='village'] .td-squad-drawer { inset-block-end: 7.2rem; }
 }

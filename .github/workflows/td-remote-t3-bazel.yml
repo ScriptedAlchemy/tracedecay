@@ -276,13 +276,15 @@ jobs:
             for (const p of packages) console.log(p.name + " " + p.url)' "$RUNNER_TEMP/preview.json" >> "$GITHUB_STEP_SUMMARY"
 
   # The Linux tests start from this package, so it does not wait for the slower Windows build.
+  # Each offline install reuses its build matrix to test the same target and
+  # glibc baseline as the package. Keep both in sync with release-targets.json.
   linux-package:
     name: Packaged native search (${{ matrix.target }})
     runs-on: ${{ fromJSON(matrix.runner) }}
-    timeout-minutes: ${{ matrix.timeout }}
+    timeout-minutes: 180
     strategy:
       fail-fast: false
-      matrix:
+      matrix: &linux-x64
         include:
           - target: linux-x64-glibc
             runner: '"ubuntu-22.04"'
@@ -290,7 +292,6 @@ jobs:
             bazel-jobs: auto
             seed-cache: ci-linux-test-v2
             redirect-temp: "false"
-            timeout: 180
     env:
       T3_ROOT: ${{ github.workspace }}/t3code
       QUALIFY_TARGET: ${{ matrix.target }}
@@ -310,12 +311,13 @@ jobs:
 
   linux-arm64-package:
     name: Packaged native search (${{ matrix.target }})
-    runs-on: ubuntu-22.04-arm
+    runs-on: ${{ fromJSON(matrix.runner) }}
     timeout-minutes: 180
     strategy:
-      matrix:
+      matrix: &linux-arm64
         include:
           - target: linux-arm64-glibc
+            runner: '"ubuntu-22.04-arm"'
             bazel-config: dist
             bazel-jobs: auto
             seed-cache: release-aarch64-unknown-linux-gnu
@@ -467,10 +469,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - target: linux-arm64-glibc
-            runner: '"ubuntu-22.04-arm"'
+      matrix: *linux-arm64
     env:
       T3_ROOT: ${{ github.workspace }}/t3code
       QUALIFY_TARGET: ${{ matrix.target }}
@@ -484,7 +483,7 @@ jobs:
       - uses: ./.github/actions/test-installed-t3-companion
 
   installed-companion-linux-x64:
-    name: Installed T3 companion without network (linux-x64-glibc)
+    name: Installed T3 companion without network (${{ matrix.target }})
     needs: linux-package
     if: >-
       ${{ !cancelled() && !(vars.TD_XYOPS_T3_OFFLINE == 'true' &&
@@ -492,11 +491,13 @@ jobs:
       github.event.pull_request.user.id == github.repository_owner_id &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       !startsWith(github.head_ref, 'release-please--')) }}
-    runs-on: ubuntu-22.04
+    runs-on: ${{ fromJSON(matrix.runner) }}
     timeout-minutes: 60
+    strategy:
+      matrix: *linux-x64
     env:
       T3_ROOT: ${{ github.workspace }}/t3code
-      QUALIFY_TARGET: linux-x64-glibc
+      QUALIFY_TARGET: ${{ matrix.target }}
     steps: *installed-steps
 
   installed-companion-windows:

@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 function gitSnapshot(root, env) {
   const git = (...args) => execFileSync('git', args, { cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
@@ -62,7 +62,9 @@ function* searchFrames({ terms }, root, env) {
     if (!found.has(path)) found.set(path, new Set());
     for (const [at, test] of tests.entries()) if (test.test(line)) found.get(path).add(at);
   }
-  const rows = Array.from(found, ([path, held]) => ({ path, terms: [...held] })), rest = [...differs];
+  const rows = Array.from(found, ([path, held]) => ({ path, terms: [...held] })), 
+    // Of a folder that is gone T3 cannot tell whether it is excluded, so it leaves out its files.
+    rest = [...differs].filter(path => existsSync(join(root, dirname(path))));
   for (let at = 0; at < rows.length; at += 200) yield { checkoutSearch: { found: rows.slice(at, at + 200) } };
   for (let at = 0; at < rest.length; at += 200) yield { checkoutSearch: { unsearched: rest.slice(at, at + 200) } };
   yield { checkoutSearch: { state: 'ready' } };

@@ -1,7 +1,8 @@
 // Check with `node plugin/t3/tla/checkModels.mjs`.
 //
 // What T3 said about one tracked file in a search, kept for later questions. `begin`, `search` and `keep` are recall()
-// and askHost() in wordIndex.mjs. The file changes at any moment, and each content has a stamp of its own.
+// and askHost() in wordIndex.mjs. The file changes at any moment, and each content has a stamp of its own. Being
+// deleted is one of these contents.
 type Content = 0 | 1 | 2;
 type Kept = 'none' | Content;
 

@@ -94,7 +94,8 @@ const walkDepths = new Map([['symbols', 1], ['callers', 1], ['callees', 1], ['re
 // Walks that follow uses outward from a declaration, round by round.
 const followed = new Set(['callers', 'references', 'impact', 'tests', 'affected', 'path']);
 // One round looks for at most this many names. A walk plans to finish in time
-// for the reply, which T3 awaits for 18 seconds.
+// for the reply, which T3 awaits for 18 seconds. A walk that has no user to show
+// yet may start its first round until `wordMs`, because it can only fail otherwise.
 const roundNames = 400, walkMs = 11_000, { wordMs } = sample;
 // Citations are checked while a list of facts waits for 5 seconds, which can include starting this reader.
 // The engine cannot stop inside a file, and hostile text takes it 1 second at this size and 4 at twice the size.
@@ -1456,9 +1457,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       if (key && !account.unreadable.length) current.explained = { key, account };
       return account;
     });
-    // T3 waits for the finished answer, so it cannot wait for a slow read of these files.
+    // T3 waits for the finished answer, so it cannot wait for a slow read of these files, nor for another search.
     return yield* openMentions({ root, operation: code.operation, selected: own, used, followed, sample, uses, budget, explain }).pipe(
-      Effect.timeoutOrElse({ duration: budget, orElse: () => Effect.succeed(['There was no time to look for other mentions.']) }));
+      Effect.timeout(budget), Effect.catchIf(Cause.isTimeoutError, () => Effect.succeed(['There was no time to look for other mentions.'])));
   });
 
   // Ask the engine which declarations the walk has reached, add the files that
@@ -1472,6 +1473,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     let held = rate ? sampled.files.reduce((total, file) => total + file.size, 0) : 0;
     // Files that found no room leave none for another round. Its rebuild would add next to nothing.
     const full = () => (walk?.bytes ?? Infinity) >= sample.walk.bytes && snapshot.relevant?.rounds?.slice(0, rounds.length).some(round => round.omitted);
+    // Nobody looked for users yet. An answer that names none would pass for one that found none.
+    const empty = () => !rounds.length && !rows.some(row => row.hop > 0);
     // Each round reaches at least one hop further.
     for (let round = 0; round <= depth; round++) {
       rows = yield* native(reachedBy(code));
@@ -1497,7 +1500,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       if (!fresh.length || full()) { stopped = undefined; break; }
       for (const row of fresh) seen.add(key(row));
       // A rebuild costs about as much per byte as the last one did.
-      const affordable = Effect.map(Clock.currentTimeMillis, now => now > asked + walkMs ? 0 : rate ? held + (asked + walkMs - now) / rate : Infinity);
+      const until = asked + (empty() ? wordMs : walkMs);
+      const affordable = Effect.map(Clock.currentTimeMillis, now => now > until ? 0 : rate ? held + (until - now) / rate : Infinity);
       const bytes = yield* affordable;
       if (bytes <= size) { stopped = 'time'; break; }
       let next = { ...walk, bytes, rounds: [...rounds, fresh.map(({ path, name, qualifiedName, kind, visibility }) =>
@@ -1523,8 +1527,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       // Small samples mostly measure the fixed cost.
       if (size > sample.context.bytes) walk.rate = rate = ((yield* Clock.currentTimeMillis) - began) / size, held = 0;
     }
-    // Nobody looked for users yet. An answer that names none would pass for one that found none.
-    if (stopped === 'time' && !rounds.length && !rows.some(row => row.hop > 0)) return yield* Effect.fail(new Cause.TimeoutError('No use was followed in time'));
+    if (stopped === 'time' && empty()) return yield* Effect.fail(new Cause.TimeoutError('No use was followed in time'));
     return { slot, snapshot, rows, walk: { ...walk, stopped } };
   });
 

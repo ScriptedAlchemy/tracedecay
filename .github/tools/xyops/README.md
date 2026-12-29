@@ -199,6 +199,14 @@ use a free Mac while Linux-only work waits. For events in the first four
 rows, start one job per event per minute so memory measurements can catch
 up. Running jobs stay on their original worker.
 
+## Heavy suites
+
+The bridge starts at most three jobs of `t3linux` and `t3forklinux` together, counting
+those that someone started by hand. On 2026-12-28 these suites passed with three at once.
+With more than four they ran into their time limits. The others wait in the bridge, where
+they do not use up their own time limit, and a release pull request goes first. Until a
+job starts, its commit has no status for that event.
+
 ## T3 Code Linux overflow
 
 Set the queue limit duration on `t3forklinux` to 90 seconds, leaving its

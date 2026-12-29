@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.160](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.159...v1.0.0-beta.160) (2026-12-29)
+
+
+### Bug Fixes
+
+* **bramblewick:** start first visits on foot and keep Walk uncovered ([#5987](https://github.com/ScriptedAlchemy/tracedecay/issues/5987)) ([4b03b65](https://github.com/ScriptedAlchemy/tracedecay/commit/4b03b65851893127dbfb4ee2e08522b872a24bb6))
+* **ci:** start at most three heavy T3 suites at once ([a4323eb](https://github.com/ScriptedAlchemy/tracedecay/commit/a4323ebc2479eed2ed9412fa7d0072e702c7067a))
+* **ci:** start at most three heavy T3 suites at once ([6b0052b](https://github.com/ScriptedAlchemy/tracedecay/commit/6b0052b4bfa1ba0cb43c622eb2ff55a0cce209b5))
+* **release:** rehearse automatic companion releases on the owner's Mac ([5ddab21](https://github.com/ScriptedAlchemy/tracedecay/commit/5ddab21462739d2703d94e59eb55c0a37d3995e0))
+* **release:** rehearse automatic companion releases on the owner's Mac ([ac5f7e1](https://github.com/ScriptedAlchemy/tracedecay/commit/ac5f7e117c99e05d67d82613a8eb7ab2bec4cbbd))
+* **t3:** answer callers on very large projects within T3's limit ([#5988](https://github.com/ScriptedAlchemy/tracedecay/issues/5988)) ([e9194c1](https://github.com/ScriptedAlchemy/tracedecay/commit/e9194c112db831448a7f275db958d780fb35e847))
+
 ## [1.0.0-beta.159](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.158...v1.0.0-beta.159) (2026-12-29)
 
 

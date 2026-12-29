@@ -192,7 +192,7 @@ export function Village({
   }) | null>(scope ?? '', before => {
     const onFoot = before !== undefined ? !!before && !mapped
       : live && projectWork?.startOnFoot && (projectWork.returnOnFoot ??
-        (!projectWork.sourceReturn && !stale && !drawerOpen && (stance ? !stance.overview : !selectedId || projectWork.journey?.switched)));
+        (!projectWork.sourceReturn && !drawerOpen && (stance ? !stance.overview : !selectedId || projectWork.journey?.switched)));
     return onFoot ? { owner: projectWork?.currentActorId, gate: projectWork?.returnGate, file: projectWork?.startFile } : null;
   });
   const overview = mapped ?? !outing;
