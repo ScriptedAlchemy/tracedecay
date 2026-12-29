@@ -1205,12 +1205,13 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       return projectReport(checkoutPath, code.operation, languages, { listed: cached.length + others.length, failed: 0, head, note });
     }
     const wordsBy = asked + wordMs;
-    const sampleWalk = walk => captureWalk(root, walk, { retained, editorDocuments, own, memo, api, wordsBy });
+    const sampleWalk = walk => captureWalk(root, walk, { retained, editorDocuments, own, memo, api, wordsBy, inspect });
     const subject = code?.symbol ?? code?.to;
     if (walk && followed.has(code.operation) && path)
       yield* Effect.all([largerThanSample(root, memo), searchAhead(root, walkNames({ name: subject?.name, path: subject?.filePath ?? path }), wordMs)], { concurrency: 2 });
-    let snapshot = walk && (inspect || (yield* largerThanSample(root, memo))) ? yield* sampleWalk(walk) : (walk = undefined, yield* capture(root, path, { other, compare, partial: code?.operation === 'search' && input.partial === true, terms,
-      api, wordsBy: followed.has(code?.operation) ? wordsBy : undefined, unfinished: code && unfinishedNames(checkout),
+    const unfinished = code && unfinishedNames(checkout);
+    let snapshot = walk && (inspect || (yield* largerThanSample(root, memo))) ? yield* sampleWalk(walk) : (walk = undefined, yield* capture(root, path, { other, compare, allowMissing: inspect, partial: code?.operation === 'search' && input.partial === true, terms,
+      api, wordsBy: followed.has(code?.operation) ? wordsBy : undefined, unfinished,
       withParser: code ? withParser : undefined,
       retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths, editorDocuments, own }));
     if (graph && snapshot && graph.head !== (snapshot.head ?? null)) return unavailableGraph(graph, checkoutChanged);
@@ -1221,7 +1222,12 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     if (incomparable) return timedOut;
     if (compare) return snapshot && (yield* confirmSample(snapshot.head, snapshot.files))
       ? projectReport(checkoutPath, code.operation, languages, snapshot, retained?.agent ? retained : undefined) : checkoutChanged;
-    if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) {
+    if (inspect && snapshot && !snapshot.files.length && !snapshot.failed) {
+      if (!(yield* confirmSample(snapshot.head, snapshot.files))) return checkoutChanged;
+      if (retained?.agent) yield* engines.release(root);
+      return projectReport(checkoutPath, code.operation, languages, snapshot);
+    }
+    if (!snapshot || !snapshot.files.length || (!inspect && other && !snapshot.files.some(file => file.path === other))) {
       if (graph) return unavailableGraph(graph, missingFile, snapshot?.listed, snapshot?.candidates === 0);
       if (!code) return yield* unavailableImpact(root, path);
       const unsupported = [path, other].filter(name => name && !source(name));
@@ -1254,8 +1260,6 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     // The last check covers a sample that the engine already holds.
     if (hosted && !reused && !(yield* confirmSample(snapshot.head, snapshot.files))) return checkoutChanged;
     let slot = reused ? previous : yield* (outlined ? engines.outline : engines.index)(checkout, snapshot, sampleSelector);
-    // The retained sample holds these names from here on.
-    if (code) unfinishedNames(checkout).clear();
     const native = use => engines.runNative(slot, use);
     // Until this question makes a generation of its own, the last one belongs to an earlier answer.
     const answered = retained?.generation;
@@ -1274,6 +1278,10 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const { current } = slot;
     // Identical samples can have distinct selectors. Refresh follows the most recent one.
     if ((reused || walked) && sampleSelector) Object.assign(current, sampleSelector);
+    // Only the hints transferred to this generation can leave the unfinished scan.
+    if (unfinished && code.operation !== 'status') {
+      for (const [path, hint] of current.declarations ?? []) if (unfinished.get(path) === hint) unfinished.delete(path);
+    }
     const verifySnapshot = verified(root, snapshot, confirmSample).pipe(Effect.tap(checked => Effect.sync(() => {
       // Hosted versions can validate these exact bytes without transferring them again.
       current.sourceStamps = checked && new Map(checked.files.filter(file => !file.editor).map(({ path, sha, size, stamp, bytes }) =>
@@ -1335,9 +1343,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, ...census }, depth);
         const followsUses = followed.has(code.operation) && ['matched', 'not-required'].includes(selection.state);
         const rows = followsUses && !untraced ? walked?.rows ?? (yield* native(reachedBy(code))) : undefined;
-        const gaps = rows && knownGaps(report, { selection, rows, stopped: walked?.walk?.stopped, depth, asked: code.depth, snapshot });
+        const gaps = rows && knownGaps(report, { selection, rows, stopped: walked?.stopped, depth, asked: code.depth, snapshot });
         // Other mentions are worth a look unless the walk already left files out.
-        const followedAll = rows?.length && !walked?.walk?.stopped && !walkCoverage(snapshot.relevant, depth)?.omitted;
+        const followedAll = rows?.length && !walked?.stopped && !walkCoverage(snapshot.relevant, depth)?.omitted;
         if (selection.unresolvedImports) report.coverage.limitations.push(unresolvedImports);
         if (untraced) report.coverage.limitations.push(untracedTests);
         if (followed.has(code.operation) && selection.state === 'ambiguous') report.coverage.limitations.unshift(
@@ -1489,12 +1497,12 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         // Who can use a declaration depends on its kind and visibility. After an edit of
         // either, the walk goes on from the round before it.
         const now = new Map(rows.map(row => [key(row), row]));
-        const changed = rounds.findIndex(round => round.some(row => {
+        const changed = rounds.findIndex(({ declarations }) => declarations.some(row => {
           const current = now.get(key(row));
           return current && (current.kind !== row.kind || current.visibility !== row.visibility);
         }));
         if (changed >= 0) rounds = rounds.slice(0, changed);
-        seen = new Set(rounds.flat().map(key));
+        seen = new Set(rounds.flatMap(({ declarations }) => declarations.map(key)));
       }
       const fresh = rows.filter(row => row.hop < depth && !seen.has(key(row)) && !row.name.startsWith('<')).slice(0, roundNames);
       if (!fresh.length || full()) { stopped = undefined; break; }
@@ -1504,8 +1512,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       const affordable = Effect.map(Clock.currentTimeMillis, now => now > until ? 0 : rate ? held + (until - now) / rate : Infinity);
       const bytes = yield* affordable;
       if (bytes <= size) { stopped = 'time'; break; }
-      let next = { ...walk, bytes, rounds: [...rounds, fresh.map(({ path, name, qualifiedName, kind, visibility }) =>
-        ({ path, name, qualifiedName, kind, visibility }))] };
+      // An edit can add declarations at a hop an earlier question already explored.
+      const added = Array.from(Map.groupBy(fresh, row => row.hop), ([hop, declarations]) => ({ hop, declarations }));
+      let next = { ...walk, bytes, rounds: [...rounds, ...added] };
       let grown = yield* sampleWalk(next).pipe(Effect.catchIf(Cause.isTimeoutError, () => Effect.sync(() => { stopped = 'time'; })));
       if (!grown) break;
       // Finding the files took time too. Take as many as there is still time for.
@@ -1528,7 +1537,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       if (size > sample.context.bytes) walk.rate = rate = ((yield* Clock.currentTimeMillis) - began) / size, held = 0;
     }
     if (stopped === 'time' && empty()) return yield* Effect.fail(new Cause.TimeoutError('No use was followed in time'));
-    return { slot, snapshot, rows, walk: { ...walk, stopped } };
+    // Until a bare-name walk takes its first step, the initial name sample still owns the graph.
+    return { slot, snapshot, rows, stopped, walk: walk.from && !rounds.length ? undefined : walk };
   });
 
   // Panning to a different sample must not replace the agent's retained index
@@ -2121,7 +2131,8 @@ function knownGaps(report, { selection, rows, stopped, depth, asked, snapshot })
 /** What a walk left out within `depth` steps. A deeper question may have gone further. */
 function walkCoverage(relevant, depth = Infinity) {
   if (!relevant?.rounds) return;
-  const sum = key => relevant.rounds.slice(0, depth).reduce((total, round) => total + round[key], 0);
+  const within = relevant.rounds.filter(round => round.hop < depth);
+  const sum = key => within.reduce((total, round) => total + round[key], 0);
   return { matched: sum('matched'), omitted: sum('omitted') };
 }
 
