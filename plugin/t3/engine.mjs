@@ -1283,9 +1283,10 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       for (const [path, hint] of current.declarations ?? []) if (unfinished.get(path) === hint) unfinished.delete(path);
     }
     const verifySnapshot = verified(root, snapshot, confirmSample).pipe(Effect.tap(checked => Effect.sync(() => {
-      // Hosted versions can validate these exact bytes without transferring them again.
-      current.sourceStamps = checked && new Map(checked.files.filter(file => !file.editor).map(({ path, sha, size, stamp, bytes }) =>
-        [path, { path, sha, size, stamp, ...(bytes && { bytes, source: bytes.toString('utf8') }) }]));
+      const unread = new Set(current.indexed.coverage.notRead?.map(file => file.path));
+      // A file the engine could not read needs text the next time it is indexed.
+      current.sourceStamps = checked && new Map(checked.files.filter(file => !file.editor && (file.bytes || !unread.has(file.path)))
+        .map(({ path, sha, size, stamp, bytes }) => [path, { path, sha, size, stamp, ...(bytes && { bytes, source: bytes.toString('utf8') }) }]));
     })));
     if (graph) {
       const facts = yield* native(engine => engine.facts(true));
