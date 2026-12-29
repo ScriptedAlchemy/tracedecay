@@ -325,6 +325,58 @@ test('T3 recovers an emitted review whose saved answer lost its write acknowledg
     }), services);
   });
 
+test('another thread cannot replace the answer a running review has saved',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const hooks = await reviewStorage();
+    const saved = Deferred.makeUnsafe<void>();
+    const release = Deferred.makeUnsafe<void>();
+    hooks.afterCommit = input => {
+      if (!writesCheckpoint(input)) return;
+      hooks.afterCommit = undefined;
+      return Deferred.succeed(saved, undefined).pipe(Effect.andThen(Deferred.await(release)));
+    };
+    const projectId = 'review-shared-checkout';
+    const host = await currentFixtureHost(t, projectId, undefined, hooks.layer);
+    await prepareCitation(host);
+    const author = { environmentId: host.environmentId, projectId, threadId: 'author' };
+    const other = { ...author, threadId: 'other' };
+    const first = reviewFixture(host, author);
+    const second = reviewFixture(host, other);
+    const modelSelection = { instanceId: 'review-fixture', model: 'simulated' };
+    const output = { recommendation: 'revise', explanation: 'Name the storage owner.' };
+    let sends = 0;
+    const drain = await generationWorker(modelSelection.instanceId, () => Effect.sync(() => {
+      sends++;
+      return output;
+    }), Effect.void, { maxEffects: 1 });
+
+    await host.run(Effect.gen(function* () {
+      const binding = yield* first.seed;
+      yield* (yield* host.Sink.EventSinkV2).write({ events: [host.threadCreated(other)] });
+      const a = yield* first.client;
+      const b = yield* second.client;
+      const input = { ...binding, modelSelection };
+      assert.deepEqual((yield* a.write('review-a', 'decision-review', 'request-review', input)).value, { state: 'pending' });
+      assert.deepEqual((yield* b.write('review-b', 'decision-review', 'request-review', input)).value, { state: 'pending' });
+      const running = yield* Effect.forkChild(drain);
+      const competed = yield* Deferred.await(saved).pipe(
+        Effect.andThen(drain),
+        Effect.timeout('12 seconds'),
+        Effect.ensuring(Deferred.succeed(release, undefined)),
+      );
+      assert.equal(competed, 1);
+      assert.equal(yield* Fiber.join(running), 1);
+      assert.deepEqual(yield* a.read('model-review', binding), { state: 'ready', ...output });
+      assert.deepEqual(yield* b.read('model-review', binding), { state: 'unavailable' });
+      assert.equal(sends, 1);
+
+      assert.deepEqual((yield* b.write('review-b-retry', 'decision-review', 'request-review', input)).value, { state: 'pending' });
+      assert.equal(yield* drain, 1);
+      assert.deepEqual(yield* b.read('model-review', binding), { state: 'ready', ...output });
+      assert.equal(sends, 2);
+    }));
+  });
+
 test('Stop after a lost checkpoint acknowledgment clears that saved answer across restart without sending',
   { skip: !process.env.T3_ROOT, timeout: 60000, phases: 2 }, async (t, { root, phase, previous }) => {
     const injection = await loseFirstCheckpointReply();
