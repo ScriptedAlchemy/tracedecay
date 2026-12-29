@@ -23,12 +23,19 @@ const reuses = ['darwin', 'linux'].includes(process.platform);
 
 /** Counts the times that Git looks through a whole checkout. */
 const walks = new Map<string, number>();
+const afterListing = new Map<string, { command: string; run: () => void }>();
 const { execFile } = childProcess;
 childProcess.execFile = new Proxy(execFile, {
   apply(target, self, call) {
     const [, args, options]: [unknown, string[], { cwd: string }] = call as [unknown, string[], { cwd: string }];
     if (args.includes('--others') && !args.includes('--literal-pathspecs')) walks.set(options.cwd, (walks.get(options.cwd) ?? 0) + 1);
-    return Reflect.apply(target, self, call);
+    const child = Reflect.apply(target, self, call);
+    const after = afterListing.get(options.cwd);
+    if (after && args.includes(after.command)) {
+      afterListing.delete(options.cwd);
+      child.prependOnceListener('close', after.run);
+    }
+    return child;
   },
 });
 syncBuiltinESMExports();
@@ -65,6 +72,37 @@ const truth = (root: string) => {
   const read = (...which: string[]) => [...new Set(git(root, 'ls-files', '-z', ...which).split('\0').filter(Boolean))].sort();
   return { cached: read('--cached'), others: read('--others', '--exclude-standard') };
 };
+
+for (const hosted of [false, true]) {
+  const mode = hosted ? 'in T3' : 'standalone';
+  test(`an ignored folder replacing an untracked file is dropped from the listing ${mode}`, async t => {
+    const root = await checkout(t, { '.gitignore': 'build/\n', 'src/a.ts': '' });
+    put(root, 'build', 'script');
+    await settle();
+    assert.deepEqual((await listed(root, hosted)).others, ['build']);
+
+    rmSync(join(root, 'build'));
+    put(root, 'build/output.js', '');
+    await settle();
+    assert.deepEqual(await listed(root, hosted), truth(root));
+  });
+
+  test(`an exclude file deleted during a listing is noticed on the next read ${mode}`, async t => {
+    const root = await checkout(t, { 'src/a.ts': '' });
+    const exclude = '.git/info/exclude';
+    put(root, exclude, 'local.ts\n');
+    put(root, 'src/local.ts', '');
+    await settle();
+    afterListing.set(root, {
+      command: hosted ? 'check-ignore' : '--others',
+      run: () => rmSync(join(root, exclude)),
+    });
+    t.onTestFinished(() => { afterListing.delete(root); });
+    assert.deepEqual((await listed(root, hosted)).others, []);
+    assert.equal(existsSync(join(root, exclude)), false);
+    assert.deepEqual(await listed(root, hosted), truth(root));
+  });
+}
 
 for (const hosted of [false, true]) test(`random changes never leave an old listing ${hosted ? 'in T3' : 'standalone'}`, async t => {
   const run = async (seed: number, steps = 90) => {

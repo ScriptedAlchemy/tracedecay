@@ -481,6 +481,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
   }
   function enter(id: string, block = 0, operation = 0, replace = false, change?: ChangeView) {
     if (!directory?.definitions.has(id)) return;
+    cancelRequest();
     walk(1);
     remember(items => {
       const previous = items.at(-1);

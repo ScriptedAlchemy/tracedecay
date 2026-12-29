@@ -78,6 +78,12 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
     const listed = new Map(placed.current?.map(place => [place.id, tenant(place)]));
     const settled = new Map(answered.current.scope === scope
       ? [...answered.current.ids].filter(([id, generation]) => listed.has(id) && listed.get(id) === generation) : []);
+    // A repository that takes over a place has land of its own. The old claim would place its doors where
+    // the last one stood, and they would jump when the new claim arrives.
+    const taken = new Set([...(answered.current.scope === scope ? answered.current.ids : [])]
+      .filter(([id, generation]) => listed.has(id) && listed.get(id) !== generation).map(([id]) => id));
+    const held = claims.get(scope);
+    if (held && [...taken].some(id => held.has(id))) retain(claims, scope, new Map([...held].filter(([id]) => !taken.has(id))));
     answered.current = { scope, ids: settled };
     // A closed entrance leads to no streets, so it needs no land.
     const closed = new Set(placed.current?.flatMap(place => place.closed ? [place.id] : []));

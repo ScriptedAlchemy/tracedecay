@@ -21,7 +21,7 @@ permissions:
   contents: read
 
 # GitHub drops all but one queued run of a group, so each tag has its own. The
-# publisher refuses to move a dist-tag back to an older version.
+# publisher checks for a superseded version before upload and verifies the tag after upload.
 concurrency:
   group: npm-release-${{ inputs.release_tag }}
   cancel-in-progress: false

@@ -171,6 +171,9 @@ export const serveLspStdio = Effect.fn('TraceDecay.serveLspStdio')(function* (
     let desynchronized = false;
     let retainedBytes = 0;
     const documents = new Map<string, OpenDocument>();
+    // These paths can still have unsaved edits even though their buffers could not be retained.
+    const overflow = new Set<string>();
+    const unsynchronized = () => desynchronized || overflow.size > 0;
     const pendingChanges = new Set<Set<string>>();
 
     // A closed output ends the session; the client can no longer hear it.
@@ -209,9 +212,10 @@ export const serveLspStdio = Effect.fn('TraceDecay.serveLspStdio')(function* (
       if (method === 'textDocument/didOpen') {
         const value = decode(OpenParams);
         const path = value && documentPath(paths, value.textDocument.uri);
-        if (!value || !path || documents.has(path)) return;
+        if (!value || !path || documents.has(path) || overflow.has(path)) return;
         if (documents.size >= maxDocuments) {
-          desynchronized = true;
+          overflow.add(path);
+          changed(path);
           return;
         }
         const { uri, version, text } = value.textDocument;
@@ -231,6 +235,7 @@ export const serveLspStdio = Effect.fn('TraceDecay.serveLspStdio')(function* (
         const path = value && documentPath(paths, value.textDocument.uri);
         if (path && method === 'textDocument/didSave') changed(path);
         else if (path) {
+          if (overflow.delete(path)) return changed(path);
           const previous = documents.get(path);
           if (!previous) return;
           if (previous.state === 'current') retainedBytes -= previous.size;
@@ -303,13 +308,13 @@ export const serveLspStdio = Effect.fn('TraceDecay.serveLspStdio')(function* (
         answered = true;
         if (!('error' in outcome && (outcome.error.code === LspErrorCode.InvalidParams ||
           outcome.error.code === LspErrorCode.RequestCancelled))) {
-          if (desynchronized) outcome = errorOutcome(LspErrorCode.ContentModified, 'Content modified', { state: 'unsynchronized' });
+          if (unsynchronized()) outcome = errorOutcome(LspErrorCode.ContentModified, 'Content modified', { state: 'unsynchronized' });
           else if (changes.size) outcome = stale();
         }
         return send(replyFor(frame, outcome));
       }));
       const run = Effect.suspend(() => changes.size ? answer(stale()) :
-        handler(params, { documents: new Map(documents), desynchronized }).pipe(
+        handler(params, { documents: new Map(documents), desynchronized: unsynchronized() }).pipe(
           Effect.matchCause({
             onSuccess: (result): Outcome => ({ result }),
             onFailure: (cause): Outcome => ({ error: responseError(Cause.squash(cause), checkout!.root) }),

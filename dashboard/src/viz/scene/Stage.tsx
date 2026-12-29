@@ -244,8 +244,9 @@ export function Stage(props: StageProps) {
     root.addEventListener('keydown', e => {
       if (e.altKey || e.metaKey || e.ctrlKey) return;
       const { onBack, onPick, selectedId } = controls.current;
-      if (e.key === 'Escape' && onBack) onBack();
-      else if (e.key === 'Enter' || e.key === ' ') {
+      if (e.key === 'Escape' && onBack) {
+        if (!e.repeat) onBack();
+      } else if (e.key === 'Enter' || e.key === ' ') {
         const current = targets.find(t => t.id === (keyboard ?? selectedId)) ?? targets[0];
         if (!current || !onPick) return;
         if (!e.repeat) onPick(current.id);

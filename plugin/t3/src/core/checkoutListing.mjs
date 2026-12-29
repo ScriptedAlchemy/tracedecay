@@ -56,15 +56,6 @@ const stampsFolders = root => Effect.promise(async () => {
   } catch { return false; }
 });
 
-/** The files outside the checkout that decide what Git lists, or null when a rule can come from yet another file. */
-const ruleFiles = Effect.fn('TraceDecay.listingRules')(function* (root) {
-  const [paths, keys] = yield* Effect.all([
-    git(root, ['rev-parse', '--path-format=absolute', ...['index', 'info/exclude', 'config', 'config.worktree'].flatMap(name => ['--git-path', name])], { requireUtf8: true }),
-    git(root, ['config', '--list', '--name-only', '-z']),
-  ], { concurrency: 2 });
-  return names(keys).some(key => /^(?:core\.excludesfile$|include\.|includeif\.)/i.test(key)) ? null : gitLines(paths);
-});
-
 const look = path => lstatSync(path, { bigint: true, throwIfNoEntry: false });
 const stampOf = stat => stat ? `${stat.mode}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : '';
 
@@ -94,6 +85,18 @@ const observe = (root, folders, files) => Effect.tryPromise(async signal => {
   return seen;
 });
 
+/** The state of the files outside the checkout that decide what Git lists. */
+const listingRules = Effect.fn('TraceDecay.listingRules')(function* (root) {
+  const started = yield* Clock.currentTimeMillis;
+  const [paths, keys] = yield* Effect.all([
+    git(root, ['rev-parse', '--path-format=absolute', ...['index', 'info/exclude', 'config', 'config.worktree'].flatMap(name => ['--git-path', name])], { requireUtf8: true }),
+    git(root, ['config', '--list', '--name-only', '-z']),
+  ], { concurrency: 2 });
+  if (names(keys).some(key => /^(?:core\.excludesfile$|include\.|includeif\.)/i.test(key))) return null;
+  const files = gitLines(paths), { rules } = yield* observe(root, [], files);
+  return { started, files, rules };
+});
+
 /** Whether a folder stands where the index has a file. `--directory` leaves such a folder out. */
 const displaced = (root, { cached, modules }) => Effect.tryPromise(async signal => {
   for (const [at, path] of cached.entries()) {
@@ -121,9 +124,11 @@ const strangers = Effect.fn('TraceDecay.unlistedEntries')(function* (root, folde
           continue;
         }
         const path = inside(folder, entry.name);
-        present.add(path);
         if (entry.isDirectory()) { if (!known.has(path) && !modules.has(path)) unknown.push(path); }
-        else if ((entry.isFile() || entry.isSymbolicLink()) && !listed.has(path)) files.push(path);
+        else if (entry.isFile() || entry.isSymbolicLink()) {
+          present.add(path);
+          if (!listed.has(path)) files.push(path);
+        }
       }
     })), { concurrency: 8, discard: true });
   const among = new Set(folders);
@@ -149,10 +154,11 @@ const stillHolds = Effect.fn('TraceDecay.listingStillHolds')(function* (root, ke
   return next;
 });
 
-const keep = Effect.fn('TraceDecay.keepListing')(function* (root, started, listing, files, untracked) {
+const keep = Effect.fn('TraceDecay.keepListing')(function* (root, listing, before, untracked) {
   const { cached, others } = listing;
   // Whether a folder is a repository of its own depends on files in there.
-  if (!files || others.some(path => path.endsWith('/'))) return;
+  if (!before || others.some(path => path.endsWith('/'))) return;
+  const { started, files, rules } = before;
   const listed = new Set([...cached, ...others]), known = foldersOf(listed);
   const kept = { ...listing, listed, known, files };
   // Git also looked into untracked folders where it found nothing to list.
@@ -164,6 +170,8 @@ const keep = Effect.fn('TraceDecay.keepListing')(function* (root, started, listi
     level = [...found, ...known.keys().filter(folder => folder && !within.has(folder) && within.has(parentOf(folder)))];
   }
   const folders = [...known], seen = yield* observe(root, folders, files), top = seen.stats[0];
+  // Deleting an outside rule leaves no change time for the folder scan to see.
+  if (rules.some((stamp, at) => stamp !== seen.rules[at])) return;
   // Nothing changed since before Git started, or this listing can already be old.
   if (!seen.plain || seen.newest >= BigInt(started - settledMs) * 1_000_000n) return;
   if (seen.stats.some(stat => stat && stat.dev !== top.dev)) return;
@@ -224,13 +232,11 @@ const foldersOf = paths => {
  * The same listing without having Git look for untracked files. The entries of every tracked folder show what
  * the index lacks, and Git judges only that, by path. So nothing that Git would list is missing.
  */
-const listEntries = Effect.fn('TraceDecay.listEntries')(function* (root, index, started) {
-  const [found, files, reusable] = yield* Effect.all([
-    unindexed(root, [''], { ...index, cached: new Set(index.cached), tracked: foldersOf(index.cached) }, true),
-    ruleFiles(root).pipe(Effect.orElseSucceed(() => null)), stampsFolders(root)], { concurrency: 3 });
+const listEntries = Effect.fn('TraceDecay.listEntries')(function* (root, index, before) {
+  const found = yield* unindexed(root, [''], { ...index, cached: new Set(index.cached), tracked: foldersOf(index.cached) }, true);
   const listing = { ...index, others: yield* confirm(root, [...found.files, ...found.folders]) };
-  if (reusable && found.folders.length <= mostFolders)
-    yield* keep(root, started, listing, files, found.folders.map(path => path + '/')).pipe(Effect.ignore);
+  if (before && found.folders.length <= mostFolders)
+    yield* keep(root, listing, before, found.folders.map(path => path + '/')).pipe(Effect.ignore);
   return listing;
 });
 
@@ -249,9 +255,9 @@ export const listHinted = Effect.fn('TraceDecay.listHinted')(function* (root, ho
   return { ...index, others: yield* confirm(root, asked), note: late };
 });
 
-const listHosted = Effect.fn('TraceDecay.listHosted')(function* (root, host, named) {
-  const started = yield* Clock.currentTimeMillis, index = yield* readIndex(root);
-  const listing = yield* listEntries(root, index, started).pipe(Effect.timeoutOption(entriesMs));
+const listHosted = Effect.fn('TraceDecay.listHosted')(function* (root, host, named, before) {
+  const index = yield* readIndex(root);
+  const listing = yield* listEntries(root, index, before).pipe(Effect.timeoutOption(entriesMs));
   return Option.isSome(listing) ? listing.value : yield* listHinted(root, host, named, index);
 });
 
@@ -280,20 +286,21 @@ export const listNames = Effect.fn('TraceDecay.listNames')(function* (root, name
     listings.set(root, held);
     return held;
   }
-  if (host) return yield* listHosted(root, host, named);
-  const reusable = !plainOnly.has(root) && (yield* stampsFolders(root)), started = yield* Clock.currentTimeMillis;
+  const reusable = (host || !plainOnly.has(root)) && (yield* stampsFolders(root));
+  const before = reusable ? yield* listingRules(root).pipe(Effect.orElseSucceed(() => null)) : null;
+  if (host) return yield* listHosted(root, host, named, before);
   const plain = ['--others', '--exclude-standard'];
   // With `--directory`, Git also names untracked folders where it finds nothing to list.
-  const [{ index, moved }, found, files] = yield* Effect.all([
+  const [{ index, moved }, found] = yield* Effect.all([
     readIndex(root).pipe(Effect.flatMap(index => Effect.map(reusable ? displaced(root, index) : Effect.succeed(false), moved => ({ index, moved })))),
     list(root, [...plain, ...reusable ? ['--directory'] : []]),
-    reusable ? ruleFiles(root).pipe(Effect.orElseSucceed(() => null)) : Effect.succeed(null)], { concurrency: 3 });
+  ], { concurrency: 2 });
   const untracked = reusable ? found.filter(path => path.endsWith('/')) : [];
   const twice = moved || untracked.length > mostFolders;
   if (twice) plainOnly.add(root);
   const others = twice ? yield* list(root, plain) : !untracked.length ? found :
     [...found.filter(path => !path.endsWith('/')), ...yield* list(root, plain, untracked)];
   const listing = { ...index, others };
-  if (reusable && !twice) yield* keep(root, started, listing, files, untracked).pipe(Effect.ignore);
+  if (before && !twice) yield* keep(root, listing, before, untracked).pipe(Effect.ignore);
   return listing;
 });

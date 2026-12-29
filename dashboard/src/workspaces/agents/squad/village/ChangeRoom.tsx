@@ -80,7 +80,7 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
   const [reach, setReach] = useState<FileReach>();
   const [pulls, setPulls] = useState<readonly CheckedPull[]>([]);
   const [edits, setEdits] = useState<StageEvidence['edits']>();
-  const actions = useRef<AbortController | null>(null);
+  const actions = useRef<{ controller: AbortController; declaration: ChangedDeclaration | undefined } | null>(null);
   const heading = useRef<HTMLElement>(null);
   const body = useRef<HTMLDivElement>(null);
 
@@ -88,7 +88,7 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
     const panel = heading.current?.closest<HTMLElement>('.td-symbols');
     panel?.focus({ preventScroll: true });
     if (panel) panel.scrollTop = 0;
-    return () => { actions.current?.abort(); };
+    return () => { actions.current?.controller.abort(); };
   }, []);
 
   // Read once, then ask only whether that answer still holds. A new answer never replaces lines being read.
@@ -102,9 +102,9 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
     let running = false, again = false;
     const address = { checkoutId, head, path, change: true as const };
     // A page or caller asked for against the last answer must not bring it back.
-    actions.current?.abort();
+    actions.current?.controller.abort();
     const clear = (message: string) => {
-      actions.current?.abort();
+      actions.current?.controller.abort();
       shown = undefined;
       setChange(undefined);
       setReach(undefined);
@@ -323,10 +323,10 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
     setMoved(undefined);
     retry(attempt + 1);
   }
-  function act() {
-    actions.current?.abort();
+  function act(declaration?: ChangedDeclaration) {
+    actions.current?.controller.abort();
     const controller = new AbortController();
-    actions.current = controller;
+    actions.current = { controller, declaration };
     reading(true);
     fail('');
     return controller.signal;
@@ -351,6 +351,12 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
     }
   }
   function select(row: ChangedDeclaration) {
+    const action = actions.current;
+    if (action?.declaration && action.declaration !== row) {
+      action.controller.abort();
+      actions.current = null;
+      reading(false);
+    }
     choose(row);
     setReach(undefined);
     const at = change?.rows.find(line => inDeclaration(line, row));
@@ -359,7 +365,7 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
   async function findReach(row: ChangedDeclaration) {
     const symbol = symbolOf(row);
     if (!symbol) return;
-    const signal = act();
+    const signal = act(row);
     try {
       const result = await read({ checkoutId, head, path, digest, reach: symbol }, signal);
       if (signal.aborted) return;
@@ -373,7 +379,7 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
     }
   }
   async function go(to: Reached, from: ChangedDeclaration) {
-    const signal = act();
+    const signal = act(from);
     const problem = await follow(to, from, here(from), signal).catch(() => 'That place could not be found. Try again.');
     if (signal.aborted) return;
     reading(false);

@@ -46,9 +46,8 @@ export function checkoutReaders({ projectId, checkoutId }: Address, query: Query
       throw error;
     }
   }
-  const readMap: NonNullable<ProjectWork['readMap']> = async (input, signal) => {
+  async function readPage(input: MapQuery, signal: AbortSignal) {
     const prior = cursors.get(cursorKey(input, input.offset));
-    if (input.offset && !prior) throw new Error('stale');
     const { previous, current, next, generation, ...survey } = await read<Directory>('directory',
       { ...input, continuation: prior?.continuation }, signal);
     if (prior && (generation !== prior.generation || survey.head !== prior.head)) throw new Error('stale');
@@ -59,6 +58,26 @@ export function checkoutReaders({ projectId, checkoutId }: Address, query: Query
       if (cursors.size >= 256) cursors.delete(cursors.keys().next().value!);
       cursors.set(key, { continuation: cursor.continuation, generation, head: survey.head });
     }
+    return { survey, next };
+  }
+  const readMap: NonNullable<ProjectWork['readMap']> = async (input, signal) => {
+    const held = !!cursors.get(cursorKey(input, input.offset));
+    if (input.offset && !held) throw new Error('stale');
+    try {
+      return (await readPage(input, signal)).survey;
+    } catch (error) {
+      if (!input.offset || !(error instanceof Error) || error.message !== 'stale') throw error;
+    }
+    // The checkout changed after this page's cursor was issued, and a cursor only pages within its own
+    // generation. The saved one can never succeed, so a retry would fail the same way. Page forward from
+    // the first page, which needs none, to the same address.
+    let at = 0;
+    let { survey, next } = await readPage({ ...input, offset: 0 }, signal);
+    while (next && at < input.offset && next.offset > at) {
+      at = next.offset;
+      ({ survey, next } = await readPage({ ...input, offset: at }, signal));
+    }
+    if (at !== input.offset) throw new Error('stale');
     return survey;
   };
   const readGraph: NonNullable<ProjectWork['readGraph']> = async (input, signal) => {
