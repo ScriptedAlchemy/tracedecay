@@ -9,6 +9,7 @@ import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import {
   projectSummaryDomain, readConversationSummariesScreen, readEarlierTurns, readProjectSummary, readProjectSummarySettings, saveConversationSummaries, searchProjectSummaries,
+  setProjectSummaries,
 } from '../src/lcm/projectDefinition.ts';
 import { traceDecayRelease } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
@@ -84,9 +85,9 @@ export const setSummaries = (host, projectId, input) => Effect.gen(function* () 
  * scripted, and this fixture counts what the plugin reads from threads. `modelLists: false` omits the project model read. While `offersModels` is false the screen reads an empty list.
  * @param {import('@rstest/core').TestContext} t
  * @param {string} projectId
- * @param {{ root?: string, answer?: ScriptAnswer, modelLists?: boolean, offersModels?: () => boolean, otherModels?: string[], account?: () => string, beforeScreenModelRead?: Effect.Effect<void>, onSettingsDecision?: () => void }} [options]
+ * @param {{ root?: string, answer?: ScriptAnswer, modelLists?: boolean, offersModels?: () => boolean, otherModels?: string[], account?: () => string, beforeScreenModelRead?: Effect.Effect<void>, onSettingsDecision?: () => void, settingsLogicalTime?: () => string | undefined }} [options]
  */
-export async function projectSummaryHost(t, projectId, { root, answer = scripted(), modelLists = true, offersModels = () => true, otherModels, account, beforeScreenModelRead = Effect.void, onSettingsDecision } = {}) {
+export async function projectSummaryHost(t, projectId, { root, answer = scripted(), modelLists = true, offersModels = () => true, otherModels, account, beforeScreenModelRead = Effect.void, onSettingsDecision, settingsLogicalTime } = {}) {
   const manifest = traceDecayRelease('http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json');
   const host = await fixtureHost(t, projectId, manifest, root);
   const { featurePlugin } = await import('../src/server.ts');
@@ -123,9 +124,15 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
   }));
   const plugin = {
     ...source,
-    domains: source.domains.map(domain => ({ ...domain, commands: domain.commands.map(command =>
-      onSettingsDecision && command.localId === saveConversationSummaries.localId
-        ? { ...command, decideProject: input => { onSettingsDecision(); return command.decideProject(input); } } : command),
+    domains: source.domains.map(domain => ({ ...domain, commands: domain.commands.map(command => {
+      const settingsCommand = command.localId === saveConversationSummaries.localId || command.localId === setProjectSummaries.localId;
+      if (!settingsCommand || (!onSettingsDecision && !settingsLogicalTime)) return command;
+      return { ...command, decideProject: input => {
+        if (command.localId === saveConversationSummaries.localId) onSettingsDecision?.();
+        const logicalTime = settingsLogicalTime?.();
+        return command.decideProject(logicalTime === undefined ? input : { ...input, logicalTime });
+      } };
+    }),
     tasks: domain.tasks.map(task => ({ ...task,
       run: payload => Effect.gen(function* () {
         const { claim, snapshot } = yield* FeatureTaskContext;

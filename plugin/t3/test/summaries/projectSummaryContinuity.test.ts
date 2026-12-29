@@ -74,6 +74,42 @@ hostTest('only failures under the selected model count toward stopping summaries
   }));
 });
 
+hostTest('two same-model saves in one millisecond keep the failure streak isolated', options, async t => {
+  const held = Deferred.makeUnsafe<void>();
+  const release = Deferred.makeUnsafe<void>();
+  let decisionTime: string | undefined;
+  const app = await projectSummaryHost(t, 'summary-model-resaved-same-time', {
+    settingsLogicalTime: () => decisionTime,
+    answer: request => request.beforeDispatch.pipe(
+      Effect.andThen(Deferred.succeed(held, undefined)), Effect.andThen(Deferred.await(release)), Effect.andThen(deadline),
+    ),
+  });
+  const streak = () => app.stored().map(({ value }) => value).find(value => 'failedInRow' in value)?.failedInRow;
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a');
+    yield* app.on();
+    const before = yield* app.settings;
+    assert.equal(before.state, 'ready');
+    assert.ok(before.settings);
+    assert.equal(Number.isNaN(Date.parse(before.settings.changedAt)), false);
+    yield* app.say('a', 1, { question: 'Where is the note?', answer: 'In the ledger.' });
+    const worker = yield* Effect.forkChild(app.settle);
+    yield* Deferred.await(held);
+    decisionTime = before.settings.changedAt;
+    yield* app.on();
+    const saved = yield* app.settings;
+    assert.equal(saved.state, 'ready');
+    assert.ok(saved.settings);
+    assert.equal(saved.settings.changedAt, before.settings.changedAt);
+    assert.equal(saved.settings.optIn, before.settings.optIn);
+    assert.equal(streak(), 0);
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(worker);
+    assert.equal(streak(), 0);
+    assert.equal(app.requests.length, 1);
+  }));
+});
+
 hostTest('saving the same summary model starts a fresh failure streak', options, async t => {
   const held = Deferred.makeUnsafe<void>();
   const release = Deferred.makeUnsafe<void>();

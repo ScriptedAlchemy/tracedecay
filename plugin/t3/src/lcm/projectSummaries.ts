@@ -219,10 +219,12 @@ const writeTurn = defineFeatureTask({
       const wait = plan(held(state, id));
       let sentAt = 0;
       let settingsChangedAt = settings.changedAt;
+      let settingsSavedBy = settings.savedBy;
       let halt: Stop | undefined;
       const now = yield* Clock.currentTimeMillis;
       const took = (usage: Usage, at: number) => sentAt ? [...usage.took, at - sentAt].slice(-keptDurations) : usage.took;
-      const currentChoice = (choice: Settings | undefined) => choice?.optIn === optIn && choice.changedAt === settingsChangedAt;
+      const currentChoice = (choice: Settings | undefined) =>
+        choice?.optIn === optIn && choice.changedAt === settingsChangedAt && choice.savedBy === settingsSavedBy;
       const halted = (rows: Rows, reason: Stop | undefined, at: number) => reason && currentChoice(rows.settings) && runs(rows.settings)
         ? { settings: { ...rows.settings, stopped: { reason, at: DateTime.formatIso(DateTime.makeUnsafe(at)) } } } : {};
       const stop = Effect.fnUntraced(function* (reason: Stop) {
@@ -287,15 +289,18 @@ const writeTurn = defineFeatureTask({
       const reserve = Effect.gen(function* () {
         const at = yield* Clock.currentTimeMillis;
         let changedAt = settings.changedAt;
+        let savedBy = settings.savedBy;
         const reserved = yield* commit(id, mutation('send-'), ({ record: saved, usage, settings: current }) => {
           if (saved?.status !== 'prepared' || saved.sentBy !== undefined || !runs(current) || current.optIn !== optIn ||
             sentLastHour(usage, at) >= current.hourlyLimit) return undefined;
           changedAt = current.changedAt;
+          savedBy = current.savedBy;
           return { record: { ...saved, sentBy: claim.taskId }, usage: { ...usage, sent: [...usage.sent.filter(time => time > at - hourMs), at] } };
         });
         if (reserved) {
           sentAt = at;
           settingsChangedAt = changedAt;
+          settingsSavedBy = savedBy;
         }
         return reserved;
       });
@@ -366,11 +371,12 @@ const writeTurn = defineFeatureTask({
 
 const keys = (...names: readonly string[]) => names.map(key => ({ collectionId, key }));
 const settingsPlan = (
-  { command, records, logicalTime }: FeatureProjectDecisionInput<typeof ProjectSummaryChange.Type>,
+  { command, records, logicalTime, allocatedIds }: FeatureProjectDecisionInput<typeof ProjectSummaryChange.Type>,
   result: FeatureProjectPlan['result'],
 ): FeatureProjectPlan => {
   const [row, usageRow] = records ?? [];
   const previous = settingsOf(row);
+  const savedBy = allocatedIds[0]!;
   const save = (settings: Settings): FeatureProjectPlan => ({ result, projectWrites: [{
     collectionId, mutationId: 'set-project-summaries', expectedRevision: row?.revision ?? 0,
     changes: [{ type: 'put', key: settingsKey, value: settings }, { type: 'put', key: usageKey,
@@ -379,12 +385,12 @@ const settingsPlan = (
   if (!command.enabled) {
     if (!previous) return { result };
     const { stopped: _stopped, ...rest } = previous;
-    return save({ ...rest, enabled: false, changedAt: logicalTime });
+    return save({ ...rest, enabled: false, changedAt: logicalTime, savedBy });
   }
   const { modelSelection, hourlyLimit } = command;
   // The same model goes on with the turns that wait. Anything else starts with new turns only.
   const goesOn = previous?.enabled && sameProviderChoice(previous.modelSelection, modelSelection);
-  return save({ enabled: true, modelSelection, hourlyLimit, changedAt: logicalTime,
+  return save({ enabled: true, modelSelection, hourlyLimit, changedAt: logicalTime, savedBy,
     ...(goesOn ? { since: previous.since, optIn: previous.optIn } : { since: logicalTime, optIn: (row?.revision ?? 0) + 1 }) });
 };
 
