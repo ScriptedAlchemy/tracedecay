@@ -1,12 +1,14 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
+const { once } = require('node:events');
 const { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { setImmediate: immediate, setTimeout: delay } = require('node:timers/promises');
 const { promiseHooks } = require('node:v8');
+const { Worker } = require('node:worker_threads');
 
 const addon = process.env.TRACEDECAY_ENGINE_ADDON;
 assert.ok(addon, 'Set TRACEDECAY_ENGINE_ADDON to the Bazel-built .node file');
@@ -181,6 +183,18 @@ test('sealed impact follows a saved worktree edit while HEAD stays fixed', async
   assert.throws(() => engine.index(read()), { code: 'Closing' });
   assert.equal(engine.cancel(), false);
   engine.close();
+});
+
+test('a rejected request releases admission before another job or close', async () => {
+  const engine = new CodeEngine('fixture.admission', 'fixture.worktree');
+  assert.throws(() => engine.impact('../outside.rs'), { code: 'InvalidArg' });
+  assert.equal(engine.cancel(), false);
+  await engine.index([{ path: 'unit.rs', source: 'pub fn restored() {}' }]);
+  engine.beginSample();
+  engine.endSample();
+  engine.close();
+  assert.throws(() => engine.beginSample(), { code: 'Closing' });
+  assert.equal(engine.cancel(), false);
 });
 
 test('supplied sources produce symbols across the lite, medium and full grammar tiers', async t => {
@@ -999,6 +1013,33 @@ test('rankBatch bounds outstanding work and releases capacity after cancellation
   await assert.rejects(rankBatch('sqlite', [], batch, 1, controller.signal), { code: 'Cancelled' });
   assert.equal((await rankBatch('sqlite', [], batch, 1)).length, 32);
   assert.equal((await second).length, 32);
+});
+
+test('rankBatch shares capacity across Node workers until settlement', async () => {
+  const gate = new Int32Array(new SharedArrayBuffer(4));
+  const worker = new Worker(`
+    const { parentPort, workerData } = require('node:worker_threads');
+    const { rankBatch } = require(workerData.addon);
+    const jobs = [rankBatch('', [], [], 1), rankBatch('', [], [], 1)];
+    // Hold the JS settlement callbacks even if native work has finished.
+    parentPort.postMessage('admitted');
+    if (Atomics.wait(workerData.gate, 0, 0, 5000) === 'timed-out') throw Error('missing release');
+    Promise.all(jobs).then(() => {
+      parentPort.ref();
+      parentPort.postMessage('settled');
+    });
+  `, { eval: true, workerData: { addon: resolve(addon), gate } });
+  try {
+    assert.deepEqual(await once(worker, 'message'), ['admitted']);
+    assert.throws(() => rankBatch('', [], [], 1), { code: 'QueueFull' });
+    const settled = once(worker, 'message');
+    Atomics.store(gate, 0, 1);
+    Atomics.notify(gate, 0);
+    assert.deepEqual(await settled, ['settled']);
+    assert.deepEqual(await Promise.all([rankBatch('', [], [], 1), rankBatch('', [], [], 1)]), [[], []]);
+  } finally {
+    await worker.terminate();
+  }
 });
 
 test('rankBatch preserves MAP-C query roles, entity deduplication and fused scoring', async () => {

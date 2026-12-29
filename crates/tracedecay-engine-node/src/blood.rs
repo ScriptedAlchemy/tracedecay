@@ -2,8 +2,8 @@
 //! borrows the active payload only during synchronous provider calls.
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use napi::Result;
 
@@ -102,7 +102,63 @@ unsafe extern "C" fn exchange_byte(address: usize, expected: u32, desired: u32) 
     )
 }
 
-pub(crate) struct JobCell(usize);
+#[repr(C)]
+#[derive(Default)]
+pub(super) struct Gate {
+    storage: [u64; 2],
+}
+
+unsafe extern "C" {
+    fn td_admit_job(gate: *mut Gate, sample: bool) -> u32;
+    fn td_job_address(gate: *mut Gate) -> usize;
+    fn td_signal_job(gate: *mut Gate, closing: bool, load: usize, cas: usize) -> u32;
+    fn td_retire_job(gate: *mut Gate);
+}
+
+impl Gate {
+    fn admit(&mut self, sample: bool) -> Result<()> {
+        // SAFETY: all accesses to this record hold the lifecycle mutex.
+        match checked(unsafe { td_admit_job(self, sample) })? {
+            1 => Ok(()),
+            2 => Err(native_error("code engine already has an in-flight job")),
+            3 => Err(napi::Error::new(
+                napi::Status::Closing,
+                "code engine is closed",
+            )),
+            4 => Err(native_error("cannot allocate Blood job control")),
+            _ => Err(native_error("invalid Blood job admission")),
+        }
+    }
+
+    pub(super) fn check_idle(&mut self) -> Result<()> {
+        self.admit(true)
+    }
+
+    pub(super) fn begin(&mut self, owner: Arc<Mutex<crate::Lifecycle>>) -> Result<JobCell> {
+        self.admit(false)?;
+        // SAFETY: admission installed a live cell. Only JobCell::drop retires it.
+        let address = checked(unsafe { td_job_address(self) })?;
+        Ok(JobCell(address, Some(owner)))
+    }
+
+    pub(super) fn signal(&mut self, closing: bool) -> Result<bool> {
+        // SAFETY: the mutex excludes retirement until both callbacks return.
+        match checked(unsafe {
+            td_signal_job(
+                self,
+                closing,
+                load_byte as *const () as usize,
+                exchange_byte as *const () as usize,
+            )
+        })? {
+            1 => Ok(true),
+            2 => Ok(false),
+            _ => Err(native_error("invalid Blood job signal")),
+        }
+    }
+}
+
+pub(crate) struct JobCell(usize, Option<Arc<Mutex<crate::Lifecycle>>>);
 
 impl JobCell {
     pub(crate) fn new() -> Result<Self> {
@@ -111,7 +167,7 @@ impl JobCell {
         if address == 0 {
             return Err(native_error("cannot allocate Blood job control"));
         }
-        Ok(Self(address))
+        Ok(Self(address, None))
     }
 
     fn transition(&self, apply: unsafe extern "C" fn(usize, usize, usize) -> u32) -> Result<bool> {
@@ -154,8 +210,16 @@ impl JobCell {
 
 impl Drop for JobCell {
     fn drop(&mut self) {
-        // SAFETY: the last Arc<Control> has released all concurrent users.
-        unsafe { td_control_close(self.0) }
+        if let Some(owner) = &self.1 {
+            let mut lifecycle = owner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // SAFETY: the worker has joined and the lock excludes host signals.
+            unsafe { td_retire_job(&mut lifecycle.gate) }
+        } else {
+            // SAFETY: the last ranking or word refresh handle is gone.
+            unsafe { td_control_close(self.0) }
+        }
     }
 }
 

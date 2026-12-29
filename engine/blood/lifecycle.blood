@@ -1,0 +1,73 @@
+namespace engine
+
+// A Node worker may hold the generation lock for the entire query. This
+// separate record remains accessible to cancel and close under a short lock.
+@repr(C)
+pub struct Lifecycle {
+    priv current: u64
+    priv closed: u64
+}
+
+@derive(Copy, Eq)
+priv enum AdmissionState { Idle, Busy, Closed }
+
+priv fn admission_state(slot: Lifecycle, sample: bool) -> AdmissionState {
+    // Samples require an idle generation even while a closing worker unwinds.
+    if sample && slot.current != 0 { return .Busy }
+    if slot.closed != 0 { return .Closed }
+    if slot.current != 0 { return .Busy }
+    .Idle
+}
+
+priv fn admit_job(mut slot: Lifecycle, sample: bool, allocate: () -> u64) -> u32 {
+    match admission_state(slot, sample) {
+        .Closed => 3,
+        .Busy => 2,
+        .Idle => {
+            if sample { return 1 }
+            slot.current = allocate()
+            if slot.current == 0 { 4 } else { 1 }
+        },
+    }
+}
+
+@export("td_admit_job")
+pub fn start_job(mut slot: Lifecycle, sample: bool) -> u32 {
+    provide { CancellationMemory } {
+        admit_job(mut slot, sample, { => CancellationMemory.zeroed(1, 1) })
+    }
+}
+
+@export("td_job_address")
+pub fn job_address(mut slot: Lifecycle) -> u64 { slot.current }
+
+priv fn signal_job(mut slot: Lifecycle, closing: bool, stop: (u64) -> u32) -> u32 {
+    if closing { slot.closed = 1 }
+    if slot.current == 0 { return 2 }
+    stop(slot.current)
+}
+
+@export("td_signal_job")
+pub fn interrupt_job(mut slot: Lifecycle, closing: bool, load: u64, cas: u64) -> u32 {
+    provide { std.Unsafe } {
+        provide { ControlAtomics } {
+            signal_job(mut slot, closing, { address =>
+                cancel_with({ => ControlAtomics.load(load, address) },
+                            { expected, desired => ControlAtomics.cas(cas, address, expected, desired) })
+            })
+        }
+    }
+}
+
+priv fn retire_job(mut slot: Lifecycle, release: (u64) -> ()) {
+    let address = slot.current
+    slot.current = 0
+    if address != 0 { release(address) }
+}
+
+@export("td_retire_job")
+pub fn finish_job(mut slot: Lifecycle) {
+    provide { CancellationMemory } {
+        retire_job(mut slot, { address => CancellationMemory.release(address) })
+    }
+}

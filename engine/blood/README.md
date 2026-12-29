@@ -39,6 +39,17 @@ live generations unchanged. Ending a sample restores navigation before
 releasing the sample. Closing the last owner releases both generations before
 the worker runtime and allocator pages. Rust owns the host mutex and canonical extraction records inside each generation.
 
+[Engine admission](lifecycle.blood) owns the closed flag and current worker
+cell. Admission installs a cell only for an idle, open engine. A sample
+checks availability without reserving a worker. Closing signals the worker
+and prevents new work. The worker releases its cell when its job drops, even
+if input validation failed before queueing. Rust holds a short mutex around
+these transitions, separate from the generation lock, and keeps the provider
+alive until the last handle drops. The finite model checks all four combinations
+of worker presence and closure, including allocation refusal and repeated
+retirement. It assumes the mutex serializes calls and the worker eventually
+releases its handle.
+
 [Job control](cancellation.blood) allocates a zeroed byte per job and
 retires it when the last worker or abort listener releases its handle.
 Blood decides which transitions may compete and interprets the result.

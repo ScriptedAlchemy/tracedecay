@@ -1,5 +1,5 @@
 use std::fmt::Display;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use napi::bindgen_prelude::{Array, AsyncTask, JsObjectValue, Object};
@@ -213,7 +213,7 @@ impl Drop for Providers {
 
 struct Job {
     engine: Arc<Mutex<EngineState>>,
-    control: Arc<Control>,
+    control: Control,
 }
 
 impl Job {
@@ -247,15 +247,14 @@ impl Job {
 
 struct Lifecycle {
     engine: Option<Arc<Mutex<EngineState>>>,
-    active: Weak<Control>,
+    gate: blood::Gate,
 }
 
 impl Lifecycle {
-    fn close(&mut self) {
-        if let Some(control) = self.active.upgrade() {
-            control.request_stop();
-        }
+    fn close(&mut self) -> Result<()> {
+        self.gate.signal(true)?;
         self.engine.take();
+        Ok(())
     }
 }
 
@@ -265,7 +264,7 @@ pub const CHECKOUT_SOURCE_INPUTS: u32 = 2;
 
 #[napi]
 pub struct CodeEngine {
-    lifecycle: Mutex<Lifecycle>,
+    lifecycle: Arc<Mutex<Lifecycle>>,
 }
 
 #[napi]
@@ -289,10 +288,10 @@ impl CodeEngine {
             state: blood::Engine::default(),
         };
         Ok(Self {
-            lifecycle: Mutex::new(Lifecycle {
+            lifecycle: Arc::new(Mutex::new(Lifecycle {
                 engine: Some(Arc::new(Mutex::new(engine))),
-                active: Weak::new(),
-            }),
+                gate: blood::Gate::default(),
+            })),
         })
     }
 
@@ -460,30 +459,27 @@ impl CodeEngine {
 
     #[napi]
     pub fn cancel(&self) -> Result<bool> {
-        let lifecycle = self.lifecycle.lock().map_err(native_error)?;
-        match lifecycle.active.upgrade() {
-            Some(control) => control.cancel(),
-            None => Ok(false),
-        }
+        self.lifecycle
+            .lock()
+            .map_err(native_error)?
+            .gate
+            .signal(false)
     }
 
     #[napi]
     pub fn close(&self) -> Result<()> {
-        self.lifecycle.lock().map_err(native_error)?.close();
-        Ok(())
+        self.lifecycle.lock().map_err(native_error)?.close()
     }
 }
 
 impl CodeEngine {
     fn with_idle_engine(&self, update: impl FnOnce(&mut EngineState) -> Result<()>) -> Result<()> {
-        let lifecycle = self.lifecycle.lock().map_err(native_error)?;
-        if lifecycle.active.upgrade().is_some() {
-            return Err(native_error("code engine already has an in-flight job"));
-        }
+        let mut lifecycle = self.lifecycle.lock().map_err(native_error)?;
+        lifecycle.gate.check_idle()?;
         let engine = lifecycle
             .engine
             .as_ref()
-            .ok_or_else(|| Error::new(Status::Closing, "code engine is closed"))?;
+            .ok_or_else(|| native_error("missing admitted engine"))?;
         let mut state = engine.try_lock().map_err(native_error)?;
         update(&mut state)
     }
@@ -507,24 +503,24 @@ impl CodeEngine {
 
     fn start(&self) -> Result<Job> {
         let mut lifecycle = self.lifecycle.lock().map_err(native_error)?;
-        let engine = lifecycle
-            .engine
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| Error::new(Status::Closing, "code engine is closed"))?;
-        if lifecycle.active.upgrade().is_some() {
-            return Err(native_error("code engine already has an in-flight job"));
-        }
-        let control = Arc::new(Control::new()?);
-        lifecycle.active = Arc::downgrade(&control);
+        let cell = lifecycle.gate.begin(Arc::clone(&self.lifecycle))?;
+        let engine = lifecycle.engine.clone();
+        drop(lifecycle);
+        let engine = engine.ok_or_else(|| native_error("missing admitted engine"))?;
+        let control = Control {
+            cell,
+            started: Instant::now(),
+            fault: OnceLock::new(),
+        };
         Ok(Job { engine, control })
     }
 }
 
 impl Drop for CodeEngine {
     fn drop(&mut self) {
-        self.lifecycle
-            .get_mut()
+        let _ = self
+            .lifecycle
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .close();
     }

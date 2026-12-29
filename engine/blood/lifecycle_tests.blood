@@ -1,0 +1,65 @@
+namespace engine
+
+// The state bits encode a live worker and a closed handle independently.
+// Explore start, close and retirement in every reachable state.
+@derive(Copy)
+priv struct AdmissionModel {}
+
+impl verify.Model<u64, u64> for AdmissionModel {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, _s: u64, mut out: Vec<u64>) {
+        out.push(1)
+        out.push(2)
+        out.push(3)
+    }
+    fn step(_m: Self, s: u64, action: u64) -> Option<u64> {
+        if action == 1 && s == 0 { return .Some(1) }
+        if action == 2 { return .Some(s | 2) }
+        if action == 3 { return .Some(s & 2) }
+        .Some(s)
+    }
+    fn check(_m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
+        if !valid_admission(s) {
+            broken.push(verify.FailureId.invariant("lifecycle", .Custom("invalid worker ownership")))
+        }
+    }
+}
+
+priv fn valid_admission(s: u64) -> bool {
+    let active = s & 1 != 0
+    let closed = s & 2 != 0
+    let address = if active { 42u64 } else { 0u64 }
+    let slot = Lifecycle { current: address, closed: s / 2 }
+    let attempts = 0u64
+    let sample = admit_job(mut slot, true, { =>
+        attempts += 1
+        9
+    })
+    if sample != (if active { 2 } else if closed { 3 } else { 1 }) { return false }
+    if slot.current != address || attempts != 0 { return false }
+    let denied = admit_job(mut slot, false, { =>
+        attempts += 1
+        0
+    })
+    if denied != (if closed { 3 } else if active { 2 } else { 4 }) { return false }
+    if attempts != (if s == 0 { 1 } else { 0 }) || slot.current != address { return false }
+    let accepted = admit_job(mut slot, false, { => 42 })
+    if accepted != (if closed { 3 } else if active { 2 } else { 1 }) { return false }
+    let live = active || s == 0
+    let signalled = 0u64
+    let reply = signal_job(mut slot, true, { cell =>
+        signalled = cell
+        1
+    })
+    if reply != (if live { 1 } else { 2 }) || signalled != slot.current { return false }
+    let released = 0u64
+    retire_job(mut slot, { cell => released += cell })
+    retire_job(mut slot, { cell => released += cell })
+    released == signalled && slot.current == 0 && admission_state(slot, false) == .Closed
+}
+
+test "closing prevents readmission and leaves cell retirement to the worker" {
+    let spec = verify.spec<AdmissionModel, u64, u64>(AdmissionModel {})
+    let space = spec.explore(.{})
+    assert space.is_exhausted() && space.states_len() == 4
+}
