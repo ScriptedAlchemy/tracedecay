@@ -70,11 +70,12 @@ export const projectSummaryStorage = {
 } satisfies FeatureProjectCollectionImplementation;
 
 const settingsOf = (row: FeatureStoredRecord | undefined) => Option.getOrUndefined(decodeSettings(row?.record?.value));
-/** Undefined until the user first turns summaries on, or when the record cannot be read. */
-export const readProjectSettings = Effect.fn('TraceDecay.projectSummarySettings')(function* () {
-  const { record } = yield* (yield* FeatureProjectStorage).read(collectionId, settingsKey);
-  return Option.getOrUndefined(decodeSettings(record?.value));
+export const readProjectSettingsSnapshot = Effect.fn('TraceDecay.projectSummarySettings')(function* () {
+  const { record, revision } = yield* (yield* FeatureProjectStorage).read(collectionId, settingsKey);
+  return { revision, settings: Option.getOrUndefined(decodeSettings(record?.value)) };
 });
+/** Undefined until the user first turns summaries on, or when the record cannot be read. */
+export const readProjectSettings = () => Effect.map(readProjectSettingsSnapshot(), ({ settings }) => settings);
 export const readProjectUsage = Effect.fn('TraceDecay.projectSummaryUsage')(function* () {
   const { record } = yield* (yield* FeatureProjectStorage).read(collectionId, usageKey);
   return Option.getOrElse(decodeUsage(record?.value), () => noUsage);
