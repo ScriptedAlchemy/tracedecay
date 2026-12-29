@@ -520,6 +520,7 @@ test('a listed file of an unsupported type says so, and an unknown one is missin
     { operation: 'callers', symbol: { name: 'greet', filePath: 'notes.txt' } }]) {
     const result = await run(projectCode);
     assert.equal(result.coverage.state, 'unavailable');
+    assert.equal(result.coverage.filesUnsupported, 1);
     assert.deepEqual(result.coverage.limitations, ['TraceDecay cannot read code in this type of file: notes.txt.']);
     assert.deepEqual(result.nodes, []);
   }

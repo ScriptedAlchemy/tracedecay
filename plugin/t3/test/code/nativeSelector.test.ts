@@ -332,7 +332,7 @@ test('the symbols of one file read that file alone, and status describes that sa
   assert.equal((await run(outline)).nodes[0]?.startLine, 2);
   // The next question about uses is not limited to that file.
   assert.deepEqual(names(await run({ operation: 'callers', symbol })), ['greet', 'caller']);
-  assert.equal((await run({ operation: 'symbols', filePath: 'README.md' }) as { state?: string }).state, 'unavailable');
+  assert.equal((await run({ operation: 'symbols', filePath: 'README.md' })).coverage.filesUnsupported, 1);
 });
 
 test('other mentions are explained again only after a file that holds the name changed', async t => {
