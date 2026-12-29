@@ -137,8 +137,9 @@ map leave them out, because their keys would show up as declarations.
 
 One walk reads at most 400 files and 2,560 KiB. Once it is full it takes no
 further step. It also stops growing 11 seconds after the question, because T3 waits 18 seconds for a reply. The word index stops reading
-files after 14 seconds and keeps what it read. If no step was taken by then, the answer is a retryable timeout, unless
-the files read so far already show a use. It never says that a declaration has no users because time ran out. Files close to the
+files after 14 seconds and keeps what it read. A walk that has no use to show yet may still take its first step until
+then, because it could only fail otherwise. If no step was taken by then, the answer is a retryable timeout.
+`tla/walkDeadline.tla.ts` checks these limits. The answer never says that a declaration has no users because time ran out. Files close to the
 declaration come first. The next question about the same declaration goes on from the same
 walk, whatever its operation. If time ran short, it reads more of the files that were left out. If
 the kind or visibility of a followed declaration changed, it looks for the users of that one again. Vendored folders are searched only for a
@@ -219,6 +220,9 @@ way, and `findWords` those that can use a declaration. A search takes up to 32 t
 as for all of them. Each barrel on the way to a use is one more name to look for, so a chain of them took one search
 each. The first search therefore also asks for `export *`. The reader then reads up to 64 files of the declaration's own
 package that hold one of these, follows the barrels among them, and asks for all of their names at once.
+
+T3 finishes a search that it has begun, and the reply waits for it. The reader starts none that would end after its 14
+seconds if it took as long as the last one.
 
 - T3 names files that can hold a name. The reader still reads each one through
   `checkoutBytes`, and the engine resolves every use in it.

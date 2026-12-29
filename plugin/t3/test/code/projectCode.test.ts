@@ -1710,14 +1710,14 @@ test('a walk whose word index is late times out instead of naming no users, and 
   });
   const { now } = Date, { refresh } = WordIndex.prototype;
   t.onTestFinished(() => { Date.now = now; WordIndex.prototype.refresh = refresh; });
-  let late = 0, slow: 'reading' | 'finished' | undefined;
+  let late = 0, slow: 'reading' | 'finished' | undefined, finish = 15_000;
   Date.now = () => now() + late;
   WordIndex.prototype.refresh = async function (this: Words, root, paths, ticket, buffers, budget) {
     if (!slow) return refresh.call(this, root, paths, ticket, buffers, budget);
     // A read without a limit takes longer than T3 waits. One with a limit ends there, before it has every file.
     const cut = slow === 'reading' && budget !== undefined;
     const view = await refresh.call(this, root, paths, ticket, buffers, cut ? 0 : budget);
-    late += cut ? Number(budget) : slow === 'reading' ? 20_000 : 12_000;
+    late += cut ? Number(budget) : slow === 'reading' ? 20_000 : finish;
     slow = undefined;
     return view;
   };
@@ -1731,6 +1731,16 @@ test('a walk whose word index is late times out instead of naming no users, and 
     assert.deepEqual(await reader.query(null, { projectCode: of('lone', operation) }), timedOut, `${operation} ${state}`);
     assert.ok(Date.now() - began < 18_000, `${operation} ${state}`);
     assert.ok(names(await run(of('lone', operation))).includes(operation === 'tests' ? 'lone' : 'far'), `${operation} ${state}`);
+  }
+
+  // This index is ready while T3 still waits. Without it the question could only fail.
+  finish = 12_000;
+  for (const operation of ['callers', 'references', 'impact', 'tests']) {
+    await run(of('near'));
+    slow = 'finished';
+    const answer = await run(of('lone', operation));
+    assert.ok(names(answer).includes(operation === 'tests' ? 'lone' : 'far'), operation);
+    assert.equal(slow, undefined, operation);
   }
 
   // A caller that the first file holds is worth an answer, which says that it is not complete.

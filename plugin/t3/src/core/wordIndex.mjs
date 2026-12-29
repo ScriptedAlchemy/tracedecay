@@ -178,16 +178,20 @@ const recall = Effect.fnUntraced(function* ({ root, searched }) {
 
 /**
  * Asks T3 for the names that nobody has asked for. False when T3 cannot answer for all of its files.
+ * T3 finishes each search that it starts, and the reply has to wait for that. So none starts that would end too late.
  */
 const askHost = Effect.fnUntraced(function* (host, names, budget) {
-  const { root, search, searched } = host;
+  const { root, search, searched } = host, asked = yield* Clock.currentTimeMillis;
   if (!searched.stamps && !searched.failed) yield* recall(host);
   const found = new Map(names.filter(name => !searched.found.has(name)).map(name => [name, new Set()]));
   const terms = [...found].flatMap(([name, paths]) => termsOf(name).map(term => ({ term, paths })));
   if (!terms.every(({ term }) => term.every(searchable))) searched.failed = true;
   const ask = Effect.gen(function* () {
     for (let at = 0; !searched.failed && at < terms.length; at += mostTerms) {
-      const batch = terms.slice(at, at + mostTerms), reply = yield* search(batch.map(({ term }) => term));
+      const batch = terms.slice(at, at + mostTerms), began = yield* Clock.currentTimeMillis;
+      if (began - asked + (searched.took ?? 0) > budget) return yield* Effect.fail(new Cause.TimeoutError('No time for another search'));
+      const reply = yield* search(batch.map(({ term }) => term));
+      searched.took = (yield* Clock.currentTimeMillis) - began;
       if (!reply) searched.failed = true;
       reply?.unsearched.forEach(path => searched.unsearched.add(path));
       reply?.found.forEach((held, i) => held.forEach(path => batch[i].paths.add(path)));
