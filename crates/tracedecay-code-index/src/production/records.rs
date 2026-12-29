@@ -48,6 +48,28 @@ unsafe extern "C" fn fill<I: Iterator>(context: usize, address: usize, count: us
 }
 
 impl<T> Records<T> {
+    /// A failed producer stops the fill. Blood destroys the initialized prefix
+    /// before we return the original cancellation or extraction error.
+    pub(super) fn try_seal(
+        count: usize,
+        mut produce: impl FnMut(usize) -> Result<T, Error>,
+        order: impl FnOnce(&mut [T]),
+    ) -> Result<Arc<Self>, Error> {
+        let mut failure = None;
+        let rows = (0..count).map_while(|index| match produce(index) {
+            Ok(row) => Some(row),
+            Err(error) => {
+                failure = Some(error);
+                None
+            }
+        });
+        let result = Self::seal(count, rows, order);
+        match failure {
+            Some(error) => Err(error),
+            None => result,
+        }
+    }
+
     pub(super) fn seal<I: Iterator<Item = T>>(
         count: usize,
         mut rows: I,
@@ -125,7 +147,25 @@ impl<T> Drop for Records<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, Records};
+    use super::{Arc, Error, Records};
+
+    #[test]
+    fn failed_producer_releases_prefix_and_preserves_cause() {
+        let row = Arc::new(1);
+        let result = Records::try_seal(
+            4,
+            |index| {
+                if index == 2 {
+                    return Err(Error::Contract("producer stopped".into()));
+                }
+                assert!(index < 2);
+                Ok(row.clone())
+            },
+            |_| panic!("partial table was published"),
+        );
+        assert!(matches!(result, Err(Error::Contract(message)) if message == "producer stopped"));
+        assert_eq!(Arc::strong_count(&row), 1);
+    }
 
     #[test]
     fn incomplete_and_excess_records_release_every_initialized_value() {

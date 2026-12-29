@@ -126,7 +126,7 @@ fn answers(generation: &CodeIndexPublishedGenerationV1) -> Answers {
             .map(|symbol| symbol.occurrence.as_str().to_owned())
             .collect(),
         edges: generation.edges().to_vec(),
-        unresolved_calls: generation.unresolved_calls.clone(),
+        unresolved_calls: generation.unresolved_calls().to_vec(),
         imports: generation.imports().to_vec(),
         statistics: generation.generation_statistics().expect("statistics"),
         coverage: *generation.coverage(),
@@ -159,7 +159,7 @@ fn assert_increment_matches_cold(
         .build(request(after, 1200000), None, control)
         .unwrap();
     assert_eq!(answers(&child), answers(&cold));
-    for file in &parent.files {
+    for file in parent.files.iter() {
         if let Some(reused) = child
             .files
             .iter()

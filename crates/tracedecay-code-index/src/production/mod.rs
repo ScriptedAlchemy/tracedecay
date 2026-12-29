@@ -298,6 +298,25 @@ impl ConstructionMemoryV1 {
         })
     }
 
+    /// Source and destination arrays coexist during the move. Nested values
+    /// are transferred once, so only the source array itself is temporary.
+    fn seal_rows<T>(
+        &mut self,
+        retained: &mut usize,
+        rows: Vec<T>,
+        heap: impl Fn(&T) -> usize,
+    ) -> Result<Arc<Records<T>>, CodeIndexProductionErrorV1> {
+        let total = retained
+            .saturating_add(resident_bytes::record_storage::<T>(rows.len()))
+            .saturating_add(resident_bytes::vec_bytes(&rows, 0, heap));
+        let source = rows.capacity().saturating_mul(size_of::<T>());
+        self.resize(total.saturating_add(source) as u64)?;
+        let table = Records::seal(rows.len(), rows.into_iter(), |_| {})?;
+        self.resize(total as u64)?;
+        *retained = total;
+        Ok(table)
+    }
+
     fn resize(&mut self, bytes: u64) -> Result<(), CodeIndexProductionErrorV1> {
         if bytes > self.charged_bytes {
             let additional = NonZeroU64::new(bytes - self.charged_bytes).ok_or_else(|| {
@@ -848,16 +867,16 @@ pub struct CodeIndexPublishedGenerationV1 {
     snapshot: CodeSnapshotV1,
     repository_parse_identity: CodeIndexRepositoryParseIdentityV1,
     ignored_source_roster: IgnoredSourceRosterV1,
-    files: Vec<Arc<FileGenerationArtifactsV1>>,
+    files: Arc<Records<Arc<FileGenerationArtifactsV1>>>,
     chunks: GenerationChunkManifestV1,
     symbols: GenerationSymbolIndexV1,
-    lineage: Vec<SymbolLineageCandidateV1>,
+    lineage: Arc<Records<SymbolLineageCandidateV1>>,
     imports: Arc<Records<CodeIndexImportEvidenceV1>>,
     edges: Arc<Records<CanonicalRelationEdgeV1>>,
     /// Canonical unresolved-reference limitations derived while sealing:
     /// `Calls` rows are call sites without an edge, `Implements` rows are Go
     /// interfaces whose implementors the seal could not decide.
-    unresolved_calls: Vec<CodeIndexUnresolvedReferenceV1>,
+    unresolved_calls: Arc<Records<CodeIndexUnresolvedReferenceV1>>,
     edge_abstentions: Arc<Records<CodeIndexEdgeAbstentionV1>>,
     statistics: CodeIndexGenerationStatisticsV1,
     coverage: CoverageSummaryV1,
@@ -1465,20 +1484,13 @@ impl CodeIndexPublishedGenerationV1 {
             .validate()
             .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
 
-        let mut files = self.files.clone();
-        files.sort_by(|left, right| {
-            left.artifacts
-                .chunks
-                .document
-                .file_occurrence_id
-                .cmp(&right.artifacts.chunks.document.file_occurrence_id)
-        });
+        let files = &self.files[..];
         if files.windows(2).any(|pair| {
             pair[0].artifacts.chunks.document.file_occurrence_id
-                == pair[1].artifacts.chunks.document.file_occurrence_id
+                >= pair[1].artifacts.chunks.document.file_occurrence_id
         }) {
             return Err(CodeIndexProductionErrorV1::Contract(
-                "published generation repeats a file occurrence".to_owned(),
+                "published file occurrences are not strictly ordered".to_owned(),
             ));
         }
         let occurrences_by_id = self
@@ -1490,7 +1502,7 @@ impl CodeIndexPublishedGenerationV1 {
         {
             let _span = tracing::trace_span!("code_index.collect.validate_files").entered();
             collect_source_files_bounded_ordered(
-                &files,
+                files,
                 |file| (&file.authority.logical_path, &file.authority.content_digest),
                 |file| {
                     {
@@ -1544,7 +1556,7 @@ impl CodeIndexPublishedGenerationV1 {
                 validate_import_evidence(&file_refs, &self.imports)?;
                 let mut file_chunk_count = 0usize;
                 let mut file_symbol_count = 0usize;
-                for file in &files {
+                for file in files {
                     file_chunk_count += file.artifacts.chunks.chunks.len();
                     file_symbol_count += file.artifacts.symbols.len();
                 }
@@ -1561,7 +1573,7 @@ impl CodeIndexPublishedGenerationV1 {
                     .iter()
                     .map(Arc::as_ptr)
                     .collect::<HashSet<_>>();
-                for file in &files {
+                for file in files {
                     for chunk in &file.artifacts.chunks.chunks {
                         if !chunk_ptrs.contains(&Arc::as_ptr(chunk)) {
                             return Err(CodeIndexProductionErrorV1::Contract(
@@ -1576,7 +1588,7 @@ impl CodeIndexPublishedGenerationV1 {
                     .iter()
                     .map(Arc::as_ptr)
                     .collect::<HashSet<_>>();
-                for file in &files {
+                for file in files {
                     for symbol in &file.artifacts.symbols {
                         if !symbol_ptrs.contains(&Arc::as_ptr(symbol)) {
                             return Err(CodeIndexProductionErrorV1::Contract(
@@ -1998,9 +2010,8 @@ impl CodeIndexProductionOwnerV1 {
             .map(|file| (&file.authority.logical_path, file))
             .collect::<HashMap<_, _>>();
         let mut shared_files = 0_u64;
-        let mut files = Vec::with_capacity(present_count);
         let mut retained = resident_bytes::snapshot_heap_bytes(snapshot).saturating_add(
-            present_count.saturating_mul(std::mem::size_of::<Arc<FileGenerationArtifactsV1>>()),
+            resident_bytes::record_storage::<Arc<FileGenerationArtifactsV1>>(present_count),
         );
         memory.resize(retained as u64)?;
         let present = snapshot
@@ -2009,40 +2020,52 @@ impl CodeIndexProductionOwnerV1 {
             .filter(|f| f.disposition == SnapshotFileDispositionV1::Present)
             .collect::<Vec<_>>();
         let width = crate::parallelism::indexing_workers().max(1);
-        for window in present.chunks(width) {
-            checkpoint(control)?;
-            let artifacts = collect_source_files_bounded_ordered(
-                window,
-                |file| (&file.logical_path, &file.content_digest),
-                |file| {
-                    // A shared file keeps its extraction provenance. Serving identity
-                    // belongs to the new aggregate, including its graph and lineage.
-                    if let Some(carried) = previous.get(&file.logical_path).filter(|p| {
-                        p.authority.content_digest == file.content_digest
-                            && p.extraction.file_occurrence_id == file.file_occurrence_id
-                            && Some(&p.extraction.language) == file.language.as_ref()
-                    }) {
-                        return Ok((None, Arc::clone(carried)));
-                    }
-                    let (key, artifact) = extract_file(
-                        &self.config,
-                        &self.physical_artifacts,
-                        &self.retained_parses,
-                        incremental.is_some(),
-                        intake,
-                        capability,
-                        &manifest,
-                        &extractor,
-                        &chunker,
-                        &repository_parse_identity,
-                        file,
-                        &captured_files,
-                        control,
-                    )?;
-                    Ok((Some(key), artifact))
-                },
-            )?;
-            for (key, artifact) in artifacts {
+        let mut windows = present.chunks(width);
+        let mut pending = Vec::new().into_iter();
+        let files = Records::try_seal(
+            present_count,
+            |index| {
+                if pending.len() == 0 {
+                    let window = windows.next().ok_or_else(|| {
+                        CodeIndexProductionErrorV1::Contract("missing extraction window".into())
+                    })?;
+                    checkpoint(control)?;
+                    pending = collect_source_files_bounded_ordered(
+                        window,
+                        |file| (&file.logical_path, &file.content_digest),
+                        |file| {
+                            // A shared file keeps its extraction provenance. Serving identity
+                            // belongs to the new aggregate, including its graph and lineage.
+                            if let Some(carried) = previous.get(&file.logical_path).filter(|p| {
+                                p.authority.content_digest == file.content_digest
+                                    && p.extraction.file_occurrence_id == file.file_occurrence_id
+                                    && Some(&p.extraction.language) == file.language.as_ref()
+                            }) {
+                                return Ok((None, Arc::clone(carried)));
+                            }
+                            let (key, artifact) = extract_file(
+                                &self.config,
+                                &self.physical_artifacts,
+                                &self.retained_parses,
+                                incremental.is_some(),
+                                intake,
+                                capability,
+                                &manifest,
+                                &extractor,
+                                &chunker,
+                                &repository_parse_identity,
+                                file,
+                                &captured_files,
+                                control,
+                            )?;
+                            Ok((Some(key), artifact))
+                        },
+                    )?
+                    .into_iter();
+                }
+                let (key, artifact) = pending.next().ok_or_else(|| {
+                    CodeIndexProductionErrorV1::Contract("missing extraction artifact".into())
+                })?;
                 checkpoint(control)?;
                 retained = retained.saturating_add(resident_bytes::artifact_bytes(&artifact));
                 memory.resize(retained as u64)?;
@@ -2052,24 +2075,27 @@ impl CodeIndexProductionOwnerV1 {
                     shared_files += 1;
                 }
                 captured_files.remove(&artifact.extraction.file_occurrence_id);
-                files.push(artifact);
                 control.observed_preseal_work(CodeIndexPresealWorkV1 {
                     phase: CodeIndexPresealWorkPhaseV1::ParseEvidence,
-                    completed_items: files.len() as u64,
+                    completed_items: (index + 1) as u64,
                     total_items: Some(present_count as u64),
                 });
-            }
-        }
+                Ok(artifact)
+            },
+            |files| {
+                files.sort_unstable_by(|a, b| {
+                    a.extraction
+                        .file_occurrence_id
+                        .cmp(&b.extraction.file_occurrence_id)
+                })
+            },
+        )?;
+        drop(pending);
         drop(previous);
         drop(captured_files);
         #[cfg(any(test, feature = "test-helpers"))]
         hold_after_cold_extraction_for_test(control)?;
         checkpoint(control)?;
-        files.sort_unstable_by(|a, b| {
-            a.extraction
-                .file_occurrence_id
-                .cmp(&b.extraction.file_occurrence_id)
-        });
         let coverage = coverage_summary(snapshot, &files);
         let mut completed = 0;
         let resolved = resolve_cross_file_references_charged(
@@ -2107,12 +2133,11 @@ impl CodeIndexProductionOwnerV1 {
         unresolved_calls.extend(resolved.gaps);
         unresolved_calls.sort();
         unresolved_calls.dedup();
-        retained = retained.saturating_add(resident_bytes::vec_bytes(
-            &unresolved_calls,
-            unresolved_calls.capacity(),
+        let unresolved_calls = memory.seal_rows(
+            &mut retained,
+            unresolved_calls,
             resident_bytes::unresolved_heap_bytes,
-        ));
-        memory.resize(retained as u64)?;
+        )?;
         let chunks = GenerationChunkManifestV1::new(
             manifest.generation_id.clone(),
             files.iter().map(|f| f.artifacts.chunks.clone()).collect(),
@@ -2167,6 +2192,8 @@ impl CodeIndexProductionOwnerV1 {
                 .map_err(CodeIndexProductionErrorV1::Lineage)?,
             None => Vec::new(),
         };
+        let lineage =
+            memory.seal_rows(&mut retained, lineage, resident_bytes::lineage_heap_bytes)?;
         let statistics = CodeIndexGenerationStatisticsV1::from_generation_parts(
             &files,
             symbols.symbols.len(),

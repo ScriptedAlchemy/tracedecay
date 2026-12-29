@@ -34,9 +34,13 @@ pub(crate) fn vec_bytes<T>(values: &[T], capacity: usize, heap: impl Fn(&T) -> u
 }
 
 pub(super) fn record_bytes<T>(rows: &super::Records<T>, heap: impl Fn(&T) -> usize) -> usize {
+    record_storage::<T>(rows.len()).saturating_add(vec_bytes(rows, 0, heap))
+}
+
+pub(super) fn record_storage<T>(count: usize) -> usize {
     ARC_HEADER_BYTES
-        .saturating_add(size_of_val(rows))
-        .saturating_add(vec_bytes(rows, rows.len(), heap))
+        .saturating_add(size_of::<super::Records<T>>())
+        .saturating_add(count.saturating_mul(size_of::<T>()))
 }
 
 pub(crate) fn opt(value: Option<&str>) -> usize {
@@ -315,7 +319,7 @@ pub(super) fn typescript_type_heap_bytes(row: &CodeIndexTypeScriptTypeRowV1) -> 
     row.occurrence.as_str().len().saturating_add(row_bytes)
 }
 
-fn lineage_heap_bytes(candidate: &SymbolLineageCandidateV1) -> usize {
+pub(super) fn lineage_heap_bytes(candidate: &SymbolLineageCandidateV1) -> usize {
     let evidence = &candidate.evidence;
     candidate
         .prior_occurrence
@@ -759,15 +763,12 @@ impl CodeIndexPublishedGenerationV1 {
         let symbol_records = self.symbols.symbols.iter().fold(0_usize, |bytes, symbol| {
             bytes.saturating_add(symbol_bytes(symbol))
         });
-        let files = self.files.iter().fold(0_usize, |bytes, file| {
-            bytes.saturating_add(file_bytes(file))
-        });
+        let files = record_bytes(&self.files, |file| file_bytes(file));
         let index_handles = size_of::<Arc<CodeSearchChunkV1>>().saturating_mul(
             self.chunks
                 .chunks()
                 .len()
-                .saturating_add(self.symbols.symbols.capacity())
-                .saturating_add(self.files.capacity()),
+                .saturating_add(self.symbols.symbols.capacity()),
         );
         let projection = projection_heap_bytes(&self.projection);
         let snapshot_bytes = vec_bytes(&snapshot.files, snapshot.files.capacity(), |file| {
@@ -779,18 +780,10 @@ impl CodeIndexPublishedGenerationV1 {
             .saturating_add(files)
             .saturating_add(index_handles)
             .saturating_add(record_bytes(&self.edges, edge_heap_bytes))
-            .saturating_add(vec_bytes(
-                &self.unresolved_calls,
-                self.unresolved_calls.capacity(),
-                unresolved_heap_bytes,
-            ))
+            .saturating_add(record_bytes(&self.unresolved_calls, unresolved_heap_bytes))
             .saturating_add(record_bytes(&self.edge_abstentions, abstention_heap_bytes))
             .saturating_add(record_bytes(&self.imports, import_heap_bytes))
-            .saturating_add(vec_bytes(
-                &self.lineage,
-                self.lineage.capacity(),
-                lineage_heap_bytes,
-            ))
+            .saturating_add(record_bytes(&self.lineage, lineage_heap_bytes))
             .saturating_add(projection)
             .saturating_add(snapshot_bytes)
             .saturating_add(manifest_heap_bytes(&self.manifest))
