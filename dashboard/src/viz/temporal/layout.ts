@@ -47,7 +47,6 @@ const SEQUENCE_GUTTER_MIN_PX = 120;
 const SEQUENCE_GUTTER_RISE_PX = 14;
 const SEQUENCE_GUTTER_ROW_PX = 22;
 const HALF_HIT_MAX_PX = 22;
-const HALF_HIT_MIN_PX = 0.5;
 const LABEL_CHAR_PX = 7;
 const LABEL_PAD_PX = 6;
 const LABEL_DROP_PX = 18;
@@ -142,9 +141,7 @@ function halfHitsFor(nodes: readonly { x: number; y: number }[]): number[] {
       const after = sorted[position + 1];
       if (before !== undefined) gap = Math.min(gap, Math.abs(x - (nodes[before]?.x ?? 0)));
       if (after !== undefined) gap = Math.min(gap, Math.abs((nodes[after]?.x ?? 0) - x));
-      out[index] = Number.isFinite(gap)
-        ? Math.min(HALF_HIT_MAX_PX, Math.max(HALF_HIT_MIN_PX, gap / 2))
-        : HALF_HIT_MAX_PX;
+      out[index] = Number.isFinite(gap) ? Math.min(HALF_HIT_MAX_PX, gap / 2) : HALF_HIT_MAX_PX;
     });
   }
   return out;
