@@ -3,6 +3,10 @@
   "extends": [
     "config:recommended"
   ],
+  "dependencyDashboard": {
+    "enabled": true,
+    "autoclose": true
+  },
   "gitIgnoredAuthors": ["41898282+github-actions[bot]@users.noreply.github.com"],
   "customManagers": [
     {
