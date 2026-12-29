@@ -142,9 +142,9 @@ binds the canonical identities.
 
 [Generation symbol ordering](symbol_order.blood) sorts by occurrence and
 rejects repeated occurrences before checking for duplicate identities.
-The two passes each use one ordinal per symbol. The first pass releases
-its scratch before the second begins. Rust compares the typed keys and
-swaps the existing record handles.
+Applying the occurrence permutation resets each ordinal to its own
+position. Blood reuses the same buffer for the identity check. Rust
+compares the typed keys and swaps the existing record handles.
 
 [Lineage](lineage.blood) distinguishes exact continuity from moves,
 renames and ambiguous matches. Rust indexes the available ancestors,

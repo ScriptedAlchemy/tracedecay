@@ -12,16 +12,21 @@ priv fn order_symbol_rows(count: u64,
                           compare_identity: (u64, u64) -> u32,
                           swap: (u64, u64) -> bool) -> u32 {
     if count < 2 { return SYMBOL_ORDERED }
-    if !sort_run(count, compare_occurrence, swap) {
-        return SYMBOL_ORDER_REFUSED
-    }
+    let .Some(order) = ordinal_order(count, compare_occurrence)
+        else { return SYMBOL_ORDER_REFUSED }
+    if !apply_order(mut order, swap) { return SYMBOL_ORDER_REFUSED }
     let .Some(repeated_occurrence) =
         first_adjacent_repeat(count, compare_occurrence, { i => i })
         else { return SYMBOL_ORDER_REFUSED }
     if repeated_occurrence != NO_REPEAT {
         return SYMBOL_DUPLICATE_OCCURRENCE
     }
-    let .Some(repeated_identity) = first_repeated_row(count, compare_identity)
+    // Applying the permutation resets every ordinal to its own position.
+    // Reuse that buffer to inspect identity order without moving records again.
+    let .Some(identities) = sort_ordinals(move order, compare_identity)
+        else { return SYMBOL_ORDER_REFUSED }
+    let .Some(repeated_identity) =
+        first_adjacent_repeat(count, compare_identity, { i => identities[i] })
         else { return SYMBOL_ORDER_REFUSED }
     if repeated_identity != NO_REPEAT {
         return SYMBOL_DUPLICATE_IDENTITY
