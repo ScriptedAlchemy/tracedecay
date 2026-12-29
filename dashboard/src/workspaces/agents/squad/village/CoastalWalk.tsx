@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { actorLabel, type Checkout, type FileGate, type ProjectWork, type RepositoryEntry, type RepositorySurvey, type SquadViewProps, type TravelPlace } from '../model.ts';
 import { nameParts } from './fileName.ts';
 import { useScopedRef, useScopedState } from '../scopedState.ts';
@@ -207,7 +207,7 @@ function shortName(label: string) {
 
 export default function CoastalWalk({ town, world, bridge, stance, outing, returnGate, overview, mapTags, resume, pullRequestVisit, replay,
   people, actorsAvailable, partialRoster, partialLinks, requestCount, partialRequests, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
-  agentsControl, requests, visitBoat, discriminators, openPullRequests, survey, projectWork, projectTravel, scope: owned, unavailable }: {
+  agentsControl, requests, requestsControl, visitBoat, discriminators, openPullRequests, survey, projectWork, projectTravel, scope: owned, unavailable }: {
   town: RefObject<HTMLDivElement | null>;
   world: World | null;
   bridge?: Passage | undefined;
@@ -216,6 +216,7 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
   unavailable: () => void;
   outing: CoastalOuting | null;
   agentsControl?: ReactNode;
+  requestsControl?: Ref<HTMLButtonElement> | undefined;
   overview: boolean;
   mapTags: readonly Tag[];
   resume: () => void;
@@ -1336,7 +1337,7 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
             } }) });
         } : undefined,
       requests: <>{agentsControl}
-        {requests && <button type="button" aria-label="Requests" onClick={event => requests(event.currentTarget)}
+        {requests && <button type="button" ref={requestsControl} aria-label="Requests" onClick={event => requests(event.currentTarget)}
           aria-description={requestCount === undefined ? undefined
             : `${requestCount}${partialRequests ? '+' : ''} pending ${requestCount === 1 && !partialRequests ? 'request' : 'requests'}`}>
           Requests{!!requestCount && <b aria-hidden="true">{requestCount}{partialRequests && '+'}</b>}

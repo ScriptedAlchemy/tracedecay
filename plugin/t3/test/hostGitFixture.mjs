@@ -34,7 +34,8 @@ function* byteFrames({ files, maxBytes, validateOnly }, root) {
     if (!stat.isFile() || realpathSync(file) !== file) { results.push({ state: 'denied' }); continue; }
     const size = Number(stat.size);
     const version = sha256(JSON.stringify([file, ...[stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String)]));
-    if (known === version) results.push({ state: 'unchanged', size, version });
+    if (size > 1024 * 1024) results.push({ state: 'oversized', size, reason: 'file' });
+    else if (known === version) results.push({ state: 'unchanged', size, version });
     else if (validateOnly) results.push({ state: 'changed' });
     else if (size > left) results.push({ state: 'oversized', size, reason: 'budget' });
     else {
@@ -49,15 +50,21 @@ function* byteFrames({ files, maxBytes, validateOnly }, root) {
 
 /** T3 searches what Git stored. It names candidates, and the tracked files that differ on disk. */
 function* searchFrames({ terms }, root, env) {
-  const git = (...args) => execFileSync('git', args, { cwd: root, env, encoding: 'utf8' });
-  const list = (...args) => git(...args, '-z').split('\0').filter(Boolean);
-  const lines = terms.map(term => new RegExp(term.map(text => text.split(/[\t ]+/).map(RegExp.escape).join('[\\t ]*') +
-    (/\w$/.test(text) ? '(?!\\w)' : '')).join('.*')));
-  for (const path of list('ls-files')) {
-    const stored = git('show', ':' + path), held = lines.flatMap((line, at) => line.test(stored) ? [at] : []);
-    if (held.length) yield { checkoutSearch: { found: [{ path, terms: held }] } };
+  const git = (...args) => execFileSync('git', args, { cwd: root, env, encoding: 'utf8', maxBuffer: 2 ** 29 });
+  const lines = terms.map(term => term.map(text => (/^\w/.test(text) ? '(?<!\\w)' : '') + text.split(/[\t ]+/).map(RegExp.escape).join('[\\t ]*') +
+    (/\w$/.test(text) ? '(?!\\w)' : '')).join('.*'));
+  let matches = '';
+  // Git ends with 1 when nothing matches.
+  try { matches = git('grep', '--cached', '--text', '-zP', '-e', lines.join('|')); } catch (error) { if (error.status !== 1) throw error; }
+  const differs = new Set(git('diff-files', '--name-only', '-z').split('\0').filter(Boolean)), found = new Map(), tests = lines.map(line => new RegExp(line));
+  for (const [, path, line] of matches.matchAll(/([^\0]+)\0(.*)\n/g)) {
+    if (differs.has(path)) continue;
+    if (!found.has(path)) found.set(path, new Set());
+    for (const [at, test] of tests.entries()) if (test.test(line)) found.get(path).add(at);
   }
-  for (const path of list('diff-files', '--name-only')) yield { checkoutSearch: { unsearched: [path] } };
+  const rows = Array.from(found, ([path, held]) => ({ path, terms: [...held] })), rest = [...differs];
+  for (let at = 0; at < rows.length; at += 200) yield { checkoutSearch: { found: rows.slice(at, at + 200) } };
+  for (let at = 0; at < rest.length; at += 200) yield { checkoutSearch: { unsearched: rest.slice(at, at + 200) } };
   yield { checkoutSearch: { state: 'ready' } };
 }
 

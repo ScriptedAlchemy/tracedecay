@@ -157,7 +157,7 @@ export const Checkpoint = Schema.Struct({
 export const identity = {
   pluginId: 'tracedecay/workspace',
   // Release Please writes the product version here. Nobody edits it by hand.
-  releaseId: 'tracedecay-v1.0.0-beta.158', // x-release-please-version
+  releaseId: 'tracedecay-v1.0.0-beta.159', // x-release-please-version
   hostApiVersion: '1',
 } as const;
 

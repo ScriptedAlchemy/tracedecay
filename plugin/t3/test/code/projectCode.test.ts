@@ -513,6 +513,21 @@ test('freshness never builds and compares saved bytes against the retained gener
   assert.deepEqual((await run(freshness)).index.changedPaths, [symbol.filePath]);
 });
 
+test('a listed file of an unsupported type says so, and an unknown one is missing', async t => {
+  const { reader, run, root } = await fixture(t);
+  await writeFile(join(root, 'notes.txt'), 'greet\n');
+  for (const projectCode of [{ operation: 'symbols', filePath: 'notes.txt' },
+    { operation: 'callers', symbol: { name: 'greet', filePath: 'notes.txt' } }]) {
+    const result = await run(projectCode);
+    assert.equal(result.coverage.state, 'unavailable');
+    assert.equal(result.coverage.filesUnsupported, 1);
+    assert.deepEqual(result.coverage.limitations, ['TraceDecay cannot read code in this type of file: notes.txt.']);
+    assert.deepEqual(result.nodes, []);
+  }
+  assert.deepEqual(await reader.query(null, { projectCode: { operation: 'symbols', filePath: 'gone.txt' } }),
+    { state: 'unavailable', cause: 'missing', retryable: false });
+});
+
 test('ambiguous and missing selectors abstain, invalid paths and unrelated repositories are refused', async t => {
   const { reader, run, root, git, temp } = await fixture(t);
   await writeFile(join(root, 'duplicate.ts'), 'export function greet() {}\n');

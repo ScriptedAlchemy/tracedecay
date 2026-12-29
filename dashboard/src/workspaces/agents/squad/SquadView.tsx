@@ -817,6 +817,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 selectedId={selectedId}
                 onSelect={id => { onSelect(id); setDrawer(null); }}
                 requestTriggerRef={requestTriggerRef}
+                requestsControl={requestsControl}
                 pendingRequests={!requestsBlocked && model.requests.length > 0}
                 onShowRequests={(trigger, actorId, id, street) => {
                   const lead = actorId ?? selectedId;

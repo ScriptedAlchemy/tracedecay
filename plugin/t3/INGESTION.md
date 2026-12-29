@@ -56,6 +56,7 @@ missed notification, repair and deletion cases.
 Each `timings` record describes one process phase. Its `intervals` keep startup, cold backlog,
 idle, each live burst, offline restart and crash recovery separate. In each interval,
 `samples` are milliseconds. `rows` and `bytes` count only new inputs per store.
+The hosted worker reads changes at most every five seconds, so `hosted-commit` and `visibility` can include the rest of that time.
 `convergence` includes concurrent queries, ingestion and visibility verification, plus
 the scheduler check on cold start and restart. It excludes the preceding startup and edit.
 `readyMs` ends at T3 activation. `firstWaitMs` ends when the worker first waits for another change.
@@ -150,10 +151,12 @@ A loopback server stands in for the model. It counts requests, so a repeated sen
 
 - `writers` lists the roles that held each store open for writing, with the most seen at once.
   `writersAtOnce` adds the roles together. Only one process may hold the job store or T3's database.
-- `indexers` lists the roles with the native engine loaded. `projectWorkers` is T3's own count.
+- `indexers` lists the roles with the native engine loaded. `projectWorkers` is T3's own count,
+  the most that run under one worker ID.
 - `schedulers` is the most schedulers alive at once. A second one is started on purpose and must stop.
   The first is then killed, and `takeoverMs` is the wait for its successor.
 - `receipts.checks` counts roster reads. Each one requires the newest T3 deliveries of a thread with up to 10,000 messages.
+  `receipts.behind` counts replies that T3 marked as saved because its worker had not caught up. A roster must be complete within ten seconds.
 - `duplicateSends` compares what left with what was recorded, for context, file jobs and summaries.
 
 The run fails on a second indexer or scheduler, a duplicate send, a lost event, a worker that wakes with nothing changed,

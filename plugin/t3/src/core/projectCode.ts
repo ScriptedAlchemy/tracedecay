@@ -107,8 +107,8 @@ const codeResult = <S extends typeof hostedSymbol | typeof standaloneSymbol>(sym
     if ((result.operation === 'path') !== (result.pathSearch !== undefined))
       return 'Path search details must appear exactly for a path operation.';
     if (result.operation !== 'freshness' && result.index.state !== 'partial' &&
-        !(result.operation === 'status' && result.index.state === 'unindexed'))
-      return 'Only freshness can report a stale generation, and only it and status an unindexed one.';
+        !(result.index.state === 'unindexed' && (result.operation === 'status' || result.coverage.filesUnsupported > 0)))
+      return 'Only freshness can report a stale generation, and only it, status and an unsupported file an unindexed one.';
     if (result.coverage.state === 'complete' ? result.index.state !== 'partial' || result.coverage.resultLimitReached :
         result.coverage.state !== (result.index.state === 'unindexed' ? 'unavailable' : result.index.state))
       return 'Coverage state must agree with the index state.';
