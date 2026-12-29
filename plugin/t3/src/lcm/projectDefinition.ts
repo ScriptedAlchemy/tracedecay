@@ -50,6 +50,8 @@ export const ProjectSummarySettings = Schema.Struct({
   enabled: Schema.Boolean, modelSelection: ProviderChoice, hourlyLimit: HourlyLimit,
   /** Only turns requested after this time are summarized unless the user asks for more. */
   since: Schema.String, optIn: Count, changedAt: Schema.String,
+  /** The host ID of the command that saved these settings, so two saves in one millisecond are distinct. */
+  savedBy: Schema.optionalKey(Schema.String),
   stopped: Schema.optionalKey(stopped),
 });
 /** `sent` limits requests per hour. `took` holds the duration of recent requests, answered or not. */
