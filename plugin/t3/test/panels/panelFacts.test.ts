@@ -18,6 +18,7 @@ type Memory = {
   receipts: Map<string, boolean>;
   lose: boolean;
   refuse: boolean;
+  unavailable: boolean;
   decisionRevision: number;
   decision: string;
   reads: MemoryRead[];
@@ -52,7 +53,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted panel adds, finds, edits and forgets 
       const long = 'Long fact '.repeat(100).trim();
       const citation = { type: 'message', threadId: 'other', messageId: 'm', quote: 'quoted words', state: 'other-thread' };
       const state: Memory = window.memory = { revision: 1, recall: false, commands: [], receipts: new Map(),
-      lose: false, refuse: false, decisionRevision: 1, decision: 'A file decision', reads: [], watches: new Map(),
+      lose: false, refuse: false, unavailable: false, decisionRevision: 1, decision: 'A file decision', reads: [], watches: new Map(),
       notify(collection, type) {
         const watch = state.watches.get(collection);
         if (!watch || !watch.signal || watch.signal.aborted) throw new Error('Collection is not being watched: ' + collection);
@@ -103,6 +104,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted panel adds, finds, edits and forgets 
             return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
           if (operation.localId !== 'memory-search') return { ok: false, code: 'unavailable', retryable: false };
           state.reads.push(input);
+          if (state.unavailable) { state.unavailable = false; return { ok: false, code: 'unavailable', retryable: false }; }
           if (input.cursor && (input.cursor.memoryRevision !== state.revision || input.cursor.decisionRevision !== state.decisionRevision))
             return { ok: false, code: 'plugin-error', retryable: false, pluginError: { reason: 'conflict' } };
           const facts = state.facts.filter(fact => input.id ? fact.id === input.id : fact.statement.includes(input.query ?? ''));
@@ -228,6 +230,20 @@ test.skipIf(!process.env.T3_ROOT)('emitted panel adds, finds, edits and forgets 
     await page.waitForFunction(start => window.memory.reads.length >= start + 2, readStart);
     assert.deepEqual(await page.evaluate(start => window.memory.reads.slice(start).map(read => [read.query, !!read.cursor]), readStart),
       [['Planted', true], ['Planted', false]]);
+
+    // A search that fails leaves the earlier list, and its next page still belongs to the earlier search.
+    await results.getByText('Planted fact', { exact: true }).waitFor();
+    await page.evaluate(() => { window.memory.unavailable = true; });
+    await page.getByLabel('Search project memory').fill('Elsewhere');
+    await search.click();
+    await page.getByText('Project memory is unavailable. Search again.').waitFor();
+    await results.getByRole('button', { name: 'Next results' }).click();
+    await page.waitForFunction(() => window.memory.reads.at(-1)?.cursor);
+    assert.equal(await page.evaluate(() => window.memory.reads.at(-1)?.query), 'Planted');
+    await results.getByText('Cross-thread decision').waitFor();
+    await page.getByLabel('Search project memory').fill('Planted');
+    await search.click();
+    await results.getByText('Planted fact', { exact: true }).waitFor();
     await results.getByRole('button', { name: 'Next results' }).click();
     await results.getByText('Cross-thread decision').waitFor();
 
