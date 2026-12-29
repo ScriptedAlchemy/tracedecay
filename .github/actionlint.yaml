@@ -9,3 +9,13 @@ paths:
   .github/workflows/cancel-group.yml:
     ignore:
       - 'constant expression "false" in condition'
+  # actionlint 1.7.12 does not know the job concurrency `queue` key yet.
+  .github/workflows/npm-release.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/t3-companion-release.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/release.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'

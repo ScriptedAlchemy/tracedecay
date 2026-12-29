@@ -551,8 +551,12 @@ before any other target can publish. Once npm shows that package, a fresh workfl
 run resumes from its attested remotes run and attempt. While npm still hides an
 accepted package, wait for it to appear or re-run the original failed job.
 The publisher refuses conflicting bytes or a superseded version and checks the
-dist-tag after npm shows the uploads. If the original run's artifacts expired,
-ship the next version.
+dist-tag after npm shows the uploads. Publications of one package family wait for
+each other, and each waiting job reads the registry again when its turn comes. If
+a publish job is cancelled or times out after npm accepted a package but before
+npm shows it, the next version's job cannot see that package, so the tag can still
+move back; the check after upload reports this only for a job that is still
+running. If the original run's artifacts expired, ship the next version.
 
 ## Install a published release in T3
 
