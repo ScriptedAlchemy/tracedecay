@@ -153,6 +153,9 @@ const reviewTask = defineFeatureTask({
     if (!queryProjectWorker) return unavailablePlan;
     let active = false;
     return yield* Effect.gen(function* () {
+      if (activeAttempts.has(key)) return unavailablePlan;
+      activeAttempts.add(key);
+      active = true;
       const storage = yield* FeatureProjectStorage;
       const writer = yield* FeatureProjectStorageWriter;
       const recordKey = receiptKey(binding);
@@ -225,9 +228,7 @@ const reviewTask = defineFeatureTask({
         const current = yield* read();
         if (current.receipt?.attempt === key || unconfirmedAttempt(current.receipt) !== state.confirmUncertainAttempt ||
             (yield* Clock.currentTimeMillis) >= expiresAt) return false;
-        if (!active && activeAttempts.has(key)) return false;
-        activeAttempts.add(key);
-        active = true;
+        if (current.receipt?.checkpoint && activeAttempts.has(current.receipt.attempt)) return false;
         const dispatched = { attempt: key, outcome: 'dispatched' } as const;
         const result = yield* save('dispatched', current.revision,
           current.receipt ? withoutAnswer(current.receipt, dispatched) : dispatched);
