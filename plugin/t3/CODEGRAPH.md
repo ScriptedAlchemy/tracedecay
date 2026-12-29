@@ -36,7 +36,9 @@ that looks like a definition can no longer displace a parsed exact match.
 The reader reuses unchanged name lists across queries, then verifies the
 selected graph against the checkout before serving any symbol or relation.
 After a focused query, `status` describes that graph and reports the number of
-files with cached name hints separately. The two counts overlap.
+files with cached name hints separately. The two counts overlap. If a focus
+file was deleted, `status` refreshes the sample without it and reports
+`unindexed` if no source files remain in the sample.
 
 ### The word index
 
@@ -112,7 +114,8 @@ Coverage says how many files were left out, how many of those were generated or
 vendored, and that a match may be among them.
 
 A deadline does not throw this work away. The parsed names stay for 15 minutes,
-also when the standalone server closes the reader.
+including when the standalone server closes the reader or another question
+about the same checkout does not use them.
 
 ### Which files a question about uses reads
 
