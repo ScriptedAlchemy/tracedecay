@@ -329,9 +329,45 @@ test("ordinary imports reject missing predecessors and retries never skip a page
   await assert.rejects(replay(final), { reason: "stale" });
   assert.equal((await replay(second)).inserted, second.archive.entries.length);
   assert.equal((await replay(first)).unchanged, first.archive.entries.length);
+  await assert.rejects(replay(final), { reason: "stale" });
+  assert.equal((await replay(second)).unchanged, second.archive.entries.length);
   assert.equal((await replay(final)).inserted, final.archive.entries.length);
   assert.equal((await replay(final)).unchanged, final.archive.entries.length);
   assert.deepEqual(await execute({ operation: "export" }, replica), first);
+});
+
+test("a grown history imports again when its first page is unchanged", async (t) => {
+  const { execute, root } = await fixture(t);
+  const replica = { file: join(root, "replica.sqlite") };
+  const replay = (archive: Archive) => execute({ operation: "import", archive }, replica);
+  const messages = ["user", "assistant"].map((role) => ({
+    id: role,
+    role,
+    text: '"'.repeat(15_000),
+  }));
+  let consent = await execute({ operation: "capture-grant" });
+  const append = async (runId: string) => {
+    const { cursor } = await execute(capture(consent, { runId, messages }));
+    consent = { ...consent, cursor };
+  };
+  for (const runId of ["first", "second", "third"]) await append(runId);
+  const first = await execute({ operation: "export" });
+  assert.ok(first.nextAfter);
+  const second = await execute({ operation: "export", after: first.nextAfter });
+  assert.equal(second.nextAfter, null);
+  assert.equal((await replay(first.archive)).inserted, first.archive.entries.length);
+  assert.equal((await replay(second.archive)).inserted, second.archive.entries.length);
+
+  await append("fourth");
+  const head = await execute({ operation: "export" });
+  assert.ok(head.nextAfter);
+  assert.deepEqual(head.archive, first.archive);
+  const tail = await execute({ operation: "export", after: head.nextAfter });
+  assert.equal(tail.nextAfter, null);
+  assert.equal((await replay(head.archive)).unchanged, head.archive.entries.length);
+  assert.deepEqual(await replay(tail.archive), { inserted: 1, tombstoned: 0, unchanged: 1, suppressed: 0 });
+  assert.deepEqual(await execute({ operation: "export" }, replica), head);
+  assert.deepEqual(await execute({ operation: "export", after: head.nextAfter }, replica), tail);
 });
 
 test("an interrupted erased-scope rebuild blocks unseen live rows between pages and verifies the exact tail", async (t) => {
