@@ -533,6 +533,19 @@ test('one native walk serves impact and every graph selection with verified call
     ['inner', ['outer'], ['calls_outer']],
     ['outer', ['calls_outer'], ['calls_outer']],
   ]);
+  assert.deepEqual(combined.files.map(file => file.path), [path]);
+  assert.equal(combined.symbols.length, 3);
+  assert.deepEqual(combined.relations.map(row => [byId.get(row.source), byId.get(row.target)]), [
+    ['outer', 'inner'], ['calls_outer', 'outer'],
+  ]);
+  const capped = await engine.selectProjectCodeV1('callees', 1, 1, path, 'outer');
+  assert.equal(capped.truncated, true);
+  assert.deepEqual(capped.nodes.map(id => byId.get(id)), ['outer']);
+  assert.deepEqual(capped.relations, []);
+  const reopened = await engine.selectProjectCodeV1('callees', 2, 1, path, 'outer');
+  assert.deepEqual(reopened.nodes.map(id => byId.get(id)), ['outer', 'inner']);
+  assert.equal(reopened.truncated, false);
+  assert.equal(reopened.relations.length, 1);
   const missing = await select('path', 'inner', { to: { name: 'absent' } });
   assert.deepEqual([missing.state, missing.pathSearch.unresolvedEndpoint, missing.names], ['not-found', 'to', []]);
 

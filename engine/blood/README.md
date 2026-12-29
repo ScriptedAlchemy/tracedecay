@@ -218,6 +218,22 @@ lends no confirmed roots to route selection.
   traversal view. Ambiguous or missing endpoints stop the search. A withheld
   candidate or incomplete route makes the result unavailable. The synchronous
   Rust provider supplies symbol evidence, graph rows and Node result values.
+- [Result admission](render.blood) keeps membership in a Blood vector for
+  the life of one query. Sorted ranges distinguish file and declaration
+  citations, nodes, relations, direct callers, member sources and sites.
+  New edges require both endpoints. A visible source can still be returned
+  if the target does not fit. Starting a group clears only its caller range.
+  The bounded model compares all three-edge streams from five example edges
+  at limits one through three with independent sets. It checks emission flags,
+  hidden targets and duplicates. It assumes consistent edge identities and
+  serial access to the borrowed buffer.
+- [Reference selection](reference_budget.blood) emits member sites first,
+  sorts borrowed record handles by source order and budgets related and
+  supplemental evidence independently. Equal keys keep their extraction
+  order. Rust streams typed records, compares canonical keys, checks source
+  spans and writes the Node response. The ordering test covers refusal and
+  mixed evidence. It cannot establish pointer lifetimes, comparator laws
+  or correct extraction for arbitrary languages.
 - [Declaration selection](declarations.blood) sorts anchored declarations by
   path rank, line, byte offset and ordinal once when sealing. Blood retains
   16 bytes per declaration, charged to the generation. Queries filter files,

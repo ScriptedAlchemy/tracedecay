@@ -4,7 +4,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use napi::Result;
 
-use super::{LineRange, PathSearch, Query, Render, Selector};
+use super::{GenerationIndex, LineRange, PathSearch, Query, Render, Selection, Selector};
+use crate::Control;
+use crate::capture::Roster;
 use crate::{blood, native_error};
 
 #[repr(C)]
@@ -54,7 +56,13 @@ struct Availability {
 
 unsafe extern "C" {
     fn td_valid_query(shape: &QueryShape, ranges: *const LineRange, count: usize) -> bool;
-    fn td_select(operation: u32, files: &Availability, context: usize, callback: usize) -> u32;
+    fn td_select(
+        operation: u32,
+        limit: usize,
+        files: &Availability,
+        context: usize,
+        callback: usize,
+    ) -> u32;
 }
 
 impl Query {
@@ -79,34 +87,47 @@ impl Query {
     }
 }
 
-struct Provider<'r, 'a> {
-    render: &'r mut Render<'a>,
+struct Provider<'a> {
+    index: &'a GenerationIndex,
+    prepared: &'a Roster,
+    query: &'a Query,
+    control: &'a Control,
+    result: Selection,
     error: Option<napi::Error>,
 }
 
-impl Render<'_> {
-    pub(super) fn execute(&mut self) -> Result<()> {
-        let query = self.query;
+impl GenerationIndex {
+    pub(crate) fn select(
+        &self,
+        prepared: &Roster,
+        query: &Query,
+        control: &Control,
+    ) -> Result<Selection> {
         let admitted = |selector: &Selector| {
             selector
                 .path
                 .as_ref()
-                .is_none_or(|path| self.index.admitted(path))
+                .is_none_or(|path| self.admitted(path))
         };
         let files = Availability {
-            indexed: self.index.indexed_count() != 0,
+            indexed: self.indexed_count() != 0,
             source: admitted(&query.selector),
             target: query.to.as_ref().is_none_or(admitted),
-            limited: self.index.tests.limited(),
+            limited: self.tests.limited(),
         };
         let mut provider = Provider {
-            render: self,
+            index: self,
+            prepared,
+            query,
+            control,
+            result: Selection::empty(self.summary.clone(), query.operation),
             error: None,
         };
         // SAFETY: the stack context is exclusively lent to synchronous, serial callbacks.
         let status = blood::checked(unsafe {
             td_select(
                 query.operation as u32,
+                query.limit,
                 &files,
                 std::ptr::from_mut(&mut provider) as usize,
                 run as *const () as usize,
@@ -115,7 +136,7 @@ impl Render<'_> {
         if let Some(error) = provider.error {
             return Err(error);
         }
-        self.result.state = match status {
+        provider.result.state = match status {
             1 => "unavailable",
             2 => "not-required",
             3 => "not-found",
@@ -124,9 +145,11 @@ impl Render<'_> {
             _ => return Err(native_error("invalid Blood query outcome")),
         }
         .to_owned();
-        Ok(())
+        Ok(provider.result)
     }
+}
 
+impl Render<'_, '_> {
     fn provide(
         &mut self,
         action: u32,
@@ -176,14 +199,26 @@ unsafe extern "C" fn run(
     second: usize,
     reply: *mut [usize; 2],
     len: usize,
+    words: *mut u64,
+    count: usize,
 ) -> u32 {
-    if len != 2 || reply.is_null() {
+    if len != 2 || reply.is_null() || words.is_null() || count == 0 {
         return 0;
     }
     // SAFETY: td_select lends the exclusive provider and two initialized reply words.
-    let (provider, reply) = unsafe { (&mut *(context as *mut Provider<'_, '_>), &mut *reply) };
+    let (provider, reply) = unsafe { (&mut *(context as *mut Provider<'_>), &mut *reply) };
     match catch_unwind(AssertUnwindSafe(|| {
-        provider.render.provide(action, first, second, reply)
+        // SAFETY: the query lends its initialized storage only for this callback.
+        let mut render = Render {
+            index: provider.index,
+            prepared: provider.prepared,
+            query: provider.query,
+            control: provider.control,
+            limit: provider.query.limit,
+            result: &mut provider.result,
+            storage: unsafe { std::slice::from_raw_parts_mut(words, count) },
+        };
+        render.provide(action, first, second, reply)
     }))
     .unwrap_or_else(|_| Err(native_error("query provider panicked")))
     {

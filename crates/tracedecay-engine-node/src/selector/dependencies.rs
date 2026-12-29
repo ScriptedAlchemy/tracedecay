@@ -32,7 +32,7 @@ unsafe extern "C" {
     ) -> usize;
 }
 
-impl<'a> Render<'a> {
+impl<'a> Render<'a, '_> {
     pub(super) fn add_imports(&mut self, graph: &mut Graph<'a>, modules: bool) -> Result<()> {
         let index = self.index;
         let imports = index.sealed.imports();

@@ -85,7 +85,7 @@ priv const REFERENCES: u32 = 7
 priv const UNRESOLVED: u32 = 8
 
 extern service QueryProvider {
-    @indirect priv fn run(callback: u64, context: u64, action: u32, first: u64, second: u64, mut reply: [u64]) -> u32;
+    @indirect priv fn run(callback: u64, context: u64, action: u32, first: u64, second: u64, mut reply: [u64], mut storage: [u64]) -> u32;
 }
 
 priv fn endpoint(status: u32, total: u64, id: u64) -> Endpoint fails { QueryError } {
@@ -151,12 +151,14 @@ pub struct Availability {
 }
 
 @export("td_select")
-pub fn select(code: u32, files: Availability, context: u64, callback: u64) -> u32 {
+pub fn select(code: u32, limit: u64, files: Availability, context: u64, callback: u64) -> u32 {
     let .Some(op) = operation(code) else { return 0 }
+    if limit == 0 || limit > 200 { return 0 }
+    let storage = result_storage(limit, op == .Callers || op == .References)
     provide { std.Unsafe } {
         provide { QueryProvider } {
             let answer = execute_query(op, files.indexed && files.source && files.target, files.limited, { step, first, second, mut reply =>
-                QueryProvider.run(callback, context, step, first, second, mut reply)
+                QueryProvider.run(callback, context, step, first, second, mut reply, mut storage)
             }) catch {
                 QueryError.Provider => return 0,
                 QueryError.InvalidReply => return 0,

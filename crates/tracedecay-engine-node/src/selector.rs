@@ -29,14 +29,22 @@ use crate::{
 };
 
 const VISIT_LIMIT: usize = 2000;
-const MEMBER_CALL_LIMIT: usize = 200;
 
 unsafe extern "C" {
-    fn td_reference_budget(limit: u64, decisions: *mut u64, len: usize) -> u32;
+    fn td_render(
+        words: *mut u64,
+        len: usize,
+        action: u32,
+        id: u64,
+        source: u64,
+        target: u64,
+        visible: u32,
+    ) -> u32;
 }
 
 mod dependencies;
 mod dispatch;
+mod references;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -534,28 +542,6 @@ impl GenerationIndex {
             .position(|row| row.logical_path == path)
     }
 
-    pub(crate) fn select(
-        &self,
-        prepared: &Roster,
-        query: &Query,
-        control: &Control,
-    ) -> Result<Selection> {
-        let mut render = Render {
-            index: self,
-            prepared,
-            query,
-            control,
-            limit: query.limit,
-            result: Selection::empty(self.summary.clone(), query.operation),
-            rows: HashSet::new(),
-            ids: HashSet::new(),
-            edges: HashSet::new(),
-            paths: HashSet::new(),
-        };
-        render.execute()?;
-        Ok(render.result)
-    }
-
     // Accounting needs only ordinals inside the frontier. The public query
     // also returns boundary declarations, independently of the display limit.
     pub(crate) fn reached_walk(
@@ -668,23 +654,61 @@ impl GenerationIndex {
     }
 }
 
-struct Render<'a> {
+#[repr(u32)]
+#[derive(Clone, Copy)]
+enum Admission {
+    File = 1,
+    Declaration,
+    Node,
+    Relation,
+    BeginGroup,
+    Caller,
+    MemberSite,
+}
+
+struct Render<'a, 'r> {
     index: &'a GenerationIndex,
     prepared: &'a Roster,
     query: &'a Query,
     control: &'a Control,
     limit: usize,
-    result: Selection,
-    rows: HashSet<usize>,
-    ids: HashSet<Node>,
-    // Admitted graph edges, so overlapping routes share one relation.
-    edges: HashSet<usize>,
-    paths: HashSet<usize>,
+    result: &'r mut Selection,
+    storage: &'r mut [u64],
 }
 
-impl<'a> Render<'a> {
+impl<'a> Render<'a, '_> {
+    fn decide(
+        &mut self,
+        action: Admission,
+        id: u64,
+        source: u64,
+        target: u64,
+        visible: u32,
+    ) -> Result<u32> {
+        // SAFETY: the active query lent this exclusive slice. Blood retains no pointer.
+        blood::checked(unsafe {
+            td_render(
+                self.storage.as_mut_ptr(),
+                self.storage.len(),
+                action as u32,
+                id,
+                source,
+                target,
+                visible,
+            )
+        })
+    }
+
+    fn first(&mut self, action: Admission, id: u64) -> Result<bool> {
+        match self.decide(action, id, 0, 0, 0)? {
+            1 => Ok(false),
+            2 => Ok(true),
+            _ => Err(native_error("invalid Blood result membership")),
+        }
+    }
+
     fn add_file(&mut self, file: usize) -> Result<()> {
-        if self.paths.insert(file) {
+        if self.first(Admission::File, file as u64)? {
             self.result
                 .files
                 .push(facts::file(&self.index.sealed.snapshot().files[file])?);
@@ -706,33 +730,45 @@ impl<'a> Render<'a> {
             .index
             .selectable(id)
             .ok_or_else(|| native_error("missing symbol anchor"))?;
-        if self.rows.insert(id) {
+        if self.first(Admission::Declaration, id as u64)? {
             let symbol = self.symbol(id, anchor);
             self.result.symbols.push(symbol);
         }
         self.add_file(anchor.file())
     }
 
-    fn add(&mut self, node: Node) -> Result<bool> {
-        if self.ids.contains(&node) {
-            return Ok(true);
+    fn visible(&self, node: Node) -> u32 {
+        match node {
+            Node::Symbol(id) => {
+                u32::from(self.index.selectable(id).is_some_and(Anchor::renderable))
+            }
+            Node::File(_) => 1,
         }
-        let renderable = match node {
-            Node::Symbol(id) => self.index.selectable(id).is_some_and(Anchor::renderable),
-            Node::File(_) => true,
-        };
-        if self.ids.len() >= self.limit || !renderable {
-            self.result.truncated = true;
-            return Ok(false);
-        }
+    }
+
+    fn emit(&mut self, node: Node) -> Result<()> {
         match node {
             Node::Symbol(id) => self.cite(id)?,
             Node::File(file) => self.add_file(file)?,
         }
-        self.ids.insert(node);
         let id = self.identifier(node);
         self.result.nodes.push(id);
-        Ok(true)
+        Ok(())
+    }
+
+    fn add(&mut self, node: Node) -> Result<bool> {
+        match self.decide(Admission::Node, node.key(), 0, 0, self.visible(node))? {
+            1 => Ok(true),
+            2 => {
+                self.emit(node)?;
+                Ok(true)
+            }
+            3 => {
+                self.result.truncated = true;
+                Ok(false)
+            }
+            _ => Err(native_error("invalid Blood node admission")),
+        }
     }
 
     fn symbol(&self, index: usize, anchor: &Anchor) -> Symbol {
@@ -747,16 +783,29 @@ impl<'a> Render<'a> {
 
     // Admit an edge together with both endpoints, so evidence is never orphaned.
     fn connect(&mut self, graph: &Graph<'_>, id: usize) -> Result<bool> {
-        if self.edges.contains(&id) {
-            return Ok(true);
-        }
-        if self.result.relations.len() >= self.limit {
-            self.result.truncated = true;
-            return Ok(false);
-        }
         let edge = graph.edge(id);
-        if !self.add(edge.source)? || !self.add(edge.target)? {
-            return Ok(false);
+        let visible = self.visible(edge.source) | (self.visible(edge.target) << 1);
+        let outcome = self.decide(
+            Admission::Relation,
+            id as u64,
+            edge.source.key(),
+            edge.target.key(),
+            visible,
+        )?;
+        if outcome & 4 != 0 {
+            self.emit(edge.source)?;
+        }
+        if outcome & 8 != 0 {
+            self.emit(edge.target)?;
+        }
+        match outcome & 3 {
+            1 => return Ok(true),
+            2 => (),
+            3 => {
+                self.result.truncated = true;
+                return Ok(false);
+            }
+            _ => return Err(native_error("invalid Blood edge admission")),
         }
         let structural = |kind: &str, authority: &str, start: u64, name: Option<&str>| Relation {
             source: self.identifier(edge.source),
@@ -785,7 +834,6 @@ impl<'a> Render<'a> {
             Evidence::Membership => structural("contains", "file_membership", 0, None),
         };
         self.result.relations.push(relation);
-        self.edges.insert(id);
         Ok(true)
     }
 
@@ -912,14 +960,16 @@ impl<'a> Render<'a> {
             tests: Vec::new(),
         };
         if direct {
-            let mut callers = HashSet::new();
+            if self.decide(Admission::BeginGroup, 0, 0, 0, 0)? != 1 {
+                return Err(native_error("invalid Blood caller group"));
+            }
             for edge in rows.at(seed) {
                 let Edge {
                     source, evidence, ..
                 } = graph.edge(edge);
                 if matches!(evidence, Evidence::Relation(_))
                     && self.connect(graph, edge)?
-                    && callers.insert(source)
+                    && self.first(Admission::Caller, source.key())?
                 {
                     group.callers.push(self.identifier(source));
                 }
@@ -1019,18 +1069,12 @@ impl<'a> Render<'a> {
         Ok(true)
     }
 
-    fn member_calls(
-        &mut self,
-        id: usize,
-        members: bool,
-    ) -> Result<(HashSet<usize>, HashSet<usize>)> {
+    fn member_calls(&mut self, id: usize, members: bool) -> Result<()> {
         let (index, control) = (self.index, self.control);
         let symbols = &index.sealed.symbols().symbols;
         let selected = &symbols[id];
-        let mut sources = HashSet::new();
-        let mut sites = HashSet::new();
         if selected.kind != "method" || !members {
-            return Ok((sources, sites));
+            return Ok(());
         }
         let mut calls = MemberCalls {
             sources: Vec::new(),
@@ -1049,7 +1093,7 @@ impl<'a> Render<'a> {
         }
         let Some((exact, suffix)) = &self.query.member else {
             self.result.member_calls = Some(calls);
-            return Ok((sources, sites));
+            return Ok(());
         };
         for (ordinal, row) in index.unbound(control).enumerate() {
             let (row, source) = row?;
@@ -1063,80 +1107,27 @@ impl<'a> Render<'a> {
                 && let Some(anchor) = index.selectable(source)
                 && anchor.has_site(row.evidence_span)
             {
-                if sites.len() == MEMBER_CALL_LIMIT {
-                    calls.truncated = true;
-                    break;
-                }
-                sites.insert(ordinal);
-                if !self.ids.contains(&Node::Symbol(source)) && sources.insert(source) {
-                    calls.sources.push(self.symbol(source, anchor));
-                    self.add_file(anchor.file())?;
+                match self.decide(
+                    Admission::MemberSite,
+                    ordinal as u64,
+                    Node::Symbol(source).key(),
+                    0,
+                    0,
+                )? {
+                    1 => (),
+                    2 => {
+                        calls.sources.push(self.symbol(source, anchor));
+                        self.add_file(anchor.file())?;
+                    }
+                    3 => {
+                        calls.truncated = true;
+                        break;
+                    }
+                    _ => return Err(native_error("invalid Blood member evidence")),
                 }
             }
         }
         self.result.member_calls = Some(calls);
-        Ok((sources, sites))
-    }
-
-    fn references(&mut self, id: usize, members: bool) -> Result<()> {
-        let (sources, sites) = self.member_calls(id, members)?;
-        let (index, control) = (self.index, self.control);
-        // Sealed rows follow digests, which differ between projects. Readers of the
-        // same files have to cut the same rows, so take them in source order.
-        let mut rows = Vec::new();
-        for (ordinal, row) in index.unbound(control).enumerate() {
-            let (row, source) = row?;
-            if sites.contains(&ordinal) {
-                self.result.unresolved.push(facts::reference(row));
-                continue;
-            }
-            let Some(source) = source else {
-                continue;
-            };
-            let related = self.ids.contains(&Node::Symbol(source));
-            if (related || sources.contains(&source))
-                && row.reference_name.encode_utf16().count() <= 512
-                && index
-                    .selectable(source)
-                    .is_some_and(|anchor| anchor.has_site(row.evidence_span))
-            {
-                rows.push((
-                    index.place(Node::Symbol(source)),
-                    row.evidence_span,
-                    row.reference_name.as_str(),
-                    source,
-                    related,
-                    row,
-                ));
-            }
-        }
-        rows.sort_by(|a, b| (&a.0, a.1, a.2, a.3).cmp(&(&b.0, b.1, b.2, b.3)));
-        let mut decisions = rows
-            .iter()
-            .map(|(_, _, _, source, related, _)| ((*source as u64) << 1) | u64::from(*related))
-            .collect::<Vec<_>>();
-        // SAFETY: the packed decisions are exclusively lent and rewritten in place.
-        let status = blood::checked(unsafe {
-            td_reference_budget(self.limit as u64, decisions.as_mut_ptr(), decisions.len())
-        })?;
-        if status != 1 {
-            return Err(native_error("invalid Blood reference budget outcome"));
-        }
-        for ((_, _, _, _, _, row), decision) in rows.into_iter().zip(decisions) {
-            match decision {
-                1 => self.result.unresolved.push(facts::reference(row)),
-                2 => self.result.unresolved_truncated = true,
-                3 => {
-                    if let Some(calls) = &mut self.result.member_calls {
-                        calls
-                            .incomplete_sources
-                            .push(row.from_occurrence.to_string());
-                    }
-                }
-                4 => {}
-                _ => return Err(native_error("invalid Blood reference budget decision")),
-            }
-        }
         Ok(())
     }
 }
