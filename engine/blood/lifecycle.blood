@@ -1,25 +1,52 @@
 namespace engine
 
-// Only admission, signalling and retirement need the short host lock.
-// The worker keeps its engine grant until retirement, even after close.
-@repr(C)
-pub struct Lifecycle {
+// Blood owns the lifecycle and its engine allocation. Node-API serializes
+// transitions on the JS thread; workers only borrow the engine and cell.
+priv const LIFECYCLE_OPEN: u64 = 0
+priv const LIFECYCLE_CLOSED: u64 = 1
+priv const LIFECYCLE_FINALIZED: u64 = 2
+
+priv const SIGNAL_CANCEL: u32 = 0
+priv const SIGNAL_CLOSE: u32 = 1
+priv const SIGNAL_FINALIZE: u32 = 2
+
+@repr(C) @derive(Copy)
+priv struct Lifecycle {
     priv current: u64
     priv closed: u64
     priv engine: u64
 }
 
+priv fn valid_lifecycle(slot: Lifecycle) -> bool {
+    slot.closed <= LIFECYCLE_FINALIZED &&
+        (slot.closed != LIFECYCLE_OPEN || slot.engine != 0)
+}
+
 // The provider suffix is initialized by the bridge before exposing the handle.
 @export("td_open_engine")
-pub fn open_engine(mut slot: Lifecycle, bytes: u64) -> u64 {
-    if slot.engine != 0 || slot.closed != 0 || slot.current != 0 || bytes == 0 { return 0 }
+pub fn open_engine(bytes: u64, mut grant: [u64]) -> u32 {
+    if grant.len() != 2 || bytes == 0 { return 0 }
     let header = std.mem.size_of<Engine>()
     if bytes > std.i64.MAX.to_u64() - header { return 0 }
-    provide { IndexMemory } {
-        slot.engine = IndexMemory.zeroed(1, header + bytes)
+    provide { std.Unsafe } {
+        provide { IndexMemory, Bridge } {
+            let lifecycle = IndexMemory.zeroed(1, std.mem.size_of<Lifecycle>())
+            if lifecycle == 0 { return 0 }
+            let engine = IndexMemory.zeroed(1, header + bytes)
+            if engine == 0 {
+                Bridge.free(lifecycle)
+                return 0
+            }
+            std.ffi.MutPtr.from_raw<Lifecycle>(lifecycle).write(Lifecycle {
+                current: 0,
+                closed: LIFECYCLE_OPEN,
+                engine,
+            })
+            grant[0] = lifecycle
+            grant[1] = provider_address(engine)
+            1
+        }
     }
-    if slot.engine == 0 { return 0 }
-    provider_address(slot.engine)
 }
 
 // Detach before invoking destructors. Repeated close and retirement cannot
@@ -36,6 +63,20 @@ ensures { address => address == 0 || (slot.engine == 0 && slot.current == 0 && s
 priv fn reap(mut slot: Lifecycle, destroy: u64, drop_providers: u64) needs { std.Unsafe, Bridge } {
     let address = detach_closed(mut slot)
     if address != 0 { release_engine(address, destroy, drop_providers) }
+}
+
+priv fn release_lifecycle(slot: Lifecycle) -> bool {
+    slot.closed == LIFECYCLE_FINALIZED && slot.current == 0
+}
+
+priv fn settle_lifecycle(mut slot: Lifecycle, handle: u64, destroy: u64,
+                         drop_providers: u64) needs { std.Unsafe, Bridge } {
+    reap(mut slot, destroy, drop_providers)
+    if release_lifecycle(slot) {
+        Bridge.free(handle)
+    } else {
+        std.ffi.MutPtr.from_raw<Lifecycle>(handle).write(slot)
+    }
 }
 
 @derive(Copy, Eq)
@@ -62,33 +103,54 @@ priv fn admit_job(mut slot: Lifecycle, sample: bool, allocate: () -> u64) -> u32
 }
 
 @export("td_admit_job")
-pub fn start_job(mut slot: Lifecycle, sample: bool, mut grant: [u64]) -> u32 {
-    if grant.len() != 2 || (slot.engine == 0 && slot.closed == 0) { return 0 }
-    provide { CancellationMemory } {
-        let status = admit_job(mut slot, sample, { => CancellationMemory.zeroed(1, 1) })
-        if status == 1 {
-            grant[0] = slot.engine
-            grant[1] = slot.current
+pub fn start_job(handle: u64, sample: bool, mut grant: [u64]) -> u32 {
+    if handle == 0 || grant.len() != 2 { return 0 }
+    provide { std.Unsafe } {
+        provide { CancellationMemory } {
+            let slot = std.ffi.Ptr.from_raw<Lifecycle>(handle).read()
+            if !valid_lifecycle(slot) { return 0 }
+            let status = admit_job(mut slot, sample, { => CancellationMemory.zeroed(1, 1) })
+            if status == 1 {
+                grant[0] = slot.engine
+                grant[1] = slot.current
+            }
+            std.ffi.MutPtr.from_raw<Lifecycle>(handle).write(slot)
+            status
         }
-        status
     }
 }
 
-priv fn signal_job(mut slot: Lifecycle, closing: bool, stop: (u64) -> u32) -> u32 {
-    if closing { slot.closed = 1 }
+priv fn signal_job(mut slot: Lifecycle, action: u32, stop: (u64) -> u32) -> u32 {
+    if action == SIGNAL_FINALIZE {
+        // Finalization closes ownership without cancelling an active worker;
+        // retirement reaps that worker after it finishes.
+        slot.closed = LIFECYCLE_FINALIZED
+        return 2
+    }
+    if action != SIGNAL_CANCEL && action != SIGNAL_CLOSE { return 0 }
+    if action == SIGNAL_CLOSE && slot.closed == LIFECYCLE_OPEN {
+        slot.closed = LIFECYCLE_CLOSED
+    }
     if slot.current == 0 { return 2 }
     stop(slot.current)
 }
 
 @export("td_signal_job")
-pub fn interrupt_job(mut slot: Lifecycle, closing: bool, load: u64, cas: u64, destroy: u64, drop_providers: u64) -> u32 {
+pub fn interrupt_job(handle: u64, action: u32, load: u64, cas: u64, destroy: u64, drop_providers: u64) -> u32 {
+    if handle == 0 || destroy == 0 || drop_providers == 0 ||
+       (action != SIGNAL_CANCEL && action != SIGNAL_CLOSE &&
+        action != SIGNAL_FINALIZE) { return 0 }
     provide { std.Unsafe } {
         provide { ControlAtomics, Bridge } {
-            let result = signal_job(mut slot, closing, { address =>
+            let slot = std.ffi.Ptr.from_raw<Lifecycle>(handle).read()
+            if !valid_lifecycle(slot) { return 0 }
+            if action != SIGNAL_FINALIZE && slot.current != 0 &&
+               (load == 0 || cas == 0) { return 0 }
+            let result = signal_job(mut slot, action, { address =>
                 cancel_with({ => ControlAtomics.load(load, address) },
                             { expected, desired => ControlAtomics.cas(cas, address, expected, desired) })
             })
-            reap(mut slot, destroy, drop_providers)
+            settle_lifecycle(mut slot, handle, destroy, drop_providers)
             result
         }
     }
@@ -101,11 +163,14 @@ priv fn retire_job(mut slot: Lifecycle, release: (u64) -> ()) {
 }
 
 @export("td_retire_job")
-pub fn finish_job(mut slot: Lifecycle, destroy: u64, drop_providers: u64) {
+pub fn finish_job(handle: u64, destroy: u64, drop_providers: u64) {
+    if handle == 0 || destroy == 0 || drop_providers == 0 { return }
     provide { std.Unsafe } {
         provide { CancellationMemory, Bridge } {
+            let slot = std.ffi.Ptr.from_raw<Lifecycle>(handle).read()
+            if !valid_lifecycle(slot) { return }
             retire_job(mut slot, { address => CancellationMemory.release(address) })
-            reap(mut slot, destroy, drop_providers)
+            settle_lifecycle(mut slot, handle, destroy, drop_providers)
         }
     }
 }

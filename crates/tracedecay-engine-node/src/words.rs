@@ -13,14 +13,15 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use napi::bindgen_prelude::{AsyncTask, Uint8Array, Uint32Array};
-use napi::{Env, Result, Task};
+use napi::Result;
+use napi::bindgen_prelude::{Uint8Array, Uint32Array};
 use napi_derive::napi;
 use regex::{Regex, RegexSet};
 
 use tracedecay_process_resources::resident_memory::release_process_allocator_memory_v1;
 
 use crate::blobs::{Blobs, CleanFiles, GitIndex};
+use crate::pending::Pending;
 mod checkouts;
 mod refresh;
 mod rows;
@@ -403,48 +404,6 @@ pub struct WordIndex {
     shared: Arc<Shared>,
 }
 
-pub struct RefreshJob {
-    shared: Arc<Shared>,
-    root: String,
-    paths: Vec<String>,
-    buffers: Vec<Buffer>,
-    git: Option<GitIndex>,
-    hosted: Option<Vec<CheckoutSource>>,
-    stop: blood::RefreshControl,
-    budget: Option<Duration>,
-}
-
-impl Task for RefreshJob {
-    type Output = WordView;
-    type JsValue = WordView;
-
-    fn compute(&mut self) -> Result<WordView> {
-        let view = self.shared.words.lock().map_err(native_error)?.refresh(
-            &self.root,
-            &self.paths,
-            &self.buffers,
-            self.git.as_ref(),
-            self.hosted.as_deref(),
-            self.stop.cell(),
-            self.budget.map(|budget| Instant::now() + budget),
-        );
-        self.stop.finish()?;
-        let view = view?;
-        if view.changed > 1000 {
-            // The checkout tasks have joined and released their source buffers.
-            let _ = release_process_allocator_memory_v1();
-        }
-        if self.stop.cell().is_cancelled()? {
-            return Err(cancelled());
-        }
-        Ok(view)
-    }
-
-    fn resolve(&mut self, _: Env, output: WordView) -> Result<WordView> {
-        Ok(output)
-    }
-}
-
 #[napi]
 impl WordIndex {
     #[napi(constructor)]
@@ -470,17 +429,31 @@ impl WordIndex {
         budget_ms: Option<u32>,
         git: Option<GitIndex>,
         hosted: Option<Vec<CheckoutSource>>,
-    ) -> Result<AsyncTask<RefreshJob>> {
+    ) -> Result<Pending<WordView, blood::RefreshControl>> {
         let stop = blood::RefreshControl::register(Arc::clone(&self.shared.running), ticket)?;
-        Ok(AsyncTask::new(RefreshJob {
-            shared: Arc::clone(&self.shared),
-            root,
-            paths,
-            buffers: buffers.unwrap_or_default(),
-            git,
-            hosted,
-            stop,
-            budget: budget_ms.map(|budget| Duration::from_millis(budget.into())),
+        let shared = Arc::clone(&self.shared);
+        let buffers = buffers.unwrap_or_default();
+        let budget = budget_ms.map(|budget| Duration::from_millis(budget.into()));
+        Ok(Pending::new(stop, move |stop| {
+            let view = shared.words.lock().map_err(native_error)?.refresh(
+                &root,
+                &paths,
+                &buffers,
+                git.as_ref(),
+                hosted.as_deref(),
+                stop.cell(),
+                budget.map(|duration| Instant::now() + duration),
+            );
+            stop.finish()?;
+            let view = view?;
+            if view.changed > 1000 {
+                // The checkout tasks have joined and released their source buffers.
+                let _ = release_process_allocator_memory_v1();
+            }
+            if stop.cell().is_cancelled()? {
+                return Err(cancelled());
+            }
+            Ok(view)
         }))
     }
 

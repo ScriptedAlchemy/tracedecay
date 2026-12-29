@@ -1,10 +1,13 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
-# Node-API entry points that call Blood without Rust. The Rust addon links
-# this library and registers its functions on the same exports object.
+# Node-API queue for engine providers and direct Blood ranking.
 cc_library(
     name = "host",
-    srcs = ["ranking.c"],
+    srcs = [
+        "node_api.c",
+        "node_api_internal.h",
+        "ranking.c",
+    ],
     copts = select({
         "@platforms//os:windows": ["/std:c11"],
         "//conditions:default": [

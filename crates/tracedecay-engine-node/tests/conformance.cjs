@@ -256,6 +256,33 @@ test('a rejected request releases admission before another job or close', async 
   assert.equal(engine.cancel(), false);
 });
 
+test('keeping only the promise lets an admitted engine job finish', () => {
+  const report = execFileSync(process.execPath, ['--expose-gc', '-e', `
+    const { CodeEngine } = require(process.argv[1]);
+    const files = Array.from({ length: 32 }, (_, i) => ({
+      path: 'source' + i + '.ts', source: 'export const value' + i + ' = 1;',
+    }));
+    const pending = new CodeEngine('fixture.owner', 'checkout').index(files);
+    global.gc();
+    pending.then(result => process.stdout.write(JSON.stringify(result.generation)));
+  `, resolve(addon)], { encoding: 'utf8' });
+  assert.ok(JSON.parse(report));
+});
+
+test('close during source capture cancels the admitted job and prevents reuse', async () => {
+  const engine = new CodeEngine('fixture.capture', 'checkout');
+  await engine.index([{ path: 'a.ts', source: 'export const a = 1;' }]);
+  const pending = engine.index([{
+    path: 'b.ts',
+    get source() {
+      engine.close();
+      return 'export const b = 2;';
+    },
+  }]);
+  await assert.rejects(pending, { code: 'Cancelled' });
+  assert.throws(() => engine.facts(), { code: 'Closing' });
+});
+
 test('cancelling a queued replacement preserves the saved generation and retries', async t => {
   const engine = new CodeEngine('fixture.queued-cancel', 'checkout');
   t.after(() => engine.close());

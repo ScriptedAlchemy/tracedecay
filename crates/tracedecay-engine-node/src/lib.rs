@@ -1,9 +1,9 @@
 use std::fmt::Display;
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Instant;
 
-use napi::bindgen_prelude::{Array, AsyncTask, JsObjectValue, Object};
-use napi::{Env, Error, JsString, JsValue, Result, Status, Task, sys};
+use napi::bindgen_prelude::{Array, JsObjectValue, Object};
+use napi::{Env, Error, JsString, JsValue, Result, Status, sys};
 use napi_derive::napi;
 use tracedecay_code_index::parallelism::{
     CodeIndexWorkerRuntimeV1, EnteredCodeIndexWorkerRuntimeV1, install,
@@ -26,6 +26,7 @@ mod capture;
 mod declarations;
 mod facts;
 mod generation;
+mod pending;
 mod selector;
 mod traversal;
 mod words;
@@ -37,6 +38,7 @@ use capture::{
 };
 use facts::{Facts, Syntax};
 use generation::{Generation, Impact, Indexed, Outline, build_generation, outline};
+use pending::Pending;
 use selector::{Operation, Query, Reached, Selection, Selector};
 
 static RESIDENT_MEMORY: OnceLock<Arc<ProcessResidentMemoryV1>> = OnceLock::new();
@@ -197,19 +199,19 @@ impl Job {
 }
 
 unsafe extern "C" {
-    fn rank_host_load() -> bool;
+    fn td_node_load() -> bool;
     fn rank_host_register(env: sys::napi_env, exports: sys::napi_value) -> bool;
 }
 
 // SAFETY: LazyLock serializes initialization of the shared Node-API function table.
-static RANK_HOST: LazyLock<bool> = LazyLock::new(|| unsafe { rank_host_load() });
+static NODE_API_LOADED: LazyLock<bool> = LazyLock::new(|| unsafe { td_node_load() });
 
 /// Adds `rankBatch`, which runs in C and Blood, to this addon's exports.
 #[napi(module_exports)]
 pub fn register_rank_host(exports: Object<'_>, env: Env) -> Result<()> {
     // SAFETY: both handles belong to this registration call, and the host
     // resolves its Node-API functions before it uses them.
-    if *RANK_HOST && unsafe { rank_host_register(env.raw(), exports.raw()) } {
+    if *NODE_API_LOADED && unsafe { rank_host_register(env.raw(), exports.raw()) } {
         Ok(())
     } else {
         Err(native_error("cannot register rankBatch"))
@@ -222,7 +224,7 @@ pub const CHECKOUT_SOURCE_INPUTS: u32 = 2;
 
 #[napi]
 pub struct CodeEngine {
-    lifecycle: Arc<Mutex<blood::Gate>>,
+    lifecycle: blood::EngineHandle,
 }
 
 #[napi]
@@ -243,7 +245,7 @@ impl CodeEngine {
             runtime: None,
         };
         Ok(Self {
-            lifecycle: Arc::new(Mutex::new(blood::Gate::open(providers)?)),
+            lifecycle: blood::EngineHandle::open(providers)?,
         })
     }
 
@@ -254,7 +256,7 @@ impl CodeEngine {
         &self,
         files: Array<'_>,
         head_commit: Option<JsString<'_>>,
-    ) -> Result<AsyncTask<IndexJob>> {
+    ) -> Result<Pending<Indexed>> {
         self.start_index(files, None, head_commit)
     }
 
@@ -266,7 +268,7 @@ impl CodeEngine {
         files: Array<'_>,
         retained: Array<'_>,
         head_commit: Option<JsString<'_>>,
-    ) -> Result<AsyncTask<IndexJob>> {
+    ) -> Result<Pending<Indexed>> {
         self.start_index(files, Some(retained), head_commit)
     }
 
@@ -276,21 +278,25 @@ impl CodeEngine {
         &self,
         files: Array<'_>,
         head_commit: Option<JsString<'_>>,
-    ) -> Result<AsyncTask<OutlineJob>> {
-        Ok(AsyncTask::new(OutlineJob {
-            job: self.start()?,
-            files: source_files(files, None)?,
-            commit: head_commit
-                .map(|id| CommitId::new(owned_string(id, MAX_PATH_BYTES)?).map_err(invalid_input))
-                .transpose()?,
+    ) -> Result<Pending<Outline>> {
+        let job = self.start()?;
+        let files = source_files(files, None)?;
+        let commit = head_commit
+            .map(|id| CommitId::new(owned_string(id, MAX_PATH_BYTES)?).map_err(invalid_input))
+            .transpose()?;
+        Ok(Pending::new(job, move |job| {
+            job.discover(move |scope, control| {
+                outline(scope, files, commit, resident_memory(), control)
+            })
         }))
     }
 
     #[napi(ts_args_type = "files: Array<{ path: string; source: string }>")]
-    pub fn declaration_names(&self, files: Array<'_>) -> Result<AsyncTask<DiscoveryJob>> {
-        Ok(AsyncTask::new(DiscoveryJob {
-            job: self.start()?,
-            files: source_files(files, None)?,
+    pub fn declaration_names(&self, files: Array<'_>) -> Result<Pending<Vec<DiscoveryFile>>> {
+        let job = self.start()?;
+        let files = source_files(files, None)?;
+        Ok(Pending::new(job, move |job| {
+            job.discover(move |_, control| capture::discover(files, control))
         }))
     }
 
@@ -299,30 +305,38 @@ impl CodeEngine {
         &self,
         path: JsString<'_>,
         symbol: Option<JsString<'_>>,
-    ) -> Result<AsyncTask<ImpactJob>> {
+    ) -> Result<Pending<Impact>> {
         let job = self.start()?;
         let path = owned_string(path, MAX_PATH_BYTES)?;
         validate_path(&path)?;
         let symbol = symbol
             .map(|name| owned_string(name, MAX_PATH_BYTES))
             .transpose()?;
-        Ok(AsyncTask::new(ImpactJob { job, path, symbol }))
+        Ok(Pending::new(job, move |job| {
+            job.read(move |generation, control| {
+                generation.impact(&path, symbol.as_deref(), control)
+            })
+        }))
     }
 
     #[napi]
-    pub fn facts(&self, resolve_imports: Option<bool>) -> Result<AsyncTask<FactsJob>> {
-        Ok(AsyncTask::new(FactsJob(
-            self.start()?,
-            resolve_imports.unwrap_or(false),
-        )))
+    pub fn facts(&self, resolve_imports: Option<bool>) -> Result<Pending<Facts>> {
+        let job = self.start()?;
+        let resolve_imports = resolve_imports.unwrap_or(false);
+        Ok(Pending::new(job, move |job| {
+            job.read(move |generation, control| generation.facts(control, resolve_imports))
+        }))
     }
 
     /// One indexed file's syntax tree, bounded in nodes and time.
     #[napi]
-    pub fn syntax(&self, path: JsString<'_>) -> Result<AsyncTask<SyntaxJob>> {
+    pub fn syntax(&self, path: JsString<'_>) -> Result<Pending<Syntax>> {
         let path = owned_string(path, MAX_PATH_BYTES)?;
         validate_path(&path)?;
-        Ok(AsyncTask::new(SyntaxJob(self.start()?, path)))
+        let job = self.start()?;
+        Ok(Pending::new(job, move |job| {
+            job.read(move |generation, control| generation.syntax(&path, control))
+        }))
     }
 
     #[napi(
@@ -337,11 +351,11 @@ impl CodeEngine {
         path: Option<JsString<'_>>,
         name: Option<JsString<'_>>,
         filter: Option<Object<'_>>,
-    ) -> Result<AsyncTask<SelectJob>> {
+    ) -> Result<Pending<Selection>> {
         let query = project_query(operation, limit, depth, path, name, filter)?;
-        Ok(AsyncTask::new(SelectJob {
-            job: self.start()?,
-            query,
+        let job = self.start()?;
+        Ok(Pending::new(job, move |job| {
+            job.read(move |generation, control| generation.select(&query, control))
         }))
     }
 
@@ -358,11 +372,11 @@ impl CodeEngine {
         path: Option<JsString<'_>>,
         name: Option<JsString<'_>>,
         filter: Option<Object<'_>>,
-    ) -> Result<AsyncTask<ReachedJob>> {
+    ) -> Result<Pending<Vec<Reached>>> {
         let query = project_query(operation, limit, depth, path, name, filter)?;
-        Ok(AsyncTask::new(ReachedJob {
-            job: self.start()?,
-            query,
+        let job = self.start()?;
+        Ok(Pending::new(job, move |job| {
+            job.read(move |generation, control| generation.reached(&query, control))
         }))
     }
 
@@ -384,43 +398,38 @@ impl CodeEngine {
         name: Option<JsString<'_>>,
         filter: Option<Object<'_>>,
         hosted: Option<Vec<words::CheckoutSource>>,
-    ) -> Result<AsyncTask<AccountJob>> {
+    ) -> Result<Pending<Account>> {
         let query = project_query(operation, 1, depth, path, name, filter)?;
-        Ok(AsyncTask::new(AccountJob {
-            job: self.start()?,
-            query,
-            sources: source_files(sources, None)?
-                .into_iter()
-                .filter_map(SourceFile::into_text)
-                .collect(),
-            root,
-            others,
-            hosted,
+        let job = self.start()?;
+        let sources = source_files(sources, None)?
+            .into_iter()
+            .filter_map(SourceFile::into_text)
+            .collect();
+        Ok(Pending::new(job, move |job| {
+            job.read(move |generation, control| {
+                generation.account(&query, sources, &root, &others, hosted.as_deref(), control)
+            })
         }))
     }
 
     #[napi]
     pub fn begin_sample(&self) -> Result<()> {
-        self.lifecycle.lock().map_err(native_error)?.sample(true)
+        self.lifecycle.sample(true)
     }
 
     #[napi]
     pub fn end_sample(&self) -> Result<()> {
-        self.lifecycle.lock().map_err(native_error)?.sample(false)
+        self.lifecycle.sample(false)
     }
 
     #[napi]
     pub fn cancel(&self) -> Result<bool> {
-        self.lifecycle.lock().map_err(native_error)?.signal(false)
+        self.lifecycle.signal(false)
     }
 
     #[napi]
     pub fn close(&self) -> Result<()> {
-        self.lifecycle
-            .lock()
-            .map_err(native_error)?
-            .signal(true)
-            .map(|_| ())
+        self.lifecycle.signal(true).map(|_| ())
     }
 }
 
@@ -430,175 +439,38 @@ impl CodeEngine {
         files: Array<'_>,
         retained: Option<Array<'_>>,
         head_commit: Option<JsString<'_>>,
-    ) -> Result<AsyncTask<IndexJob>> {
+    ) -> Result<Pending<Indexed>> {
         let job = self.start()?;
         let commit = head_commit
             .map(|id| CommitId::new(owned_string(id, MAX_PATH_BYTES)?).map_err(invalid_input))
             .transpose()?;
-        Ok(AsyncTask::new(IndexJob {
-            job,
-            files: source_files(files, retained)?,
-            commit,
+        let files = source_files(files, retained)?;
+        Ok(Pending::new(job, move |job| {
+            let indexed = job.execute(
+                blood::Operation::Index,
+                move |engine, previous, workers, control| {
+                    let width = u16::try_from(workers).map_err(native_error)?;
+                    let _entered = engine.enter_workers(
+                        CodeIndexWorkerSelectionV1::Exact { workers: width },
+                        workers,
+                    )?;
+                    let scope = &engine.scope;
+                    let (next, indexed) = install(|| {
+                        build_generation(scope, files, commit, previous, resident_memory(), control)
+                    })
+                    .map_err(native_error)??;
+                    Ok((indexed, Some(next)))
+                },
+            );
+            // glibc keeps the pages this job freed for later allocations. A
+            // failed build frees as much as a published one.
+            let _ = release_process_allocator_memory_v1();
+            indexed
         }))
     }
 
     fn start(&self) -> Result<Job> {
-        blood::Gate::begin(&self.lifecycle)
-    }
-}
-
-impl Drop for CodeEngine {
-    fn drop(&mut self) {
-        let _ = self
-            .lifecycle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .signal(true);
-    }
-}
-
-pub struct DiscoveryJob {
-    job: Job,
-    files: Vec<SourceFile>,
-}
-
-impl Task for DiscoveryJob {
-    type Output = Vec<DiscoveryFile>;
-    type JsValue = Vec<DiscoveryFile>;
-
-    fn compute(&mut self) -> Result<Self::Output> {
-        self.job
-            .discover(|_, control| capture::discover(std::mem::take(&mut self.files), control))
-    }
-
-    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
-        Ok(output)
-    }
-}
-
-pub struct OutlineJob {
-    job: Job,
-    files: Vec<SourceFile>,
-    commit: Option<CommitId>,
-}
-
-impl Task for OutlineJob {
-    type Output = Outline;
-    type JsValue = Outline;
-
-    fn compute(&mut self) -> Result<Self::Output> {
-        self.job.discover(|scope, control| {
-            outline(
-                scope,
-                std::mem::take(&mut self.files),
-                self.commit.take(),
-                resident_memory(),
-                control,
-            )
-        })
-    }
-
-    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
-        Ok(output)
-    }
-}
-
-pub struct IndexJob {
-    job: Job,
-    files: Vec<SourceFile>,
-    commit: Option<CommitId>,
-}
-
-impl IndexJob {
-    fn build(&mut self) -> Result<Indexed> {
-        self.job.execute(
-            blood::Operation::Index,
-            |engine, previous, workers, control| {
-                let width = u16::try_from(workers).map_err(native_error)?;
-                let _entered = engine.enter_workers(
-                    CodeIndexWorkerSelectionV1::Exact { workers: width },
-                    workers,
-                )?;
-                let files = std::mem::take(&mut self.files);
-                let commit = self.commit.take();
-                let scope = &engine.scope;
-                let (next, indexed) = install(|| {
-                    build_generation(scope, files, commit, previous, resident_memory(), control)
-                })
-                .map_err(native_error)??;
-                Ok((indexed, Some(next)))
-            },
-        )
-    }
-}
-
-impl Task for IndexJob {
-    type Output = Indexed;
-    type JsValue = Indexed;
-
-    fn compute(&mut self) -> Result<Self::Output> {
-        let indexed = self.build();
-        // glibc keeps the pages this job freed for later allocations. A failed
-        // build frees as much as a published one.
-        let _ = release_process_allocator_memory_v1();
-        indexed
-    }
-
-    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
-        Ok(output)
-    }
-}
-
-pub struct ImpactJob {
-    job: Job,
-    path: String,
-    symbol: Option<String>,
-}
-
-impl Task for ImpactJob {
-    type Output = Impact;
-    type JsValue = Impact;
-
-    fn compute(&mut self) -> Result<Self::Output> {
-        self.job.read(|generation, control| {
-            generation.impact(&self.path, self.symbol.as_deref(), control)
-        })
-    }
-
-    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
-        Ok(output)
-    }
-}
-
-pub struct FactsJob(Job, bool);
-
-impl Task for FactsJob {
-    type Output = Facts;
-    type JsValue = Facts;
-
-    fn compute(&mut self) -> Result<Self::Output> {
-        self.0
-            .read(|generation, control| generation.facts(control, self.1))
-    }
-
-    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
-        Ok(output)
-    }
-}
-
-pub struct SyntaxJob(Job, String);
-
-impl Task for SyntaxJob {
-    type Output = Syntax;
-    type JsValue = Syntax;
-
-    fn compute(&mut self) -> Result<Self::Output> {
-        self.0
-            .read(|generation, control| generation.syntax(&self.1, control))
-    }
-
-    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
-        Ok(output)
+        self.lifecycle.begin()
     }
 }
 
@@ -673,74 +545,4 @@ fn project_query(
         return Err(invalid_input("invalid bounded project-code selector"));
     }
     Ok(query)
-}
-
-pub struct SelectJob {
-    job: Job,
-    query: Query,
-}
-
-impl Task for SelectJob {
-    type Output = Selection;
-    type JsValue = Selection;
-
-    fn compute(&mut self) -> Result<Self::Output> {
-        self.job
-            .read(|generation, control| generation.select(&self.query, control))
-    }
-
-    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
-        Ok(output)
-    }
-}
-
-pub struct ReachedJob {
-    job: Job,
-    query: Query,
-}
-
-impl Task for ReachedJob {
-    type Output = Vec<Reached>;
-    type JsValue = Vec<Reached>;
-
-    fn compute(&mut self) -> Result<Self::Output> {
-        self.job
-            .read(|generation, control| generation.reached(&self.query, control))
-    }
-
-    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
-        Ok(output)
-    }
-}
-
-pub struct AccountJob {
-    job: Job,
-    query: Query,
-    sources: Vec<(String, String)>,
-    root: String,
-    others: Vec<String>,
-    hosted: Option<Vec<words::CheckoutSource>>,
-}
-
-impl Task for AccountJob {
-    type Output = Account;
-    type JsValue = Account;
-
-    fn compute(&mut self) -> Result<Self::Output> {
-        self.job.read(|generation, control| {
-            let sources = std::mem::take(&mut self.sources);
-            generation.account(
-                &self.query,
-                sources,
-                &self.root,
-                &self.others,
-                self.hosted.as_deref(),
-                control,
-            )
-        })
-    }
-
-    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
-        Ok(output)
-    }
 }

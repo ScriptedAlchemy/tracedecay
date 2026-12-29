@@ -45,12 +45,17 @@ reflect machine load or allocator behavior.
 
 ## Ownership
 
-[Engine admission](lifecycle.blood) allocates one block containing a Blood
-engine header and an aligned provider payload. The
-[Node bridge](../../crates/tracedecay-engine-node/src/blood.rs) initializes
-the payload with the project scope and worker runtime. A single admission
-grants exclusive access to the engine until the job retires. The worker
-runs without holding the admission mutex.
+[Engine admission](lifecycle.blood) allocates a lifecycle handle and a
+separate engine block. The [Node bridge](../../crates/tracedecay-engine-node/src/blood.rs)
+initializes the aligned provider payload with the project scope and worker
+runtime. Only the owning JavaScript thread admits work, samples, signals,
+finalizes or retires a job. The [Node-API queue](../node/node_api.c) lends the
+worker exclusive access to the engine and a separate atomic cancellation
+cell. Rust supplies the typed operation and converts its result on the
+JavaScript thread. The queue releases the request there after settlement
+or on setup failure. Word refresh uses the same queue with a separate
+ticket directory so multiple refreshes can wait on a shared index.
+
 The [Blood dispatcher](engine.blood) allocates storage for a candidate, lends
 the provider the current generation and asks it to initialize the new payload.
 The provider writes only on success. The linear candidate distinguishes an
@@ -66,13 +71,13 @@ releasing the sample. Rust owns the canonical extraction records inside
 each generation and supplies the destructors for those records and the
 worker runtime.
 
-The host holds a short mutex for admission, sampling, signals and retirement.
-Blood installs a cancellation cell only for an idle, open engine. Close
-blocks new admissions and signals an active worker. Blood detaches an idle
-engine immediately. Otherwise the job's drop releases the cell and triggers
-detachment, including when input validation failed before queueing. After
-detachment Blood releases both generations, drops the provider payload and
-frees the engine block. Repeated close cannot detach the same engine twice.
+Explicit close blocks admission and signals an active worker. Garbage
+collection also closes admission but lets a pending promise finish even
+if its caller has released the engine object. Blood detaches an idle
+engine immediately. Otherwise retirement releases the cell and detaches
+the closed engine. Detachment releases both generations, drops the
+provider payload and frees the engine block exactly once. The lifecycle
+handle survives explicit close until both finalization and retirement.
 
 The finite model covers the four combinations of worker presence and
 closure, allocation refusal and repeated retirement. It assumes serialized
@@ -138,9 +143,10 @@ the selections to the typed records and marks incomplete evidence partial.
 [Parsed ranges](parsed_prefix.blood) stop at the first gap or earlier
 excluded byte. Blood computes the line starts for this prefix and
 [orders declarations](symbol_plan.blood) by span, qualified name and kind.
-It selects the enclosing declaration and assigns same-name occurrence
-numbers. Rust lends lexical ranks, validates the returned ordinals and
-binds the canonical identities.
+Rust sorts borrowed pairs of qualified name and kind once and supplies a
+dense rank for each pair. Blood uses that rank to count occurrences while
+selecting enclosing declarations. Rust validates the returned ordinals
+and binds the canonical identities.
 
 [Generation symbol ordering](symbol_order.blood) sorts by occurrence and
 rejects repeated occurrences before checking for duplicate identities.
@@ -188,6 +194,8 @@ share its parent's reused partition. Rust compares typed keys and swaps
 reference-counted handles on Blood's instructions. Generation construction
 reserves temporary space for file references, duplicate detection, run
 ordering and merging, then releases each charge when the phase ends.
+Comparisons and swaps check for cancellation and deadlines in bounded
+intervals. An interrupted table is discarded before publication.
 
 [Chunk increments](increment.blood) merge sorted unique manifests in one
 pass. Blood owns the cursors, partition decisions and reuse count. A shared

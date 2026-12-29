@@ -1,8 +1,10 @@
 //! Blood owns generation storage and frees the index, lease, and prepared-row
 //! allocations behind it. Rust borrows the active payload only during
 //! synchronous provider calls.
+use std::marker::PhantomData;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -45,7 +47,7 @@ unsafe extern "C" fn destroy(index: usize, lease: usize, rows: usize, count: usi
     }
 }
 
-pub(super) struct Job {
+pub struct Job {
     engine: usize,
     control: Control,
 }
@@ -103,43 +105,73 @@ unsafe extern "C" fn exchange_byte(address: usize, expected: u32, desired: u32) 
     )
 }
 
-#[repr(C)]
-#[derive(Default)]
-pub(super) struct Gate {
-    storage: [u64; 3],
-}
-
 unsafe extern "C" {
-    fn td_open_engine(gate: *mut Gate, bytes: usize) -> usize;
-    fn td_admit_job(gate: *mut Gate, sample: bool, grant: *mut usize, len: usize) -> u32;
+    fn td_open_engine(bytes: u64, grant: *mut u64, grant_len: usize) -> u32;
+    fn td_admit_job(handle: u64, sample: bool, grant: *mut u64, grant_len: usize) -> u32;
     fn td_signal_job(
-        gate: *mut Gate,
-        closing: bool,
-        load: usize,
-        cas: usize,
+        handle: u64,
+        action: u32,
+        load: u64,
+        cas: u64,
         destroy: u64,
         drop_providers: u64,
     ) -> u32;
-    fn td_retire_job(gate: *mut Gate, destroy: u64, drop_providers: u64);
+    fn td_retire_job(handle: u64, destroy: u64, drop_providers: u64);
 }
 
-impl Gate {
+const SIGNAL_CANCEL: u32 = 0;
+const SIGNAL_CLOSE: u32 = 1;
+const SIGNAL_FINALIZE: u32 = 2;
+
+pub(super) struct EngineHandle {
+    handle: u64,
+    _js_thread: PhantomData<Rc<()>>,
+}
+
+impl EngineHandle {
     pub(super) fn open(providers: Providers) -> Result<Self> {
-        let mut gate = Self::default();
-        // SAFETY: Blood grants an uninitialized suffix before any admission.
-        let address = checked(unsafe { td_open_engine(&mut gate, size_of::<Providers>()) })?;
-        if address == 0 {
+        let provider_bytes = u64::try_from(size_of::<Providers>())
+            .map_err(|_| native_error("Blood provider size exceeds u64"))?;
+        let mut grant = [0u64; 2];
+        // SAFETY: Blood writes two grant words and an uninitialized provider
+        // suffix that this handle initializes before any admission.
+        let status =
+            checked(unsafe { td_open_engine(provider_bytes, grant.as_mut_ptr(), grant.len()) })?;
+        if status == 0 {
             return Err(native_error("cannot allocate Blood engine"));
         }
-        unsafe { (address as *mut Providers).write(providers) };
-        Ok(gate)
+        if status != 1 {
+            return Err(native_error("invalid Blood engine admission"));
+        }
+        let [handle, provider_address] = grant;
+        if handle == 0 || provider_address == 0 {
+            return Err(native_error("invalid Blood engine grant"));
+        }
+        // SAFETY: Blood granted the uniquely owned, uninitialized provider slot.
+        unsafe { (provider_address as *mut Providers).write(providers) };
+        Ok(Self {
+            handle,
+            _js_thread: PhantomData,
+        })
     }
 
-    fn admit(&mut self, sample: bool) -> Result<[usize; 2]> {
-        let mut grant = [0; 2];
-        // SAFETY: the host lock protects both admission and the grant handoff.
-        match checked(unsafe { td_admit_job(self, sample, grant.as_mut_ptr(), grant.len()) })? {
-            1 => Ok(grant),
+    fn admit(&self, sample: bool) -> Result<[usize; 2]> {
+        let mut grant = [0u64; 2];
+        // SAFETY: the JS thread serializes lifecycle transitions, and Blood
+        // grants engine/control addresses only for this admission.
+        let status =
+            checked(unsafe { td_admit_job(self.handle, sample, grant.as_mut_ptr(), grant.len()) })?;
+        match status {
+            1 => {
+                let engine = usize::try_from(grant[0])
+                    .map_err(|_| native_error("Blood engine grant exceeds host index"))?;
+                let cell = usize::try_from(grant[1])
+                    .map_err(|_| native_error("Blood job grant exceeds host index"))?;
+                if engine == 0 || (cell == 0) != sample {
+                    return Err(native_error("invalid Blood job grant"));
+                }
+                Ok([engine, cell])
+            }
             2 => Err(native_error("code engine already has an in-flight job")),
             3 => Err(napi::Error::new(
                 napi::Status::Closing,
@@ -150,9 +182,9 @@ impl Gate {
         }
     }
 
-    pub(super) fn sample(&mut self, begin: bool) -> Result<()> {
+    pub(super) fn sample(&self, begin: bool) -> Result<()> {
         let [engine, _] = self.admit(true)?;
-        // SAFETY: the host lock stays held until this idle sample finishes.
+        // SAFETY: admission reserves this idle sample until it finishes.
         match checked(unsafe { td_sample(engine, begin, destroy as *const () as u64) })? {
             1 => Ok(()),
             0 if begin => Err(native_error("expected a retained generation")),
@@ -161,26 +193,28 @@ impl Gate {
         }
     }
 
-    pub(super) fn begin(owner: &Arc<Mutex<Self>>) -> Result<Job> {
-        let [engine, address] = owner.lock().map_err(native_error)?.admit(false)?;
+    pub(super) fn begin(&self) -> Result<Job> {
+        let [engine, address] = self.admit(false)?;
         Ok(Job {
             engine,
             control: Control {
-                cell: JobCell(address, Some(Arc::clone(owner))),
+                cell: JobCell::from_engine(address, self.handle),
                 started: std::time::Instant::now(),
                 fault: OnceLock::new(),
             },
         })
     }
 
-    pub(super) fn signal(&mut self, closing: bool) -> Result<bool> {
-        // SAFETY: the mutex excludes retirement until both callbacks return.
+    pub(super) fn signal(&self, closing: bool) -> Result<bool> {
+        let action = if closing { SIGNAL_CLOSE } else { SIGNAL_CANCEL };
+        // SAFETY: the JS thread serializes signals and retirement, and Blood
+        // retains the function pointers only for this synchronous transition.
         match checked(unsafe {
             td_signal_job(
-                self,
-                closing,
-                load_byte as *const () as usize,
-                exchange_byte as *const () as usize,
+                self.handle,
+                action,
+                load_byte as *const () as u64,
+                exchange_byte as *const () as u64,
                 destroy as *const () as u64,
                 drop_providers as *const () as u64,
             )
@@ -189,6 +223,23 @@ impl Gate {
             2 => Ok(false),
             _ => Err(native_error("invalid Blood job signal")),
         }
+    }
+}
+
+impl Drop for EngineHandle {
+    fn drop(&mut self) {
+        // SAFETY: this JS-thread finalizer releases the lifecycle owner. Blood
+        // frees it now or when the final outstanding job retires.
+        unsafe {
+            td_signal_job(
+                self.handle,
+                SIGNAL_FINALIZE,
+                load_byte as *const () as u64,
+                exchange_byte as *const () as u64,
+                destroy as *const () as u64,
+                drop_providers as *const () as u64,
+            )
+        };
     }
 }
 
@@ -228,7 +279,7 @@ impl RefreshDirectory {
 
 /// Keep the registered cell alive through the last worker access. Dropping
 /// a task that never reached compute must also withdraw its registration.
-pub(crate) struct RefreshControl {
+pub struct RefreshControl {
     cell: JobCell,
     directory: Option<Arc<Mutex<RefreshDirectory>>>,
 }
@@ -279,7 +330,7 @@ impl Drop for RefreshControl {
     }
 }
 
-pub(crate) struct JobCell(usize, Option<Arc<Mutex<Gate>>>);
+pub(crate) struct JobCell(usize, Option<u64>);
 
 impl JobCell {
     pub(crate) fn new() -> Result<Self> {
@@ -289,6 +340,10 @@ impl JobCell {
             return Err(native_error("cannot allocate Blood job control"));
         }
         Ok(Self(address, None))
+    }
+
+    fn from_engine(address: usize, lifecycle: u64) -> Self {
+        Self(address, Some(lifecycle))
     }
 
     pub(crate) fn checkpoint(&self, elapsed: u64) -> Result<u32> {
@@ -309,14 +364,12 @@ impl JobCell {
 
 impl Drop for JobCell {
     fn drop(&mut self) {
-        if let Some(owner) = &self.1 {
-            let mut lifecycle = owner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // SAFETY: the worker has joined and the lock excludes host signals.
+        if let Some(lifecycle) = self.1 {
+            // SAFETY: the pending bridge drops this engine cell on the JS
+            // thread after every worker borrow has ended.
             unsafe {
                 td_retire_job(
-                    &mut *lifecycle,
+                    lifecycle,
                     destroy as *const () as u64,
                     drop_providers as *const () as u64,
                 )

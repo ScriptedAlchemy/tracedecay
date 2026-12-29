@@ -6,7 +6,7 @@
 #define _GNU_SOURCE
 #endif
 
-#include <node_api.h>
+#include "node_api_internal.h"
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -18,7 +18,6 @@
 #include <windows.h>
 #include <intrin.h>
 #else
-#include <dlfcn.h>
 #include <time.h>
 #endif
 
@@ -46,71 +45,6 @@ extern void td_control_close(uint64_t control);
 extern uint32_t td_control_cancel(uint64_t control, uint64_t load, uint64_t cas);
 extern uint32_t td_control_checkpoint(uint64_t control, uint64_t elapsed, uint64_t load);
 extern uint32_t td_finish_ranking(uint64_t control, uint64_t load, uint64_t cas, uint64_t clock, uint64_t context);
-
-// The host executable exports Node-API under a name the addon cannot link to
-// on Windows (node.exe, an Electron application), so every platform resolves
-// the functions at load time.
-#define NODE_API(X)               \
-  X(napi_add_finalizer)           \
-  X(napi_call_function)           \
-  X(napi_cancel_async_work)       \
-  X(napi_create_array_with_length) \
-  X(napi_create_async_work)       \
-  X(napi_create_double)           \
-  X(napi_create_error)            \
-  X(napi_create_function)         \
-  X(napi_create_object)           \
-  X(napi_create_promise)          \
-  X(napi_create_reference)        \
-  X(napi_create_string_utf8)      \
-  X(napi_create_uint32)           \
-  X(napi_delete_async_work)       \
-  X(napi_delete_reference)        \
-  X(napi_get_and_clear_last_exception) \
-  X(napi_get_array_length)        \
-  X(napi_get_cb_info)             \
-  X(napi_get_element)             \
-  X(napi_get_named_property)      \
-  X(napi_get_reference_value)     \
-  X(napi_get_undefined)           \
-  X(napi_get_value_bool)          \
-  X(napi_get_value_double)        \
-  X(napi_get_value_string_utf8)   \
-  X(napi_is_array)                \
-  X(napi_is_exception_pending)    \
-  X(napi_queue_async_work)        \
-  X(napi_reject_deferred)         \
-  X(napi_resolve_deferred)        \
-  X(napi_set_element)             \
-  X(napi_set_named_property)      \
-  X(napi_throw)                   \
-  X(napi_typeof)
-
-#define DECLARE(name) __typeof__(name) *name;
-static struct { NODE_API(DECLARE) } node;
-
-static void *resolve(const char *name) {
-#ifdef _WIN32
-  // An embedder may export Node-API from its Node library instead.
-  const char *hosts[] = {NULL, "libnode", "node"};
-  for (size_t i = 0; i < sizeof hosts / sizeof *hosts; i++) {
-    HMODULE host = GetModuleHandleA(hosts[i]);
-    FARPROC found = host ? GetProcAddress(host, name) : NULL;
-    if (found) return (void *)found;
-  }
-  return NULL;
-#else
-  return dlsym(RTLD_DEFAULT, name);
-#endif
-}
-
-// Must finish once in the process before any rank_host_register call.
-bool rank_host_load(void) {
-#define RESOLVE(name) \
-  if (!(node.name = (__typeof__(name) *)resolve(#name))) return false;
-  NODE_API(RESOLVE)
-  return true;
-}
 
 static uint32_t load_byte(uint64_t address) {
 #ifdef _WIN32
@@ -305,21 +239,8 @@ static bool acquire(Job *job, Failure *failure) {
   }
 }
 
-static bool exception_pending(napi_env env) {
-  bool pending = false;
-  return node.napi_is_exception_pending(env, &pending) == napi_ok && pending;
-}
-
-// Null when the environment is shutting down and cannot build an error.
 static napi_value take_error(napi_env env, const Failure *failure) {
-  napi_value code, reason, error = NULL;
-  if (exception_pending(env)) {
-    node.napi_get_and_clear_last_exception(env, &error);
-  } else if (node.napi_create_string_utf8(env, failure->code, NAPI_AUTO_LENGTH, &code) == napi_ok &&
-             node.napi_create_string_utf8(env, failure->reason, NAPI_AUTO_LENGTH, &reason) == napi_ok) {
-    node.napi_create_error(env, code, reason, &error);
-  }
-  return error;
+  return td_node_error(env, failure->code, failure->reason);
 }
 
 static void drop(napi_env env, void *data, void *hint) {
@@ -335,18 +256,18 @@ static napi_value unlisten(napi_env env, Job *job, napi_value original) {
   Failure failure = {0};
   if (job->signal && job->listener) {
     napi_value signal, remove, ignored, arguments[2];
-    napi_status status = node.napi_get_reference_value(env, job->signal, &signal);
-    if (status == napi_ok) status = node.napi_get_reference_value(env, job->listener, &arguments[1]);
-    if (status == napi_ok) status = node.napi_get_named_property(env, signal, "removeEventListener", &remove);
-    if (status == napi_ok) status = node.napi_create_string_utf8(env, "abort", NAPI_AUTO_LENGTH, &arguments[0]);
-    if (status == napi_ok) status = node.napi_call_function(env, signal, remove, 2, arguments, &ignored);
+    napi_status status = td_node_api.napi_get_reference_value(env, job->signal, &signal);
+    if (status == napi_ok) status = td_node_api.napi_get_reference_value(env, job->listener, &arguments[1]);
+    if (status == napi_ok) status = td_node_api.napi_get_named_property(env, signal, "removeEventListener", &remove);
+    if (status == napi_ok) status = td_node_api.napi_create_string_utf8(env, "abort", NAPI_AUTO_LENGTH, &arguments[0]);
+    if (status == napi_ok) status = td_node_api.napi_call_function(env, signal, remove, 2, arguments, &ignored);
     if (!node_ok(status, &failure, "cannot remove memory ranking abort listener")) {
       napi_value cleanup = take_error(env, &failure);
       if (!original) original = cleanup;
     }
   }
-  if (job->signal) node.napi_delete_reference(env, job->signal);
-  if (job->listener) node.napi_delete_reference(env, job->listener);
+  if (job->signal) td_node_api.napi_delete_reference(env, job->signal);
+  if (job->listener) td_node_api.napi_delete_reference(env, job->listener);
   return original;
 }
 
@@ -356,12 +277,8 @@ static void close_inputs(Job *job) {
 }
 
 static void release(napi_env env, Job *job) {
-  // Node frees a deferred only when it settles. Nobody holds this promise.
-  napi_value undefined;
-  if (job->deferred && node.napi_get_undefined(env, &undefined) == napi_ok) {
-    node.napi_resolve_deferred(env, job->deferred, undefined);
-  }
-  if (job->work) node.napi_delete_async_work(env, job->work);
+  td_node_discard_promise(env, job->deferred);
+  if (job->work) td_node_api.napi_delete_async_work(env, job->work);
   close_inputs(job);
   td_control_close(job->control);
   if (job->admission) td_rank_release(job->admission, (uint64_t)load_word, (uint64_t)exchange_word);
@@ -375,14 +292,14 @@ static void release(napi_env env, Job *job) {
 
 static napi_value on_abort(napi_env env, napi_callback_info info) {
   void *data;
-  if (node.napi_get_cb_info(env, info, NULL, NULL, NULL, &data) != napi_ok) return NULL;
+  if (td_node_api.napi_get_cb_info(env, info, NULL, NULL, NULL, &data) != napi_ok) return NULL;
   Job *job = data;
   if (!job->control) return NULL;
   if (!load_byte((uint64_t)&job->faulted) && !cancel(job, &job->fault)) {
     exchange_byte((uint64_t)&job->faulted, 0, 1);
   }
   // Refused once the worker has started. The next checkpoint stops it.
-  if (job->work) node.napi_cancel_async_work(env, job->work);
+  if (job->work) td_node_api.napi_cancel_async_work(env, job->work);
   return NULL;
 }
 
@@ -391,26 +308,27 @@ static const char *type_name(napi_env env, napi_value value) {
       "Undefined", "Null", "Boolean", "Number", "String", "Symbol", "Object", "Function", "External", "BigInt",
   };
   napi_valuetype type;
-  if (node.napi_typeof(env, value, &type) != napi_ok || (size_t)type >= sizeof names / sizeof *names) return "Unknown";
+  if (td_node_api.napi_typeof(env, value, &type) != napi_ok ||
+      (size_t)type >= sizeof names / sizeof *names) return "Unknown";
   return names[type];
 }
 
 static bool property(napi_env env, napi_value object, const char *name, napi_valuetype expected,
                      const char *expected_name, napi_value *value, Failure *failure) {
   napi_valuetype type;
-  if (!node_ok(node.napi_get_named_property(env, object, name, value), failure, "get_named_property error") ||
-      !node_ok(node.napi_typeof(env, *value, &type), failure, "Failed to detect napi value type")) return false;
+  if (!node_ok(td_node_api.napi_get_named_property(env, object, name, value), failure, "get_named_property error") ||
+      !node_ok(td_node_api.napi_typeof(env, *value, &type), failure, "Failed to detect napi value type")) return false;
   return type == expected ||
          fail(failure, INVALID, "Object property '%s' type mismatch. Expect value to be %s, but received %s", name,
               expected_name, type_name(env, *value));
 }
 
 static bool array_length(napi_env env, napi_value array, uint32_t *length, Failure *failure) {
-  return node_ok(node.napi_get_array_length(env, array, length), failure, "Failed to get Array length");
+  return node_ok(td_node_api.napi_get_array_length(env, array, length), failure, "Failed to get Array length");
 }
 
 static bool element(napi_env env, napi_value array, uint32_t index, napi_value *value, Failure *failure) {
-  napi_status status = node.napi_get_element(env, array, index, value);
+  napi_status status = td_node_api.napi_get_element(env, array, index, value);
   if (status == napi_ok) return true;
   char reason[64];
   snprintf(reason, sizeof reason, "Failed to get element with index `%u`", index);
@@ -419,11 +337,11 @@ static bool element(napi_env env, napi_value array, uint32_t index, napi_value *
 
 static bool add_text(napi_env env, Job *job, napi_value value, Failure *failure) {
   size_t length;
-  if (!node_ok(node.napi_get_value_string_utf8(env, value, NULL, 0, &length), failure, "") ||
+  if (!node_ok(td_node_api.napi_get_value_string_utf8(env, value, NULL, 0, &length), failure, "") ||
       !accepted(td_rank_inputs_fits(job->inputs, length), failure)) return false;
   char *text = malloc(length + 1);
   if (!text) return fail(failure, GENERIC, "cannot allocate memory ranking text");
-  bool added = node_ok(node.napi_get_value_string_utf8(env, value, text, length + 1, &length), failure, "") &&
+  bool added = node_ok(td_node_api.napi_get_value_string_utf8(env, value, text, length + 1, &length), failure, "") &&
                accepted(td_rank_inputs_text(job->inputs, (const uint8_t *)text, length), failure);
   free(text);
   return added;
@@ -448,7 +366,7 @@ static bool add_number(napi_env env, Job *job, napi_value row, enum Number field
   napi_value value;
   double number;
   if (!property(env, row, names[field], napi_number, "Number", &value, failure) ||
-      !node_ok(node.napi_get_value_double(env, value, &number), failure, "")) return false;
+      !node_ok(td_node_api.napi_get_value_double(env, value, &number), failure, "")) return false;
   uint32_t status = td_rank_inputs_number(job->inputs, field, number);
   if (!blood_ok(failure)) return false;
   switch (status) {
@@ -465,8 +383,9 @@ static bool add_candidate(napi_env env, Job *job, napi_value row, Failure *failu
   // A bad count must be refused before the content is read.
   if (!add_number(env, job, row, RETRIEVAL_COUNT, failure) ||
       !property(env, row, "content", napi_string, "String", &content, failure) ||
-      !node_ok(node.napi_get_named_property(env, row, "entities", &entities), failure, "get_named_property error") ||
-      !node_ok(node.napi_is_array(env, entities, &is_array), failure, "")) return false;
+      !node_ok(td_node_api.napi_get_named_property(env, row, "entities", &entities), failure,
+               "get_named_property error") ||
+      !node_ok(td_node_api.napi_is_array(env, entities, &is_array), failure, "")) return false;
   if (!is_array) return fail(failure, INVALID, "Object property 'entities' type mismatch. Expected an array");
   if (!array_length(env, entities, &count, failure) ||
       !add_record(env, job, content, entities, count, failure)) return false;
@@ -482,20 +401,20 @@ static bool listen(napi_env env, Job *job, napi_value signal, Failure *failure) 
   napi_valuetype type;
   bool already;
   if (!property(env, signal, "aborted", napi_boolean, "Boolean", &aborted, failure) ||
-      !node_ok(node.napi_get_value_bool(env, aborted, &already), failure, "")) return false;
+      !node_ok(td_node_api.napi_get_value_bool(env, aborted, &already), failure, "")) return false;
   // Node does not deliver an abort event to listeners attached after cancellation.
   if (already) return cancel(job, failure);
-  if (!node_ok(node.napi_get_named_property(env, signal, "addEventListener", &add), failure, reason) ||
-      !node_ok(node.napi_typeof(env, add, &type), failure, reason)) return false;
+  if (!node_ok(td_node_api.napi_get_named_property(env, signal, "addEventListener", &add), failure, reason) ||
+      !node_ok(td_node_api.napi_typeof(env, add, &type), failure, reason)) return false;
   if (type != napi_function) return fail(failure, INVALID, "Value is not an AbortSignal");
-  if (!node_ok(node.napi_create_string_utf8(env, "abort", NAPI_AUTO_LENGTH, &arguments[0]), failure, reason) ||
-      !node_ok(node.napi_create_function(env, "onabort", NAPI_AUTO_LENGTH, on_abort, job, &arguments[1]), failure,
+  if (!node_ok(td_node_api.napi_create_string_utf8(env, "abort", NAPI_AUTO_LENGTH, &arguments[0]), failure, reason) ||
+      !node_ok(td_node_api.napi_create_function(env, "onabort", NAPI_AUTO_LENGTH, on_abort, job, &arguments[1]), failure,
                reason) ||
-      !node_ok(node.napi_add_finalizer(env, arguments[1], job, drop, NULL, NULL), failure, reason)) return false;
+      !node_ok(td_node_api.napi_add_finalizer(env, arguments[1], job, drop, NULL, NULL), failure, reason)) return false;
   job->owners++;
-  return node_ok(node.napi_create_reference(env, signal, 1, &job->signal), failure, reason) &&
-         node_ok(node.napi_create_reference(env, arguments[1], 1, &job->listener), failure, reason) &&
-         node_ok(node.napi_call_function(env, signal, add, 2, arguments, &ignored), failure, reason);
+  return node_ok(td_node_api.napi_create_reference(env, signal, 1, &job->signal), failure, reason) &&
+         node_ok(td_node_api.napi_create_reference(env, arguments[1], 1, &job->listener), failure, reason) &&
+         node_ok(td_node_api.napi_call_function(env, signal, add, 2, arguments, &ignored), failure, reason);
 }
 
 static bool score(Job *job, Failure *failure) {
@@ -528,17 +447,17 @@ static void execute(napi_env env, void *data) {
 static bool evidence(napi_env env, const Job *job, napi_value *rows, Failure *failure) {
   static const char *const names[] = {"rawCosine", "holographic", "decay", "reinforcement", "score"};
   static const char reason[] = "cannot create memory ranking evidence";
-  if (!node_ok(node.napi_create_array_with_length(env, job->count, rows), failure, reason)) return false;
+  if (!node_ok(td_node_api.napi_create_array_with_length(env, job->count, rows), failure, reason)) return false;
   for (uint32_t i = 0; i < job->count; i++) {
     napi_value row, value;
-    if (!node_ok(node.napi_create_object(env, &row), failure, reason)) return false;
+    if (!node_ok(td_node_api.napi_create_object(env, &row), failure, reason)) return false;
     for (size_t k = 0; k < 5; k++) {
-      if (!node_ok(node.napi_create_double(env, job->scores[i * 5 + k], &value), failure, reason) ||
-          !node_ok(node.napi_set_named_property(env, row, names[k], value), failure, reason)) return false;
+      if (!node_ok(td_node_api.napi_create_double(env, job->scores[i * 5 + k], &value), failure, reason) ||
+          !node_ok(td_node_api.napi_set_named_property(env, row, names[k], value), failure, reason)) return false;
     }
-    if (!node_ok(node.napi_create_uint32(env, job->millionths[i], &value), failure, reason) ||
-        !node_ok(node.napi_set_named_property(env, row, "scoreMillionths", value), failure, reason) ||
-        !node_ok(node.napi_set_element(env, *rows, i, row), failure, reason)) return false;
+    if (!node_ok(td_node_api.napi_create_uint32(env, job->millionths[i], &value), failure, reason) ||
+        !node_ok(td_node_api.napi_set_named_property(env, row, "scoreMillionths", value), failure, reason) ||
+        !node_ok(td_node_api.napi_set_element(env, *rows, i, row), failure, reason)) return false;
   }
   return true;
 }
@@ -552,8 +471,8 @@ static void complete(napi_env env, napi_status status, void *data) {
     fail(failure, CANCELLED, "AbortError");
     error = take_error(env, failure);
     napi_value name;
-    if (error && node.napi_create_string_utf8(env, "AbortError", NAPI_AUTO_LENGTH, &name) == napi_ok) {
-      node.napi_set_named_property(env, error, "name", name);
+    if (error && td_node_api.napi_create_string_utf8(env, "AbortError", NAPI_AUTO_LENGTH, &name) == napi_ok) {
+      td_node_api.napi_set_named_property(env, error, "name", name);
     }
   } else {
     if (!failure->code && node_ok(status, failure, "") && claim(job, failure)) {
@@ -563,9 +482,9 @@ static void complete(napi_env env, napi_status status, void *data) {
   }
   error = unlisten(env, job, error);
   if (error) {
-    node.napi_reject_deferred(env, job->deferred, error);
+    td_node_api.napi_reject_deferred(env, job->deferred, error);
   } else if (!failure->code) {
-    node.napi_resolve_deferred(env, job->deferred, value);
+    td_node_api.napi_resolve_deferred(env, job->deferred, value);
   }
   job->deferred = NULL;
   release(env, job);
@@ -577,18 +496,18 @@ static bool start(napi_env env, napi_callback_info info, Job *job, napi_value *p
   uint32_t tokens;
   double now;
   napi_valuetype signal;
-  if (!node_ok(node.napi_get_cb_info(env, info, &length, arguments, NULL, NULL), failure,
+  if (!node_ok(td_node_api.napi_get_cb_info(env, info, &length, arguments, NULL, NULL), failure,
                "Failed to initialize napi function call.") ||
       !array_length(env, arguments[1], &tokens, failure) ||
       !array_length(env, arguments[2], &job->count, failure)) return false;
-  napi_status status = node.napi_get_value_double(env, arguments[3], &now);
+  napi_status status = td_node_api.napi_get_value_double(env, arguments[3], &now);
   if (status != napi_ok) {
     char reason[96];
     snprintf(reason, sizeof reason, "Expected a numeric ranking timestamp, received %s",
              type_name(env, arguments[3]));
     return node_ok(status, failure, reason);
   }
-  if (!node_ok(node.napi_typeof(env, arguments[4], &signal), failure, "") ||
+  if (!node_ok(td_node_api.napi_typeof(env, arguments[4], &signal), failure, "") ||
       !accepted(td_rank_inputs_open(job->count, now, &job->inputs), failure) || !acquire(job, failure) ||
       !add_record(env, job, arguments[0], arguments[1], tokens, failure) ||
       !accepted(td_rank_inputs_commit(job->inputs), failure)) return false;
@@ -601,11 +520,11 @@ static bool start(napi_env env, napi_callback_info info, Job *job, napi_value *p
   if (!job->control) return fail(failure, GENERIC, "cannot allocate Blood job control");
   job->started = monotonic_ns();
   if (signal != napi_undefined && signal != napi_null && !listen(env, job, arguments[4], failure)) return false;
-  return node_ok(node.napi_create_string_utf8(env, "rankBatch", NAPI_AUTO_LENGTH, &name), failure, "") &&
-         node_ok(node.napi_create_promise(env, &job->deferred, promise), failure, "") &&
-         node_ok(node.napi_create_async_work(env, NULL, name, execute, complete, job, &job->work), failure,
+  return node_ok(td_node_api.napi_create_string_utf8(env, "rankBatch", NAPI_AUTO_LENGTH, &name), failure, "") &&
+         node_ok(td_node_api.napi_create_promise(env, &job->deferred, promise), failure, "") &&
+         node_ok(td_node_api.napi_create_async_work(env, NULL, name, execute, complete, job, &job->work), failure,
                  "Create async work failed") &&
-         node_ok(node.napi_queue_async_work(env, job->work), failure, "Queue async work failed");
+         node_ok(td_node_api.napi_queue_async_work(env, job->work), failure, "Queue async work failed");
 }
 
 static napi_value rank_batch(napi_env env, napi_callback_info info) {
@@ -622,12 +541,12 @@ static napi_value rank_batch(napi_env env, napi_callback_info info) {
     fail(&failure, GENERIC, "cannot allocate memory ranking batch");
     error = take_error(env, &failure);
   }
-  if (error) node.napi_throw(env, error);
+  if (error) td_node_api.napi_throw(env, error);
   return NULL;
 }
 
 bool rank_host_register(napi_env env, napi_value exports) {
   napi_value function;
-  return node.napi_create_function(env, "rankBatch", NAPI_AUTO_LENGTH, rank_batch, NULL, &function) == napi_ok &&
-         node.napi_set_named_property(env, exports, "rankBatch", function) == napi_ok;
+  return td_node_api.napi_create_function(env, "rankBatch", NAPI_AUTO_LENGTH, rank_batch, NULL, &function) == napi_ok &&
+         td_node_api.napi_set_named_property(env, exports, "rankBatch", function) == napi_ok;
 }
