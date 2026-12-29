@@ -15,7 +15,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { inspect } from 'node:util';
+import { inspect, isDeepStrictEqual } from 'node:util';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 
 const MODEL = '.tla.ts';
@@ -62,6 +62,20 @@ async function faultsOf(model) {
 /** The report of a model that could not be checked at all. */
 const broken = why => ({ caught: 0, total: 0, problems: [why] });
 
+// Keep the action arguments, but omit locations in the generated TLA module.
+// Print the initial state and only the values that changed on each transition.
+function counterexample(violation) {
+  if (!violation) return '';
+  return violation.trace.map(({ action, label, state }, index, trace) => {
+    const previous = trace[index - 1]?.state;
+    const changes = Object.entries(state)
+      .filter(([key, value]) => !previous || !isDeepStrictEqual(value, previous[key]))
+      .map(([key, value]) => `${key}=${inspect(value, { depth: null, breakLength: Infinity })}`);
+    const step = label?.replace(/ line \d+, col \d+ to line \d+, col \d+ of module ProgramCode$/, '') ?? action ?? 'initial';
+    return `\n       ${index}. ${step}  ${changes.join(', ')}`;
+  }).join('');
+}
+
 async function verify(model) {
   const { check, compile } = await import('tla');
   const sources = sourcesOf(model);
@@ -76,7 +90,7 @@ async function verify(model) {
   const result = await run(sources);
   if (result.status !== 'success') {
     const why = result.violation?.name ?? inspect(result.failure, { depth: 4 });
-    report.problems.push(`the model itself fails with ${result.status}: ${why}`);
+    report.problems.push(`the model itself fails with ${result.status}: ${why}${counterexample(result.violation)}`);
     return report;
   }
   report.states = result.distinctStates;
@@ -102,7 +116,7 @@ async function verify(model) {
       const changed = await run(new Map(sources).set(file, parts.join(fault.replace)));
       if (changed.status === 'invariant-violation' && changed.violation?.name === fault.breaks) report.caught += 1;
       else if (changed.status === 'success') fail(`not caught, ${fault.breaks} still holds`);
-      else fail(`expected ${fault.breaks} to fail, got ${changed.status} ${changed.violation?.name ?? ''}`.trimEnd());
+      else fail(`expected ${fault.breaks} to fail, got ${changed.status} ${changed.violation?.name ?? ''}${counterexample(changed.violation)}`.trimEnd());
     } catch (error) {
       fail(`the changed model does not run: ${error.message}`);
     }

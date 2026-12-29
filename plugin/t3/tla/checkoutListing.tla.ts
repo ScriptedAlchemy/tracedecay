@@ -1,39 +1,45 @@
-// The folder-only rule `build/` can hide a directory where an untracked file
-// once stood. The outside exclude rule can hide `local.ts` while it exists.
-// Each ask answers from Git or a kept listing, then a separate action may
-// retain Git's answer. Removing a rule leaves no change time to observe.
+// checkoutListing.mjs: listingRules, Git, and keep run at different times.
+// Start without info/exclude so it can appear only for Git's read. Replacing
+// a file with an ignored build/ directory changes the checkout folder stamp.
+// Bound both directories to two mutations. Stamps stand for settled observations.
 type Entry = 'file' | 'link' | 'folder' | 'missing';
-type Stamp = { folder: number; exclude: boolean };
+type Stamp = { folder: number; exclude: boolean; info: number };
 type Names = { build: boolean; local: boolean };
 type Listing = { names: Names; stamp: Stamp };
 
 let entry: Entry = 'file';
 let folder = 0;
-let exclude = true;
-let pending: Listing | null = null;
+let exclude = false;
+let info = 0;
+let stable = false;
+let before: Stamp | null = null;
+let pending: Names | null = null;
 let kept: Listing | null = null;
 let answer: Names | null = null;
 
 const fileOrLink = () => entry === 'file' || entry === 'link';
 const git = (): Names => ({ build: fileOrLink(), local: !exclude });
-const stamp = (): Stamp => ({ folder, exclude });
+const stamp = (): Stamp => ({ folder, exclude, info });
 
 export const replaceEntry = (next: Entry) => {
-  if (next === entry || folder >= 3) return;
+  if (next === entry || folder >= 2) return;
   entry = next;
   folder++;
   answer = null;
+  stable = false;
 };
 
-export const deleteExclude = () => {
-  if (!exclude) return;
-  exclude = false;
+export const changeExclude = () => {
+  if (info >= 2) return;
+  exclude = !exclude;
+  info++;
   answer = null;
+  stable = false;
 };
 
 export const ask = () => {
-  if (pending) return;
-  if (kept && kept.stamp.exclude === exclude) {
+  if (before) return;
+  if (kept && kept.stamp.exclude === exclude && kept.stamp.info === info) {
     if (kept.stamp.folder !== folder) {
       const present = fileOrLink();
       const missing = kept.names.build && !present;
@@ -44,17 +50,28 @@ export const ask = () => {
     return;
   }
   kept = null;
-  answer = git();
-  pending = { names: answer, stamp: stamp() };
+  before = stamp();
+  stable = true;
+};
+
+export const readGit = () => {
+  if (!before || pending) return;
+  pending = git();
+  answer = pending;
 };
 
 export const retain = () => {
-  if (!pending) return;
-  if (pending.stamp.folder === folder && pending.stamp.exclude === exclude) {
-    kept = { names: pending.names, stamp: stamp() };
+  if (!before || !pending) return;
+  if (before.folder === folder && before.exclude === exclude && before.info === info) {
+    kept = { names: pending, stamp: stamp() };
   }
+  before = null;
   pending = null;
 };
 
+// A read may age while Git returns. A retained answer must still match a fresh
+// read whenever its stamps authorize reuse, even if nobody asks again yet.
 export const aListedPathStillNamesAFileOrLink = () => !answer || answer.build === git().build;
 export const theOutsideRuleMatchesTheAnswer = () => !answer || answer.local === git().local;
+export const noTransientRuleInCache = () => !kept || kept.stamp.info !== info || kept.names.local === !exclude;
+export const stableReadsAreReusable = () => !stable || before !== null || kept !== null;

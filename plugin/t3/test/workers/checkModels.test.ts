@@ -43,6 +43,21 @@ test('a fault in an imported file is caught without changing that file', async t
   assert.match(result.stdout, /count\.tla\.ts: 4 states, 1\/1 faults caught/);
 });
 
+test('a failing model reports the counterexample with arguments and state changes', async t => {
+  const result = await run(t, {
+    'count.tla.ts': `let n = 0;
+let limit = 3;
+export function advance(by: 2) { n += by; }
+export const bounded = () => n <= limit;`,
+    'count.faults.mjs': faults(fault),
+  }, verdict);
+  assert.equal(result.passed, false);
+  assert.match(result.output, /invariant-violation: bounded/);
+  assert.match(result.output, /0\. initial .*n=0/);
+  assert.match(result.output, /1\. advance\(2\) +n=2\n +2\. advance\(2\) +n=4/);
+  assert.equal(result.output.match(/limit=3/g)?.length, 1);
+});
+
 test('the command exits with 1 when a model is refused', async t => {
   const result = await run(t, { 'rule.ts': rule, 'count.tla.ts': model }, command);
   assert.equal(result.status, 1, result.stdout + result.stderr);
