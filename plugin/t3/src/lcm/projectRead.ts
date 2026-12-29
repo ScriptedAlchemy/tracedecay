@@ -107,11 +107,11 @@ export const summarySources = Effect.fn('TraceDecay.summarySources')(function* (
   matches: (text: string) => boolean, limit: number,
 ) {
   const { settings, revision } = yield* readProjectSettingsSnapshot();
-  if (!settings?.enabled) return [];
+  if (!settings?.enabled) return;
   const { scope } = yield* FeatureServiceInvocation;
-  if (scope.type !== 'project') return [];
+  if (scope.type !== 'project') return;
   const saved = yield* loadSummaries();
-  if (saved.revision !== revision) return [];
+  if (saved.revision !== revision) return;
   const found = new Map<ThreadId, ThreadSearchSource>();
   let checked = 0;
   for (const row of saved.rows.filter(isPublished).sort((a, b) => Date.parse(b.completedAt) - Date.parse(a.completedAt))) {
@@ -124,7 +124,7 @@ export const summarySources = Effect.fn('TraceDecay.summarySources')(function* (
     if (result?.texts[0]) found.set(row.threadId, { threadId: row.threadId, messageId: source.messageId, digest: source.digest });
     if (found.size === limit || ++checked >= limit * 2) break;
   }
-  return (yield* readProjectSettingsSnapshot()).revision === revision ? [...found.values()] : [];
+  return { revision, sources: [...found.values()] };
 });
 
 export const projectSummarySearch = implementFeatureOperation(searchProjectSummaries, ({ query, threadId, limit = maxListed, cursor }) => Effect.gen(function* () {

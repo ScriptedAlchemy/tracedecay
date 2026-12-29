@@ -7,6 +7,7 @@ import { isRetainableMessage } from './core/messageText.ts';
 import { canRecall, loadFacts, readFactSettings } from './facts/host.ts';
 import { threadSearchEvidence, type ThreadSearchSource } from './lcm/projectDefinition.ts';
 import { summarySources } from './lcm/projectRead.ts';
+import { readProjectSettingsSnapshot } from './lcm/projectSummaries.ts';
 import { digest } from './lcm/turnEvidence.ts';
 import { readMessage } from './messageRecord.ts';
 import { indexTerms, wordTerms } from './recall/rank.ts';
@@ -14,9 +15,9 @@ import { indexTerms, wordTerms } from './recall/rank.ts';
 const isThread = Schema.is(ThreadId);
 
 const factSources = Effect.fn('TraceDecay.factSources')(function* (matches: (text: string) => boolean, limit: number) {
-  if (!(yield* readFactSettings()).recall) return [];
+  if (!(yield* readFactSettings()).recall) return;
   const memory = yield* loadFacts();
-  if (!memory.recall) return [];
+  if (!memory.recall) return;
   const project = yield* FeatureProjectEvidence;
   const found = new Map<ThreadId, ThreadSearchSource>();
   let checked = 0;
@@ -37,7 +38,7 @@ const factSources = Effect.fn('TraceDecay.factSources')(function* (matches: (tex
     }
     if (found.size === limit || checked >= limit * 2) break;
   }
-  return (yield* readFactSettings()).revision === memory.revision ? [...found.values()] : [];
+  return { revision: memory.revision, sources: [...found.values()] };
 });
 
 export const threadSearch = implementFeatureOperation(threadSearchEvidence, ({ query, limit }) => Effect.gen(function* () {
@@ -47,9 +48,18 @@ export const threadSearch = implementFeatureOperation(threadSearchEvidence, ({ q
     const words = new Set(indexTerms(text));
     return wanted.every(word => words.has(word));
   };
+  const [memory, saved] = yield* Effect.all([
+    factSources(matches, limit).pipe(Effect.orElseSucceed(() => undefined)),
+    summarySources(matches, limit).pipe(Effect.orElseSucceed(() => undefined)),
+  ], { concurrency: 2 });
+  // Either collection can change while the other one is still verifying citations.
   const [facts, summaries] = yield* Effect.all([
-    factSources(matches, limit).pipe(Effect.orElseSucceed(() => [])),
-    summarySources(matches, limit).pipe(Effect.orElseSucceed(() => [])),
+    memory?.sources.length ? readFactSettings().pipe(
+      Effect.map(({ recall, revision }) => recall && revision === memory.revision ? memory.sources : []),
+      Effect.orElseSucceed(() => [])) : Effect.succeed([]),
+    saved?.sources.length ? readProjectSettingsSnapshot().pipe(
+      Effect.map(({ settings, revision }) => settings?.enabled && revision === saved.revision ? saved.sources : []),
+      Effect.orElseSucceed(() => [])) : Effect.succeed([]),
   ], { concurrency: 2 });
   const found = new Map<ThreadId, ThreadSearchSource>();
   for (const source of [...facts, ...summaries]) {
