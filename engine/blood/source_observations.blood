@@ -213,8 +213,9 @@ priv fn scan_source(text: [u8], path: str, words: [u8], ends: [u64], names: [Acc
         if count < selected.len() { count += 1 }
         else if omitted < std.u32.MAX { omitted += 1 }
     }
-    if !locate_places(count, text, mode.data, mut selected) { return false }
+    if !locate_places(count, text, mode.data, mut selected, check) { return false }
     for i in 0..count {
+        if mode.parsed && selected[i].form == 0 && check() != 1 { return false }
         let row = selected[i]
         selected[i].form = source_form(text, row.start, row.form, mode)
     }

@@ -85,7 +85,7 @@ requires count <= sites.len()
     if at < sites.len() { sites[at] = site }
 }
 
-priv fn locate_places(sites_count: u64, text: [u8], data: bool, mut sites: [OpenSite]) -> bool {
+priv fn locate_places(sites_count: u64, text: [u8], data: bool, mut sites: [OpenSite], check: () -> u32) -> bool {
     if sites_count > sites.len() { return false }
     let seen = 0u64
     let line = 1u32
@@ -94,6 +94,7 @@ priv fn locate_places(sites_count: u64, text: [u8], data: bool, mut sites: [Open
         if start > text.len() || start < seen { return false }
         if data { sites[i].line = 0; continue }
         while seen < start {
+            if seen != 0 && seen % 1024 == 0 && check() != 1 { return false }
             if text[seen] == 10 {
                 if line == std.u32.MAX { return false }
                 line += 1
@@ -124,7 +125,7 @@ impl verify.Model<u64, u64> for PlaceOrders {
             starts.push(code % 3)
             code = code / 3
         }
-        let valid = locate_places(std.num.min(starts.len(), 2u64), [10u8, 10u8], false, mut sites)
+        let valid = locate_places(std.num.min(starts.len(), 2u64), [10u8, 10u8], false, mut sites, { => 1 })
         for i in 0..starts.len() {
             let rank = 0u64
             for j in 0..starts.len() {
@@ -140,9 +141,9 @@ test "accounting preserves source order and ties when the file overflows" {
     let space = verify.spec<PlaceOrders, u64, u64>(PlaceOrders {}).explore(.{})
     assert space.is_exhausted() && space.states_len() == 40
     let sites = [OpenSite { start: 1, name: 0, line: 9, form: 0 }; 1]
-    assert locate_places(1, [10u8], true, mut sites) && sites[0].line == 0
+    assert locate_places(1, [10u8], true, mut sites, { => 1 }) && sites[0].line == 0
     sites[0].start = 2
-    assert !locate_places(1, [10u8], false, mut sites)
+    assert !locate_places(1, [10u8], false, mut sites, { => 1 })
 }
 
 test "a use cannot explain a missing call and a renamed import stays visible" {
@@ -169,4 +170,12 @@ test "a use cannot explain a missing call and a renamed import stays visible" {
     assert explain(m, true) == .Some(.Open)
     m.role = 10
     assert explain(m, true) is .None
+}
+
+test "a stopped line scan never assigns a partial line number" {
+    let text = [10u8; 3072]
+    let sites = [OpenSite { start: 3072, name: 0, line: 0, form: 0 }; 1]
+    let checks = 0u64
+    assert !locate_places(1, text, false, mut sites, { => checks += 1; if checks == 1 { 1 } else { 0 } })
+    assert checks == 2 && sites[0].line == 0
 }
