@@ -104,7 +104,7 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
   const itemReads = [];
   /** @type {{ thread: string, task: string, attempt: number, revision: number }[]} */
   const starts = [];
-  const script = { answer, handoffReadMs: 0 };
+  const script = { answer, handoffReadMs: 0, beforeThread: /** @type {(id: string) => Effect.Effect<void>} */ (() => Effect.void) };
   const counted = evidence => ({
     ...evidence,
     readWorkspace: Effect.suspend(() => { reads.push('readWorkspace'); return evidence.readWorkspace; }),
@@ -120,7 +120,7 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
   });
   const countProject = Effect.updateService(FeatureProjectEvidence, project => ({
     ...project,
-    thread: id => { reads.push('thread'); return project.thread(id); },
+    thread: id => { reads.push('thread'); return script.beforeThread(id).pipe(Effect.andThen(project.thread(id))); },
   }));
   const plugin = {
     ...source,
