@@ -140,6 +140,12 @@ It selects the enclosing declaration and assigns same-name occurrence
 numbers. Rust lends lexical ranks, validates the returned ordinals and
 binds the canonical identities.
 
+[Generation symbol ordering](symbol_order.blood) sorts by occurrence and
+rejects repeated occurrences before checking for duplicate identities.
+The two passes each use one ordinal per symbol. The first pass releases
+its scratch before the second begins. Rust compares the typed keys and
+swaps the existing record handles.
+
 [Lineage](lineage.blood) distinguishes exact continuity from moves,
 renames and ambiguous matches. Rust indexes the available ancestors,
 excludes shared files and consumed rows, and records alternatives and

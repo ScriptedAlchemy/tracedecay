@@ -395,16 +395,34 @@ impl Builder<'_> {
             (Ok(chunks), Ok(())) => chunks,
         };
         self.chunks = Some(chunks);
-        self.symbols = Some(
-            GenerationSymbolIndexV1::from_rows(
-                generation_id.clone(),
-                ledger.symbols,
-                files
-                    .iter()
-                    .flat_map(|file| file.artifacts.symbols.iter().cloned()),
-            )
-            .map_err(Error::Lineage)?,
-        );
+        let symbols_scratch = if ledger.symbols >= 2 {
+            ledger
+                .symbols
+                .checked_mul(std::mem::size_of::<u64>())
+                .and_then(|bytes| u64::try_from(bytes).ok())
+                .ok_or_else(|| {
+                    Error::Contract("symbol ordering scratch size overflowed".to_owned())
+                })?
+        } else {
+            0
+        };
+        let symbols_base = base.saturating_add(symbols_scratch);
+        self.memory.resize(symbols_base)?;
+        let symbols = GenerationSymbolIndexV1::from_rows(
+            generation_id,
+            ledger.symbols,
+            files
+                .iter()
+                .flat_map(|file| file.artifacts.symbols.iter().cloned()),
+        )
+        .map_err(Error::Lineage);
+        let released = self.memory.resize(base);
+        let symbols = match (symbols, released) {
+            (Err(error), _) => return Err(error),
+            (Ok(_), Err(error)) => return Err(error),
+            (Ok(symbols), Ok(())) => symbols,
+        };
+        self.symbols = Some(symbols);
         Ok(Cost::default())
     }
 

@@ -1,0 +1,79 @@
+namespace engine
+
+priv const SYMBOL_ORDER_REFUSED: u32 = 0
+priv const SYMBOL_ORDERED: u32 = 1
+priv const SYMBOL_DUPLICATE_OCCURRENCE: u32 = 2
+priv const SYMBOL_DUPLICATE_IDENTITY: u32 = 3
+
+// The occurrence order is applied once. Duplicate occurrence is checked before
+// the identity scan so both defects retain the typed error precedence.
+priv fn order_symbol_rows(count: u64,
+                          compare_occurrence: (u64, u64) -> u32,
+                          compare_identity: (u64, u64) -> u32,
+                          swap: (u64, u64) -> bool) -> u32 {
+    if count < 2 { return SYMBOL_ORDERED }
+    if !sort_run(count, compare_occurrence, swap) {
+        return SYMBOL_ORDER_REFUSED
+    }
+    let .Some(repeated_occurrence) =
+        first_adjacent_repeat(count, compare_occurrence, { i => i })
+        else { return SYMBOL_ORDER_REFUSED }
+    if repeated_occurrence != NO_REPEAT {
+        return SYMBOL_DUPLICATE_OCCURRENCE
+    }
+    let .Some(repeated_identity) = first_repeated_row(count, compare_identity)
+        else { return SYMBOL_ORDER_REFUSED }
+    if repeated_identity != NO_REPEAT {
+        return SYMBOL_DUPLICATE_IDENTITY
+    }
+    SYMBOL_ORDERED
+}
+
+@export("td_order_symbols")
+pub fn td_order_symbols(count: u64, context: u64, compare_occurrence: u64,
+                        compare_identity: u64, swap: u64) -> u32 {
+    if count < 2 { return SYMBOL_ORDERED }
+    if context == 0 || compare_occurrence == 0 || compare_identity == 0 || swap == 0 {
+        return SYMBOL_ORDER_REFUSED
+    }
+    provide { std.Unsafe } {
+        provide { ChunkProvider, ChunkOrder } {
+            order_symbol_rows(
+                count,
+                { i, j => ChunkProvider.compare(
+                    compare_occurrence, context, i, j) },
+                { i, j => ChunkProvider.compare(
+                    compare_identity, context, i, j) },
+                { i, j => ChunkOrder.swap(swap, context, i, j) == 1 },
+            )
+        }
+    }
+}
+
+priv fn symbol_order_test_key(a: u64, b: u64) -> u32 {
+    if a < b { 1 } else if a > b { 2 } else { 3 }
+}
+
+test "symbol ordering refuses duplicate occurrences before identities" {
+    let occurrence = [1u64, 1, 1]
+    let identity = [2u64, 2, 2]
+    let status = order_symbol_rows(
+        3,
+        { i, j => symbol_order_test_key(occurrence[i], occurrence[j]) },
+        { i, j => symbol_order_test_key(identity[i], identity[j]) },
+        { _, _ => true },
+    )
+    assert status == SYMBOL_DUPLICATE_OCCURRENCE
+}
+
+test "symbol ordering refuses duplicate identities after unique occurrences" {
+    let occurrence = [1u64, 2, 3]
+    let identity = [4u64, 4, 5]
+    let status = order_symbol_rows(
+        3,
+        { i, j => symbol_order_test_key(occurrence[i], occurrence[j]) },
+        { i, j => symbol_order_test_key(identity[i], identity[j]) },
+        { _, _ => true },
+    )
+    assert status == SYMBOL_DUPLICATE_IDENTITY
+}

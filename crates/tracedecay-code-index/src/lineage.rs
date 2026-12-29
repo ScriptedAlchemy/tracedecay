@@ -18,6 +18,7 @@
 //! [`ABSTAIN_CANDIDATE_COUNT_MISMATCH`] rather than guessing one.
 
 mod choice;
+mod order;
 
 use crate::production::Records;
 use std::collections::{BTreeMap, HashSet};
@@ -249,28 +250,15 @@ impl GenerationSymbolIndexV1 {
         generation_id
             .validate()
             .map_err(|error| LineageResolutionErrorV1::Contract(error.to_string()))?;
-        let symbols = SymbolRows(
-            Records::seal(count, rows, |symbols| {
-                symbols.sort_unstable_by(|left, right| left.occurrence.cmp(&right.occurrence));
-            })
-            .map_err(|error| LineageResolutionErrorV1::Contract(error.to_string()))?,
-        );
-        if symbols
-            .windows(2)
-            .any(|pair| pair[0].occurrence == pair[1].occurrence)
-        {
-            return Err(LineageResolutionErrorV1::DuplicateOccurrence);
-        }
-        let mut identities = HashSet::with_capacity(symbols.len());
-        if symbols
-            .iter()
-            .any(|symbol| !identities.insert(&symbol.identity))
-        {
-            return Err(LineageResolutionErrorV1::DuplicateIdentity);
-        }
+        let mut ordering = Ok(());
+        let records = Records::seal(count, rows, |symbols| {
+            ordering = order::order_symbols(symbols);
+        })
+        .map_err(|error| LineageResolutionErrorV1::Contract(error.to_string()))?;
+        ordering?;
         Ok(Self {
             generation_id,
-            symbols,
+            symbols: SymbolRows(records),
         })
     }
 }
