@@ -49,7 +49,7 @@ OWNER_MAC = (
     "'tracedecay-m1-pro'"
 )
 # release-please.yml starts the remotes of a new tag as github-actions[bot], and
-# the standalone release of that tag on master. Only this repository's workflows
+# the standalone release of that tag on master. The companion release follows there. Only this repository's workflows
 # can start a run as that user.
 RELEASE_TAG_MAC = (
     "github.repository == 'ScriptedAlchemy/tracedecay' && "
@@ -74,6 +74,8 @@ MAC_JOBS = {
     ),
     ("t3-companion-rehearsal.yml", "rehearse"): (
         "matrix.target == 'darwin-arm64' && " + OWNER_MAC + " || fromJSON(matrix.runner)",
+        "matrix.target == 'darwin-arm64' && " + RELEASE_BUILD_MAC
+        + " || matrix.target == 'darwin-arm64' && " + OWNER_MAC + " || fromJSON(matrix.runner)",
     ),
     **{
         (workflow, "build"): (
