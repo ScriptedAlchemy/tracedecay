@@ -92,7 +92,9 @@ hostTest('an earlier turn can be summarized again without changing retired proje
     assert.equal(before.length, 2);
     const app = await projectSummaryHost(t, projectId, { root });
     await app.run(Effect.gen(function* () {
-      assert.deepEqual(ready(yield* app.search('a')).summaries, []);
+      const empty = ready(yield* app.search('a'));
+      assert.deepEqual(empty.summaries, []);
+      assert.deepEqual(empty.generation, { state: 'off' });
       yield* app.on();
       yield* app.summarizeEarlier('a', ready(yield* app.earlier('a')));
       yield* app.settle;
@@ -506,6 +508,9 @@ hostTest('a provider failure or a refusal by T3 stops everything until the user 
     yield* app.say('a', 3);
     yield* app.settle;
     assert.equal(yield* stopReason(app), 'model-use-off');
+    const stopped = ready(yield* app.search('a'));
+    assert.deepEqual(stopped.generation, { state: 'stopped', ...ready(yield* app.settings).settings?.stopped });
+    assert.equal(app.requests.length, 1, 'reading status never starts a model');
     yield* app.modelUse({ enabled: true, dailyCallLimit: 1 });
     yield* app.on();
     yield* app.say('a', 4);
@@ -527,6 +532,9 @@ hostTest('a provider failure or a refusal by T3 stops everything until the user 
     yield* app.say('a', 6);
     yield* app.settle;
     assert.equal(yield* stopReason(app), 'model-missing');
+    const saved = ready(yield* app.search('a'));
+    assert.equal(saved.generation.state, 'stopped');
+    assert.equal(saved.summaries.length, 3, 'previous summaries stay readable during a stop');
     assert.equal(app.requests.length, before);
   }));
 });
@@ -758,6 +766,7 @@ hostTest('agents in any thread search, list, read and expand to the original tex
 
     const all = ready(yield* app.search('b'));
     assert.deepEqual(all.summaries.map(({ threadId, turn }) => [threadId, turn]), [['b', 1], ['a', 1]], 'newest first');
+    assert.deepEqual(all.generation, { state: 'enabled' });
     assert.deepEqual([all.enabled, all.coverage, all.hidden, all.next], [true, 'complete', 0, null]);
     const found = ready(yield* app.search('b', { query: 'LEDGER postgres' }));
     assert.deepEqual(found.summaries.map(({ excerpt }) => excerpt), ['The billing ledger moves to Postgres.']);
@@ -801,6 +810,7 @@ hostTest('agents in any thread search, list, read and expand to the original tex
     app.reads.length = 0;
     assert.equal(ready(yield* app.settings).saved, 2);
     const disabled = ready(yield* app.search('b'));
+    assert.deepEqual(disabled.generation, { state: 'paused' });
     assert.deepEqual([disabled.enabled, disabled.summaries], [false, []]);
     assert.deepEqual(yield* app.read('b', { id, source: 1 }), { state: 'off' });
     assert.deepEqual(yield* app.read('b', { threadId: ThreadId.make('a'), runId: RunId.make('a-1') }), { state: 'off' });

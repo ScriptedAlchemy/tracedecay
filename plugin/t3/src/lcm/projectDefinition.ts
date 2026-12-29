@@ -227,6 +227,11 @@ export const searchProjectSummaries = defineFeatureOperation({
     Schema.Struct({ state: Schema.Literal('conflict') }),
     Schema.Struct({
       state: Schema.Literal('ready'), enabled: Schema.Boolean, coverage: Schema.Literals(['complete', 'partial']),
+      /** The project can still read saved summaries when generation has stopped. */
+      generation: Schema.Union([
+        Schema.Struct({ state: Schema.Literals(['off', 'paused', 'enabled']) }),
+        Schema.Struct({ state: Schema.Literal('stopped'), ...stopped.fields }),
+      ]),
       summaries: Schema.Array(Schema.Struct({ ...listed, excerpt: Schema.String, truncated: Schema.Boolean })).check(Schema.isMaxLength(maxListed)),
       /** Matches left out because a message changed or its thread is archived, deleted or cannot be read. */
       hidden: Count, next: Schema.NullOr(SummaryCursor),
@@ -268,7 +273,7 @@ export const readProjectSummary = defineFeatureOperation({
 export const projectSummaryTools = [{
   localId: searchProjectSummaries.localId, access: 'read', operationId: searchProjectSummaries.localId,
   title: 'Search project summaries',
-  description: 'Find saved summaries of completed turns in every thread of this project. Pass {query} with one to three distinctive words, which must all match, or leave it out to list the newest. Add threadId to stay in one thread. Pass next as cursor with the same search, even after an empty page. On conflict, start again without a cursor. Each summary is checked against its messages first. Summaries are written by a model: use project-summary with an id to read the statements and the original messages. This read never starts a model.',
+  description: 'Find saved summaries of completed turns in every thread of this project. Pass {query} with one to three distinctive words, which must all match, or leave it out to list the newest. Add threadId to stay in one thread. Pass next as cursor with the same search, even after an empty page. On conflict, start again without a cursor. Generation reports the project setting or the last stop reason. Check Settings → Plugins → TraceDecay → Conversation summaries for this project and Model use for all projects. Each summary is checked against its messages first. Summaries are written by a model: use project-summary with an id to read the statements and the original messages. This read never starts a model.',
 }, {
   localId: readProjectSummary.localId, access: 'read', operationId: readProjectSummary.localId,
   title: 'Read a project summary and its messages',

@@ -196,8 +196,12 @@ test.skipIf(!process.env.T3_ROOT || !(process.env.T3CODE_PACKAGED_PLUGIN_ARTIFAC
       const activity = yield* invokeTool('thread-activity', {}, viewer);
       assert.deepEqual(activity, { revision, counts: { messages: 1, runs: 1 }, coverage: 'complete' });
       if (release.tools.some((tool: { localId: string }) => tool.localId === 'project-summaries')) {
-        assert.deepEqual(yield* invokeTool('project-summaries', {}, viewer),
-          { state: 'ready', enabled: false, coverage: 'complete', summaries: [], hidden: 0, next: null });
+        // This check also reopens packages published before generation status was exposed.
+        const result = yield* invokeTool('project-summaries', {}, viewer);
+        assert.deepEqual(result, {
+          state: 'ready', enabled: false, coverage: 'complete', summaries: [], hidden: 0, next: null,
+          ...('generation' in result && { generation: { state: 'off' } }),
+        });
         const comparison = yield* invoke('compare-thread-activity', {
           environmentId: 'another-environment', threadId,
         }).pipe(Effect.flip);
