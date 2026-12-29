@@ -75,7 +75,11 @@ export const ProjectSummaryRecord = Schema.Union([
     /** Whole messages between the first and the last that did not fit or may not be sent. The model is told how many. */
     leftOut: Schema.optionalKey(Count),
     /** The task that sent the request. Without an answer, the request is never repeated. */
-    sentBy: Schema.optionalKey(Schema.String) }),
+    sentBy: Schema.optionalKey(Schema.String),
+    /** Recovery must still suppress a sent request when its settings save is unknown. */
+    sentSettings: Schema.optionalKey(Schema.Struct({
+      changedAt: ProjectSummarySettings.fields.changedAt, savedBy: ProjectSummarySettings.fields.savedBy,
+    })) }),
   Schema.Struct({ ...lineage, status: Schema.Literal('published'), statements: SummaryOutput.fields.statements }),
   Schema.Struct({ ...lineage, status: Schema.Literal('skipped'), triedAt, reason: Schema.Literals(['too-slow', 'bad-answer', 'failed', 'no-answer']) }),
   /** Its messages cannot be summarized. It is not offered again under the same choice. */

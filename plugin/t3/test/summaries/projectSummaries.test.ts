@@ -439,6 +439,45 @@ hostTest('a restart continues a prepared turn once and never repeats a request t
   }));
 });
 
+for (const resave of [false, true]) {
+  hostTest(`a lost request after restart counts only against its original save (resave=${resave})`, options, async t => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-lost-summary-')));
+    t.onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const sent = Deferred.makeUnsafe<void>();
+    const first = await projectSummaryHost(t, 'lost-summary', { root, answer: request => request.beforeDispatch.pipe(
+      Effect.andThen(Deferred.succeed(sent, undefined)), Effect.andThen(Effect.never)) });
+    await first.run(Effect.gen(function* () {
+      yield* first.start('a');
+      yield* first.on();
+      yield* first.say('a', 1);
+      yield* Effect.forkChild(first.settle);
+      yield* Deferred.await(sent);
+    }));
+
+    let decisionTime: string | undefined;
+    const second = await projectSummaryHost(t, 'lost-summary', { root, settingsLogicalTime: () => decisionTime });
+    await second.run(Effect.gen(function* () {
+      if (resave) {
+        const before = present(ready(yield* second.settings).settings);
+        decisionTime = before.changedAt;
+        yield* second.command(second.project, 'set-project-summaries',
+          { enabled: true, modelSelection: yield* second.choice, hourlyLimit: 20 }, { commandId: 'save-after-restart' });
+        const after = present(ready(yield* second.settings).settings);
+        assert.equal(after.changedAt, before.changedAt);
+        assert.equal(after.optIn, before.optIn);
+        assert.notEqual(after.savedBy, before.savedBy);
+      }
+      yield* second.recover;
+      yield* second.settle;
+      assert.equal(second.requests.length, 0);
+      const turn = present(record(second, 'a-1'));
+      assert.deepEqual([turn.status, recordField(turn, 'reason')], ['skipped', 'no-answer']);
+      const usage = second.stored().map(({ value }) => value).find(value => 'failedInRow' in value);
+      assert.equal(usage?.failedInRow, resave ? 0 : 1);
+    }));
+  });
+}
+
 hostTest('two workers never send two requests at once, and each turn is sent once', options, async t => {
   let active = 0;
   let most = 0;
