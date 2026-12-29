@@ -269,7 +269,7 @@ export function Stage(props: StageProps) {
     const theme = new MutationObserver(invalidate);
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-contrast'] });
     const visibility = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
-      visible = entries[0]!.isIntersecting;
+      visible = entries.at(-1)?.isIntersecting ?? visible;
       invalidate();
     });
     visibility?.observe(canvas);

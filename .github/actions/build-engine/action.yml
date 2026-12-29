@@ -1,8 +1,8 @@
 name: Build or reuse the native engine
 description: >
   Compiles the engine addon, or restores the exact file an earlier run compiled
-  from the same inputs. key.mjs covers every file that can change its bytes. A
-  run can restore only what its own branch or master saved.
+  from the same inputs and with the requested test already passed. A run can
+  restore only what its own branch or master saved.
 
 inputs:
   profile:
@@ -12,7 +12,7 @@ inputs:
     description: Bazel job limit.
     default: auto
   test:
-    description: Bazel test that must pass before a newly compiled engine is saved.
+    description: Bazel test required to qualify this cache entry.
     default: ""
   setup-bazel-key:
     description: Disk-cache name for setup-bazel. Leave empty if the caller has already set up Bazel.
@@ -35,7 +35,7 @@ outputs:
     value: ${{ steps.engine.outputs.revision }}
   reused:
     description: Whether an earlier run compiled it.
-    value: ${{ steps.cache.outputs.cache-hit == 'true' }}
+    value: ${{ steps.cache.outputs.cache-matched-key != '' }}
 
 runs:
   using: composite
@@ -45,7 +45,13 @@ runs:
       shell: bash
       env:
         PROFILE: ${{ inputs.profile }}
-      run: echo "key=$(node .github/actions/build-engine/key.mjs "$RUNNER_OS-$RUNNER_ARCH" "$PROFILE")" >> "$GITHUB_OUTPUT"
+        TEST: ${{ inputs.test }}
+      run: |
+        key=$(node .github/actions/build-engine/key.mjs "$RUNNER_OS-$RUNNER_ARCH" "$PROFILE" "$TEST")
+        printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
+        if [[ -z "$TEST" ]]; then
+          printf 'prefix=%s\n' "${key%untested}" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Restore the same engine
       id: cache
@@ -53,9 +59,10 @@ runs:
       with:
         path: ${{ runner.temp }}/tracedecay-engine
         key: ${{ steps.key.outputs.key }}
+        restore-keys: ${{ steps.key.outputs.prefix }}
 
     - uses: ./.github/actions/setup-bazel
-      if: steps.cache.outputs.cache-hit != 'true' && inputs.setup-bazel-key != ''
+      if: steps.cache.outputs.cache-matched-key == '' && inputs.setup-bazel-key != ''
       with:
         release-download-token: ${{ inputs.release-download-token }}
         cache-key: ${{ inputs.setup-bazel-key }}
@@ -64,7 +71,7 @@ runs:
         windows-redirect-temp: ${{ inputs.windows-redirect-temp }}
 
     - name: Compile the engine
-      if: steps.cache.outputs.cache-hit != 'true'
+      if: steps.cache.outputs.cache-matched-key == ''
       shell: bash
       env:
         PROFILE: ${{ inputs.profile }}
@@ -89,7 +96,7 @@ runs:
       id: engine
       shell: bash
       env:
-        REUSED: ${{ steps.cache.outputs.cache-hit }}
+        REUSED: ${{ steps.cache.outputs.cache-matched-key != '' }}
       run: |
         set -euo pipefail
         addon="$RUNNER_TEMP/tracedecay-engine/tracedecay_engine_node.node"
@@ -104,14 +111,14 @@ runs:
         echo "Engine $RUNNER_OS-$RUNNER_ARCH from $commit ($origin), SHA-256 $sha" | tee -a "$GITHUB_STEP_SUMMARY"
 
     - name: Test before saving
-      if: steps.cache.outputs.cache-hit != 'true' && inputs.test != ''
+      if: steps.cache.outputs.cache-matched-key == '' && inputs.test != ''
       shell: bash
       env:
         TEST: ${{ inputs.test }}
       run: bazel test --config=ci --test_output=errors "$TEST"
 
     - name: Save the engine for later runs
-      if: steps.cache.outputs.cache-hit != 'true'
+      if: steps.cache.outputs.cache-matched-key == ''
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/tracedecay-engine
