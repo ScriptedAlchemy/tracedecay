@@ -39,6 +39,7 @@ use super::{
 use crate::extract::{ExtractionBatchV1, ParseOutcomeV1};
 
 mod artifacts;
+mod plan;
 
 pub use artifacts::{
     CodeFileIndexArtifactsV1, CodeIndexCallableArityV1, CodeIndexEdgeAbstentionReasonV1,
@@ -90,6 +91,8 @@ pub enum ChunkingFailureV1 {
     /// unit is named instead of aborting the sweep.
     #[error("chunk worker unit {index} panicked: {message}")]
     WorkerPanic { index: usize, message: String },
+    #[error("chunking contract failed: {0}")]
+    Contract(String),
 }
 
 /// The chunks produced for one file: the generation-bound document manifest
@@ -454,13 +457,6 @@ impl CodeFileChunksV1 {
 
 pub use super::intake::content_digest;
 
-/// Pinned fallback window size for oversized regions with no usable
-/// structural boundary.
-pub const FALLBACK_WINDOW_BYTES: u64 = 16 * 1024;
-
-/// Pinned fallback window overlap.
-pub const FALLBACK_WINDOW_OVERLAP_BYTES: u64 = 1024;
-
 /// Domain separator for chunk logical identity digests.
 pub const CHUNK_IDENTITY_SEPARATOR: &str = "tracedecay.code-search-chunk-id.v1";
 
@@ -783,64 +779,6 @@ pub(crate) fn snap_down(source: &str, mut offset: usize) -> usize {
     offset
 }
 
-/// Pinned fallback windows over `[start, end)`. Each window is
-/// `(absolute_start, len)`; consecutive windows overlap by
-/// `FALLBACK_WINDOW_OVERLAP_BYTES` and the union covers the whole region.
-fn fallback_windows(source: &str, start: u64, end: u64) -> Vec<(u64, u64)> {
-    debug_assert!(start <= end);
-    if end - start <= MAX_CHUNK_TEXT_BYTES as u64 {
-        return vec![(start, end - start)];
-    }
-    let step = FALLBACK_WINDOW_BYTES - FALLBACK_WINDOW_OVERLAP_BYTES;
-    let mut windows = Vec::new();
-    let mut cursor = start;
-    loop {
-        let raw_end = (cursor + FALLBACK_WINDOW_BYTES).min(end);
-        // Snap to a char boundary, but never produce an empty window: the
-        // remainder of the region is always taken by the final window.
-        let mut window_end = snap_down(source, raw_end as usize) as u64;
-        if window_end <= cursor {
-            window_end = raw_end;
-        }
-        windows.push((cursor, window_end - cursor));
-        if window_end >= end {
-            break;
-        }
-        let next = snap_down(source, (cursor + step) as usize) as u64;
-        cursor = if next > cursor { next } else { window_end };
-    }
-    windows
-}
-
-/// Encode a fallback window's split path as the pinned window start/size
-/// relative to the enclosing region base (Plan 25).
-fn window_split_path(base: u64, window: (u64, u64)) -> Vec<u32> {
-    vec![
-        u32::try_from(window.0 - base).unwrap_or(u32::MAX),
-        u32::try_from(window.1).unwrap_or(u32::MAX),
-    ]
-}
-
-/// Structural split of one oversized body at its member boundaries:
-/// deterministic segments `[start, c0), [c0, c1), ..., [cn, end)`.
-fn structural_segments(body: SourceSpan, mut member_starts: Vec<u64>) -> Vec<(u64, u64)> {
-    member_starts.retain(|start| *start > body.start_byte && *start < body.end_byte);
-    member_starts.sort_unstable();
-    member_starts.dedup();
-    let mut segments = Vec::new();
-    let mut cursor = body.start_byte;
-    for point in member_starts {
-        if point > cursor {
-            segments.push((cursor, point - cursor));
-            cursor = point;
-        }
-    }
-    if body.end_byte > cursor {
-        segments.push((cursor, body.end_byte - cursor));
-    }
-    segments
-}
-
 /// Exact technical terms and language-profiled subtokens for one chunk's
 /// source text (Plan 25: whole exact terms and subtokens are distinct
 /// fields; this is extraction evidence only).
@@ -1006,8 +944,6 @@ struct PendingChunk {
     symbol: Option<usize>,
     split_path: Vec<u32>,
     span: SourceSpan,
-    /// `(symbol index, split path)` identifying the parent chunk.
-    parent: Option<(usize, Vec<u32>)>,
 }
 
 impl DeterministicCodeChunker {
@@ -1137,7 +1073,7 @@ impl DeterministicCodeChunker {
             {
                 self.build_chunks(
                     source,
-                    len,
+                    &offsets,
                     batch,
                     descriptor,
                     &file_identity,
@@ -1467,232 +1403,50 @@ impl DeterministicCodeChunker {
     fn build_chunks(
         &self,
         source: &str,
-        len: u64,
+        lines: &[u64],
         batch: &ExtractionBatchV1,
         descriptor: &LanguageDescriptorV1,
         file_identity: &FileIdentityDigest,
         symbols: &[SymbolRow],
         cancellation: &dyn ExtractionCancellation,
     ) -> Result<Vec<CodeSearchChunkV1>, ChunkingFailureV1> {
-        // Per-symbol emission plan: primary grain (body or member), split
-        // pieces, and signature span.
-        struct Emission {
-            grain: CodeSearchChunkGrainV1,
-            pieces: Vec<(Vec<u32>, SourceSpan)>,
-            signature: Option<SourceSpan>,
-        }
-
-        let (pending, emissions) = {
+        let mut pending = {
             let _span = tracing::trace_span!("code_index.chunk.plan").entered();
-            {
-                // Child start-bytes grouped by parent index in one pass; every
-                // symbol's members are consumed exactly once in the loop below.
-                let mut member_starts_by_parent: Vec<Vec<u64>> = vec![Vec::new(); symbols.len()];
-                for symbol in symbols {
-                    if let Some(parent_index) = symbol.parent {
-                        member_starts_by_parent[parent_index].push(symbol.span.start_byte);
-                    }
-                }
-                let mut emissions = Vec::with_capacity(symbols.len());
-                for (index, symbol) in symbols.iter().enumerate() {
-                    if index % 64 == 0 && cancellation.is_cancelled() {
-                        return Err(ChunkingFailureV1::Cancelled);
-                    }
-                    let is_member = descriptor.stable_member_spans && symbol.parent.is_some();
-                    let grain = if is_member {
-                        CodeSearchChunkGrainV1::SymbolMember
-                    } else {
-                        CodeSearchChunkGrainV1::SymbolBody
-                    };
-                    let member_starts = std::mem::take(&mut member_starts_by_parent[index]);
-                    let mut pieces = Vec::new();
-                    if symbol.span.len() > MAX_CHUNK_TEXT_BYTES as u64 {
-                        // Oversized bodies split on deterministic structural
-                        // boundaries (member starts) when the descriptor identifies
-                        // stable member spans; otherwise the pinned fallback windows.
-                        let structural =
-                            descriptor.stable_member_spans && !member_starts.is_empty();
-                        let segments = if structural {
-                            structural_segments(symbol.span, member_starts)
-                        } else {
-                            vec![(symbol.span.start_byte, symbol.span.len())]
-                        };
-                        for (segment_index, (segment_start, segment_len)) in
-                            segments.iter().enumerate()
-                        {
-                            for window in fallback_windows(
-                                source,
-                                *segment_start,
-                                segment_start + segment_len,
-                            ) {
-                                let split_path = if structural {
-                                    if window.1 < *segment_len {
-                                        let mut path = vec![segment_index as u32];
-                                        path.extend(window_split_path(*segment_start, window));
-                                        path
-                                    } else {
-                                        vec![segment_index as u32]
-                                    }
-                                } else {
-                                    window_split_path(*segment_start, window)
-                                };
-                                pieces.push((
-                                    split_path,
-                                    SourceSpan {
-                                        start_byte: window.0,
-                                        end_byte: window.0 + window.1,
-                                    },
-                                ));
-                            }
-                        }
-                    } else {
-                        pieces.push((Vec::new(), symbol.span));
-                    }
-                    let line_end = offsets_line_end(source, symbol.span.start_byte);
-                    // A minified declaration puts its whole body on the signature
-                    // line. The signature chunk keeps the bounded prefix so one
-                    // such file cannot fail the generation's chunk contract.
-                    let signature_end = snap_down(
-                        source,
-                        line_end
-                            .min(symbol.span.end_byte)
-                            .min(symbol.span.start_byte + MAX_CHUNK_TEXT_BYTES as u64)
-                            as usize,
-                    ) as u64;
-                    let signature =
-                        (signature_end > symbol.span.start_byte).then_some(SourceSpan {
-                            start_byte: symbol.span.start_byte,
-                            end_byte: signature_end,
-                        });
-                    emissions.push(Emission {
-                        grain,
-                        pieces,
-                        signature,
-                    });
-                }
-
-                // Pending chunks: signatures, primary grain pieces, preamble, windows.
-                let mut pending: Vec<PendingChunk> = Vec::new();
-                for (index, symbol) in symbols.iter().enumerate() {
-                    let emission = &emissions[index];
-                    let parent = symbol.parent.map(|parent_index| {
-                        (parent_index, emissions[parent_index].pieces[0].0.clone())
-                    });
-                    for (split_path, span) in &emission.pieces {
-                        pending.push(PendingChunk {
-                            grain: emission.grain,
-                            symbol: Some(index),
-                            split_path: split_path.clone(),
-                            span: *span,
-                            parent: parent.clone(),
-                        });
-                    }
-                    if let Some(signature) = emission.signature {
-                        pending.push(PendingChunk {
-                            grain: CodeSearchChunkGrainV1::SymbolSignature,
-                            symbol: Some(index),
-                            split_path: Vec::new(),
-                            span: signature,
-                            parent: Some((index, emission.pieces[0].0.clone())),
-                        });
-                    }
-                }
-
-                // Preamble covers everything before the first symbol (imports,
-                // module documentation); windows cover otherwise unowned ranges,
-                // excluding the batch's explicit error/unsupported evidence.
-                let first_symbol_start = symbols
-                    .iter()
-                    .map(|symbol| symbol.span.start_byte)
-                    .min()
-                    .unwrap_or(len);
-                if first_symbol_start > 0 && !symbols.is_empty() {
-                    for window in fallback_windows(source, 0, first_symbol_start) {
-                        pending.push(PendingChunk {
-                            grain: CodeSearchChunkGrainV1::FilePreamble,
-                            symbol: None,
-                            split_path: if window.1 < first_symbol_start {
-                                window_split_path(0, window)
-                            } else {
-                                Vec::new()
-                            },
-                            span: SourceSpan {
-                                start_byte: window.0,
-                                end_byte: window.0 + window.1,
-                            },
-                            parent: None,
-                        });
-                    }
-                }
-
-                let mut covered: Vec<(u64, u64)> = symbols
-                    .iter()
-                    .map(|symbol| (symbol.span.start_byte, symbol.span.end_byte))
-                    .collect();
-                if !symbols.is_empty() {
-                    covered.push((0, first_symbol_start));
-                }
-                covered.extend(
-                    batch
-                        .error_ranges
-                        .iter()
-                        .chain(&batch.unsupported_ranges)
-                        .map(|span| (span.start_byte, span.end_byte)),
-                );
-                covered.sort_unstable();
-                let mut cursor = 0u64;
-                let mut gap_ordinal = 0u64;
-                for (start, end) in covered {
-                    if start > cursor {
-                        emit_windows(source, cursor, start, gap_ordinal, &mut pending);
-                        gap_ordinal += 1;
-                    }
-                    cursor = cursor.max(end);
-                }
-                if cursor < len {
-                    emit_windows(source, cursor, len, gap_ordinal, &mut pending);
-                }
-                attribute_whitespace_only_windows(source, &mut pending);
-                Ok::<_, ChunkingFailureV1>((pending, emissions))
-            }
-        }?;
+            let mut pieces = plan::plan(
+                source,
+                lines,
+                symbols,
+                descriptor.stable_member_spans,
+                cancellation,
+            )?;
+            attribute_whitespace_only_windows(source, &mut pieces);
+            pieces
+        };
 
         // Canonical materialization: identify, order, and number.
         {
             let _span = tracing::trace_span!("code_index.chunk.identify").entered();
             {
                 let mut chunks = Vec::with_capacity(pending.len());
-                for (index, piece) in pending.into_iter().enumerate() {
+                let mut first = vec![None; symbols.len()];
+                for (index, piece) in pending.iter_mut().enumerate() {
                     if index % 64 == 0 && cancellation.is_cancelled() {
                         return Err(ChunkingFailureV1::Cancelled);
                     }
-                    if piece.span.is_empty() {
-                        continue;
-                    }
                     let text =
                         &source[piece.span.start_byte as usize..piece.span.end_byte as usize];
-                    if text.is_empty() {
-                        continue;
+                    if let Some(ordinal) = piece.symbol
+                        && piece.grain != CodeSearchChunkGrainV1::SymbolSignature
+                    {
+                        first[ordinal].get_or_insert(index);
                     }
                     let symbol = piece.symbol.map(|index| &symbols[index]);
                     let id = self.chunk_id(
                         file_identity,
                         symbol.map(|symbol| &symbol.identity),
                         piece.grain,
-                        piece.split_path.clone(),
+                        std::mem::take(&mut piece.split_path),
                     )?;
-                    let parent_chunk_id = piece
-                        .parent
-                        .map(|(parent_index, parent_split)| {
-                            let parent_symbol = &symbols[parent_index];
-                            self.chunk_id(
-                                file_identity,
-                                Some(&parent_symbol.identity),
-                                emissions[parent_index].grain,
-                                parent_split,
-                            )
-                        })
-                        .transpose()?;
                     let (mut exact_terms, subtokens) =
                         classify_chunk_text(text, piece.span.start_byte);
                     if let Some(symbol) = symbol
@@ -1730,7 +1484,7 @@ impl DeterministicCodeChunker {
                             generation_id: self.generation_id.clone(),
                             file_occurrence_id: batch.file_occurrence_id.clone(),
                             symbol_occurrence_id: symbol.map(|symbol| symbol.occurrence.clone()),
-                            parent_chunk_id,
+                            parent_chunk_id: None,
                             source_span: piece.span,
                             grain: piece.grain,
                             ordinal: 0,
@@ -1746,6 +1500,33 @@ impl DeterministicCodeChunker {
                             )
                         })?,
                     });
+                }
+
+                // Resolve after all IDs exist so even forward references share
+                // the first emitted body ID without rehashing its split path.
+                if first.contains(&None) {
+                    return Err(ChunkingFailureV1::Contract("missing symbol body".into()));
+                }
+                for (index, piece) in pending.into_iter().enumerate() {
+                    if index.is_multiple_of(64) && cancellation.is_cancelled() {
+                        return Err(ChunkingFailureV1::Cancelled);
+                    }
+                    let Some(ordinal) = piece.symbol else {
+                        continue;
+                    };
+                    let parent = if piece.grain == CodeSearchChunkGrainV1::SymbolSignature {
+                        Some(ordinal)
+                    } else {
+                        symbols[ordinal].parent
+                    };
+                    if let Some(parent) = parent {
+                        let parent_index =
+                            first.get(parent).copied().flatten().ok_or_else(|| {
+                                ChunkingFailureV1::Contract("missing parent symbol".into())
+                            })?;
+                        chunks[index].anchor.parent_chunk_id =
+                            Some(chunks[parent_index].id.clone());
+                    }
                 }
 
                 chunks.sort_by(|left, right| {
@@ -2854,44 +2635,6 @@ pub(crate) fn canonical_edge_key(
     )
 }
 
-/// End offset of the line containing `start` (exclusive of the newline).
-fn offsets_line_end(source: &str, start: u64) -> u64 {
-    let rest = &source[start as usize..];
-    start
-        + rest
-            .find('\n')
-            .map_or(rest.len() as u64, |index| index as u64)
-}
-
-/// Emit pinned fallback windows over one unowned gap as `FileWindow` chunks.
-///
-/// The split path is `[gap ordinal, byte offset within the gap, window size]`:
-/// gap-relative, never file-absolute, so pure line shifts outside the gap
-/// leave the chunk identity unchanged (content digests still track content),
-/// while the gap ordinal keeps two unowned regions from minting the same id.
-fn emit_windows(
-    source: &str,
-    start: u64,
-    end: u64,
-    gap_ordinal: u64,
-    pending: &mut Vec<PendingChunk>,
-) {
-    for window in fallback_windows(source, start, end) {
-        let mut split_path = vec![u32::try_from(gap_ordinal).unwrap_or(u32::MAX)];
-        split_path.extend(window_split_path(start, window));
-        pending.push(PendingChunk {
-            grain: CodeSearchChunkGrainV1::FileWindow,
-            symbol: None,
-            split_path,
-            span: SourceSpan {
-                start_byte: window.0,
-                end_byte: window.0 + window.1,
-            },
-            parent: None,
-        });
-    }
-}
-
 fn span_is_whitespace_only(source: &str, span: SourceSpan) -> bool {
     if span.is_empty() {
         return false;
@@ -3743,7 +3486,6 @@ mod tests {
                     start_byte: 0,
                     end_byte: 3,
                 },
-                parent: None,
             },
             PendingChunk {
                 grain: CodeSearchChunkGrainV1::FileWindow,
@@ -3753,7 +3495,6 @@ mod tests {
                     start_byte: 3,
                     end_byte: 8,
                 },
-                parent: None,
             },
         ];
         attribute_whitespace_only_windows(source, &mut pending);
@@ -3802,7 +3543,6 @@ mod tests {
                     start_byte: 0,
                     end_byte: max,
                 },
-                parent: None,
             },
             PendingChunk {
                 grain: CodeSearchChunkGrainV1::FileWindow,
@@ -3812,7 +3552,6 @@ mod tests {
                     start_byte: max,
                     end_byte: max + 2,
                 },
-                parent: None,
             },
         ];
         attribute_whitespace_only_windows(&source, &mut pending);
@@ -3845,7 +3584,6 @@ mod tests {
                     start_byte: 0,
                     end_byte: 10,
                 },
-                parent: None,
             },
             PendingChunk {
                 grain: CodeSearchChunkGrainV1::SymbolBody,
@@ -3855,7 +3593,6 @@ mod tests {
                     start_byte: 0,
                     end_byte: 4,
                 },
-                parent: Some((0, vec![])),
             },
             PendingChunk {
                 grain: CodeSearchChunkGrainV1::FileWindow,
@@ -3865,7 +3602,6 @@ mod tests {
                     start_byte: 4,
                     end_byte: 6,
                 },
-                parent: None,
             },
             PendingChunk {
                 grain: CodeSearchChunkGrainV1::SymbolBody,
@@ -3875,7 +3611,6 @@ mod tests {
                     start_byte: 6,
                     end_byte: 10,
                 },
-                parent: Some((0, vec![])),
             },
         ];
         attribute_whitespace_only_windows(source, &mut pending);
@@ -4749,7 +4484,6 @@ pub fn real_symbol() {}
                             start_byte: start + if gap { 9 } else { 0 },
                             end_byte: start + if gap { 11 } else { 9 },
                         },
-                        parent: None,
                     });
                 }
             }

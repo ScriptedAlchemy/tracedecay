@@ -126,7 +126,14 @@ oversize rejection and allocation refusal. They assume the provider reports
 the initialized count truthfully. They do not verify the record layout,
 Rust destructors or nested string allocations.
 
-[Chunk increments](increment.blood) merges sorted unique manifests in one
+[Chunk planning](chunk_plan.blood) borrows the parsed UTF-8 prefix and its
+line starts. Blood splits oversized bodies at stable member boundaries,
+places overlapping windows on character boundaries and emits the signature,
+preamble and gap pieces. Rust folds adjacent whitespace, computes each
+canonical ID once and links children to the first body or member piece.
+The split path used for identity survives any widening of the display span.
+
+[Chunk increments](increment.blood) merge sorted unique manifests in one
 pass. Blood owns the cursors, partition decisions and reuse count. A shared
 parent permits skipping the individual reuse writes. Rust compares opaque
 typed keys and digests, materializes domain rows and seals the canonical

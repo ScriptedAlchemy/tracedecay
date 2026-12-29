@@ -1,0 +1,287 @@
+namespace engine
+
+// The Rust sink owns typed materialization and whitespace attribution. Blood
+// owns every emitted piece, its order, and its bounded split path.
+extern service ChunkPlanSink {
+    @indirect priv fn check(callback: u64, context: u64) -> u32;
+    @indirect priv fn emit(callback: u64, context: u64, grain: u32, symbol: u64,
+                           split_path: [u32], start: u64, end: u64) -> u32;
+}
+
+priv const GRAIN_SIGNATURE: u32 = 1
+priv const GRAIN_BODY: u32 = 2
+priv const GRAIN_MEMBER: u32 = 3
+priv const GRAIN_PREAMBLE: u32 = 4
+priv const GRAIN_WINDOW: u32 = 5
+
+priv const MAX_CHUNK_TEXT_BYTES: u64 = 65536
+priv const FALLBACK_WINDOW_BYTES: u64 = 16384
+priv const FALLBACK_WINDOW_OVERLAP_BYTES: u64 = 1024
+
+priv const WINDOW_STRUCTURAL: u32 = 0
+priv const WINDOW_FALLBACK: u32 = 1
+priv const WINDOW_PREAMBLE: u32 = 2
+priv const WINDOW_GAP: u32 = 3
+
+@derive(Copy)
+priv struct PlanSpan {
+    start: u64
+    end: u64
+}
+
+@derive(Copy)
+priv struct PlanMember {
+    parent: u64
+    start: u64
+}
+
+priv fn saturating_u32(value: u64) -> u32 {
+    if value >= std.u32.MAX.to_u64() { std.u32.MAX } else { value.to_u32() }
+}
+
+// `source` is valid UTF-8. A continuation byte is not a char boundary.
+priv fn char_boundary(source: [u8], offset: u64) -> bool {
+    if offset == 0 || offset == source.len() { return true }
+    if offset > source.len() { return false }
+    (source[offset] & 192) != 128
+}
+
+priv fn snap_down(source: [u8], offset: u64) -> u64 {
+    let at = if offset > source.len() { source.len() } else { offset }
+    while at > 0 && !char_boundary(source, at) {
+        at -= 1
+    }
+    at
+}
+
+priv fn emit_window_piece(at: u64, len: u64, mode: u32, base: u64, grain: u32,
+                          symbol: u64, prefix: u64, region_len: u64,
+                          emit: (u32, u64, [u32], u64, u64) -> u32) -> bool {
+    let offset = saturating_u32(at - base)
+    let size = saturating_u32(len)
+    let end = at + len
+    if mode == WINDOW_STRUCTURAL {
+        if len < region_len {
+            emit(grain, symbol,
+                 [saturating_u32(prefix), offset, size], at, end) == 1
+        } else {
+            emit(grain, symbol, [saturating_u32(prefix)], at, end) == 1
+        }
+    } else if mode == WINDOW_FALLBACK {
+        emit(grain, symbol, [offset, size], at, end) == 1
+    } else if mode == WINDOW_PREAMBLE {
+        if len < region_len {
+            emit(grain, symbol, [offset, size], at, end) == 1
+        } else {
+            emit(grain, symbol, [], at, end) == 1
+        }
+    } else if mode == WINDOW_GAP {
+        emit(grain, symbol,
+             [saturating_u32(prefix), offset, size], at, end) == 1
+    } else {
+        false
+    }
+}
+
+// Emit the pinned overlapping windows for one region. The final window always
+// reaches the region end; an empty region still yields one empty window.
+priv fn emit_fallback(source: [u8], start: u64, end: u64, mode: u32, base: u64,
+                      grain: u32, symbol: u64, prefix: u64, region_len: u64,
+                      emit: (u32, u64, [u32], u64, u64) -> u32) -> bool {
+    if start > end { return false }
+    if end - start <= MAX_CHUNK_TEXT_BYTES {
+        return emit_window_piece(start, end - start, mode, base, grain, symbol,
+                                 prefix, region_len, emit)
+    }
+    let step = FALLBACK_WINDOW_BYTES - FALLBACK_WINDOW_OVERLAP_BYTES
+    let cursor = start
+    while cursor < end {
+        let raw_end = if end - cursor <= FALLBACK_WINDOW_BYTES {
+            end
+        } else {
+            cursor + FALLBACK_WINDOW_BYTES
+        }
+        let window_end = snap_down(source, raw_end)
+        if window_end <= cursor { window_end = raw_end }
+        if !emit_window_piece(cursor, window_end - cursor, mode, base, grain, symbol,
+                              prefix, region_len, emit) {
+            return false
+        }
+        if window_end >= end { return true }
+        let next = snap_down(source, cursor + step)
+        cursor = if next > cursor { next } else { window_end }
+    }
+    true
+}
+
+// The extraction line table stores the byte after each newline. A symbol
+// may start on a preceding attribute line or in the middle of a long line.
+priv fn signature_end(source: [u8], lines: [u64], start: u64, end: u64) -> u64 {
+    let lo = 0u64
+    let hi = lines.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if lines[mid] <= start { lo = mid + 1 } else { hi = mid }
+    }
+    let cap = start + std.num.min(end - start, MAX_CHUNK_TEXT_BYTES)
+    let stop = if lo < lines.len() { std.num.min(cap, lines[lo] - 1) } else { cap }
+    snap_down(source, stop)
+}
+
+priv fn sort_members(mut rows: Vec<PlanMember>) {
+    rows.sort_by { a, b =>
+        if a.parent != b.parent {
+            a.parent.cmp(b.parent)
+        } else {
+            a.start.cmp(b.start)
+        }
+    }
+}
+
+// Plan every chunk piece in the canonical planning order: symbol bodies or
+// members, signatures, the file preamble, then gaps in the parsed prefix.
+// Spans are pairs of byte offsets. Parents are symbol ordinals or
+// `u64.MAX` for none. 0 refuses input or an emission, 1 succeeds, 2 cancels.
+priv fn plan_chunks(source: [u8], lines: [u64], spans: [u64], parents: [u64],
+                    stable_member_spans: bool, checkpoint: () -> u32,
+                    emit: (u32, u64, [u32], u64, u64) -> u32) -> u32
+ensures { result => result <= 2 }
+{
+    if lines.len() == 0 || lines[0] != 0 || spans.len() % 2 != 0 || parents.len() != spans.len() / 2 { return 0 }
+
+    if checkpoint() == 0 { return 2 }
+    let count = parents.len()
+    let first_symbol_start = source.len()
+    for i in 0..count {
+        let start = spans[i * 2]
+        let end = spans[i * 2 + 1]
+        if i > 0 && i % 1024 == 0 && checkpoint() == 0 { return 2 }
+        if start > end || !char_boundary(source, start) || !char_boundary(source, end) { return 0 }
+        if start == end { return 0 }
+        let parent = parents[i]
+        if parent != std.u64.MAX && parent >= count { return 0 }
+        if start < first_symbol_start { first_symbol_start = start }
+    }
+
+    // Group child starts by parent ordinal and sort each parent's boundaries.
+    // The cursor consumes every group once as symbols are visited in order.
+    let members = Vec.new<PlanMember>()
+    if stable_member_spans {
+        for i in 0..count {
+            if i > 0 && i % 1024 == 0 && checkpoint() == 0 { return 2 }
+            let parent = parents[i]
+            if parent != std.u64.MAX && spans[parent * 2 + 1] - spans[parent * 2] > MAX_CHUNK_TEXT_BYTES {
+                members.push(PlanMember { parent, start: spans[i * 2] })
+            }
+        }
+        sort_members(mut members)
+    }
+
+    let member_cursor = 0u64
+    for index in 0..count {
+        if index % 64 == 0 && checkpoint() == 0 { return 2 }
+        let start = spans[index * 2]
+        let end = spans[index * 2 + 1]
+        let is_member = stable_member_spans && parents[index] != std.u64.MAX
+        let grain = if is_member { GRAIN_MEMBER } else { GRAIN_BODY }
+
+        while member_cursor < members.len() && members[member_cursor].parent < index {
+            member_cursor += 1
+        }
+        let member_begin = member_cursor
+        while member_cursor < members.len() && members[member_cursor].parent == index {
+            member_cursor += 1
+        }
+        let member_end = member_cursor
+        let structural = stable_member_spans && member_end > member_begin
+
+        if end - start > MAX_CHUNK_TEXT_BYTES {
+            if structural {
+                let segment_cursor = start
+                let segment_index = 0u64
+                for member in member_begin..member_end {
+                    let point = members[member].start
+                    if point > start && point < end && point > segment_cursor {
+                        let segment_len = point - segment_cursor
+                        if !emit_fallback(source, segment_cursor, point, WINDOW_STRUCTURAL,
+                                          segment_cursor, grain, index, segment_index,
+                                          segment_len, emit) {
+                            return 0
+                        }
+                        segment_cursor = point
+                        segment_index += 1
+                    }
+                }
+                if end > segment_cursor {
+                    let segment_len = end - segment_cursor
+                    if !emit_fallback(source, segment_cursor, end, WINDOW_STRUCTURAL,
+                                      segment_cursor, grain, index, segment_index,
+                                      segment_len, emit) {
+                        return 0
+                    }
+                }
+            } else if !emit_fallback(source, start, end, WINDOW_FALLBACK, start,
+                                     grain, index, 0, 0, emit) {
+                return 0
+            }
+        } else if emit(grain, index, [], start, end) != 1 {
+            return 0
+        }
+
+        let stop = signature_end(source, lines, start, end)
+        if stop > start &&
+           emit(GRAIN_SIGNATURE, index, [], start, stop) != 1 {
+            return 0
+        }
+    }
+
+    if count > 0 && first_symbol_start > 0 &&
+       !emit_fallback(source, 0, first_symbol_start, WINDOW_PREAMBLE, 0,
+                      GRAIN_PREAMBLE, std.u64.MAX, 0, first_symbol_start, emit) {
+        return 0
+    }
+
+    if checkpoint() == 0 { return 2 }
+    let covered = Vec.with_capacity<PlanSpan>(count)
+    for i in 0..count {
+        covered.push(PlanSpan { start: spans[i * 2], end: spans[i * 2 + 1] })
+    }
+    covered.sort_by { a, b =>
+        if a.start != b.start { a.start.cmp(b.start) } else { a.end.cmp(b.end) }
+    }
+
+    let cursor = if count == 0 { 0u64 } else { first_symbol_start }
+    let gap_ordinal = 0u64
+    for i in 0..covered.len() {
+        if i % 1024 == 0 && checkpoint() == 0 { return 2 }
+        let range = covered[i]
+        if range.start > cursor {
+            if !emit_fallback(source, cursor, range.start, WINDOW_GAP, cursor,
+                              GRAIN_WINDOW, std.u64.MAX, gap_ordinal, 0, emit) {
+                return 0
+            }
+            gap_ordinal += 1
+        }
+        if range.end > cursor { cursor = range.end }
+    }
+    if cursor < source.len() &&
+       !emit_fallback(source, cursor, source.len(), WINDOW_GAP, cursor,
+                      GRAIN_WINDOW, std.u64.MAX, gap_ordinal, 0, emit) {
+        return 0
+    }
+    1
+}
+
+@export("td_plan_chunks")
+pub fn export_chunk_plan(source: [u8], lines: [u64], spans: [u64], parents: [u64],
+                         stable_member_spans: bool, context: u64, check: u64, emit: u64) -> u32 {
+    if context == 0 || check == 0 || emit == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { ChunkPlanSink } {
+            plan_chunks(source, lines, spans, parents, stable_member_spans,
+                { => ChunkPlanSink.check(check, context) },
+                { grain, symbol, split_path, start, end =>
+                    ChunkPlanSink.emit(emit, context, grain, symbol, split_path, start, end) })
+        }
+    }
+}

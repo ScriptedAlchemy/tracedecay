@@ -1,0 +1,191 @@
+namespace engine
+
+@derive(Copy)
+priv struct PlannedPiece {
+    grain: u32
+    symbol: u64
+    split_len: u32
+    split0: u32
+    split1: u32
+    split2: u32
+    start: u64
+    end: u64
+}
+
+priv fn planned_piece(grain: u32, symbol: u64, split: [u32],
+                      start: u64, end: u64) -> PlannedPiece {
+    let split0 = if split.len() > 0 { split[0] } else { 0u32 }
+    let split1 = if split.len() > 1 { split[1] } else { 0u32 }
+    let split2 = if split.len() > 2 { split[2] } else { 0u32 }
+    PlannedPiece {
+        grain,
+        symbol,
+        split_len: split.len().to_u32(),
+        split0,
+        split1,
+        split2,
+        start,
+        end,
+    }
+}
+
+priv fn chunk_pieces(source: [u8], spans: [u64], parents: [u64],
+                  stable_member_spans: bool) -> Vec<PlannedPiece> {
+    let rows = Vec.new<PlannedPiece>()
+    let lines = Vec.new<u64>()
+    lines.push(0)
+    for i in 0..source.len() {
+        if source[i] == '\n' { lines.push(i + 1) }
+    }
+    let status = plan_chunks(source, lines, spans, parents, stable_member_spans,
+        { => 1 },
+        { grain, symbol, split, start, end =>
+            rows.push(planned_piece(grain, symbol, split, start, end))
+            1
+        })
+    assert status == 1
+    rows
+}
+
+test "member grouping sorts structural boundaries and keeps forward parent ordinals" {
+    let source = Vec.filled(200000, 97u8)
+    // Child 0 follows parent 2 while child 1 precedes it in the input. The
+    // parent's member starts must still sort to 30,000 and 60,000.
+    let spans = [60000u64, 60010, 30000, 30010, 0, 200000]
+    let parents = [2u64, 2, std.u64.MAX]
+    let rows = chunk_pieces(source, spans, parents, true)
+    let bodies = Vec.new<PlannedPiece>()
+    let members = Vec.new<PlannedPiece>()
+    for row in rows {
+        if row.grain == GRAIN_BODY && row.symbol == 2 { bodies.push(row) }
+        if row.grain == GRAIN_MEMBER { members.push(row) }
+    }
+    assert bodies.len() >= 3
+    assert bodies[0].split_len == 1 && bodies[0].split0 == 0 &&
+           bodies[0].start == 0 && bodies[0].end == 30000
+    assert bodies[1].split_len == 1 && bodies[1].split0 == 1 &&
+           bodies[1].start == 30000 && bodies[1].end == 60000
+    assert bodies[2].split_len == 3 && bodies[2].split0 == 2 &&
+           bodies[2].split1 == 0 && bodies[2].split2 == 16384 &&
+           bodies[2].start == 60000 && bodies[2].end == 76384
+    assert members.len() == 2
+    assert members[0].symbol == 0 && members[0].split_len == 0 &&
+           members[0].start == 60000 && members[0].end == 60010
+    assert members[1].symbol == 1 && members[1].split_len == 0 &&
+           members[1].start == 30000 && members[1].end == 30010
+}
+
+test "unstable member spans use fallback windows instead of structural grouping" {
+    let source = Vec.filled(200000, 97u8)
+    let spans = [60000u64, 60010, 30000, 30010, 0, 200000]
+    let parents = [2u64, 2, std.u64.MAX]
+    let rows = chunk_pieces(source, spans, parents, false)
+    let first = true
+    let first_body = PlannedPiece {
+        grain: 0, symbol: 0, split_len: 0, split0: 0, split1: 0, split2: 0, start: 0, end: 0,
+    }
+    for row in rows {
+        assert row.grain != GRAIN_MEMBER
+        if row.grain == GRAIN_BODY && row.symbol == 2 && first {
+            first = false
+            first_body = row
+        }
+    }
+    assert !first
+    assert first_body.split_len == 2 && first_body.split0 == 0 &&
+           first_body.split1 == 16384 && first_body.start == 0 &&
+           first_body.end == 16384
+}
+
+test "fallback windows snap UTF-8 boundaries and keep overlap" {
+    let source = Vec.filled(70000, 97u8)
+    // Three-byte euro signs straddle the fallback end and the signature cap.
+    source[16382] = 226u8
+    source[16383] = 130u8
+    source[16384] = 172u8
+    source[65534] = 226u8
+    source[65535] = 130u8
+    source[65536] = 172u8
+    let spans = [0u64, 70000]
+    let parents = [std.u64.MAX]
+    let rows = chunk_pieces(source, spans, parents, false)
+    let bodies = Vec.new<PlannedPiece>()
+    let signatures = Vec.new<PlannedPiece>()
+    for row in rows {
+        if row.grain == GRAIN_BODY { bodies.push(row) }
+        if row.grain == GRAIN_SIGNATURE { signatures.push(row) }
+    }
+    assert bodies.len() >= 2
+    assert bodies[0].split_len == 2 && bodies[0].split0 == 0 &&
+           bodies[0].split1 == 16382 && bodies[0].start == 0 &&
+           bodies[0].end == 16382
+    assert bodies[1].split_len == 2 && bodies[1].split0 == 15360 &&
+           bodies[1].split1 == 16384 && bodies[1].start == 15360 &&
+           bodies[1].end == 31744
+    assert signatures.len() == 1
+    assert signatures[0].split_len == 0 && signatures[0].start == 0 &&
+           signatures[0].end == 65534
+}
+
+test "preamble and gap windows preserve gap ordinals within the parsed prefix" {
+    let source = std.bytes.of_str("head\nfn a() {}\n\nfn b() {}\ntail\n")
+    assert source.len() == 31
+    let spans = [5u64, 14, 16, 25]
+    let parents = [std.u64.MAX, std.u64.MAX]
+    let rows = chunk_pieces(source, spans, parents, false)
+    let preambles = Vec.new<PlannedPiece>()
+    let windows = Vec.new<PlannedPiece>()
+    for row in rows {
+        if row.grain == GRAIN_PREAMBLE { preambles.push(row) }
+        if row.grain == GRAIN_WINDOW { windows.push(row) }
+    }
+    assert preambles.len() == 1
+    assert preambles[0].symbol == std.u64.MAX && preambles[0].split_len == 0 &&
+           preambles[0].start == 0 && preambles[0].end == 5
+    assert windows.len() == 2
+    assert windows[0].split_len == 3 && windows[0].split0 == 0 &&
+           windows[0].split1 == 0 && windows[0].split2 == 2 &&
+           windows[0].start == 14 && windows[0].end == 16
+    assert windows[1].split_len == 3 && windows[1].split0 == 1 &&
+           windows[1].split1 == 0 && windows[1].split2 == 6 &&
+           windows[1].start == 25 && windows[1].end == 31
+}
+
+test "cancellation and refused emissions stop planning" {
+    let source = Vec.filled(1300, 97u8)
+    let spans = Vec.new<u64>()
+    let parents = Vec.new<u64>()
+    for i in 0..130 {
+        spans.push(i * 10)
+        spans.push(i * 10 + 5)
+        parents.push(std.u64.MAX)
+    }
+    let checks = 0u64
+    let emitted = 0u64
+    let status = plan_chunks(source, [0], spans, parents, false,
+        { => checks += 1; if checks == 3 { 0 } else { 1 } },
+        { _grain, _symbol, _split, _start, _end => emitted += 1; 1 })
+    assert status == 2 && checks == 3 && emitted == 128
+
+    let calls = 0u64
+    let refused = plan_chunks(source, [0], [0u64, 5], [std.u64.MAX], false,
+        { => 1 },
+        { _grain, _symbol, _split, _start, _end => calls += 1; 0 })
+    assert refused == 0 && calls == 1
+}
+
+test "invalid plan inputs are refused before emission" {
+    let source = std.bytes.of_str("abcdef")
+    let emitted = 0u64
+    assert plan_chunks(source, [0], [0u64, 1, 2], [std.u64.MAX], false, { => 1 },
+        { _grain, _symbol, _split, _start, _end => emitted += 1; 1 }) == 0
+    assert plan_chunks(source, [0], [0u64, 1], [1u64], false, { => 1 },
+        { _grain, _symbol, _split, _start, _end => emitted += 1; 1 }) == 0
+    assert plan_chunks(source, [0], [2u64, 1], [std.u64.MAX], false, { => 1 },
+        { _grain, _symbol, _split, _start, _end => emitted += 1; 1 }) == 0
+    assert plan_chunks(source, [0], [0u64, 7], [std.u64.MAX], false, { => 1 },
+        { _grain, _symbol, _split, _start, _end => emitted += 1; 1 }) == 0
+    assert plan_chunks(std.bytes.of_str("é"), [0], [0u64, 1], [std.u64.MAX], false, { => 1 },
+        { _grain, _symbol, _split, _start, _end => emitted += 1; 1 }) == 0
+    assert emitted == 0
+}
