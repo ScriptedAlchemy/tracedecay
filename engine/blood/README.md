@@ -34,7 +34,9 @@ TRACEDECAY_ENGINE_ADDON=bazel-bin/crates/tracedecay-engine-node/tracedecay_engin
 Each fresh engine indexes 96 TypeScript files, resolves imports and finds
 the callers of the first function. Compare the output hashes first. Only the
 generation ID is normalized. Timings are in milliseconds for the three calls
-together, with one warmup and three measured iterations. Peak RSS includes
+together, with one warmup and three measured iterations. `medianRunPhasesMs`
+breaks down the iteration with the median total so its three entries add up
+to that total. Each phase includes the Node bridge. Peak RSS includes
 Node, the warmup and JSON serialization. Small differences between runs can
 reflect machine load or allocator behavior.
 

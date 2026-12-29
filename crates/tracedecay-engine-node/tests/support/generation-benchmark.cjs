@@ -20,9 +20,11 @@ async function measure() {
   try {
     const started = performance.now();
     const built = await engine.index(files);
+    const indexed = performance.now();
     const facts = await engine.facts(true);
+    const fetched = performance.now();
     const impact = await engine.impact('src/u0.ts', 'f0');
-    const elapsedMs = performance.now() - started;
+    const finished = performance.now();
     assert.ok(built.generation);
     assert.equal(impact.generation, built.generation);
     assert.equal(facts.files.length, files.length);
@@ -31,7 +33,11 @@ async function measure() {
     assert.ok(impact.callers.some(row => row.path === 'src/u1.ts' && row.name === 'f1'));
     const normalized = JSON.stringify([built, facts, impact])
       .replaceAll(built.generation, '<generation>');
-    return { elapsedMs, hash: sha256(normalized) };
+    return {
+      elapsedMs: finished - started,
+      phasesMs: { index: indexed - started, facts: fetched - indexed, impact: finished - fetched },
+      hash: sha256(normalized),
+    };
   } finally {
     engine.close();
   }
@@ -39,17 +45,18 @@ async function measure() {
 
 async function main() {
   const warmup = await measure();
-  const timings = [];
+  const runs = [];
   for (let iteration = 0; iteration < 3; iteration++) {
     const result = await measure();
-    timings.push(result.elapsedMs);
     assert.equal(result.hash, warmup.hash, 'generation output changed across iterations');
+    runs.push(result);
   }
-  const sorted = [...timings].sort((a, b) => a - b);
+  const medianRun = runs.toSorted((a, b) => a.elapsedMs - b.elapsedMs)[1];
   const report = {
     hash: warmup.hash,
-    timings,
-    median: sorted[1],
+    timings: runs.map(run => run.elapsedMs),
+    median: medianRun.elapsedMs,
+    medianRunPhasesMs: medianRun.phasesMs,
     peakMiB: process.resourceUsage().maxRSS / 1024,
     platform: process.platform,
     arch: process.arch,
