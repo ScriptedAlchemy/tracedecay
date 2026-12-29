@@ -72,6 +72,7 @@ export interface RunLedgerShape {
    */
   readonly acquireLease: (owner: string, nowMs: number, ttlMs: number) => Effect.Effect<{ readonly takeover: boolean }, AutomationError>;
   readonly checkLease: (owner: string) => Effect.Effect<void, AutomationError>;
+  readonly fenceFilePublication: FilePublicationFence;
   /** Extends the lease; `stale` once another owner holds it. */
   readonly renewLease: (owner: string, nowMs: number, ttlMs: number) => Effect.Effect<void, AutomationError>;
   readonly releaseLease: (owner: string) => Effect.Effect<void, AutomationError>;
@@ -81,6 +82,12 @@ export class RunLedger extends Context.Service<RunLedger, RunLedgerShape>()('tra
 
 export const AutomationLeaseOwner = Context.Reference<string | null>('tracedecay/automation/LeaseOwner', {
   defaultValue: () => null,
+});
+
+type FilePublicationFence = <A>(replace: Effect.Effect<A>) => Effect.Effect<A, AutomationError>;
+
+export const FenceFilePublication = Context.Reference<FilePublicationFence>('tracedecay/automation/FenceFilePublication', {
+  defaultValue: () => replace => replace,
 });
 
 export const checkAutomationWriter = Effect.gen(function* () {
@@ -190,6 +197,7 @@ export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(functio
       return { takeover: held !== undefined && held.owner !== owner };
     })),
     checkLease: owner => checkLeaseIn(db, owner),
+    fenceFilePublication: replace => transaction(requireLease(db).pipe(Effect.andThen(replace))),
     renewLease: (owner, nowMs, ttlMs) => transaction(Effect.gen(function* () {
       const changed = yield* sql(() => db.prepare("UPDATE automation_lease SET expiresAtMs=? WHERE name='scheduler' AND owner=?")
         .run(nowMs + ttlMs, owner).changes);
