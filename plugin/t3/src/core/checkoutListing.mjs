@@ -5,7 +5,7 @@
 // Whatever this cannot prove, Git lists again.
 import { lstatSync } from 'node:fs';
 import { readdir, statfs } from 'node:fs/promises';
-import { join, relative, sep } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { setImmediate as breathe } from 'node:timers/promises';
 import * as Clock from 'effect/Clock';
 import * as Duration from 'effect/Duration';
@@ -73,6 +73,15 @@ const observe = (root, folders, files) => Effect.tryPromise(async signal => {
   const pointer = look(join(root, '.git'));
   seen.rules.push(pointer?.isDirectory() ? `${pointer.dev}:${pointer.ino}` : stampOf(pointer));
   files.forEach(rule);
+  // A transient info/exclude can disappear before the second observation.
+  // Its containing directory still records the change, even if info was transient too.
+  const [, exclude] = files;
+  const info = dirname(exclude);
+  const parent = look(info) ?? look(dirname(info));
+  if (!parent?.isDirectory()) seen.plain = false;
+  note(parent);
+  seen.rules.push(stampOf(parent));
+  const firstIgnore = seen.rules.length;
   for (const [at, folder] of folders.entries()) {
     if (at % 1024 === 1023) { await breathe(); signal.throwIfAborted(); }
     const path = join(root, folder), stat = look(path);
@@ -82,7 +91,7 @@ const observe = (root, folders, files) => Effect.tryPromise(async signal => {
     if (stat?.isDirectory()) rule(path + '/.gitignore');
     else seen.rules.push('');
   }
-  return seen;
+  return { ...seen, firstIgnore };
 });
 
 /** The state of the files outside the checkout that decide what Git lists. */
@@ -176,7 +185,7 @@ const keep = Effect.fn('TraceDecay.keepListing')(function* (root, listing, befor
   if (!seen.plain || seen.newest >= BigInt(started - settledMs) * 1_000_000n) return;
   if (seen.stats.some(stat => stat && stat.dev !== top.dev)) return;
   // Git reads the rules of a sparse checkout from the index when the file is not there.
-  if (folders.some((folder, at) => !seen.rules[at + files.length + 1] && listed.has(inside(folder, '.gitignore')))) return;
+  if (folders.some((folder, at) => !seen.rules[seen.firstIgnore + at] && listed.has(inside(folder, '.gitignore')))) return;
   listings.set(root, { ...kept, folders, stamps: seen.folders, rules: seen.rules, dev: top.dev });
   for (const oldest of listings.keys()) if (listings.size > retainedCheckouts) listings.delete(oldest);
 });

@@ -391,6 +391,20 @@ test('limits leave out whole folders and count what they refuse', async t => {
   assert.deepEqual(rows.filter(row => row.closed === 'limit').map(row => row.path), ['r128', 'r129']);
 });
 
+test('broken markers and linked worktrees leave room for a deeper repository', async t => {
+  const temp = await scratch(t), root = join(temp, 'many');
+  const web = await repository(join(root, 'deep/web'), 'web');
+  git(web, 'worktree', 'add', '-q', '--detach', join(root, 'linked'));
+  for (let i = 0; i < maxMembers - 1; i++) {
+    const folder = join(root, 'r' + i);
+    await mkdir(folder, { recursive: true });
+    if (i % 2) await symlink(temp, join(folder, '.git'));
+    else await mkdir(join(folder, '.git'));
+  }
+  const { rows } = await Effect.runPromise(folderCensus(root, none));
+  assert.ok(rows.find(row => row.path === 'deep/web')?.checkout);
+});
+
 test('a repository that t3.json ignores stays closed however it is found', async t => {
   const temp = await scratch(t), library = await repository(join(temp, 'library'), 'library');
   const inner = await repository(join(temp, 'inner'), 'inner');

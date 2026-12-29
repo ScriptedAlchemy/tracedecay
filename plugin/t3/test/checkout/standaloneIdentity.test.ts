@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import childProcess, { execFileSync, spawnSync } from 'node:child_process';
 import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import fs, { lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -304,6 +304,32 @@ test('replacing the Git directory behind the same root changes ownership and fai
   assert.notEqual(second.checkoutId, first.checkoutId);
   const stale = await Effect.runPromise(Effect.flip(verifyQueryCheckout(root, first.checkoutId)));
   assert.equal(stale.reason, 'unavailable');
+});
+
+test('a linked checkout refuses replacement of the shared repository during identification', async t => {
+  const root = await repository(t), linked = join(await scratch(t), 'linked');
+  git(root, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'one');
+  git(root, 'worktree', 'add', '-q', linked);
+  const common = join(root, '.git');
+  const inspect = fs.lstat;
+  let replaced = false;
+  const hook = rs.spyOn(fs, 'lstat').mockImplementation(async (...args) => {
+    const stat = await inspect(...args);
+    if (args[0] === common && !replaced) {
+      replaced = true;
+      await rm(common, { recursive: true });
+      git(root, 'init', '-q');
+    }
+    return stat;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal((await refusal(linked)).reason, 'unavailable');
+    assert.ok(replaced);
+  } finally {
+    hook.mockRestore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('linked and nested checkouts keep their own ownership', async t => {
