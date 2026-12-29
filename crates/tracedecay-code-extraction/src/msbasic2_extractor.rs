@@ -14,9 +14,9 @@ use crate::basic_common::{
     BasicLine, collect_selected_lines, derive_function_name, extract_top_level_calls,
     extract_top_level_lets, walk_for_calls,
 };
-use crate::common::{ExtractionState, local_node_id};
+use crate::common::ExtractionState;
 use crate::traversal::find_direct_child_by_kind;
-use crate::types::{ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, Visibility};
+use crate::types::{Node, NodeKind};
 
 /// Extracts code graph nodes and edges from MS BASIC 2.0 source files using tree-sitter.
 pub struct MsBasic2Extractor;
@@ -31,10 +31,7 @@ impl MsBasic2Extractor {
         let start = Instant::now();
         let mut state = ExtractionState::new(file_path, source);
 
-        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
-        let file_node_id = file_node.id.clone();
-        state.nodes.push(file_node);
-        state.node_stack.push((file_path.to_string(), file_node_id));
+        state.open_file(source, tree);
 
         let mut selected_lines = Vec::new();
         let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
@@ -118,18 +115,8 @@ impl MsBasic2Extractor {
                     // The subroutine spans from the first REM line to the RETURN line.
                     let first_node = lines[rem_start].node;
                     let last_node = lines[body_end - 1].node;
-                    let start_line = first_node.start_position().row as u32;
                     let end_line = last_node.end_position().row as u32;
-                    let start_column = first_node.start_position().column as u32;
                     let end_column = last_node.end_position().column as u32;
-                    let qualified_name = format!("{}::{}", state.qualified_prefix(), fn_name);
-                    let fn_id = local_node_id(
-                        &state.file_path,
-                        state.source,
-                        &NodeKind::Function,
-                        &fn_name,
-                        first_node,
-                    );
 
                     // Count complexity by walking body lines' AST nodes.
                     let mut branches: u32 = 0;
@@ -161,41 +148,17 @@ impl MsBasic2Extractor {
                     let signature = format!("GOSUB {sig_line_num}");
 
                     let graph_node = Node {
-                        id: fn_id.clone(),
-                        kind: NodeKind::Function,
-                        name: fn_name.clone(),
-                        qualified_name,
-                        file_path: state.file_path.clone(),
-                        start_line,
-                        attrs_start_line: start_line,
                         end_line,
-                        start_column,
                         end_column,
                         signature: Some(signature),
                         docstring,
-                        visibility: Visibility::Pub,
-                        is_async: false,
                         branches,
                         loops,
                         returns,
-                        max_nesting: 0,
-                        unsafe_blocks: 0,
-                        unchecked_calls: 0,
-                        assertions: 0,
-                        complexity_analysis: ComplexityAnalysisV1::Complete,
-                        updated_at: state.timestamp,
-                        parent_id: None,
+                        ..state.declaration(NodeKind::Function, fn_name.clone(), first_node)
                     };
-                    state.nodes.push(graph_node);
-
-                    if let Some(parent_id) = state.parent_node_id() {
-                        state.edges.push(Edge {
-                            source: parent_id.to_string(),
-                            target: fn_id.clone(),
-                            kind: EdgeKind::Contains,
-                            line: Some(start_line),
-                        });
-                    }
+                    let fn_id = graph_node.id.clone();
+                    state.push_declaration(graph_node);
 
                     for line in &lines[body_start..body_end] {
                         walk_for_calls(state, line.node, &fn_id);

@@ -1,114 +1,20 @@
 /// Tree-sitter based PHP source code extractor.
 ///
 /// Parses PHP source files and emits nodes and edges for the code graph.
-use std::time::Instant;
-
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::common::local_node_id;
+use crate::common::ExtractionState;
 use crate::complexity::{PHP_COMPLEXITY, count_complexity};
 use crate::traversal::find_direct_child_by_kind;
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
-    Visibility,
-};
+use crate::types::{EdgeKind, Node, NodeKind, Visibility};
 
 /// Extracts code graph nodes and edges from PHP source files using tree-sitter.
 pub struct PhpExtractor;
 
-/// Internal state used during AST traversal.
-struct ExtractionState<'s> {
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
-    unresolved_refs: Vec<UnresolvedRef>,
-    errors: Vec<String>,
-    /// Stack of (name, `node_id`) for building qualified names and parent edges.
-    node_stack: Vec<(String, String)>,
-    file_path: String,
-    source: &'s [u8],
-    timestamp: u64,
-    /// Depth of class nesting. > 0 means we are inside a class/interface/trait.
-    class_depth: usize,
-}
-
-impl<'s> ExtractionState<'s> {
-    fn new(file_path: &str, source: &'s str) -> Self {
-        let timestamp = crate::common::unix_timestamp_secs();
-        Self {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            unresolved_refs: Vec::new(),
-            errors: Vec::new(),
-            node_stack: Vec::new(),
-            file_path: file_path.to_string(),
-            source: source.as_bytes(),
-            timestamp,
-            class_depth: 0,
-        }
-    }
-
-    /// Returns the current qualified name prefix from the node stack.
-    ///
-    /// The file root is pushed onto `node_stack` as the first frame when
-    /// extraction begins, so iterating the stack already yields the file
-    /// path as the leading segment.
-    fn qualified_prefix(&self) -> String {
-        self.node_stack
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join("::")
-    }
-
-    /// Returns the current parent node ID, or None if at file root level.
-    fn parent_node_id(&self) -> Option<&str> {
-        self.node_stack.last().map(|(_, id)| id.as_str())
-    }
-
-    /// Gets the text of a tree-sitter node from the source.
-    fn node_text(&self, node: TsNode<'_>) -> &'s str {
-        node.utf8_text(self.source).unwrap_or("<invalid utf8>")
-    }
-}
-
 impl PhpExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        let start = Instant::now();
-        let mut state = ExtractionState::new(file_path, source);
-
-        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
-        let file_node_id = file_node.id.clone();
-        state.nodes.push(file_node);
-        state.node_stack.push((file_path.to_string(), file_node_id));
-
-        let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
-            Self::visit_node(&mut state, child);
-        });
-
-        state.node_stack.pop();
-
-        crate::parsed_extraction::ParsedExtraction::complete(
-            Self::build_result(state, start),
-            scope,
-            metrics,
-        )
-    }
-
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                Self::visit_node(state, child);
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
+        for child in node.children(&mut node.walk()) {
+            Self::visit_node(state, child);
         }
     }
 
@@ -135,59 +41,17 @@ impl PhpExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let visibility = Visibility::Pub;
         let signature = Some(Self::extract_function_signature(state, node));
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Function,
-            &name,
-            node,
-        );
         let metrics = count_complexity(node, &PHP_COMPLEXITY, state.source);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Function,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(NodeKind::Function, name, node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations(state, node, &id);
 
@@ -206,56 +70,16 @@ impl PhpExtractor {
         let visibility = Self::extract_visibility(state, node);
         let signature = Some(Self::extract_function_signature(state, node));
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Method,
-            &name,
-            node,
-        );
         let metrics = count_complexity(node, &PHP_COMPLEXITY, state.source);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Method,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(NodeKind::Method, name, node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations(state, node, &id);
 
@@ -271,58 +95,16 @@ impl PhpExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let visibility = Visibility::Pub;
         let docstring = Self::extract_docstring(state, node);
         let signature = Some(Self::extract_class_signature(state, node));
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Class,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Class,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Class, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations(state, node, &id);
         Self::extract_class_extends(state, node, &id);
@@ -345,57 +127,15 @@ impl PhpExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let visibility = Visibility::Pub;
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Trait,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Trait,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(format!("{keyword} {name}")),
             docstring,
-            visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Trait, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name.clone(), id));
         state.class_depth += 1;
@@ -413,51 +153,15 @@ impl PhpExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let visibility = Visibility::Pub;
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Enum, &name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Enum,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(format!("enum {name}")),
             docstring,
-            visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Enum, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name.clone(), id));
         state.class_depth += 1;
@@ -470,19 +174,12 @@ impl PhpExtractor {
 
     /// Visit enum body, extracting enum cases as `EnumVariant` nodes.
     fn visit_enum_body(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "enum_case" => Self::visit_named_leaf(state, child, NodeKind::EnumVariant),
-                    "method_declaration" => Self::visit_method(state, child),
-                    "const_declaration" => Self::visit_const_declaration(state, child),
-                    _ => {}
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "enum_case" => Self::visit_named_leaf(state, child, NodeKind::EnumVariant),
+                "method_declaration" => Self::visit_method(state, child),
+                "const_declaration" => Self::visit_const_declaration(state, child),
+                _ => {}
             }
         }
     }
@@ -495,49 +192,11 @@ impl PhpExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
-
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(state.node_text(node).trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract a namespace definition.
@@ -547,56 +206,12 @@ impl PhpExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let visibility = Visibility::Pub;
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Module,
-            &name,
-            node,
-        );
-
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Module,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(format!("namespace {name}")),
-            docstring: None,
-            visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Module, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name.clone(), id));
         if let Some(body) = find_direct_child_by_kind(node, "compound_statement") {
@@ -608,26 +223,19 @@ impl PhpExtractor {
     /// Extract a use declaration (import statement).
     fn visit_use_declaration(state: &mut ExtractionState, node: TsNode<'_>) {
         // use_declaration contains use_instead_of or namespace_use_clause children.
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "namespace_use_clause" => {
-                        Self::visit_use_clause(state, child, node);
-                    }
-                    "namespace_use_group" => {
-                        Self::visit_use_group(state, child, node);
-                    }
-                    "qualified_name" | "name" => {
-                        let name = state.node_text(child);
-                        Self::create_use_node(state, name, node);
-                    }
-                    _ => {}
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "namespace_use_clause" => {
+                    Self::visit_use_clause(state, child, node);
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
+                "namespace_use_group" => {
+                    Self::visit_use_group(state, child, node);
                 }
+                "qualified_name" | "name" => {
+                    let name = state.node_text(child);
+                    Self::create_use_node(state, name, node);
+                }
+                _ => {}
             }
         }
     }
@@ -649,102 +257,43 @@ impl PhpExtractor {
         let prefix = find_direct_child_by_kind(group, "namespace_name")
             .map_or_default(|n| state.node_text(n).to_string());
 
-        let mut cursor = group.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "namespace_use_clause" {
-                    let item = find_direct_child_by_kind(child, "name")
-                        .or_else(|| find_direct_child_by_kind(child, "qualified_name"))
-                        .map_or_else(
-                            || state.node_text(child).to_string(),
-                            |n| state.node_text(n).to_string(),
-                        );
-                    let full_name = if prefix.is_empty() {
-                        item
-                    } else {
-                        format!("{prefix}\\{item}")
-                    };
-                    Self::create_use_node(state, &full_name, use_node);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in group.children(&mut group.walk()) {
+            if child.kind() == "namespace_use_clause" {
+                let item = find_direct_child_by_kind(child, "name")
+                    .or_else(|| find_direct_child_by_kind(child, "qualified_name"))
+                    .map_or_else(
+                        || state.node_text(child).to_string(),
+                        |n| state.node_text(n).to_string(),
+                    );
+                let full_name = if prefix.is_empty() {
+                    item
+                } else {
+                    format!("{prefix}\\{item}")
+                };
+                Self::create_use_node(state, &full_name, use_node);
             }
         }
     }
 
     /// Create a Use node for a PHP use/import declaration.
     fn create_use_node(state: &mut ExtractionState, name: &str, node: TsNode<'_>) {
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Use, name, node);
-
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Use,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(state.node_text(node).trim().to_string()),
-            docstring: None,
             visibility: Visibility::Private,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Use, name, node)
         };
-        state.nodes.push(graph_node);
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
-
-        state.unresolved_refs.push(UnresolvedRef {
-            from_node_id: id,
-            reference_name: name.to_string(),
-            reference_kind: EdgeKind::Uses,
-            line: start_line,
-            column: start_column,
-            file_path: state.file_path.clone(),
-            unmodeled_import: None,
-            argument_count: None,
-        });
+        state.push_reference(&id, name, EdgeKind::Uses, node);
     }
 
     /// Extract a const declaration (can be at file level or inside a class).
     fn visit_const_declaration(state: &mut ExtractionState, node: TsNode<'_>) {
         // const_declaration contains one or more const_element children.
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "const_element" {
-                    Self::visit_named_leaf(state, child, NodeKind::Const);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "const_element" {
+                Self::visit_named_leaf(state, child, NodeKind::Const);
             }
         }
     }
@@ -754,96 +303,40 @@ impl PhpExtractor {
         let visibility = Self::extract_visibility(state, node);
 
         // property_declaration contains one or more property_element children.
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "property_element" || child.kind() == "variable_name" {
-                    let name = if child.kind() == "property_element" {
-                        find_direct_child_by_kind(child, "variable_name").map_or_else(
-                            || state.node_text(child).to_string(),
-                            |n| state.node_text(n).to_string(),
-                        )
-                    } else {
-                        state.node_text(child).to_string()
-                    };
-                    let name = name.trim_start_matches('$').to_string();
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "property_element" || child.kind() == "variable_name" {
+                let name = if child.kind() == "property_element" {
+                    find_direct_child_by_kind(child, "variable_name").map_or_else(
+                        || state.node_text(child).to_string(),
+                        |n| state.node_text(n).to_string(),
+                    )
+                } else {
+                    state.node_text(child).to_string()
+                };
+                let name = name.trim_start_matches('$').to_string();
 
-                    let start_line = child.start_position().row as u32;
-                    let end_line = child.end_position().row as u32;
-                    let start_column = child.start_position().column as u32;
-                    let end_column = child.end_position().column as u32;
-                    let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-                    let id = local_node_id(
-                        &state.file_path,
-                        state.source,
-                        &NodeKind::Field,
-                        &name,
-                        child,
-                    );
+                let graph_node = Node {
+                    signature: Some(state.node_text(node).trim().to_string()),
+                    visibility: visibility.clone(),
+                    ..state.declaration(NodeKind::Field, name, child)
+                };
+                let id = graph_node.id.clone();
+                state.push_declaration(graph_node);
 
-                    let graph_node = Node {
-                        id: id.clone(),
-                        kind: NodeKind::Field,
-                        name: name.to_string(),
-                        qualified_name,
-                        file_path: state.file_path.clone(),
-                        start_line,
-                        attrs_start_line: start_line,
-                        end_line,
-                        start_column,
-                        end_column,
-                        signature: Some(state.node_text(node).trim().to_string()),
-                        docstring: None,
-                        visibility: visibility.clone(),
-                        is_async: false,
-                        branches: 0,
-                        loops: 0,
-                        returns: 0,
-                        max_nesting: 0,
-                        unsafe_blocks: 0,
-                        unchecked_calls: 0,
-                        assertions: 0,
-                        complexity_analysis: ComplexityAnalysisV1::Complete,
-                        updated_at: state.timestamp,
-                        parent_id: None,
-                    };
-                    state.nodes.push(graph_node);
-
-                    if let Some(parent_id) = state.parent_node_id() {
-                        state.edges.push(Edge {
-                            source: parent_id.to_string(),
-                            target: id.clone(),
-                            kind: EdgeKind::Contains,
-                            line: Some(start_line),
-                        });
-                    }
-
-                    Self::extract_annotations(state, node, &id);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+                Self::extract_annotations(state, node, &id);
             }
         }
     }
 
     /// Visit class body, dispatching on member kinds.
     fn visit_class_body(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "method_declaration" => Self::visit_method(state, child),
-                    "property_declaration" => Self::visit_property_declaration(state, child),
-                    "const_declaration" => Self::visit_const_declaration(state, child),
-                    "use_declaration" => Self::visit_use_declaration(state, child),
-                    _ => {}
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "method_declaration" => Self::visit_method(state, child),
+                "property_declaration" => Self::visit_property_declaration(state, child),
+                "const_declaration" => Self::visit_const_declaration(state, child),
+                "use_declaration" => Self::visit_use_declaration(state, child),
+                _ => {}
             }
         }
     }
@@ -870,18 +363,7 @@ impl PhpExtractor {
                 .or_else(|| find_direct_child_by_kind(base_clause, "name"))
                 .map(|n| state.node_text(n).to_string());
             if let Some(name) = base_name {
-                let line = base_clause.start_position().row as u32;
-                let column = base_clause.start_position().column as u32;
-                state.unresolved_refs.push(UnresolvedRef {
-                    from_node_id: class_id.to_string(),
-                    reference_name: name,
-                    reference_kind: EdgeKind::Extends,
-                    line,
-                    column,
-                    file_path: state.file_path.clone(),
-                    unmodeled_import: None,
-                    argument_count: None,
-                });
+                state.push_reference(class_id, name, EdgeKind::Extends, base_clause);
             }
         }
     }
@@ -889,28 +371,10 @@ impl PhpExtractor {
     /// Extract implemented interfaces from a class declaration (implements clause).
     fn extract_class_implements(state: &mut ExtractionState, node: TsNode<'_>, class_id: &str) {
         if let Some(impl_list) = find_direct_child_by_kind(node, "class_implements") {
-            let mut cursor = impl_list.walk();
-            if cursor.goto_first_child() {
-                loop {
-                    let child = cursor.node();
-                    if child.kind() == "qualified_name" || child.kind() == "name" {
-                        let iface_name = state.node_text(child);
-                        let line = child.start_position().row as u32;
-                        let column = child.start_position().column as u32;
-                        state.unresolved_refs.push(UnresolvedRef {
-                            from_node_id: class_id.to_string(),
-                            reference_name: iface_name.to_string(),
-                            reference_kind: EdgeKind::Implements,
-                            line,
-                            column,
-                            file_path: state.file_path.clone(),
-                            unmodeled_import: None,
-                            argument_count: None,
-                        });
-                    }
-                    if !cursor.goto_next_sibling() {
-                        break;
-                    }
+            for child in impl_list.children(&mut impl_list.walk()) {
+                if child.kind() == "qualified_name" || child.kind() == "name" {
+                    let iface_name = state.node_text(child);
+                    state.push_reference(class_id, iface_name, EdgeKind::Implements, child);
                 }
             }
         }
@@ -1031,85 +495,51 @@ impl PhpExtractor {
         fn_node_id: &str,
         local_functions: &[&str],
     ) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "function_call_expression" => {
-                        // The first child is the callee (function name or expression).
-                        if let Some(callee) = child.named_child(0)
-                            && !(callee.kind() == "name"
-                                && local_functions
-                                    .iter()
-                                    .any(|name| name.eq_ignore_ascii_case(state.node_text(callee))))
-                        {
-                            let callee_name = state.node_text(callee);
-                            state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: fn_node_id.to_string(),
-                                reference_name: callee_name.to_string(),
-                                reference_kind: EdgeKind::Calls,
-                                line: child.start_position().row as u32,
-                                column: child.start_position().column as u32,
-                                file_path: state.file_path.clone(),
-                                unmodeled_import: None,
-                                argument_count: None,
-                            });
-                        }
-                        Self::extract_call_sites(state, child, fn_node_id, local_functions);
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "function_call_expression" => {
+                    // The first child is the callee (function name or expression).
+                    if let Some(callee) = child.named_child(0)
+                        && !(callee.kind() == "name"
+                            && local_functions
+                                .iter()
+                                .any(|name| name.eq_ignore_ascii_case(state.node_text(callee))))
+                    {
+                        let callee_name = state.node_text(callee);
+                        state.push_reference(fn_node_id, callee_name, EdgeKind::Calls, child);
                     }
-                    "method_call_expression" | "nullsafe_method_call_expression" => {
-                        // method_call_expression: object -> name -> arguments
-                        // The method name is the "name" field child.
-                        let method_name = child
-                            .child_by_field_name("name")
-                            .map(|n| state.node_text(n).to_string());
-                        if let Some(name) = method_name {
-                            state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: fn_node_id.to_string(),
-                                reference_name: name,
-                                reference_kind: EdgeKind::Calls,
-                                line: child.start_position().row as u32,
-                                column: child.start_position().column as u32,
-                                file_path: state.file_path.clone(),
-                                unmodeled_import: None,
-                                argument_count: None,
-                            });
-                        }
-                        Self::extract_call_sites(state, child, fn_node_id, local_functions);
+                    Self::extract_call_sites(state, child, fn_node_id, local_functions);
+                }
+                "method_call_expression" | "nullsafe_method_call_expression" => {
+                    // method_call_expression: object -> name -> arguments
+                    // The method name is the "name" field child.
+                    let method_name = child
+                        .child_by_field_name("name")
+                        .map(|n| state.node_text(n).to_string());
+                    if let Some(name) = method_name {
+                        state.push_reference(fn_node_id, name, EdgeKind::Calls, child);
                     }
-                    "static_call_expression" => {
-                        // ClassName::method()
-                        let method_name = child
-                            .child_by_field_name("name")
-                            .map(|n| state.node_text(n).to_string());
-                        if let Some(name) = method_name {
-                            state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: fn_node_id.to_string(),
-                                reference_name: name.to_string(),
-                                reference_kind: EdgeKind::Calls,
-                                line: child.start_position().row as u32,
-                                column: child.start_position().column as u32,
-                                file_path: state.file_path.clone(),
-                                unmodeled_import: None,
-                                argument_count: None,
-                            });
-                        }
-                        Self::extract_call_sites(state, child, fn_node_id, local_functions);
+                    Self::extract_call_sites(state, child, fn_node_id, local_functions);
+                }
+                "static_call_expression" => {
+                    // ClassName::method()
+                    let method_name = child
+                        .child_by_field_name("name")
+                        .map(|n| state.node_text(n).to_string());
+                    if let Some(name) = method_name {
+                        state.push_reference(fn_node_id, name, EdgeKind::Calls, child);
                     }
-                    "function_definition" => {
-                        if let Some(body) = child.child_by_field_name("body") {
-                            Self::extract_call_sites(state, body, fn_node_id, local_functions);
-                        }
-                    }
-                    // Members of a local class belong to that class.
-                    "class_declaration" => {}
-                    _ => {
-                        Self::extract_call_sites(state, child, fn_node_id, local_functions);
+                    Self::extract_call_sites(state, child, fn_node_id, local_functions);
+                }
+                "function_definition" => {
+                    if let Some(body) = child.child_by_field_name("body") {
+                        Self::extract_call_sites(state, body, fn_node_id, local_functions);
                     }
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
+                // Members of a local class belong to that class.
+                "class_declaration" => {}
+                _ => {
+                    Self::extract_call_sites(state, child, fn_node_id, local_functions);
                 }
             }
         }
@@ -1121,16 +551,9 @@ impl PhpExtractor {
     /// PHP 8 attributes appear as `attribute_list` children of the declaration.
     /// Structure: `attribute_list` > `attribute_group` > attribute > name.
     fn extract_annotations(state: &mut ExtractionState, node: TsNode<'_>, target_id: &str) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "attribute_list" {
-                    Self::extract_annotations_from_attribute_list(state, child, target_id);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "attribute_list" {
+                Self::extract_annotations_from_attribute_list(state, child, target_id);
             }
         }
     }
@@ -1142,88 +565,14 @@ impl PhpExtractor {
         attr_list: TsNode<'_>,
         target_id: &str,
     ) {
-        let mut cursor = attr_list.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let group = cursor.node();
-                if group.kind() == "attribute_group" {
-                    let mut inner = group.walk();
-                    if inner.goto_first_child() {
-                        loop {
-                            let child = inner.node();
-                            if child.kind() == "attribute" {
-                                let attr_name = Self::extract_attribute_name(state, child);
-                                let start_line = child.start_position().row as u32;
-                                let end_line = child.end_position().row as u32;
-                                let start_column = child.start_position().column as u32;
-                                let end_column = child.end_position().column as u32;
-                                let qualified_name =
-                                    format!("{}::@{}", state.qualified_prefix(), attr_name);
-                                let id = local_node_id(
-                                    &state.file_path,
-                                    state.source,
-                                    &NodeKind::AnnotationUsage,
-                                    &attr_name,
-                                    child,
-                                );
-
-                                let graph_node = Node {
-                                    id: id.clone(),
-                                    kind: NodeKind::AnnotationUsage,
-                                    name: attr_name.clone(),
-                                    qualified_name,
-                                    file_path: state.file_path.clone(),
-                                    start_line,
-                                    attrs_start_line: start_line,
-                                    end_line,
-                                    start_column,
-                                    end_column,
-                                    signature: Some(format!(
-                                        "#[{}]",
-                                        state.node_text(child).trim()
-                                    )),
-                                    docstring: None,
-                                    visibility: Visibility::Private,
-                                    is_async: false,
-                                    branches: 0,
-                                    loops: 0,
-                                    returns: 0,
-                                    max_nesting: 0,
-                                    unsafe_blocks: 0,
-                                    unchecked_calls: 0,
-                                    assertions: 0,
-                                    complexity_analysis: ComplexityAnalysisV1::Complete,
-                                    updated_at: state.timestamp,
-                                    parent_id: None,
-                                };
-                                state.nodes.push(graph_node);
-
-                                state.unresolved_refs.push(UnresolvedRef {
-                                    from_node_id: id.clone(),
-                                    reference_name: attr_name,
-                                    reference_kind: EdgeKind::Annotates,
-                                    line: start_line,
-                                    column: start_column,
-                                    file_path: state.file_path.clone(),
-                                    unmodeled_import: None,
-                                    argument_count: None,
-                                });
-
-                                state.edges.push(Edge {
-                                    source: id,
-                                    target: target_id.to_string(),
-                                    kind: EdgeKind::Annotates,
-                                    line: Some(start_line),
-                                });
-                            }
-                            if !inner.goto_next_sibling() {
-                                break;
-                            }
-                        }
+        for group in attr_list.children(&mut attr_list.walk()) {
+            if group.kind() == "attribute_group" {
+                for child in group.children(&mut group.walk()) {
+                    if child.kind() == "attribute" {
+                        let attr_name = Self::extract_attribute_name(state, child);
+                        let signature = format!("#[{}]", state.node_text(child).trim());
+                        state.push_annotation(attr_name, signature, child, target_id);
                     }
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
                 }
             }
         }
@@ -1241,17 +590,6 @@ impl PhpExtractor {
         // Fallback: full text before '('
         let text = state.node_text(node);
         text.split('(').next().unwrap_or(text).trim().to_string()
-    }
-
-    /// Build the final `ExtractionResult` from the accumulated state.
-    fn build_result(state: ExtractionState, start: Instant) -> ExtractionResult {
-        ExtractionResult {
-            nodes: state.nodes,
-            edges: state.edges,
-            unresolved_refs: state.unresolved_refs,
-            errors: state.errors,
-            duration_ms: start.elapsed().as_millis() as u64,
-        }
     }
 }
 
@@ -1272,8 +610,8 @@ impl crate::LanguageExtractor for PhpExtractor {
         tree: &Tree,
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
-        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(Self::extract_tree(
-            file_path, source, tree, scope,
-        ))
+        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
+            crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node),
+        )
     }
 }

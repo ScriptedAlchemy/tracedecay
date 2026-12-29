@@ -5,11 +5,9 @@ use std::time::Instant;
 
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::common::{clean_c_comment, docstring_from_preceding_comments, local_node_id};
+use crate::common::{clean_c_comment, docstring_from_preceding_comments};
 use crate::traversal::find_direct_child_by_kind;
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, Visibility,
-};
+use crate::types::{ExtractionResult, Node, NodeKind};
 use crate::{
     ExtractedSchemaEvidenceV1, ExtractedSchemaFactV1, ExtractionArtifactV1, SchemaEvidenceIssueV1,
     SchemaEvidenceLanguageV1, SchemaEvidenceStatusV1,
@@ -18,63 +16,20 @@ use crate::{
 /// Extracts code graph nodes and edges from Protobuf source files using tree-sitter.
 pub struct ProtoExtractor;
 
-/// Internal state used during AST traversal.
-struct ExtractionState<'s> {
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
-    errors: Vec<String>,
+type ExtractionState<'s> = crate::common::ExtractionState<'s, ProtoState>;
+
+/// What the proto walk tracks beyond the shared state.
+#[derive(Default)]
+struct ProtoState {
     schema_facts: Vec<ExtractedSchemaFactV1>,
     schema_issues: Vec<SchemaEvidenceIssueV1>,
     package: Option<String>,
-    /// Stack of (name, `node_id`) for building qualified names and parent edges.
-    node_stack: Vec<(String, String)>,
-    file_path: String,
-    source: &'s [u8],
-    timestamp: u64,
 }
 
 impl<'s> ExtractionState<'s> {
-    fn new(file_path: &str, source: &'s str) -> Self {
-        let timestamp = crate::common::unix_timestamp_secs();
-        Self {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            errors: Vec::new(),
-            schema_facts: Vec::new(),
-            schema_issues: Vec::new(),
-            package: None,
-            node_stack: Vec::new(),
-            file_path: file_path.to_string(),
-            source: source.as_bytes(),
-            timestamp,
-        }
-    }
-
-    /// Returns the current qualified name prefix from the node stack.
-    ///
-    /// The file root is pushed onto `node_stack` as the first frame when
-    /// extraction begins, so iterating the stack already yields the file
-    /// path as the leading segment.
-    fn qualified_prefix(&self) -> String {
-        self.node_stack
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join("::")
-    }
-
-    /// Returns the current parent node ID, or None if at file root level.
-    fn parent_node_id(&self) -> Option<&str> {
-        self.node_stack.last().map(|(_, id)| id.as_str())
-    }
-
-    /// Gets the text of a tree-sitter node from the source.
-    fn node_text(&self, node: TsNode<'_>) -> &'s str {
-        node.utf8_text(self.source).unwrap_or("<invalid utf8>")
-    }
-
     fn schema_prefix(&self) -> String {
-        self.package
+        self.language
+            .package
             .iter()
             .map(String::as_str)
             .chain(
@@ -97,17 +52,17 @@ impl ProtoExtractor {
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
         let start = Instant::now();
         let mut state = ExtractionState::new(file_path, source);
-        state.package = find_direct_child_by_kind(tree.root_node(), "package")
+        state.language.package = find_direct_child_by_kind(tree.root_node(), "package")
             .and_then(|package| find_direct_child_by_kind(package, "fullIdent"))
             .map(|full_ident| state.node_text(full_ident).to_owned());
         if tree.root_node().has_error() {
-            state.schema_issues.push(SchemaEvidenceIssueV1::ParseError);
+            state
+                .language
+                .schema_issues
+                .push(SchemaEvidenceIssueV1::ParseError);
         }
 
-        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
-        let file_node_id = file_node.id.clone();
-        state.nodes.push(file_node);
-        state.node_stack.push((file_path.to_string(), file_node_id));
+        state.open_file(source, tree);
 
         let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
             Self::visit_node(&mut state, child);
@@ -142,21 +97,9 @@ impl ProtoExtractor {
                 || "<unknown>".to_string(),
                 |n| state.node_text(n).to_string(),
             );
-        state.package = find_direct_child_by_kind(node, "fullIdent")
+        state.language.package = find_direct_child_by_kind(node, "fullIdent")
             .map(|full_ident| state.node_text(full_ident).to_owned());
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Package,
-            &name,
-            node,
-        );
         let signature = Some(
             state
                 .node_text(node)
@@ -166,41 +109,10 @@ impl ProtoExtractor {
         );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Package,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Package, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract an `import` statement.
@@ -214,12 +126,6 @@ impl ProtoExtractor {
             },
         );
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Use, &name, node);
         let signature = Some(
             state
                 .node_text(node)
@@ -229,41 +135,10 @@ impl ProtoExtractor {
         );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Use,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Use, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract a `message` definition.
@@ -277,20 +152,9 @@ impl ProtoExtractor {
             );
 
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::ProtoMessage,
-            &name,
-            node,
-        );
         let signature = Some(format!("message {name}"));
         state
+            .language
             .schema_facts
             .push(ExtractedSchemaFactV1::ProtobufMessage {
                 qualified_name: qualified_schema_name(&state.schema_prefix(), &name),
@@ -298,41 +162,12 @@ impl ProtoExtractor {
             });
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::ProtoMessage,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::ProtoMessage, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name, id));
         if let Some(body) = find_direct_child_by_kind(node, "messageBody") {
@@ -343,21 +178,14 @@ impl ProtoExtractor {
 
     /// Visit the body of a message, extracting fields, nested messages, enums, and oneofs.
     fn visit_message_body(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "field" => Self::visit_field(state, child),
-                    "mapField" => Self::visit_map_field(state, child),
-                    "message" => Self::visit_message(state, child),
-                    "enum" => Self::visit_enum(state, child),
-                    "oneof" => Self::visit_oneof(state, child),
-                    _ => {}
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "field" => Self::visit_field(state, child),
+                "mapField" => Self::visit_map_field(state, child),
+                "message" => Self::visit_message(state, child),
+                "enum" => Self::visit_enum(state, child),
+                "oneof" => Self::visit_oneof(state, child),
+                _ => {}
             }
         }
     }
@@ -380,56 +208,13 @@ impl ProtoExtractor {
             .map_or_else(|| "?".to_string(), |n| state.node_text(n).to_string());
         Self::record_field_fact(state, node, &name, &type_text, &field_number);
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Field,
-            &name,
-            node,
-        );
         let signature = Some(format!("{type_text} {name} = {field_number}"));
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Field,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Field, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     fn visit_map_field(state: &mut ExtractionState, node: TsNode<'_>) {
@@ -463,14 +248,21 @@ impl ProtoExtractor {
         field_number: &str,
     ) {
         let Ok(tag) = field_number.parse::<u32>() else {
-            state.schema_issues.push(SchemaEvidenceIssueV1::ParseError);
+            state
+                .language
+                .schema_issues
+                .push(SchemaEvidenceIssueV1::ParseError);
             return;
         };
         if name.starts_with('<') || type_name == "unknown" {
-            state.schema_issues.push(SchemaEvidenceIssueV1::ParseError);
+            state
+                .language
+                .schema_issues
+                .push(SchemaEvidenceIssueV1::ParseError);
             return;
         }
         state
+            .language
             .schema_facts
             .push(ExtractedSchemaFactV1::ProtobufField {
                 message_qualified_name: state.schema_prefix(),
@@ -484,6 +276,7 @@ impl ProtoExtractor {
     /// Extract an `enum` definition.
     fn visit_enum(state: &mut ExtractionState, node: TsNode<'_>) {
         state
+            .language
             .schema_issues
             .push(SchemaEvidenceIssueV1::UnsupportedSyntax);
         // enum -> enumName -> ident, enumBody -> enumField*
@@ -495,50 +288,15 @@ impl ProtoExtractor {
             );
 
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Enum, &name, node);
         let signature = Some(format!("enum {name}"));
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Enum,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Enum, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name, id));
         if let Some(body) = find_direct_child_by_kind(node, "enumBody") {
@@ -549,16 +307,9 @@ impl ProtoExtractor {
 
     /// Visit the body of an enum, extracting variants.
     fn visit_enum_body(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "enumField" {
-                    Self::visit_enum_field(state, child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "enumField" {
+                Self::visit_enum_field(state, child);
             }
         }
     }
@@ -574,56 +325,13 @@ impl ProtoExtractor {
         let value = find_direct_child_by_kind(node, "intLit")
             .map_or_else(|| "?".to_string(), |n| state.node_text(n).to_string());
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::EnumVariant,
-            &name,
-            node,
-        );
         let signature = Some(format!("{name} = {value}"));
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::EnumVariant,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::EnumVariant, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract a `service` definition.
@@ -637,20 +345,9 @@ impl ProtoExtractor {
             );
 
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::ProtoService,
-            &name,
-            node,
-        );
         let signature = Some(format!("service {name}"));
         state
+            .language
             .schema_facts
             .push(ExtractedSchemaFactV1::ProtobufService {
                 qualified_name: qualified_schema_name(&state.schema_prefix(), &name),
@@ -658,41 +355,12 @@ impl ProtoExtractor {
             });
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::ProtoService,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::ProtoService, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name, id));
         Self::visit_service_body(state, node);
@@ -701,16 +369,9 @@ impl ProtoExtractor {
 
     /// Visit the children of a service node, extracting rpc methods.
     fn visit_service_body(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "rpc" {
-                    Self::visit_rpc(state, child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "rpc" {
+                Self::visit_rpc(state, child);
             }
         }
     }
@@ -726,18 +387,6 @@ impl ProtoExtractor {
             );
 
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::ProtoRpc,
-            &name,
-            node,
-        );
 
         let text = state.node_text(node);
         let signature = text
@@ -752,69 +401,38 @@ impl ProtoExtractor {
             .map(|child| state.node_text(child).trim().to_owned());
         match (message_types.next(), message_types.next()) {
             (Some(request_type), Some(response_type)) if !name.starts_with('<') => {
-                state.schema_facts.push(ExtractedSchemaFactV1::ProtobufRpc {
-                    service_qualified_name: state.schema_prefix(),
-                    name: name.clone(),
-                    request_type,
-                    response_type,
-                    span: source_span(node),
-                });
+                state
+                    .language
+                    .schema_facts
+                    .push(ExtractedSchemaFactV1::ProtobufRpc {
+                        service_qualified_name: state.schema_prefix(),
+                        name: name.clone(),
+                        request_type,
+                        response_type,
+                        span: source_span(node),
+                    });
             }
-            _ => state.schema_issues.push(SchemaEvidenceIssueV1::ParseError),
+            _ => state
+                .language
+                .schema_issues
+                .push(SchemaEvidenceIssueV1::ParseError),
         }
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::ProtoRpc,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::ProtoRpc, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract a `oneof` block, visiting its fields.
     fn visit_oneof(state: &mut ExtractionState, node: TsNode<'_>) {
         // oneof -> oneofName -> ident, oneofField*
         // We extract the oneof fields as regular fields.
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "oneofField" {
-                    Self::visit_field(state, child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "oneofField" {
+                Self::visit_field(state, child);
             }
         }
     }
@@ -825,7 +443,7 @@ impl ProtoExtractor {
     }
 
     fn build_artifact(state: ExtractionState<'_>, start: Instant) -> ExtractionArtifactV1 {
-        let status = if state.schema_issues.is_empty() {
+        let status = if state.language.schema_issues.is_empty() {
             SchemaEvidenceStatusV1::Complete
         } else {
             SchemaEvidenceStatusV1::Partial
@@ -846,8 +464,8 @@ impl ProtoExtractor {
                 logical_path: state.file_path,
                 language: SchemaEvidenceLanguageV1::Protobuf,
                 status,
-                issues: state.schema_issues,
-                facts: state.schema_facts,
+                issues: state.language.schema_issues,
+                facts: state.language.schema_facts,
             }),
         };
         artifact.canonicalize_order();

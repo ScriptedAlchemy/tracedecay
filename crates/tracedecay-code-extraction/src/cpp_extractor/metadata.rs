@@ -1,18 +1,10 @@
-use std::time::Instant;
-
 use tree_sitter::Node as TsNode;
 
 use super::{CppExtractor, ExtractionState};
 use crate::{
-    common::{
-        clean_c_comment, docstring_from_preceding_comments, extract_call_expression_sites,
-        local_node_id,
-    },
+    common::{clean_c_comment, docstring_from_preceding_comments, extract_call_expression_sites},
     traversal::{find_descendant_by_kind, find_direct_child_by_kind},
-    types::{
-        ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
-        Visibility,
-    },
+    types::{EdgeKind, Node, NodeKind},
 };
 
 impl CppExtractor {
@@ -25,49 +17,13 @@ impl CppExtractor {
     ) {
         let name = find_direct_child_by_kind(node, "identifier").map_or_else(
             || "<anonymous>".to_string(),
-            |child| state.node_str(child).to_string(),
+            |child| state.node_text(child).to_string(),
         );
-        let text = state.node_str(node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
-        state.nodes.push(Node {
-            id: id.clone(),
-            kind,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
+        let text = state.node_text(node);
+        state.push_declaration(Node {
             signature: Some(text.trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name, node)
         });
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
     }
 
     pub(super) fn visit_preproc_include(state: &mut ExtractionState, node: TsNode<'_>) {
@@ -77,74 +33,25 @@ impl CppExtractor {
                 || "<unknown>".to_string(),
                 |child| {
                     state
-                        .node_str(child)
+                        .node_text(child)
                         .trim_matches(|character| {
                             character == '"' || character == '<' || character == '>'
                         })
                         .to_string()
                 },
             );
-        let text = state.node_str(node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), path);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Include,
-            &path,
-            node,
-        );
-        state.nodes.push(Node {
-            id: id.clone(),
-            kind: NodeKind::Include,
-            name: path,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
+        let text = state.node_text(node);
+        state.push_declaration(Node {
             signature: Some(text.trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Include, path, node)
         });
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
     }
 
     pub(super) fn extract_enum_variants(state: &mut ExtractionState, enum_spec: TsNode<'_>) {
         if let Some(enumerators) = find_direct_child_by_kind(enum_spec, "enumerator_list") {
-            let mut cursor = enumerators.walk();
-            if cursor.goto_first_child() {
-                loop {
-                    let child = cursor.node();
-                    if child.kind() == "enumerator" {
-                        Self::visit_identifier_leaf(state, child, NodeKind::EnumVariant);
-                    }
-                    if !cursor.goto_next_sibling() {
-                        break;
-                    }
+            for child in enumerators.children(&mut enumerators.walk()) {
+                if child.kind() == "enumerator" {
+                    Self::visit_identifier_leaf(state, child, NodeKind::EnumVariant);
                 }
             }
         }
@@ -156,25 +63,14 @@ impl CppExtractor {
         class_id: &str,
     ) {
         if let Some(base_clause) = find_direct_child_by_kind(node, "base_class_clause") {
-            let mut cursor = base_clause.walk();
-            if cursor.goto_first_child() {
-                loop {
-                    let child = cursor.node();
-                    if child.kind() == "type_identifier" || child.kind() == "qualified_identifier" {
-                        state.unresolved_refs.push(UnresolvedRef {
-                            from_node_id: class_id.to_string(),
-                            reference_name: state.node_str(child).to_string(),
-                            reference_kind: EdgeKind::Extends,
-                            line: child.start_position().row as u32,
-                            column: child.start_position().column as u32,
-                            file_path: state.file_path.clone(),
-                            unmodeled_import: None,
-                            argument_count: None,
-                        });
-                    }
-                    if !cursor.goto_next_sibling() {
-                        break;
-                    }
+            for child in base_clause.children(&mut base_clause.walk()) {
+                if child.kind() == "type_identifier" || child.kind() == "qualified_identifier" {
+                    state.push_reference(
+                        class_id,
+                        state.node_text(child).to_string(),
+                        EdgeKind::Extends,
+                        child,
+                    );
                 }
             }
         }
@@ -203,16 +99,9 @@ impl CppExtractor {
         node: TsNode<'_>,
         class: &str,
     ) -> bool {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "storage_class_specifier" && state.node_str(child) == class {
-                    return true;
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "storage_class_specifier" && state.node_text(child) == class {
+                return true;
             }
         }
         false
@@ -250,16 +139,9 @@ impl CppExtractor {
         node: TsNode<'_>,
         target_id: &str,
     ) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "attribute_declaration" {
-                    Self::extract_attributes_from_decl(state, child, target_id);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "attribute_declaration" {
+                Self::extract_attributes_from_decl(state, child, target_id);
             }
         }
     }
@@ -269,90 +151,21 @@ impl CppExtractor {
         declaration: TsNode<'_>,
         target_id: &str,
     ) {
-        let mut cursor = declaration.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "attribute" {
-                    let name = Self::extract_cpp_attribute_name(state, child);
-                    let start_line = child.start_position().row as u32;
-                    let end_line = child.end_position().row as u32;
-                    let start_column = child.start_position().column as u32;
-                    let end_column = child.end_position().column as u32;
-                    let qualified_name = format!("{}::@{}", state.qualified_prefix(), name);
-                    let id = local_node_id(
-                        &state.file_path,
-                        state.source,
-                        &NodeKind::AnnotationUsage,
-                        &name,
-                        child,
-                    );
-                    state.nodes.push(Node {
-                        id: id.clone(),
-                        kind: NodeKind::AnnotationUsage,
-                        name: name.clone(),
-                        qualified_name,
-                        file_path: state.file_path.clone(),
-                        start_line,
-                        attrs_start_line: start_line,
-                        end_line,
-                        start_column,
-                        end_column,
-                        signature: Some(format!("[[{}]]", state.node_str(child).trim())),
-                        docstring: None,
-                        visibility: Visibility::Private,
-                        is_async: false,
-                        branches: 0,
-                        loops: 0,
-                        returns: 0,
-                        max_nesting: 0,
-                        unsafe_blocks: 0,
-                        unchecked_calls: 0,
-                        assertions: 0,
-                        complexity_analysis: ComplexityAnalysisV1::Complete,
-                        updated_at: state.timestamp,
-                        parent_id: None,
-                    });
-                    state.unresolved_refs.push(UnresolvedRef {
-                        from_node_id: id.clone(),
-                        reference_name: name,
-                        reference_kind: EdgeKind::Annotates,
-                        line: start_line,
-                        column: start_column,
-                        file_path: state.file_path.clone(),
-                        unmodeled_import: None,
-                        argument_count: None,
-                    });
-                    state.edges.push(Edge {
-                        source: id,
-                        target: target_id.to_string(),
-                        kind: EdgeKind::Annotates,
-                        line: Some(start_line),
-                    });
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in declaration.children(&mut declaration.walk()) {
+            if child.kind() == "attribute" {
+                let name = Self::extract_cpp_attribute_name(state, child);
+                let signature = format!("[[{}]]", state.node_text(child).trim());
+                state.push_annotation(name, signature, child, target_id);
             }
         }
     }
 
     fn extract_cpp_attribute_name(state: &ExtractionState, node: TsNode<'_>) -> String {
         if let Some(identifier) = find_direct_child_by_kind(node, "identifier") {
-            return state.node_str(identifier).to_string();
+            return state.node_text(identifier).to_string();
         }
-        let text = state.node_str(node);
+        let text = state.node_text(node);
         text.split('(').next().unwrap_or(text).trim().to_string()
-    }
-
-    pub(super) fn build_result(state: ExtractionState, start: Instant) -> ExtractionResult {
-        ExtractionResult {
-            nodes: state.nodes,
-            edges: state.edges,
-            unresolved_refs: state.unresolved_refs,
-            errors: state.errors,
-            duration_ms: start.elapsed().as_millis() as u64,
-        }
     }
 }
 
@@ -375,7 +188,7 @@ fn tail_has_pure_virtual_token(
             match child.kind() {
                 "pure_virtual_clause" => return true,
                 "=" => saw_eq = true,
-                "number_literal" if saw_eq => return state.node_str(child) == "0",
+                "number_literal" if saw_eq => return state.node_text(child) == "0",
                 "comment" => {}
                 _ => saw_eq = false,
             }

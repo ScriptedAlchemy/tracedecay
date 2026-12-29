@@ -8,6 +8,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tracedecay_domain::{ELIDED_CALL_TEXT, bounded_call_name};
 use tree_sitter::{Node as TsNode, Tree};
 
+use crate::complexity::ComplexityMetrics;
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
     Visibility, generate_node_id, generate_node_id_at,
@@ -32,8 +33,9 @@ pub(crate) fn unix_timestamp_secs() -> u64 {
         .as_secs()
 }
 
-/// Traversal state for extractors that need nothing beyond the common shape.
-pub(crate) struct ExtractionState<'s> {
+/// Traversal state shared by the extractors. `language` holds what only one
+/// language tracks.
+pub(crate) struct ExtractionState<'s, L = ()> {
     pub(crate) nodes: Vec<Node>,
     pub(crate) edges: Vec<Edge>,
     pub(crate) unresolved_refs: Vec<UnresolvedRef>,
@@ -41,12 +43,25 @@ pub(crate) struct ExtractionState<'s> {
     /// Stack of (name, `node_id`) for building qualified names and parent edges.
     pub(crate) node_stack: Vec<(String, String)>,
     pub(crate) file_path: String,
+    /// Borrowed for the whole walk. Copying it made every changed-region walk
+    /// of one small item pay for the full file.
     pub(crate) source: &'s [u8],
     pub(crate) timestamp: u64,
+    /// Depth of enclosing type bodies, for languages whose functions become
+    /// methods inside one.
+    pub(crate) class_depth: usize,
+    pub(crate) language: L,
 }
 
-impl<'s> ExtractionState<'s> {
-    pub(crate) fn new(file_path: &str, source: &'s str) -> Self {
+impl<'s, L> ExtractionState<'s, L> {
+    pub(crate) fn new(file_path: &str, source: &'s str) -> Self
+    where
+        L: Default,
+    {
+        Self::with_language(file_path, source, L::default())
+    }
+
+    pub(crate) fn with_language(file_path: &str, source: &'s str, language: L) -> Self {
         Self {
             nodes: Vec::new(),
             edges: Vec::new(),
@@ -56,7 +71,137 @@ impl<'s> ExtractionState<'s> {
             file_path: file_path.to_string(),
             source: source.as_bytes(),
             timestamp: unix_timestamp_secs(),
+            class_depth: 0,
+            language,
         }
+    }
+
+    /// Adds the file root and opens its frame, so top-level items have a
+    /// parent for qualified names and containment.
+    pub(crate) fn open_file(&mut self, source: &str, tree: &Tree) {
+        let file_node = file_node(&self.file_path, source, tree, self.timestamp);
+        self.node_stack
+            .push((self.file_path.clone(), file_node.id.clone()));
+        self.nodes.push(file_node);
+    }
+
+    /// A public declaration spanning `node` in the innermost open frame, with
+    /// no signature, docstring or complexity. Callers override what differs.
+    pub(crate) fn declaration(
+        &self,
+        kind: NodeKind,
+        name: impl Into<String>,
+        node: TsNode<'_>,
+    ) -> Node {
+        let name = name.into();
+        let start = node.start_position();
+        let end = node.end_position();
+        Node {
+            id: local_node_id(&self.file_path, self.source, &kind, &name, node),
+            kind,
+            qualified_name: format!("{}::{}", self.qualified_prefix(), name),
+            name,
+            file_path: self.file_path.clone(),
+            start_line: start.row as u32,
+            attrs_start_line: start.row as u32,
+            end_line: end.row as u32,
+            start_column: start.column as u32,
+            end_column: end.column as u32,
+            signature: None,
+            docstring: None,
+            visibility: Visibility::Pub,
+            is_async: false,
+            branches: 0,
+            loops: 0,
+            returns: 0,
+            max_nesting: 0,
+            unsafe_blocks: 0,
+            unchecked_calls: 0,
+            assertions: 0,
+            complexity_analysis: ComplexityAnalysisV1::Complete,
+            updated_at: self.timestamp,
+            parent_id: None,
+        }
+    }
+
+    /// [`Self::declaration`] for a callable whose body was measured.
+    pub(crate) fn measured_declaration(
+        &self,
+        kind: NodeKind,
+        name: impl Into<String>,
+        node: TsNode<'_>,
+        metrics: ComplexityMetrics,
+    ) -> Node {
+        Node {
+            branches: metrics.branches,
+            loops: metrics.loops,
+            returns: metrics.returns,
+            max_nesting: metrics.max_nesting,
+            unsafe_blocks: metrics.unsafe_blocks,
+            unchecked_calls: metrics.unchecked_calls,
+            assertions: metrics.assertions,
+            complexity_analysis: metrics.analysis,
+            ..self.declaration(kind, name, node)
+        }
+    }
+
+    /// Adds `declaration` under the innermost open frame.
+    pub(crate) fn push_declaration(&mut self, declaration: Node) {
+        if let Some((_, parent_id)) = self.node_stack.last() {
+            self.edges.push(Edge {
+                source: parent_id.clone(),
+                target: declaration.id.clone(),
+                kind: EdgeKind::Contains,
+                line: Some(declaration.start_line),
+            });
+        }
+        self.nodes.push(declaration);
+    }
+
+    /// Records that `from_node_id` names `name` at `site`, to be bound later.
+    pub(crate) fn push_reference(
+        &mut self,
+        from_node_id: &str,
+        name: impl Into<String>,
+        kind: EdgeKind,
+        site: TsNode<'_>,
+    ) {
+        let start = site.start_position();
+        self.unresolved_refs.push(UnresolvedRef {
+            from_node_id: from_node_id.to_string(),
+            reference_name: name.into(),
+            reference_kind: kind,
+            line: start.row as u32,
+            column: start.column as u32,
+            file_path: self.file_path.clone(),
+            unmodeled_import: None,
+            argument_count: None,
+        });
+    }
+
+    /// Adds the use of annotation `name` at `node` on the declaration
+    /// `target_id`, and a reference to the annotation's own definition.
+    pub(crate) fn push_annotation(
+        &mut self,
+        name: String,
+        signature: String,
+        node: TsNode<'_>,
+        target_id: &str,
+    ) {
+        let usage = Node {
+            qualified_name: format!("{}::@{}", self.qualified_prefix(), name),
+            signature: Some(signature),
+            visibility: Visibility::Private,
+            ..self.declaration(NodeKind::AnnotationUsage, name.as_str(), node)
+        };
+        self.push_reference(&usage.id, name, EdgeKind::Annotates, node);
+        self.edges.push(Edge {
+            source: usage.id.clone(),
+            target: target_id.to_string(),
+            kind: EdgeKind::Annotates,
+            line: Some(usage.start_line),
+        });
+        self.nodes.push(usage);
     }
 
     /// Builds the final `ExtractionResult` from the accumulated state.
@@ -88,9 +233,18 @@ impl<'s> ExtractionState<'s> {
         self.node_stack.last().map(|(_, id)| id.as_str())
     }
 
-    /// Gets the text of a tree-sitter node from the source.
+    /// The source text of `node`. It borrows the source, not `self`, so callers
+    /// can hold it while they change the state.
     pub(crate) fn node_text(&self, node: TsNode<'_>) -> &'s str {
         node.utf8_text(self.source).unwrap_or("<invalid utf8>")
+    }
+
+    /// Source from the start of `node` up to `end_byte`. Callers pass a body
+    /// child's start, so a large body is neither borrowed nor copied.
+    pub(crate) fn text_before(&self, node: TsNode<'_>, end_byte: usize) -> &'s str {
+        let start = node.start_byte();
+        let end = end_byte.min(self.source.len()).max(start);
+        std::str::from_utf8(&self.source[start..end]).unwrap_or("<invalid utf8>")
     }
 }
 
@@ -148,19 +302,16 @@ pub(crate) fn file_node_with_id_and_end_line(
 /// The file frame gives top-level items a parent for qualified names and
 /// containment. [`crate::parsed_extraction`] selects the children to visit
 /// and orders the result for both full and changed-region reads.
-pub(crate) fn extract_root_children(
+pub(crate) fn extract_root_children<L: Default>(
     file_path: &str,
     source: &str,
     tree: &Tree,
     scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    mut visit: impl FnMut(&mut ExtractionState<'_>, TsNode<'_>),
+    mut visit: impl FnMut(&mut ExtractionState<'_, L>, TsNode<'_>),
 ) -> crate::parsed_extraction::ParsedExtraction {
     let start = Instant::now();
     let mut state = ExtractionState::new(file_path, source);
-    let file_node = file_node(file_path, source, tree, state.timestamp);
-    let file_node_id = file_node.id.clone();
-    state.nodes.push(file_node);
-    state.node_stack.push((file_path.to_string(), file_node_id));
+    state.open_file(source, tree);
 
     let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
         visit(&mut state, child);
@@ -597,7 +748,7 @@ mod tests {
         let tree = parse("rust", source);
         let mut seen = Vec::new();
 
-        let extracted = extract_root_children(
+        let extracted = extract_root_children::<()>(
             "root.rs",
             source,
             &tree,
@@ -661,7 +812,7 @@ mod tests {
         };
         let mut visited = Vec::new();
 
-        let extracted = extract_root_children(
+        let extracted = extract_root_children::<()>(
             "root.rs",
             source,
             &tree,
@@ -688,7 +839,7 @@ mod tests {
         let source = "\n";
         let tree = parse("rust", source);
 
-        let extracted = extract_root_children(
+        let extracted = extract_root_children::<()>(
             "root.rs",
             source,
             &tree,

@@ -2,16 +2,11 @@
 ///
 /// Parses C++ source files and emits nodes and edges for the code graph.
 /// Handles `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hxx`, `.hh` files.
-use std::time::Instant;
-
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::c_extractor::{is_conditional, visit_conditional_items};
-use crate::common::local_node_id;
 use crate::traversal::{find_descendant_by_kind, find_direct_child_by_kind};
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
-};
+use crate::types::{Node, NodeKind, Visibility};
 
 mod functions;
 mod metadata;
@@ -20,75 +15,16 @@ mod types;
 /// Extracts code graph nodes and edges from C++ source files using tree-sitter.
 pub struct CppExtractor;
 
-/// Internal state used during AST traversal.
-struct ExtractionState<'s> {
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
-    unresolved_refs: Vec<UnresolvedRef>,
-    errors: Vec<String>,
-    /// Stack of (name, `node_id`) for building qualified names and parent edges.
-    node_stack: Vec<(String, String)>,
-    file_path: String,
-    source: &'s [u8],
-    timestamp: u64,
+type ExtractionState<'s> = crate::common::ExtractionState<'s, CppState>;
+
+/// What the cpp walk tracks beyond the shared state.
+#[derive(Default)]
+struct CppState {
     /// Current access specifier visibility inside a class/struct body.
     access_specifier: Visibility,
-    /// Tracks class nesting depth (for inner classes).
-    class_depth: usize,
 }
 
 impl<'s> ExtractionState<'s> {
-    fn new(file_path: &str, source: &'s str) -> Self {
-        let timestamp = crate::common::unix_timestamp_secs();
-        Self {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            unresolved_refs: Vec::new(),
-            errors: Vec::new(),
-            node_stack: Vec::new(),
-            file_path: file_path.to_string(),
-            source: source.as_bytes(),
-            timestamp,
-            access_specifier: Visibility::Private,
-            class_depth: 0,
-        }
-    }
-
-    /// Returns the current qualified name prefix from the node stack.
-    ///
-    /// The file root is pushed onto `node_stack` as the first frame when
-    /// extraction begins, so iterating the stack already yields the file
-    /// path as the leading segment.
-    fn qualified_prefix(&self) -> String {
-        self.node_stack
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join("::")
-    }
-
-    /// Returns the current parent node ID, or None if at file root level.
-    fn parent_node_id(&self) -> Option<&str> {
-        self.node_stack.last().map(|(_, id)| id.as_str())
-    }
-
-    /// Borrowed text of a tree-sitter node, sliced straight from the source.
-    /// Use for signature extraction on nodes with bodies so the (possibly
-    /// huge) body is never materialized into an owned `String`.
-    fn node_str(&self, node: TsNode<'_>) -> &'s str {
-        node.utf8_text(self.source).unwrap_or("<invalid utf8>")
-    }
-
-    /// Source slice from `node.start_byte()` up to `end_byte`.
-    ///
-    /// Callers pass a body child's start so the (possibly huge) body is
-    /// never even borrowed as a `&str`, let alone copied.
-    fn text_before(&self, node: TsNode<'_>, end_byte: usize) -> &'s str {
-        let start = node.start_byte();
-        let end = end_byte.min(self.source.len()).max(start);
-        std::str::from_utf8(&self.source[start..end]).unwrap_or("<invalid utf8>")
-    }
-
     /// Header text up to a known body child, trimmed.
     fn signature_before_child(&self, node: TsNode<'_>, body: TsNode<'_>) -> String {
         self.text_before(node, body.start_byte()).trim().to_string()
@@ -114,43 +50,9 @@ impl<'s> ExtractionState<'s> {
 }
 
 impl CppExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        let start = Instant::now();
-        let mut state = ExtractionState::new(file_path, source);
-
-        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
-        let file_node_id = file_node.id.clone();
-        state.nodes.push(file_node);
-        state.node_stack.push((file_path.to_string(), file_node_id));
-
-        let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
-            visit_conditional_items(child, |item| Self::visit_node(&mut state, item));
-        });
-
-        state.node_stack.pop();
-
-        crate::parsed_extraction::ParsedExtraction::complete(
-            Self::build_result(state, start),
-            scope,
-            metrics,
-        )
-    }
-
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                visit_conditional_items(child, |item| Self::visit_node(state, item));
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
+        for child in node.children(&mut node.walk()) {
+            visit_conditional_items(child, |item| Self::visit_node(state, item));
         }
     }
 
@@ -180,7 +82,7 @@ impl CppExtractor {
         }
         let name = find_direct_child_by_kind(node, "type_identifier").map_or_else(
             || "<anonymous>".to_string(),
-            |n| state.node_str(n).to_string(),
+            |n| state.node_text(n).to_string(),
         );
 
         if name == "<anonymous>" {
@@ -204,7 +106,7 @@ impl CppExtractor {
         }
         let name = find_direct_child_by_kind(node, "type_identifier").map_or_else(
             || "<anonymous>".to_string(),
-            |n| state.node_str(n).to_string(),
+            |n| state.node_text(n).to_string(),
         );
 
         if name == "<anonymous>" {
@@ -232,51 +134,16 @@ impl CppExtractor {
         kind: NodeKind,
         default_access: Visibility,
     ) {
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, name, node);
         let signature = find_direct_child_by_kind(node, "field_declaration_list")
             .map(|body| state.signature_before_child(node, body));
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations(state, node, &id);
         Self::extract_base_classes(state, node, &id);
@@ -293,17 +160,17 @@ impl CppExtractor {
         id: String,
         default_access: Visibility,
     ) {
-        let old_access = std::mem::replace(&mut state.access_specifier, default_access);
+        let old_access = std::mem::replace(&mut state.language.access_specifier, default_access);
         state.class_depth += 1;
         state.node_stack.push((name, id));
         Self::visit_class_body(state, body);
         state.node_stack.pop();
         state.class_depth -= 1;
-        state.access_specifier = old_access;
+        state.language.access_specifier = old_access;
     }
 
     fn visit_class_body(state: &mut ExtractionState, body: TsNode<'_>) {
-        let entry_access = state.access_specifier.clone();
+        let entry_access = state.language.access_specifier.clone();
         let mut cursor = body.walk();
         for child in body.named_children(&mut cursor) {
             match child.kind() {
@@ -311,15 +178,15 @@ impl CppExtractor {
                 _ if is_conditional(child) => {
                     // Access labels are local to an alternative. An #else
                     // starts with the access in force before the matching #if.
-                    let previous = state.access_specifier.clone();
+                    let previous = state.language.access_specifier.clone();
                     if matches!(
                         child.kind(),
                         "preproc_else" | "preproc_elif" | "preproc_elifdef"
                     ) {
-                        state.access_specifier = entry_access.clone();
+                        state.language.access_specifier = entry_access.clone();
                     }
                     Self::visit_class_body(state, child);
-                    state.access_specifier = previous;
+                    state.language.access_specifier = previous;
                 }
                 _ => Self::visit_node(state, child),
             }
@@ -335,133 +202,50 @@ impl CppExtractor {
 
         let name = find_descendant_by_kind(node, "field_identifier").map_or_else(
             || "<anonymous>".to_string(),
-            |n| state.node_str(n).to_string(),
+            |n| state.node_text(n).to_string(),
         );
 
         if name == "<anonymous>" {
             return;
         }
 
-        let text = state.node_str(node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Field,
-            &name,
-            node,
-        );
+        let text = state.node_text(node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Field,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().trim_end_matches(';').trim().to_string()),
-            docstring: None,
-            visibility: state.access_specifier.clone(),
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            visibility: state.language.access_specifier.clone(),
+            ..state.declaration(NodeKind::Field, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     fn visit_access_specifier(state: &mut ExtractionState, node: TsNode<'_>) {
-        let text = state.node_str(node).trim().trim_end_matches(':').trim();
-        state.access_specifier = match text {
+        let text = state.node_text(node).trim().trim_end_matches(':').trim();
+        state.language.access_specifier = match text {
             "public" => Visibility::Pub,
             "private" => Visibility::Private,
             "protected" => Visibility::PubSuper,
-            _ => state.access_specifier.clone(),
+            _ => state.language.access_specifier.clone(),
         };
     }
 
     fn visit_namespace(state: &mut ExtractionState, node: TsNode<'_>) {
         let name = node.child_by_field_name("name").map_or_else(
             || "<anonymous>".to_string(),
-            |n| state.node_str(n).to_string(),
+            |n| state.node_text(n).to_string(),
         );
 
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Namespace,
-            &name,
-            node,
-        );
         let signature = find_direct_child_by_kind(node, "declaration_list")
             .map(|body| state.signature_before_child(node, body));
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Namespace,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Namespace, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name, id));
         if let Some(body) = find_direct_child_by_kind(node, "declaration_list") {
@@ -475,18 +259,6 @@ impl CppExtractor {
         let name = inner_name.unwrap_or("<anonymous>").to_string();
 
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Template,
-            &name,
-            node,
-        );
         let record = find_direct_child_by_kind(node, "class_specifier")
             .or_else(|| find_direct_child_by_kind(node, "struct_specifier"));
         let inner_body = find_direct_child_by_kind(node, "function_definition")
@@ -503,41 +275,12 @@ impl CppExtractor {
         ));
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Template,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Template, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if let Some(body) = inner_body {
             if let Some(spec) = record {
@@ -566,7 +309,7 @@ impl CppExtractor {
             .or_else(|| find_direct_child_by_kind(node, "struct_specifier"))
         {
             let name = spec.child_by_field_name("name")?;
-            return Some(state.node_str(name));
+            return Some(state.node_text(name));
         }
         if let Some(decl) = find_direct_child_by_kind(node, "declaration") {
             return Self::extract_function_name(state, decl);
@@ -592,7 +335,9 @@ impl crate::LanguageExtractor for CppExtractor {
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
         crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
-            CppExtractor::extract_tree(file_path, source, tree, scope),
+            crate::common::extract_root_children(file_path, source, tree, scope, |state, child| {
+                visit_conditional_items(child, |item| Self::visit_node(state, item));
+            }),
         )
     }
 }

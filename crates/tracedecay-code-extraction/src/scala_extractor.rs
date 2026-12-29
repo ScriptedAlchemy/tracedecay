@@ -3,8 +3,6 @@
 /// Parses Scala source files and emits nodes and edges for the code graph.
 /// Supports Scala 2 and Scala 3 constructs including classes, case classes,
 /// traits, objects, enums, and extension methods.
-use std::time::Instant;
-
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::local_node_id;
@@ -13,113 +11,26 @@ use crate::traversal::{
     CallOwner, EnclosingMembers, OwnerBindings, ShadowedCallNames, find_direct_child_by_kind,
     record_binding_pattern,
 };
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
-    Visibility,
-};
+use crate::types::{Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility};
 
 /// Extracts code graph nodes and edges from Scala source files using tree-sitter.
 pub struct ScalaExtractor;
 
-/// Internal state used during AST traversal.
-struct ExtractionState<'s> {
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
-    unresolved_refs: Vec<UnresolvedRef>,
-    errors: Vec<String>,
-    /// Stack of (name, `node_id`) for building qualified names and parent edges.
-    node_stack: Vec<(String, String)>,
-    file_path: String,
-    source: &'s [u8],
-    timestamp: u64,
-    /// Track nesting depth to distinguish inner classes from top-level classes.
-    class_depth: usize,
+type ExtractionState<'s> = crate::common::ExtractionState<'s, ScalaState>;
+
+/// What the scala walk tracks beyond the shared state.
+#[derive(Default)]
+struct ScalaState {
     /// Track whether we are inside a trait (for abstract method detection).
     inside_trait: bool,
     /// Members of the types around the owners visited so far.
     enclosing_members: EnclosingMembers,
 }
 
-impl<'s> ExtractionState<'s> {
-    fn new(file_path: &str, source: &'s str) -> Self {
-        let timestamp = crate::common::unix_timestamp_secs();
-        Self {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            unresolved_refs: Vec::new(),
-            errors: Vec::new(),
-            node_stack: Vec::new(),
-            file_path: file_path.to_string(),
-            source: source.as_bytes(),
-            timestamp,
-            class_depth: 0,
-            inside_trait: false,
-            enclosing_members: EnclosingMembers::default(),
-        }
-    }
-
-    /// Returns the current qualified name prefix from the node stack.
-    ///
-    /// The file root is pushed onto `node_stack` as the first frame when
-    /// extraction begins, so iterating the stack already yields the file
-    /// path as the leading segment.
-    fn qualified_prefix(&self) -> String {
-        self.node_stack
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join("::")
-    }
-
-    /// Returns the current parent node ID, or None if at file root level.
-    fn parent_node_id(&self) -> Option<&str> {
-        self.node_stack.last().map(|(_, id)| id.as_str())
-    }
-
-    /// Gets the text of a tree-sitter node from the source.
-    fn node_text(&self, node: TsNode<'_>) -> &'s str {
-        node.utf8_text(self.source).unwrap_or("<invalid utf8>")
-    }
-}
-
 impl ScalaExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        let start = Instant::now();
-        let mut state = ExtractionState::new(file_path, source);
-
-        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
-        let file_node_id = file_node.id.clone();
-        state.nodes.push(file_node);
-        state.node_stack.push((file_path.to_string(), file_node_id));
-
-        let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
-            Self::visit_node(&mut state, child);
-        });
-
-        state.node_stack.pop();
-
-        crate::parsed_extraction::ParsedExtraction::complete(
-            Self::build_result(state, start),
-            scope,
-            metrics,
-        )
-    }
-
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                Self::visit_node(state, child);
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
+        for child in node.children(&mut node.walk()) {
+            Self::visit_node(state, child);
         }
     }
 
@@ -153,30 +64,7 @@ impl ScalaExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::ScalaPackage,
-            &name,
-            node,
-        );
-
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::ScalaPackage,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(
                 state
                     .node_text(node)
@@ -185,30 +73,9 @@ impl ScalaExtractor {
                     .unwrap_or("")
                     .to_string(),
             ),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::ScalaPackage, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
 
         if let Some(body) = node.child_by_field_name("body") {
             Self::visit_children(state, body);
@@ -225,60 +92,15 @@ impl ScalaExtractor {
             .trim()
             .to_string();
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), path);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Use, &path, node);
-
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Use,
-            name: path.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
-            docstring: None,
             visibility: Visibility::Private,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Use, path.clone(), node)
         };
-        state.nodes.push(graph_node);
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
-
-        state.unresolved_refs.push(UnresolvedRef {
-            from_node_id: id,
-            reference_name: path,
-            reference_kind: EdgeKind::Uses,
-            line: start_line,
-            column: start_column,
-            file_path: state.file_path.clone(),
-            unmodeled_import: None,
-            argument_count: None,
-        });
+        state.push_reference(&id, path, EdgeKind::Uses, node);
     }
 
     /// Extract a class definition. Detects case classes via modifiers.
@@ -288,11 +110,6 @@ impl ScalaExtractor {
         let visibility = Self::extract_visibility(node, state);
         let docstring = Self::extract_scaladoc(state, node);
         let signature = Some(Self::extract_declaration_signature(state, node));
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
 
         let kind = if is_case {
             NodeKind::CaseClass
@@ -302,44 +119,14 @@ impl ScalaExtractor {
             NodeKind::Class
         };
 
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
-
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations(state, node, &id);
         Self::extract_extends(state, node, &id);
@@ -361,62 +148,22 @@ impl ScalaExtractor {
         let visibility = Self::extract_visibility(node, state);
         let docstring = Self::extract_scaladoc(state, node);
         let signature = Some(Self::extract_declaration_signature(state, node));
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Trait,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Trait,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Trait, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations(state, node, &id);
         Self::extract_extends(state, node, &id);
         Self::extract_type_parameters(state, node, &id);
 
-        let prev_inside_trait = state.inside_trait;
-        state.inside_trait = true;
+        let prev_inside_trait = state.language.inside_trait;
+        state.language.inside_trait = true;
         state.node_stack.push((name, id));
         state.class_depth += 1;
         if let Some(body) = node.child_by_field_name("body") {
@@ -424,7 +171,7 @@ impl ScalaExtractor {
         }
         state.class_depth -= 1;
         state.node_stack.pop();
-        state.inside_trait = prev_inside_trait;
+        state.language.inside_trait = prev_inside_trait;
     }
 
     /// Extract an object definition (Scala singleton).
@@ -433,55 +180,15 @@ impl ScalaExtractor {
         let visibility = Self::extract_visibility(node, state);
         let docstring = Self::extract_scaladoc(state, node);
         let signature = Some(Self::extract_declaration_signature(state, node));
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::ScalaObject,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::ScalaObject,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::ScalaObject, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations(state, node, &id);
         Self::extract_extends(state, node, &id);
@@ -501,49 +208,15 @@ impl ScalaExtractor {
         let visibility = Self::extract_visibility(node, state);
         let docstring = Self::extract_scaladoc(state, node);
         let signature = Some(Self::extract_declaration_signature(state, node));
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Enum, &name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Enum,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Enum, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations(state, node, &id);
         Self::extract_type_parameters(state, node, &id);
@@ -559,23 +232,16 @@ impl ScalaExtractor {
 
     /// Visit enum body to extract individual enum cases.
     fn visit_enum_body(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "simple_enum_case" | "full_enum_case" => {
-                        Self::visit_enum_case(state, child);
-                    }
-                    "enum_case_definitions" => {
-                        Self::visit_enum_body(state, child);
-                    }
-                    _ => {
-                        Self::visit_node(state, child);
-                    }
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "simple_enum_case" | "full_enum_case" => {
+                    Self::visit_enum_case(state, child);
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
+                "enum_case_definitions" => {
+                    Self::visit_enum_body(state, child);
+                }
+                _ => {
+                    Self::visit_node(state, child);
                 }
             }
         }
@@ -591,55 +257,11 @@ impl ScalaExtractor {
                 |n| state.node_text(n).to_string(),
             );
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::EnumVariant,
-            &name,
-            node,
-        );
-
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::EnumVariant,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(state.node_text(node).trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::EnumVariant, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract a function/method definition (has a body).
@@ -648,11 +270,6 @@ impl ScalaExtractor {
         let visibility = Self::extract_visibility(node, state);
         let docstring = Self::extract_scaladoc(state, node);
         let signature = Some(Self::extract_declaration_signature(state, node));
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
 
         let kind = if state.class_depth > 0 {
             NodeKind::Method
@@ -660,45 +277,16 @@ impl ScalaExtractor {
             NodeKind::Function
         };
 
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
         let metrics = count_complexity(node, &SCALA_COMPLEXITY, state.source);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(kind, name.clone(), node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations(state, node, &id);
 
@@ -713,56 +301,21 @@ impl ScalaExtractor {
         let visibility = Self::extract_visibility(node, state);
         let docstring = Self::extract_scaladoc(state, node);
         let signature = Some(Self::extract_declaration_signature(state, node));
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
 
-        let kind = if state.inside_trait {
+        let kind = if state.language.inside_trait {
             NodeKind::AbstractMethod
         } else {
             NodeKind::Method
         };
 
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
-
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations(state, node, &id);
     }
@@ -771,24 +324,8 @@ impl ScalaExtractor {
     fn visit_val_or_var(state: &mut ExtractionState, node: TsNode<'_>, kind: NodeKind) {
         let name = Self::extract_val_var_name(state, node);
         let visibility = Self::extract_visibility(node, state);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(
                 state
                     .node_text(node)
@@ -800,28 +337,10 @@ impl ScalaExtractor {
             ),
             docstring: Self::extract_scaladoc(state, node),
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations(state, node, &id);
 
@@ -837,55 +356,14 @@ impl ScalaExtractor {
             |n| state.node_text(n).to_string(),
         );
         let visibility = Self::extract_visibility(node, state);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::TypeAlias,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::TypeAlias,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(state.node_text(node).trim().to_string()),
             docstring: Self::extract_scaladoc(state, node),
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::TypeAlias, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract the name from a node's "name" field.
@@ -912,44 +390,30 @@ impl ScalaExtractor {
 
     /// Extract Scala visibility from `access_modifier` or modifiers children.
     fn extract_visibility(node: TsNode<'_>, state: &ExtractionState) -> Visibility {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "access_modifier" => {
-                        let text = state.node_text(child);
-                        if text.contains("private") {
-                            return Visibility::Private;
-                        } else if text.contains("protected") {
-                            return Visibility::PubCrate;
-                        }
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "access_modifier" => {
+                    let text = state.node_text(child);
+                    if text.contains("private") {
+                        return Visibility::Private;
+                    } else if text.contains("protected") {
+                        return Visibility::PubCrate;
                     }
-                    "modifiers" => {
-                        // Check inside modifiers for access_modifier.
-                        let mut inner = child.walk();
-                        if inner.goto_first_child() {
-                            loop {
-                                let inner_child = inner.node();
-                                if inner_child.kind() == "access_modifier" {
-                                    let text = state.node_text(inner_child);
-                                    if text.contains("private") {
-                                        return Visibility::Private;
-                                    } else if text.contains("protected") {
-                                        return Visibility::PubCrate;
-                                    }
-                                }
-                                if !inner.goto_next_sibling() {
-                                    break;
-                                }
+                }
+                "modifiers" => {
+                    // Check inside modifiers for access_modifier.
+                    for inner_child in child.children(&mut child.walk()) {
+                        if inner_child.kind() == "access_modifier" {
+                            let text = state.node_text(inner_child);
+                            if text.contains("private") {
+                                return Visibility::Private;
+                            } else if text.contains("protected") {
+                                return Visibility::PubCrate;
                             }
                         }
                     }
-                    _ => {}
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+                _ => {}
             }
         }
         // Scala default visibility is public.
@@ -958,23 +422,16 @@ impl ScalaExtractor {
 
     /// Check if a node has a specific modifier keyword (e.g. "case", "abstract", "sealed").
     fn has_modifier_keyword(node: TsNode<'_>, state: &ExtractionState, keyword: &str) -> bool {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "modifiers" {
-                    let text = state.node_text(child);
-                    if text.split_whitespace().any(|w| w == keyword) {
-                        return true;
-                    }
-                }
-                // "case" can also appear as a direct keyword child.
-                if child.kind() == keyword {
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "modifiers" {
+                let text = state.node_text(child);
+                if text.split_whitespace().any(|w| w == keyword) {
                     return true;
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+            }
+            // "case" can also appear as a direct keyword child.
+            if child.kind() == keyword {
+                return true;
             }
         }
         false
@@ -1044,34 +501,18 @@ impl ScalaExtractor {
     /// Extract extends/with clauses and create Extends edges.
     fn extract_extends(state: &mut ExtractionState, node: TsNode<'_>, owner_id: &str) {
         if let Some(extends) = node.child_by_field_name("extend") {
-            let mut cursor = extends.walk();
-            if cursor.goto_first_child() {
-                loop {
-                    let child = cursor.node();
-                    if child.is_named() && child.kind() != "extends" && child.kind() != "with" {
-                        let type_name = state.node_text(child);
-                        // Strip generic params for the ref name.
-                        let base_name = type_name
-                            .split('[')
-                            .next()
-                            .unwrap_or(type_name)
-                            .trim()
-                            .to_string();
-                        if !base_name.is_empty() {
-                            state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: owner_id.to_string(),
-                                reference_name: base_name,
-                                reference_kind: EdgeKind::Extends,
-                                line: child.start_position().row as u32,
-                                column: child.start_position().column as u32,
-                                file_path: state.file_path.clone(),
-                                unmodeled_import: None,
-                                argument_count: None,
-                            });
-                        }
-                    }
-                    if !cursor.goto_next_sibling() {
-                        break;
+            for child in extends.children(&mut extends.walk()) {
+                if child.is_named() && child.kind() != "extends" && child.kind() != "with" {
+                    let type_name = state.node_text(child);
+                    // Strip generic params for the ref name.
+                    let base_name = type_name
+                        .split('[')
+                        .next()
+                        .unwrap_or(type_name)
+                        .trim()
+                        .to_string();
+                    if !base_name.is_empty() {
+                        state.push_reference(owner_id, base_name, EdgeKind::Extends, child);
                     }
                 }
             }
@@ -1084,61 +525,34 @@ impl ScalaExtractor {
             .child_by_field_name("type_parameters")
             .or_else(|| find_direct_child_by_kind(node, "type_parameters"));
         if let Some(tp) = tp_node {
-            let mut cursor = tp.walk();
-            if cursor.goto_first_child() {
-                loop {
-                    let child = cursor.node();
-                    if child.is_named() && child.kind().contains("type_parameter") {
-                        let param_name = find_direct_child_by_kind(child, "identifier")
-                            .or_else(|| find_direct_child_by_kind(child, "type_identifier"))
-                            .map_or_else(
-                                || state.node_text(child).to_string(),
-                                |n| state.node_text(n).to_string(),
-                            );
-                        let start_line = child.start_position().row as u32;
-                        let id = local_node_id(
-                            &state.file_path,
-                            state.source,
-                            &NodeKind::GenericParam,
-                            &param_name,
-                            child,
+            for child in tp.children(&mut tp.walk()) {
+                if child.is_named() && child.kind().contains("type_parameter") {
+                    let param_name = find_direct_child_by_kind(child, "identifier")
+                        .or_else(|| find_direct_child_by_kind(child, "type_identifier"))
+                        .map_or_else(
+                            || state.node_text(child).to_string(),
+                            |n| state.node_text(n).to_string(),
                         );
-                        state.nodes.push(Node {
-                            id: id.clone(),
-                            kind: NodeKind::GenericParam,
-                            name: param_name,
-                            qualified_name: format!("{}::<generic>", state.qualified_prefix()),
-                            file_path: state.file_path.clone(),
-                            start_line,
-                            attrs_start_line: start_line,
-                            end_line: child.end_position().row as u32,
-                            start_column: child.start_position().column as u32,
-                            end_column: child.end_position().column as u32,
-                            signature: Some(state.node_text(child).to_string()),
-                            docstring: None,
-                            visibility: Visibility::Private,
-                            is_async: false,
-                            branches: 0,
-                            loops: 0,
-                            returns: 0,
-                            max_nesting: 0,
-                            unsafe_blocks: 0,
-                            unchecked_calls: 0,
-                            assertions: 0,
-                            complexity_analysis: ComplexityAnalysisV1::Complete,
-                            updated_at: state.timestamp,
-                            parent_id: None,
-                        });
-                        state.edges.push(Edge {
-                            source: owner_id.to_string(),
-                            target: id,
-                            kind: EdgeKind::Contains,
-                            line: Some(start_line),
-                        });
-                    }
-                    if !cursor.goto_next_sibling() {
-                        break;
-                    }
+                    let start_line = child.start_position().row as u32;
+                    let id = local_node_id(
+                        &state.file_path,
+                        state.source,
+                        &NodeKind::GenericParam,
+                        &param_name,
+                        child,
+                    );
+                    state.nodes.push(Node {
+                        qualified_name: format!("{}::<generic>", state.qualified_prefix()),
+                        signature: Some(state.node_text(child).to_string()),
+                        visibility: Visibility::Private,
+                        ..state.declaration(NodeKind::GenericParam, param_name, child)
+                    });
+                    state.edges.push(Edge {
+                        source: owner_id.to_string(),
+                        target: id,
+                        kind: EdgeKind::Contains,
+                        line: Some(start_line),
+                    });
                 }
             }
         }
@@ -1155,75 +569,42 @@ impl ScalaExtractor {
     ) {
         let cp_node = node.child_by_field_name("class_parameters");
         if let Some(cp) = cp_node {
-            let mut cursor = cp.walk();
-            if cursor.goto_first_child() {
-                loop {
-                    let child = cursor.node();
-                    if child.kind() == "class_parameter" {
-                        let param_name = child.child_by_field_name("name").map_or_else(
-                            || "<param>".to_string(),
-                            |n| state.node_text(n).to_string(),
-                        );
+            for child in cp.children(&mut cp.walk()) {
+                if child.kind() == "class_parameter" {
+                    let param_name = child
+                        .child_by_field_name("name")
+                        .map_or_else(|| "<param>".to_string(), |n| state.node_text(n).to_string());
 
-                        let text = state.node_text(child);
-                        let is_val = text.contains("val ");
-                        let is_var = text.contains("var ");
-                        let kind = if is_var {
-                            NodeKind::VarField
-                        } else {
-                            NodeKind::ValField
-                        };
-                        let visibility = if is_val || is_var {
-                            Visibility::Pub
-                        } else {
-                            Visibility::Private
-                        };
+                    let text = state.node_text(child);
+                    let is_val = text.contains("val ");
+                    let is_var = text.contains("var ");
+                    let kind = if is_var {
+                        NodeKind::VarField
+                    } else {
+                        NodeKind::ValField
+                    };
+                    let visibility = if is_val || is_var {
+                        Visibility::Pub
+                    } else {
+                        Visibility::Private
+                    };
 
-                        let start_line = child.start_position().row as u32;
-                        let id = local_node_id(
-                            &state.file_path,
-                            state.source,
-                            &kind,
-                            &param_name,
-                            child,
-                        );
+                    let start_line = child.start_position().row as u32;
+                    let id =
+                        local_node_id(&state.file_path, state.source, &kind, &param_name, child);
 
-                        state.nodes.push(Node {
-                            id: id.clone(),
-                            kind,
-                            name: param_name,
-                            qualified_name: format!("{}::<param>", state.qualified_prefix()),
-                            file_path: state.file_path.clone(),
-                            start_line,
-                            attrs_start_line: start_line,
-                            end_line: child.end_position().row as u32,
-                            start_column: child.start_position().column as u32,
-                            end_column: child.end_position().column as u32,
-                            signature: Some(text.trim().to_string()),
-                            docstring: None,
-                            visibility,
-                            is_async: false,
-                            branches: 0,
-                            loops: 0,
-                            returns: 0,
-                            max_nesting: 0,
-                            unsafe_blocks: 0,
-                            unchecked_calls: 0,
-                            assertions: 0,
-                            complexity_analysis: ComplexityAnalysisV1::Complete,
-                            updated_at: state.timestamp,
-                            parent_id: None,
-                        });
-                        state.edges.push(Edge {
-                            source: owner_id.to_string(),
-                            target: id,
-                            kind: EdgeKind::Contains,
-                            line: Some(start_line),
-                        });
-                    }
-                    if !cursor.goto_next_sibling() {
-                        break;
-                    }
+                    state.nodes.push(Node {
+                        qualified_name: format!("{}::<param>", state.qualified_prefix()),
+                        signature: Some(text.trim().to_string()),
+                        visibility,
+                        ..state.declaration(kind, param_name, child)
+                    });
+                    state.edges.push(Edge {
+                        source: owner_id.to_string(),
+                        target: id,
+                        kind: EdgeKind::Contains,
+                        line: Some(start_line),
+                    });
                 }
             }
         }
@@ -1237,9 +618,13 @@ impl ScalaExtractor {
     ) {
         let mut bindings = OwnerBindings::default();
         Self::collect_bindings(state, owner, &mut bindings);
-        bindings.record_enclosing_members(&state.enclosing_members, owner, |ancestor, members| {
-            Self::record_members(state, ancestor, members);
-        });
+        bindings.record_enclosing_members(
+            &state.language.enclosing_members,
+            owner,
+            |ancestor, members| {
+                Self::record_members(state, ancestor, members);
+            },
+        );
         Self::extract_call_sites(state, body, CallOwner::new(id, &bindings));
     }
 
@@ -1334,32 +719,14 @@ impl ScalaExtractor {
     /// the enclosing definition. Members of a local class, object or anonymous
     /// template stay out: a bare name there may be inherited.
     fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, owner: CallOwner<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "call_expression" => {
-                        let callee_name = Self::extract_call_name(state, child);
-                        if !owner.hides(&callee_name) {
-                            state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: owner.id.to_string(),
-                                reference_name: callee_name,
-                                reference_kind: EdgeKind::Calls,
-                                line: child.start_position().row as u32,
-                                column: child.start_position().column as u32,
-                                file_path: state.file_path.clone(),
-                                unmodeled_import: None,
-                                argument_count: None,
-                            });
-                        }
-                        Self::extract_call_sites(state, child, owner);
-                    }
-                    "instance_expression" => {
-                        let type_name = Self::extract_instance_type(state, child);
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "call_expression" => {
+                    let callee_name = Self::extract_call_name(state, child);
+                    if !owner.hides(&callee_name) {
                         state.unresolved_refs.push(UnresolvedRef {
                             from_node_id: owner.id.to_string(),
-                            reference_name: format!("new {type_name}"),
+                            reference_name: callee_name,
                             reference_kind: EdgeKind::Calls,
                             line: child.start_position().row as u32,
                             column: child.start_position().column as u32,
@@ -1367,22 +734,33 @@ impl ScalaExtractor {
                             unmodeled_import: None,
                             argument_count: None,
                         });
-                        Self::extract_call_sites(state, child, owner);
                     }
-                    "function_definition" if Self::is_local_scope(node) => {
-                        Self::extract_call_sites(state, child, owner.local_function());
-                    }
-                    "function_definition"
-                    | "function_declaration"
-                    | "class_definition"
-                    | "object_definition"
-                    | "trait_definition" => {}
-                    _ => {
-                        Self::extract_call_sites(state, child, owner);
-                    }
+                    Self::extract_call_sites(state, child, owner);
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
+                "instance_expression" => {
+                    let type_name = Self::extract_instance_type(state, child);
+                    state.unresolved_refs.push(UnresolvedRef {
+                        from_node_id: owner.id.to_string(),
+                        reference_name: format!("new {type_name}"),
+                        reference_kind: EdgeKind::Calls,
+                        line: child.start_position().row as u32,
+                        column: child.start_position().column as u32,
+                        file_path: state.file_path.clone(),
+                        unmodeled_import: None,
+                        argument_count: None,
+                    });
+                    Self::extract_call_sites(state, child, owner);
+                }
+                "function_definition" if Self::is_local_scope(node) => {
+                    Self::extract_call_sites(state, child, owner.local_function());
+                }
+                "function_definition"
+                | "function_declaration"
+                | "class_definition"
+                | "object_definition"
+                | "trait_definition" => {}
+                _ => {
+                    Self::extract_call_sites(state, child, owner);
                 }
             }
         }
@@ -1415,20 +793,13 @@ impl ScalaExtractor {
 
     /// Extract the type name from an `instance_expression` (new Foo(...)).
     fn extract_instance_type(state: &ExtractionState, node: TsNode<'_>) -> String {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.is_named()
-                    && (child.kind() == "type_identifier"
-                        || child.kind() == "generic_type"
-                        || child.kind() == "stable_type_identifier")
-                {
-                    return state.node_text(child).to_string();
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.is_named()
+                && (child.kind() == "type_identifier"
+                    || child.kind() == "generic_type"
+                    || child.kind() == "stable_type_identifier")
+            {
+                return state.node_text(child).to_string();
             }
         }
         "<unknown>".to_string()
@@ -1440,74 +811,11 @@ impl ScalaExtractor {
     /// Scala annotations appear as direct `"annotation"` children of the
     /// declaration node (`class_definition`, `function_definition`, etc.).
     fn extract_annotations(state: &mut ExtractionState, node: TsNode<'_>, target_id: &str) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "annotation" {
-                    let annot_name = Self::extract_annotation_name(state, child);
-                    let start_line = child.start_position().row as u32;
-                    let end_line = child.end_position().row as u32;
-                    let start_column = child.start_position().column as u32;
-                    let end_column = child.end_position().column as u32;
-                    let qualified_name = format!("{}::@{}", state.qualified_prefix(), annot_name);
-                    let id = local_node_id(
-                        &state.file_path,
-                        state.source,
-                        &NodeKind::AnnotationUsage,
-                        &annot_name,
-                        child,
-                    );
-
-                    let graph_node = Node {
-                        id: id.clone(),
-                        kind: NodeKind::AnnotationUsage,
-                        name: annot_name.clone(),
-                        qualified_name,
-                        file_path: state.file_path.clone(),
-                        start_line,
-                        attrs_start_line: start_line,
-                        end_line,
-                        start_column,
-                        end_column,
-                        signature: Some(state.node_text(child).trim().to_string()),
-                        docstring: None,
-                        visibility: Visibility::Private,
-                        is_async: false,
-                        branches: 0,
-                        loops: 0,
-                        returns: 0,
-                        max_nesting: 0,
-                        unsafe_blocks: 0,
-                        unchecked_calls: 0,
-                        assertions: 0,
-                        complexity_analysis: ComplexityAnalysisV1::Complete,
-                        updated_at: state.timestamp,
-                        parent_id: None,
-                    };
-                    state.nodes.push(graph_node);
-
-                    state.unresolved_refs.push(UnresolvedRef {
-                        from_node_id: id.clone(),
-                        reference_name: annot_name,
-                        reference_kind: EdgeKind::Annotates,
-                        line: start_line,
-                        column: start_column,
-                        file_path: state.file_path.clone(),
-                        unmodeled_import: None,
-                        argument_count: None,
-                    });
-
-                    state.edges.push(Edge {
-                        source: id,
-                        target: target_id.to_string(),
-                        kind: EdgeKind::Annotates,
-                        line: Some(start_line),
-                    });
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "annotation" {
+                let annot_name = Self::extract_annotation_name(state, child);
+                let signature = state.node_text(child).trim().to_string();
+                state.push_annotation(annot_name, signature, child, target_id);
             }
         }
     }
@@ -1531,17 +839,6 @@ impl ScalaExtractor {
             .trim()
             .to_string()
     }
-
-    /// Build the final `ExtractionResult` from the accumulated state.
-    fn build_result(state: ExtractionState, start: Instant) -> ExtractionResult {
-        ExtractionResult {
-            nodes: state.nodes,
-            edges: state.edges,
-            unresolved_refs: state.unresolved_refs,
-            errors: state.errors,
-            duration_ms: start.elapsed().as_millis() as u64,
-        }
-    }
 }
 
 impl crate::LanguageExtractor for ScalaExtractor {
@@ -1562,7 +859,7 @@ impl crate::LanguageExtractor for ScalaExtractor {
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
         crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
-            ScalaExtractor::extract_tree(file_path, source, tree, scope),
+            crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node),
         )
     }
 }

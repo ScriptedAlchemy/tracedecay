@@ -5,34 +5,16 @@ use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{ExtractionState, local_node_id};
 use crate::complexity::{ComplexityMetrics, NIX_COMPLEXITY, count_complexity};
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
-};
+use crate::types::{Edge, EdgeKind, Node, NodeKind};
 
 /// Extracts code graph nodes and edges from Nix source files using tree-sitter.
 pub struct NixExtractor;
 
 impl NixExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node)
-    }
-
     /// Visit all children of a node.
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                Self::visit_node(state, child);
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
+        for child in node.children(&mut node.walk()) {
+            Self::visit_node(state, child);
         }
     }
 
@@ -58,16 +40,9 @@ impl NixExtractor {
     }
 
     fn visit_let_expression(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "binding_set" {
-                    Self::visit_children(state, child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "binding_set" {
+                Self::visit_children(state, child);
             }
         }
 
@@ -90,10 +65,6 @@ impl NixExtractor {
         let expr = node.child_by_field_name("expression");
 
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
 
         // In flake.nix files, known output attrs are forced to Module classification.
         let force_module = Self::is_flake_file(state) && Self::is_flake_output_attr(&name);
@@ -112,8 +83,6 @@ impl NixExtractor {
         match classification {
             Some(BindingKind::Function) => {
                 let kind = NodeKind::Function;
-                let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-                let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
                 let signature = Self::extract_function_signature(state, node);
                 let metrics = if let Some(expr_node) = expr {
                     if expr_node.child_count() > 0 {
@@ -126,42 +95,12 @@ impl NixExtractor {
                 };
 
                 let graph_node = Node {
-                    id: id.clone(),
-                    kind,
-                    name: name.clone(),
-                    qualified_name,
-                    file_path: state.file_path.clone(),
-                    start_line,
-                    attrs_start_line: start_line,
-                    end_line,
-                    start_column,
-                    end_column,
                     signature,
                     docstring,
-                    visibility: Visibility::Pub,
-                    is_async: false,
-                    branches: metrics.branches,
-                    loops: metrics.loops,
-                    returns: metrics.returns,
-                    max_nesting: metrics.max_nesting,
-                    unsafe_blocks: metrics.unsafe_blocks,
-                    unchecked_calls: metrics.unchecked_calls,
-                    assertions: metrics.assertions,
-                    complexity_analysis: metrics.analysis,
-                    updated_at: state.timestamp,
-                    parent_id: None,
+                    ..state.measured_declaration(kind, name.clone(), node, metrics)
                 };
-                state.nodes.push(graph_node);
-
-                // Contains edge from parent.
-                if let Some(parent_id) = state.parent_node_id() {
-                    state.edges.push(Edge {
-                        source: parent_id.to_string(),
-                        target: id.clone(),
-                        kind: EdgeKind::Contains,
-                        line: Some(start_line),
-                    });
-                }
+                let id = graph_node.id.clone();
+                state.push_declaration(graph_node);
 
                 // Extract call sites from the function body.
                 if let Some(expr_node) = expr {
@@ -179,8 +118,6 @@ impl NixExtractor {
             }
             Some(BindingKind::Module) => {
                 let kind = NodeKind::Module;
-                let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-                let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
 
                 let text = state.node_text(node);
                 let signature = text
@@ -190,42 +127,12 @@ impl NixExtractor {
                     .filter(|l| !l.is_empty());
 
                 let graph_node = Node {
-                    id: id.clone(),
-                    kind,
-                    name: name.clone(),
-                    qualified_name,
-                    file_path: state.file_path.clone(),
-                    start_line,
-                    attrs_start_line: start_line,
-                    end_line,
-                    start_column,
-                    end_column,
                     signature,
                     docstring,
-                    visibility: Visibility::Pub,
-                    is_async: false,
-                    branches: 0,
-                    loops: 0,
-                    returns: 0,
-                    max_nesting: 0,
-                    unsafe_blocks: 0,
-                    unchecked_calls: 0,
-                    assertions: 0,
-                    complexity_analysis: ComplexityAnalysisV1::Complete,
-                    updated_at: state.timestamp,
-                    parent_id: None,
+                    ..state.declaration(kind, name.clone(), node)
                 };
-                state.nodes.push(graph_node);
-
-                // Contains edge from parent.
-                if let Some(parent_id) = state.parent_node_id() {
-                    state.edges.push(Edge {
-                        source: parent_id.to_string(),
-                        target: id.clone(),
-                        kind: EdgeKind::Contains,
-                        line: Some(start_line),
-                    });
-                }
+                let id = graph_node.id.clone();
+                state.push_declaration(graph_node);
 
                 // Visit bindings inside the attrset (module body).
                 // Also handle builder calls whose attrset arguments contain fields.
@@ -245,50 +152,18 @@ impl NixExtractor {
             _ => {
                 // Const binding.
                 let kind = NodeKind::Const;
-                let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-                let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
 
                 let text = state.node_text(node);
                 let signature = Some(text.lines().next().unwrap_or("").trim().to_string())
                     .filter(|s| !s.is_empty());
 
                 let graph_node = Node {
-                    id: id.clone(),
-                    kind,
-                    name: name.clone(),
-                    qualified_name,
-                    file_path: state.file_path.clone(),
-                    start_line,
-                    attrs_start_line: start_line,
-                    end_line,
-                    start_column,
-                    end_column,
                     signature,
                     docstring,
-                    visibility: Visibility::Pub,
-                    is_async: false,
-                    branches: 0,
-                    loops: 0,
-                    returns: 0,
-                    max_nesting: 0,
-                    unsafe_blocks: 0,
-                    unchecked_calls: 0,
-                    assertions: 0,
-                    complexity_analysis: ComplexityAnalysisV1::Complete,
-                    updated_at: state.timestamp,
-                    parent_id: None,
+                    ..state.declaration(kind, name.clone(), node)
                 };
-                state.nodes.push(graph_node);
-
-                // Contains edge from parent.
-                if let Some(parent_id) = state.parent_node_id() {
-                    state.edges.push(Edge {
-                        source: parent_id.to_string(),
-                        target: id.clone(),
-                        kind: EdgeKind::Contains,
-                        line: Some(start_line),
-                    });
-                }
+                let id = graph_node.id.clone();
+                state.push_declaration(graph_node);
 
                 // If this is a builder call, extract derivation fields.
                 if is_builder {
@@ -312,29 +187,15 @@ impl NixExtractor {
     /// Visit bindings inside an `attrset_expression` (used for module bodies).
     fn visit_attrset_bindings(state: &mut ExtractionState, node: TsNode<'_>) {
         // attrset_expression contains binding_set
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "binding_set" {
-                    // Visit bindings and inherits inside the binding_set
-                    let mut inner = child.walk();
-                    if inner.goto_first_child() {
-                        loop {
-                            let item = inner.node();
-                            match item.kind() {
-                                "binding" => Self::visit_binding(state, item),
-                                "inherit" | "inherit_from" => Self::visit_inherit(state, item),
-                                _ => {}
-                            }
-                            if !inner.goto_next_sibling() {
-                                break;
-                            }
-                        }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "binding_set" {
+                // Visit bindings and inherits inside the binding_set
+                for item in child.children(&mut child.walk()) {
+                    match item.kind() {
+                        "binding" => Self::visit_binding(state, item),
+                        "inherit" | "inherit_from" => Self::visit_inherit(state, item),
+                        _ => {}
                     }
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
                 }
             }
         }
@@ -344,91 +205,33 @@ impl NixExtractor {
     fn visit_inherit(state: &mut ExtractionState, node: TsNode<'_>) {
         // inherit has `inherited_attrs` with attr children
         // inherit_from has `expression` and `inherited_attrs`
-        let start_line = node.start_position().row as u32;
-        let start_column = node.start_position().column as u32;
 
         // Find inherited_attrs
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "inherited_attrs" {
-                    // Each attr child is an identifier being imported
-                    let mut attr_cursor = child.walk();
-                    if attr_cursor.goto_first_child() {
-                        loop {
-                            let attr = attr_cursor.node();
-                            if attr.kind() == "identifier" {
-                                let attr_name = state.node_text(attr);
-                                let kind = NodeKind::Use;
-                                let qualified_name =
-                                    format!("{}::{}", state.qualified_prefix(), attr_name);
-                                let id = local_node_id(
-                                    &state.file_path,
-                                    state.source,
-                                    &kind,
-                                    attr_name,
-                                    node,
-                                );
-                                let attr_line = attr.start_position().row as u32;
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "inherited_attrs" {
+                // Each attr child is an identifier being imported
+                for attr in child.children(&mut child.walk()) {
+                    if attr.kind() == "identifier" {
+                        let attr_name = state.node_text(attr);
+                        let kind = NodeKind::Use;
+                        let qualified_name = format!("{}::{}", state.qualified_prefix(), attr_name);
+                        let attr_line = attr.start_position().row as u32;
 
-                                let graph_node = Node {
-                                    id: id.clone(),
-                                    kind,
-                                    name: attr_name.to_string(),
-                                    qualified_name,
-                                    file_path: state.file_path.clone(),
-                                    start_line: attr_line,
-                                    attrs_start_line: attr_line,
-                                    end_line: attr.end_position().row as u32,
-                                    start_column: attr.start_position().column as u32,
-                                    end_column: attr.end_position().column as u32,
-                                    signature: None,
-                                    docstring: None,
-                                    visibility: Visibility::Pub,
-                                    is_async: false,
-                                    branches: 0,
-                                    loops: 0,
-                                    returns: 0,
-                                    max_nesting: 0,
-                                    unsafe_blocks: 0,
-                                    unchecked_calls: 0,
-                                    assertions: 0,
-                                    complexity_analysis: ComplexityAnalysisV1::Complete,
-                                    updated_at: state.timestamp,
-                                    parent_id: None,
-                                };
-                                state.nodes.push(graph_node);
+                        let graph_node = Node {
+                            qualified_name,
+                            start_line: attr_line,
+                            attrs_start_line: attr_line,
+                            end_line: attr.end_position().row as u32,
+                            start_column: attr.start_position().column as u32,
+                            end_column: attr.end_position().column as u32,
+                            ..state.declaration(kind, attr_name, node)
+                        };
+                        let id = graph_node.id.clone();
+                        state.push_declaration(graph_node);
 
-                                if let Some(parent_id) = state.parent_node_id() {
-                                    state.edges.push(Edge {
-                                        source: parent_id.to_string(),
-                                        target: id.clone(),
-                                        kind: EdgeKind::Contains,
-                                        line: Some(attr_line),
-                                    });
-                                }
-
-                                // Also create an unresolved Uses ref
-                                state.unresolved_refs.push(UnresolvedRef {
-                                    from_node_id: id,
-                                    reference_name: attr_name.to_string(),
-                                    reference_kind: EdgeKind::Uses,
-                                    line: start_line,
-                                    column: start_column,
-                                    file_path: state.file_path.clone(),
-                                    unmodeled_import: None,
-                                    argument_count: None,
-                                });
-                            }
-                            if !attr_cursor.goto_next_sibling() {
-                                break;
-                            }
-                        }
+                        // Also create an unresolved Uses ref
+                        state.push_reference(&id, attr_name, EdgeKind::Uses, node);
                     }
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
                 }
             }
         }
@@ -455,26 +258,12 @@ impl NixExtractor {
 
     /// Check if an `attrset_expression` has named bindings (making it a module-like structure).
     fn attrset_has_named_bindings(node: TsNode<'_>) -> bool {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "binding_set" {
-                    let mut inner = child.walk();
-                    if inner.goto_first_child() {
-                        loop {
-                            let item = inner.node();
-                            if item.kind() == "binding" {
-                                return true;
-                            }
-                            if !inner.goto_next_sibling() {
-                                break;
-                            }
-                        }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "binding_set" {
+                for item in child.children(&mut child.walk()) {
+                    if item.kind() == "binding" {
+                        return true;
                     }
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
                 }
             }
         }
@@ -508,15 +297,8 @@ impl NixExtractor {
     }
 
     fn visit_children_for_defs(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                Self::visit_function_body_for_defs(state, child);
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
+        for child in node.children(&mut node.walk()) {
+            Self::visit_function_body_for_defs(state, child);
         }
     }
 
@@ -560,83 +342,40 @@ impl NixExtractor {
         attrset_node: TsNode<'_>,
         parent_id: &str,
     ) {
-        let mut cursor = attrset_node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "binding_set" {
-                    let mut inner = child.walk();
-                    if inner.goto_first_child() {
-                        loop {
-                            let item = inner.node();
-                            if item.kind() == "binding"
-                                && let Some(field_name) = Self::extract_binding_name(state, item)
-                            {
-                                let start_line = item.start_position().row as u32;
-                                let end_line = item.end_position().row as u32;
-                                let start_column = item.start_position().column as u32;
-                                let end_column = item.end_position().column as u32;
-                                let kind = NodeKind::Field;
-                                let qualified_name =
-                                    format!("{}::{}", state.qualified_prefix(), field_name);
-                                let id = local_node_id(
-                                    &state.file_path,
-                                    state.source,
-                                    &kind,
-                                    &field_name,
-                                    item,
-                                );
+        for child in attrset_node.children(&mut attrset_node.walk()) {
+            if child.kind() == "binding_set" {
+                for item in child.children(&mut child.walk()) {
+                    if item.kind() == "binding"
+                        && let Some(field_name) = Self::extract_binding_name(state, item)
+                    {
+                        let start_line = item.start_position().row as u32;
+                        let kind = NodeKind::Field;
+                        let qualified_name =
+                            format!("{}::{}", state.qualified_prefix(), field_name);
+                        let id =
+                            local_node_id(&state.file_path, state.source, &kind, &field_name, item);
 
-                                let text = state.node_text(item);
-                                let signature = text
-                                    .lines()
-                                    .next()
-                                    .map(|l| l.trim().to_string())
-                                    .filter(|l| !l.is_empty());
+                        let text = state.node_text(item);
+                        let signature = text
+                            .lines()
+                            .next()
+                            .map(|l| l.trim().to_string())
+                            .filter(|l| !l.is_empty());
 
-                                let graph_node = Node {
-                                    id: id.clone(),
-                                    kind,
-                                    name: field_name,
-                                    qualified_name,
-                                    file_path: state.file_path.clone(),
-                                    start_line,
-                                    attrs_start_line: start_line,
-                                    end_line,
-                                    start_column,
-                                    end_column,
-                                    signature,
-                                    docstring: None,
-                                    visibility: Visibility::Pub,
-                                    is_async: false,
-                                    branches: 0,
-                                    loops: 0,
-                                    returns: 0,
-                                    max_nesting: 0,
-                                    unsafe_blocks: 0,
-                                    unchecked_calls: 0,
-                                    assertions: 0,
-                                    complexity_analysis: ComplexityAnalysisV1::Complete,
-                                    updated_at: state.timestamp,
-                                    parent_id: None,
-                                };
-                                state.nodes.push(graph_node);
+                        let graph_node = Node {
+                            qualified_name,
+                            signature,
+                            ..state.declaration(kind, field_name, item)
+                        };
+                        state.nodes.push(graph_node);
 
-                                state.edges.push(Edge {
-                                    source: parent_id.to_string(),
-                                    target: id,
-                                    kind: EdgeKind::Contains,
-                                    line: Some(start_line),
-                                });
-                            }
-                            if !inner.goto_next_sibling() {
-                                break;
-                            }
-                        }
+                        state.edges.push(Edge {
+                            source: parent_id.to_string(),
+                            target: id,
+                            kind: EdgeKind::Contains,
+                            line: Some(start_line),
+                        });
                     }
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
                 }
             }
         }
@@ -649,16 +388,9 @@ impl NixExtractor {
         // binding has an attrpath child with attr children (identifiers)
         if let Some(attrpath) = node.child_by_field_name("attrpath") {
             // Take the first attr (identifier) from the attrpath
-            let mut cursor = attrpath.walk();
-            if cursor.goto_first_child() {
-                loop {
-                    let child = cursor.node();
-                    if child.kind() == "identifier" {
-                        return Some(state.node_text(child).to_string());
-                    }
-                    if !cursor.goto_next_sibling() {
-                        break;
-                    }
+            for child in attrpath.children(&mut attrpath.walk()) {
+                if child.kind() == "identifier" {
+                    return Some(state.node_text(child).to_string());
                 }
             }
         }
@@ -716,53 +448,37 @@ impl NixExtractor {
     /// Recursively find call nodes (`apply_expression`) and create unresolved Calls references.
     /// Also handles import path resolution.
     fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, fn_node_id: &str) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "apply_expression" => {
-                        // In Nix, apply_expression has `function` and `argument` fields.
-                        // The function field can be a variable_expression or a select_expression.
-                        let callee_name = child
-                            .child_by_field_name("function")
-                            .and_then(|func_node| Self::extract_callee_name(state, func_node));
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "apply_expression" => {
+                    // In Nix, apply_expression has `function` and `argument` fields.
+                    // The function field can be a variable_expression or a select_expression.
+                    let callee_name = child
+                        .child_by_field_name("function")
+                        .and_then(|func_node| Self::extract_callee_name(state, func_node));
 
-                        if let Some(ref name) = callee_name {
-                            state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: fn_node_id.to_string(),
-                                reference_name: name.clone(),
-                                reference_kind: EdgeKind::Calls,
-                                line: child.start_position().row as u32,
-                                column: child.start_position().column as u32,
-                                file_path: state.file_path.clone(),
-                                unmodeled_import: None,
-                                argument_count: None,
-                            });
-                        }
-
-                        // Import path resolution.
-                        // When the callee is `import` and the argument is a path_expression,
-                        // emit a Use node and an unresolved Uses ref for cross-file tracking.
-                        if callee_name.as_deref() == Some("import")
-                            && let Some(arg) = child.child_by_field_name("argument")
-                            && arg.kind() == "path_expression"
-                        {
-                            let path_text = state.node_text(arg);
-                            Self::emit_import_use_node(state, path_text, child);
-                        }
-
-                        // Recurse into the apply_expression for nested calls.
-                        Self::extract_call_sites(state, child, fn_node_id);
+                    if let Some(ref name) = callee_name {
+                        state.push_reference(fn_node_id, name.clone(), EdgeKind::Calls, child);
                     }
-                    // In Nix, lambdas are pervasive (e.g. callbacks to genList).
-                    // Recurse into nested function_expressions to capture calls.
-                    _ => {
-                        Self::extract_call_sites(state, child, fn_node_id);
+
+                    // Import path resolution.
+                    // When the callee is `import` and the argument is a path_expression,
+                    // emit a Use node and an unresolved Uses ref for cross-file tracking.
+                    if callee_name.as_deref() == Some("import")
+                        && let Some(arg) = child.child_by_field_name("argument")
+                        && arg.kind() == "path_expression"
+                    {
+                        let path_text = state.node_text(arg);
+                        Self::emit_import_use_node(state, path_text, child);
                     }
+
+                    // Recurse into the apply_expression for nested calls.
+                    Self::extract_call_sites(state, child, fn_node_id);
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
+                // In Nix, lambdas are pervasive (e.g. callbacks to genList).
+                // Recurse into nested function_expressions to capture calls.
+                _ => {
+                    Self::extract_call_sites(state, child, fn_node_id);
                 }
             }
         }
@@ -796,61 +512,13 @@ impl NixExtractor {
 
     /// Emit a Use node and Uses unresolved ref for an `import ./path.nix` expression.
     fn emit_import_use_node(state: &mut ExtractionState, path: &str, apply_node: TsNode<'_>) {
-        let start_line = apply_node.start_position().row as u32;
-        let end_line = apply_node.end_position().row as u32;
-        let start_column = apply_node.start_position().column as u32;
-        let end_column = apply_node.end_position().column as u32;
         let kind = NodeKind::Use;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), path);
-        let id = local_node_id(&state.file_path, state.source, &kind, path, apply_node);
 
-        let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: path.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
-            signature: None,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
-        };
-        state.nodes.push(graph_node);
+        let graph_node = state.declaration(kind, path, apply_node);
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
-
-        state.unresolved_refs.push(UnresolvedRef {
-            from_node_id: id,
-            reference_name: path.to_string(),
-            reference_kind: EdgeKind::Uses,
-            line: start_line,
-            column: start_column,
-            file_path: state.file_path.clone(),
-            unmodeled_import: None,
-            argument_count: None,
-        });
+        state.push_reference(&id, path, EdgeKind::Uses, apply_node);
     }
 
     /// Extract the callee name from a function position in an `apply_expression`.
@@ -923,8 +591,8 @@ impl crate::LanguageExtractor for NixExtractor {
         tree: &Tree,
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
-        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(Self::extract_tree(
-            file_path, source, tree, scope,
-        ))
+        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
+            crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node),
+        )
     }
 }

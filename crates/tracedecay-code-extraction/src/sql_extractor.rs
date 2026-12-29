@@ -179,21 +179,14 @@ impl SqlExtractor {
     }
 
     fn visit_statement(state: &mut ExtractionState<'_>, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                let kind = child.kind();
-                if is_unmodeled_schema_statement(kind) {
-                    state
-                        .schema_issues
-                        .push(SchemaEvidenceIssueV1::UnsupportedSyntax);
-                } else {
-                    Self::visit_node(state, child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            let kind = child.kind();
+            if is_unmodeled_schema_statement(kind) {
+                state
+                    .schema_issues
+                    .push(SchemaEvidenceIssueV1::UnsupportedSyntax);
+            } else {
+                Self::visit_node(state, child);
             }
         }
     }
@@ -297,17 +290,10 @@ impl SqlExtractor {
         state: &ExtractionState<'_>,
         node: TsNode<'_>,
     ) -> Option<String> {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "object_reference" {
-                    let name = state.node_text(child).trim();
-                    return (!name.is_empty()).then(|| name.to_owned());
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "object_reference" {
+                let name = state.node_text(child).trim();
+                return (!name.is_empty()).then(|| name.to_owned());
             }
         }
         None

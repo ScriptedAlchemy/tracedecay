@@ -1,110 +1,17 @@
 /// Tree-sitter based Dart source code extractor.
 ///
 /// Parses Dart source files and emits nodes and edges for the code graph.
-use std::time::Instant;
-
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::common::local_node_id;
+use crate::common::ExtractionState;
 use crate::complexity::{ComplexityMetrics, DART_COMPLEXITY, count_complexity};
 use crate::traversal::find_direct_child_by_kind;
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
-    Visibility,
-};
+use crate::types::{EdgeKind, Node, NodeKind, Visibility};
 
 /// Extracts code graph nodes and edges from Dart source files using tree-sitter.
 pub struct DartExtractor;
 
-/// Internal state used during AST traversal.
-struct ExtractionState<'s> {
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
-    unresolved_refs: Vec<UnresolvedRef>,
-    errors: Vec<String>,
-    /// Stack of (name, `node_id`) for building qualified names and parent edges.
-    node_stack: Vec<(String, String)>,
-    file_path: String,
-    source: &'s [u8],
-    timestamp: u64,
-    /// Tracks depth inside class/mixin/extension/enum bodies.
-    class_depth: usize,
-}
-
-impl<'s> ExtractionState<'s> {
-    fn new(file_path: &str, source: &'s str) -> Self {
-        let timestamp = crate::common::unix_timestamp_secs();
-        Self {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            unresolved_refs: Vec::new(),
-            errors: Vec::new(),
-            node_stack: Vec::new(),
-            file_path: file_path.to_string(),
-            source: source.as_bytes(),
-            timestamp,
-            class_depth: 0,
-        }
-    }
-
-    /// Returns the current qualified name prefix from the node stack.
-    ///
-    /// The file root is pushed onto `node_stack` as the first frame when
-    /// extraction begins, so iterating the stack already yields the file
-    /// path as the leading segment.
-    fn qualified_prefix(&self) -> String {
-        self.node_stack
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join("::")
-    }
-
-    /// Returns the current parent node ID, or None if at file root level.
-    fn parent_node_id(&self) -> Option<&str> {
-        self.node_stack.last().map(|(_, id)| id.as_str())
-    }
-
-    /// Gets the text of a tree-sitter node from the source.
-    fn node_text(&self, node: TsNode<'_>) -> &'s str {
-        node.utf8_text(self.source).unwrap_or("<invalid utf8>")
-    }
-
-    fn text_before(&self, node: TsNode<'_>, end_byte: usize) -> &str {
-        let start = node.start_byte();
-        let end = end_byte.min(self.source.len()).max(start);
-        std::str::from_utf8(&self.source[start..end]).unwrap_or("<invalid utf8>")
-    }
-}
-
 impl DartExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        let start = Instant::now();
-        let mut state = ExtractionState::new(file_path, source);
-
-        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
-        let file_node_id = file_node.id.clone();
-        state.nodes.push(file_node);
-        state.node_stack.push((file_path.to_string(), file_node_id));
-
-        let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
-            Self::visit_program_child(&mut state, child);
-        });
-
-        state.node_stack.pop();
-
-        crate::parsed_extraction::ParsedExtraction::complete(
-            Self::build_result(state, start),
-            scope,
-            metrics,
-        )
-    }
-
     /// Visit one top-level program child. Dart's grammar can represent a
     /// top-level function as sibling signature and body nodes.
     fn visit_program_child(state: &mut ExtractionState, child: TsNode<'_>) {
@@ -180,55 +87,11 @@ impl DartExtractor {
     }
 
     fn push_library_node(state: &mut ExtractionState, node: TsNode<'_>, name: String) {
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Library,
-            &name,
-            node,
-        );
-
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Library,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(state.node_text(node).to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Library, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     // Imports
@@ -236,60 +99,16 @@ impl DartExtractor {
     fn visit_import(state: &mut ExtractionState, node: TsNode<'_>) {
         let text = state.node_text(node);
         let path = Self::extract_import_path(text);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), path);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Use, &path, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Use,
-            name: path.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
-            docstring: None,
             visibility: Visibility::Private,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Use, path.clone(), node)
         };
-        state.nodes.push(graph_node);
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
-
-        state.unresolved_refs.push(UnresolvedRef {
-            from_node_id: id,
-            reference_name: path,
-            reference_kind: EdgeKind::Uses,
-            line: start_line,
-            column: start_column,
-            file_path: state.file_path.clone(),
-            unmodeled_import: None,
-            argument_count: None,
-        });
+        state.push_reference(&id, path, EdgeKind::Uses, node);
     }
 
     /// Extract the import path from an import/export statement text.
@@ -341,62 +160,27 @@ impl DartExtractor {
         };
 
         // Span from the signature to the end of the body (or just the signature).
-        let start_line = sig_node.start_position().row as u32;
         let end_line = body.map_or(sig_node.end_position().row as u32, |b| {
             b.end_position().row as u32
         });
-        let start_column = sig_node.start_position().column as u32;
         let end_column = body.map_or(sig_node.end_position().column as u32, |b| {
             b.end_position().column as u32
         });
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Function,
-            &name,
-            sig_node,
-        );
         let metrics = body.map_or(ComplexityMetrics::default(), |b| {
             count_complexity(b, &DART_COMPLEXITY, state.source)
         });
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Function,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
             end_line,
-            start_column,
             end_column,
             signature,
             docstring,
             visibility,
             is_async,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(NodeKind::Function, name, sig_node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if let Some(body_node) = body {
             Self::extract_call_sites(state, body_node, &id);
@@ -418,70 +202,27 @@ impl DartExtractor {
         let visibility = Self::dart_visibility(&name);
         let docstring = Self::extract_docstring(state, node);
         let signature = Some(Self::extract_signature_to_brace(state, node));
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
 
         let kind = if is_abstract {
             NodeKind::Interface
         } else {
             NodeKind::Class
         };
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if let Some(superclass) = node.child_by_field_name("superclass")
             && let Some(type_id) = find_direct_child_by_kind(superclass, "type_identifier")
         {
             let type_name = state.node_text(type_id);
-            state.unresolved_refs.push(UnresolvedRef {
-                from_node_id: id.clone(),
-                reference_name: type_name.to_string(),
-                reference_kind: EdgeKind::Extends,
-                line: superclass.start_position().row as u32,
-                column: superclass.start_position().column as u32,
-                file_path: state.file_path.clone(),
-                unmodeled_import: None,
-                argument_count: None,
-            });
+            state.push_reference(&id, type_name, EdgeKind::Extends, superclass);
         }
 
         Self::extract_annotations_from_modifiers(state, node, &id);
@@ -506,55 +247,15 @@ impl DartExtractor {
         let visibility = Self::dart_visibility(&name);
         let docstring = Self::extract_docstring(state, node);
         let signature = Some(Self::extract_signature_to_brace(state, node));
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Mixin,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Mixin,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Mixin, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations_from_modifiers(state, node, &id);
 
@@ -578,55 +279,15 @@ impl DartExtractor {
         let visibility = Self::dart_visibility(&name);
         let docstring = Self::extract_docstring(state, node);
         let signature = Some(Self::extract_signature_to_brace(state, node));
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Extension,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Extension,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Extension, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if let Some(body) = node.child_by_field_name("body") {
             state.node_stack.push((name, id.clone()));
@@ -648,49 +309,15 @@ impl DartExtractor {
         let visibility = Self::dart_visibility(&name);
         let docstring = Self::extract_docstring(state, node);
         let signature = Some(Self::extract_signature_to_brace(state, node));
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Enum, &name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Enum,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Enum, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations_from_modifiers(state, node, &id);
 
@@ -704,19 +331,12 @@ impl DartExtractor {
     }
 
     fn visit_enum_body(state: &mut ExtractionState, body: TsNode<'_>) {
-        let mut cursor = body.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "enum_constant" => Self::visit_enum_constant(state, child),
-                    "declaration" => Self::visit_declaration(state, child),
-                    "method_signature" => Self::visit_method_signature(state, child),
-                    _ => {}
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in body.children(&mut body.walk()) {
+            match child.kind() {
+                "enum_constant" => Self::visit_enum_constant(state, child),
+                "declaration" => Self::visit_declaration(state, child),
+                "method_signature" => Self::visit_method_signature(state, child),
+                _ => {}
             }
         }
     }
@@ -727,55 +347,11 @@ impl DartExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::EnumVariant,
-            &name,
-            node,
-        );
-
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::EnumVariant,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(state.node_text(node).to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::EnumVariant, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     // Type alias
@@ -790,55 +366,14 @@ impl DartExtractor {
 
         let visibility = Self::dart_visibility(&name);
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::TypeAlias,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::TypeAlias,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(state.node_text(node).trim().to_string()),
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::TypeAlias, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     // Class body
@@ -934,39 +469,32 @@ impl DartExtractor {
 
     fn visit_method_signature(state: &mut ExtractionState, node: TsNode<'_>) {
         // method_signature wraps constructor_signature, function_signature, etc.
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "function_signature" => {
-                        // Check for function_body as next sibling of the method_signature node.
-                        let body = node
-                            .next_named_sibling()
-                            .filter(|s| s.kind() == "function_body");
-                        Self::visit_method_from_sig(state, child, body);
-                        return;
-                    }
-                    "constructor_signature"
-                    | "constant_constructor_signature"
-                    | "factory_constructor_signature"
-                    | "redirecting_factory_constructor_signature" => {
-                        Self::visit_constructor(state, node, child);
-                        return;
-                    }
-                    "getter_signature" | "setter_signature" => {
-                        Self::visit_getter_or_setter(state, node, child);
-                        return;
-                    }
-                    "operator_signature" => {
-                        Self::visit_operator(state, node, child);
-                        return;
-                    }
-                    _ => {}
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "function_signature" => {
+                    // Check for function_body as next sibling of the method_signature node.
+                    let body = node
+                        .next_named_sibling()
+                        .filter(|s| s.kind() == "function_body");
+                    Self::visit_method_from_sig(state, child, body);
+                    return;
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
+                "constructor_signature"
+                | "constant_constructor_signature"
+                | "factory_constructor_signature"
+                | "redirecting_factory_constructor_signature" => {
+                    Self::visit_constructor(state, node, child);
+                    return;
                 }
+                "getter_signature" | "setter_signature" => {
+                    Self::visit_getter_or_setter(state, node, child);
+                    return;
+                }
+                "operator_signature" => {
+                    Self::visit_operator(state, node, child);
+                    return;
+                }
+                _ => {}
             }
         }
     }
@@ -1055,62 +583,27 @@ impl DartExtractor {
             None => false,
         };
 
-        let start_line = sig_node.start_position().row as u32;
         let end_line = body.map_or(sig_node.end_position().row as u32, |b| {
             b.end_position().row as u32
         });
-        let start_column = sig_node.start_position().column as u32;
         let end_column = body.map_or(sig_node.end_position().column as u32, |b| {
             b.end_position().column as u32
         });
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Method,
-            &name,
-            sig_node,
-        );
         let metrics = body.map_or(ComplexityMetrics::default(), |b| {
             count_complexity(b, &DART_COMPLEXITY, state.source)
         });
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Method,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
             end_line,
-            start_column,
             end_column,
             signature,
             docstring,
             visibility,
             is_async,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(NodeKind::Method, name, sig_node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if let Some(body_node) = body {
             Self::extract_call_sites(state, body_node, &id);
@@ -1136,70 +629,21 @@ impl DartExtractor {
                 .to_string(),
         );
 
-        let start_line = decl_node.start_position().row as u32;
-        let end_line = decl_node.end_position().row as u32;
-        let start_column = decl_node.start_position().column as u32;
-        let end_column = decl_node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Constructor,
-            &name,
-            decl_node,
-        );
         let metrics = count_complexity(decl_node, &DART_COMPLEXITY, state.source);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Constructor,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(NodeKind::Constructor, name, decl_node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     fn extract_constructor_name(state: &ExtractionState, sig_node: TsNode<'_>) -> String {
         let mut parts = Vec::new();
-        let mut cursor = sig_node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "identifier" {
-                    parts.push(state.node_text(child).to_string());
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in sig_node.children(&mut sig_node.walk()) {
+            if child.kind() == "identifier" {
+                parts.push(state.node_text(child).to_string());
             }
         }
         if parts.is_empty() {
@@ -1239,56 +683,15 @@ impl DartExtractor {
             Some(text.trim().to_string())
         };
 
-        let start_line = decl_node.start_position().row as u32;
-        let end_line = decl_node.end_position().row as u32;
-        let start_column = decl_node.start_position().column as u32;
-        let end_column = decl_node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Method,
-            &name,
-            decl_node,
-        );
         let metrics = count_complexity(decl_node, &DART_COMPLEXITY, state.source);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Method,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(NodeKind::Method, name, decl_node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     // Operator
@@ -1324,56 +727,14 @@ impl DartExtractor {
             Some(text.trim().to_string())
         };
 
-        let start_line = decl_node.start_position().row as u32;
-        let end_line = decl_node.end_position().row as u32;
-        let start_column = decl_node.start_position().column as u32;
-        let end_column = decl_node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Method,
-            &name,
-            decl_node,
-        );
         let metrics = count_complexity(decl_node, &DART_COMPLEXITY, state.source);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Method,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(NodeKind::Method, name, decl_node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     // Fields
@@ -1406,19 +767,12 @@ impl DartExtractor {
         list_node: TsNode<'_>,
     ) {
         // initialized_identifier_list -> initialized_identifier -> identifier
-        let mut cursor = list_node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "initialized_identifier"
-                    && let Some(ident) = find_direct_child_by_kind(child, "identifier")
-                {
-                    let name = state.node_text(ident);
-                    Self::emit_field(state, decl_node, name);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in list_node.children(&mut list_node.walk()) {
+            if child.kind() == "initialized_identifier"
+                && let Some(ident) = find_direct_child_by_kind(child, "identifier")
+            {
+                let name = state.node_text(ident);
+                Self::emit_field(state, decl_node, name);
             }
         }
     }
@@ -1429,19 +783,12 @@ impl DartExtractor {
         decl_node: TsNode<'_>,
         list_node: TsNode<'_>,
     ) {
-        let mut cursor = list_node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "static_final_declaration"
-                    && let Some(ident) = find_direct_child_by_kind(child, "identifier")
-                {
-                    let name = state.node_text(ident);
-                    Self::emit_field(state, decl_node, name);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in list_node.children(&mut list_node.walk()) {
+            if child.kind() == "static_final_declaration"
+                && let Some(ident) = find_direct_child_by_kind(child, "identifier")
+            {
+                let name = state.node_text(ident);
+                Self::emit_field(state, decl_node, name);
             }
         }
     }
@@ -1451,55 +798,14 @@ impl DartExtractor {
         let visibility = Self::dart_visibility(name);
         let docstring = Self::extract_docstring(state, decl_node);
         let text = state.node_text(decl_node);
-        let start_line = decl_node.start_position().row as u32;
-        let end_line = decl_node.end_position().row as u32;
-        let start_column = decl_node.start_position().column as u32;
-        let end_column = decl_node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Field,
-            name,
-            decl_node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Field,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().trim_end_matches(';').trim().to_string()),
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Field, name, decl_node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     // Call site extraction
@@ -1566,16 +872,12 @@ impl DartExtractor {
                 // calls of the form `obj.method()`).
                 "call_expression" => {
                     if let Some(ident) = find_direct_child_by_kind(child, "identifier") {
-                        state.unresolved_refs.push(UnresolvedRef {
-                            from_node_id: fn_node_id.to_string(),
-                            reference_name: state.node_text(ident).to_string(),
-                            reference_kind: EdgeKind::Calls,
-                            line: ident.start_position().row as u32,
-                            column: ident.start_position().column as u32,
-                            file_path: state.file_path.clone(),
-                            unmodeled_import: None,
-                            argument_count: None,
-                        });
+                        state.push_reference(
+                            fn_node_id,
+                            state.node_text(ident).to_string(),
+                            EdgeKind::Calls,
+                            ident,
+                        );
                     }
                     Self::extract_call_sites(state, child, fn_node_id);
                 }
@@ -1587,16 +889,7 @@ impl DartExtractor {
                         && (find_direct_child_by_kind(next, "argument_part").is_some()
                             || find_direct_child_by_kind(next, "arguments").is_some())
                     {
-                        state.unresolved_refs.push(UnresolvedRef {
-                            from_node_id: fn_node_id.to_string(),
-                            reference_name: callee_name.to_string(),
-                            reference_kind: EdgeKind::Calls,
-                            line: child.start_position().row as u32,
-                            column: child.start_position().column as u32,
-                            file_path: state.file_path.clone(),
-                            unmodeled_import: None,
-                            argument_count: None,
-                        });
+                        state.push_reference(fn_node_id, callee_name, EdgeKind::Calls, child);
                     }
                 }
                 // A selector that contains an identifier and argument_part: method call.
@@ -1610,16 +903,7 @@ impl DartExtractor {
                             && let Some(ident) = find_direct_child_by_kind(uas, "identifier")
                         {
                             let callee_name = state.node_text(ident);
-                            state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: fn_node_id.to_string(),
-                                reference_name: callee_name.to_string(),
-                                reference_kind: EdgeKind::Calls,
-                                line: child.start_position().row as u32,
-                                column: child.start_position().column as u32,
-                                file_path: state.file_path.clone(),
-                                unmodeled_import: None,
-                                argument_count: None,
-                            });
+                            state.push_reference(fn_node_id, callee_name, EdgeKind::Calls, child);
                         }
                     }
                     Self::extract_call_sites(state, child, fn_node_id);
@@ -1762,16 +1046,9 @@ impl DartExtractor {
             }
         }
         // Also check children of the declaration node.
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "annotation" || child.kind() == "marker_annotation" {
-                    Self::extract_annotations_from_node(state, child, target_id);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "annotation" || child.kind() == "marker_annotation" {
+                Self::extract_annotations_from_node(state, child, target_id);
             }
         }
     }
@@ -1783,64 +1060,8 @@ impl DartExtractor {
         target_id: &str,
     ) {
         let annot_name = Self::extract_annotation_name(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::@{}", state.qualified_prefix(), annot_name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::AnnotationUsage,
-            &annot_name,
-            node,
-        );
-
-        let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::AnnotationUsage,
-            name: annot_name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
-            signature: Some(state.node_text(node).trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Private,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
-        };
-        state.nodes.push(graph_node);
-
-        state.unresolved_refs.push(UnresolvedRef {
-            from_node_id: id.clone(),
-            reference_name: annot_name,
-            reference_kind: EdgeKind::Annotates,
-            line: start_line,
-            column: start_column,
-            file_path: state.file_path.clone(),
-            unmodeled_import: None,
-            argument_count: None,
-        });
-
-        state.edges.push(Edge {
-            source: id,
-            target: target_id.to_string(),
-            kind: EdgeKind::Annotates,
-            line: Some(start_line),
-        });
+        let signature = state.node_text(node).trim().to_string();
+        state.push_annotation(annot_name, signature, node, target_id);
     }
 
     /// Extract the name from a Dart annotation node.
@@ -1860,17 +1081,6 @@ impl DartExtractor {
             .unwrap_or(text)
             .trim()
             .to_string()
-    }
-
-    /// Build the final `ExtractionResult` from the accumulated state.
-    fn build_result(state: ExtractionState, start: Instant) -> ExtractionResult {
-        ExtractionResult {
-            nodes: state.nodes,
-            edges: state.edges,
-            unresolved_refs: state.unresolved_refs,
-            errors: state.errors,
-            duration_ms: start.elapsed().as_millis() as u64,
-        }
     }
 }
 
@@ -1892,7 +1102,13 @@ impl crate::LanguageExtractor for DartExtractor {
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
         crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
-            DartExtractor::extract_tree(file_path, source, tree, scope),
+            crate::common::extract_root_children(
+                file_path,
+                source,
+                tree,
+                scope,
+                Self::visit_program_child,
+            ),
         )
     }
 }

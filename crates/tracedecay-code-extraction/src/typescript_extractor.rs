@@ -31,31 +31,20 @@ pub use test_calls::is_test_framework_call_signature;
 /// using tree-sitter.
 pub struct TypeScriptExtractor;
 
-/// Internal state used during AST traversal.
-///
-/// Borrows the caller's source for the lifetime of the walk: copying the
-/// whole file here made every `extract_parsed` pass, including incremental
-/// walks of one tiny item, pay a full-file memcpy before visiting a node.
-struct ExtractionState<'s> {
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
-    unresolved_refs: Vec<UnresolvedRef>,
+type ExtractionState<'s> = crate::common::ExtractionState<'s, TypeScriptState<'s>>;
+
+/// What the typescript walk tracks beyond the shared state.
+struct TypeScriptState<'s> {
     // These calls already have a lexical binding. Keep them apart until
     // name-based shadow checks have filtered the other references.
     bound_calls: Vec<UnresolvedRef>,
     // Resolve after visiting the file so a declaration below its use works.
     value_uses: Vec<ValueUse<'s>>,
-    errors: Vec<String>,
     imports: Vec<ExtractedImportEvidenceV1>,
     typescript_types: Vec<ExtractedTypeScriptTypeRowV1>,
     // Every owner in the file asks about the same tree. A lookup per owner
     // walked the module scope again for each top-level declaration.
     receivers: receiver_types::ReceiverLookup<'s>,
-    /// Stack of (name, `node_id`) for building qualified names and parent edges.
-    node_stack: Vec<(String, String)>,
-    file_path: String,
-    source: &'s [u8],
-    timestamp: u64,
     /// Whether the current declaration is inside an `export_statement`.
     in_export: bool,
     /// Whether the caller reads call sites as well as declarations.
@@ -70,31 +59,10 @@ struct ValueUse<'s> {
 }
 
 impl<'s> ExtractionState<'s> {
-    fn new(file_path: &str, source: &'s str, tree: &'s Tree) -> Self {
-        let timestamp = crate::common::unix_timestamp_secs();
-        Self {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            unresolved_refs: Vec::new(),
-            bound_calls: Vec::new(),
-            value_uses: Vec::new(),
-            errors: Vec::new(),
-            imports: Vec::new(),
-            typescript_types: Vec::new(),
-            receivers: receiver_types::ReceiverLookup::new(tree.root_node()),
-            node_stack: Vec::new(),
-            file_path: file_path.to_string(),
-            source: source.as_bytes(),
-            timestamp,
-            in_export: false,
-            calls: true,
-        }
-    }
-
     /// Only admit known module bindings. A callback value is evidence of
     /// use, but cannot establish that the receiver ever invoked it.
     fn resolve_value_uses(&mut self, file_id: &str) {
-        if self.value_uses.is_empty() {
+        if self.language.value_uses.is_empty() {
             return;
         }
         let top_level = self
@@ -113,7 +81,8 @@ impl<'s> ExtractionState<'s> {
             .map(|node| node.name.as_str())
             .collect::<HashSet<_>>();
         names.extend(
-            self.imports
+            self.language
+                .imports
                 .iter()
                 .filter(|binding| {
                     !binding.is_public
@@ -121,7 +90,7 @@ impl<'s> ExtractionState<'s> {
                 })
                 .filter_map(|binding| binding.local_name.as_deref()),
         );
-        for site in self.value_uses.drain(..) {
+        for site in self.language.value_uses.drain(..) {
             if names.contains(site.name) {
                 self.unresolved_refs.push(UnresolvedRef {
                     from_node_id: site.owner,
@@ -135,33 +104,6 @@ impl<'s> ExtractionState<'s> {
                 });
             }
         }
-    }
-
-    /// Returns the current qualified name prefix from the node stack.
-    ///
-    /// The file root is pushed onto `node_stack` as the first frame when
-    /// extraction begins, so iterating the stack already yields the file
-    /// path as the leading segment.
-    fn qualified_prefix(&self) -> String {
-        self.node_stack
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join("::")
-    }
-
-    /// Returns the current parent node ID, or None if at file root level.
-    fn parent_node_id(&self) -> Option<&str> {
-        self.node_stack.last().map(|(_, id)| id.as_str())
-    }
-
-    /// Gets the text of a tree-sitter node, borrowed from the source.
-    ///
-    /// The `'s` lifetime is tied to the source, not `&self`, so callers can
-    /// keep the text across mutations of the state. Signature helpers slice
-    /// a small prefix from it and own only that prefix.
-    fn node_text(&self, node: TsNode<'_>) -> &'s str {
-        node.utf8_text(self.source).unwrap_or("<invalid utf8>")
     }
 }
 
@@ -210,15 +152,18 @@ impl TypeScriptExtractor {
         ExtractionState<'s>,
         crate::parsed_extraction::ParsedTraversalMetrics,
     ) {
-        let mut state = ExtractionState::new(file_path, source, tree);
-        state.calls = calls;
-
-        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
-        let file_node_id = file_node.id.clone();
-        state.nodes.push(file_node);
-        state
-            .node_stack
-            .push((file_path.to_string(), file_node_id.clone()));
+        let language = TypeScriptState {
+            bound_calls: Vec::new(),
+            value_uses: Vec::new(),
+            imports: Vec::new(),
+            typescript_types: Vec::new(),
+            receivers: receiver_types::ReceiverLookup::new(tree.root_node()),
+            in_export: false,
+            calls,
+        };
+        let mut state = ExtractionState::with_language(file_path, source, language);
+        state.open_file(source, tree);
+        let file_node_id = state.nodes[0].id.clone();
 
         let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
             Self::visit_node(&mut state, child);
@@ -226,7 +171,9 @@ impl TypeScriptExtractor {
         });
 
         state.node_stack.pop();
-        state.unresolved_refs.append(&mut state.bound_calls);
+        state
+            .unresolved_refs
+            .append(&mut state.language.bound_calls);
         state.resolve_value_uses(&file_node_id);
         (state, metrics)
     }
@@ -280,15 +227,8 @@ impl TypeScriptExtractor {
 
     /// Visit all children of a node.
     fn visit_children<'t>(state: &mut ExtractionState<'t>, node: TsNode<'t>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                Self::visit_node(state, child);
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
+        for child in node.children(&mut node.walk()) {
+            Self::visit_node(state, child);
         }
     }
 
@@ -378,13 +318,13 @@ impl TypeScriptExtractor {
             state.timestamp,
         );
         let before = state.unresolved_refs.len();
-        let before_values = state.value_uses.len();
+        let before_values = state.language.value_uses.len();
         // These calls decide whether the owner exists, so a declaration walk
         // reads them too.
-        let calls = std::mem::replace(&mut state.calls, true);
+        let calls = std::mem::replace(&mut state.language.calls, true);
         Self::extract_owned_call_sites(state, statement, &owner.id);
-        state.calls = calls;
-        if state.unresolved_refs.len() > before || state.value_uses.len() > before_values {
+        state.language.calls = calls;
+        if state.unresolved_refs.len() > before || state.language.value_uses.len() > before_values {
             state.nodes.push(owner);
             state.edges.push(contains);
         }
@@ -464,146 +404,99 @@ impl TypeScriptExtractor {
         name: String,
     ) {
         let text = state.node_text(assignment);
-        let start_line = assignment.start_position().row as u32;
-        let end_line = assignment.end_position().row as u32;
-        let start_column = assignment.start_position().column as u32;
-        let end_column = assignment.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Const,
-            &name,
-            assignment,
-        );
-        state.nodes.push(Node {
-            id: id.clone(),
-            kind: NodeKind::Const,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
+        let graph_node = Node {
             signature: Some(text.trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
-        });
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+            ..state.declaration(NodeKind::Const, name, assignment)
+        };
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
         Self::extract_owned_call_sites(state, assignment, &id);
     }
 
     /// Visit an `export_statement`. Sets `in_export` flag and recurses into the
     /// inner declaration.
     fn visit_export_statement<'t>(state: &mut ExtractionState<'t>, node: TsNode<'t>) {
-        let prev_in_export = state.in_export;
-        state.in_export = true;
+        let prev_in_export = state.language.in_export;
+        state.language.in_export = true;
 
         let start_line = node.start_position().row as u32;
         imports::visit_reexport(state, node);
         imports::visit_default_export(state, node);
 
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "function_declaration" | "generator_function_declaration" => {
-                        Self::visit_function(state, child);
-                    }
-                    "class_declaration" | "abstract_class_declaration" => {
-                        Self::visit_class(state, child);
-                    }
-                    "interface_declaration" => Self::visit_interface(state, child),
-                    "enum_declaration" => Self::visit_enum(state, child),
-                    "type_alias_declaration" => Self::visit_type_alias(state, child),
-                    "internal_module" | "module" => Self::visit_namespace(state, child),
-                    "lexical_declaration" | "variable_declaration" => {
-                        Self::visit_lexical_declaration(state, child, None);
-                    }
-                    // Re-export or bare export like `export { foo }`
-                    "export_clause" => {
-                        let text = state.node_text(node);
-                        let name = "export";
-                        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-                        let id = local_node_id(
-                            &state.file_path,
-                            state.source,
-                            &NodeKind::Export,
-                            text,
-                            node,
-                        );
-                        let graph_node = Node {
-                            id: id.clone(),
-                            kind: NodeKind::Export,
-                            name: name.to_string(),
-                            qualified_name,
-                            file_path: state.file_path.clone(),
-                            start_line,
-                            attrs_start_line: start_line,
-                            end_line: node.end_position().row as u32,
-                            start_column: node.start_position().column as u32,
-                            end_column: node.end_position().column as u32,
-                            signature: Some(text.to_string()),
-                            docstring: None,
-                            visibility: Visibility::Pub,
-                            is_async: false,
-                            branches: 0,
-                            loops: 0,
-                            returns: 0,
-                            max_nesting: 0,
-                            unsafe_blocks: 0,
-                            unchecked_calls: 0,
-                            assertions: 0,
-                            complexity_analysis: ComplexityAnalysisV1::Complete,
-                            updated_at: state.timestamp,
-                            parent_id: None,
-                        };
-                        state.nodes.push(graph_node);
-                        if let Some(parent_id) = state.parent_node_id() {
-                            state.edges.push(Edge {
-                                source: parent_id.to_string(),
-                                target: id,
-                                kind: EdgeKind::Contains,
-                                line: Some(start_line),
-                            });
-                        }
-                    }
-                    _ => {}
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "function_declaration" | "generator_function_declaration" => {
+                    Self::visit_function(state, child);
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
+                "class_declaration" | "abstract_class_declaration" => {
+                    Self::visit_class(state, child);
                 }
+                "interface_declaration" => Self::visit_interface(state, child),
+                "enum_declaration" => Self::visit_enum(state, child),
+                "type_alias_declaration" => Self::visit_type_alias(state, child),
+                "internal_module" | "module" => Self::visit_namespace(state, child),
+                "lexical_declaration" | "variable_declaration" => {
+                    Self::visit_lexical_declaration(state, child, None);
+                }
+                // Re-export or bare export like `export { foo }`
+                "export_clause" => {
+                    let text = state.node_text(node);
+                    let name = "export";
+                    let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
+                    let id = local_node_id(
+                        &state.file_path,
+                        state.source,
+                        &NodeKind::Export,
+                        text,
+                        node,
+                    );
+                    let graph_node = Node {
+                        id: id.clone(),
+                        kind: NodeKind::Export,
+                        name: name.to_string(),
+                        qualified_name,
+                        file_path: state.file_path.clone(),
+                        start_line,
+                        attrs_start_line: start_line,
+                        end_line: node.end_position().row as u32,
+                        start_column: node.start_position().column as u32,
+                        end_column: node.end_position().column as u32,
+                        signature: Some(text.to_string()),
+                        docstring: None,
+                        visibility: Visibility::Pub,
+                        is_async: false,
+                        branches: 0,
+                        loops: 0,
+                        returns: 0,
+                        max_nesting: 0,
+                        unsafe_blocks: 0,
+                        unchecked_calls: 0,
+                        assertions: 0,
+                        complexity_analysis: ComplexityAnalysisV1::Complete,
+                        updated_at: state.timestamp,
+                        parent_id: None,
+                    };
+                    state.nodes.push(graph_node);
+                    if let Some(parent_id) = state.parent_node_id() {
+                        state.edges.push(Edge {
+                            source: parent_id.to_string(),
+                            target: id,
+                            kind: EdgeKind::Contains,
+                            line: Some(start_line),
+                        });
+                    }
+                }
+                _ => {}
             }
         }
 
-        state.in_export = prev_in_export;
+        state.language.in_export = prev_in_export;
     }
 
     /// Extract a function declaration node.
     fn visit_function<'t>(state: &mut ExtractionState<'t>, node: TsNode<'t>) {
         let name = Self::child_name(state, find_direct_child_by_kind(node, "identifier"));
-        let visibility = if state.in_export {
+        let visibility = if state.language.in_export {
             Visibility::Pub
         } else {
             Visibility::Private
@@ -611,56 +504,17 @@ impl TypeScriptExtractor {
         let is_async = Self::has_child_kind(node, "async");
         let signature = Some(Self::extract_signature(state, node));
         let docstring = Self::extract_jsdoc(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Function,
-            &name,
-            node,
-        );
         let metrics = count_complexity(node, &TYPESCRIPT_COMPLEXITY, state.source);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Function,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
             is_async,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(NodeKind::Function, name.clone(), node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_type_refs(state, node, &id);
         receiver_types::record_callable(state, node, &id, false);
@@ -769,7 +623,7 @@ impl TypeScriptExtractor {
             return false;
         };
         receiver.kind() == "identifier"
-            && state.imports.iter().any(|binding| {
+            && state.language.imports.iter().any(|binding| {
                 !binding.is_public
                     && binding.namespace == crate::extraction_artifact::ImportNamespaceV1::Value
                     && binding.local_name.as_deref() == Some(state.node_text(receiver))
@@ -790,7 +644,7 @@ impl TypeScriptExtractor {
         arrow_node: TsNode<'t>,
     ) {
         let name = Self::child_name(state, find_direct_child_by_kind(declarator, "identifier"));
-        let visibility = if state.in_export {
+        let visibility = if state.language.in_export {
             Visibility::Pub
         } else {
             Visibility::Private
@@ -805,56 +659,21 @@ impl TypeScriptExtractor {
         };
 
         let signature = Some(Self::extract_arrow_signature(state, declarator));
-        let start_line = declarator.start_position().row as u32;
         let end_line = arrow_node.end_position().row as u32;
-        let start_column = declarator.start_position().column as u32;
         let end_column = arrow_node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::ArrowFunction,
-            &name,
-            declarator,
-        );
         let metrics = count_complexity(arrow_node, &TYPESCRIPT_COMPLEXITY, state.source);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::ArrowFunction,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
             end_line,
-            start_column,
             end_column,
             signature,
             docstring,
             visibility,
             is_async,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(NodeKind::ArrowFunction, name.clone(), declarator, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_type_refs(state, arrow_node, &id);
         receiver_types::record_callable(state, arrow_node, &id, false);
@@ -878,55 +697,20 @@ impl TypeScriptExtractor {
         kind: NodeKind,
     ) -> String {
         let name = Self::child_name(state, find_direct_child_by_kind(declarator, "identifier"));
-        let visibility = if state.in_export {
+        let visibility = if state.language.in_export {
             Visibility::Pub
         } else {
             Visibility::Private
         };
         let text = state.node_text(declarator);
-        let start_line = declarator.start_position().row as u32;
-        let end_line = declarator.end_position().row as u32;
-        let start_column = declarator.start_position().column as u32;
-        let end_column = declarator.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, declarator);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
-            docstring: None,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name, declarator)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if let Some(annotation) = find_direct_child_by_kind(declarator, "type_annotation") {
             Self::collect_type_identifiers(state, annotation, &id, EdgeKind::TypeOf);
@@ -942,7 +726,7 @@ impl TypeScriptExtractor {
             find_direct_child_by_kind(node, "type_identifier")
                 .or_else(|| find_direct_child_by_kind(node, "identifier")),
         );
-        let visibility = if state.in_export {
+        let visibility = if state.language.in_export {
             Visibility::Pub
         } else {
             Visibility::Private
@@ -950,53 +734,17 @@ impl TypeScriptExtractor {
         let docstring = Self::extract_jsdoc(state, node);
         let signature = Some(Self::extract_signature(state, node));
         let (start_line, start_column) = declaration_start(node, &["decorator"]);
-        let end_line = node.end_position().row as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Class,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Class,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
             start_line,
-            attrs_start_line: node.start_position().row as u32,
-            end_line,
             start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Class, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_decorators(state, node, &id);
         // `@Component({ … })` is called to wrap the declaration.
@@ -1018,27 +766,20 @@ impl TypeScriptExtractor {
 
     /// Visit the body of a class, extracting methods and fields.
     fn visit_class_body<'t>(state: &mut ExtractionState<'t>, body: TsNode<'t>) {
-        let mut cursor = body.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "method_definition" => Self::visit_method(state, child),
-                    "public_field_definition" | "field_definition" => {
-                        Self::visit_field(state, child);
-                    }
-                    // `static { … }` and member decorators (`@memo()`) run
-                    // when the class is defined.
-                    "class_static_block" | "decorator" => {
-                        if let Some(class_id) = state.parent_node_id().map(str::to_owned) {
-                            Self::extract_owned_call_sites(state, child, &class_id);
-                        }
-                    }
-                    _ => {}
+        for child in body.children(&mut body.walk()) {
+            match child.kind() {
+                "method_definition" => Self::visit_method(state, child),
+                "public_field_definition" | "field_definition" => {
+                    Self::visit_field(state, child);
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
+                // `static { … }` and member decorators (`@memo()`) run
+                // when the class is defined.
+                "class_static_block" | "decorator" => {
+                    if let Some(class_id) = state.parent_node_id().map(str::to_owned) {
+                        Self::extract_owned_call_sites(state, child, &class_id);
+                    }
                 }
+                _ => {}
             }
         }
     }
@@ -1060,50 +801,17 @@ impl TypeScriptExtractor {
         let is_async = Self::has_child_kind(node, "async");
         let signature = Some(Self::extract_signature(state, node));
         let docstring = Self::extract_jsdoc(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
         let metrics = count_complexity(node, &TYPESCRIPT_COMPLEXITY, state.source);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
             is_async,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(kind, name, node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_type_refs(state, node, &id);
         let instance = node
@@ -1125,53 +833,16 @@ impl TypeScriptExtractor {
         let text = state.node_text(node);
         // Unlike a method's, a field's decorators are its own leading children.
         let (start_line, start_column) = declaration_start(node, &["decorator"]);
-        let end_line = node.end_position().row as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Field,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Field,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
             start_line,
-            attrs_start_line: node.start_position().row as u32,
-            end_line,
             start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
-            docstring: None,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Field, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_decorators(state, node, &id);
 
@@ -1184,83 +855,27 @@ impl TypeScriptExtractor {
     /// Extract an interface declaration node.
     fn visit_interface<'t>(state: &mut ExtractionState<'t>, node: TsNode<'t>) {
         let name = Self::child_name(state, find_direct_child_by_kind(node, "type_identifier"));
-        let visibility = if state.in_export {
+        let visibility = if state.language.in_export {
             Visibility::Pub
         } else {
             Visibility::Private
         };
         let docstring = Self::extract_jsdoc(state, node);
         let signature = Some(Self::extract_signature(state, node));
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Interface,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Interface,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Interface, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if let Some(heritage) = find_direct_child_by_kind(node, "extends_type_clause") {
-            let mut cursor = heritage.walk();
-            if cursor.goto_first_child() {
-                loop {
-                    let parent = cursor.node();
-                    if let Some(reference_name) = Self::declared_type_name(state, parent) {
-                        state.unresolved_refs.push(UnresolvedRef {
-                            from_node_id: id.clone(),
-                            reference_name,
-                            reference_kind: EdgeKind::Extends,
-                            line: parent.start_position().row as u32,
-                            column: parent.start_position().column as u32,
-                            file_path: state.file_path.clone(),
-                            unmodeled_import: None,
-                            argument_count: None,
-                        });
-                    }
-                    if !cursor.goto_next_sibling() {
-                        break;
-                    }
+            for parent in heritage.children(&mut heritage.walk()) {
+                if let Some(reference_name) = Self::declared_type_name(state, parent) {
+                    state.push_reference(&id, reference_name, EdgeKind::Extends, parent);
                 }
             }
         }
@@ -1274,16 +889,9 @@ impl TypeScriptExtractor {
 
     /// Visit the body of an interface, extracting method signatures.
     fn visit_interface_body<'t>(state: &mut ExtractionState<'t>, body: TsNode<'t>) {
-        let mut cursor = body.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "method_signature" {
-                    Self::visit_interface_method(state, child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in body.children(&mut body.walk()) {
+            if child.kind() == "method_signature" {
+                Self::visit_interface_method(state, child);
             }
         }
     }
@@ -1296,10 +904,6 @@ impl TypeScriptExtractor {
         );
         let text = state.node_text(node);
         let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
         let id = local_node_id(
             &state.file_path,
             state.source,
@@ -1309,30 +913,8 @@ impl TypeScriptExtractor {
         );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Method,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Method, name, node)
         };
         state.nodes.push(graph_node);
         receiver_types::record_callable(state, node, &id, true);
@@ -1350,7 +932,7 @@ impl TypeScriptExtractor {
     /// Extract an enum declaration node.
     fn visit_enum<'t>(state: &mut ExtractionState<'t>, node: TsNode<'t>) {
         let name = Self::child_name(state, find_direct_child_by_kind(node, "identifier"));
-        let visibility = if state.in_export {
+        let visibility = if state.language.in_export {
             Visibility::Pub
         } else {
             Visibility::Private
@@ -1358,49 +940,15 @@ impl TypeScriptExtractor {
         let docstring = Self::extract_jsdoc(state, node);
         let text = state.node_text(node);
         let signature = text.find('{').map(|pos| text[..pos].trim().to_string());
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Enum, &name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Enum,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Enum, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if let Some(body) = find_direct_child_by_kind(node, "enum_body") {
             state.node_stack.push((name, id.clone()));
@@ -1411,23 +959,16 @@ impl TypeScriptExtractor {
 
     /// Visit the body of an enum, extracting variants.
     fn visit_enum_body<'t>(state: &mut ExtractionState<'t>, body: TsNode<'t>) {
-        let mut cursor = body.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "property_identifier" => Self::visit_enum_member(state, child),
-                    // `A = compute()` runs when the enum is defined.
-                    "enum_assignment" => {
-                        if let Some(enum_id) = state.parent_node_id().map(str::to_owned) {
-                            Self::extract_call_sites(state, child, &enum_id);
-                        }
+        for child in body.children(&mut body.walk()) {
+            match child.kind() {
+                "property_identifier" => Self::visit_enum_member(state, child),
+                // `A = compute()` runs when the enum is defined.
+                "enum_assignment" => {
+                    if let Some(enum_id) = state.parent_node_id().map(str::to_owned) {
+                        Self::extract_call_sites(state, child, &enum_id);
                     }
-                    _ => {}
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+                _ => {}
             }
         }
     }
@@ -1435,115 +976,27 @@ impl TypeScriptExtractor {
     /// Extract an enum member (variant).
     fn visit_enum_member(state: &mut ExtractionState<'_>, node: TsNode<'_>) {
         let name = Self::node_name(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::EnumVariant,
-            &name,
-            node,
-        );
 
-        let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::EnumVariant,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
-            signature: None,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
-        };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let graph_node = state.declaration(NodeKind::EnumVariant, name, node);
+        state.push_declaration(graph_node);
     }
 
     /// Extract a type alias declaration.
     fn visit_type_alias(state: &mut ExtractionState<'_>, node: TsNode<'_>) {
         let name = Self::child_name(state, find_direct_child_by_kind(node, "type_identifier"));
-        let visibility = if state.in_export {
+        let visibility = if state.language.in_export {
             Visibility::Pub
         } else {
             Visibility::Private
         };
         let text = state.node_text(node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::TypeAlias,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::TypeAlias,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
-            docstring: None,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::TypeAlias, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract a `namespace` (`internal_module`) or `module` declaration.
@@ -1558,7 +1011,7 @@ impl TypeScriptExtractor {
                 .collect::<Vec<_>>()
                 .join("::");
         }
-        let visibility = if state.in_export {
+        let visibility = if state.language.in_export {
             Visibility::Pub
         } else {
             Visibility::Private
@@ -1566,61 +1019,21 @@ impl TypeScriptExtractor {
         let docstring = Self::extract_jsdoc(state, node);
         let text = state.node_text(node);
         let signature = text.find('{').map(|pos| text[..pos].trim().to_string());
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Namespace,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Namespace,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Namespace, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if let Some(body) = find_direct_child_by_kind(node, "statement_block") {
             state.node_stack.push((name, id.clone()));
-            let in_export = std::mem::replace(&mut state.in_export, false);
+            let in_export = std::mem::replace(&mut state.language.in_export, false);
             Self::visit_children(state, body);
-            state.in_export = in_export;
+            state.language.in_export = in_export;
             state.node_stack.pop();
             // The namespace owns the calls its body runs when it is entered.
             let mut cursor = body.walk();
@@ -1637,69 +1050,39 @@ impl TypeScriptExtractor {
     /// Extract the leading decorators of a class or field declaration. Their
     /// call sites are left to the caller.
     fn extract_decorators(state: &mut ExtractionState<'_>, node: TsNode<'_>, parent_id: &str) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "decorator" {
-                    let text = state.node_text(child);
-                    let name = Self::clean_name(
-                        text.trim_start_matches('@')
-                            .split('(')
-                            .next()
-                            .unwrap_or(text),
-                    );
-                    let start_line = child.start_position().row as u32;
-                    let end_line = child.end_position().row as u32;
-                    let start_column = child.start_position().column as u32;
-                    let end_column = child.end_position().column as u32;
-                    let qualified_name = format!("{}::@{}", state.qualified_prefix(), name);
-                    let id = local_node_id(
-                        &state.file_path,
-                        state.source,
-                        &NodeKind::Decorator,
-                        &name,
-                        child,
-                    );
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "decorator" {
+                let text = state.node_text(child);
+                let name = Self::clean_name(
+                    text.trim_start_matches('@')
+                        .split('(')
+                        .next()
+                        .unwrap_or(text),
+                );
+                let start_line = child.start_position().row as u32;
+                let qualified_name = format!("{}::@{}", state.qualified_prefix(), name);
+                let id = local_node_id(
+                    &state.file_path,
+                    state.source,
+                    &NodeKind::Decorator,
+                    &name,
+                    child,
+                );
 
-                    let graph_node = Node {
-                        id: id.clone(),
-                        kind: NodeKind::Decorator,
-                        name: name.clone(),
-                        qualified_name,
-                        file_path: state.file_path.clone(),
-                        start_line,
-                        attrs_start_line: start_line,
-                        end_line,
-                        start_column,
-                        end_column,
-                        signature: Some(text.to_string()),
-                        docstring: None,
-                        visibility: Visibility::Private,
-                        is_async: false,
-                        branches: 0,
-                        loops: 0,
-                        returns: 0,
-                        max_nesting: 0,
-                        unsafe_blocks: 0,
-                        unchecked_calls: 0,
-                        assertions: 0,
-                        complexity_analysis: ComplexityAnalysisV1::Complete,
-                        updated_at: state.timestamp,
-                        parent_id: None,
-                    };
-                    state.nodes.push(graph_node);
+                let graph_node = Node {
+                    qualified_name,
+                    signature: Some(text.to_string()),
+                    visibility: Visibility::Private,
+                    ..state.declaration(NodeKind::Decorator, name.clone(), child)
+                };
+                state.nodes.push(graph_node);
 
-                    state.edges.push(Edge {
-                        source: id,
-                        target: parent_id.to_string(),
-                        kind: EdgeKind::Annotates,
-                        line: Some(start_line),
-                    });
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+                state.edges.push(Edge {
+                    source: id,
+                    target: parent_id.to_string(),
+                    kind: EdgeKind::Annotates,
+                    line: Some(start_line),
+                });
             }
         }
     }
@@ -1707,58 +1090,26 @@ impl TypeScriptExtractor {
     /// Extract extends/implements from a class heritage clause.
     fn extract_class_heritage(state: &mut ExtractionState<'_>, node: TsNode<'_>, class_id: &str) {
         if let Some(heritage) = find_direct_child_by_kind(node, "class_heritage") {
-            let mut cursor = heritage.walk();
-            if cursor.goto_first_child() {
-                loop {
-                    let child = cursor.node();
-                    match child.kind() {
-                        "extends_clause" => {
-                            // Find the extended class name (identifier or type_identifier).
-                            let ext_name = find_direct_child_by_kind(child, "identifier")
-                                .or_else(|| find_direct_child_by_kind(child, "type_identifier"))
-                                .map(|n| state.node_text(n).to_string());
-                            if let Some(name) = ext_name {
-                                state.unresolved_refs.push(UnresolvedRef {
-                                    from_node_id: class_id.to_string(),
-                                    reference_name: name,
-                                    reference_kind: EdgeKind::Extends,
-                                    line: child.start_position().row as u32,
-                                    column: child.start_position().column as u32,
-                                    file_path: state.file_path.clone(),
-                                    unmodeled_import: None,
-                                    argument_count: None,
-                                });
+            for child in heritage.children(&mut heritage.walk()) {
+                match child.kind() {
+                    "extends_clause" => {
+                        // Find the extended class name (identifier or type_identifier).
+                        let ext_name = find_direct_child_by_kind(child, "identifier")
+                            .or_else(|| find_direct_child_by_kind(child, "type_identifier"))
+                            .map(|n| state.node_text(n).to_string());
+                        if let Some(name) = ext_name {
+                            state.push_reference(class_id, name, EdgeKind::Extends, child);
+                        }
+                    }
+                    "implements_clause" => {
+                        // May implement multiple interfaces.
+                        for iface in child.children(&mut child.walk()) {
+                            if let Some(name) = Self::declared_type_name(state, iface) {
+                                state.push_reference(class_id, name, EdgeKind::Implements, iface);
                             }
                         }
-                        "implements_clause" => {
-                            // May implement multiple interfaces.
-                            let mut inner = child.walk();
-                            if inner.goto_first_child() {
-                                loop {
-                                    let iface = inner.node();
-                                    if let Some(name) = Self::declared_type_name(state, iface) {
-                                        state.unresolved_refs.push(UnresolvedRef {
-                                            from_node_id: class_id.to_string(),
-                                            reference_name: name,
-                                            reference_kind: EdgeKind::Implements,
-                                            line: iface.start_position().row as u32,
-                                            column: iface.start_position().column as u32,
-                                            file_path: state.file_path.clone(),
-                                            unmodeled_import: None,
-                                            argument_count: None,
-                                        });
-                                    }
-                                    if !inner.goto_next_sibling() {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
                     }
-                    if !cursor.goto_next_sibling() {
-                        break;
-                    }
+                    _ => {}
                 }
             }
         }
@@ -1782,12 +1133,12 @@ impl TypeScriptExtractor {
     /// enclosing symbol. A JSX element naming a component (`<Card />`,
     /// `<Layout.Header>`) renders, and so calls, that component.
     fn extract_call_sites<'t>(state: &mut ExtractionState<'t>, node: TsNode<'t>, fn_node_id: &str) {
-        if !state.calls {
+        if !state.language.calls {
             return;
         }
-        let mut lookup = std::mem::take(&mut state.receivers);
+        let mut lookup = std::mem::take(&mut state.language.receivers);
         Self::extract_call_sites_with_lookup(state, node, fn_node_id, &mut lookup);
-        state.receivers = lookup;
+        state.language.receivers = lookup;
     }
 
     fn extract_call_sites_with_lookup<'t>(
@@ -1796,78 +1147,69 @@ impl TypeScriptExtractor {
         fn_node_id: &str,
         lookup: &mut receiver_types::ReceiverLookup<'t>,
     ) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "shorthand_property_identifier"
-                    || child.kind() == "identifier"
-                        && match node.kind() {
-                            "arguments" | "jsx_expression" => true,
-                            "pair" => node.child_by_field_name("value") == Some(child),
-                            "binary_expression" => node
-                                .child_by_field_name("operator")
-                                .is_some_and(|op| matches!(op.kind(), "??" | "||" | "&&")),
-                            _ => false,
-                        }
-                {
-                    let position = child.start_position();
-                    state.value_uses.push(ValueUse {
-                        owner: fn_node_id.to_owned(),
-                        name: state.node_text(child),
-                        line: position.row as u32,
-                        column: position.column as u32,
-                    });
-                }
-                let callee = match child.kind() {
-                    "call_expression" => child.child_by_field_name("function").and_then(|callee| {
-                        if callee.kind() == "import" {
-                            imports::visit_dynamic_import(state, child);
-                            None
-                        } else {
-                            Some((callee, child))
-                        }
-                    }),
-                    // `new Foo()` is a constructor call site of `Foo`. Omitting
-                    // it left callers of a class empty while the disk still
-                    // had `new` invocations. The name is the site, as for a call.
-                    "new_expression" => child
-                        .child_by_field_name("constructor")
-                        .or_else(|| child.named_child(0))
-                        .map(|callee| (callee, callee)),
-                    "jsx_opening_element" | "jsx_self_closing_element" => child
-                        .child_by_field_name("name")
-                        .filter(|name| Self::is_jsx_component_name(state, *name))
-                        .map(|name| (name, name)),
-                    _ => None,
-                };
-                if let Some((callee, site)) = callee {
-                    let reference = UnresolvedRef {
-                        from_node_id: fn_node_id.to_string(),
-                        reference_name: tracedecay_domain::bounded_call_name(
-                            state.node_text(callee),
-                        )
-                        .into_owned(),
-                        reference_kind: EdgeKind::Calls,
-                        line: site.start_position().row as u32,
-                        column: site.start_position().column as u32,
-                        file_path: state.file_path.clone(),
-                        unmodeled_import: None,
-                        argument_count: None,
-                    };
-                    if let Some(receiver) = receiver_types::required_export(state, callee, lookup) {
-                        receiver_types::push_call(state, callee, fn_node_id, receiver);
-                        state.bound_calls.push(reference);
-                    } else {
-                        receiver_types::record_call(state, callee, fn_node_id, lookup);
-                        state.unresolved_refs.push(reference);
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "shorthand_property_identifier"
+                || child.kind() == "identifier"
+                    && match node.kind() {
+                        "arguments" | "jsx_expression" => true,
+                        "pair" => node.child_by_field_name("value") == Some(child),
+                        "binary_expression" => node
+                            .child_by_field_name("operator")
+                            .is_some_and(|op| matches!(op.kind(), "??" | "||" | "&&")),
+                        _ => false,
                     }
-                }
-                Self::extract_call_sites_with_lookup(state, child, fn_node_id, lookup);
-                if !cursor.goto_next_sibling() {
-                    break;
+            {
+                let position = child.start_position();
+                state.language.value_uses.push(ValueUse {
+                    owner: fn_node_id.to_owned(),
+                    name: state.node_text(child),
+                    line: position.row as u32,
+                    column: position.column as u32,
+                });
+            }
+            let callee = match child.kind() {
+                "call_expression" => child.child_by_field_name("function").and_then(|callee| {
+                    if callee.kind() == "import" {
+                        imports::visit_dynamic_import(state, child);
+                        None
+                    } else {
+                        Some((callee, child))
+                    }
+                }),
+                // `new Foo()` is a constructor call site of `Foo`. Omitting
+                // it left callers of a class empty while the disk still
+                // had `new` invocations. The name is the site, as for a call.
+                "new_expression" => child
+                    .child_by_field_name("constructor")
+                    .or_else(|| child.named_child(0))
+                    .map(|callee| (callee, callee)),
+                "jsx_opening_element" | "jsx_self_closing_element" => child
+                    .child_by_field_name("name")
+                    .filter(|name| Self::is_jsx_component_name(state, *name))
+                    .map(|name| (name, name)),
+                _ => None,
+            };
+            if let Some((callee, site)) = callee {
+                let reference = UnresolvedRef {
+                    from_node_id: fn_node_id.to_string(),
+                    reference_name: tracedecay_domain::bounded_call_name(state.node_text(callee))
+                        .into_owned(),
+                    reference_kind: EdgeKind::Calls,
+                    line: site.start_position().row as u32,
+                    column: site.start_position().column as u32,
+                    file_path: state.file_path.clone(),
+                    unmodeled_import: None,
+                    argument_count: None,
+                };
+                if let Some(receiver) = receiver_types::required_export(state, callee, lookup) {
+                    receiver_types::push_call(state, callee, fn_node_id, receiver);
+                    state.language.bound_calls.push(reference);
+                } else {
+                    receiver_types::record_call(state, callee, fn_node_id, lookup);
+                    state.unresolved_refs.push(reference);
                 }
             }
+            Self::extract_call_sites_with_lookup(state, child, fn_node_id, lookup);
         }
     }
 
@@ -1890,7 +1232,7 @@ impl TypeScriptExtractor {
         scope: TsNode<'t>,
         owner_id: &str,
     ) {
-        if !state.calls {
+        if !state.language.calls {
             return;
         }
         Self::extract_call_sites(state, scope, owner_id);
@@ -1909,6 +1251,7 @@ impl TypeScriptExtractor {
         Self::collect_shadowed_names(state, function, function, &mut shadows, false);
         shadows.retain_unshadowed_calls(&mut state.unresolved_refs, fn_node_id);
         state
+            .language
             .value_uses
             .retain(|site| site.owner != fn_node_id || !shadows.contains(site.name));
     }
@@ -1924,6 +1267,7 @@ impl TypeScriptExtractor {
         Self::collect_shadowed_names(state, callback, callback, &mut locals, true);
         let mut shadows = ShadowedCallNames::default();
         for name in state
+            .language
             .imports
             .iter()
             .filter_map(|row| row.local_name.as_deref())
@@ -2064,16 +1408,7 @@ impl TypeScriptExtractor {
                         | "symbol"
                         | "bigint"
                 ) {
-                    state.unresolved_refs.push(UnresolvedRef {
-                        from_node_id: from_node_id.to_string(),
-                        reference_name: type_name.to_string(),
-                        reference_kind,
-                        line: child.start_position().row as u32,
-                        column: child.start_position().column as u32,
-                        file_path: state.file_path.clone(),
-                        unmodeled_import: None,
-                        argument_count: None,
-                    });
+                    state.push_reference(from_node_id, type_name, reference_kind, child);
                 }
             } else {
                 Self::collect_type_identifiers(state, child, from_node_id, reference_kind);
@@ -2211,11 +1546,11 @@ impl TypeScriptExtractor {
                 errors: state.errors,
                 duration_ms: start.elapsed().as_millis() as u64,
             },
-            imports: state.imports,
+            imports: state.language.imports,
             schema_evidence: None,
             callable_arities: Vec::new(),
             go_method_sets: Vec::new(),
-            typescript_types: state.typescript_types,
+            typescript_types: state.language.typescript_types,
         }
     }
 }

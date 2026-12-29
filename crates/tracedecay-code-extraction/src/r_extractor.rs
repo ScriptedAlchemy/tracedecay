@@ -1,21 +1,12 @@
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::common::{ExtractionState, local_node_id};
+use crate::common::ExtractionState;
 use crate::complexity::{ComplexityMetrics, R_COMPLEXITY, count_complexity};
-use crate::types::{Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility};
+use crate::types::{EdgeKind, Node, NodeKind};
 
 pub struct RExtractor;
 
 impl RExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node)
-    }
-
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
@@ -69,16 +60,6 @@ impl RExtractor {
 
         let docstring = Self::extract_docstring(state, node);
         let signature = Self::extract_signature(state, rhs);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Function,
-            name,
-            node,
-        );
 
         let metrics = if rhs.child_count() > 0 {
             count_complexity(rhs, &R_COMPLEXITY, state.source)
@@ -87,41 +68,13 @@ impl RExtractor {
         };
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Function,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column: node.start_position().column as u32,
-            end_column: node.end_position().column as u32,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
             unsafe_blocks: 0,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(NodeKind::Function, name, node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if let Some(body) = rhs.child_by_field_name("body") {
             Self::extract_calls(state, body, &id);
@@ -129,32 +82,16 @@ impl RExtractor {
     }
 
     fn extract_calls(state: &mut ExtractionState, node: TsNode<'_>, fn_id: &str) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "call" {
-                    // function name is the first child (the callee)
-                    if let Some(callee) = child.child(0) {
-                        let name = state.node_text(callee);
-                        state.unresolved_refs.push(UnresolvedRef {
-                            from_node_id: fn_id.to_string(),
-                            reference_name: name.to_string(),
-                            reference_kind: EdgeKind::Calls,
-                            line: child.start_position().row as u32,
-                            column: child.start_position().column as u32,
-                            file_path: state.file_path.clone(),
-                            unmodeled_import: None,
-                            argument_count: None,
-                        });
-                    }
-                    Self::extract_calls(state, child, fn_id);
-                } else if child.kind() != "function_definition" {
-                    Self::extract_calls(state, child, fn_id);
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "call" {
+                // function name is the first child (the callee)
+                if let Some(callee) = child.child(0) {
+                    let name = state.node_text(callee);
+                    state.push_reference(fn_id, name, EdgeKind::Calls, child);
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+                Self::extract_calls(state, child, fn_id);
+            } else if child.kind() != "function_definition" {
+                Self::extract_calls(state, child, fn_id);
             }
         }
     }
@@ -210,8 +147,8 @@ impl crate::LanguageExtractor for RExtractor {
         tree: &Tree,
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
-        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(Self::extract_tree(
-            file_path, source, tree, scope,
-        ))
+        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
+            crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node),
+        )
     }
 }

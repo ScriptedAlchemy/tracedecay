@@ -17,7 +17,7 @@ import {
   graphInput,
   maxProgramBytes,
   placeSliceBytes,
-  placesInput,
+  placesInputFor,
   surveyInput,
 } from "../../src/core/survey.ts";
 import { nativeAddon } from "../engineResources.mjs";
@@ -125,7 +125,7 @@ test("public inputs and the native worker agree on survey, graph, places and cod
       ],
     ),
     schemaCase(
-      placesInput,
+      placesInputFor({}),
       "worldPlaces",
       Places,
       searchQuery,

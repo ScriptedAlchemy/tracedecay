@@ -40,16 +40,6 @@ export function clampWindow(view: LoomWindow, extent: LoomWindow): LoomWindow {
   return { start, end: start + span };
 }
 
-/** True when the viewport is (near enough) the whole fitted extent. */
-export function isFitted(view: LoomWindow, extent: LoomWindow): boolean {
-  const full = fittedWindow(extent);
-  const tolerance = (full.end - full.start) * 0.005;
-  return (
-    Math.abs(view.start - full.start) <= tolerance &&
-    Math.abs(view.end - full.end) <= tolerance
-  );
-}
-
 function xFor(time: number, window: LoomWindow, width: number): number {
   return ((time - window.start) / (window.end - window.start)) * width;
 }
@@ -159,27 +149,6 @@ function tickLabel(epochSeconds: number, step: number): string {
 /* -------------------------------------------------------------------------
  * Formatting
  * ---------------------------------------------------------------------- */
-
-/**
- * A span length in Loom's short vocabulary. The unit is in the name on
- * purpose: both this formatter and any millisecond formatter take a bare
- * `number`, so a bare `formatDuration` would let either module's formatter be
- * imported into the other's call sites and print a duration off by 1000x with
- * no type error, a wrong number on screen rather than a build failure. Loom's
- * clock is epoch seconds throughout (`formatMoment` multiplies by 1000 to
- * build a `Date`, and the journey extent is padded to 3600).
- */
-export function formatDurationSeconds(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '—';
-  if (seconds < 90) return `${Math.round(seconds)}s`;
-  if (seconds < 5400) return `${Math.floor(seconds / 60)}m`;
-  if (seconds < 36 * 3600) {
-    const hours = Math.floor(seconds / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
-    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
-  }
-  return `${Math.round(seconds / 86_400)}d`;
-}
 
 export function formatMoment(epochSeconds: number): string {
   return MOMENT_FORMAT.format(new Date(epochSeconds * 1000));

@@ -1,14 +1,11 @@
 use tracedecay_domain::SourceSpan;
 use tree_sitter::Node as TsNode;
 
-use crate::common::local_node_id;
 use crate::extraction_artifact::{
     ExtractedImportEvidenceV1, ImportModuleKindV1, ImportNamespaceV1, import_module_kind,
 };
 use crate::traversal::find_direct_child_by_kind;
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
-};
+use crate::types::{EdgeKind, Node, NodeKind, Visibility};
 
 use super::module_references::{TypeScriptModuleReferenceKind, module_call, module_source_node};
 use super::string_literals::string_literal_value;
@@ -23,59 +20,16 @@ pub(super) fn visit_import(state: &mut ExtractionState<'_>, node: TsNode<'_>) {
         Some(module_specifier) => module_specifier.clone(),
         None => text.to_string(),
     };
-    let start_line = node.start_position().row as u32;
-    let end_line = node.end_position().row as u32;
-    let start_column = node.start_position().column as u32;
-    let end_column = node.end_position().column as u32;
-    let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-    let id = local_node_id(&state.file_path, state.source, &NodeKind::Use, &name, node);
 
-    state.nodes.push(Node {
-        id: id.clone(),
-        kind: NodeKind::Use,
-        name: name.clone(),
-        qualified_name,
-        file_path: state.file_path.clone(),
-        start_line,
-        attrs_start_line: start_line,
-        end_line,
-        start_column,
-        end_column,
+    let graph_node = Node {
         signature: Some(text.trim().to_string()),
-        docstring: None,
         visibility: Visibility::Private,
-        is_async: false,
-        branches: 0,
-        loops: 0,
-        returns: 0,
-        max_nesting: 0,
-        unsafe_blocks: 0,
-        unchecked_calls: 0,
-        assertions: 0,
-        complexity_analysis: ComplexityAnalysisV1::Complete,
-        updated_at: state.timestamp,
-        parent_id: None,
-    });
+        ..state.declaration(NodeKind::Use, name.clone(), node)
+    };
+    let id = graph_node.id.clone();
+    state.push_declaration(graph_node);
 
-    if let Some(parent_id) = state.parent_node_id() {
-        state.edges.push(Edge {
-            source: parent_id.to_string(),
-            target: id.clone(),
-            kind: EdgeKind::Contains,
-            line: Some(start_line),
-        });
-    }
-
-    state.unresolved_refs.push(UnresolvedRef {
-        from_node_id: id,
-        reference_name: name,
-        reference_kind: EdgeKind::Uses,
-        line: start_line,
-        column: start_column,
-        file_path: state.file_path.clone(),
-        unmodeled_import: None,
-        argument_count: None,
-    });
+    state.push_reference(&id, name, EdgeKind::Uses, node);
 
     let Some(module_specifier) = module_specifier else {
         return;
@@ -204,41 +158,34 @@ pub(super) fn visit_reexport(state: &mut ExtractionState<'_>, node: TsNode<'_>) 
         let child = cursor.node();
         match child.kind() {
             "export_clause" => {
-                let mut specifiers = child.walk();
-                if specifiers.goto_first_child() {
-                    loop {
-                        let specifier = specifiers.node();
-                        if specifier.kind() == "export_specifier"
-                            && let Some(name_node) = specifier.child_by_field_name("name")
+                for specifier in child.children(&mut child.walk()) {
+                    if specifier.kind() == "export_specifier"
+                        && let Some(name_node) = specifier.child_by_field_name("name")
+                    {
+                        let imported_name = binding_name(state, name_node);
+                        let exported_name = match specifier.child_by_field_name("alias") {
+                            Some(alias) => binding_name(state, alias),
+                            None => imported_name.clone(),
+                        };
+                        let namespace = if namespace == ImportNamespaceV1::Type
+                            || has_unnamed_child_kind(specifier, "type")
                         {
-                            let imported_name = binding_name(state, name_node);
-                            let exported_name = match specifier.child_by_field_name("alias") {
-                                Some(alias) => binding_name(state, alias),
-                                None => imported_name.clone(),
-                            };
-                            let namespace = if namespace == ImportNamespaceV1::Type
-                                || has_unnamed_child_kind(specifier, "type")
-                            {
-                                ImportNamespaceV1::Type
-                            } else {
-                                ImportNamespaceV1::Value
-                            };
-                            if let (Some(imported_name), Some(exported_name)) =
-                                (imported_name, exported_name)
-                            {
-                                push_evidence(
-                                    state,
-                                    &module_specifier,
-                                    (Some(imported_name), Some(exported_name)),
-                                    BindingShape::REEXPORT,
-                                    namespace,
-                                    module_kind,
-                                    specifier,
-                                );
-                            }
-                        }
-                        if !specifiers.goto_next_sibling() {
-                            break;
+                            ImportNamespaceV1::Type
+                        } else {
+                            ImportNamespaceV1::Value
+                        };
+                        if let (Some(imported_name), Some(exported_name)) =
+                            (imported_name, exported_name)
+                        {
+                            push_evidence(
+                                state,
+                                &module_specifier,
+                                (Some(imported_name), Some(exported_name)),
+                                BindingShape::REEXPORT,
+                                namespace,
+                                module_kind,
+                                specifier,
+                            );
                         }
                     }
                 }
@@ -427,7 +374,7 @@ fn push_evidence(
     let Some((span, start_line, start_column)) = evidence_location(state, evidence_node) else {
         return;
     };
-    state.imports.push(ExtractedImportEvidenceV1 {
+    state.language.imports.push(ExtractedImportEvidenceV1 {
         logical_path: state.file_path.clone(),
         module_specifier: module_specifier.to_owned(),
         imported_name: names.0,

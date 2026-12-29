@@ -1,113 +1,42 @@
 /// Tree-sitter based Dockerfile source code extractor.
 ///
 /// Parses Dockerfile source files and emits nodes and edges for the code graph.
-use std::time::Instant;
-
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::local_node_id;
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, Visibility,
-};
+use crate::types::{ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, Visibility};
 
 /// Extracts code graph nodes and edges from Dockerfile source files using tree-sitter.
 pub struct DockerfileExtractor;
 
-/// Internal state used during AST traversal.
-struct ExtractionState<'s> {
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
-    errors: Vec<String>,
-    /// Stack of (name, `node_id`) for building qualified names and parent edges.
-    node_stack: Vec<(String, String)>,
+type ExtractionState<'s> = crate::common::ExtractionState<'s, DockerfileState>;
+
+/// What the dockerfile walk tracks beyond the shared state.
+#[derive(Default)]
+struct DockerfileState {
     /// COPY --from targets keyed by stage alias or zero-based stage index.
     stage_targets: Vec<(String, String)>,
     stage_count: usize,
-    file_path: String,
-    source: &'s [u8],
-    timestamp: u64,
 }
 
 impl<'s> ExtractionState<'s> {
-    fn new(file_path: &str, source: &'s str) -> Self {
-        let timestamp = crate::common::unix_timestamp_secs();
-        Self {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            errors: Vec::new(),
-            node_stack: Vec::new(),
-            stage_targets: Vec::new(),
-            stage_count: 0,
-            file_path: file_path.to_string(),
-            source: source.as_bytes(),
-            timestamp,
-        }
-    }
-
-    /// Returns the current qualified name prefix from the node stack.
-    ///
-    /// The file root is pushed onto `node_stack` as the first frame when
-    /// extraction begins, so iterating the stack already yields the file
-    /// path as the leading segment.
-    fn qualified_prefix(&self) -> String {
-        self.node_stack
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join("::")
-    }
-
-    /// Returns the current parent node ID, or None if at file root level.
-    fn parent_node_id(&self) -> Option<&str> {
-        self.node_stack.last().map(|(_, id)| id.as_str())
-    }
-
     fn register_stage_target(&mut self, name: impl Into<String>, id: &str) {
-        self.stage_targets.push((name.into(), id.to_string()));
+        self.language
+            .stage_targets
+            .push((name.into(), id.to_string()));
     }
 
     fn stage_target(&self, name: &str) -> Option<String> {
-        self.stage_targets
+        self.language
+            .stage_targets
             .iter()
             .rev()
             .find(|(candidate, _)| candidate == name)
             .map(|(_, id)| id.clone())
     }
-
-    /// Gets the text of a tree-sitter node from the source.
-    fn node_text(&self, node: TsNode<'_>) -> &'s str {
-        node.utf8_text(self.source).unwrap_or("<invalid utf8>")
-    }
 }
 
 impl DockerfileExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        let start = Instant::now();
-        let mut state = ExtractionState::new(file_path, source);
-
-        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
-        let file_node_id = file_node.id.clone();
-        state.nodes.push(file_node);
-        state.node_stack.push((file_path.to_string(), file_node_id));
-
-        let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
-            Self::visit_node(&mut state, child);
-        });
-
-        state.node_stack.pop();
-
-        crate::parsed_extraction::ParsedExtraction::complete(
-            Self::build_result(state, start),
-            scope,
-            metrics,
-        )
-    }
-
     fn visit_node(state: &mut ExtractionState, node: TsNode<'_>) {
         match node.kind() {
             "from_instruction" => Self::visit_from(state, node),
@@ -129,11 +58,8 @@ impl DockerfileExtractor {
     /// FROM are considered children of that stage.
     fn visit_from(state: &mut ExtractionState, node: TsNode<'_>) {
         let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let stage_index = state.stage_count;
-        state.stage_count += 1;
+        let stage_index = state.language.stage_count;
+        state.language.stage_count += 1;
 
         // If there's a previous stage on the stack (not the file root), pop it
         // so the new FROM starts a new scope. The file root is always at index 0.
@@ -149,34 +75,11 @@ impl DockerfileExtractor {
         if let Some(alias_name) = alias {
             // Named stage -> Module node.
             let kind = NodeKind::Module;
-            let qualified_name = format!("{}::{}", state.qualified_prefix(), alias_name);
             let id = local_node_id(&state.file_path, state.source, &kind, alias_name, node);
 
             let graph_node = Node {
-                id: id.clone(),
-                kind,
-                name: alias_name.to_string(),
-                qualified_name,
-                file_path: state.file_path.clone(),
-                start_line,
-                attrs_start_line: start_line,
-                end_line,
-                start_column,
-                end_column,
                 signature: Some(text.trim().to_string()),
-                docstring: None,
-                visibility: Visibility::Pub,
-                is_async: false,
-                branches: 0,
-                loops: 0,
-                returns: 0,
-                max_nesting: 0,
-                unsafe_blocks: 0,
-                unchecked_calls: 0,
-                assertions: 0,
-                complexity_analysis: ComplexityAnalysisV1::Complete,
-                updated_at: state.timestamp,
-                parent_id: None,
+                ..state.declaration(kind, alias_name, node)
             };
             state.nodes.push(graph_node);
             state.register_stage_target(stage_index.to_string(), &id);
@@ -197,34 +100,11 @@ impl DockerfileExtractor {
             // Unnamed stage -> synthetic Module node keyed by stage index.
             let stage_name = format!("stage{stage_index}");
             let kind = NodeKind::Module;
-            let qualified_name = format!("{}::{}", state.qualified_prefix(), stage_name);
             let id = local_node_id(&state.file_path, state.source, &kind, &stage_name, node);
 
             let graph_node = Node {
-                id: id.clone(),
-                kind,
-                name: stage_name.clone(),
-                qualified_name,
-                file_path: state.file_path.clone(),
-                start_line,
-                attrs_start_line: start_line,
-                end_line,
-                start_column,
-                end_column,
                 signature: Some(text.trim().to_string()),
-                docstring: None,
-                visibility: Visibility::Pub,
-                is_async: false,
-                branches: 0,
-                loops: 0,
-                returns: 0,
-                max_nesting: 0,
-                unsafe_blocks: 0,
-                unchecked_calls: 0,
-                assertions: 0,
-                complexity_analysis: ComplexityAnalysisV1::Complete,
-                updated_at: state.timestamp,
-                parent_id: None,
+                ..state.declaration(kind, stage_name.clone(), node)
             };
             state.nodes.push(graph_node);
             state.register_stage_target(stage_index.to_string(), &id);
@@ -247,16 +127,9 @@ impl DockerfileExtractor {
     ///
     /// Each `env_pair` child has a `name` field and a `value` field.
     fn visit_env(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "env_pair" {
-                    Self::extract_env_pair(state, child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "env_pair" {
+                Self::extract_env_pair(state, child);
             }
         }
     }
@@ -268,50 +141,13 @@ impl DockerfileExtractor {
             None => return,
         };
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
         let text = state.node_text(node);
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Const, name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Const,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(format!("ENV {}", text.trim())),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Const, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract ARG instruction as a Const node.
@@ -324,113 +160,26 @@ impl DockerfileExtractor {
             None => return,
         };
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
         let text = state.node_text(node);
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Const, name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Const,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Const, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract EXPOSE instruction ports as Field nodes.
     fn visit_expose(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "expose_port" {
-                    let port_text = state.node_text(child);
-                    let start_line = child.start_position().row as u32;
-                    let end_line = child.end_position().row as u32;
-                    let start_column = child.start_position().column as u32;
-                    let end_column = child.end_position().column as u32;
-                    let qualified_name = format!("{}::{}", state.qualified_prefix(), port_text);
-                    let id = local_node_id(
-                        &state.file_path,
-                        state.source,
-                        &NodeKind::Field,
-                        port_text,
-                        child,
-                    );
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "expose_port" {
+                let port_text = state.node_text(child);
 
-                    let graph_node = Node {
-                        id: id.clone(),
-                        kind: NodeKind::Field,
-                        name: port_text.to_string(),
-                        qualified_name,
-                        file_path: state.file_path.clone(),
-                        start_line,
-                        attrs_start_line: start_line,
-                        end_line,
-                        start_column,
-                        end_column,
-                        signature: Some(state.node_text(node).trim().to_string()),
-                        docstring: None,
-                        visibility: Visibility::Pub,
-                        is_async: false,
-                        branches: 0,
-                        loops: 0,
-                        returns: 0,
-                        max_nesting: 0,
-                        unsafe_blocks: 0,
-                        unchecked_calls: 0,
-                        assertions: 0,
-                        complexity_analysis: ComplexityAnalysisV1::Complete,
-                        updated_at: state.timestamp,
-                        parent_id: None,
-                    };
-                    state.nodes.push(graph_node);
-
-                    if let Some(parent_id) = state.parent_node_id() {
-                        state.edges.push(Edge {
-                            source: parent_id.to_string(),
-                            target: id,
-                            kind: EdgeKind::Contains,
-                            line: Some(start_line),
-                        });
-                    }
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+                let graph_node = Node {
+                    signature: Some(state.node_text(node).trim().to_string()),
+                    ..state.declaration(NodeKind::Field, port_text, child)
+                };
+                state.push_declaration(graph_node);
             }
         }
     }
@@ -511,82 +260,38 @@ impl DockerfileExtractor {
     fn visit_copy(state: &mut ExtractionState, node: TsNode<'_>) {
         let start_line = node.start_position().row as u32;
 
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "param" {
-                    let param_text = state.node_text(child);
-                    if let Some(stage_name) = param_text.strip_prefix("--from=") {
-                        let target = if let Some(target) = state.stage_target(stage_name) {
-                            target
-                        } else {
-                            let id = local_node_id(
-                                &state.file_path,
-                                state.source,
-                                &NodeKind::Use,
-                                stage_name,
-                                node,
-                            );
-                            let text = state.node_text(node);
-                            state.nodes.push(Node {
-                                id: id.clone(),
-                                kind: NodeKind::Use,
-                                name: stage_name.to_string(),
-                                qualified_name: format!(
-                                    "{}::{}",
-                                    state.qualified_prefix(),
-                                    stage_name
-                                ),
-                                file_path: state.file_path.clone(),
-                                start_line,
-                                attrs_start_line: start_line,
-                                end_line: node.end_position().row as u32,
-                                start_column: node.start_position().column as u32,
-                                end_column: node.end_position().column as u32,
-                                signature: Some(text.trim().to_string()),
-                                docstring: None,
-                                visibility: Visibility::Pub,
-                                is_async: false,
-                                branches: 0,
-                                loops: 0,
-                                returns: 0,
-                                max_nesting: 0,
-                                unsafe_blocks: 0,
-                                unchecked_calls: 0,
-                                assertions: 0,
-                                complexity_analysis: ComplexityAnalysisV1::Complete,
-                                updated_at: state.timestamp,
-                                parent_id: None,
-                            });
-                            id
-                        };
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "param" {
+                let param_text = state.node_text(child);
+                if let Some(stage_name) = param_text.strip_prefix("--from=") {
+                    let target = if let Some(target) = state.stage_target(stage_name) {
+                        target
+                    } else {
+                        let id = local_node_id(
+                            &state.file_path,
+                            state.source,
+                            &NodeKind::Use,
+                            stage_name,
+                            node,
+                        );
+                        let text = state.node_text(node);
+                        state.nodes.push(Node {
+                            signature: Some(text.trim().to_string()),
+                            ..state.declaration(NodeKind::Use, stage_name, node)
+                        });
+                        id
+                    };
 
-                        if let Some(parent_id) = state.parent_node_id() {
-                            state.edges.push(Edge {
-                                source: parent_id.to_string(),
-                                target,
-                                kind: EdgeKind::Uses,
-                                line: Some(start_line),
-                            });
-                        }
+                    if let Some(parent_id) = state.parent_node_id() {
+                        state.edges.push(Edge {
+                            source: parent_id.to_string(),
+                            target,
+                            kind: EdgeKind::Uses,
+                            line: Some(start_line),
+                        });
                     }
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
             }
-        }
-    }
-
-    /// Build the final `ExtractionResult` from the accumulated state.
-    fn build_result(state: ExtractionState, start: Instant) -> ExtractionResult {
-        ExtractionResult {
-            nodes: state.nodes,
-            edges: state.edges,
-            unresolved_refs: Vec::new(),
-            errors: state.errors,
-            duration_ms: start.elapsed().as_millis() as u64,
         }
     }
 }
@@ -608,8 +313,8 @@ impl crate::LanguageExtractor for DockerfileExtractor {
         tree: &Tree,
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
-        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(Self::extract_tree(
-            file_path, source, tree, scope,
-        ))
+        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
+            crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node),
+        )
     }
 }
