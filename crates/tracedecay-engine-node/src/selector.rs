@@ -463,6 +463,10 @@ impl GenerationIndex {
         )
     }
 
+    pub(crate) fn reference_slots(&self) -> &[u64] {
+        self.evidence.reference_slots()
+    }
+
     pub(crate) fn relations(
         &self,
     ) -> impl Iterator<Item = (&CanonicalRelationEdgeV1, usize, usize)> {

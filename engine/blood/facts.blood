@@ -128,3 +128,59 @@ test "each admitted file fits after every cheaper file and earlier tie" {
         }
     }
 }
+
+// File slots and symbol slots are one-based. Zero denotes absent evidence.
+// A bound reference has the separate MAX sentinel and is never unresolved.
+priv fn fact_visible(slot: u64, anchors: [Anchor], fits: [u8]) -> Option<bool> {
+    if slot == 0 { return .Some(false) }
+    if slot > anchors.len() { return .None }
+    let file = anchors[slot - 1].file_slot.to_u64()
+    if file == 0 { return .Some(false) }
+    if file > fits.len() { return .None }
+    .Some(fits[file - 1] == 1)
+}
+
+// A bounded page preserves the sealed order without materializing a second
+// graph. Symbol pages borrow their own anchor range. Edge and reference
+// pages carry packed generation evidence and borrow the entire anchor table.
+@export("td_fact_rows")
+pub fn fact_rows(kind: u32, evidence: [u64], anchors: [Anchor], fits: [u8], mut selected: [u8]) -> bool {
+    if kind == 1 {
+        if selected.len() != anchors.len() || evidence.len() != 0 { return false }
+    } else if (kind != 2 && kind != 3) || selected.len() != evidence.len() { return false }
+    for i in 0..selected.len() {
+        let source = i + 1
+        if kind == 2 { source = evidence[i] & 0xffffffffu64 }
+        if kind == 3 {
+            source = evidence[i]
+            if source == std.u64.MAX { source = 0 }
+        }
+        let .Some(visible) = fact_visible(source, anchors, fits) else { return false }
+        let keep = visible
+        if kind == 2 {
+            let .Some(target) = fact_visible(evidence[i] >> 32, anchors, fits) else { return false }
+            keep = keep && target
+        }
+        selected[i] = if keep { 1 } else { 0 }
+    }
+    true
+}
+
+test "fact pages retain both endpoints or neither and omit resolved references" {
+    let a = Anchor { file_slot: 1, start: 0, end: 1, site_slot: 0, after_last: 0 }
+    let b = Anchor { file_slot: 2, start: 0, end: 1, site_slot: 0, after_last: 0 }
+    let selected = [9u8; 2]
+    for x in 0..2 {
+        for y in 0..2 {
+            let flags = [x.to_u8(), y.to_u8()]
+            assert fact_rows(1, [], [a,b], flags, mut selected)
+            assert selected[0] == flags[0] && selected[1] == flags[1]
+            assert fact_rows(2, [0x200000001u64, 0x100000002u64], [a,b], flags, mut selected)
+            assert selected[0] == (flags[0] & flags[1]) && selected[1] == selected[0]
+            assert fact_rows(3, [std.u64.MAX, 2u64], [a,b], flags, mut selected)
+            assert selected[0] == 0 && selected[1] == flags[1]
+        }
+    }
+    assert !fact_rows(2, [0u64, 0x300000001u64], [a,b], [1u8,1u8], mut selected)
+    assert !fact_rows(3, [0u64, 2u64], [a,b], [1u8], mut selected)
+}

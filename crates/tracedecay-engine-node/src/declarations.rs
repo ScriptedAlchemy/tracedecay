@@ -574,8 +574,12 @@ impl EvidenceTable {
         })
     }
 
+    pub(crate) fn reference_slots(&self) -> &[u64] {
+        &self.rows()[self.edges..]
+    }
+
     pub(crate) fn references(&self) -> impl Iterator<Item = Option<Option<usize>>> {
-        self.rows()[self.edges..]
+        self.reference_slots()
             .iter()
             .map(|&slot| (slot != u64::MAX).then(|| (slot as usize).checked_sub(1)))
     }

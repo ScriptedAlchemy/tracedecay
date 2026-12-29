@@ -1,7 +1,6 @@
 //! Bounded read of the same sealed occurrences and relations used by impact.
 //! Byte spans refer exclusively to the file digest returned with them.
 
-use std::collections::HashMap;
 use std::slice;
 use std::time::{Duration, Instant};
 
@@ -301,6 +300,17 @@ struct FactInput {
 unsafe extern "C" {
     fn td_fact_workspace(count: u64) -> usize;
     fn td_release_fact_workspace(address: usize);
+    fn td_fact_rows(
+        kind: u32,
+        evidence: *const u64,
+        count: usize,
+        anchors: *const Anchor,
+        symbols: usize,
+        fits: *const u8,
+        files: usize,
+        selected: *mut u8,
+        rows: usize,
+    ) -> bool;
     fn td_plan_facts(
         files: *const FactInput,
         count: usize,
@@ -313,6 +323,68 @@ unsafe extern "C" {
         context: u64,
         check: u64,
     ) -> bool;
+}
+
+enum FactRows<'a> {
+    Symbols,
+    Relations(&'a [u64]),
+    References(&'a [u64]),
+}
+
+impl FactRows<'_> {
+    fn render<T>(
+        self,
+        anchors: &[Anchor],
+        flags: &[u8],
+        control: &Control,
+        mut rows: impl Iterator<Item = T>,
+        mut emit: impl FnMut(usize, T) -> Result<()>,
+    ) -> Result<()> {
+        let (kind, count) = match self {
+            Self::Symbols => (1, anchors.len()),
+            Self::Relations(pairs) => (2, pairs.len()),
+            Self::References(slots) => (3, slots.len()),
+        };
+        let mut page = [0u8; 256];
+        for start in (0..count).step_by(page.len()) {
+            control.checkpoint()?;
+            let len = (count - start).min(page.len());
+            let range = start..start + len;
+            let (evidence, symbols): (&[u64], _) = match self {
+                Self::Symbols => (&[], &anchors[range]),
+                Self::Relations(values) | Self::References(values) => (&values[range], anchors),
+            };
+            // SAFETY: the immutable evidence belongs to this generation and
+            // Blood writes only the borrowed prefix of the local page.
+            if !blood::checked(unsafe {
+                td_fact_rows(
+                    kind,
+                    evidence.as_ptr(),
+                    evidence.len(),
+                    symbols.as_ptr(),
+                    symbols.len(),
+                    flags.as_ptr(),
+                    flags.len(),
+                    page.as_mut_ptr(),
+                    len,
+                )
+            })? {
+                return Err(native_error("invalid sealed fact evidence"));
+            }
+            for (offset, &selected) in page[..len].iter().enumerate() {
+                let row = rows
+                    .next()
+                    .ok_or_else(|| native_error("missing sealed fact row"))?;
+                if selected == 1 {
+                    emit(start + offset, row)?;
+                }
+            }
+        }
+        if rows.next().is_some() {
+            return Err(native_error("missing sealed fact evidence"));
+        }
+        Ok(())
+    }
 }
 
 struct FactWorkspace {
@@ -374,12 +446,10 @@ pub(crate) fn read(
 ) -> Result<Facts> {
     let sealed = &index.sealed;
     let snapshot = &sealed.snapshot().files;
-    let mut paths = HashMap::with_capacity(snapshot.len());
     let mut workspace = FactWorkspace::new(snapshot.len())?;
     let (costs, flags) = workspace.parts();
     for (file, row) in snapshot.iter().enumerate() {
         control.checkpoint()?;
-        paths.insert(row.logical_path.as_str(), file);
         costs[file] = FactInput {
             text: row.logical_path.len(),
             admitted: index.admitted_file(file),
@@ -409,8 +479,8 @@ pub(crate) fn read(
         control.checkpoint()?;
         let import = import?;
         let row = import.row;
-        let file = *paths
-            .get(row.logical_path.as_str())
+        let file = index
+            .file(&row.logical_path)
             .ok_or_else(|| native_error("sealed import names a missing file"))?;
         costs[file].imports += 1;
         costs[file].text += row.logical_path.len()
@@ -456,31 +526,41 @@ pub(crate) fn read(
             });
         }
     }
-    for (ordinal, row) in sealed.symbols().symbols.iter().enumerate() {
-        control.checkpoint()?;
-        if !index.file_of(ordinal).is_some_and(fits) {
-            continue;
-        }
-        let (path, span) = index
-            .location(ordinal)
-            .ok_or_else(|| native_error("missing sealed symbol span"))?;
-        let mut entry = symbol(row, path, span, index.tests.confirmed(ordinal));
-        entry.potential_test = index.tests.potential(ordinal);
-        facts.symbols.push(entry);
-    }
-    for (edge, source, target) in index.relations() {
-        control.checkpoint()?;
-        // A relation needs both of its declarations in the same read.
-        if index.file_of(source).is_some_and(fits) && index.file_of(target).is_some_and(fits) {
+    FactRows::Symbols.render(
+        anchors,
+        flags,
+        control,
+        sealed.symbols().symbols.iter(),
+        |ordinal, row| {
+            let (path, span) = index
+                .location(ordinal)
+                .ok_or_else(|| native_error("missing sealed symbol span"))?;
+            let mut entry = symbol(row, path, span, index.tests.confirmed(ordinal));
+            entry.potential_test = index.tests.potential(ordinal);
+            facts.symbols.push(entry);
+            Ok(())
+        },
+    )?;
+    FactRows::Relations(pairs).render(
+        anchors,
+        flags,
+        control,
+        sealed.edges().iter(),
+        |_, edge| {
             facts.relations.push(relation(edge)?);
-        }
-    }
-    for row in index.unbound(control) {
-        let (row, source) = row?;
-        if source.and_then(|id| index.file_of(id)).is_some_and(fits) {
+            Ok(())
+        },
+    )?;
+    FactRows::References(index.reference_slots()).render(
+        anchors,
+        flags,
+        control,
+        sealed.unresolved_references(),
+        |_, (_, row)| {
             facts.unresolved.push(reference(row));
-        }
-    }
+            Ok(())
+        },
+    )?;
     for (import, file) in bindings {
         control.checkpoint()?;
         if !fits(file) {
