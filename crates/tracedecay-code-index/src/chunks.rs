@@ -25,10 +25,9 @@ use tracedecay_domain::{
     CodeGenerationId, CodeSearchChunkAnchorV1, CodeSearchChunkGrainV1, CodeSearchChunkId,
     CodeSearchChunkV1, ComplexityAnalysisV1, ContentDigest, ELIDED_CALL_TEXT, Edge,
     EdgeAuthorityV1, EdgeKind, ExactTechnicalTermKindV1, ExactTechnicalTermV1, FileIdentityDigest,
-    FileOccurrenceId, LanguageDescriptorV1, MAX_CHUNK_TEXT_BYTES, Node, NodeKind,
-    RelationEdgeKindV1, RepositoryId, SourceSpan, SymbolIdentityDigest, SymbolOccurrenceId,
-    UnresolvedRef, ValidatedCodeFileV1, canonical_sha256, classify_technical_token,
-    split_subtokens, technical_tokens,
+    FileOccurrenceId, LanguageDescriptorV1, Node, NodeKind, RelationEdgeKindV1, RepositoryId,
+    SourceSpan, SymbolIdentityDigest, SymbolOccurrenceId, UnresolvedRef, ValidatedCodeFileV1,
+    canonical_sha256, classify_technical_token, split_subtokens, technical_tokens,
 };
 
 use super::{
@@ -40,9 +39,12 @@ use crate::extract::{ExtractionBatchV1, ParseOutcomeV1};
 
 mod artifacts;
 mod error_terms;
+mod fold;
 mod plan;
 mod prefix;
 mod symbols;
+
+use fold::attribute_whitespace_only_windows;
 
 pub use artifacts::{
     CodeFileIndexArtifactsV1, CodeIndexCallableArityV1, CodeIndexEdgeAbstentionReasonV1,
@@ -1332,7 +1334,7 @@ impl DeterministicCodeChunker {
                 descriptor.stable_member_spans,
                 cancellation,
             )?;
-            attribute_whitespace_only_windows(source, &mut pieces);
+            attribute_whitespace_only_windows(source, &mut pieces)?;
             pieces
         };
 
@@ -2556,123 +2558,6 @@ fn span_is_whitespace_only(source: &str, span: SourceSpan) -> bool {
     !text.is_empty() && text.chars().all(char::is_whitespace)
 }
 
-/// Fold whitespace-only `FileWindow` pieces into an adjacent retrievable
-/// grain so those bytes stay covered without minting an unreachable row.
-///
-/// The target is the nearest piece by span: the preceding retrievable
-/// piece whose `end_byte` equals the window start, otherwise the
-/// following retrievable piece whose `start_byte` equals the window end.
-/// Any retrievable grain, including [`CodeSearchChunkGrainV1::SymbolBody`],
-/// may be the target. Overlapping fallback windows in one whitespace gap
-/// are attributed as one contiguous range; a piece that merely overlaps the
-/// run without abutting it (possible only inside an oversized unowned
-/// region) is not a target. A window is left in place only when no such
-/// neighbor exists or folding it would exceed [`MAX_CHUNK_TEXT_BYTES`].
-fn attribute_whitespace_only_windows(source: &str, pending: &mut Vec<PendingChunk>) {
-    let whitespace_windows: Vec<usize> = pending
-        .iter()
-        .enumerate()
-        .filter(|(_, piece)| {
-            piece.grain == CodeSearchChunkGrainV1::FileWindow
-                && span_is_whitespace_only(source, piece.span)
-        })
-        .map(|(index, _)| index)
-        .collect();
-    if whitespace_windows.is_empty() {
-        return;
-    }
-
-    let mut ordered = whitespace_windows;
-    ordered.sort_by_key(|&index| (pending[index].span.start_byte, pending[index].span.end_byte));
-
-    // Every retrievable piece by the byte it ends and starts at. A file of
-    // many small statements has one gap per statement, so each gap must find
-    // its neighbours without reading the other pieces.
-    let mut gaps = vec![false; pending.len()];
-    for &index in &ordered {
-        gaps[index] = true;
-    }
-    let examined = |index: usize| {
-        #[cfg(test)]
-        tests::PIECES_EXAMINED.with(|count| count.set(count.get() + 1));
-        index
-    };
-    let mut ending_at: HashMap<u64, Vec<usize>> = HashMap::new();
-    let mut starting_at: HashMap<u64, Vec<usize>> = HashMap::new();
-    for (index, piece) in pending.iter().enumerate() {
-        if gaps[examined(index)]
-            || piece.span.is_empty()
-            || span_is_whitespace_only(source, piece.span)
-        {
-            continue;
-        }
-        ending_at
-            .entry(piece.span.end_byte)
-            .or_default()
-            .push(index);
-        starting_at
-            .entry(piece.span.start_byte)
-            .or_default()
-            .push(index);
-    }
-
-    let mut runs: Vec<(u64, u64, Vec<usize>)> = Vec::new();
-    for index in ordered {
-        let span = pending[index].span;
-        match runs.last_mut() {
-            Some((_, run_end, run)) if span.start_byte <= *run_end => {
-                *run_end = (*run_end).max(span.end_byte);
-                run.push(index);
-            }
-            _ => runs.push((span.start_byte, span.end_byte, vec![index])),
-        }
-    }
-
-    let mut drop = vec![false; pending.len()];
-    for (start, end, run) in runs {
-        // Nearest by span, not pending-vector order: an enclosing parent
-        // can appear first and is not the abutting neighbor. Runs are read in
-        // source order and never abut, so a piece widened by an earlier run
-        // still ends or starts where this one looks for it only if it did so
-        // before.
-        let preceding = ending_at.get(&start).and_then(|pieces| {
-            pieces
-                .iter()
-                .map(|&index| examined(index))
-                .filter(|&index| pending[index].span.end_byte == start)
-                .max_by_key(|&index| pending[index].span.start_byte)
-        });
-        let following = starting_at.get(&end).and_then(|pieces| {
-            pieces
-                .iter()
-                .map(|&index| examined(index))
-                .filter(|&index| pending[index].span.start_byte == end)
-                .min_by_key(|&index| pending[index].span.end_byte)
-        });
-        let Some(target) = preceding.or(following) else {
-            continue;
-        };
-        let new_start = pending[target].span.start_byte.min(start);
-        let new_end = pending[target].span.end_byte.max(end);
-        if new_end.saturating_sub(new_start) > MAX_CHUNK_TEXT_BYTES as u64 {
-            continue;
-        }
-        pending[target].span.start_byte = new_start;
-        pending[target].span.end_byte = new_end;
-        for index in run {
-            drop[index] = true;
-        }
-    }
-
-    let mut kept = Vec::with_capacity(pending.len());
-    for (index, piece) in std::mem::take(pending).into_iter().enumerate() {
-        if !drop[index] {
-            kept.push(piece);
-        }
-    }
-    *pending = kept;
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -2680,6 +2565,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use tracedecay_domain::MAX_CHUNK_TEXT_BYTES;
 
     std::thread_local! {
         /// Pieces read while folding gaps, so a test can count work, not time.
@@ -3466,7 +3352,7 @@ mod tests {
                 },
             },
         ];
-        attribute_whitespace_only_windows(source, &mut pending);
+        attribute_whitespace_only_windows(source, &mut pending).unwrap();
         assert_eq!(pending.len(), 1, "the leading whitespace window folds away");
         assert_eq!(
             pending[0].span,
@@ -3477,6 +3363,44 @@ mod tests {
         );
         assert_eq!(&source[0..8], "   hello");
         assert_eq!(pending[0].split_path, vec![1]);
+    }
+
+    #[test]
+    fn fold_ties_use_the_widened_span_and_preserve_each_split_path() {
+        use CodeSearchChunkGrainV1::{FileWindow, SymbolBody, SymbolSignature};
+        let piece = |grain, start_byte, end_byte, path| PendingChunk {
+            grain,
+            symbol: (grain != FileWindow).then_some(path as usize),
+            split_path: vec![path],
+            span: SourceSpan {
+                start_byte,
+                end_byte,
+            },
+        };
+        let mut pieces = vec![
+            piece(SymbolBody, 5, 6, 0),
+            piece(SymbolSignature, 0, 6, 1),
+            piece(FileWindow, 0, 5, 2),
+            piece(FileWindow, 6, 7, 3),
+        ];
+        attribute_whitespace_only_windows("     x ", &mut pieces).unwrap();
+        assert_eq!(pieces.len(), 2);
+        for (index, piece) in pieces.iter().enumerate() {
+            assert_eq!(piece.split_path, [index as u32]);
+            assert_eq!(piece.span.start_byte, 0);
+            assert_eq!(piece.span.end_byte, 6 + index as u64);
+        }
+        for (source, folds) in [("a\u{00a0}b", true), ("a\u{200b}b", false)] {
+            let end = source.len() as u64 - 1;
+            let mut pieces = vec![
+                piece(SymbolBody, 0, 1, 0),
+                piece(FileWindow, 1, end, 1),
+                piece(SymbolBody, end, end + 1, 2),
+            ];
+            attribute_whitespace_only_windows(source, &mut pieces).unwrap();
+            assert_eq!(pieces.len(), if folds { 2 } else { 3 });
+            assert_eq!(pieces[0].span.end_byte, if folds { end } else { 1 });
+        }
     }
 
     #[test]
@@ -3523,7 +3447,7 @@ mod tests {
                 },
             },
         ];
-        attribute_whitespace_only_windows(&source, &mut pending);
+        attribute_whitespace_only_windows(&source, &mut pending).unwrap();
         assert_eq!(
             pending.len(),
             2,
@@ -3582,7 +3506,7 @@ mod tests {
                 },
             },
         ];
-        attribute_whitespace_only_windows(source, &mut pending);
+        attribute_whitespace_only_windows(source, &mut pending).unwrap();
         let body = pending
             .iter()
             .find(|piece| {
@@ -4494,7 +4418,7 @@ pub fn real_symbol() {}
                 }
             }
             PIECES_EXAMINED.with(|count| count.set(0));
-            attribute_whitespace_only_windows(&source, &mut pending);
+            attribute_whitespace_only_windows(&source, &mut pending).unwrap();
             assert_eq!(
                 pending.len(),
                 declarations,

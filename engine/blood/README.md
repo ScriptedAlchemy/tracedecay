@@ -154,8 +154,11 @@ and removes the selected prefix under the pool lock.
 [Chunk planning](chunk_plan.blood) borrows the parsed UTF-8 prefix and its
 line starts. Blood splits oversized bodies at stable member boundaries,
 places overlapping windows on character boundaries and emits the signature,
-preamble and gap pieces. Rust folds adjacent whitespace, computes each
-canonical ID once and links children to the first body or member piece.
+preamble and gap pieces. Rust classifies Unicode whitespace. Blood
+[folds contiguous whitespace windows](chunk_fold.blood) into an abutting
+piece when the result fits the byte cap, preferring the preceding piece.
+Rust computes each canonical ID once and links children to the first body
+or member piece.
 The split path used for identity survives any widening of the display span.
 
 [Diagnostic scanning](error_terms.blood) recognizes compiler errors,

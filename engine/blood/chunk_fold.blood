@@ -1,0 +1,133 @@
+namespace engine
+
+priv const FOLD_RETRIEVABLE: u64 = 0
+priv const FOLD_WHITESPACE_WINDOW: u64 = 1
+priv const FOLD_OTHER_WHITESPACE: u64 = 2
+priv const FOLD_DROPPED: u64 = 3
+priv const FOLD_NONE: u64 = std.u64.MAX
+
+@derive(Copy)
+priv struct FoldGap {
+    start: u64
+    end: u64
+    index: u64
+}
+
+// Rows are (start, end, kind) triples. Fold whitespace-only FileWindow rows
+// into their nearest retrievable neighbor, preserving the original endpoint
+// tie order: the newest preceding equal start and the oldest following equal
+// end. Dropped rows stay in place with kind 3.
+@export("td_fold_windows")
+pub fn td_fold_windows(mut rows: [u64], mut examined: [u64]) -> u32 {
+    if rows.len() % 3 != 0 || examined.len() != 1 { return 0 }
+    let count = rows.len() / 3
+    for index in 0..count {
+        let offset = index * 3
+        if rows[offset] > rows[offset + 1] || rows[offset + 2] > FOLD_OTHER_WHITESPACE {
+            return 0
+        }
+    }
+
+    examined[0] = 0
+    let gaps = Vec.new<FoldGap>()
+    let ending_head = Map.new<u64, u64>()
+    let starting_head = Map.new<u64, u64>()
+    let ending_next = Vec.filled(count, FOLD_NONE)
+    let starting_next = Vec.filled(count, FOLD_NONE)
+
+    for index in 0..count {
+        let offset = index * 3
+        let start = rows[offset]
+        let end = rows[offset + 1]
+        let kind = rows[offset + 2]
+
+        examined[0] += 1
+        if kind == FOLD_WHITESPACE_WINDOW {
+            if start < end {
+                gaps.push(FoldGap { start, end, index })
+            }
+        } else if kind == FOLD_RETRIEVABLE && start < end {
+            ending_next[index] = ending_head.lookup(end) ?? FOLD_NONE
+            ending_head.insert(end, index)
+            starting_next[index] = starting_head.lookup(start) ?? FOLD_NONE
+            starting_head.insert(start, index)
+        }
+    }
+
+    gaps.sort_by { left, right =>
+        if left.start != right.start {
+            left.start.cmp(right.start)
+        } else if left.end != right.end {
+            left.end.cmp(right.end)
+        } else {
+            left.index.cmp(right.index)
+        }
+    }
+
+    // Disjoint runs cannot abut a newly widened endpoint. Index the original
+    // endpoints once, then compare current spans to resolve ties.
+    let after = 0u64
+    while after < gaps.len() {
+        let first = after
+        let start = gaps[first].start
+        let end = gaps[first].end
+        after += 1
+        while after < gaps.len() && gaps[after].start <= end {
+            if gaps[after].end > end { end = gaps[after].end }
+            after += 1
+        }
+        let preceding = FOLD_NONE
+        let preceding_start = 0u64
+        if ending_head.lookup(start) is .Some(head) {
+            let cursor = head
+            while cursor != FOLD_NONE {
+                examined[0] += 1
+                let offset = cursor * 3
+                let current_start = rows[offset]
+                let current_end = rows[offset + 1]
+                if current_end == start &&
+                   (preceding == FOLD_NONE || current_start > preceding_start) {
+                    preceding = cursor
+                    preceding_start = current_start
+                }
+                cursor = ending_next[cursor]
+            }
+        }
+
+        let following = FOLD_NONE
+        let following_end = 0u64
+        if starting_head.lookup(end) is .Some(head) {
+            let cursor = head
+            while cursor != FOLD_NONE {
+                examined[0] += 1
+                let offset = cursor * 3
+                let current_start = rows[offset]
+                let current_end = rows[offset + 1]
+                if current_start == end &&
+                   (following == FOLD_NONE || current_end <= following_end) {
+                    following = cursor
+                    following_end = current_end
+                }
+                cursor = starting_next[cursor]
+            }
+        }
+
+        let target = if preceding != FOLD_NONE { preceding } else { following }
+        if target == FOLD_NONE { continue }
+
+        let target_offset = target * 3
+        let target_start = rows[target_offset]
+        let target_end = rows[target_offset + 1]
+        let new_start = if target_start < start { target_start } else { start }
+        let new_end = if target_end > end { target_end } else { end }
+        if new_end - new_start > MAX_CHUNK_TEXT_BYTES { continue }
+
+        rows[target_offset] = new_start
+        rows[target_offset + 1] = new_end
+        for position in first..after {
+            let gap = gaps[position]
+            rows[gap.index * 3 + 2] = FOLD_DROPPED
+        }
+    }
+    1
+}

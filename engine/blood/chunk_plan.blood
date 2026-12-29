@@ -1,6 +1,6 @@
 namespace engine
 
-// The Rust sink owns typed materialization and whitespace attribution. Blood
+// The Rust sink owns typed materialization and whitespace classification. Blood
 // owns every emitted piece, its order, and its bounded split path.
 extern service ChunkPlanSink {
     @indirect priv fn check(callback: u64, context: u64) -> u32;
