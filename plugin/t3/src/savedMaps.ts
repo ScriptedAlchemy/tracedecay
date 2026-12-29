@@ -23,9 +23,9 @@ import { WorkerMapReply, workerMapSelection } from './core/survey.ts';
 //
 // A map is a head and its parts. Parts are named by their content and written
 // first. Replacing the head switches to them in one commit, so a crash leaves
-// the map that was saved before. `writing:` marks a save that needs several
-// commits; the parts of one that never finished are removed by the next save of
-// that map or at the next start.
+// a whole map. `writing:` marks a save that needs several commits. A retry
+// finishes cleanup if it already published the head. An abandoned save's parts
+// are removed by the next save of that map or at the next start.
 type Json = typeof PluginOperationJson.Type;
 type Change = FeatureProjectStorageCommit['changes'][number];
 type Unkept = NonNullable<typeof workerMapSelection.Type['unkept']>;
@@ -127,8 +127,18 @@ const commitMap = Effect.fn('TraceDecay.commitMap')(function* (desk: Desk, stamp
   const held = heads.find(([other]) => other === id)?.[1];
   const decision = held === undefined ? saveOver(undefined, false, base === null && change.revision === revision)
     : saveOver(problemOf(held), stampIn(held) === stamp, stampIn(held) === base);
-  if (decision !== 'write') return decision;
+  if (decision !== 'write' && decision !== 'saved') return decision;
   if (held === undefined && heads.length >= maxMaps) return 'limit' as const;
+
+  const marked = yield* storage.read(mapCollection.localId, markKey(id));
+  if (marked.revision !== revision) return yield* failed('conflict');
+  // A retry of a published head can clean up its own mark. A later save may be staging new parts.
+  let current = marked.record && (decision === 'write' || stampIn(marked.record.value) === stamp)
+    ? yield* clearRemains(id, held, revision, generation) : revision;
+  if (decision === 'saved') {
+    desk.catalogue = { revision: current, heads };
+    return decision;
+  }
 
   const parts: Change[] = puts.map(([part, value]) => ({ type: 'put', key: partKey(id, part), value }));
   const last: Change[] = [{ type: 'put', key: headKey(id), value: head },
@@ -153,9 +163,6 @@ const commitMap = Effect.fn('TraceDecay.commitMap')(function* (desk: Desk, stamp
     if (batch.length >= commitChanges) batches.push(batch.splice(0));
     batches.push([...batch, { type: 'delete', key: markKey(id) }]);
   }
-  // This save ends by deleting the mark, which is all that names what an earlier unfinished one left.
-  const marked = yield* storage.read(mapCollection.localId, markKey(id));
-  let current = marked.record && marked.revision === revision ? yield* clearRemains(id, held, revision, generation) : revision;
   for (const changes of batches) {
     const [first, ...others] = changes;
     if (!first) continue;

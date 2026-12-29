@@ -94,14 +94,19 @@ export const toolActivity = Effect.fn('TraceDecay.toolActivity')(function* (
     return result;
   }
   if (query.success.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
-  if (query.success.nextCursor) gaps.add('Some active tools have no detail.');
-  const rows = query.success.items.filter(row => row.characters <= 8192);
+  const detailLimit = 8192;
+  const missingDetail = 'Some active tools have no detail.';
+  const rows = query.success.items.filter(row => row.characters <= detailLimit);
+  if (query.success.nextCursor || rows.length < query.success.items.length) gaps.add(missingDetail);
   const records = recordReader(source, 'turn-item', revision);
   records.want(rows.map(row => row.id));
   for (const row of rows) {
-    const body = yield* records.read(row.id, 0, 8192);
+    const body = yield* records.read(row.id, 0, detailLimit);
     if (body.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
-    if (body.nextOffset !== null) continue;
+    if (body.nextOffset !== null) {
+      gaps.add(missingDetail);
+      continue;
+    }
     const parsed = decode(body.json);
     if (Result.isFailure(parsed)) continue;
     const value = parsed.success;

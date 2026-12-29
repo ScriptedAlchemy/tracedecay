@@ -13,6 +13,7 @@ import type { Survey } from '../../src/core/survey.ts';
 import type { FeatureProjectStorageCommit, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import { memberKey } from '../../src/core/repositoryMark.mjs';
 import { mapNotice, noteMap } from '../../src/mapNotice.ts';
+import { changesFile, writeJson } from '../../src/core/mapFiles.ts';
 import { headsIn, mapHost, noRecords } from '../mapHost.mjs';
 
 afterEach(() => { rs.restoreAllMocks(); });
@@ -41,6 +42,7 @@ const { changesTo, nameIn, namesOwner, openMap, packMap, partsOf, placeOn, resem
     openMap(head: unknown, part: (stamp: string) => unknown): MapSnapshot;
     placeOn(map: mapApi.LastingMap | undefined, paths: Iterable<string>, options: {
       salt?: string; history?: readonly Iterable<string>[]; held?: (name: string) => boolean;
+      owner?: { checkout: { id: string; commits: string[] } };
     }): Placement;
     resembles(map: MapSnapshot, paths: string[]): boolean;
     stampOf(value: unknown): string;
@@ -398,6 +400,50 @@ test('a save that storage cut short leaves nothing behind once a later one is fi
   rs.restoreAllMocks();
   assert.deepEqual(partKeys(), [...partsOf(only(records).head)].sort());
   assert.ok(![...records.rows.keys()].some(key => key.startsWith('writing:')));
+});
+
+test('a retried map save removes obsolete parts before returning success', async t => {
+  const options = { salt: 'fixture', owner: { checkout: { id: 'checkout', commits: [] } } };
+  const paths = files('src', 112_000);
+  const base = placeOn(undefined, paths, options).map;
+  const next = placeOn(base, paths.filter((_, i) => i % 2 === 0).concat('src/added.ts'), options).map;
+  const change = changesTo(next, base);
+  const id = 'm'.repeat(24), head = `map:${id}`, mark = `writing:${id}`, prefix = `part:${id}:`;
+  const records: Records = { revision: 1, rows: new Map<string, unknown>([
+    [head, base.head],
+    ...changesTo(base).puts.map(([stamp, value]) => [prefix + stamp, value] as const),
+  ]) };
+  const directory = await mkdtemp(join(tmpdir(), 'td-map-cleanup-'));
+  let published = false, rejected = false;
+  const before: NonNullable<MapHostOptions['before']> = commit => {
+    if (!rejected && published && commit.changes.some(change => change.type === 'delete' && change.key.startsWith(prefix))) {
+      rejected = true;
+      return 'storage';
+    }
+    if (commit.changes.some(change => change.type === 'put' && change.key === head)) published = true;
+  };
+  const host = mapHost(records, directory, { before } as Parameters<typeof mapHost>[2]);
+  t.onTestFinished(async () => { await host.close(); await rm(directory, { recursive: true, force: true }); });
+  let askedToSave = false;
+  const result = await host.page({
+    async query({ input }: { input: { map: { revision: number; unkept?: Page['unkept'] } } }) {
+      if (!askedToSave) {
+        askedToSave = true;
+        await writeJson(directory, changesFile(next.stamp), { id, revision: input.map.revision, ...change });
+        return { state: 'map', need: 'save', id, stamp: next.stamp };
+      }
+      return { unkept: input.map.unkept };
+    },
+  }, {});
+
+  assert.equal(rejected, true, 'storage rejected a delete after the new head was published');
+  assert.equal(result.unkept, undefined);
+  const kept = only(records).head;
+  assert.deepEqual(kept, next.head);
+  openMap(kept, stamp => records.rows.get(prefix + stamp));
+  assert.equal(records.rows.has(mark), false);
+  assert.deepEqual([...records.rows.keys()].filter(key => key.startsWith(prefix)).sort(),
+    partsOf(kept).map(stamp => prefix + stamp).sort());
 });
 
 test('full storage opens the world, says so and keeps the saved map', async t => {

@@ -35,7 +35,7 @@ export const addressWorktrees = Effect.fn('TraceDecay.addressWorktrees')(functio
       if (!checkoutId || !checkout) continue;
       const own = checkout.repository === repository;
       related.set(row.repositoryId, own);
-      if (own) addresses.set(row.id, checkoutId);
+      if (own && addresses.size < maxAddresses) addresses.set(row.id, checkoutId);
     }
   });
   yield* Effect.all(Array.from({ length: concurrentReads }, () => reader), { concurrency: concurrentReads, discard: true })
