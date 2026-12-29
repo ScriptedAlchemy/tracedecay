@@ -45,8 +45,9 @@ const target = (path, text) => ({ text, file: /^\.\.?(?:\/|$)/.test(text) ?
 const specifiers = (path, source) => Array.from(source.matchAll(specifier), ([, keyword, , text]) =>
   ({ forwards: keyword.startsWith('export'), ...target(path, text) }));
 const namespace = /\bimport\s*\*\s*as\s+([\w$]+)\s+from\s*(['"])([^'"\n]+)\2/g;
-const exportList = /\bexport\s*(?:type\s*)?\{([^}]*)\}(?:\s*from\s*(['"])([^'"\n]+)\2)?/g;
-const importList = /\bimport\s*(?:type\s+)?(?:([\w$]+)\s*,?\s*)?(?:\{([^}]*)\})?\s*\bfrom\s*(['"])([^'"\n]+)\3/g;
+// No list holds a brace, so one that a comment or text leaves open cannot take in the next.
+const exportList = /\bexport\s*(?:type\s*)?\{([^{}]*)\}(?:\s*from\s*(['"])([^'"\n]+)\2)?/g;
+const importList = /\bimport\s*(?:type\s+)?(?:([\w$]+)\s*,?\s*)?(?:\{([^{}]*)\})?\s*\bfrom\s*(['"])([^'"\n]+)\3/g;
 const bindings = list => list.split(',').flatMap(item => {
   const match = /^\s*(?:type\s+)?([\w$]+)(?:\s+as\s+([\w$]+))?\s*$/.exec(item);
   return match ? [[match[1], match[2] ?? match[1]]] : [];
@@ -72,19 +73,25 @@ function exportedBindings(path, source) {
   return { local, forwards };
 }
 
+/** The paths that import a file: its own without the ending, and the folder of an index file. */
+const modulesOf = path => {
+  const file = path.replace(scriptFamily, '').replace(/\.d$/, '');
+  return posix.basename(file) === 'index' ? [file, posix.dirname(file)] : [file];
+};
+
 /** Whether an import can lead to one of a growing set of files. */
 function destinations(packageOf) {
   const files = new Set(), names = new Set(), packages = new Set(), folders = new Set();
   return {
     add(path) {
-      const file = path.replace(scriptFamily, '').replace(/\.d$/, '');
-      for (const target of posix.basename(file) === 'index' ? [file, posix.dirname(file)] : [file]) {
+      const modules = modulesOf(path);
+      for (const target of modules) {
         files.add(target);
         names.add(posix.basename(target));
       }
       const name = packageOf(path);
       if (name) packages.add(name);
-      if (posix.basename(file) === 'index') folders.add(posix.dirname(file));
+      if (modules.length > 1) folders.add(modules[1]);
     },
     /** Whether `.` or `..` can lead here, which names nothing. */
     beside: path => folders.size > 0 && foldersAbove(path).take(4).some(dir => folders.has(dir.slice(0, -1) || '.')),
@@ -129,8 +136,8 @@ const scriptUses = Effect.fn('TraceDecay.scriptUses')(function* (wanted, { liste
     for (const [name, other] of names) if (named.has(name)) {
       named.add(other);
       if (!askedNames.has(other)) others.add(other);
-      // A default import can bind any local name, so also look for its module name.
-      if (other === 'default') others.add(posix.basename(path).replace(scriptFamily, ''));
+      // A default import can bind any local name, so also look for its module name. An index file goes by its folder's.
+      if (other === 'default') for (const module of modulesOf(path)) others.add(posix.basename(module));
     }
   };
   for (const path of homes) {
