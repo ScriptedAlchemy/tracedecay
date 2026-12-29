@@ -527,15 +527,15 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
       files.push({ path, source: document.text, size: document.size, sha: document.digest, editor: true });
     }
   }
+  // The index can still name files of a folder that became another checkout.
+  if (own) files = yield* own(files);
+  if (own && !compare && [path, other].some(name => name && !files.some(file => file.path === name))) return null;
   // A file was left out after all, so this search gets an outline, which needs every text.
   if (terms?.search && files.length < paths.size) {
     const reads = yield* readSources(root, files.filter(file => file.source === undefined));
     files = files.map(file => file.source === undefined ? reads.get(file.path)?.success : file);
     if (files.some(file => !file)) return null;
   }
-  // The index can still name files of a folder that became another checkout.
-  if (own) files = yield* own(files);
-  if (own && !compare && [path, other].some(name => name && !files.some(file => file.path === name))) return null;
   return { files, head, fingerprint: fingerprint(root, head, files), declarations, limited, note, searched,
     waiting,
     omitted: paths.size - files.length, listed: listed.size, candidates: candidates.length, failed,
