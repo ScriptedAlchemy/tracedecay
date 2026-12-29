@@ -122,8 +122,10 @@ which nearby files matter. It asks the word index, and goes on step by step:
 
 1. Read the file of the declaration.
 2. Ask the engine which declarations the walk has reached so far.
-3. Look up the files that hold their names, or the other names they are exported
-   under. A JavaScript file also has to hold the name of a module that leads
+3. Look up the files that hold their names. Follow JavaScript re-exports and
+   Python import aliases through successive names, including JavaScript default
+   exports, until no new name or forwarding module is found. A JavaScript file
+   also has to hold the name of a module that leads
    there, or it is not even read. Keep a file only if one of its imports, a barrel, a package name, its
    crate or its module can lead to the declaration. The engine still has to
    resolve every use before it becomes an edge.

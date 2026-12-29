@@ -45,7 +45,32 @@ const target = (path, text) => ({ text, file: /^\.\.?(?:\/|$)/.test(text) ?
 const specifiers = (path, source) => Array.from(source.matchAll(specifier), ([, keyword, , text]) =>
   ({ forwards: keyword.startsWith('export'), ...target(path, text) }));
 const namespace = /\bimport\s*\*\s*as\s+([\w$]+)\s+from\s*(['"])([^'"\n]+)\2/g;
-const listExports = source => Array.from(source.matchAll(/\bexport\s*\{([^}]*)\}(?!\s*from)/g), ([, list]) => list);
+const exportList = /\bexport\s*(?:type\s*)?\{([^}]*)\}(?:\s*from\s*(['"])([^'"\n]+)\2)?/g;
+const importList = /\bimport\s*(?:type\s+)?(?:([\w$]+)\s*,?\s*)?(?:\{([^}]*)\})?\s*\bfrom\s*(['"])([^'"\n]+)\3/g;
+const bindings = list => list.split(',').flatMap(item => {
+  const match = /^\s*(?:type\s+)?([\w$]+)(?:\s+as\s+([\w$]+))?\s*$/.exec(item);
+  return match ? [[match[1], match[2] ?? match[1]]] : [];
+});
+
+function exportedBindings(path, source) {
+  const local = [], forwards = [];
+  for (const [, list, , text] of source.matchAll(exportList)) {
+    const names = bindings(list);
+    if (text) forwards.push({ ...target(path, text), names });
+    else local.push(...names);
+  }
+  const [, main] = /\bexport\s+default\s+(?:async\s+)?(?:function\*?\s+|class\s+)?([\w$]+)/.exec(source) ?? [];
+  if (main) local.push([main, 'default']);
+  if (local.length) {
+    for (const [, main, list, , text] of source.matchAll(importList)) {
+      const imported = bindings(list ?? '');
+      if (main) imported.push(['default', main]);
+      const names = imported.flatMap(([name, binding]) => local.filter(([own]) => own === binding).map(([, other]) => [name, other]));
+      if (names.length) forwards.push({ ...target(path, text), names });
+    }
+  }
+  return { local, forwards };
+}
 
 /** Whether an import can lead to one of a growing set of files. */
 function destinations(packageOf) {
@@ -98,41 +123,46 @@ const scriptUses = Effect.fn('TraceDecay.scriptUses')(function* (wanted, { liste
   if (!outside.length) return { files: [], support: [] };
   const named = new Set(outside.map(row => row.name)), homes = new Set(outside.map(row => row.path));
   const mentions = yield* search([...named]), whole = new Set(), near = new Set();
-  const listsOne = new RegExp(`(?<![\\w$])(?:${[...named].map(RegExp.escape).join('|')})(?![\\w$])`);
-  const to = destinations(packageOf), imports = new Map(), barrels = new Set(), asked = new Set(), others = new Set();
-  // An export under another name is used by that name. A default export can be
-  // used by any, so look for the name of its file.
-  const renames = (path, source) => {
-    const file = posix.basename(path).replace(scriptFamily, '');
-    for (const [, list] of source.matchAll(/\bexport\s*(?:type\s*)?\{([^}]*)\}/g))
-      for (const [, name, other] of list.matchAll(/([\w$]+)\s+as\s+([\w$]+)/g)) if (named.has(name)) others.add(other === 'default' ? file : other);
-    const [, main] = /\bexport\s+default\s+(?:async\s+)?(?:function\*?\s+|class\s+)?([\w$]+)/.exec(source) ?? [];
-    if (homes.has(path) && named.has(main)) others.add(file);
+  const to = destinations(packageOf), imports = new Map(), barrels = new Set(), asked = new Set();
+  const others = new Set(), askedNames = new Set(named);
+  const addNames = (path, names) => {
+    for (const [name, other] of names) if (named.has(name)) {
+      named.add(other);
+      if (!askedNames.has(other)) others.add(other);
+      // A default import can bind any local name, so also look for its module name.
+      if (other === 'default') others.add(posix.basename(path).replace(scriptFamily, ''));
+    }
   };
   for (const path of homes) {
     to.add(path);
-    renames(path, (yield* read(path)) ?? '');
+    addNames(path, exportedBindings(path, (yield* read(path)) ?? '').local);
   }
   const follow = Effect.fnUntraced(function* (paths) {
     const candidates = [...new Set(paths)].filter(path => !imports.has(path) && !homes.has(path) && keep(path));
     yield* prepare(candidates);
     for (const path of candidates) {
       const source = (yield* read(path)) ?? '', rows = specifiers(path, source);
-      // `import { name } from` and a later `export { name }` forward it too.
-      if (listExports(source).some(list => listsOne.test(list))) for (const row of rows) row.forwards = true;
       // `import * as rows from` with `export { rows }`, or `export const all = { rows }`, forwards a module without
       // naming what is in it.
       for (const [, name, , text] of source.matchAll(namespace))
         if (new RegExp(`\\bexport\\b[^;]{0,200}?(?<![\\w$.])${RegExp.escape(name)}(?![\\w$]|\\s*\\.)`).test(source)) rows.push({ forwards: true, ...target(path, text) });
-      imports.set(path, rows);
-      renames(path, source);
+      imports.set(path, { rows, ...exportedBindings(path, source) });
     }
-    for (let known = -1; known !== barrels.size;) {
-      known = barrels.size;
-      for (const [path, rows] of imports) {
-        if (barrels.has(path) || !rows.some(row => row.forwards && to.leads(row))) continue;
-        barrels.add(path);
-        to.add(path);
+    // A newly reached module or name can make an export in an earlier file relevant.
+    const reached = () => barrels.size + named.size;
+    for (let known = -1; known !== reached();) {
+      known = reached();
+      for (const [path, { rows, local, forwards }] of imports) {
+        let forwardsName = false;
+        for (const row of forwards) if (to.leads(row) && row.names.some(([name]) => named.has(name))) {
+          addNames(path, row.names);
+          forwardsName = true;
+        }
+        const exportsLocal = local.some(([name]) => named.has(name));
+        if (!barrels.has(path) && (forwardsName || rows.some(row => (row.forwards || exportsLocal) && to.leads(row)))) {
+          barrels.add(path);
+          to.add(path);
+        }
       }
     }
   });
@@ -147,15 +177,19 @@ const scriptUses = Effect.fn('TraceDecay.scriptUses')(function* (wanted, { liste
     const tails = to.tails().filter(tail => !asked.has(tail.join()));
     for (const tail of tails) asked.add(tail.join());
     const words = tails.map(([, word]) => word).filter(Boolean), modules = tails.map(([name]) => wholeModule + name);
-    const held = yield* holding([...others, ...words, ...modules]);
-    for (const name of others) for (const path of held.get(name)) mentions.add(path);
+    const newNames = [...others].filter(name => !askedNames.has(name));
+    const held = yield* holding([...newNames, ...words, ...modules]);
+    for (const name of newNames) {
+      askedNames.add(name);
+      for (const path of held.get(name)) mentions.add(path);
+    }
     for (const word of words) for (const path of held.get(word)) near.add(path);
     // The index marks a file that can forward a whole module by the names of its modules.
     for (const name of modules) for (const path of held.get(name)) whole.add(path);
     yield* follow([...mentions, ...stars, ...whole].filter(path => near.has(path) || to.beside(path)));
   }
   const files = [], direct = [];
-  for (const [path, rows] of imports) {
+  for (const [path, { rows }] of imports) {
     if (!mentions.has(path)) continue;
     const lead = Math.max(0, ...rows.map(to.leads));
     if (lead) files.push(path);
@@ -234,18 +268,29 @@ function lookup(words, test) {
   return { holding, search: names => Effect.map(holding(names), rows => new Set(rows.values().flatMap(found => found))) };
 }
 
-// `pub use a::name as other;` and `from a import name as other`. A walk that finds more files than this is cut anyway.
+// `pub use a::name as other;` and `from a import name as other`.
 const renames = { rust: name => new RegExp(`\\buse\\b[^;]*\\b${name}\\s+as\\s+(\\w+)`, 'g'), '.py': name => new RegExp(`\\bimport\\s*(?:\\([^)]*|[^\\n(]*)\\b${name}\\s+as\\s+(\\w+)`, 'g') };
 /** The same declarations under the names that Rust and Python files give them. */
 const renamed = Effect.fn('TraceDecay.renamedUses')(function* (wanted, { words, read, prepare, keep }) {
-  const found = [];
+  const found = [], seen = new Set(wanted.map(({ path, name }) => `${path}\0${name}`));
   for (const row of wanted) {
-    const family = familyOf(row.path), pattern = renames[family.name]?.(RegExp.escape(row.name));
-    const holders = pattern ? [...yield* lookup(words, family.test).search([row.name])].filter(keep) : [];
-    if (holders.length > 400) continue;
-    yield* prepare(holders);
-    for (const path of holders) for (const [, name] of ((yield* read(path)) ?? '').matchAll(pattern))
-      if (name !== '_' && !found.some(other => other.name === name && other.path === row.path)) found.push({ ...row, name });
+    const family = familyOf(row.path), pattern = renames[family.name];
+    if (!pattern) continue;
+    const { search } = lookup(words, family.test), pending = [row.name], sources = new Map();
+    for (const name of pending) {
+      const holders = [...yield* search([name])].filter(keep), unread = holders.filter(path => !sources.has(path));
+      if (sources.size + unread.length > 400) continue;
+      yield* prepare(unread);
+      for (const path of unread) sources.set(path, (yield* read(path)) ?? '');
+      const alias = pattern(RegExp.escape(name));
+      for (const path of holders) for (const [, other] of sources.get(path).matchAll(alias)) {
+        const key = `${row.path}\0${other}`;
+        if (other === '_' || seen.has(key)) continue;
+        seen.add(key);
+        found.push({ ...row, name: other });
+        if (family.name === '.py') pending.push(other);
+      }
+    }
   }
   return found;
 });
