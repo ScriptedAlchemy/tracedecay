@@ -13,18 +13,13 @@ priv fn word_capacity(used: u64, count: u64) -> bool {
     used <= WORD_LIMIT && count <= WORD_LIMIT - used
 }
 
-@export("td_store_words")
-pub fn store_words(used: u64, words: [u32], mut output: [u64]) -> u32 {
+priv fn store_words(used: u64, words: [u32], mut output: [u64]) -> u32 needs { std.Unsafe, WordMemory } {
     if output.len() != 1 || output[0] != 0 { return 0 }
     if !word_capacity(used, words.len()) { return 2 }
-    provide { std.Unsafe } {
-        provide { WordMemory } {
-            let .Some(row) = WordMemory.allocate(std.num.max(1u64, words.len()), 4) else { return 3 }
-            for i in 0..words.len() { row.add(i).write(words[i]) }
-            output[0] = row.raw()
-            1
-        }
-    }
+    let .Some(row) = WordMemory.allocate(std.num.max(1u64, words.len()), 4) else { return 3 }
+    for i in 0..words.len() { row.add(i).write(words[i]) }
+    output[0] = row.raw()
+    1
 }
 
 @export("td_drop_words")

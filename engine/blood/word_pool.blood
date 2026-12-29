@@ -1,0 +1,71 @@
+namespace engine
+
+@derive(Copy)
+priv struct PoolRow {
+    hash: u64
+    address: u64
+    count: u64
+    pin: u64
+    next: u64
+}
+
+priv struct WordPool {
+    heads: Map<u64, u64>
+    rows: Vec<PoolRow>
+    used: u64
+}
+
+priv fn empty_pool() -> WordPool {
+    WordPool { heads: Map.new(), rows: Vec.new(), used: 0 }
+}
+
+priv fn insert_pool(mut pool: WordPool, row: PoolRow) {
+    let stored = PoolRow {
+        hash: row.hash
+        address: row.address
+        count: row.count
+        pin: row.pin
+        next: pool.heads.lookup(row.hash) ?? 0
+    }
+    pool.rows.push(stored)
+    pool.heads.insert(stored.hash, pool.rows.len())
+    pool.used += stored.count
+}
+
+priv fn find_pool(pool: WordPool, hash: u64, words: [u32]) -> u64 needs { std.Unsafe } {
+    lookup_pool(pool, hash, words, { address, input =>
+        let source = std.ffi.Ptr.from_raw<u32>(address)
+        for i in 0..input.len() {
+            if source.read_at(i) != input[i] { break false }
+        } else { true }
+    })
+}
+
+priv fn lookup_pool(pool: WordPool, hash: u64, words: [u32], equal: (u64, [u32]) -> bool) -> u64 {
+    let next = pool.heads.lookup(hash) ?? 0
+    while next != 0 {
+        if next > pool.rows.len() { return 0 }
+        let row = pool.rows[next - 1]
+        if row.count == words.len() {
+            if equal(row.address, words) { return row.pin }
+        }
+        next = row.next
+    }
+    0
+}
+
+priv fn trim_pool(mut pool: WordPool, live: u64 -> bool, release: u64 -> ()) {
+    let rebuilt = empty_pool()
+    for row in pool.rows {
+        if live(row.pin) {
+            insert_pool(mut rebuilt, row)
+        } else {
+            release(row.pin)
+        }
+    }
+    pool = move rebuilt
+}
+
+priv fn pool_bytes(pool: WordPool) -> u64 {
+    pool.used * 4 + pool.rows.len() * (48 + std.mem.size_of<PoolRow>()) + pool.heads.len() * 24
+}

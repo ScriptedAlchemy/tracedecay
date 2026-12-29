@@ -1,0 +1,81 @@
+namespace engine
+
+// The three bits select which of three colliding rows remain live.
+@derive(Copy)
+priv struct WordPools {}
+
+impl verify.Model<u64, u64> for WordPools {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        for bit in 0..3 {
+            if !word_pool_present(state, bit) { out.push(1u64 << bit) }
+        }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state | action) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        let correct = correct_word_pool(state)
+        if !correct {
+            broken.push(verify.FailureId.invariant("word pool",
+                .Custom("collision lookup, retention or release diverged")))
+        }
+    }
+}
+
+priv fn word_pool_present(state: u64, bit: u64) -> bool {
+    (state & (1u64 << bit)) != 0
+}
+
+priv fn model_lookup(pool: WordPool, hash: u64, words: [u32]) -> u64 {
+    lookup_pool(pool, hash, words, { address, input => input.len() == 1 && input[0].to_u64() == address })
+}
+
+priv fn correct_word_pool(state: u64) -> bool {
+    let correct = true
+    let pool = empty_pool()
+    insert_pool(mut pool, PoolRow { hash: 1, address: 10, count: 1, pin: 1, next: 0 })
+    insert_pool(mut pool, PoolRow { hash: 1, address: 20, count: 1, pin: 2, next: 0 })
+    insert_pool(mut pool, PoolRow { hash: 1, address: 30, count: 1, pin: 3, next: 0 })
+
+    if model_lookup(pool, 1, [10u32]) != 1 || model_lookup(pool, 1, [20u32]) != 2
+        || model_lookup(pool, 1, [30u32]) != 3 || model_lookup(pool, 1, [99u32]) != 0
+        || model_lookup(pool, 2, [10u32]) != 0 || pool.used != 3 {
+        correct = false
+    }
+
+    let released = Vec.new<u64>()
+    trim_pool(mut pool,
+        { pin => pin >= 1 && pin <= 3 && word_pool_present(state, pin - 1) },
+        { pin => released.push(pin) })
+
+    let live_count = 0u64
+    for id in 0..3 {
+        if word_pool_present(state, id) { live_count += 1 }
+    }
+    if pool.used != live_count || pool.rows.len() != live_count
+        || (pool.heads.lookup(1) ?? 0) != live_count
+        || released.len() != 3 - live_count {
+        correct = false
+    }
+
+    let values = [10u32, 20u32, 30u32]
+    for id in 0..3 {
+        let pin = id + 1
+        let live = word_pool_present(state, id)
+        let found = model_lookup(pool, 1, [values[id]])
+        if found != (if live { pin } else { 0 }) { correct = false }
+
+        let released_once = 0u64
+        for i in 0..released.len() {
+            if released[i] == pin { released_once += 1 }
+        }
+        if released_once != (if live { 0 } else { 1 }) { correct = false }
+    }
+    if model_lookup(pool, 1, [99u32]) != 0 { correct = false }
+    correct
+}
+
+test "trimming colliding word rows preserves live chains and releases each removed pin once" {
+    let space = verify.spec<WordPools, u64, u64>(WordPools {}).explore(.{})
+    assert space.is_exhausted()
+    assert space.states_len() == 8
+}

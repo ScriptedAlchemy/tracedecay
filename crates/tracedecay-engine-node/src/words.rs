@@ -7,7 +7,7 @@
 //! and how well the best name in each file fits a search. It cannot tell a
 //! declaration from a use, so its answers only choose files.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -27,7 +27,7 @@ mod rows;
 mod vocabulary;
 use crate::{blood, cancelled, native_error};
 use checkouts::Checkouts;
-use rows::{FileWords, Mark};
+use rows::{FileWords, Mark, Pool};
 use vocabulary::Vocabulary;
 
 /// Larger files are not parsed either.
@@ -50,11 +50,6 @@ static GENERATED: LazyLock<std::result::Result<RegexSet, regex::Error>> = LazyLo
 
 /// The number of every word that found no room.
 const NO_ROOM: u32 = u32::MAX >> 3;
-
-/// A hash table fills at most seven eighths of its slots.
-fn table_bytes<Row>(capacity: usize) -> usize {
-    capacity * 8 / 7 * (size_of::<Row>() + 1)
-}
 
 /// What a file's metadata says about its contents.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -115,8 +110,7 @@ struct Words {
     keys: RandomState,
     vocabulary: Arc<Mutex<Vocabulary>>,
     checkouts: Checkouts,
-    contents: HashSet<FileWords>,
-    entries: usize,
+    contents: Pool,
 }
 
 /// What one thread read, numbered by its own list of words.
@@ -528,7 +522,10 @@ impl Words {
         let changed = batches.iter().map(|batch| batch.files.len()).sum::<usize>();
         let from_git = batches.iter().map(|batch| batch.from_git).sum::<usize>();
         for (key, row, words) in self.number(batches)? {
-            let shared = words.map(|words| self.share(&words)).transpose()?.flatten();
+            let shared = words
+                .map(|words| self.contents.share(self.keys.hash_one(&words), &words))
+                .transpose()?
+                .flatten();
             self.checkouts.put(key, row, shared)?;
         }
         let keys = paths
@@ -630,35 +627,9 @@ impl Words {
         Ok(rows)
     }
 
-    /// The one stored list equal to `words`, or nothing when the index is full.
-    fn share(&mut self, words: &[u32]) -> Result<Option<FileWords>> {
-        if let Some(known) = self.contents.get(words) {
-            return Ok(Some(known.clone()));
-        }
-        let stored = match FileWords::store(self.entries, words)? {
-            Some(row) => row,
-            None => {
-                self.contents.retain(FileWords::in_use);
-                self.entries = self.contents.iter().map(FileWords::len).sum();
-                let Some(row) = FileWords::store(self.entries, words)? else {
-                    return Ok(None);
-                };
-                row
-            }
-        };
-        self.entries += stored.len();
-        self.contents.insert(stored.clone());
-        Ok(Some(stored))
-    }
-
     /// About how much memory the index holds.
     fn bytes(&self, rows: usize) -> usize {
-        // Arc counters and descriptor plus one allocator word for each block.
-        self.entries * size_of::<u32>()
-            + self.contents.len() * 48
-            + table_bytes::<FileWords>(self.contents.capacity())
-            + rows
-            + self.vocabulary.lock().map_or(0, |words| words.bytes())
+        self.contents.bytes() + rows + self.vocabulary.lock().map_or(0, |words| words.bytes())
     }
 }
 

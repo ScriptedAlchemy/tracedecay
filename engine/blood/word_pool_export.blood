@@ -1,0 +1,69 @@
+namespace engine
+
+extern service PoolPins {
+    @indirect priv fn create(callback: u64, address: u64, count: u64) -> u64;
+    @indirect priv fn live(callback: u64, pin: u64) -> bool;
+}
+
+@export("td_pool_open")
+pub fn pool_open() -> u64 {
+    match std.hot.try_box_new_shared<WordPool>(empty_pool()) {
+        .Ok(handle) => handle,
+        .Err(_) => 0,
+    }
+}
+
+@export("td_pool_drop")
+pub fn pool_drop(handle: u64, release: u64) {
+    let .Some(pool) = std.hot.try_box_take<WordPool>(handle) else { return }
+    provide { std.Unsafe } {
+        provide { WordPins } {
+            for row in pool.rows { WordPins.release(release, row.pin) }
+        }
+    }
+}
+
+@export("td_pool_share")
+pub fn pool_share(handle: u64, hash: u64, words: [u32], create: u64, live: u64, release: u64,
+                  mut output: [u64]) -> u32 {
+    if output.len() != 2 || handle == 0 || create == 0 || live == 0 || release == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { WordPins, PoolPins, WordMemory } {
+            std.hot.try_with_box_mut<WordPool, u32>(handle, {
+                mut pool => {
+                    let known = find_pool(pool, hash, words)
+                    if known != 0 {
+                        output[0] = known
+                        output[1] = pool_bytes(pool)
+                        return 1
+                    }
+                    if !word_capacity(pool.used, words.len()) {
+                        trim_pool(mut pool,
+                            { pin => PoolPins.live(live, pin) },
+                            { pin => WordPins.release(release, pin) })
+                    }
+                    let slot = [0u64; 1]
+                    let status = store_words(pool.used, words, mut slot)
+                    if status != 1 {
+                        if status == 2 {
+                            output[0] = 0
+                            output[1] = pool_bytes(pool)
+                        }
+                        return status
+                    }
+                    let pin = PoolPins.create(create, slot[0], words.len())
+                    insert_pool(mut pool, PoolRow {
+                        hash: hash,
+                        address: slot[0],
+                        count: words.len(),
+                        pin: pin,
+                        next: 0,
+                    })
+                    output[0] = pin
+                    output[1] = pool_bytes(pool)
+                    1
+                }
+            }) ?? 0
+        }
+    }
+}
