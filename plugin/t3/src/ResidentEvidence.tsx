@@ -1,5 +1,5 @@
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Actor } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import {
   attribute, editedPaths, expandRun, maxResidentPaths, readResidentLineage, residentSources,
@@ -93,7 +93,7 @@ function PathRow({ client, scope, actor, path, sources, stale }: {
 }) {
   const [trace, setTrace] = useState<Trace>();
   const active = useRef<AbortController | null>(null);
-  useEffect(() => () => active.current?.abort(), []);
+  useLayoutEffect(() => () => active.current?.abort(), []);
   useEffect(() => {
     if (!stale) return;
     active.current?.abort();
@@ -154,7 +154,8 @@ function Body({ scope, actor, stale }: Props) {
     {stale && <p role="status">Squad evidence is stale. Tracing is paused and earlier results are hidden.</p>}
     {paths.length === 0 && <p>No completed file edits are available to trace.</p>}
     {shown.length > 0 && <ul aria-label={`Files edited by ${actor.name}`}>
-      {shown.map(path => <PathRow key={[...path.observationIds].sort().join() + path.path} client={client}
+      {/* The same observed edit can lose a source when the resident's parent changes. */}
+      {shown.map(path => <PathRow key={JSON.stringify([sources, path.path, [...path.observationIds].sort()])} client={client}
         scope={scope} actor={actor} path={path} sources={sources} stale={stale} />)}
     </ul>}
     {paths.length > shown.length && <p className="td-resident-note">{paths.length - shown.length} more files are not listed.</p>}

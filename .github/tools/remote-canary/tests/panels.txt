@@ -1,6 +1,7 @@
 dashboard/scripts/bramblewick-blender/catalog.test.mjs
 plugin/t3/test/panels/panelCuration.test.ts
 plugin/t3/test/panels/panelFacts.test.ts
+plugin/t3/test/panels/panelLateReplies.test.ts
 plugin/t3/test/panels/panelLoading.test.ts
 plugin/t3/test/panels/panelModelReview.test.ts
 plugin/t3/test/panels/panelReplyOrder.test.ts

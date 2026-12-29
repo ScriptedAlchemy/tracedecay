@@ -2,7 +2,7 @@ import type { LinkedWork } from '../../../dashboard/src/workspaces/agents/squad/
 import { activitySummary } from '../../../dashboard/src/workspaces/agents/squad/village/work.ts';
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { WorkspacePanelProps } from '@t3tools/plugin-api/ui';
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import { maxDecisionPathLength } from './core/path.ts';
 import { openImpactSource } from './impactSource.ts';
 import { Review } from './curation/Review.tsx';
@@ -14,6 +14,8 @@ import './ImpactPanel.css';
 type Report = typeof readImpact.output.Type;
 type Pending = { id: string; input: typeof remember.input.Type };
 type Ready = Extract<Report['analysis'], { state: 'ready' }>;
+type InspectionOwner = 'review' | 'retraction';
+type Inspection = { report: Report; token: object; owner?: InspectionOwner };
 
 const status = {
   'invalid-path': 'Use a path relative to the repository root.',
@@ -84,26 +86,52 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
   const client = useFeatureClient();
   const [path, setPath] = useState('');
   const [symbol, setSymbol] = useState('');
-  const [report, setReport] = useState<Report>();
+  const [inspection, setInspection] = useState<Inspection>();
   const [note, setNote] = useState('');
   const [pending, setPending] = useState<Pending>();
-  const [feedbackLocked, setFeedbackLocked] = useState(false);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState<'read' | 'save'>();
   const active = useRef<AbortController | null>(null);
-  useEffect(() => () => active.current?.abort(), []);
+  const currentInspection = useRef<Inspection>(undefined);
+  const latestJump = useRef(0);
+  useLayoutEffect(() => () => {
+    currentInspection.current = undefined;
+    latestJump.current++;
+    active.current?.abort();
+  }, []);
+  const report = inspection?.report;
+  const locked = inspection?.owner !== undefined;
   const analysis = report?.analysis;
   const canSave = client.commandAvailability(identity, decisionDomain.localId, remember, scope).available;
 
   const [changed, setChanged] = useState<{ analysis: Ready; path: string }>();
   const stale = changed?.analysis === analysis ? changed : undefined;
-  const latestJump = useRef(0);
-  function lockInspection(locked: boolean) {
-    if (locked) latestJump.current++;
-    setFeedbackLocked(locked);
+  function publishInspection(next: Inspection | undefined) {
+    currentInspection.current = next;
+    setInspection(next);
+  }
+  function clearInspection() {
+    latestJump.current++;
+    setChanged(undefined);
+    publishInspection(undefined);
+  }
+  function invalidateInspection(notice: string) {
+    // A command may finish after its inspection was replaced.
+    if (!inspection || currentInspection.current?.token !== inspection.token) return;
+    clearInspection();
+    setMessage(notice);
+  }
+  function lockInspection(owner: InspectionOwner, take: boolean) {
+    const current = currentInspection.current;
+    if (!current || current.token !== inspection?.token || (take ? current.owner !== undefined : current.owner !== owner))
+      return false;
+    if (take) latestJump.current++;
+    publishInspection({ report: current.report, token: current.token, ...(take && { owner }) });
+    return true;
   }
   async function open(path: string, line?: number, sha256?: string, current = false) {
-    if (analysis?.state !== 'ready' || feedbackLocked || (stale && !current)) return;
+    const held = currentInspection.current;
+    if (analysis?.state !== 'ready' || !held || held.token !== inspection?.token || held.owner || (stale && !current)) return;
     const jump = ++latestJump.current;
     setMessage('');
     const result = await openImpactSource(actions, scope, analysis, { path, ...(line !== undefined && { line }),
@@ -125,7 +153,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     container.current.open = true;
     container.current.querySelector('summary')?.focus();
     container.current.scrollIntoView({ block: 'start' });
-    if (pending || feedbackLocked || (active.current && busy !== 'read')) return;
+    if (pending || currentInspection.current?.owner || (active.current && busy !== 'read')) return;
     if (note.trim()) {
       setMessage('Finish the current decision or clear the draft before switching files.');
       return;
@@ -146,19 +174,17 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
   }
 
   async function inspect(file = path, query = symbol) {
-    if (!container.current?.open || active.current || pending || feedbackLocked) return;
+    if (!container.current?.open || active.current || pending || currentInspection.current?.owner) return;
     const controller = new AbortController();
     active.current = controller;
-    latestJump.current++;
-    setChanged(undefined);
     setBusy('read');
-    setReport(undefined);
+    clearInspection();
     setMessage('Inspecting the current worktree…');
     try {
       const response = await readReport(file, query, controller.signal);
       if (controller.signal.aborted) return;
       if (response.ok) {
-        setReport(response.value);
+        publishInspection({ report: response.value, token: {} });
         setMessage('');
       } else setMessage(response.code === 'invalid-input' ? status['invalid-path'] : 'Unable to read this worktree. Try again.');
     } catch {
@@ -172,7 +198,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
   }
 
   async function save() {
-    if (!container.current?.open || active.current || feedbackLocked ||
+    if (!container.current?.open || active.current || currentInspection.current?.owner ||
       !report || analysis?.state !== 'ready' || (!pending && (!canSave || stale))) return;
     const request = pending ?? {
       id: crypto.randomUUID(),
@@ -196,7 +222,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
         acknowledged = true;
         setPending(undefined);
         setNote('');
-        setReport(undefined);
+        clearInspection();
         if (!container.current?.open) {
           setMessage(refreshNeeded);
           return;
@@ -209,13 +235,13 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
           setMessage(refreshNeeded);
           return;
         }
-        setReport(refreshed.value);
+        publishInspection({ report: refreshed.value, token: {} });
         setMessage(refreshed.value.decisions.some(item => item.revision === result.value.decisionRevision)
           ? saved : saved + ' This decision is unavailable in the current history.');
       } else if (result.uncertain || (pending && result.code === 'unavailable')) setMessage(uncertain);
       else {
         setPending(undefined);
-        setReport(undefined);
+        clearInspection();
         setMessage('Decision was not saved. Inspect the latest snapshot before retrying.');
       }
     } catch {
@@ -230,13 +256,13 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
   return <details ref={container} className="td-impact">
     <summary>Code impact and decisions</summary>
     <form onSubmit={event => { event.preventDefault(); void inspect(); }}>
-      <fieldset disabled={!!busy || !!pending || feedbackLocked}>
+      <fieldset disabled={!!busy || !!pending || locked}>
         <label>Repository path<input required maxLength={maxDecisionPathLength} value={path} placeholder="src/lib.rs"
-          onChange={event => { setPath(event.target.value); setReport(undefined); setNote(''); setMessage(''); }} /></label>
+          onChange={event => { setPath(event.target.value); clearInspection(); setNote(''); setMessage(''); }} /></label>
         <label>Symbol (optional)<input maxLength={256} value={symbol}
-          onChange={event => { setSymbol(event.target.value); setReport(undefined); setMessage(''); }} /></label>
+          onChange={event => { setSymbol(event.target.value); clearInspection(); setMessage(''); }} /></label>
         {prs.length > 0 && <label>Compare checks
-          <select value={pr ? link : ''} onChange={e => { setLink(e.target.value); setReport(undefined); setMessage(''); }}>
+          <select value={pr ? link : ''} onChange={e => { setLink(e.target.value); clearInspection(); setMessage(''); }}>
             <option value="">No comparison</option>
             {prs.map(item => <option key={item.id} value={item.id}>{item.scope} {item.key}</option>)}
           </select></label>}
@@ -281,16 +307,16 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
       <strong>Project decisions</strong>
       {!stale && <>
         <Review report={report} scope={scope} container={container} disabled={!!busy || !!pending}
-          openFile={open} lockInspection={lockInspection}
-          invalidateInspection={notice => { setReport(undefined); setMessage(notice); }} />
-        <Retraction report={report} scope={scope} disabled={!!busy || !!pending || feedbackLocked}
-          lock={lockInspection} invalidate={notice => { setReport(undefined); setMessage(notice); }} />
+          retracting={inspection?.owner === 'retraction'} openFile={open}
+          lockInspection={take => lockInspection('review', take)} invalidateInspection={invalidateInspection} />
+        <Retraction report={report} scope={scope} disabled={!!busy || !!pending || locked}
+          lock={take => lockInspection('retraction', take)} invalidate={invalidateInspection} />
         {analysis?.state === 'ready' && !pending && !canSave && <p>Saving decisions is unavailable in this conversation.</p>}
       </>}
       {analysis?.state === 'ready' && (pending || canSave) && <form onSubmit={event => { event.preventDefault(); void save(); }}>
-        <label>Decision for this file<textarea value={note} maxLength={768} required disabled={!!busy || !!pending || feedbackLocked}
+        <label>Decision for this file<textarea value={note} maxLength={768} required disabled={!!busy || !!pending || locked}
           onChange={event => setNote(event.target.value)} /></label>
-        <button disabled={!!busy || feedbackLocked || !note.trim() || (!!stale && !pending)}>{pending ? 'Retry same save' : 'Save decision'}</button>
+        <button disabled={!!busy || locked || !note.trim() || (!!stale && !pending)}>{pending ? 'Retry same save' : 'Save decision'}</button>
       </form>}
     </section>}
   </details>;
