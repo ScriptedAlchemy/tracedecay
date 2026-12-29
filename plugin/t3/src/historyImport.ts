@@ -143,8 +143,7 @@ const importArchive = Effect.fn('TraceDecay.importHistoryArchive')(function* (
       else return yield* fail('conflict');
     }
   }
-  // Retrying any already committed page is harmless and must not rewind a
-  // later checkpoint. A local erase cancels any pending continuation.
+  // A replayed continuation may be accepted without rewinding the checkpoint.
   if (archive.previousPage) {
     const missingPage = !erased && (!follows || archive.scopeErased);
     const wrongTail = prior?.remaining && (archive.scopeErased || follows) && !resume;
@@ -172,7 +171,8 @@ const importArchive = Effect.fn('TraceDecay.importHistoryArchive')(function* (
     yield* markScopeErased(db, scope);
     yield* signalInvalidation(db, scope, 'erase');
   }
-  const advance = !erased && (writes.length > 0 || archive.scopeErased || !prior || follows);
+  // A fresh transfer can start with a byte-identical page after the source grows.
+  const advance = !erased && (archive.previousPage === undefined || follows);
   if (resume || advance) yield* saveCheckpoint(db, scope, pageReceipt(archive), archive.remaining);
   return counts;
 });

@@ -13,7 +13,7 @@ export function Retraction({ report, scope, disabled, lock, invalidate }: {
   report: Report;
   scope: WorkspacePanelProps['scope'];
   disabled: boolean;
-  lock: (locked: boolean) => void;
+  lock: (locked: boolean) => boolean;
   invalidate: (notice: string) => void;
 }) {
   const client = useFeatureClient();
@@ -25,27 +25,25 @@ export function Retraction({ report, scope, disabled, lock, invalidate }: {
   if (!available && !pending) return null;
 
   function confirm(item: Decision | undefined) {
+    if (!lock(item !== undefined)) return;
     setConfirming(item);
-    lock(item !== undefined);
   }
 
   async function submit(request: Pending) {
+    if (busy) return;
     setBusy(true);
     setPending(request);
     setConfirming(undefined);
-    lock(true);
     setNotice('Retracting decision…');
     try {
       const result = await client.command(identity, decisionDomain.localId, retract, request.input,
         { scope, commandId: request.id });
       if (result.ok) {
         setPending(undefined);
-        lock(false);
         invalidate('Decision retracted. Inspect again for the current history.');
       } else if (result.uncertain || result.code === 'unavailable') setNotice(uncertain);
       else {
         setPending(undefined);
-        lock(false);
         invalidate('The decision was not retracted. Inspect again before retrying.');
       }
     } catch {

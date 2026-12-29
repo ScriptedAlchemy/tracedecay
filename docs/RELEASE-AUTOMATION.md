@@ -137,8 +137,8 @@ where to find the beta. No release ever moves `latest` to a prerelease.
 
 Three companion packages still have `latest` on `44.0.0`, from a counter they
 used before they took the application's version. `publish-npm-packages.mjs` lets
-their first stable `1.x` release replace exactly that tag. Every other move to an
-older version is refused.
+their first stable `1.x` release replace exactly that tag. It excludes the old
+counter versions when verifying the resulting `latest` tag.
 
 `@tracedecay/sdk` 0.1.0 has no provenance, so no workflow has published it yet.
 Check its trusted publisher before the next stable release and recreate it if
@@ -215,10 +215,19 @@ and the T3 companion. It compares all versions before publishing any, skips a
 version that already has the same bytes, and stops if one has other bytes, if a
 package name does not exist yet, or if a newer version already holds the tag. It
 checks each tag again right before publishing, because another release can finish
-meanwhile. npm can accept a package and show it more than ten minutes later. The
-script waits up to 30 minutes for each package and publishes the main package
-only once the registry shows the exact bytes of every platform package. A rerun
-that starts earlier waits for the accepted version instead of failing.
+meanwhile. Publications of one package family wait for each other, and each
+waiting job reads the registry again when its turn comes. npm can accept a
+package and show it more than ten minutes later. The script waits up to 30
+minutes for each package and publishes the main package only once the registry
+shows the exact bytes of every platform package. A rerun that starts earlier
+waits for the accepted version. After npm shows the bytes, the publisher compares
+the tag with the highest visible version in its channel. If overlapping jobs moved
+the tag backward, the job fails and prints the `npm dist-tag add` command for an
+npm owner to repair it. Rerunning the newest release verifies the repaired tag.
+If a publish job is cancelled or times out after npm accepted a package but
+before npm shows it, the next version's job cannot see that package, so the tag
+can still move back; the check after upload reports this only for a job that is
+still running.
 If npm fails part way, repeat the workflow:
 
 ```sh

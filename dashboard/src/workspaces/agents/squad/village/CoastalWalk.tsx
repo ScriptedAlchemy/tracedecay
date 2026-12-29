@@ -50,7 +50,7 @@ import { districtPlaces, districtRoute, fileAddress, focusedGraphSample, matches
 
 export type CoastalSurvey = Pick<ReturnType<typeof useSurvey>,
   'query' | 'value' | 'projectCheckout' | 'go' | 'busy' | 'error' | 'refresh'> &
-  Partial<Pick<ReturnType<typeof useSurvey>, 'nearby' | 'denied'>>;
+  Partial<Pick<ReturnType<typeof useSurvey>, 'nearby' | 'denied' | 'interrupted'>>;
 
 export type CoastalOuting = {
   previousCheckout?: { scope: string; actorId: string; checkout: Pick<Checkout, 'id' | 'branch'> };
@@ -310,10 +310,15 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
   const graphPage = useMemo(() => Symbol(), [graphAddress, value, readGraph]);
   const [focus, setFocus] = useScopedState<{ page: symbol; path: string } | undefined>(scope, () => undefined);
   const focusedPath = focus?.page === graphPage ? focus.path : undefined;
-  const housing = useMemo(() => homeGates(people, !replay && journey && owner ? [owner, ...neighbors] : people, discriminators),
-    [replay, journey, owner, people, neighbors, discriminators]);
+  // Homes keep off the lots the landings hold. The landings are planned from the homes, so their lots come
+  // back one render later. They share the landings' scope, which is where those lots are remembered.
+  const [shore, hold] = useScopedState<string>(owned, () => '[]');
+  const housing = useMemo(() => homeGates(people, !replay && journey && owner ? [owner, ...neighbors] : people, discriminators,
+    new Set<number>(JSON.parse(shore))), [replay, journey, owner, people, neighbors, discriminators, shore]);
   const landings = useCheckoutLandings(owned, rechecking || survey?.error ? undefined : value, projectWork?.readMap,
     projectWork?.readWorktrees, housing.homes);
+  const landingLots = JSON.stringify(landings.gates.map(({ slot }) => slot).sort((a, b) => a - b));
+  useLayoutEffect(() => hold(landingLots), [hold, landingLots]);
   // The first census settles the estate. Homes on its shores may extend it later.
   const homeRows = useMemo(() => value ? Math.max(landNeeded({ directory, offset }, value, offset),
     ...[...housing.homes, ...landings.gates].map(({ slot }) => (homeParcel(slot).chunk + 1) * bandLanes)) : 0,
@@ -1156,6 +1161,16 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
       ) : value.partial && <small>Partial directory</small>}
     </nav>
   );
+  const interrupted = survey?.interrupted;
+  const retryPage = value ?? (query?.directory === directory && query.offset === offset && !query.branches &&
+    !query.search && !query.filesOnly && matchesCheckout(interrupted, expected) &&
+    (!previousCheckout || matchesCheckout(interrupted, previousCheckout)) ? interrupted : undefined);
+  const directoryRead = reader && retryPage && {
+    reader: reader.read,
+    address: JSON.stringify([retryPage.checkoutId, retryPage.branch, retryPage.source,
+      retryPage.source === 'indexed' ? retryPage.projectId : undefined, directory, offset]),
+    verified: !!value,
+  };
   const directoryStatus = value ? region.settled ? undefined
     : <small>{region.landFailed ? 'This project’s place on the map could not be read. Retrying shortly.' : 'Finding this project’s place on the map…'}</small> : survey?.busy ? <small>Reading directory…</small>
     : surveyed && expected && !matching
@@ -1344,7 +1359,7 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
         </button>}
       </>,
       inner: site => site.entry && memberPlace(projectTravel?.places, projectTravel?.currentId, site.entry)?.label,
-      shop: actorsAvailable && !replay && owner ? [owner, ...team].filter(row => !follow?.destination || row !== follow.target) : [], harbor, gate, arrive, guide, navigation, landing, directoryStatus, search, symbols }}
+      shop: actorsAvailable && !replay && owner ? [owner, ...team].filter(row => !follow?.destination || row !== follow.target) : [], harbor, gate, arrive, guide, navigation, landing, directoryStatus, directoryRead, search, symbols }}
     residents={residents} visitResident={id => {
       const post = life.posts.find(({ row }) => row.actor.id === id);
       if (post) region.go(post.visit.key);

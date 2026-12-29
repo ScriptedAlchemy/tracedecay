@@ -4,6 +4,7 @@ plugin/t3/test/village/interiors.test.ts
 plugin/t3/test/village/projectTravelWorld.test.ts
 plugin/t3/test/village/worldGraph.test.ts
 plugin/t3/test/code/fileChange.test.ts
+plugin/t3/test/code/restoredFileChange.test.ts
 plugin/t3/test/workers/readerRetention.test.ts
 plugin/t3/test/code/impactSource.test.ts
 plugin/t3/test/standalone/standalone.test.ts

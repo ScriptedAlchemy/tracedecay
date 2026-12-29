@@ -3,6 +3,9 @@ import { expect, it, vi } from 'vitest';
 import type { ProjectTravel, ProjectWork, RepositoryGraph, RepositorySurvey } from '../model.ts';
 import { fileAddress, surveySize } from './coastalDistrict.ts';
 import { useRegionWalk } from './RegionWalk.tsx';
+import { forgetRegions } from './regionLand.ts';
+import { surveyPages } from './surveyPage.testHelper.ts';
+import { placeAt } from './worldPlan.ts';
 
 const away = { id: 'away', label: 'Away', group: 'Projects' };
 const other = { id: 'other', label: 'Other', group: 'Projects' };
@@ -434,4 +437,40 @@ it('keeps a visit under way when other places arrive, and ends it when its own i
   rerender({ places: [{ ...place, generation: 'two' }] });
   await act(async () => answer(survey(['a.ts'])));
   expect(result.current.sites).toEqual([]);
+});
+
+it('reads building structure again when new projects interrupt the visit’s read', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  forgetRegions();
+  const visited = { ...away, generation: 'one' };
+  const { page } = surveyPages(visited.id, ['a.ts', 'b.ts']);
+  const readRegion: ProjectTravel['readRegion'] = async (_id, { directory, offset }) => page(directory, offset);
+  const readRegionGraph = vi.fn<NonNullable<ProjectTravel['readRegionGraph']>>(async (_id, query) => ({
+    state: 'partial', generation: 'graph', observedAt: 1, checkoutId: query.checkoutId, head: query.head,
+    nodes: query.paths.map(path => ({ id: path + ':run', path, kind: 'function' })), edges: [],
+    coverage: { filesIndexed: 2, filesListed: 2, unresolved: 0, truncated: false, limitations: [] },
+  })).mockImplementationOnce((_id, _query, signal) =>
+    new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })));
+  const view = renderHook(({ places }) => useRegionWalk('structure', { title: 'Projects', picker: null, places, readRegion, readRegionGraph }),
+    { initialProps: { places: [visited] } });
+  try {
+    await act(async () => { void view.result.current.enter(visited); });
+    const files = () => view.result.current.sites.filter(site => site.region?.project.id === visited.id && !site.gateway);
+    const door = files()[0]!;
+    expect(files()).toHaveLength(2);
+    expect(readRegionGraph).toHaveBeenCalledTimes(1);
+    act(() => view.result.current.approach(placeAt(door.x, door.lane), door.key));
+    await act(async () => { await vi.advanceTimersByTimeAsync(120); });
+    expect(readRegionGraph).toHaveBeenCalledTimes(1);
+
+    view.rerender({ places: [visited, { ...other, generation: 'one' }] });
+    expect(readRegionGraph.mock.calls[0]![2].aborted).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(120); });
+    expect(files().map(site => site.profile?.functions)).toEqual([1, 1]);
+    expect(readRegionGraph).toHaveBeenCalledTimes(2);
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+    forgetRegions();
+  }
 });

@@ -6,7 +6,7 @@ import * as Schedule from 'effect/Schedule';
 import * as Semaphore from 'effect/Semaphore';
 import { AutomationError } from './contracts.ts';
 import { recoverAutomation } from './recovery.ts';
-import { AutomationLeaseOwner, RunLedger } from './runLedger.ts';
+import { AutomationLeaseOwner, FenceFilePublication, RunLedger } from './runLedger.ts';
 import { SummaryQueue } from './summaryQueue.ts';
 
 export type AutomationLeaseOptions = {
@@ -89,6 +89,7 @@ export const acquireAutomationLease = Effect.fn('TraceDecay.acquireAutomationLea
       guard: work => Effect.raceFirst(commands.withPermit(live.pipe(
         Effect.andThen(ledger.checkLease(owner)),
         Effect.andThen(work),
+        Effect.provideService(FenceFilePublication, ledger.fenceFilePublication),
         Effect.provideService(AutomationLeaseOwner, owner),
       )), Deferred.await(stopped)),
       lost: Deferred.await(stopped),

@@ -79,7 +79,7 @@ test('invalid command combinations exit 2 before opening a history or starting a
   for (const args of [
     ['source.ts', '--remember', 'unsaved'],
     ['--conversation'],
-    ['--adopt-history', '--history', history, '--remember', 'not a decision'],
+    ['--conversation', '--history', history, '--remember', 'not a decision'],
     ['--conversation', '--history', history, '--history', 'different.sqlite'],
     ['--mcp', '--history', history, '--remember', 'unsaved'],
     ['--mcp', '--history', ''],
@@ -98,11 +98,10 @@ test('invalid command combinations exit 2 before opening a history or starting a
   }
 });
 
-test('impact and adoption report typed errors on stdout without stack traces', async t => {
+test('impact reports typed errors on stdout without stack traces', async t => {
   const { history, run } = await fixture(t);
   for (const [args, state] of [
     [['../escape'], 'invalid-input'],
-    [['--adopt-history', '--history', history], 'unavailable'],
     [['file.ts', '--remember', '  ', '--history', history], 'invalid-input'],
   ] as const) {
     const { status, stdout, stderr } = run(...args);

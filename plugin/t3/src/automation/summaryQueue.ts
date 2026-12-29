@@ -235,6 +235,7 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
 
   const drainPage = ({ owner, checkoutId }: SummaryOwner, after: number, signals: readonly HistoryInvalidation[]) =>
     Effect.gen(function* () {
+      yield* requireLease(db);
       const drained = yield* verifyOwner(owner);
       if (drained === null) return yield* fail('denied');
       if (drained !== after) return yield* fail('stale');

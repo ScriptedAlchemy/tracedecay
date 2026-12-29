@@ -6,6 +6,7 @@ import type { FeatureProjectCollectionDeclaration } from '@t3tools/plugin-api/fe
 import type { FeatureToolDeclaration } from '@t3tools/plugin-api/feature-release';
 import * as Schema from 'effect/Schema';
 import { ProviderChoice } from '../generationModel.ts';
+import { strictStruct } from '../strictStruct.ts';
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 export const SummaryId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
@@ -49,6 +50,8 @@ export const ProjectSummarySettings = Schema.Struct({
   enabled: Schema.Boolean, modelSelection: ProviderChoice, hourlyLimit: HourlyLimit,
   /** Only turns requested after this time are summarized unless the user asks for more. */
   since: Schema.String, optIn: Count, changedAt: Schema.String,
+  /** The host ID of the command that saved these settings, so two saves in one millisecond are distinct. */
+  savedBy: Schema.optionalKey(Schema.String),
   stopped: Schema.optionalKey(stopped),
 });
 /** `sent` limits requests per hour. `took` holds the duration of recent requests, answered or not. */
@@ -183,21 +186,23 @@ export const maxListedExcerpt = 1_000;
 const listed = {
   id: SummaryId, threadId: ThreadId, threadTitle: Schema.String, turn: Count, completedAt: Schema.String,
 };
+const SummaryCursor = strictStruct({ offset: Count, revision: Count });
 export const searchProjectSummaries = defineFeatureOperation({
-  localId: 'project-summaries', version: '1', scope: 'thread', access: 'read',
-  input: Schema.Struct({
+  localId: 'project-summaries', version: '2', scope: 'thread', access: 'read',
+  input: strictStruct({
     query: Schema.optionalKey(Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed(), Schema.isMaxLength(256))),
     threadId: Schema.optionalKey(id),
     limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxListed }))),
-    offset: Schema.optionalKey(Count),
+    cursor: Schema.optionalKey(SummaryCursor),
   }),
   output: Schema.Union([
     Schema.Struct({ state: Schema.Literal('unavailable') }),
+    Schema.Struct({ state: Schema.Literal('conflict') }),
     Schema.Struct({
       state: Schema.Literal('ready'), enabled: Schema.Boolean, coverage: Schema.Literals(['complete', 'partial']),
       summaries: Schema.Array(Schema.Struct({ ...listed, excerpt: Schema.String, truncated: Schema.Boolean })).check(Schema.isMaxLength(maxListed)),
       /** Matches left out because a message changed or its thread is archived, deleted or cannot be read. */
-      hidden: Count, next: Schema.NullOr(Count),
+      hidden: Count, next: Schema.NullOr(SummaryCursor),
     }),
   ]),
   error: Schema.Never,
@@ -236,7 +241,7 @@ export const readProjectSummary = defineFeatureOperation({
 export const projectSummaryTools = [{
   localId: searchProjectSummaries.localId, access: 'read', operationId: searchProjectSummaries.localId,
   title: 'Search project summaries',
-  description: 'Find saved summaries of completed turns in every thread of this project. Pass {query} with one to three distinctive words, which must all match, or leave it out to list the newest. Add threadId to stay in one thread. Follow next as offset, also after an empty page. Each summary is checked against its messages first. Summaries are written by a model: use project-summary with an id to read the statements and the original messages. This read never starts a model.',
+  description: 'Find saved summaries of completed turns in every thread of this project. Pass {query} with one to three distinctive words, which must all match, or leave it out to list the newest. Add threadId to stay in one thread. Pass next as cursor with the same search, even after an empty page. On conflict, start again without a cursor. Each summary is checked against its messages first. Summaries are written by a model: use project-summary with an id to read the statements and the original messages. This read never starts a model.',
 }, {
   localId: readProjectSummary.localId, access: 'read', operationId: readProjectSummary.localId,
   title: 'Read a project summary and its messages',

@@ -5,9 +5,11 @@ import { join, posix } from 'node:path';
 import type * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
+import * as Result from 'effect/Result';
 import { physicalPath } from '../core/checkoutRoot.ts';
 import { FileSink, FileWriteFailure } from './contracts.ts';
 import { sha256 } from './receipt.ts';
+import { FenceFilePublication } from './runLedger.ts';
 
 const notStarted = (code: string) => new FileWriteFailure({ code, phase: 'not-started' });
 
@@ -67,9 +69,16 @@ export function makeFileSink(root: string): Context.Service.Shape<typeof FileSin
           await handle.close();
         }
       });
-      // The rename is the single replacement point; once it starts it must finish and be recorded.
-      yield* Effect.uninterruptible(io('rename-failed', () => rename(temporary, target)).pipe(
-        Effect.tap(() => Effect.sync(() => { replaced = true; })),
+      const fence = yield* FenceFilePublication;
+      // Keep takeover behind the rename and reuse the outcome if SQLite retries COMMIT.
+      let outcome: Result.Result<void, FileWriteFailure> | undefined;
+      yield* Effect.uninterruptible(fence(Effect.gen(function* () {
+        outcome ??= yield* io('rename-failed', () => rename(temporary, target)).pipe(Effect.result);
+        replaced = Result.isSuccess(outcome);
+        return outcome;
+      })).pipe(
+        Effect.mapError(error => new FileWriteFailure({ code: error.reason, phase: replaced ? 'unknown' : 'not-started' })),
+        Effect.flatMap(Effect.fromResult),
       ));
       yield* Effect.tryPromise({
         try: async () => {

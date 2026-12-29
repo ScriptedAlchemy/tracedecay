@@ -28,7 +28,7 @@ export function ModelReview({ scope, target, note, disabled, onLock, invalidateI
   target: Target;
   note: string;
   disabled: boolean;
-  onLock: (locked: boolean) => void;
+  onLock: (locked: boolean) => boolean;
   invalidateInspection: (notice: string) => void;
 }) {
   const client = useFeatureClient();
@@ -48,13 +48,15 @@ export function ModelReview({ scope, target, note, disabled, onLock, invalidateI
 
   useEffect(() => () => {
     active.current?.abort();
+    active.current = null;
     if (locked.current) unlock.current(false);
   }, []);
 
   function lock(value: boolean) {
-    if (locked.current === value) return;
+    if (locked.current === value) return true;
+    if (!unlock.current(value)) return false;
     locked.current = value;
-    unlock.current(value);
+    return true;
   }
 
   async function read(saved = '') {
@@ -77,19 +79,20 @@ export function ModelReview({ scope, target, note, disabled, onLock, invalidateI
     } catch {
       if (!signal.aborted) invalidateInspection(saved + unavailable);
     } finally {
-      if (active.current === controller) active.current = null;
-      if (!signal.aborted) setBusy(false);
+      if (active.current === controller) {
+        active.current = null;
+        setBusy(false);
+      }
     }
   }
 
   async function write(request: Write) {
-    if (active.current || disabled) return;
+    if (active.current || disabled || !lock(true)) return;
     const controller = new AbortController();
     active.current = controller;
     const { signal } = controller;
     const retry = pending?.id === request.id;
     setPending(request);
-    lock(true);
     setBusy(true);
     setResult(undefined);
     setNotice(request.kind === 'request' ? 'Requesting assisted review…' : 'Stopping assisted review…');
@@ -125,7 +128,10 @@ export function ModelReview({ scope, target, note, disabled, onLock, invalidateI
     setOpen(next);
     if (next && !result && !pending) void read();
     if (!next && !pending) {
-      active.current?.abort();
+      const controller = active.current;
+      active.current = null;
+      controller?.abort();
+      setBusy(false);
       setResult(undefined);
       setNotice('');
     }

@@ -50,6 +50,9 @@ concurrency:
 jobs:
   integration:
     name: Native engine and packaged T3 remotes
+    # The xyOps event tdmac runs these tests for the owner's pull requests. This keeps
+    # the owner's Mac free for releases, which GitHub would run in the order they came.
+    if: github.event_name != 'pull_request' || github.event.pull_request.user.id != github.repository_owner_id
     # release-please.yml starts this on a new tag as github-actions[bot] (41898282).
     # GitHub drops a job when it has no hosted Mac for 15 minutes. The owner's Mac
     # keeps it queued for up to a day.

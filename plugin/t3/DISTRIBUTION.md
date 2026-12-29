@@ -546,11 +546,17 @@ gh workflow run t3-companion-release.yml --ref master -f release_tag=vX.Y.Z-beta
 ```
 
 It publishes the packages that are missing and skips those that already have these
-bytes. The packages name the remotes run they came from, so a partial publication
-is always finished from that run. It stops before publishing anything if one
-version holds other bytes, or if npm already tags a newer version. Only the commit
-that the version's tag names can be packed, so changed bytes always need a new
-release. If the run's artifacts expired in between, ship the next version.
+bytes. The first package must be visible on npm with the exact rehearsed bytes
+before any other target can publish. Once npm shows that package, a fresh workflow
+run resumes from its attested remotes run and attempt. While npm still hides an
+accepted package, wait for it to appear or re-run the original failed job.
+The publisher refuses conflicting bytes or a superseded version and checks the
+dist-tag after npm shows the uploads. Publications of one package family wait for
+each other, and each waiting job reads the registry again when its turn comes. If
+a publish job is cancelled or times out after npm accepted a package but before
+npm shows it, the next version's job cannot see that package, so the tag can still
+move back; the check after upload reports this only for a job that is still
+running. If the original run's artifacts expired, ship the next version.
 
 ## Install a published release in T3
 
@@ -730,11 +736,11 @@ CI archives omit the `public/` tree. Unpack one, then use
 `distribution.mjs install` with its pin and point `TD_PREVIOUS_DISTRIBUTION` at
 the installed directory.
 
-No companion has been published, so CI has no earlier release to test against.
+Companions are published on npm as `@tracedecay/t3-companion-<target>`.
 On 2026-12-21 every case in the package test passed on macOS arm64, over two
 runs, upgrading from a retained CI build of `tracedecay-v36` (`2ed44e4b96`, pin
-`1247470409b6`) to `tracedecay-v40` and back. That artifact expires on 2027-01-02. To replace it, the first published
-release must keep these available:
+`1247470409b6`) to `tracedecay-v40` and back. That artifact expires on 2027-01-02. To replace it, use a published
+release that keeps these available:
 
 - its manifest and inventory files, unchanged, for each target
 - its manifest SHA-256, recorded apart from the files

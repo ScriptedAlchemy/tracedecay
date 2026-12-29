@@ -10,7 +10,7 @@ type Fact = { id: string; kind: string; statement: string; tags: string[]; citat
 type FactCommand = { id?: string; memoryRevision: number } & (
   { recall: boolean } | Omit<Fact, 'id' | 'revision' | 'citations'> & { citations?: Citation[] } | { id: string }
 );
-type MemoryRead = { id?: string; query?: string; offset?: number };
+type MemoryRead = { id?: string; query?: string; cursor?: { offset: number; memoryRevision: number; decisionRevision: number } };
 type Memory = {
   revision: number;
   recall: boolean;
@@ -103,12 +103,16 @@ test.skipIf(!process.env.T3_ROOT)('emitted panel adds, finds, edits and forgets 
             return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
           if (operation.localId !== 'memory-search') return { ok: false, code: 'unavailable', retryable: false };
           state.reads.push(input);
+          if (input.cursor && (input.cursor.memoryRevision !== state.revision || input.cursor.decisionRevision !== state.decisionRevision))
+            return { ok: false, code: 'plugin-error', retryable: false, pluginError: { reason: 'conflict' } };
           const facts = state.facts.filter(fact => input.id ? fact.id === input.id : fact.statement.includes(input.query ?? ''));
           const decision = { type: 'decision', text: state.decision, truncated: false, revision: state.decisionRevision, threadId: 'thread',
             savedAt: '2026-12-12T00:00:00Z', citations: [{ type: 'file', path: 'src/lib.rs', worktree: 'b'.repeat(64), digest: 'c'.repeat(64), state: 'changed' }] };
-          return { ok: true, value: { memoryRevision: state.revision, decisionRevision: state.decisionRevision, recall: state.recall, coverage: 'complete', unreadable: 0, next: input.query === 'Planted' && !input.offset ? 1 : null,
-            items: [...(input.offset ? [] : facts.map(fact => show(fact, !!input.id))),
-              ...(state.decision && !input.id && (!input.query || (input.query === 'Planted' && input.offset)) ? [decision] : [])] } };
+          const next = input.query === 'Planted' && !input.cursor && state.decision
+            ? { offset: 1, memoryRevision: state.revision, decisionRevision: state.decisionRevision } : null;
+          return { ok: true, value: { memoryRevision: state.revision, decisionRevision: state.decisionRevision, recall: state.recall, coverage: 'complete', unreadable: 0, next,
+            items: [...(input.cursor ? [] : facts.map(fact => show(fact, !!input.id))),
+              ...(state.decision && !input.id && (!input.query || (input.query === 'Planted' && input.cursor)) ? [decision] : [])] } };
         },
       }, {
         scope,
@@ -195,7 +199,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted panel adds, finds, edits and forgets 
     await search.click();
     await results.getByRole('button', { name: 'Edit' }).click();
     await editor.fill('Planted fact, edited');
-    // A decision-only update reloads the submitted query and offset without altering the fact draft.
+    // A decision-only update restarts the submitted query and preserves the fact draft.
     await page.getByLabel('Search project memory').fill('Planted');
     await search.click();
     await results.getByRole('button', { name: 'Next results' }).click();
@@ -206,9 +210,27 @@ test.skipIf(!process.env.T3_ROOT)('emitted panel adds, finds, edits and forgets 
       window.memory.decisionRevision++;
       window.memory.notify('decisions', 'update');
     });
+    await results.getByText('Planted fact', { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.memory.reads.at(-1)), { query: 'Planted' });
+    await results.getByRole('button', { name: 'Next results' }).click();
     await results.getByText('Cross-thread decision').waitFor();
-    assert.deepEqual(await page.evaluate(() => window.memory.reads.at(-1)), { query: 'Planted', offset: 1 });
     assert.equal(await editor.inputValue(), 'Planted fact, edited');
+
+    // A click can also reach the server before the collection watch reports the change.
+    await page.getByLabel('Search project memory').fill('Planted');
+    await search.click();
+    await results.getByText('Planted fact', { exact: true }).waitFor();
+    const readStart = await page.evaluate(() => {
+      window.memory.decisionRevision++;
+      return window.memory.reads.length;
+    });
+    await results.getByRole('button', { name: 'Next results' }).click();
+    await page.waitForFunction(start => window.memory.reads.length >= start + 2, readStart);
+    assert.deepEqual(await page.evaluate(start => window.memory.reads.slice(start).map(read => [read.query, !!read.cursor]), readStart),
+      [['Planted', true], ['Planted', false]]);
+    await results.getByRole('button', { name: 'Next results' }).click();
+    await results.getByText('Cross-thread decision').waitFor();
+
     await page.evaluate(() => {
       window.memory.decision = '';
       window.memory.decisionRevision++;
@@ -225,8 +247,11 @@ test.skipIf(!process.env.T3_ROOT)('emitted panel adds, finds, edits and forgets 
       window.memory.decision = 'Decision after resync';
       window.memory.notify('decisions', 'resync');
     });
-    await results.getByText('Decision after resync').waitFor();
+    await page.waitForFunction(count => window.memory.reads.length > count, readCount);
     assert.equal(await page.evaluate(() => window.memory.reads.length), readCount + 1);
+    assert.deepEqual(await page.evaluate(() => window.memory.reads.at(-1)), { query: 'Planted' });
+    await results.getByRole('button', { name: 'Next results' }).click();
+    await results.getByText('Decision after resync').waitFor();
     assert.equal(await editor.inputValue(), 'Planted fact, edited');
     await page.getByRole('button', { name: 'Save changes' }).click();
     await page.getByText('Fact updated.').waitFor();

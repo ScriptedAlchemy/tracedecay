@@ -54,6 +54,10 @@ tail ~/.config/xyops/bridge.log
 
 To run another branch by hand, open **T3 Linux tests** in xyOps and enter its name.
 
+The agent's plist must set `PATH` to `/opt/homebrew/bin:/usr/bin:/bin`. Never use the `gh` in
+T3 Code's data folder: it belongs to one version of the app, and an update breaks it. To change
+the plist, run `launchctl bootout` and `launchctl bootstrap`. `kickstart` keeps the old settings.
+
 ## macOS CI
 
 `t3mobile` runs T3 Code's mobile static analysis. Fork CI consumes its status
@@ -123,7 +127,9 @@ the event job amount to 9999999. In this version of xyOps the queue
 loop requires a positive amount to resume waiting jobs. This value
 lets CPU and memory decide when work starts. Keep Max Queue 50 and
 six hours of queue wait, except for the 90-second wait on `t3forklinux`.
-Keep each execution timeout.
+Give every event a time limit with `"abort": true`. Without it xyOps only notes that
+the limit has passed, and a hung job holds its place for hours. Waiting in the queue does not
+count. The bridge reports such a job as failed and does not start it again.
 
 Create a Linux monitor plugin named `ci_headroom` using `/bin/sh`, text
 output and [ci-headroom.sh](ci-headroom.sh). Create a bytes monitor with
@@ -199,18 +205,28 @@ use a free Mac while Linux-only work waits. For events in the first four
 rows, start one job per event per minute so memory measurements can catch
 up. Running jobs stay on their original worker.
 
-## Heavy suites
+## What runs first
 
-The bridge starts at most three jobs of `t3linux` and `t3forklinux` together, counting
-those that someone started by hand. On 2026-12-28 these suites passed with three at once.
-With more than four they ran into their time limits. The others wait in the bridge, where
-they do not use up their own time limit, and a release pull request goes first. Until a
-job starts, its commit has no status for that event.
+**Releases on the MacBook.** Every turn the bridge looks for an unfinished TraceDecay release
+run, or a T3 Code release whose Mac build has not ended. While there is one, it starts no
+`tdmac`, `t3ios` or `t3mobile` job. It stops those that wait or have more than 15 minutes left
+by their usual duration, and starts them again after the release. Jobs that someone started by
+hand are left alone. It also touches `~/ci-heavy/release` on the MacBook. While that file is
+less than four minutes old, `heavy.sh` there keeps T3's simulator tests waiting. The owner's
+pull requests do not use the GitHub runner on the MacBook, because `tdmac` runs the same tests.
+
+**Heavy suites on ubuntu-main.** The bridge starts at most three jobs of `t3linux` and
+`t3forklinux` together, and at most two of `t3linux`, so T3 Code always gets a turn. On 2026-12-28 these suites passed with three at once. With more than
+four they ran into their time limits. It also starts one `tdmac` at a time.
+
+Jobs started by hand count toward both limits. The others wait in the bridge, where they do
+not use up their own time limit, and a release pull request goes first. Until a job starts,
+its commit has no status for that event.
 
 ## T3 Code Linux overflow
 
-Set the queue limit duration on `t3forklinux` to 90 seconds, leaving its
-one-hour execution timeout unchanged. Keep its queue independent. This
+Set the queue limit duration on `t3forklinux` to 90 seconds, and its time
+limit to 75 minutes. Keep its queue independent. This
 gives xyOps a full monitor cycle to find capacity. The conductor expires
 unassigned jobs atomically. The bridge handles this result and a full queue
 by selecting GitHub for that PR revision. It never moves a running job or

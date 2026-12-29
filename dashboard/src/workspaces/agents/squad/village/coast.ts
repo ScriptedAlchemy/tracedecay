@@ -33,7 +33,12 @@ export function streetResidents(people: readonly Resident[], id: string | undefi
 // The first occupant of each civic house uses its existing front walk.
 // Further occupants of the same style need separate doors, even if the two
 // threads belong to different worktrees. Only draw this checkout's signs.
-export function homeGates(people: readonly Resident[], local: readonly Resident[], names: ReadonlyMap<string, string>) {
+/**
+ * A home never takes a lot a landing holds. A landing keeps its lot for good, so a thread that starts later
+ * takes the next free one instead of pushing the landing to another.
+ */
+export function homeGates(people: readonly Resident[], local: readonly Resident[], names: ReadonlyMap<string, string>,
+  landed: ReadonlySet<number> = new Set()) {
   const claimed = new Set<string>();
   const doors = new Map<string, string>();
   const homes: HomeGate[] = [];
@@ -50,6 +55,7 @@ export function homeGates(people: readonly Resident[], local: readonly Resident[
       continue;
     }
     const id = JSON.stringify(['home', actor.checkout?.id, actor.id]);
+    while (landed.has(slot)) slot++;
     if (visible.has(row)) {
       doors.set(actor.id, id);
       homes.push({ id, slot, style, label: 'Home · ' + actorLabel(actor, names) });

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Prints a cache key for the native engine: key.mjs <target> <config>.
+// Prints a cache key for the native engine: key.mjs <target> <config> [test].
 // It covers every file that can change the compiled bytes. The product version
 // is left out, because no Rust source reads it and each release changes it.
 import { execFileSync } from 'node:child_process';
@@ -17,6 +17,8 @@ for (const file of files) {
   if (file.endsWith('.rs') && reads.test(text)) throw new Error(`${file} reads the version, so the engine key must include it.`);
   hash.update(`${file}\0${text.replaceAll(version, 'VERSION')}\0`);
 }
-const [target, config] = process.argv.slice(2);
-if (!target || !config) throw new Error('Usage: key.mjs <target> <config>');
-console.log(['tracedecay-engine', target, config, process.env.ImageOS ?? 'local', hash.digest('hex')].join('-'));
+const [target, config, test = ''] = process.argv.slice(2);
+if (!target || !config) throw new Error('Usage: key.mjs <target> <config> [test]');
+hash.update(JSON.stringify(process.env.BAZEL_LINKOPTS ?? null));
+const qualification = test ? createHash('sha256').update(test).digest('hex') : 'untested';
+console.log(['tracedecay-engine', target, config, process.env.ImageOS ?? 'local', hash.digest('hex'), qualification].join('-'));

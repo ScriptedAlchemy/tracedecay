@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, linkSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFileSync, fork, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { chmodSync, linkSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -748,6 +749,121 @@ test('a killed holder blocks other writers until its lease lapses, and its lost 
   const ran = await s.call({ operation: 'run-job', jobId: 'nightly', expectedRunId: lost.runId, acknowledgeUncertainBilling: true }, { generators });
   assert.equal(ran.record.status, 'succeeded');
   assert.equal(calls, 1);
+});
+
+async function pauseReport(t: TestContext, paths: Paths, point: 'close' | 'rename') {
+  const child = fork(join(import.meta.dirname, '../automationReportChild.mjs'),
+    [paths.store, paths.config, paths.output, point], { stdio: ['ignore', 'pipe', 'inherit', 'ipc'] });
+  assert.ok(child.stdout);
+  const exited = once(child, 'close');
+  t.onTestFinished(async () => { child.kill('SIGKILL'); await exited; });
+  let output = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
+  await Promise.race([once(child.stdout, 'data'), exited]);
+  assert.equal(output, 'paused\n');
+  return async () => {
+    child.send('resume');
+    assert.deepEqual(await exited, [0, null]);
+    return output.trim().split('\n').at(-1);
+  };
+}
+
+test('a superseded file job cannot replace the successful retry report', { timeout: 10_000 }, async t => {
+  const s = scratch(t);
+  s.configure();
+  // The old process has its own paused clock, so the real clock can take over without a sleep.
+  const resume = await pauseReport(t, s.paths, 'close');
+  const generators: Generators = { codex: { content: async () => ({ text: 'new report', billing: 'charged' }) } };
+  const retry = { generators, owner: 'new' };
+  assert.deepEqual((await s.call({ operation: 'tick' }, retry)).skipped, { 'indeterminate-unacknowledged': 1 });
+  const [lost] = (await s.call({ operation: 'job', jobId: 'nightly' })).records;
+  assert.equal(lost?.status, 'indeterminate');
+  const ran = await s.call({ operation: 'run-job', jobId: 'nightly', expectedRunId: lost.runId, acknowledgeUncertainBilling: true }, retry);
+  assert.equal(ran.record.status, 'succeeded');
+  assert.equal(await resume(), 'stale');
+  assert.equal(readFileSync(join(s.paths.output, 'nightly.md'), 'utf8'), 'new report');
+  assert.deepEqual(readdirSync(s.paths.output), ['nightly.md']);
+});
+
+test('a successor cannot acquire the lease while the report is being renamed', { timeout: 10_000 }, async t => {
+  const s = scratch(t);
+  s.configure();
+  const resume = await pauseReport(t, s.paths, 'rename');
+  assert.equal((await s.refusal({ operation: 'tick' }, { owner: 'new' })).reason, 'busy');
+  assert.equal(await resume(), 'finished');
+  const [record] = (await s.call({ operation: 'job', jobId: 'nightly' })).records;
+  assert.equal(record?.status, 'succeeded');
+  assert.equal(readFileSync(join(s.paths.output, 'nightly.md'), 'utf8'), 'old report');
+});
+
+test('a superseded summary pass leaves erasure for the current history drain', { timeout: 10_000 }, async t => {
+  const s = scratch(t);
+  const { history, add, call } = historyFixture(s);
+  const { key, target } = await add('erased');
+  s.configure({ jobs: [], summaryConsent: [key], summaryTargets: [target] });
+  const { promise: recovering, resolve: recovered } = Promise.withResolvers<void>();
+  const { promise: oldPaused, resolve: pauseOld } = Promise.withResolvers<void>();
+  const { promise: sending, resolve: sent } = Promise.withResolvers<void>();
+  const { promise: reply, resolve: sendReply } = Promise.withResolvers<void>();
+  const stop = new AbortController();
+  const exec = DatabaseSync.prototype.exec;
+  const snapshot = () => {
+    using db = new DatabaseSync(s.paths.store, { readOnly: true });
+    return {
+      cursor: db.prepare('SELECT drained FROM summary_owner').get()?.drained,
+      saved: db.prepare('SELECT answer IS NOT NULL AS saved FROM summary_receipts').get()?.saved,
+    };
+  };
+  let reads = 0;
+  const checkout = history.checkout.pipe(Effect.tap(() => Effect.promise(async () => {
+    // The second checkout read is inside history sync, after lease acquisition and recovery.
+    if (++reads === 2) { recovered(); await oldPaused; }
+  })));
+  const tick = { operation: 'tick' } as const;
+  const old = Effect.runPromise(TestClock.setTime(10_000).pipe(
+    Effect.andThen(standaloneAutomationProgram({ ...s.paths, owner: 'old', history: { ...history, checkout } }, tick)),
+    Effect.flip,
+    Effect.provide(TestClock.layer()),
+  ));
+  let next: Promise<AutomationResponse> | undefined;
+  try {
+    await Promise.race([recovering, old.then(() => assert.fail('old pass ended before history sync'))]);
+    const generators: Generators = { codex: { summary: async ({ sourceIds }, { beforeDispatch }) => {
+      await beforeDispatch();
+      sent();
+      await reply;
+      return { text: 'answer about erased history', billing: 'charged', sourceIds };
+    } } };
+    next = standaloneAutomation({ ...s.paths, request: tick, history, generators, owner: 'new', signal: stop.signal });
+    await Promise.race([sending, next.then(() => assert.fail('new pass ended before dispatch'))]);
+    assert.ok('erased' in await call({ ...key, operation: 'erase' }));
+    const { cursor } = snapshot();
+    assert.equal(typeof cursor, 'number');
+
+    pauseOld();
+    const refusal = await old;
+    assert.ok(refusal instanceof AutomationError);
+    assert.equal(refusal.reason, 'stale');
+
+    // Interrupt the successor after it durably saves the response, before its publication check.
+    DatabaseSync.prototype.exec = function (statement) {
+      exec.call(this, statement);
+      if (statement === 'COMMIT' && snapshot().saved === 1) stop.abort();
+    };
+    sendReply();
+    await assert.rejects(next);
+    assert.equal(stop.signal.aborted, true);
+    assert.deepEqual(snapshot(), { cursor, saved: 1 });
+  } finally {
+    DatabaseSync.prototype.exec = exec;
+    pauseOld();
+    sendReply();
+    await Promise.allSettled([old, next]);
+  }
+  const receipts = () => s.call({ ...key, operation: 'summary-receipts' });
+  await s.call(tick, { history });
+  assert.deepEqual((await receipts()).receipts.map(r => r.disposition), ['discarded']);
+  assert.equal((await s.call({ ...key, operation: 'summary' })).entry?.newestSourceId, 0);
 });
 
 for (const [change, title] of [

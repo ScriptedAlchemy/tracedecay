@@ -247,7 +247,7 @@ const checkCitations = Effect.fn('TraceDecay.checkCitations')(function* (citatio
 });
 
 export const memorySearch = implementFeatureOperation(searchMemory, Effect.fn('TraceDecay.memorySearch')(
-  function* ({ query, id, superseded = false, offset = 0, limit = 8 }) {
+  function* ({ query, id, superseded = false, cursor, limit = 8 }) {
     const { scope } = yield* FeatureInvocation;
     const service = yield* FeatureServiceInvocation;
     const evidence = yield* FeatureEvidence;
@@ -256,7 +256,9 @@ export const memorySearch = implementFeatureOperation(searchMemory, Effect.fn('T
       return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
 
     const memory = yield* loadFacts();
+    if (cursor && cursor.memoryRevision !== memory.revision) return yield* new FeatureProjectStorageError({ reason: 'conflict' });
     const decided = yield* scan(undefined, undefined, true);
+    if (cursor && cursor.decisionRevision !== decided.revision) return yield* new FeatureProjectStorageError({ reason: 'conflict' });
     const known = memory.items.filter(fact => id === undefined ? superseded || !fact.supersededBy : fact.id === id);
     const all = [
       ...known.map(fact => ({ note: fact.statement, path: fact.tags.join(' '), authoredAt: fact.savedAt, fact })),
@@ -266,6 +268,7 @@ export const memorySearch = implementFeatureOperation(searchMemory, Effect.fn('T
       ?.sort((a, b) => b.candidate.fts - a.candidate.fts).map(({ decision }) => decision);
     if (!matches) return yield* new FeatureProjectStorageError({ reason: 'invalid-record' });
 
+    const offset = cursor?.offset ?? 0;
     const page = matches.slice(offset, offset + limit);
     const stateOf = yield* checkCitations(page.flatMap((match): readonly Stored[] =>
       match.fact ? match.fact.citations : [fileOf(match)]));
@@ -285,7 +288,7 @@ export const memorySearch = implementFeatureOperation(searchMemory, Effect.fn('T
       return {
         memoryRevision: memory.revision, recall: memory.recall, unreadable: memory.unreadable + decided.unreadable,
         coverage: decided.complete && !memory.unreadable && !decided.unreadable ? 'complete' as const : 'partial' as const,
-        next: end < matches.length ? end : null, items,
+        next: end < matches.length ? { offset: end, memoryRevision: memory.revision, decisionRevision: decided.revision } : null, items,
         decisionRevision: decided.revision,
       };
     };

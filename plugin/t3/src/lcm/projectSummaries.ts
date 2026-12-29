@@ -70,11 +70,12 @@ export const projectSummaryStorage = {
 } satisfies FeatureProjectCollectionImplementation;
 
 const settingsOf = (row: FeatureStoredRecord | undefined) => Option.getOrUndefined(decodeSettings(row?.record?.value));
-/** Undefined until the user first turns summaries on, or when the record cannot be read. */
-export const readProjectSettings = Effect.fn('TraceDecay.projectSummarySettings')(function* () {
-  const { record } = yield* (yield* FeatureProjectStorage).read(collectionId, settingsKey);
-  return Option.getOrUndefined(decodeSettings(record?.value));
+export const readProjectSettingsSnapshot = Effect.fn('TraceDecay.projectSummarySettings')(function* () {
+  const { record, revision } = yield* (yield* FeatureProjectStorage).read(collectionId, settingsKey);
+  return { revision, settings: Option.getOrUndefined(decodeSettings(record?.value)) };
 });
+/** Undefined until the user first turns summaries on, or when the record cannot be read. */
+export const readProjectSettings = () => Effect.map(readProjectSettingsSnapshot(), ({ settings }) => settings);
 export const readProjectUsage = Effect.fn('TraceDecay.projectSummaryUsage')(function* () {
   const { record } = yield* (yield* FeatureProjectStorage).read(collectionId, usageKey);
   return Option.getOrElse(decodeUsage(record?.value), () => noUsage);
@@ -217,10 +218,14 @@ const writeTurn = defineFeatureTask({
       /** Nothing was sent. The turn waits until this thread completes another one or the user starts it. */
       const wait = plan(held(state, id));
       let sentAt = 0;
+      let settingsChangedAt = settings.changedAt;
+      let settingsSavedBy = settings.savedBy;
       let halt: Stop | undefined;
       const now = yield* Clock.currentTimeMillis;
       const took = (usage: Usage, at: number) => sentAt ? [...usage.took, at - sentAt].slice(-keptDurations) : usage.took;
-      const halted = (rows: Rows, reason: Stop | undefined, at: number) => reason && rows.settings?.optIn === optIn && runs(rows.settings)
+      const currentChoice = (choice: Settings | undefined) =>
+        choice?.optIn === optIn && choice.changedAt === settingsChangedAt && choice.savedBy === settingsSavedBy;
+      const halted = (rows: Rows, reason: Stop | undefined, at: number) => reason && currentChoice(rows.settings) && runs(rows.settings)
         ? { settings: { ...rows.settings, stopped: { reason, at: DateTime.formatIso(DateTime.makeUnsafe(at)) } } } : {};
       const stop = Effect.fnUntraced(function* (reason: Stop) {
         const at = yield* Clock.currentTimeMillis;
@@ -237,8 +242,9 @@ const writeTurn = defineFeatureTask({
         yield* commit(id, mutation('skip-'), rows => {
           if (rows.record?.status !== 'prepared') return undefined;
           const { sentBy: _sent, halved: _halved, leftOut: _leftOut, ...record } = rows.record;
-          const failedInRow = rows.usage.failedInRow + Number(options.inRow !== undefined);
-          halt = options.stop ?? (failedInRow >= maxFailuresInRow ? options.inRow : undefined);
+          const inRow = currentChoice(rows.settings) ? options.inRow : undefined;
+          const failedInRow = rows.usage.failedInRow + Number(inRow !== undefined);
+          halt = options.stop ?? (failedInRow >= maxFailuresInRow ? inRow : undefined);
           return { record: { ...record, status: 'skipped', reason, triedAt: at },
             usage: { ...rows.usage, took: took(rows.usage, at), failedInRow, skipped: rows.usage.skipped + 1 }, ...halted(rows, halt, at) };
         });
@@ -282,11 +288,20 @@ const writeTurn = defineFeatureTask({
         Effect.mapError(() => new FeatureGenerationError({ code: 'stale', retryable: false })));
       const reserve = Effect.gen(function* () {
         const at = yield* Clock.currentTimeMillis;
-        const reserved = yield* commit(id, mutation('send-'), ({ record: saved, usage, settings: current }) =>
-          saved?.status !== 'prepared' || saved.sentBy !== undefined || !runs(current) || current.optIn !== optIn ||
-            sentLastHour(usage, at) >= current.hourlyLimit ? undefined
-            : { record: { ...saved, sentBy: claim.taskId }, usage: { ...usage, sent: [...usage.sent.filter(time => time > at - hourMs), at] } });
-        if (reserved) sentAt = at;
+        let changedAt = settings.changedAt;
+        let savedBy = settings.savedBy;
+        const reserved = yield* commit(id, mutation('send-'), ({ record: saved, usage, settings: current }) => {
+          if (saved?.status !== 'prepared' || saved.sentBy !== undefined || !runs(current) || current.optIn !== optIn ||
+            sentLastHour(usage, at) >= current.hourlyLimit) return undefined;
+          changedAt = current.changedAt;
+          savedBy = current.savedBy;
+          return { record: { ...saved, sentBy: claim.taskId }, usage: { ...usage, sent: [...usage.sent.filter(time => time > at - hourMs), at] } };
+        });
+        if (reserved) {
+          sentAt = at;
+          settingsChangedAt = changedAt;
+          settingsSavedBy = savedBy;
+        }
         return reserved;
       });
       const checkpoint = Effect.fnUntraced(function* ({ statements }: typeof SummaryOutput.Type) {
@@ -356,11 +371,12 @@ const writeTurn = defineFeatureTask({
 
 const keys = (...names: readonly string[]) => names.map(key => ({ collectionId, key }));
 const settingsPlan = (
-  { command, records, logicalTime }: FeatureProjectDecisionInput<typeof ProjectSummaryChange.Type>,
+  { command, records, logicalTime, allocatedIds }: FeatureProjectDecisionInput<typeof ProjectSummaryChange.Type>,
   result: FeatureProjectPlan['result'],
 ): FeatureProjectPlan => {
   const [row, usageRow] = records ?? [];
   const previous = settingsOf(row);
+  const savedBy = allocatedIds[0]!;
   const save = (settings: Settings): FeatureProjectPlan => ({ result, projectWrites: [{
     collectionId, mutationId: 'set-project-summaries', expectedRevision: row?.revision ?? 0,
     changes: [{ type: 'put', key: settingsKey, value: settings }, { type: 'put', key: usageKey,
@@ -369,12 +385,12 @@ const settingsPlan = (
   if (!command.enabled) {
     if (!previous) return { result };
     const { stopped: _stopped, ...rest } = previous;
-    return save({ ...rest, enabled: false, changedAt: logicalTime });
+    return save({ ...rest, enabled: false, changedAt: logicalTime, savedBy });
   }
   const { modelSelection, hourlyLimit } = command;
   // The same model goes on with the turns that wait. Anything else starts with new turns only.
   const goesOn = previous?.enabled && sameProviderChoice(previous.modelSelection, modelSelection);
-  return save({ enabled: true, modelSelection, hourlyLimit, changedAt: logicalTime,
+  return save({ enabled: true, modelSelection, hourlyLimit, changedAt: logicalTime, savedBy,
     ...(goesOn ? { since: previous.since, optIn: previous.optIn } : { since: logicalTime, optIn: (row?.revision ?? 0) + 1 }) });
 };
 

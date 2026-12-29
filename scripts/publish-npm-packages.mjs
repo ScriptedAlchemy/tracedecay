@@ -23,8 +23,8 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 // npm processes an accepted package before it shows it. That has taken 11 minutes.
-// A main package waits for its platform packages and then for itself, so a job
-// needs time for two waits. check-sdk-publish-workflow.py compares the limits.
+// A job can wait twice: once for the platform packages or first companion
+// package, and again for the rest. check-sdk-publish-workflow.py compares the limits.
 const visibleWithinMs = Number(process.env.NPM_VISIBLE_WITHIN_MS ?? 30 * 60_000);
 const pollMs = Math.min(5_000, visibleWithinMs / 10);
 
@@ -57,7 +57,7 @@ function stateIn(document, item) {
   const published = document.versions[item.version]?.dist.integrity;
   if (published === undefined) return { state: 'absent', tagged: document['dist-tags'][item.tag] };
   if (published !== item.integrity)
-    throw new Error(`${item.id} is already published with different bytes. Release a new version.`);
+    throw new Error(`${item.id} is already published with different bytes. Use the original tarball or release a new version.`);
   return { state: 'published' };
 }
 
@@ -67,7 +67,7 @@ async function waitUntilPublished(registry, item) {
     // One failed read must not end a long wait. Different bytes still do.
     let unread = '';
     const document = await registryDocument(registry, item.name).catch(error => { unread = ` ${error.message}`; });
-    if (stateIn(document, item).state === 'published') return;
+    if (stateIn(document, item).state === 'published') return document;
     if (Date.now() > deadline)
       throw new Error(`npm accepted ${item.id}, but the registry does not show it yet.${unread} Rerun this job.`);
     await sleep(pollMs);
@@ -91,7 +91,7 @@ async function upload(cli, registry, item) {
 // These packages counted 42 to 44 before they took the application's version.
 // Their first stable 1.x release replaces that `latest`, which ends the exception.
 const oldCounter = { tagged: '44.0.0', names: new Set(['darwin-arm64', 'linux-x64-glibc', 'win32-x64']
-  .map(target => `@tracedecay/t3-companion-${target}`)) };
+  .map(target => `@tracedecay/t3-companion-${target}`)), versions: new Set(['42.0.0', '43.0.0', '44.0.0']) };
 const replacesOldCounter = ({ name, tag, tagged, version }) => tag === 'latest' && tagged === oldCounter.tagged
   && oldCounter.names.has(name) && /^1\.\d+\.\d+$/.test(version);
 
@@ -101,6 +101,17 @@ function refuseSuperseded(items, semver) {
   if (superseded)
     throw new Error(`${superseded.name}@${superseded.tag} is already ${superseded.tagged}. `
       + `Publishing ${superseded.version} would move it back.`);
+}
+
+function verifyTag(document, { name, tag }, semver) {
+  const counted = version => oldCounter.names.has(name) && oldCounter.versions.has(version);
+  const highest = Object.keys(document.versions)
+    .filter(version => semver.valid(version) && distTag(version) === tag && !counted(version))
+    .sort(semver.rcompare)[0];
+  const tagged = document['dist-tags'][tag];
+  if (highest && (!semver.valid(tagged) || counted(tagged) || semver.lt(tagged, highest)))
+    throw new Error(`${name}@${tag} is ${tagged ?? 'missing'}, but npm has ${highest}. `
+      + `An npm owner can repair it with: npm dist-tag add ${name}@${highest} ${tag}`);
 }
 
 async function publishPackages(command, files, cli = process.env.NPM_CLI) {
@@ -116,26 +127,36 @@ async function publishPackages(command, files, cli = process.env.NPM_CLI) {
       + 'before checking. Connect its GitHub OIDC trusted publisher in the two days before first publication. Keep the workflow tokenless. See docs/RELEASE-AUTOMATION.md.');
   refuseSuperseded(items, semver);
   if (command === 'check') return items;
-  // One failure must not stop packages that do not need the failed one. A rerun then has less to do.
+  // Independent packages can still publish after a failure. A rerun then has less to do.
   const failures = [];
   const settle = work => work.catch(error => { failures.push(error); return false; });
+  const publishItem = async item => {
+    if (item.state === 'published') return;
+    const needed = items.filter(({ name }) => item.needs.has(name));
+    await Promise.all(needed.filter(({ state }) => state !== 'published').map(async one => {
+      if (one.state !== 'published-now') throw new Error(`${item.id} was not published because ${one.id} is missing.`);
+      await waitUntilPublished(registry, one);
+    }));
+    // Another release can finish while this one waits for the registry, so ask again right before publishing.
+    Object.assign(item, await stateOf(registry, item));
+    if (item.state === 'published') return;
+    refuseSuperseded([item], semver);
+    await upload(cli, registry, item);
+    item.state = 'published-now';
+  };
   for (const item of items) {
-    if (item.state === 'published') continue;
-    await settle((async () => {
-      const needed = items.filter(({ name }) => item.needs.has(name));
-      await Promise.all(needed.filter(({ state }) => state !== 'published').map(async one => {
-        if (one.state !== 'published-now') throw new Error(`${item.id} was not published because ${one.id} is missing.`);
-        await waitUntilPublished(registry, one);
-      }));
-      // Another release can finish while this one waits for the registry, so ask again right before publishing.
-      Object.assign(item, await stateOf(registry, item));
-      if (item.state === 'published') return;
-      refuseSuperseded([item], semver);
-      await upload(cli, registry, item);
-      item.state = 'published-now';
-    })());
+    if (item === items[0] && process.env.NPM_WAIT_FOR_FIRST_PACKAGE === '1') {
+      // The first companion package binds this version to one run, even when npm hides an accepted upload.
+      await publishItem(item);
+      await waitUntilPublished(registry, item);
+    } else {
+      await settle(publishItem(item));
+    }
   }
-  await Promise.all(items.filter(({ state }) => state === 'published-now').map(item => settle(waitUntilPublished(registry, item))));
+  // Reading before an upload leaves a race. Check once npm shows the bytes, including on reruns.
+  await Promise.all(items.filter(({ state }) => state === 'published' || state === 'published-now').map(item => settle((async () => {
+    verifyTag(await waitUntilPublished(registry, item), item, semver);
+  })())));
   if (failures.length) throw new Error([...new Set(failures.map(({ message }) => message))].join('\n'));
   return items;
 }

@@ -391,9 +391,18 @@ def xyops(call: str, body: dict | None = None) -> dict:
 
 
 # Full T3 suites on ubuntu-main. On 2026-12-28 they passed with three at once, and with
-# more than four they ran into their time limits.
-HEAVY = {"t3linux", "t3forklinux"}
-HEAVY_AT_ONCE = 3
+# more than four they ran into their time limits. TraceDecay's turn comes first, so it
+# leaves one place for T3 Code.
+AT_ONCE = (({"t3linux", "t3forklinux"}, 3), ({"t3linux"}, 2), ({"tdmac"}, 1))
+# A release always goes first on the MacBook. These workflows build or test one there.
+MAC_EVENTS = {"tdmac", "t3ios", "t3mobile"}
+RELEASES = {
+    "ScriptedAlchemy/tracedecay": ("release.yml", "release-beta.yml", "td-remote-t3-bazel.yml", "t3-companion-release.yml"),
+    "ScriptedAlchemy/t3code": ("fork-release.yml",),
+}
+MACBOOK = ("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "IdentityAgent=none", "macbook-pro")
+NEARLY_DONE = 900  # Seconds. A test with less than this left may finish first.
+releasing: set[str] = set()
 durations: dict[str, tuple[float, int]] = {}
 
 
@@ -408,6 +417,50 @@ def usual_seconds(event: str) -> int:
             print(f"No usual duration for {event}: {error}", file=sys.stderr, flush=True)
         durations[event] = (time.time(), seconds)
     return seconds
+
+
+def find_releases() -> set[str]:
+    """The repositories with an unfinished release that still needs the MacBook."""
+    found = set()
+    for repository, workflows in RELEASES.items():
+        for workflow in workflows:
+            for run in github(repository, f"actions/workflows/{workflow}/runs?per_page=10")["workflow_runs"]:
+                if run["status"] == "completed" or run["event"] == "pull_request":
+                    continue
+                if workflow == "td-remote-t3-bazel.yml" and not run["head_branch"].startswith("v"):
+                    continue
+                if workflow == "fork-release.yml":  # It continues for long after its Mac build.
+                    jobs = github(repository, f"actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
+                    mac = [job["status"] for job in jobs if "macbook-pro" in job["labels"]]
+                    if mac and set(mac) == {"completed"}:
+                        continue
+                found.add(repository)
+    return found
+
+
+def make_room(jobs: dict[str, dict], save) -> None:
+    """Stop the MacBook's other jobs for a release. They start again after it, because they count as stopped."""
+    for row in xyops("get_active_jobs/v1?limit=100")["rows"]:
+        job = jobs.get(row["id"])
+        if row["event"] not in MAC_EVENTS or not job or job["done"]:
+            continue
+        detail = xyops(f"get_job/v1?id={row['id']}")["job"]
+        testing = any("xyops-ci/jobs/" in (process.get("command") or "") for process in (detail.get("procs") or {}).values())
+        if testing and usual_seconds(row["event"]) - (time.time() - detail["started"]) < NEARLY_DONE:
+            continue
+        xyops("abort_job/v1", {"id": row["id"]})
+        job.update(done=True, stopped=True)
+        save()
+        print(f"{row['event']} {job['target']} {job['sha'][:10]} waits for a release", flush=True)
+
+
+def put_releases_first(jobs: dict[str, dict], save) -> None:
+    global releasing
+    releasing = find_releases()
+    if "ScriptedAlchemy/tracedecay" in releasing:  # heavy.sh holds T3's simulator tests while this file is fresh.
+        subprocess.run([*MACBOOK, "touch ci-heavy/release"], capture_output=True, timeout=20)
+    if releasing:
+        make_room(jobs, save)
 
 
 def relayed(repository: str, sha: str) -> bool:
@@ -593,6 +646,9 @@ def settle(repository: str, status: str, job: dict) -> None:
             report(repository, status, job, "pending", "Draft checks passed. Ready checks still required.")
         else:
             report(repository, status, job, "success", f"Passed in {minutes}")
+    elif result.get("code") == "abort" and "elapsed time has exceeded" in (result.get("description") or ""):
+        # A test that hangs would hang again, so this is a result. Other stopped jobs start again.
+        report(repository, status, job, "failure", f"Reached its time limit after {minutes}. Open the log on the tailnet.")
     elif result.get("code") == "abort":
         report(repository, status, job, "error", f"Stopped: {result.get('description') or 'aborted'}")
         job["stopped"] = True
@@ -622,6 +678,7 @@ def turn(state: Path) -> None:
             save()
         request.unlink()
 
+    attempt(put_releases_first, jobs, save)
     for repository, config in REPOSITORIES.items():
         attempt(reconcile_repository, repository, config, jobs, save)
 
@@ -684,11 +741,15 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
                   and not job.get("manual")}
         launches = [(name, target) for name, target in launches if (name, target.sha, target.base) in passed]
 
-    if event in HEAVY and launches:
-        # The rest wait for a later turn. A job that waits in xyOps would use up its time limit.
-        running = sum(row["event"] in HEAVY for row in xyops("get_active_jobs/v1?limit=100")["rows"])
-        launches.sort(key=lambda item: not item[1].head_ref.startswith("release-please--"))
-        launches = launches[:max(0, HEAVY_AT_ONCE - running)]
+    if releasing and event in MAC_EVENTS:
+        launches = []
+    for events, most in AT_ONCE:
+        if event in events and launches:
+            # The rest wait for a later turn. A job that waits in xyOps would use up its time limit.
+            running = sum(row["event"] in events and row["id"] not in stop
+                          for row in xyops("get_active_jobs/v1?limit=100")["rows"])
+            launches.sort(key=lambda item: not item[1].head_ref.startswith("release-please--"))
+            launches = launches[:max(0, most - running)]
 
     def halt(job: dict) -> None:
         if not job.get("route"):

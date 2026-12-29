@@ -110,7 +110,7 @@ type Progress = {
 };
 const workers = new Map<string, Progress>();
 
-// Older hosts ignore the checkout hint and still return the same thread IDs.
+// Only membership matters here, so T3 need not read each thread's checkout.
 function rosterPage(afterThreadId?: ThreadId) {
   return { limit: 64, checkouts: false as const, ...(afterThreadId && { afterThreadId }) };
 }
@@ -518,6 +518,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       }
       const key = PREFIX + id;
       let change: Change = { type: 'delete', key };
+      let retry = false;
       const scan = scans.get(id);
       const holdScan = (rescans.get(id)?.dueAt ?? 0) > started;
       const history: ThreadHistory = { ...histories.get(id), ...(scan && { messages: scan }), holdScan };
@@ -540,7 +541,6 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
           return result;
         }));
         if (Result.isSuccess(source)) {
-          unread.delete(id);
           if (history.messages?.settled !== false) rescans.delete(id);
           else if (!holdScan) yield* readLater(rescans, id);
           change = { type: 'put', key, value: bounded(source.success) };
@@ -555,22 +555,23 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
           const failing = unread.has(id);
           if (!failing && unread.size === maxUnreadThreads) return yield* source.failure;
           if (scan) keepScan(id, scan);
-          // The marker commits with the cursor, so a restart reads this
-          // thread again even though its change event is behind the cursor.
-          yield* readLater(unread, id);
           // Its next successful read scans again.
           rescans.delete(id);
-          readAt.set(id, at);
-          if (failing) continue;
+          if (failing) {
+            yield* readLater(unread, id);
+            readAt.set(id, at);
+            continue;
+          }
+          retry = true;
           change = { type: 'put', key, value: yield* unreadThread(id, !clearing) };
         }
       }
-      if (change.type === 'delete') {
-        unread.delete(id);
-        rescans.delete(id);
-      }
+      if (change.type === 'delete') rescans.delete(id);
       const size = byteLength(change);
       if (changes.length >= (reset ? 62 : 63) || bytes + size > 230000) yield* save(checkpointChange(null, position()));
+      // A restart relies on the retry marker for the row the checkpoint actually saves.
+      if (retry) yield* readLater(unread, id);
+      else unread.delete(id);
       changes.push(change);
       bytes += size;
       readAt.set(id, at);
@@ -754,12 +755,14 @@ const readSquadPage = Effect.fn('TraceDecay.squadPage')(function* (input: typeof
     : checkpoint ? progress.state : 'updating' as const;
   const current = state === 'ready';
   if (!current && checkpoint?.cache !== progress.cache) return nothing(state);
-  if (current && input.knownRevision === revision && !input.cursor)
+  const moved = () => workers.get(key) !== progress || (current && progress.state !== 'ready');
+  if (current && input.knownRevision === revision && !input.cursor) {
+    if (moved()) return yield* new FeatureProjectStorageError({ reason: 'conflict' });
     return { revision, state: 'unchanged' as const, threads: [], next: null };
+  }
   const page = yield* storage.list(collection.localId, {
     prefix: PREFIX, limit: 32, ...(input.cursor ? { cursor: input.cursor } : {}),
   });
-  const moved = () => workers.get(key) !== progress || (current && progress.state !== 'ready');
   if (moved() || revision !== page.revision)
     return yield* new FeatureProjectStorageError({ reason: 'conflict' });
   const confirmed = current ? undefined : yield* confirmThreads(progress.worktrees,

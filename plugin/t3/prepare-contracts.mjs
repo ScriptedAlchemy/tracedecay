@@ -50,21 +50,57 @@ export async function prepareContracts() {
   }
 
   const link = join(plugin, 'node_modules', '@t3tools', 'contracts');
+  await mkdir(dirname(link), { recursive: true });
   const target = await readlink(link).catch(error => {
     if (error.code !== 'ENOENT' && error.code !== 'EINVAL') throw error;
   });
   // The companion build links the full SDK there. Only replace our own source link.
   if (target) {
     const current = resolve(dirname(link), target);
-    if ((dirname(current) === cache && current !== directory) || !await exists(current)) await rm(link);
-  }
-  if (!await exists(link)) {
-    await mkdir(dirname(link), { recursive: true });
+    if ((dirname(current) === cache && current !== directory) || !await exists(current)) {
+      await replacePackageLink(directory, link);
+    }
+  } else if (!await exists(link)) {
     await symlink(directory, link, process.platform === 'win32' ? 'junction' : 'dir').catch(error => {
       if (error.code !== 'EEXIST') throw error;
     });
   }
   return { directory, entry: join(directory, 'src/projectCode.ts'), package: JSON.parse(await readFile(manifest, 'utf8')) };
+}
+
+export async function replacePackageLink(target, link) {
+  if (process.platform === 'win32') return refreshJunction(target, link);
+  const staging = await mkdtemp(join(dirname(link), '.link-'));
+  try {
+    const replacement = join(staging, 'replacement');
+    await symlink(target, replacement, 'dir');
+    await rename(replacement, link);
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+}
+
+async function refreshJunction(target, link) {
+  // Windows cannot rename over a junction. Another refresh may fill the gap after removal.
+  const expected = target.toLowerCase();
+  const readTarget = async () => readlink(link).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  const pointsAtTarget = current => current !== undefined && resolve(dirname(link), current).toLowerCase() === expected;
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const current = await readTarget();
+      if (pointsAtTarget(current)) return;
+      if (current !== undefined) await rm(link, { force: true });
+      await symlink(target, link, 'junction');
+      return;
+    } catch (error) {
+      if (!['EEXIST', 'ENOENT', 'EPERM'].includes(error.code)) throw error;
+      lastError = error;
+    }
+  }
+  if (!pointsAtTarget(await readTarget())) throw lastError;
 }
 
 /** A T3 checkout that already has the pinned commit saves the download. */

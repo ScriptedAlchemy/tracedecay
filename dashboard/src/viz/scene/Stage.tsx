@@ -244,8 +244,9 @@ export function Stage(props: StageProps) {
     root.addEventListener('keydown', e => {
       if (e.altKey || e.metaKey || e.ctrlKey) return;
       const { onBack, onPick, selectedId } = controls.current;
-      if (e.key === 'Escape' && onBack) onBack();
-      else if (e.key === 'Enter' || e.key === ' ') {
+      if (e.key === 'Escape' && onBack) {
+        if (!e.repeat) onBack();
+      } else if (e.key === 'Enter' || e.key === ' ') {
         const current = targets.find(t => t.id === (keyboard ?? selectedId)) ?? targets[0];
         if (!current || !onPick) return;
         if (!e.repeat) onPick(current.id);
@@ -268,7 +269,7 @@ export function Stage(props: StageProps) {
     const theme = new MutationObserver(invalidate);
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-contrast'] });
     const visibility = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
-      visible = entries[0]!.isIntersecting;
+      visible = entries.at(-1)?.isIntersecting ?? visible;
       invalidate();
     });
     visibility?.observe(canvas);

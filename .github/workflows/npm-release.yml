@@ -21,7 +21,7 @@ permissions:
   contents: read
 
 # GitHub drops all but one queued run of a group, so each tag has its own. The
-# publisher refuses to move a dist-tag back to an older version.
+# publisher checks for a superseded version before upload and verifies the tag after upload.
 concurrency:
   group: npm-release-${{ inputs.release_tag }}
   cancel-in-progress: false
@@ -98,6 +98,14 @@ jobs:
     needs: packages
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    # Waiting publications of this package family run one at a time. A waiting
+    # job reads the registry again when its turn comes, so an older release that
+    # comes second is refused. queue: max keeps every waiting release; the
+    # default would cancel all but the newest.
+    concurrency:
+      group: npm-publish-standalone
+      cancel-in-progress: false
+      queue: max
     # Add required reviewers to this environment to gate the job.
     environment: npm-tracedecay-standalone
     permissions:

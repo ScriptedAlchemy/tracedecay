@@ -58,8 +58,7 @@ type Asked = { kind: string; turnItemFilter: string | undefined; messageMetadata
 type Batched = { kind: string; ids: readonly string[] };
 type SourceOptions = {
   scope?: object; checkoutChanges?: Change[]; changes?: Change[];
-  fileFilter?: 'reject' | 'ignore'; finishedFilter?: ErrorReason | 'undeclared' | 'ignore';
-  queries?: Asked[]; reads?: Read[]; messageMetadata?: ErrorReason | 'undeclared' | 'ignore';
+  queries?: Asked[]; reads?: Read[]; messageMetadata?: 'stale';
   messageRevision?: (cursor: string | undefined) => string | undefined; finishedRevision?: string;
   queryPage?: (query: Fields & { kind: string; turnItemFilter: string | undefined; cursor: string | undefined }, page: Page) => Page | undefined;
   changesError?: ErrorReason; prunedThroughSequence?: number; checkoutPage?: (page: ChangePage) => ChangePage | undefined;
@@ -185,24 +184,19 @@ function sourceFor(threadId: string, records: Records = {}, archived = false, ov
           : thread ? [{ id: threadId, characters: [...JSON.stringify(thread)].length }] : [];
         return Effect.succeed({ items, revision, watermark, nextCursor: null, completeness: 'complete' } as unknown as Page);
       }
-      if (turnItemFilter === 'file-changes' && options.fileFilter === 'reject')
-        return Effect.fail(new FeatureEvidenceError({ reason: 'invalid-input' }));
-      if (turnItemFilter === 'finished-tools' && ['invalid-input', 'undeclared'].includes(options.finishedFilter!))
-        return Effect.fail(new FeatureEvidenceError({ reason: options.finishedFilter as ErrorReason }));
       if (kind === 'message') {
         assert.equal(messageMetadata, true);
-        if (['undeclared', 'invalid-input', 'stale'].includes(options.messageMetadata!))
-          return Effect.fail(new FeatureEvidenceError({ reason: options.messageMetadata as ErrorReason }));
+        if (options.messageMetadata) return Effect.fail(new FeatureEvidenceError({ reason: options.messageMetadata }));
       }
       const items = recordsOf(kind).filter((item) =>
         (!activeOnly || ['pending', 'waiting', 'running', 'queued', 'preparing', 'starting', 'active'].includes(item.status!) ||
           (kind === 'provider-thread' && item.pendingBackgroundTasks?.length)) &&
         (turnItemFilter !== 'active-tools' || ['pending','waiting','running'].includes(item.status!)) &&
-        (turnItemFilter !== 'finished-tools' || options.finishedFilter === 'ignore' || (
+        (turnItemFilter !== 'finished-tools' || (
           ['command_execution', 'file_search', 'web_search', 'dynamic_tool'].includes(item.type!) &&
           ['completed', 'failed', 'cancelled', 'interrupted'].includes(item.status!)
         )) &&
-        (turnItemFilter !== 'file-changes' || options.fileFilter === 'ignore' || ['file_change', 'checkpoint'].includes(item.type!)));
+        (turnItemFilter !== 'file-changes' || ['file_change', 'checkpoint'].includes(item.type!)));
       const offset = Number(cursor ?? 0);
       const more = offset + limit < items.length;
       assert.equal(revision, 'core:2:1');
@@ -212,7 +206,7 @@ function sourceFor(threadId: string, records: Records = {}, archived = false, ov
         watermark, completeness: more ? 'more' : 'complete',
         items: items.slice(offset, offset + limit).map(row => ({
           id: row.id, runId: row.runId ?? null, characters: [...json(kind, row)].length,
-          ...(kind === 'message' && options.messageMetadata !== 'ignore' && row.message && { message: row.message }),
+          ...(kind === 'message' && row.message && { message: row.message }),
         })),
         nextCursor: more ? String(offset + limit) : null,
       };
@@ -329,11 +323,9 @@ test('attests the same checkout before and after its first file change', async (
   assert.equal(before!.checkout!.digest, digest);
   assert.deepEqual(after!.checkout, before!.checkout);
 
-  for (const reason of ['undeclared', 'unavailable'] as const) {
-    const unavailable = await observe(records, () => Effect.fail(new FeatureEvidenceError({ reason })));
-    assert.equal(unavailable!.checkout!.digest, undefined);
-    assert.equal(unavailable!.files, undefined);
-  }
+  const unavailable = await observe(records, () => Effect.fail(new FeatureEvidenceError({ reason: 'unavailable' })));
+  assert.equal(unavailable!.checkout!.digest, undefined);
+  assert.equal(unavailable!.files, undefined);
   await assert.rejects(observe(records, () => Effect.fail(new FeatureEvidenceError({ reason: 'stale' }))),
     { reason: 'stale' });
 });
@@ -576,34 +568,28 @@ test('persisted turn-item files reach the exact actor through the Squads operati
   });
 });
 
-test('a host ignoring or rejecting the file filter leaves pending request details available', async () => {
+test('pending request details are read without the body of an unrelated tool', async () => {
   const records = {
     node: [executionNode('root', 'root_turn', null)],
     'runtime-request': [{ id: 'approval', nodeId: 'root', providerTurnId: null, nativeRequestRef: null,
       kind: 'command', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' },
       createdAt: timestamp, resolvedAt: null }],
     'turn-item': [
-      fileItem('command', 'root', { type: 'command_execution', input: 'private command', output: 'x'.repeat(120000) }),
+      fileItem('command', 'root', { type: 'command_execution', input: 'private command', output: 'x'.repeat(120000),
+        status: 'running', completedAt: null }),
       fileItem('request', 'root', { type: 'approval_request', requestId: 'approval', requestKind: 'command',
         reason: 'Needs permission', prompt: 'y'.repeat(5000) }),
       fileItem('edit', 'root'),
     ],
   };
-  for (const fileFilter of ['ignore', 'reject']) {
-    const reads: Read[] = [];
-    const queries: Asked[] = [];
-    const summary = await Effect.runPromise(readThreadOnce(sourceFor('lead', records, false, false, {
-      fileFilter: fileFilter as NonNullable<SourceOptions['fileFilter']>, finishedFilter: 'undeclared', reads, queries,
-    }), ThreadId.make('lead')));
-    assert.equal(summary.requests[0]!.reason, 'Needs permission');
-    assert.deepEqual(summary.actors[0]!.files?.map(item => item.path), fileFilter === 'ignore' ? ['src/index.ts'] : undefined);
-    assert.equal(queries.filter(query => query.kind === 'turn-item' && query.turnItemFilter === 'file-changes').length, 1);
-    assert.equal(queries.filter(query => query.kind === 'turn-item' && query.turnItemFilter === undefined).length, 1);
-    const command = reads.filter(read => read.id === 'command');
-    assert.equal(command.length, fileFilter === 'ignore' ? 2 : 1);
-    assert.ok(command.every(read => read.offset === 0 && read.limit === 2048));
-    assert.match(summary.gaps.join(' '), /file history/);
-  }
+  const reads: Read[] = [];
+  const queries: Asked[] = [];
+  const summary = await Effect.runPromise(readThreadOnce(sourceFor('lead', records, false, false, { reads, queries }), ThreadId.make('lead')));
+  assert.equal(summary.requests[0]!.reason, 'Needs permission');
+  assert.deepEqual(summary.actors[0]!.files?.map(item => item.path), ['src/index.ts']);
+  assert.equal(queries.filter(query => query.kind === 'turn-item' && query.turnItemFilter === 'file-changes').length, 1);
+  assert.equal(queries.filter(query => query.kind === 'turn-item' && query.turnItemFilter === undefined).length, 1);
+  assert.deepEqual(reads.filter(read => read.id === 'command').map(({ offset, limit }) => [offset, limit]), [[0, 2048]]);
 });
 
 type Query = { prefix?: string; cursor?: { afterKey: string }; limit?: number };
@@ -1239,6 +1225,62 @@ test('a reader sees retrying while a pass is in flight and never a false unchang
     assert.equal((await readSquadPage(store, { knownRevision: settled.revision })).state, 'unchanged');
   } });
   await assert.rejects(readSquadPage(store), { reason: 'unavailable' });
+});
+
+test('a partial refresh preserves the retry for a row it has yet to replace', async () => {
+  const store = workerStore();
+  const edited = Array.from({ length: 63 }, (_, i) => 'edited-' + i);
+  const ids = ['owed', ...edited];
+  await store.run(ids, undefined, {
+    threadSource: id => id === 'owed' ? {
+      ...sourceFor(id), readWorkspace: Effect.fail(new FeatureEvidenceError({ reason: 'unavailable' })),
+    } : sourceFor(id),
+  });
+  assert.deepEqual(checkpointOf(store)!.unread, ['owed']);
+  const original = store.records.get('thread/owed')!;
+  assert.ok(original.gaps.includes(unreadGap));
+
+  const reads: string[] = [];
+  const window = (cursor: string | undefined) => ({
+    cursor: 'checkpoint-2', completeness: 'complete', watermark: 2,
+    items: cursor === 'checkpoint-2' ? [] : edited.map(changed),
+  });
+  const before = store.commits.length;
+  await store.run(ids, before + 1, { window, threadSource: countingReads(reads) });
+  assert.equal(store.commits.length, before + 1);
+  assert.deepEqual(reads, [...edited, 'owed']);
+  assert.equal(store.records.get('thread/owed'), original);
+  assert.deepEqual(checkpointOf(store)!.unread, ['owed']);
+
+  reads.length = 0;
+  await store.run(ids, undefined, { window, threadSource: countingReads(reads) });
+  assert.deepEqual(reads, [...edited, 'owed']);
+  assert.ok(!store.records.get('thread/owed')!.gaps.includes(unreadGap));
+  assert.equal(checkpointOf(store)!.unread, undefined);
+});
+
+test('a matching revision cannot attest to catch-up after the roster worker stops', async () => {
+  const store = workerStore();
+  const ready = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const worker = store.run(['one'], undefined, {
+    onReady: () => { ready.resolve(); return release.promise; },
+  });
+  await Promise.race([ready.promise, worker]);
+  try {
+    const knownRevision = store.commits.length;
+    assert.equal((await readSquadPage(store, { knownRevision })).state, 'unchanged');
+    await assert.rejects(readSquadPage(store, { knownRevision }, undefined, async key => {
+      if (key === 'checkpoint') {
+        release.resolve();
+        await worker;
+      }
+    }), { reason: 'conflict' });
+    await assert.rejects(readSquadPage(store, { knownRevision }), { reason: 'unavailable' });
+  } finally {
+    release.resolve();
+    await worker;
+  }
 });
 
 test('only an unreplayed window is reported after snapshot recovery, including on the next restart', async () => {
@@ -1991,25 +2033,6 @@ test('recorded local messages reach the squad only when both owning threads are 
       assert.ok(!JSON.stringify([...store.records]).includes('private-message-body'));
     },
   });
-});
-
-test('a host that omits or rejects message provenance still provides the same live state', async () => {
-  const records = { thread: [appThread('lead')], message: [messageReceipt('mcp-receipt')] };
-  const read = (messageMetadata?: SourceOptions['messageMetadata']) => Effect.runPromise(readThread(sourceFor('lead', records, false, false, {
-    ...(messageMetadata && { messageMetadata }),
-  }), 'lead'));
-  const supported = await read();
-  assert.equal(supported.deliveries!.length, 1);
-  assert.equal(supported.actors[0]!.quiet, true);
-  for (const behavior of <const>['ignore', 'invalid-input', 'undeclared']) {
-    const summary = await read(behavior);
-    assert.deepEqual(summary.actors, supported.actors);
-    assert.deepEqual(summary.operations, supported.operations);
-    assert.deepEqual(summary.requests, supported.requests);
-    assert.equal(summary.deliveries, undefined);
-    assert.match(summary.gaps.join(' '), /Message receipts/);
-    assert.equal(squadForProject('project', [summary], false).coverage.actors, 'complete');
-  }
 });
 
 // T3 lists messages by ID, and gives them random ones. Age and position are unrelated.
@@ -3054,6 +3077,35 @@ test('only exact active tool items animate a call and input bodies stay out of t
   assert.doesNotMatch(JSON.stringify(summary), /private-|pnpm test/);
 });
 
+test('an active tool outside the detail limit leaves a gap in the thread summary', async () => {
+  const item = (input: string) => fileItem('command', 'tool', {
+    type: 'command_execution', input, status: 'running', completedAt: null,
+  });
+  const source = (input: string, options?: SourceOptions) => sourceFor('lead', {
+    thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null), executionNode('tool', 'tool_call', 'root')],
+    'turn-item': [item(input)],
+  }, false, false, options);
+  const command = 'echo ' + 'x'.repeat(8192 - encodeTurnItem(item('echo ')).length);
+  const gap = 'Some active tools have no detail.';
+  const read = (input: string, options?: SourceOptions) =>
+    Effect.runPromise(readThreadOnce(source(input, options), ThreadId.make('lead')));
+  const complete = await read(command);
+  assert.deepEqual(complete.operations.map(entry => entry.kind), ['command']);
+  assert.ok(!complete.gaps.includes(gap));
+
+  const oversized = await read(command + 'x');
+  assert.deepEqual(oversized.operations.map(entry => entry.kind), ['tool_call']);
+  assert.ok(oversized.gaps.includes(gap));
+
+  const truncated = await read(command + 'x', {
+    queryPage: ({ turnItemFilter }, page) => turnItemFilter === 'active-tools'
+      ? { ...page, items: page.items.map(row => ({ ...row, characters: 8192 })) } : page,
+  });
+  assert.deepEqual(truncated.operations.map(entry => entry.kind), ['tool_call']);
+  assert.ok(truncated.gaps.includes(gap));
+});
+
 test('terminal tool outcomes survive storage with exact actors and leave live operations and private bodies out of Replay', async () => {
   const store = workerStore();
   const later = '2026-12-11T01:00:00.000Z';
@@ -3298,7 +3350,7 @@ test('unavailable checkout history leaves activity unplaced and stale reads inva
         nativeItemRef: { driver: 'claudeAgent', nativeId: 'native', strength: 'strong' } }),
     ],
   }, false, false, { changesError }), 'lead'));
-  for (const error of ['undeclared', 'unavailable'] as const) {
+  for (const error of ['invalid-input', 'unavailable'] as const) {
     const { actors: [actor], gaps } = await read(error);
     assert.equal(actor!.files![0]!.checkoutId, null);
     assert.equal(actor!.tools![0]!.checkoutId, null);
@@ -3454,29 +3506,6 @@ test('workspace preparation on a launched run root is host setup, not an unowned
     const summary = await read(nodes, [fileItem('unowned', nodeId, details)]);
     assert.deepEqual(summary.gaps, ['Some tool observations had no known actor.'], JSON.stringify(nodeId));
     assert.equal(summary.actors[0]!.tools!.length, 1);
-  }
-});
-
-test('an older host keeps pending requests, file changes, and live tools when terminal history is unavailable', async () => {
-  const records = { thread: [appThread('lead')], node: [executionNode('root', 'root_turn', null),
-    executionNode('live', 'tool_call', 'root')], 'turn-item': [
-    fileItem('file', 'root'),
-    fileItem('live', 'live', { type: 'command_execution', input: 'rg private-query', status: 'running', completedAt: null }),
-    fileItem('approval-row', 'root', { type: 'approval_request', requestId: 'approval', requestKind: 'command' }),
-  ], 'runtime-request': [{ id: 'approval', nodeId: 'root', providerTurnId: null, nativeRequestRef: null,
-    kind: 'command', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' },
-    createdAt: timestamp, resolvedAt: null }] };
-  for (const finishedFilter of ['undeclared', 'invalid-input', 'ignore'] as const) {
-    const store = workerStore();
-    await store.run(['lead'], undefined, { records, source: { finishedFilter }, onReady: async () => {
-      const { threads } = await readSquadPage(store);
-      const { actors, operations, requests, coverage } = squadForProject('project', threads, false);
-      assert.equal(actors[0]!.tools, undefined);
-      assert.deepEqual(actors[0]!.files!.map(file => file.path), ['src/index.ts']);
-      assert.deepEqual(operations.map(operation => operation.kind), ['file_search']);
-      assert.equal(requests[0]!.owner.requestId, 'approval');
-      assert.match(coverage.reasons.join(' '), /tool history/);
-    } });
   }
 });
 
@@ -3680,9 +3709,7 @@ test('projects only the latest compaction status authorized by the host revision
     assert.deepEqual(summary.gaps, ['The latest compaction status could not be established.']);
     assert.equal(squadForProject('project', [summary], false).coverage.actors, 'partial');
   }
-  const unsupported = await read(undefined);
-  assert.equal(unsupported.compaction, undefined);
-  assert.deepEqual(unsupported.gaps, ['Compaction status is unavailable from this host.']);
+  await assert.rejects(read(undefined), { reason: 'undeclared' }, 'a host that breaks its declaration is not reported as a gap');
   await assert.rejects(read(() => Effect.succeed({ _tag: 'absent', revision: 'previous' })),
     (error: FeatureEvidenceError) => error._tag === 'FeatureEvidenceError' && error.reason === 'stale');
   assert.ok(queries.every(row => row.kind !== 'turn-item' || row.turnItemFilter === 'file-changes' ||

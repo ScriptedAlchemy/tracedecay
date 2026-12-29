@@ -86,22 +86,21 @@ export const toolActivity = Effect.fn('TraceDecay.toolActivity')(function* (
   type Running = NonNullable<ReturnType<typeof activity>> & { file?: NonNullable<ReturnType<typeof runningFile>> };
   const result = new Map<string, Running | null>();
   if (!active.size) return result;
-  const query = yield* source
-    .query({ kind: 'turn-item', turnItemFilter: 'active-tools', revision, limit: 48 })
-    .pipe(Effect.result);
-  if (Result.isFailure(query)) {
-    if (!['undeclared', 'invalid-input'].includes(query.failure.reason)) return yield* query.failure;
-    return result;
-  }
-  if (query.success.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
-  if (query.success.nextCursor) gaps.add('Some active tools have no detail.');
-  const rows = query.success.items.filter(row => row.characters <= 8192);
+  const page = yield* source.query({ kind: 'turn-item', turnItemFilter: 'active-tools', revision, limit: 48 });
+  if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+  const detailLimit = 8192;
+  const missingDetail = 'Some active tools have no detail.';
+  const rows = page.items.filter(row => row.characters <= detailLimit);
+  if (page.nextCursor || rows.length < page.items.length) gaps.add(missingDetail);
   const records = recordReader(source, 'turn-item', revision);
   records.want(rows.map(row => row.id));
   for (const row of rows) {
-    const body = yield* records.read(row.id, 0, 8192);
+    const body = yield* records.read(row.id, 0, detailLimit);
     if (body.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
-    if (body.nextOffset !== null) continue;
+    if (body.nextOffset !== null) {
+      gaps.add(missingDetail);
+      continue;
+    }
     const parsed = decode(body.json);
     if (Result.isFailure(parsed)) continue;
     const value = parsed.success;

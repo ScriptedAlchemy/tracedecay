@@ -20,6 +20,15 @@ async function stillSource(file, stamp) {
   return await realpath(file) === file && sourceStamp(await lstat(file, { bigint: true })) === stamp;
 }
 
+async function stillMissing(file) {
+  try {
+    await lstat(file);
+    return false;
+  } catch (error) {
+    return error.code === 'ENOENT' || error.code === 'ENOTDIR';
+  }
+}
+
 function readLocalSource(root, path, { budget = maxSourceBytes, cached, raw = false } = {}) {
   const file = join(root, path);
   const acquire = Effect.tryPromise({ try: async () => {
@@ -177,10 +186,12 @@ export const readSource = Effect.fnUntraced(function* (root, path, { budget, cac
 export const checkSources = Effect.fnUntraced(function* (root, files) {
   const host = yield* sourceHost(root);
   if (!host) {
-    const present = yield* Effect.forEach(files, file =>
-      Effect.tryPromise(() => stillSource(join(root, file.path), file.stamp)).pipe(Effect.orElseSucceed(() => false)),
-    { concurrency: 4 });
-    return present.every(Boolean);
+    const checks = yield* Effect.forEach(files, ({ path, stamp, missing }) => {
+      const file = join(root, path);
+      return Effect.tryPromise(() => missing ? stillMissing(file) : stillSource(file, stamp))
+        .pipe(Effect.orElseSucceed(() => false));
+    }, { concurrency: 4 });
+    return checks.every(Boolean);
   }
   // Even an empty sample must prove that its invocation is still authorized.
   if (!files.length) {

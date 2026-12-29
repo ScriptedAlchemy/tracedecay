@@ -33,7 +33,7 @@ function addon() {
         });
       }
       this.indexed++;
-      return {};
+      return { coverage: {} };
     }
     indexRetained() { return this.index(); }
     async impact() {

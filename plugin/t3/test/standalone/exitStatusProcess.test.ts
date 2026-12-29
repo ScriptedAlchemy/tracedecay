@@ -6,6 +6,7 @@
 // codes, raw stdout/stderr bytes, signal semantics and finalizer markers.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -45,7 +46,7 @@ type ExitResult = { code: number | null; signal: NodeJS.Signals | null };
 // Spawns the fixture for one case and owns its cleanup. Every child is killed
 // (SIGKILL) and its marker directory removed when the test finishes, including
 // on assertion failure.
-function spawnCase(t: TestContext, mode: string, { marker = false, destroyStdout = false } = {}) {
+function spawnCase(t: TestContext, mode: string, { marker = false, destroyStdout = false, stallStdout = false } = {}) {
   const dir = marker ? mkdtempSync(join(scratchBase, 'exit-status-')) : undefined;
   const args = [fixture, mode];
   if (dir) args.push(dir);
@@ -53,7 +54,7 @@ function spawnCase(t: TestContext, mode: string, { marker = false, destroyStdout
 
   let stdout = '';
   let stderr = '';
-  child.stdout?.on('data', chunk => { stdout += chunk; });
+  if (!stallStdout) child.stdout.on('data', chunk => { stdout += chunk; });
   child.stderr?.on('data', chunk => { stderr += chunk; });
   child.on('error', error => { stderr += `\nspawn error: ${error.message}\n`; });
 
@@ -103,8 +104,6 @@ function spawnCase(t: TestContext, mode: string, { marker = false, destroyStdout
   };
 }
 
-// Every case must terminate via an exit code rather than being killed by a
-// signal: the entry point maps all outcomes to codes itself.
 function assertExitedByCode(result: ExitResult, expectedCode: number) {
   assert.equal(result.signal, null, `child was killed by signal ${result.signal}`);
   assert.equal(typeof result.code, 'number', 'child has no exit code');
@@ -218,3 +217,19 @@ test('a flood result reaches an open stdout completely before the process exits'
   assert.equal(run.stdout(), `${JSON.stringify({ payload: 'x'.repeat(1024 * 1024) })}\n`);
   assert.equal(run.stderr(), '');
 });
+
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  if (process.platform === 'win32') continue;
+  test(`${signal} terminates the CLI while stdout is stalled`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    const run = spawnCase(t, 'flood', { stallStdout: true });
+    // The first readable bytes prove reporting has begun. Leave them in the
+    // pipe so the result cannot finish writing.
+    await Promise.race([
+      once(run.child.stdout, 'readable'),
+      run.exit.then(result => assert.fail(`the CLI exited before reporting: ${JSON.stringify(result)}`)),
+    ]);
+    assert.equal(run.child.kill(signal), true);
+    await assert.doesNotReject(run.exit);
+    assert.deepEqual(await run.exit, { code: null, signal });
+  });
+}

@@ -149,9 +149,6 @@ jobs:
     needs: validate
     if: needs.validate.outputs.build_required == 'true'
     name: Build ${{ matrix.name }}
-    # Gold crashes in its Cortex-A53 erratum fixup during the ARM addon link.
-    env:
-      BAZEL_LINKOPTS: ${{ matrix.name == 'aarch64-linux' && '-fuse-ld=bfd' || '' }}
     # release-please.yml starts this as github-actions[bot] (41898282). GitHub drops a
     # job when it has no hosted Mac for 15 minutes. The owner's Mac keeps it queued.
     runs-on: >-
@@ -174,6 +171,10 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.validate.outputs.matrix) }}
     steps:
+      # Gold crashes in its Cortex-A53 erratum fixup during the ARM addon link.
+      - if: matrix.name == 'aarch64-linux'
+        shell: bash
+        run: echo 'BAZEL_LINKOPTS=-fuse-ld=bfd' >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.source_sha }}

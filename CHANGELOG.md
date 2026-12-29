@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.161](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.160...v1.0.0-beta.161) (2026-12-29)
+
+
+### Features
+
+* **ci:** let releases go first on the MacBook ([fa8718c](https://github.com/ScriptedAlchemy/tracedecay/commit/fa8718ca8d12f8dfc4eba7d6e11f5f118b090986))
+* **ci:** let releases go first on the MacBook ([a78eec1](https://github.com/ScriptedAlchemy/tracedecay/commit/a78eec119dc822ce0e2c15877844b4cab5692489))
+
+
+### Bug Fixes
+
+* **automation:** fence report delivery and history drain ([#6011](https://github.com/ScriptedAlchemy/tracedecay/issues/6011)) ([2f98ab6](https://github.com/ScriptedAlchemy/tracedecay/commit/2f98ab63e67086f693cc0bba8bba66a30bfb2511))
+* **bramblewick:** keep navigation state through delayed reads ([#5993](https://github.com/ScriptedAlchemy/tracedecay/issues/5993)) ([26e32b5](https://github.com/ScriptedAlchemy/tracedecay/commit/26e32b52c97102e1a6e902e84b7433414bafb36a))
+* **bramblewick:** keep structure notices on their own streets ([#6004](https://github.com/ScriptedAlchemy/tracedecay/issues/6004)) ([1cc3387](https://github.com/ScriptedAlchemy/tracedecay/commit/1cc338744ccb59de2ad1d42fd5eb4bf91c85ebef))
+* **ci:** run the missing TraceDecay plugin tests ([#6013](https://github.com/ScriptedAlchemy/tracedecay/issues/6013)) ([6a18d0f](https://github.com/ScriptedAlchemy/tracedecay/commit/6a18d0f925eb6eaaff625a4d74b96c8e876145ed))
+* **codegraph:** follow chains of renamed exports ([#5995](https://github.com/ScriptedAlchemy/tracedecay/issues/5995)) ([1789318](https://github.com/ScriptedAlchemy/tracedecay/commit/17893189d61a61391b39f8d1931f03d1795e53a9))
+* **code:** keep retained walk samples and coverage accurate ([#6002](https://github.com/ScriptedAlchemy/tracedecay/issues/6002)) ([49c720f](https://github.com/ScriptedAlchemy/tracedecay/commit/49c720f5e68e5f6e92f0de27685e22e5cf616bfa))
+* **code:** keep source text available when indexing ([#5994](https://github.com/ScriptedAlchemy/tracedecay/issues/5994)) ([bf3e4d2](https://github.com/ScriptedAlchemy/tracedecay/commit/bf3e4d21bdffd13cfc8f3c2b6787196603ea7a9b))
+* **core:** refresh checkout listings and recover LSP queries ([#5996](https://github.com/ScriptedAlchemy/tracedecay/issues/5996)) ([e50659c](https://github.com/ScriptedAlchemy/tracedecay/commit/e50659ca3392952bd71d29b6a3fb1f8938433919))
+* **dashboard:** keep Bramblewick lookups and landings current ([#6006](https://github.com/ScriptedAlchemy/tracedecay/issues/6006)) ([bd25bdb](https://github.com/ScriptedAlchemy/tracedecay/commit/bd25bdb8404c379675943250e472346a94bec3a5))
+* **history:** resume grown imports and protect saved reviews ([#6012](https://github.com/ScriptedAlchemy/tracedecay/issues/6012)) ([589c0d0](https://github.com/ScriptedAlchemy/tracedecay/commit/589c0d0221e75cebf9883449cd4f007ca7fff6f1))
+* **lcm:** fence summary saves by command identity ([#6017](https://github.com/ScriptedAlchemy/tracedecay/issues/6017)) ([67aab3d](https://github.com/ScriptedAlchemy/tracedecay/commit/67aab3d45c2c4d6f4268d294e621db85023f18f7))
+* **lcm:** preserve earlier turns and isolate model failures ([#5992](https://github.com/ScriptedAlchemy/tracedecay/issues/5992)) ([40036fa](https://github.com/ScriptedAlchemy/tracedecay/commit/40036fa6035abae1337b43a4d4c6cf88e2c06a23))
+* **loom:** handle held Escape and bound event hit regions ([#6003](https://github.com/ScriptedAlchemy/tracedecay/issues/6003)) ([4df6b63](https://github.com/ScriptedAlchemy/tracedecay/commit/4df6b63bfde71f0924cff20bf71a18f73f411e44))
+* **release:** queue npm publications of one package family ([#6014](https://github.com/ScriptedAlchemy/tracedecay/issues/6014)) ([4dc06d6](https://github.com/ScriptedAlchemy/tracedecay/commit/4dc06d68b47bd7a52ec191cd3943c2e2ad01f7b0))
+* **release:** verify npm tags and preserve companion identity ([#5998](https://github.com/ScriptedAlchemy/tracedecay/issues/5998)) ([ea0a641](https://github.com/ScriptedAlchemy/tracedecay/commit/ea0a6410879d20c90942f89738210f8fbf75e040))
+* restore Loom redraws and isolate build inputs ([#6001](https://github.com/ScriptedAlchemy/tracedecay/issues/6001)) ([0c8ea82](https://github.com/ScriptedAlchemy/tracedecay/commit/0c8ea823f5cb0d57dc6e782051b89d58da16dd90))
+* **squad:** four Bramblewick state fixes (retry, cursor, takeover, lots) ([#5997](https://github.com/ScriptedAlchemy/tracedecay/issues/5997)) ([615cfc2](https://github.com/ScriptedAlchemy/tracedecay/commit/615cfc29ef99ca2ffec8f98d8d65e5b54037d802))
+* **t3:** fence panel replies to their owning inspection ([#6007](https://github.com/ScriptedAlchemy/tracedecay/issues/6007)) ([bd58ec6](https://github.com/ScriptedAlchemy/tracedecay/commit/bd58ec6c3413ccd546d1469857487998fb811019))
+* **t3:** keep panel replies and paged searches consistent ([#5991](https://github.com/ScriptedAlchemy/tracedecay/issues/5991)) ([eadaaaa](https://github.com/ScriptedAlchemy/tracedecay/commit/eadaaaa71f671b396e08c32bbe380e5f82220094))
+* **t3:** keep summary reads tied to the latest request ([#6005](https://github.com/ScriptedAlchemy/tracedecay/issues/6005)) ([0371667](https://github.com/ScriptedAlchemy/tracedecay/commit/0371667fd1bb257e94948d66eab01c3fe282630f))
+* **t3:** keep the map notice from an older read out ([#6020](https://github.com/ScriptedAlchemy/tracedecay/issues/6020)) ([eecd3a2](https://github.com/ScriptedAlchemy/tracedecay/commit/eecd3a20e1266ed36c7850e9c3bab7d286036c88))
+* **t3:** preserve roster retries and verify the reader’s worker ([#6010](https://github.com/ScriptedAlchemy/tracedecay/issues/6010)) ([8156518](https://github.com/ScriptedAlchemy/tracedecay/commit/815651849060e72ebcb74ffd118ff38bdaa0ae6a))
+* **t3:** prioritize project checkouts and honor CLI signals ([#5999](https://github.com/ScriptedAlchemy/tracedecay/issues/5999)) ([350b443](https://github.com/ScriptedAlchemy/tracedecay/commit/350b44302e2b2efe9c29a584bcf2ffa77b2e988c))
+* **t3:** recheck missing files before publishing changes ([#6008](https://github.com/ScriptedAlchemy/tracedecay/issues/6008)) ([1c5a0bb](https://github.com/ScriptedAlchemy/tracedecay/commit/1c5a0bb3272c929425dee68d4dfd1f1bde71fc0b))
+* **t3:** report bounded evidence and finish map save cleanup ([#6009](https://github.com/ScriptedAlchemy/tracedecay/issues/6009)) ([6747045](https://github.com/ScriptedAlchemy/tracedecay/commit/6747045f5496ed832e2a3f4cb1a96bc9943cfaac))
+
 ## [1.0.0-beta.160](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.159...v1.0.0-beta.160) (2026-12-29)
 
 

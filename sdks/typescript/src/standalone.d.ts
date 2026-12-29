@@ -474,7 +474,6 @@ export type FileImpactResult = {
     };
     decisions: Array<{
         authoredAt: string;
-        checkoutRevision?: number | undefined;
         digest: string;
         note: string;
         path: string;

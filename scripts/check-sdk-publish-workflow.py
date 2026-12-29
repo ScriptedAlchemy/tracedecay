@@ -20,11 +20,11 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = REPOSITORY_ROOT / ".github/workflows/release.yml"
 PUBLISH_ACTION = "./.github/actions/publish-npm"
 PUBLISHER_PATH = REPOSITORY_ROOT / "scripts/publish-npm-packages.mjs"
-# workflow file: (publishing job, protected environment, job that built its artifact)
+# workflow file: (publishing job, protected environment, job that built its artifact, publication queue)
 PUBLISHERS = {
-    "release.yml": ("publish-typescript", "npm-tracedecay-sdk", "build-typescript"),
-    "npm-release.yml": ("publish", "npm-tracedecay-standalone", "packages"),
-    "t3-companion-release.yml": ("publish", "t3-companion-release", "candidate"),
+    "release.yml": ("publish-typescript", "npm-tracedecay-sdk", "build-typescript", "npm-publish-sdk"),
+    "npm-release.yml": ("publish", "npm-tracedecay-standalone", "packages", "npm-publish-standalone"),
+    "t3-companion-release.yml": ("publish", "t3-companion-release", "candidate", "npm-publish-companion"),
 }
 SOURCE_SHA_REF = "${{ needs.validate-release.outputs.source_sha }}"
 REPO_GUARD = "github.repository == 'ScriptedAlchemy/tracedecay'"
@@ -87,10 +87,14 @@ def required_minutes() -> int:
     return 2 * int(window[1]) + 10
 
 
-def check_publisher(name: str, publish: dict[str, Any], environment: str, build: str) -> None:
+def check_publisher(name: str, publish: dict[str, Any], environment: str, build: str, queue: str) -> None:
     """A publisher runs reviewed code on one build's artifact, and nothing else."""
     if publish.get("environment") != environment:
         fail(f"{name} must use the protected {environment} environment")
+    concurrency = publish.get("concurrency")
+    if (not isinstance(concurrency, dict) or concurrency.get("group") != queue
+            or concurrency.get("queue") != "max" or concurrency.get("cancel-in-progress") is True):
+        fail(f"{name} must queue npm publications in its own {queue} group with queue: max and cancel-in-progress not true")
     if publish.get("permissions") != {"contents": "read", "id-token": "write"}:
         fail(f"{name} must grant only contents: read and id-token: write")
     if any(token in str(publish) for token in ("secrets.", "NPM_TOKEN", "NODE_AUTH_TOKEN", "_authToken", ".npmrc")):

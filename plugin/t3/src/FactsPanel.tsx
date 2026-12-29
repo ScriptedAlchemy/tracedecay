@@ -11,6 +11,7 @@ import './ImpactPanel.css';
 
 type Scope = WorkspacePanelProps['scope'];
 type Answer = typeof searchMemory.output.Type;
+type Cursor = Answer['next'];
 type Item = typeof MemoryItem.Type;
 type Fact = Extract<Item, { type: 'fact' }>;
 type Citation = Fact['citations'][number];
@@ -44,10 +45,17 @@ function Details({ scope }: { scope: Scope }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [failedClient, setFailedClient] = useState<typeof client>();
+  // A refresh that failed leaves the list as it was. Nothing else tells the reader it may be behind.
+  const [stale, setStale] = useState(false);
   const watching = useRef<AbortSignal | undefined>(undefined);
   const reading = useRef<AbortController | null>(null);
+  // The read under way answers a search the user asked for. A change that replaces it must not make it quiet.
+  const asked = useRef(false);
+  // The fact whose edit is open now, for a reply that arrives after the user moved on.
+  const editingNow = useRef<Fact | undefined>(undefined);
+  useEffect(() => { editingNow.current = draft.fact; }, [draft.fact]);
   const opening = useRef<AbortController | null>(null);
-  const shown = useRef({ query: '', offset: 0 });
+  const shown = useRef<{ query: string; cursor: Cursor }>({ query: '', cursor: null });
   const latest = useRef<Answer | undefined>(undefined);
   const writable = client.commandAvailability(identity, factsDomain.localId, saveFact, scope).available;
   const locked = busy || !!pending;
@@ -55,43 +63,58 @@ function Details({ scope }: { scope: Scope }) {
   const read = useCallback(async (input: typeof searchMemory.input.Type, signal: AbortSignal) => {
     const result = await client.invoke(identity, searchMemory, input,
       { scope: { environmentId, projectId, threadId }, signal, deadlineMs: 20000 }).catch(() => undefined);
-    return !signal.aborted && result?.ok ? result.value : undefined;
+    return !signal.aborted ? result : undefined;
   }, [client, environmentId, projectId, threadId]);
 
-  const search = useCallback(async (text: string, offset: number, editing: Draft, quiet = false) => {
+  const search = useCallback(async (text: string, cursor: Cursor, editing: Draft, quiet = false) => {
     reading.current?.abort();
     const controller = new AbortController();
     reading.current = controller;
-    shown.current = { query: text, offset };
+    shown.current = { query: text, cursor };
+    asked.current = !quiet;
     const { signal } = controller;
-    const next = await read({ ...(text.trim() && { query: text.trim() }), ...(offset && { offset }) }, signal);
+    const query = text.trim();
+    const input = query ? { query } : {};
+    let result = await read({ ...input, ...(cursor && { cursor }) }, signal);
+    if (cursor && result?.ok === false && result.pluginError?.reason === 'conflict') {
+      shown.current = { query: text, cursor: null };
+      result = await read(input, signal);
+    }
     if (signal.aborted) return;
+    asked.current = false;
+    const next = result?.ok ? result.value : undefined;
     if (!next) {
-      if (!quiet) setNotice('Project memory is unavailable. Search again.');
+      if (quiet) setStale(true);
+      else setNotice('Project memory is unavailable. Search again.');
       return;
     }
+    setStale(false);
     latest.current = next;
     setAnswer(next);
     if (editing.fact && editing.memoryRevision !== next.memoryRevision) {
-      const detail = await read({ id: editing.fact.id }, signal);
+      const result = await read({ id: editing.fact.id }, signal);
       if (signal.aborted) return;
+      const detail = result?.ok ? result.value : undefined;
       if (detail?.memoryRevision === next.memoryRevision) {
         const [fact] = detail.items;
         const current = fact?.type === 'fact' && !fact.supersededBy ? fact : undefined;
         setDraft(open => open.fact === editing.fact
           ? current ? { ...open, fact: current, memoryRevision: detail.memoryRevision } : blank
           : open);
-        if (!current) setNotice(gone);
-        else if (current.revision !== editing.fact.revision)
-          setNotice('This fact was changed elsewhere. Saving replaces the new text with yours.');
+        // The user may have moved on to another fact while this one was read.
+        if (editingNow.current === editing.fact) {
+          if (!current) setNotice(gone);
+          else if (current.revision !== editing.fact.revision)
+            setNotice('This fact was changed elsewhere. Saving replaces the new text with yours.');
+        }
       }
     }
   }, [read]);
 
   const refresh = useEffectEvent((revisionField?: typeof watches[number][1], revision?: number) => {
     if (revisionField && latest.current?.[revisionField] === revision) return;
-    const { query, offset } = shown.current;
-    void search(query, offset, draft, latest.current !== undefined);
+    const { query, cursor } = shown.current;
+    void search(query, revisionField ? null : cursor, draft, latest.current !== undefined && !asked.current);
   });
 
   useEffect(() => {
@@ -144,8 +167,7 @@ function Details({ scope }: { scope: Scope }) {
     setNotice(result.ok ? change.done : lost ? gone : refused ? refused.message : result.code === 'invalid-input'
       ? 'Nothing was saved. Use up to 16 tags of 64 characters, and shorten a very long fact.'
       : 'Project memory changed, so nothing was saved. Check the list and try again.');
-    const { query: text, offset } = shown.current;
-    if (!signal?.aborted) await search(text, offset, result.ok || lost ? blank : draft);
+    if (!signal?.aborted) await search(shown.current.query, null, result.ok || lost ? blank : draft);
   }
   function change<Input, Output>(command: FeatureDomainCommandDefinition<Input, Output, typeof FactRefusal.Type>, input: Input, done: string) {
     void apply({ id: crypto.randomUUID(), done,
@@ -166,7 +188,11 @@ function Details({ scope }: { scope: Scope }) {
     const controller = new AbortController();
     opening.current = controller;
     // The list cuts long facts. Saving a cut one would lose the rest.
-    const detail = item.truncated ? await read({ id: item.id }, controller.signal) : answer;
+    let detail: Answer | undefined = answer;
+    if (item.truncated) {
+      const result = await read({ id: item.id }, controller.signal);
+      detail = result?.ok ? result.value : undefined;
+    }
     const full = item.truncated ? detail?.items[0] : item;
     if (controller.signal.aborted) return;
     if (full?.type !== 'fact' || full.supersededBy || !detail)
@@ -177,13 +203,14 @@ function Details({ scope }: { scope: Scope }) {
 
   if (failedClient === client) return <p role="status">Live project memory is unavailable. Reopen Project memory to reconnect.</p>;
   return <>
-    <form onSubmit={event => { event.preventDefault(); setNotice(''); void search(query, 0, draft); }}>
+    <form onSubmit={event => { event.preventDefault(); setNotice(''); void search(query, null, draft); }}>
       <fieldset disabled={locked}>
         <label>Search project memory<input type="search" maxLength={1024} value={query} onChange={event => setQuery(event.target.value)} /></label>
         <button>Search</button>
       </fieldset>
     </form>
     {notice && <p role="status">{notice}</p>}
+    {stale && <p role="status">The list may be out of date, because it could not be refreshed. Search again to reload it.</p>}
     {pending && !busy && <button type="button" onClick={() => void apply(pending)}>Retry same change</button>}
     {answer && <section aria-label="Project memory results">
       {answer.items.length === 0 && <p>Nothing saved matches.</p>}
@@ -205,7 +232,7 @@ function Details({ scope }: { scope: Scope }) {
             <button type="button" disabled={locked} onClick={() => setForgetting(item)}>Forget</button>
           </p>)}
       </article>)}
-      {answer.next !== null && <button type="button" disabled={locked} onClick={() => void search(shown.current.query, answer.next!, draft)}>Next results</button>}
+      {answer.next !== null && <button type="button" disabled={locked} onClick={() => void search(shown.current.query, answer.next, draft)}>Next results</button>}
       {answer.coverage === 'partial' && <p>Some saved records could not be read, so this list is incomplete.</p>}
     </section>}
     {answer && writable && <>

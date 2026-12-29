@@ -182,3 +182,52 @@ test.skipIf(skip)('resident evidence reads nothing until asked, credits exact it
 
     await act(() => view.unmount());
   });
+
+test.skipIf(skip)('resident trace retires an outstanding read when its source roster changes',
+  { timeout: 30000 }, async t => {
+    const { act, createElement, createRoot, FeatureClientProvider, ResidentEvidence, dom } = await load();
+    const container = document.getElementById('root');
+    assert.ok(container);
+    const view = createRoot(container);
+    t.onTestFinished(() => act(() => view.unmount()));
+    const calls: string[] = [];
+    const parent = Promise.withResolvers<{ ok: false; code: 'unavailable' }>();
+    let parentSignal: AbortSignal | undefined;
+    const client = double<FeatureClient>({
+      availability: () => ({ available: true }),
+      async invoke(_identity: unknown, operation: Operation, _input: unknown, { signal }: { signal?: AbortSignal }) {
+        calls.push(operation.localId);
+        if (operation.localId === 'code-lineage') {
+          parentSignal = signal;
+          return parent.promise;
+        }
+        return { ok: true, value: lineage('child', []) };
+      },
+    } as Partial<FeatureClient>);
+    const parentId = JSON.stringify(['thread', 'parent']);
+    const child = { ...resident(JSON.stringify(['thread', 'child']), [file('child', 'child-edit', 'src/lib.rs')]),
+      parentId, link: 'linked' as const };
+    const render = (nextParent: string | null) => act(() => view.render(createElement(FeatureClientProvider, {
+      client, children: createElement(ResidentEvidence, { scope, stale: false, actor: { ...child, parentId: nextParent } }),
+    })));
+    const clickTrace = () => act(() => {
+      const trace = [...container.querySelectorAll('button')].find(button => button.textContent === 'Trace symbols');
+      assert.ok(trace);
+      assert.equal(trace.disabled, false);
+      trace.click();
+    });
+    await render(parentId);
+    const details = container.querySelector('details');
+    assert.ok(details);
+    await act(() => { details.open = true; details.dispatchEvent(new dom.window.Event('toggle')); });
+    await clickTrace();
+    assert.deepEqual(calls, ['code-lineage']);
+    assert.ok(parentSignal);
+
+    await render(null);
+    assert.equal(parentSignal.aborted, true, 'the removed source loses the read even if transport is pending');
+    await clickTrace();
+    await act(async () => parent.resolve({ ok: false, code: 'unavailable' }));
+    assert.deepEqual(calls, ['code-lineage', 'expand-delegation']);
+    assert.doesNotMatch(container.textContent, /Read from this thread|Reading recorded edits/);
+  });

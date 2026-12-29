@@ -4,6 +4,8 @@ plugin/t3/test/checkout/hostedListing.test.ts
 plugin/t3/test/automation/cliAutomation.test.ts
 plugin/t3/test/code/codeEngines.test.ts
 plugin/t3/test/code/codeSourceNative.test.ts
+plugin/t3/test/code/readerSourceText.test.ts
+plugin/t3/test/code/retainedWalk.test.ts
 plugin/t3/test/village/dashboardMap.test.ts
 plugin/t3/test/village/districtPlan.test.ts
 plugin/t3/test/evidence/evidenceFreshnessNative.test.ts
@@ -19,6 +21,7 @@ plugin/t3/test/history/portableHistory.test.ts
 plugin/t3/test/code/projectCodeDigest.test.ts
 plugin/t3/test/village/memberLand.test.ts
 plugin/t3/test/checkout/projectMembers.test.ts
+plugin/t3/test/checkout/projectMemberLimits.test.ts
 plugin/t3/test/workers/readLimits.test.ts
 plugin/t3/test/workers/readTimeouts.test.ts
 plugin/t3/test/standalone/standaloneCallerMatrix.test.ts
@@ -30,6 +33,7 @@ plugin/t3/test/code/wordIndex.test.ts
 plugin/t3/test/code/hostedSearch.test.ts
 plugin/t3/test/code/largeCheckout.test.ts
 plugin/t3/test/code/usesNamed.test.ts
+plugin/t3/test/code/nameUses.test.ts
 plugin/t3/test/memory/citedFiles.test.ts
 plugin/t3/test/code/nativeSelector.test.ts
 plugin/t3/test/code/projectCode.test.ts

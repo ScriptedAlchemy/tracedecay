@@ -58,7 +58,7 @@ test('a walk leaves over-budget sources out of the query memo and can admit them
   });
   const memo = new Map();
   const walk = (bytes: number) => Effect.runPromise(captureWalk(root, {
-    starts: ['defs.go'], rounds: [[{ path: 'defs.go', name: 'Target' }]], bytes,
+    starts: ['defs.go'], rounds: [{ hop: 0, declarations: [{ path: 'defs.go', name: 'Target' }] }], bytes,
   }, { api, memo }) as Effect.Effect<Effect.Success<ReturnType<typeof captureWalk>>, unknown>);
   const small = await walk(100);
   assert.ok(small);
@@ -70,7 +70,7 @@ test('a walk leaves over-budget sources out of the query memo and can admit them
   assert.equal(full.files.length, sample.walk.files);
   assert.ok(memo.has('a.go'));
   assert.equal(Object.keys(files).filter(path => memo.has(path)).length, sample.walk.files);
-  assert.deepEqual(full.relevant.rounds, [{ matched: sample.walk.files + 1, omitted: 3 }]);
+  assert.deepEqual(full.relevant.rounds, [{ hop: 0, matched: sample.walk.files + 1, omitted: 3 }]);
 });
 
 test('a refresh reads new, changed and just written files and nothing else', async t => {

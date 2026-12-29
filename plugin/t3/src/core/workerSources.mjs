@@ -245,6 +245,8 @@ function fingerprint(root, head, files) {
   return digest(JSON.stringify([root, head, files.map(file => [file.path, file.sha]).sort()]));
 }
 
+const missingSource = error => error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
+
 // If every candidate fits, parsing them for discovery would repeat the graph's work.
 const exceeds = Effect.fn(function* (root, paths, limit, editorDocuments, known) {
   if (paths.length > limit.files) return true;
@@ -257,7 +259,7 @@ const exceeds = Effect.fn(function* (root, paths, limit, editorDocuments, known)
 });
 
 export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
-  root, path, { other, compare = false, partial = false, terms, retained, visiblePaths, placeExtensions, editorDocuments,
+  root, path, { other, compare = false, allowMissing = compare, partial = false, terms, retained, visiblePaths, placeExtensions, editorDocuments,
     withParser, own, unfinished, api, wordsBy },
 ) {
   const asked = yield* Clock.currentTimeMillis;
@@ -276,7 +278,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     else listed.delete(name);
   }
   const paths = new Set([...listed].filter(name => (name === path ? impactPath(name) : logicalPath(name)) && include(name)));
-  if (!compare && ((path && !paths.has(path)) || (other && !paths.has(other)))) return null;
+  if (!allowMissing && ((path && !paths.has(path)) || (other && !paths.has(other)))) return null;
   const goQuery = path ? path.endsWith('.go') || other?.endsWith('.go') : paths.values().some(name => name.endsWith('.go'));
   if (!placeExtensions && goQuery) {
     for (const name of listed) if ((name === 'go.mod' || name.endsWith('/go.mod')) && logicalPath(name)) paths.add(name);
@@ -473,7 +475,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     }
     opens++;
     const budget = visiblePaths || files.length ? limit.bytes - size : maxSourceBytes;
-    let file;
+    let result;
     if (hosted) {
       if (at >= holding) {
         holding = at + Math.min(32, sample.opens - opens + 1, filler > at ? filler - at : Infinity);
@@ -482,18 +484,16 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
         prefetched = yield* readSources(root, next.map(({ name }) => ({ path: name, cached: cachedSource(name) })),
           { raw: !!placeExtensions });
       }
-      const result = prefetched.get(name);
-      if (result?._tag === 'Failure') failed++;
-      file = result?.success;
-      if (file?.size > budget) file = null;
+      result = prefetched.get(name);
     } else {
       const read = yield* readSources(root, [{ path: name, budget, cached: cachedSource(name) }], { raw: !!placeExtensions });
-      const result = read.get(name);
-      if (result._tag === 'Failure') failed++;
-      file = result.success;
+      result = read.get(name);
     }
-    if (!file) {
-      if (!compare && (name === path || name === other)) return null;
+    const missing = allowMissing && missingSource(result?.failure);
+    if (result?._tag === 'Failure' && !missing) failed++;
+    const file = result?.success;
+    if (!file || file.size > budget) {
+      if ((name === path || name === other) && !compare && !missing) return null;
       if (relevant && priority) omit(name, tier);
       continue;
     }
@@ -527,15 +527,15 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
       files.push({ path, source: document.text, size: document.size, sha: document.digest, editor: true });
     }
   }
+  // The index can still name files of a folder that became another checkout.
+  if (own) files = yield* own(files);
+  if (own && !allowMissing && [path, other].some(name => name && !files.some(file => file.path === name))) return null;
   // A file was left out after all, so this search gets an outline, which needs every text.
   if (terms?.search && files.length < paths.size) {
     const reads = yield* readSources(root, files.filter(file => file.source === undefined));
     files = files.map(file => file.source === undefined ? reads.get(file.path)?.success : file);
     if (files.some(file => !file)) return null;
   }
-  // The index can still name files of a folder that became another checkout.
-  if (own) files = yield* own(files);
-  if (own && !compare && [path, other].some(name => name && !files.some(file => file.path === name))) return null;
   return { files, head, fingerprint: fingerprint(root, head, files), declarations, limited, note, searched,
     waiting,
     omitted: paths.size - files.length, listed: listed.size, candidates: candidates.length, failed,
@@ -578,6 +578,7 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
   });
   const { head, cached, others, nested, odd, note, tracked } = yield* once('listing', () => listCheckout(root, memo.get('named') ?? starts));
   const listed = new Set([...cached, ...others]), unread = yield* once('unread', () => Effect.succeed(new Set()));
+  const missing = yield* once('missing', () => Effect.succeed(new Set()));
   for (const [name, document] of editorDocuments ?? []) document ? listed.add(name) : listed.delete(name);
   const roots = starts.map(path => copiedPackage(path, listed)).filter(Boolean);
   const tier = path => {
@@ -587,8 +588,13 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
   const load = Effect.fn(function* (path, budget) {
     if (memo.has(path)) return memo.get(path);
     const document = editorDocuments?.get(path);
-    const file = document ? { path, source: document.text, size: document.size, sha: document.digest, editor: true } :
-      yield* readSource(root, path, { budget }).pipe(Effect.orElseSucceed(() => undefined));
+    if (document) {
+      const file = { path, source: document.text, size: document.size, sha: document.digest, editor: true };
+      memo.set(path, file);
+      return file;
+    }
+    const { success: file, failure } = yield* Effect.result(readSource(root, path, { budget }));
+    if (missingSource(failure)) missing.add(path);
     // A later round or a required manifest can have room for a file that did not fit.
     if (file !== null) memo.set(path, file);
     return file;
@@ -599,7 +605,8 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
     const reads = yield* readSources(root, batch.map(path => ({ path, cached: cached?.get(path) })));
     for (const [path, result] of reads) {
       memo.set(path, result.success);
-      if (!result.success && result.failure?.code !== 'ENOENT') unread.add(path);
+      if (missingSource(result.failure)) missing.add(path);
+      else if (!result.success) unread.add(path);
     }
   });
   const read = path => load(path).pipe(Effect.map(file => file?.source));
@@ -607,7 +614,7 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
   const sourceWords = () => once('words', () => completeWords(api, root, [...listed].filter(keep), editorDocuments, wordsBy, { tracked, unread }));
   // A name in a page, a script or a setting is no use that the engine sees, but it can be one.
   const everyWord = budget => once('every word', () => findWords(api, root, [...listed, ...odd], editorDocuments, budget, { tracked, unread }));
-  return { head, note, once, memo, listed, nested, sourceWords, everyWord, keep, read, load, prepare, tier, roots };
+  return { head, note, once, memo, listed, nested, sourceWords, everyWord, keep, read, load, prepare, tier, roots, missing };
 });
 
 /**
@@ -616,17 +623,30 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
  * for the rest of one query. Without `rounds` it needs no more than its start.
  */
 export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
-  root, { starts, rounds, bytes = Infinity }, { retained, editorDocuments, own, api, wordsBy, memo = new Map() },
+  root, { starts, rounds, bytes = Infinity }, { retained, editorDocuments, own, api, wordsBy, inspect = false, memo = new Map() },
 ) {
-  const { head, note, once, listed, sourceWords, keep: project, load, tier, roots, read, prepare } = yield* openUses(root, starts, { editorDocuments, api, wordsBy, memo });
-  if (starts.some(path => !listed.has(path))) return null;
+  const { head, note, once, listed, sourceWords, keep: project, load, tier, roots, read, prepare, missing } = yield* openUses(root, starts, { editorDocuments, api, wordsBy, memo });
+  const available = path => listed.has(path) && !missing.has(path);
+  // Git still lists tracked files after deletion. Check retained declarations
+  // once before using their names to look for callers.
+  if (rounds?.length && retained?.walk?.rounds?.length) yield* once('walk declarations', () => Effect.gen(function* () {
+    const remembered = new Set(retained.walk.rounds);
+    const paths = new Set(rounds.filter(round => remembered.has(round))
+      .flatMap(round => round.declarations.map(row => row.path)));
+    const probes = [...paths].filter(path => available(path) && !memo.has(path) && !editorDocuments?.get(path));
+    const observed = yield* readSources(root, probes.map(path => ({ path, budget: 0 })), { batchBytes: 0 });
+    for (const [path, { failure }] of observed) if (missingSource(failure)) missing.add(path);
+  }));
+  if (!inspect && starts.some(path => !available(path))) return null;
   const words = rounds?.length ? yield* sourceWords() : undefined;
   const copies = roots.length || !rounds ? false : [...listed].some(path => copiedPackage(path, listed));
   const context = { listed, words, keep: project, read, prepare };
   // Later hops and tighter byte allowances replay earlier rounds in the same order.
-  const rankRound = Effect.fn(function* (round) {
-    const { files, direct, support } = yield* usesOf(round, context);
-    const folders = [...new Set(round.map(row => dirname(row.path)))].map(dir => dir.split('/'));
+  const rankRound = Effect.fn(function* ({ declarations }) {
+    const wanted = declarations.filter(row => available(row.path));
+    if (!wanted.length) return { files: [], support: [] };
+    const { files, direct, support } = yield* usesOf(wanted, context);
+    const folders = [...new Set(wanted.map(row => dirname(row.path)))].map(dir => dir.split('/'));
     const distance = path => {
       const from = dirname(path).split('/');
       let nearest = Infinity;
@@ -643,15 +663,16 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
     return { files: ranked.map(row => row.path), support };
   });
   // Each file belongs to the first round that needs it.
-  const order = new Map(starts.map(path => [path, undefined]));
+  const order = new Map(starts.filter(available).map(path => [path, undefined]));
   const tally = [];
   for (const round of rounds ?? []) {
     const { files, support } = yield* once(round, () => rankRound(round));
-    const row = { matched: 0, omitted: 0 };
+    const row = { hop: round.hop, matched: 0, omitted: 0 };
     tally.push(row);
-    for (const path of [...round.map(({ path }) => path), ...support]) if (!order.has(path)) order.set(path, row);
+    for (const path of [...round.declarations.map(({ path }) => path), ...support])
+      if (available(path) && !order.has(path)) order.set(path, row);
     for (const path of files) {
-      if (order.has(path)) continue;
+      if (!available(path) || order.has(path)) continue;
       row.matched++;
       order.set(path, row);
     }
@@ -663,7 +684,7 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
     if (!required && files.length >= sample.walk.files) return false;
     const remaining = required ? Infinity : Math.min(bytes, sample.walk.bytes) - size;
     const file = yield* load(path, remaining);
-    if (file === undefined) { failed++; return false; }
+    if (file === undefined) { if (!missing.has(path)) failed++; return false; }
     if (!file || file.size > remaining) return false;
     taken.add(path);
     files.push(file);
@@ -679,14 +700,17 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
         [name, ...(rounds ? manifestsFor(name, listed) : [])]), retained?.sourceStamps);
     }
     if (!(yield* take(path, !row))) {
-      if (!row) return null;
+      if (!row) {
+        if (inspect && missing.has(path)) continue;
+        return null;
+      }
       row.omitted++;
       continue;
     }
     for (const manifest of rounds ? manifestsFor(path, listed) : []) yield* take(manifest, true);
   }
   if (own) files = yield* own(files);
-  if (starts.some(path => !files.some(file => file.path === path))) return null;
+  if (starts.some(path => (!inspect || available(path)) && !files.some(file => file.path === path))) return null;
   return { files, head, fingerprint: fingerprint(root, head, files), declarations: retained?.declarations, limited: false, note, tier,
     omitted: listed.size - files.length, listed: listed.size, candidates: order.size, failed,
     // Before the first round nobody knows whether another file declares the same name.

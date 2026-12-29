@@ -653,6 +653,25 @@ describe('layoutTemporalScene', () => {
     expect(model.nodes.find((n) => n.laneId === 'C')?.halfHit).toBe(22);
   });
 
+  it.each([0, 1])('fits same-row hit regions into a %i-second gap at subpixel scale', (seconds) => {
+    const proj = projection({
+      lanes: [A],
+      events: [
+        event({ id: 'first', laneId: 'A', kind: 'message_user', time: T0 + 20, source: 'transcript' }),
+        event({ id: 'second', laneId: 'A', kind: 'message_user', time: T0 + 20 + seconds, source: 'transcript', sequence: 1 }),
+      ],
+    });
+    const model = layoutTemporalScene(proj, optionsFor(proj, {
+      viewport: { width: 70, left: 10, right: 10, window: { start: T0, end: T0 + 100 } },
+      zoom: 'event',
+      selectedLaneId: 'A',
+    }));
+    const [first, second] = model.nodes;
+    expect(first).toMatchObject({ id: 'first', x: 20 });
+    expect(second).toMatchObject({ id: 'second', x: 20 + seconds / 2, y: first!.y });
+    expect(model.nodes.map((node) => node.halfHit)).toEqual([seconds / 4, seconds / 4]);
+  });
+
   it('applies focus-plus-context around the selected lane', () => {
     const proj = treeProjection();
     const model = layoutTemporalScene(proj, optionsFor(proj, { selectedLaneId: 'C' }));

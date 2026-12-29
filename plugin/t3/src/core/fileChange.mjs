@@ -384,7 +384,7 @@ export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (
   // Large files have no content identity here, so their size and time stand in only to notice an edit.
   const revision = digest(JSON.stringify([path, head, side(before), side(after), facts,
     file?.stamp ?? (stat.missing ? null : [stat.size, stat.mtimeMs])]));
-  const checkedFiles = file ? [file] : hosted && stat.missing ? [{ path, missing: true }] : [];
+  const checkedFiles = file ? [file] : stat.missing ? [{ path, missing: true }] : [];
   // A checkpoint query uses the blob of the compared bytes, even when Git's
   // stored form of the working file differs. Filtered files have no shown bytes.
   const checkpointBlob = request.checkpointEvidence && !conflict && after?.regular && (

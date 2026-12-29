@@ -278,6 +278,32 @@ test('a change that cannot be read withholds later answers, and an unreadable re
   }
 });
 
+test('closing overflow documents restores answers from saved files', async t => {
+  const { root } = await checkout(t);
+  const uri = pathToFileURL(join(root, 'src/a.ts')).href;
+  const text = 'export const a = 1;\n';
+  const lsp = serve(t, root, (stage, use) => use({ ...unavailableQueries,
+    sourceRange: () => Effect.succeed({ path: 'src/a.ts', startLine: 1, endLine: 1, totalLines: 1,
+      text, truncated: false, nextLine: null, digest: createHash('sha256').update(text).digest('hex') }),
+  }));
+  await lsp.request('initialize', initialize(root));
+  const admitted = Array.from({ length: 128 }, (_, i) => pathToFileURL(join(root, `src/open-${i}.ts`)).href);
+  const overflow = ['extra.ts', 'other.ts'].map(path => pathToFileURL(join(root, 'src', path)).href);
+  const open = (uri: string) => lsp.notify('textDocument/didOpen', { textDocument: { uri, version: 1, text } });
+  const close = (uri: string) => lsp.notify('textDocument/didClose', { textDocument: { uri } });
+  const ask = () => lsp.request('textDocument/definition', position(uri, 0, 15));
+
+  admitted.forEach(open);
+  assert.equal((await ask()).result, null);
+  overflow.forEach(open);
+  assert.equal((await ask()).error?.code, -32801);
+  admitted.forEach(close);
+  close(overflow[0]!);
+  assert.equal((await ask()).error?.code, -32801);
+  close(overflow[1]!);
+  assert.equal((await ask()).result, null);
+});
+
 test('a buffer changed while a request runs invalidates the pending answer', async t => {
   const { root } = await checkout(t);
   const uri = pathToFileURL(join(root, 'src/a.ts')).href;

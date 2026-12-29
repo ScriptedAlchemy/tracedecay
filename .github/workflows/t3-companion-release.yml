@@ -34,7 +34,7 @@ defaults:
     shell: bash
 
 # GitHub drops all but one queued run of a group, so each tag has its own. The
-# publisher refuses to move a dist-tag back to an older version.
+# publisher checks for a superseded version before upload and verifies the tag after upload.
 concurrency:
   group: t3-companion-release-${{ inputs.release_tag }}
   cancel-in-progress: false
@@ -223,6 +223,10 @@ jobs:
     needs: [candidate, rehearse]
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    concurrency:
+      group: npm-publish-companion
+      cancel-in-progress: false
+      queue: max
     # npm trusts this workflow file in this environment, which allows only master.
     environment: t3-companion-release
     # This job installs no dependencies. It runs two scripts from master and
@@ -260,6 +264,9 @@ jobs:
           node plugin/t3/companion-release.mjs check "$RUNNER_TEMP/pin.json" "$RUNNER_TEMP/release"
 
       - uses: ./.github/actions/publish-npm
+        env:
+          # The first package records the rehearsed run on npm before another target can publish.
+          NPM_WAIT_FOR_FIRST_PACKAGE: '1'
         with:
           directory: ${{ runner.temp }}/release
           packages: ${{ needs.candidate.outputs.packages }}
