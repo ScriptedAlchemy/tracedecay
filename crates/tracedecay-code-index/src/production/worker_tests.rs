@@ -223,8 +223,7 @@ fn canonical_construction_admission_precedes_hashing_and_releases_its_guards() {
     })
     .unwrap();
     let ledger = construction_ledger(1024);
-    let operation = ledger.begin_operation();
-    let mut memory = ConstructionMemoryV1::new(operation.clone()).unwrap();
+    let mut memory = ConstructionMemoryV1::new(ledger.begin_operation()).unwrap();
     let entered = std::cell::Cell::new(false);
     let denied: Result<ManifestDigest, _> = memory.canonical(0, workspace, || {
         entered.set(true);
@@ -238,12 +237,6 @@ fn canonical_construction_admission_precedes_hashing_and_releases_its_guards() {
     assert!(
         !entered.get(),
         "a refused preflight must never enter canonical serialization"
-    );
-    assert!(
-        operation
-            .witnessed_reconstruction_requirement(ledger.limit_bytes())
-            .unwrap()
-            .is_some()
     );
     drop(memory);
     assert_eq!(ledger.snapshot().used_bytes, 0);
