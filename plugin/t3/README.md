@@ -6,6 +6,20 @@ When T3 provides project navigation, choose a project in the **Project** selecto
 
 The [standalone dashboard](../../docs/dashboard.md) serves checkout review. Use the T3 remote for the live Squad view and host activity.
 
+## Native T3 reads
+
+On a compatible host, T3 calls versioned JavaScript operations in the active TraceDecay release. These reads need no standalone TraceDecay MCP server. T3 owns the conversation, checkout, link permissions and forge credentials.
+
+| Use in T3 | What TraceDecay supplies |
+| --- | --- |
+| `t3_thread_search` | `thread-search-evidence` suggests original messages cited by enabled conversation summaries or recalled facts. T3 verifies the visible source and can append it with `relatedBy`. |
+| `t3_thread_read` | `thread-read-evidence` can add saved statements to the first page of messages. Each cites original items on that page. Open those items for exact wording. |
+| `t3_project_code_query` and Code index in thread details | When TraceDecay is selected for code search, `code-query` answers graph questions. The row requests freshness only. A checkout can remain unindexed until the first code query. |
+| `t3_project_file_history` and Prior work | `code-lineage` adds recorded thread edits alongside T3's checkpoint observations. Current symbol names require a verified checkout and a matched change. |
+| `pull_request_read` and `read_issue` | `linked-work-evidence` adds up to five file observations from the linked calling thread, prioritizing unresolved current review paths T3 already fetched. The bounded sample may miss files. Check the forge diff and check head before attributing work to a PR. |
+
+Search and history honor the project's existing opt-ins. Reading saved evidence never enables recall, schedules a summary or calls a model. Missing or invalid evidence leaves the original host read intact. A graph query needs an available selected provider. For standalone use see [routing TraceDecay](../skills/routing-tracedecay/SKILL.md).
+
 ## Explore the squad
 
 Bramblewick opens on the playable world. Select a character on the street to inspect the thread’s recorded work, operations, deliveries and requests. **Agents** opens the roster on foot. In the overview, use **Residents** and **Agent details**. **Requests** lets you review the exact owner before taking action. Closing a drawer returns to the world. The observations disclosure explains coverage and omissions. In a T3 thread, **Tools** opens code inspection, summary settings and adopted memory.

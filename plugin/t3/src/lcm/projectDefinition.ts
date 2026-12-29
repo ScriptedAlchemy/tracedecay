@@ -187,6 +187,33 @@ const listed = {
   id: SummaryId, threadId: ThreadId, threadTitle: Schema.String, turn: Count, completedAt: Schema.String,
 };
 const SummaryCursor = strictStruct({ offset: Count, revision: Count });
+// Local declarations keep these optional hooks compatible with older published T3 SDKs.
+export const threadReadEvidence = defineFeatureOperation({
+  localId: 'thread-read-evidence', version: '1', scope: 'thread', access: 'read',
+  input: strictStruct({ runIds: Schema.Array(RunId).check(Schema.isBetweenLength(1, 3)) }),
+  output: Schema.Struct({
+    summaries: Schema.Array(Schema.Struct({
+      runId: RunId, text: Schema.String.check(Schema.isBetweenLength(1, 360)),
+      sources: Schema.Array(Schema.Struct({ messageId: MessageId, digest: SummaryId })).check(Schema.isBetweenLength(1, 6)),
+    })).check(Schema.isMaxLength(3)),
+  }),
+  error: Schema.Never,
+});
+
+export const threadSearchEvidence = defineFeatureOperation({
+  localId: 'thread-search-evidence', version: '1', scope: 'project', access: 'read',
+  input: strictStruct({
+    query: Schema.String.check(Schema.isBetweenLength(2, 200)),
+    limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5 })),
+  }),
+  output: Schema.Struct({
+    matches: Schema.Array(Schema.Struct({ threadId: ThreadId, messageId: MessageId, digest: SummaryId })).check(Schema.isMaxLength(5)),
+  }),
+  error: Schema.Never,
+});
+
+export type ThreadSearchSource = typeof threadSearchEvidence.output.Type['matches'][number];
+
 export const searchProjectSummaries = defineFeatureOperation({
   localId: 'project-summaries', version: '2', scope: 'thread', access: 'read',
   input: strictStruct({

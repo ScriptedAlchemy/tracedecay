@@ -7,7 +7,22 @@ metadata:
 
 # Routing TraceDecay
 
-Make the one call that matches the question. Stop when it is answered.
+In T3 Code, use the host's `t3_project_code_query` for code relationships
+and `t3_thread_search` for conversations. Read the cited message with
+`t3_thread_read`. A hit with `relatedBy` can match through a saved citation
+even when the original message uses different words. Follow the host's
+schemas for checkout selection. These calls need no standalone server.
+
+On a compatible T3 host, the first messages page may include generated
+`summaries`. Check the cited `itemIds` against the originals before quoting.
+Use `t3_project_file_history` for checkpoints and optional `lineage`. A
+recorded edit and a matching current symbol are separate observations.
+T3's native reads of linked issues and pull requests may include
+`threadEvidence` from the calling thread. Those files can include work
+outside the PR. Check the diff and its head SHA before attributing a
+change or a check result.
+
+For standalone TraceDecay, make the one call that matches the question.
 
 | Question | Tool | Arguments | Skill |
 | --- | --- | --- | --- |
@@ -24,9 +39,7 @@ Make the one call that matches the question. Stop when it is answered.
 
 `tools/list` is the authority for the tools in this session. The decision and
 history tools appear only when the server was started with `--history <file>`.
-Without MCP, run the same requests with `using-the-cli`. In T3 Code, the
-TraceDecay plugin has its own tools, named with a `t3_plugin_` prefix. Find
-them with T3's tool search and follow the schemas they return.
+Without MCP, run the same requests with `using-the-cli`.
 
 Use your host's tools for text search, edits, Git history, builds and
 diagnostics. TraceDecay reads one checkout and does none of these.

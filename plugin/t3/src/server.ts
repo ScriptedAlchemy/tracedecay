@@ -41,7 +41,9 @@ import { issueWork, openPullRequestWork } from './threadWork.ts';
 import { impact, inspectBoat, knowledge } from './impactHost.ts';
 import { fileOrder, linkedWorkGap, threadKey, toolOrder, unreadGap, withoutAttribution } from './projection.ts';
 import { collection, landWorker, worker } from './release.ts';
-import { earlierTurns, projectSummaryReader, projectSummarySearch, projectSummarySettings } from './lcm/projectRead.ts';
+import { linkedWork } from './linkedWork.ts';
+import { threadSearch } from './threadSearch.ts';
+import { earlierTurns, projectSummaryReader, projectSummarySearch, projectSummarySettings, threadSummaries } from './lcm/projectRead.ts';
 import { projectSummaryScreen } from './lcm/projectSummaryScreen.ts';
 import { projectSummaries, projectSummaryStorage } from './lcm/projectSummaries.ts';
 import { peerActivity, threadActivity } from './peerActivity.ts';
@@ -1143,5 +1145,5 @@ export const featurePlugin = {
   activate: Effect.succeed([read, impact, orchard, harborReader, listWorktrees, inspectBoat, listProjectRepositories, listProjectMembers, projectMap, landReader, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
     codeQuery, codeRepositories, codeLineage, delegationDiscovery, expandDelegation, decisionSearch, threadActivity, peerActivity,
     decisionCurationReader, modelReviewReader, modelChoices, memorySearch,
-    projectSummaryScreen, projectSummarySettings, projectSummarySearch, projectSummaryReader, earlierTurns]),
+    threadSearch, threadSummaries, linkedWork, projectSummaryScreen, projectSummarySettings, projectSummarySearch, projectSummaryReader, earlierTurns]),
 } satisfies ServerFeaturePlugin;
