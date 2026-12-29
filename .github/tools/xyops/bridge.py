@@ -390,6 +390,10 @@ def xyops(call: str, body: dict | None = None) -> dict:
     return answer
 
 
+# Full T3 suites on ubuntu-main. On 2026-12-28 they passed with three at once, and with
+# more than four they ran into their time limits.
+HEAVY = {"t3linux", "t3forklinux"}
+HEAVY_AT_ONCE = 3
 durations: dict[str, tuple[float, int]] = {}
 
 
@@ -679,6 +683,12 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
                   if job["event"] == after and job.get("passed") and not job.get("stopped")
                   and not job.get("manual")}
         launches = [(name, target) for name, target in launches if (name, target.sha, target.base) in passed]
+
+    if event in HEAVY and launches:
+        # The rest wait for a later turn. A job that waits in xyOps would use up its time limit.
+        running = sum(row["event"] in HEAVY for row in xyops("get_active_jobs/v1?limit=100")["rows"])
+        launches.sort(key=lambda item: not item[1].head_ref.startswith("release-please--"))
+        launches = launches[:max(0, HEAVY_AT_ONCE - running)]
 
     def halt(job: dict) -> None:
         if not job.get("route"):
