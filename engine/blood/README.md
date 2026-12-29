@@ -161,11 +161,15 @@ token. A second candidate makes the site ambiguous even when both
 spellings match. Rust validates the references, assigns per-file ordinals
 and combines the reported gaps with those from the module resolvers.
 
-[Lineage](lineage.blood) distinguishes exact continuity from moves,
-renames and ambiguous matches. Rust indexes the available ancestors,
-excludes shared files and consumed rows, and records alternatives and
-abstentions. A unique qualified name takes precedence over a same-file
-rename when content matches several ancestors.
+[Lineage](lineage.blood) resolves a generation in canonical occurrence order.
+Rust lends exact ranks for the typed keys. Blood [indexes the ancestors](lineage_index.blood),
+excludes shared files, counts qualified groups and consumes each selected
+ancestor once. A unique qualified name takes precedence over a same-file
+rename. Abstentions consume nothing. Blood [delivers alternatives](lineage_delivery.blood)
+in prior occurrence order, reusing one buffer across decisions. Rust binds
+ordinals to occurrence IDs and computes the canonical evidence digest.
+An abstention uses the first alternative as its representative and omits
+the ancestor from the digest.
 
 [Parse eviction](parse_eviction.blood) keeps the newest suffix of older
 documents that fits beside the incoming document under both limits.
@@ -435,7 +439,9 @@ lifetimes and unbounded cases.
   order. Blood counts outermost errors and missing tokens, records the first
   diagnostic and sends inserted semicolons separately. A C++ retry needs
   only the first definite error. Rust checks the report before publishing
-  the document and checks terminator ownership against extracted callables.
+  the document. Blood [checks ownership](recovery_coverage.blood) against
+  extracted callables. A semicolon must fall strictly inside a callable
+  to leave its coverage intact.
 - [Nesting limits](syntax_walk.blood) use a Tree-sitter cursor to detect a
   child beyond the extractor limit. Only then does Rust copy the source for
   repair. Blood masks the affected subtrees in place, preserving byte offsets

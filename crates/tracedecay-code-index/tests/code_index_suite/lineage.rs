@@ -1,8 +1,8 @@
 use std::fmt::Debug;
 
 use tracedecay_code_index::lineage::{
-    ABSTAIN_CANDIDATE_COUNT_MISMATCH, GenerationSymbolIndexV1, LineageSymbolRecordV1,
-    SymbolLineageResolver,
+    ABSTAIN_AMBIGUOUS_CONTENT_MATCH, ABSTAIN_CANDIDATE_COUNT_MISMATCH, GenerationSymbolIndexV1,
+    LineageSymbolRecordV1, SymbolLineageResolver,
 };
 use tracedecay_code_index::lineage::{LineageConfidenceKindV1, LineageKindV1, LineageMethodV1};
 use tracedecay_domain::{
@@ -200,4 +200,117 @@ fn same_name_precedes_same_file_and_consumes_each_content_prior_once() {
     assert_eq!(by_file.confidence, LineageConfidenceKindV1::Exact);
     assert!(by_file.alternatives.is_empty());
     assert!(by_file.abstention.is_none());
+}
+
+#[test]
+fn earlier_content_match_consumes_the_prior_of_a_later_exact_match() {
+    let prior = index(1, vec![symbol("symbol.prior", 'a', "crate::old", 'f', '0')]);
+    let current = index(
+        2,
+        vec![
+            symbol("symbol.current.two", 'a', "crate::old", 'f', '0'),
+            symbol("symbol.current.one", 'b', "crate::new", 'f', '0'),
+        ],
+    );
+
+    let candidates = SymbolLineageResolver::new()
+        .resolve(&prior, &current)
+        .unwrap();
+
+    assert_eq!(candidates.len(), 1);
+    let renamed = &candidates[0];
+    assert_eq!(renamed.current_occurrence.as_str(), "symbol.current.one");
+    assert_eq!(renamed.prior_occurrence.as_str(), "symbol.prior");
+    assert_eq!(renamed.method, LineageMethodV1::ContentDigestMatch);
+    assert_eq!(renamed.kind, LineageKindV1::Renamed);
+    assert_eq!(renamed.confidence, LineageConfidenceKindV1::Exact);
+    assert_eq!(renamed.evidence.prior_digest, Some(digest('0')));
+    assert!(renamed.alternatives.is_empty());
+}
+
+#[test]
+fn count_mismatch_includes_the_already_consumed_prior() {
+    let prior = index(
+        1,
+        vec![
+            symbol("symbol.prior.c", 'c', "crate::shared", 'f', '2'),
+            symbol("symbol.prior.b", 'b', "crate::shared", 'f', '1'),
+            symbol("symbol.prior.a", 'a', "crate::shared", 'f', '0'),
+        ],
+    );
+    let current = index(
+        2,
+        vec![
+            symbol("symbol.current.two", 'd', "crate::shared", 'f', '3'),
+            symbol("symbol.current.one", 'b', "crate::shared", 'f', '4'),
+        ],
+    );
+
+    let candidates = SymbolLineageResolver::new()
+        .resolve(&prior, &current)
+        .unwrap();
+
+    assert_eq!(candidates.len(), 2);
+    let exact = &candidates[0];
+    assert_eq!(exact.current_occurrence.as_str(), "symbol.current.one");
+    assert_eq!(exact.prior_occurrence.as_str(), "symbol.prior.b");
+    assert_eq!(exact.method, LineageMethodV1::ExactIdentityTuple);
+    assert_eq!(exact.confidence, LineageConfidenceKindV1::Exact);
+    assert_eq!(exact.evidence.prior_digest, Some(digest('1')));
+    assert_eq!(exact.evidence.current_digest, Some(digest('4')));
+    assert!(exact.alternatives.is_empty());
+
+    let mismatch = &candidates[1];
+    assert_eq!(mismatch.current_occurrence.as_str(), "symbol.current.two");
+    assert_eq!(mismatch.prior_occurrence.as_str(), "symbol.prior.a");
+    assert_eq!(
+        mismatch.alternatives,
+        ["symbol.prior.b", "symbol.prior.c"].map(id::<SymbolOccurrenceId>)
+    );
+    let abstention = mismatch.abstention.as_ref().unwrap();
+    assert_eq!(abstention.reason, ABSTAIN_CANDIDATE_COUNT_MISMATCH);
+    assert_eq!(abstention.candidate_count, 3);
+    assert!(mismatch.evidence.prior_digest.is_none());
+    assert_eq!(mismatch.evidence.current_digest, Some(digest('3')));
+}
+
+#[test]
+fn repeated_content_ambiguity_leaves_both_priors_available() {
+    let prior = index(
+        1,
+        vec![
+            symbol("symbol.prior.two", 'b', "crate::two", 'f', '0'),
+            symbol("symbol.prior.one", 'a', "crate::one", 'f', '0'),
+        ],
+    );
+    let current = index(
+        2,
+        vec![
+            symbol("symbol.current.two", 'd', "crate::other", 'f', '0'),
+            symbol("symbol.current.one", 'c', "crate::new", 'f', '0'),
+        ],
+    );
+
+    let candidates = SymbolLineageResolver::new()
+        .resolve(&prior, &current)
+        .unwrap();
+
+    assert_eq!(candidates.len(), 2);
+    for (candidate, occurrence) in candidates
+        .iter()
+        .zip(["symbol.current.one", "symbol.current.two"])
+    {
+        assert_eq!(candidate.current_occurrence.as_str(), occurrence);
+        assert_eq!(candidate.prior_occurrence.as_str(), "symbol.prior.one");
+        assert_eq!(
+            candidate.alternatives,
+            [id::<SymbolOccurrenceId>("symbol.prior.two")]
+        );
+        assert_eq!(candidate.method, LineageMethodV1::DeclaredAbstention);
+        let abstention = candidate.abstention.as_ref().unwrap();
+        assert_eq!(abstention.reason, ABSTAIN_AMBIGUOUS_CONTENT_MATCH);
+        assert_eq!(abstention.candidate_count, 2);
+        assert!(candidate.evidence.prior_digest.is_none());
+        assert_eq!(candidate.evidence.current_digest, Some(digest('0')));
+    }
 }

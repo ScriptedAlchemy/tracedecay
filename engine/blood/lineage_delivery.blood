@@ -1,0 +1,179 @@
+namespace engine
+
+priv const LINEAGE_SHARED: u64 = 11
+
+extern service LineageSink {
+    @indirect priv fn send(callback: u64, context: u64, current: u64, status: u64,
+                           selected: u64, count: u64, alternatives: [u64]) -> u32;
+}
+
+@export("td_resolve_lineage")
+pub fn td_resolve_lineage(prior: [LineageKey], current: [LineageKey], shared: [u8],
+                          context: u64, emit: u64) -> u32 {
+    if context == 0 || emit == 0 { return LINEAGE_INVALID }
+    provide { std.Unsafe } {
+        provide { LineageSink } {
+            resolve_lineage(prior, current, shared, { ordinal, status, selected, count, alternatives =>
+                LineageSink.send(emit, context, ordinal, status, selected, count, alternatives)
+            })
+        }
+    }
+}
+
+priv fn resolve_lineage(prior: [LineageKey], current: [LineageKey], shared: [u8],
+                        send: (u64, u64, u64, u64, [u64]) -> u32) -> u32 {
+    if prior.len() > std.u64.MAX - current.len() { return LINEAGE_INVALID }
+    if current.len() == 0 { return if shared.len() == 0 { 1 } else { LINEAGE_INVALID } }
+    let rank_bound = prior.len() + current.len()
+    if rank_bound > std.u64.MAX / std.mem.size_of<LineageKey>() { return LINEAGE_INVALID }
+    if shared.len() == 0 {
+        return deliver_lineage(prior, current, shared, [], rank_bound, send)
+    }
+    if shared.len() != current.len() { return LINEAGE_INVALID }
+
+    // A single shared symbol excludes its entire prior file. Deleted and
+    // renamed files are still candidates for fresh symbols.
+    let shared_files = Vec.filled(rank_bound, false)
+    let fresh = Vec.new<LineageKey>()
+    for i in 0..current.len() {
+        let key = current[i]
+        if shared[i] > 1 || !lineage_ranks_in_bounds(key, rank_bound) { return LINEAGE_INVALID }
+        if shared[i] == 1 {
+            shared_files[key.file] = true
+        } else {
+            fresh.push(key)
+        }
+    }
+    if fresh.is_empty() { return emit_lineage([], [], shared, [], send) }
+    let available = Vec.new<LineageKey>()
+    let ordinals = Vec.new<u64>()
+    for i in 0..prior.len() {
+        let key = prior[i]
+        if !lineage_ranks_in_bounds(key, rank_bound) { return LINEAGE_INVALID }
+        if !shared_files[key.file] {
+            available.push(key)
+            ordinals.push(i)
+        }
+    }
+    deliver_lineage(available, fresh, shared, ordinals, rank_bound, send)
+}
+
+priv fn prior_ordinal(index: u64, ordinals: [u64]) -> u64 {
+    if index == std.u64.MAX || ordinals.len() == 0 { index } else { ordinals[index] }
+}
+
+priv fn deliver_lineage(prior: [LineageKey], fresh: [LineageKey], shared: [u8],
+                        ordinals: [u64], rank_bound: u64,
+                        send: (u64, u64, u64, u64, [u64]) -> u32) -> u32 {
+    let decisions = Vec.filled(fresh.len(), LineageDecision {
+        status: 0, selected: std.u64.MAX, head: std.u64.MAX, count: 0,
+    })
+    let links = Vec.filled(prior.len(), LineageLinks {
+        next_content: std.u64.MAX, next_group: std.u64.MAX, consumed_at: std.u64.MAX,
+    })
+    // Only incremental calls with fresh rows can reserve exact matches.
+    let exact_first = if shared.len() != 0 && prior.len() <= 1_000_000 / fresh.len() { 1u32 } else { 0 }
+    if plan_lineage(prior, fresh, exact_first, rank_bound, mut decisions, mut links) != 1 {
+        return LINEAGE_INVALID
+    }
+    emit_lineage(decisions, links, shared, ordinals, send)
+}
+
+priv fn emit_lineage(decisions: [LineageDecision], links: [LineageLinks], shared: [u8],
+                     ordinals: [u64], send: (u64, u64, u64, u64, [u64]) -> u32) -> u32 {
+    let alternatives = Vec.new<u64>()
+    let total = if shared.len() == 0 { decisions.len() } else { shared.len() }
+    let row = 0u64
+    for i in 0..total {
+        if shared.len() != 0 && shared[i] == 1 {
+            if send(i, LINEAGE_SHARED, std.u64.MAX, 1, []) != 1 { return LINEAGE_INVALID }
+            continue
+        }
+
+        let decision = decisions[row]
+        let selected = decision.selected
+        let at = decision.head
+        alternatives.clear()
+        while at != std.u64.MAX {
+            let link = links[at]
+            // Consumption is timestamped in fresh order. A mismatch describes
+            // the entire group, including previously claimed ancestors.
+            if decision.status == LINEAGE_COUNT_MISMATCH.to_u64() || link.consumed_at > row {
+                if selected == std.u64.MAX {
+                    selected = at
+                } else if at != selected {
+                    alternatives.push(prior_ordinal(at, ordinals))
+                }
+            }
+            at = if decision.status <= LINEAGE_CONTENT_ONLY.to_u64() { link.next_content } else { link.next_group }
+        }
+        if send(i, decision.status, prior_ordinal(selected, ordinals), decision.count, alternatives) != 1 {
+            return LINEAGE_INVALID
+        }
+        row += 1
+    }
+    if row == decisions.len() { 1 } else { LINEAGE_INVALID }
+}
+
+test "lineage delivery excludes shared files and remaps fresh chains in original order" {
+    let prior = [
+        LineageKey { identity: 0, content: 0, group: 0, name: 0, kind: 0, file: 0 },
+        LineageKey { identity: 1, content: 0, group: 1, name: 1, kind: 0, file: 1 },
+        LineageKey { identity: 2, content: 0, group: 2, name: 2, kind: 0, file: 0 },
+        LineageKey { identity: 3, content: 0, group: 3, name: 2, kind: 0, file: 2 },
+    ]
+    let current = [
+        prior[0],
+        LineageKey { identity: 4, content: 0, group: 4, name: 2, kind: 0, file: 3 },
+        LineageKey { identity: 5, content: 0, group: 5, name: 3, kind: 0, file: 4 },
+    ]
+    let seen = 0u64
+    let result = resolve_lineage(prior, current, [1u8, 0, 0], { i, status, selected, count, alternatives =>
+        assert i == seen
+        seen += 1
+        if i == 0 {
+            assert status == 11 && selected == std.u64.MAX && count == 1 && alternatives.len() == 0
+        } else if i == 1 {
+            assert status == 4 && selected == 3 && count == 2
+            assert alternatives.len() == 1 && alternatives[0] == 1
+        } else {
+            assert status == 7 && selected == 1 && count == 1 && alternatives.len() == 0
+        }
+        1
+    })
+    assert result == 1 && seen == current.len()
+}
+
+test "lineage delivery rejects invalid masks before sending and stops on refusal" {
+    let key = LineageKey { identity: 0, content: 0, group: 0, name: 0, kind: 0, file: 0 }
+    let seen = 0u64
+    assert resolve_lineage([], [key], [1u8, 0], { _, _, _, _, _ => seen += 1; 1 }) == 0
+    assert resolve_lineage([], [key], [2u8], { _, _, _, _, _ => seen += 1; 1 }) == 0
+    assert seen == 0
+    assert resolve_lineage([], [key, key], [1u8, 1], { _, _, _, _, _ => seen += 1; 2 }) == 0
+    assert seen == 1
+}
+
+test "incremental preclaims preserve the entire prior group for count mismatches" {
+    let prior = [
+        LineageKey { identity: 0, content: 0, group: 0, name: 0, kind: 0, file: 0 },
+        LineageKey { identity: 1, content: 1, group: 0, name: 0, kind: 0, file: 0 },
+    ]
+    let current = [
+        LineageKey { identity: 2, content: 2, group: 0, name: 0, kind: 0, file: 0 },
+        prior[0],
+    ]
+    assert resolve_lineage(prior, current, [0u8, 0], { i, status, selected, count, alternatives =>
+        assert selected == 0
+        if i == 0 {
+            assert status == 8 && count == 2 && alternatives.len() == 1 && alternatives[0] == 1
+        } else {
+            assert status == 2 && count == 1 && alternatives.len() == 0
+        }
+        1
+    }) == 1
+    assert resolve_lineage(prior, current, [], { i, status, _, _, _ =>
+        assert status == if i == 0 { 10u64 } else { 2 }
+        1
+    }) == 1
+}

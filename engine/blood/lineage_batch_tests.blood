@@ -1,0 +1,70 @@
+namespace engine
+
+test "plan_lineage reserves later exact matches only in exact-first mode" {
+    let prior = [
+        LineageKey { identity: 0, content: 0, group: 0, name: 0, kind: 0, file: 0 },
+        LineageKey { identity: 1, content: 0, group: 1, name: 1, kind: 0, file: 1 },
+    ]
+    let current = [
+        LineageKey { identity: 2, content: 0, group: 2, name: 0, kind: 0, file: 2 },
+        LineageKey { identity: 0, content: 1, group: 0, name: 0, kind: 0, file: 0 },
+        prior[1],
+    ]
+    let decisions = [LineageDecision { status: 0, selected: 0, head: 0, count: 0 }; 3]
+    let links = [LineageLinks { next_content: 0, next_group: 0, consumed_at: 0 }; 2]
+
+    assert plan_lineage(prior, current, 0, prior.len() + current.len(), mut decisions, mut links) == 1
+    assert decisions[0].status == LINEAGE_MOVED.to_u64() && decisions[0].selected == 0
+    assert decisions[0].head == 0 && decisions[0].count == 2
+    assert decisions[1].status == LINEAGE_NONE.to_u64() && decisions[1].selected == std.u64.MAX
+    assert decisions[2].status == LINEAGE_UNCHANGED.to_u64() && decisions[2].selected == 1
+    assert links[0].consumed_at == 1 && links[1].consumed_at == 3
+
+    assert plan_lineage(prior, current, 1, prior.len() + current.len(), mut decisions, mut links) == 1
+    assert decisions[0].status == LINEAGE_NONE.to_u64() && decisions[0].selected == std.u64.MAX
+    assert decisions[0].head == std.u64.MAX && decisions[0].count == 0
+    assert decisions[1].status == LINEAGE_EXACT_CHANGED.to_u64() && decisions[1].selected == 0
+    assert decisions[2].status == LINEAGE_UNCHANGED.to_u64() && decisions[2].selected == 1
+    assert links[0].consumed_at == 0 && links[1].consumed_at == 0
+}
+
+test "plan_lineage preserves candidate chains across abstention and a later rename" {
+    let prior = [
+        LineageKey { identity: 0, content: 0, group: 0, name: 0, kind: 0, file: 0 },
+        LineageKey { identity: 1, content: 1, group: 0, name: 0, kind: 0, file: 0 },
+        LineageKey { identity: 2, content: 0, group: 1, name: 0, kind: 0, file: 1 },
+    ]
+    let current = [
+        LineageKey { identity: 3, content: 0, group: 2, name: 0, kind: 0, file: 2 },
+        LineageKey { identity: 4, content: 0, group: 3, name: 1, kind: 0, file: 1 },
+    ]
+    let decisions = [LineageDecision { status: 0, selected: 0, head: 0, count: 0 }; 2]
+    let links = [LineageLinks { next_content: 0, next_group: 0, consumed_at: 0 }; 3]
+
+    assert plan_lineage(prior, current, 1, prior.len() + current.len(), mut decisions, mut links) == 1
+    assert decisions[0].status == LINEAGE_AMBIGUOUS_CONTENT.to_u64()
+    assert decisions[0].selected == std.u64.MAX && decisions[0].head == 0 && decisions[0].count == 2
+    assert decisions[1].status == LINEAGE_RENAMED.to_u64() && decisions[1].selected == 2
+    assert decisions[1].head == 0 && decisions[1].count == 2
+    assert links[0].next_content == 2 && links[0].next_group == 1
+    assert links[1].next_content == std.u64.MAX && links[1].next_group == std.u64.MAX
+    assert links[2].next_content == std.u64.MAX && links[2].next_group == std.u64.MAX
+    assert links[0].consumed_at == std.u64.MAX && links[1].consumed_at == std.u64.MAX
+    assert links[2].consumed_at == 2
+}
+
+test "plan_lineage rejects short output buffers before writing either one" {
+    let keys = [
+        LineageKey { identity: 0, content: 0, group: 0, name: 0, kind: 0, file: 0 },
+        LineageKey { identity: 1, content: 1, group: 1, name: 1, kind: 0, file: 1 },
+    ]
+    let decisions = [LineageDecision { status: 0, selected: 0, head: 0, count: 0 }; 2]
+    let links = [LineageLinks { next_content: 0, next_group: 0, consumed_at: 0 }; 2]
+    let short_decisions = [decisions[0]]
+    let short_links = [links[0]]
+
+    assert plan_lineage(keys, keys, 0, 4, mut short_decisions, mut links) == LINEAGE_INVALID
+    assert short_decisions[0].status == 0 && links[0].next_content == 0
+    assert plan_lineage(keys, keys, 0, 4, mut decisions, mut short_links) == LINEAGE_INVALID
+    assert decisions[0].status == 0 && short_links[0].next_content == 0
+}

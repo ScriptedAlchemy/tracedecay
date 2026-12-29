@@ -21,7 +21,7 @@ mod choice;
 mod order;
 
 use crate::production::Records;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -297,16 +297,7 @@ impl SymbolLineageResolver {
             return Err(LineageResolutionErrorV1::SameGeneration);
         }
 
-        let mut candidates = Vec::new();
-        self.resolve_indexed(
-            prior,
-            current,
-            0..prior.symbols.len(),
-            &current.symbols,
-            &mut vec![false; prior.symbols.len()],
-            &mut candidates,
-        )?;
-        Ok(candidates)
+        choice::resolve(prior, current, &[])
     }
 
     /// Resolve lineage for an Arc-shared increment.
@@ -322,439 +313,15 @@ impl SymbolLineageResolver {
         current: &GenerationSymbolIndexV1,
         fresh_symbol_ptrs: &HashSet<*const LineageSymbolRecordV1>,
     ) -> Result<Vec<SymbolLineageCandidateV1>, LineageResolutionErrorV1> {
-        let mut candidates = self.resolve_shared_then_fresh(prior, current, fresh_symbol_ptrs)?;
-        candidates.sort_by(|left, right| left.current_occurrence.cmp(&right.current_occurrence));
-        Ok(candidates)
-    }
-
-    fn resolve_shared_then_fresh(
-        &self,
-        prior: &GenerationSymbolIndexV1,
-        current: &GenerationSymbolIndexV1,
-        fresh_symbol_ptrs: &HashSet<*const LineageSymbolRecordV1>,
-    ) -> Result<Vec<SymbolLineageCandidateV1>, LineageResolutionErrorV1> {
         if prior.generation_id == current.generation_id {
             return Err(LineageResolutionErrorV1::SameGeneration);
         }
-
-        let fresh_symbols = current
+        let shared = current
             .symbols
             .iter()
-            .filter(|symbol| fresh_symbol_ptrs.contains(&Arc::as_ptr(symbol)))
-            .cloned()
+            .map(|row| u8::from(!fresh_symbol_ptrs.contains(&Arc::as_ptr(row))))
             .collect::<Vec<_>>();
-        let shared_count = current.symbols.len().saturating_sub(fresh_symbols.len());
-        let mut candidates = Vec::with_capacity(current.symbols.len());
-        for symbol in &current.symbols {
-            if fresh_symbol_ptrs.contains(&Arc::as_ptr(symbol)) {
-                continue;
-            }
-            // Arc-shared page: same record is prior and current.
-            if let Some(candidate) = self.candidate(
-                prior,
-                current,
-                symbol,
-                symbol,
-                LineageKindV1::Unchanged,
-                LineageMethodV1::ExactIdentityTuple,
-                LineageConfidenceKindV1::Exact,
-                vec![],
-                None,
-            )? {
-                candidates.push(candidate);
-            }
-        }
-
-        if fresh_symbols.is_empty() {
-            debug_assert_eq!(candidates.len(), shared_count);
-            return Ok(candidates);
-        }
-
-        // Exclude only ancestors whose file is still Arc-shared. Renamed or
-        // deleted prior files remain eligible for Moved / content matches.
-        let shared_files = current
-            .symbols
-            .iter()
-            .filter(|symbol| !fresh_symbol_ptrs.contains(&Arc::as_ptr(symbol)))
-            .map(|symbol| symbol.file_identity.as_str())
-            .collect::<HashSet<_>>();
-        let mut available_prior = Vec::new();
-        for (index, symbol) in prior.symbols.iter().enumerate() {
-            if !shared_files.contains(symbol.file_identity.as_str()) {
-                available_prior.push(index);
-            }
-        }
-        let scan_cost = fresh_symbols.len().saturating_mul(available_prior.len());
-        let mut consumed = vec![false; prior.symbols.len()];
-        if scan_cost > 1_000_000 {
-            self.resolve_indexed(
-                prior,
-                current,
-                available_prior,
-                &fresh_symbols,
-                &mut consumed,
-                &mut candidates,
-            )?;
-            return Ok(candidates);
-        }
-
-        let mut unresolved = Vec::new();
-        for symbol in &fresh_symbols {
-            let mut matched = None;
-            for &index in &available_prior {
-                let ancestor = &prior.symbols[index];
-                if consumed[index] || ancestor.identity != symbol.identity {
-                    continue;
-                }
-                consumed[index] = true;
-                matched = Some(ancestor);
-                break;
-            }
-            match matched {
-                Some(ancestor) => {
-                    let kind =
-                        choice::exact_kind(ancestor.content_digest == symbol.content_digest)?;
-                    if let Some(candidate) = self.candidate(
-                        prior,
-                        current,
-                        symbol,
-                        ancestor,
-                        kind,
-                        LineageMethodV1::ExactIdentityTuple,
-                        LineageConfidenceKindV1::Exact,
-                        vec![],
-                        None,
-                    )? {
-                        candidates.push(candidate);
-                    }
-                }
-                None => unresolved.push(Arc::clone(symbol)),
-            }
-        }
-        if unresolved.is_empty() {
-            return Ok(candidates);
-        }
-
-        self.resolve_indexed(
-            prior,
-            current,
-            available_prior,
-            &unresolved,
-            &mut consumed,
-            &mut candidates,
-        )?;
-        Ok(candidates)
-    }
-
-    /// Shared files are excluded before indexing. All remaining ancestors
-    /// contribute to group sizes, even after an exact match consumes one.
-    fn resolve_indexed(
-        &self,
-        prior: &GenerationSymbolIndexV1,
-        current: &GenerationSymbolIndexV1,
-        available: impl IntoIterator<Item = usize>,
-        symbols: &[Arc<LineageSymbolRecordV1>],
-        consumed: &mut [bool],
-        candidates: &mut Vec<SymbolLineageCandidateV1>,
-    ) -> Result<(), LineageResolutionErrorV1> {
-        let mut by_identity = BTreeMap::new();
-        let mut by_content = BTreeMap::<_, Vec<usize>>::new();
-        let mut by_group = BTreeMap::<_, Vec<usize>>::new();
-        for index in available {
-            let symbol = &prior.symbols[index];
-            by_identity.insert(symbol.identity.as_str(), index);
-            by_content
-                .entry(symbol.content_digest.as_str())
-                .or_default()
-                .push(index);
-            by_group.entry(symbol.group_key()).or_default().push(index);
-        }
-        let mut current_group_sizes = BTreeMap::<_, usize>::new();
-        for symbol in symbols {
-            *current_group_sizes.entry(symbol.group_key()).or_default() += 1;
-        }
-        for symbol in symbols {
-            if let Some(candidate) = self.resolve_one(
-                prior,
-                current,
-                symbol,
-                &by_identity,
-                &by_content,
-                &by_group,
-                &current_group_sizes,
-                consumed,
-            )? {
-                candidates.push(candidate);
-            }
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn resolve_one(
-        &self,
-        prior: &GenerationSymbolIndexV1,
-        current: &GenerationSymbolIndexV1,
-        symbol: &LineageSymbolRecordV1,
-        by_identity: &BTreeMap<&str, usize>,
-        by_content: &BTreeMap<&str, Vec<usize>>,
-        by_group: &BTreeMap<(&str, &str, &str), Vec<usize>>,
-        current_group_sizes: &BTreeMap<(&str, &str, &str), usize>,
-        consumed: &mut [bool],
-    ) -> Result<Option<SymbolLineageCandidateV1>, LineageResolutionErrorV1> {
-        let exact = by_identity
-            .get(symbol.identity.as_str())
-            .copied()
-            .filter(|index| !consumed[*index]);
-        if let Some(index) = exact {
-            let ancestor = &prior.symbols[index];
-            let kind = choice::exact_kind(ancestor.content_digest == symbol.content_digest)?;
-            consumed[index] = true;
-            return self.candidate(
-                prior,
-                current,
-                symbol,
-                ancestor,
-                kind,
-                LineageMethodV1::ExactIdentityTuple,
-                LineageConfidenceKindV1::Exact,
-                vec![],
-                None,
-            );
-        }
-
-        let content_candidates: Vec<usize> = by_content
-            .get(symbol.content_digest.as_str())
-            .map_or_default(|indices| {
-                indices
-                    .iter()
-                    .copied()
-                    .filter(|index| !consumed[*index])
-                    .collect()
-            });
-        let content_eligibility: Vec<u8> = content_candidates
-            .iter()
-            .map(|index| {
-                let ancestor = &prior.symbols[*index];
-                let mut eligibility = 0;
-                if ancestor.kind == symbol.kind {
-                    if ancestor.qualified_name == symbol.qualified_name {
-                        eligibility |= 1;
-                    }
-                    if ancestor.file_identity == symbol.file_identity {
-                        eligibility |= 2;
-                    }
-                }
-                eligibility
-            })
-            .collect();
-
-        let (all_group_candidates, current_group_size) = if content_candidates.is_empty() {
-            let key = symbol.group_key();
-            (
-                by_group.get(&key).map_or(&[][..], Vec::as_slice),
-                current_group_sizes.get(&key).copied().unwrap_or(0),
-            )
-        } else {
-            (&[][..], 0)
-        };
-        let group_candidates: Vec<usize> = all_group_candidates
-            .iter()
-            .copied()
-            .filter(|index| !consumed[*index])
-            .collect();
-        let decision = choice::choose(
-            0,
-            &content_eligibility,
-            all_group_candidates.len(),
-            current_group_size,
-            group_candidates.len(),
-        )?;
-        match decision {
-            choice::Decision::None => Ok(None),
-            choice::Decision::Moved(selected) | choice::Decision::Renamed(selected) => {
-                let kind = if matches!(decision, choice::Decision::Moved(_)) {
-                    LineageKindV1::Moved
-                } else {
-                    LineageKindV1::Renamed
-                };
-                let Some(&index) = content_candidates.get(selected) else {
-                    return Err(LineageResolutionErrorV1::Contract(
-                        "lineage choice selected an unknown content candidate".to_owned(),
-                    ));
-                };
-                let confidence = if content_candidates.len() == 1 {
-                    LineageConfidenceKindV1::Exact
-                } else {
-                    LineageConfidenceKindV1::Structural
-                };
-                let alternatives: Vec<SymbolOccurrenceId> = content_candidates
-                    .iter()
-                    .copied()
-                    .filter(|other| *other != index)
-                    .map(|other| prior.symbols[other].occurrence.clone())
-                    .collect();
-                consumed[index] = true;
-                let ancestor = &prior.symbols[index];
-                self.candidate(
-                    prior,
-                    current,
-                    symbol,
-                    ancestor,
-                    kind,
-                    LineageMethodV1::ContentDigestMatch,
-                    confidence,
-                    alternatives,
-                    None,
-                )
-            }
-            choice::Decision::AmbiguousContent => self.abstain(
-                prior,
-                current,
-                symbol,
-                &content_candidates,
-                ABSTAIN_AMBIGUOUS_CONTENT_MATCH,
-                content_candidates.len(),
-            ),
-            choice::Decision::ContentOnly => self.abstain(
-                prior,
-                current,
-                symbol,
-                &content_candidates,
-                ABSTAIN_CONTENT_ONLY_MATCH,
-                content_candidates.len(),
-            ),
-            choice::Decision::CountMismatch => self.abstain(
-                prior,
-                current,
-                symbol,
-                all_group_candidates,
-                ABSTAIN_CANDIDATE_COUNT_MISMATCH,
-                all_group_candidates.len().max(current_group_size),
-            ),
-            choice::Decision::QualifiedStructure => {
-                let Some(&index) = group_candidates.first() else {
-                    return Err(LineageResolutionErrorV1::Contract(
-                        "lineage choice selected no qualified-structure candidate".to_owned(),
-                    ));
-                };
-                consumed[index] = true;
-                let ancestor = &prior.symbols[index];
-                self.candidate(
-                    prior,
-                    current,
-                    symbol,
-                    ancestor,
-                    LineageKindV1::StructuralContinuity,
-                    LineageMethodV1::QualifiedStructureMatch,
-                    LineageConfidenceKindV1::Structural,
-                    vec![],
-                    None,
-                )
-            }
-            choice::Decision::AmbiguousGroup => self.abstain(
-                prior,
-                current,
-                symbol,
-                &group_candidates,
-                ABSTAIN_AMBIGUOUS_NAME_GROUP,
-                group_candidates.len(),
-            ),
-            choice::Decision::Unchanged | choice::Decision::ExactChanged => {
-                Err(LineageResolutionErrorV1::Contract(
-                    "lineage choice returned an exact result without exact evidence".to_owned(),
-                ))
-            }
-        }
-    }
-
-    /// Build an evidenced candidate.
-    #[allow(clippy::too_many_arguments)]
-    fn candidate(
-        &self,
-        prior: &GenerationSymbolIndexV1,
-        current: &GenerationSymbolIndexV1,
-        symbol: &LineageSymbolRecordV1,
-        ancestor: &LineageSymbolRecordV1,
-        kind: LineageKindV1,
-        method: LineageMethodV1,
-        confidence: LineageConfidenceKindV1,
-        mut alternatives: Vec<SymbolOccurrenceId>,
-        abstention: Option<LineageAbstentionV1>,
-    ) -> Result<Option<SymbolLineageCandidateV1>, LineageResolutionErrorV1> {
-        alternatives.sort();
-        alternatives.dedup();
-        let evidence = evidence(
-            &prior.generation_id,
-            &current.generation_id,
-            symbol,
-            Some(ancestor),
-            kind,
-            method,
-        )?;
-        Ok(Some(SymbolLineageCandidateV1 {
-            prior_occurrence: ancestor.occurrence.clone(),
-            current_occurrence: symbol.occurrence.clone(),
-            kind,
-            method,
-            evidence,
-            confidence,
-            alternatives,
-            abstention,
-        }))
-    }
-
-    /// Build an abstaining candidate. The canonically first alternative
-    /// occupies `prior_occurrence` so the record stays total; every other
-    /// candidate is listed in `alternatives` and the abstention carries the
-    /// typed reason and full candidate count.
-    fn abstain(
-        &self,
-        prior: &GenerationSymbolIndexV1,
-        current: &GenerationSymbolIndexV1,
-        symbol: &LineageSymbolRecordV1,
-        candidates: &[usize],
-        reason: &str,
-        candidate_count: usize,
-    ) -> Result<Option<SymbolLineageCandidateV1>, LineageResolutionErrorV1> {
-        let mut ordered: Vec<usize> = candidates.to_vec();
-        ordered.sort_by(|left, right| {
-            prior.symbols[*left]
-                .occurrence
-                .cmp(&prior.symbols[*right].occurrence)
-        });
-        let first = ordered[0];
-        let alternatives: Vec<SymbolOccurrenceId> = ordered[1..]
-            .iter()
-            .map(|index| prior.symbols[*index].occurrence.clone())
-            .collect();
-        let ancestor = &prior.symbols[first];
-        let mut candidate = self
-            .candidate(
-                prior,
-                current,
-                symbol,
-                ancestor,
-                LineageKindV1::StructuralContinuity,
-                LineageMethodV1::DeclaredAbstention,
-                LineageConfidenceKindV1::Abstained,
-                alternatives,
-                Some(LineageAbstentionV1 {
-                    reason: reason.to_owned(),
-                    candidate_count: candidate_count as u32,
-                }),
-            )?
-            .expect("an abstaining candidate is always constructed");
-        // An abstention attests no chosen ancestor digest.
-        candidate.evidence = evidence(
-            &prior.generation_id,
-            &current.generation_id,
-            symbol,
-            None,
-            candidate.kind,
-            candidate.method,
-        )?;
-        Ok(Some(candidate))
+        choice::resolve(prior, current, &shared)
     }
 }
 
@@ -774,32 +341,13 @@ fn evidence(
     kind: LineageKindV1,
     method: LineageMethodV1,
 ) -> Result<LineageEvidenceV1, LineageResolutionErrorV1> {
-    evidence_from(
-        prior_generation,
-        current_generation,
-        symbol,
-        ancestor.map(|record| (&record.occurrence, &record.content_digest)),
-        kind,
-        method,
-    )
-}
-
-/// [`evidence`] from the only two facts it reads of the ancestor.
-fn evidence_from(
-    prior_generation: &CodeGenerationId,
-    current_generation: &CodeGenerationId,
-    symbol: &LineageSymbolRecordV1,
-    ancestor: Option<(&SymbolOccurrenceId, &ContentDigest)>,
-    kind: LineageKindV1,
-    method: LineageMethodV1,
-) -> Result<LineageEvidenceV1, LineageResolutionErrorV1> {
-    let prior_digest = ancestor.map(|(_, digest)| digest.clone());
+    let prior_digest = ancestor.map(|record| record.content_digest.clone());
     let evidence_digest = canonical_sha256(&(
         LINEAGE_EVIDENCE_SEPARATOR,
         prior_generation,
         current_generation,
         &symbol.occurrence,
-        ancestor.map(|(occurrence, _)| occurrence),
+        ancestor.map(|record| &record.occurrence),
         kind,
         method,
         &prior_digest,
@@ -1277,6 +825,54 @@ mod tests {
             ),
             "the unclaimable twin must produce a typed abstention"
         );
+    }
+
+    #[test]
+    fn fresh_group_counts_exclude_exact_claims() -> Result<(), LineageResolutionErrorV1> {
+        let prior = index(
+            generation(1),
+            vec![record("sym.p1", 'a', "crate::alpha", "function", 'f', '0')],
+        );
+        let unresolved = record("sym.c1", 'b', "crate::alpha", "function", 'f', '1');
+        let current = index(
+            generation(2),
+            vec![
+                unresolved.clone(),
+                record("sym.c2", 'a', "crate::alpha", "function", 'f', '2'),
+            ],
+        );
+        let full = resolver().resolve(&prior, &current)?;
+        let [mismatch, exact] = full.as_slice() else {
+            panic!("expected a count mismatch followed by an exact claim");
+        };
+        assert_eq!(
+            mismatch.abstention,
+            Some(LineageAbstentionV1 {
+                reason: ABSTAIN_CANDIDATE_COUNT_MISMATCH.to_owned(),
+                candidate_count: 2,
+            })
+        );
+        assert!(mismatch.alternatives.is_empty());
+        assert_eq!(
+            mismatch.evidence,
+            evidence(
+                &prior.generation_id,
+                &current.generation_id,
+                &unresolved,
+                None,
+                LineageKindV1::StructuralContinuity,
+                LineageMethodV1::DeclaredAbstention,
+            )?
+        );
+        assert_eq!(exact.current_occurrence.as_str(), "sym.c2");
+        assert_eq!(exact.method, LineageMethodV1::ExactIdentityTuple);
+        assert_eq!(exact.kind, LineageKindV1::StructuralContinuity);
+        assert_eq!(exact.confidence, LineageConfidenceKindV1::Exact);
+
+        let fresh = current.symbols.iter().map(Arc::as_ptr).collect();
+        let incremental = resolver().resolve_fresh_symbol_ptrs(&prior, &current, &fresh)?;
+        assert_eq!(incremental.as_slice(), std::slice::from_ref(exact));
+        Ok(())
     }
 
     #[test]

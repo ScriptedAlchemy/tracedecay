@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use tracedecay_code_extraction::incremental::ParseLimits;
 use tracedecay_code_index::{
     chunks::content_digest,
+    lineage::{LineageKindV1, LineageMethodV1},
     production::{
         CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexExecutionControlV1,
         CodeIndexInterruptionV1, CodeIndexProductionConfigV1, CodeIndexProductionErrorV1,
@@ -502,6 +503,20 @@ fn unchanged_increment_shares_chunks_and_survives_interruption() {
         );
     }
     let second = owner.build(next, Some(&first), &ActiveControl).unwrap();
+    assert!(!first.symbols().symbols.is_empty());
+    assert_eq!(second.lineage().len(), first.symbols().symbols.len());
+    for (row, symbol) in second.lineage().iter().zip(&first.symbols().symbols) {
+        assert_eq!(row.prior_occurrence, symbol.occurrence);
+        assert_eq!(row.current_occurrence, symbol.occurrence);
+        assert_eq!(row.kind, LineageKindV1::Unchanged);
+        assert_eq!(row.method, LineageMethodV1::ExactIdentityTuple);
+        assert_eq!(
+            row.evidence.prior_digest.as_ref(),
+            Some(&symbol.content_digest)
+        );
+        assert!(row.alternatives.is_empty());
+        assert!(row.abstention.is_none());
+    }
     assert!(!first.chunks().chunks().is_empty());
     assert_eq!(
         first.chunks().chunks().len(),

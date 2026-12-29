@@ -1,107 +1,109 @@
-//! Typed boundary to Blood's symbol-lineage choice.
+//! Typed boundary to Blood's batch symbol-lineage resolver.
 
-use super::{LineageKindV1, LineageResolutionErrorV1};
+use std::collections::HashMap;
+use std::hash::Hash;
 
-unsafe extern "C" {
-    fn td_choose_lineage(
-        exact: u32,
-        content: *const u8,
-        content_len: usize,
-        prior_group: u64,
-        current_group: u64,
-        eligible_group: u64,
-        chosen: *mut u64,
-        chosen_len: usize,
-    ) -> u32;
-    fn blood_last_trap_code() -> i32;
+use super::{
+    GenerationSymbolIndexV1, LineageResolutionErrorV1, LineageSymbolRecordV1,
+    SymbolLineageCandidateV1,
+};
+
+mod decode;
+use decode::{Sink, receive};
+
+#[repr(C)]
+struct Key {
+    identity: u64,
+    content: u64,
+    group: u64,
+    name: u64,
+    kind: u64,
+    file: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Decision {
-    None,
-    Unchanged,
-    ExactChanged,
-    Moved(usize),
-    Renamed(usize),
-    AmbiguousContent,
-    ContentOnly,
-    CountMismatch,
-    QualifiedStructure,
-    AmbiguousGroup,
+unsafe extern "C" {
+    fn td_resolve_lineage(
+        prior_keys: *const Key,
+        prior_len: usize,
+        current_keys: *const Key,
+        current_len: usize,
+        shared: *const u8,
+        shared_len: usize,
+        context: usize,
+        emit: unsafe extern "C" fn(usize, u64, u64, u64, u64, *const u64, usize) -> u32,
+    ) -> u32;
+    fn blood_last_trap_code() -> i32;
 }
 
 fn contract(message: impl Into<String>) -> LineageResolutionErrorV1 {
     LineageResolutionErrorV1::Contract(message.into())
 }
 
-fn count(value: usize, name: &str) -> Result<u64, LineageResolutionErrorV1> {
-    u64::try_from(value).map_err(|_| contract(format!("lineage {name} count exceeds u64")))
+// Each column shares one rank space across both generations. First occurrence
+// assigns the rank, so map iteration order and hash collisions cannot affect it.
+#[derive(Default)]
+struct Ranks<'a> {
+    identity: HashMap<&'a str, u64>,
+    content: HashMap<&'a str, u64>,
+    group: HashMap<(&'a str, &'a str, &'a str), u64>,
+    name: HashMap<&'a str, u64>,
+    kind: HashMap<&'a str, u64>,
+    file: HashMap<&'a str, u64>,
 }
 
-pub(super) fn exact_kind(unchanged: bool) -> Result<LineageKindV1, LineageResolutionErrorV1> {
-    match choose(if unchanged { 1 } else { 2 }, &[], 0, 0, 0)? {
-        Decision::Unchanged => Ok(LineageKindV1::Unchanged),
-        Decision::ExactChanged => Ok(LineageKindV1::StructuralContinuity),
-        _ => Err(contract(
-            "lineage choice contradicted an exact identity match",
-        )),
+fn intern<K: Eq + Hash>(ranks: &mut HashMap<K, u64>, key: K) -> u64 {
+    let next = ranks.len() as u64;
+    *ranks.entry(key).or_insert(next)
+}
+
+impl<'a> Ranks<'a> {
+    fn key(&mut self, symbol: &'a LineageSymbolRecordV1) -> Key {
+        let group @ (file, name, kind) = symbol.group_key();
+        Key {
+            identity: intern(&mut self.identity, symbol.identity.as_str()),
+            content: intern(&mut self.content, symbol.content_digest.as_str()),
+            group: intern(&mut self.group, group),
+            name: intern(&mut self.name, name),
+            kind: intern(&mut self.kind, kind),
+            file: intern(&mut self.file, file),
+        }
     }
 }
 
-pub(super) fn choose(
-    exact: u32,
-    content: &[u8],
-    prior_group: usize,
-    current_group: usize,
-    eligible_group: usize,
-) -> Result<Decision, LineageResolutionErrorV1> {
-    let prior_group = count(prior_group, "prior group")?;
-    let current_group = count(current_group, "current group")?;
-    let eligible_group = count(eligible_group, "eligible group")?;
-    let mut chosen = [u64::MAX];
-    // SAFETY: both slices outlive this synchronous call, and Blood writes at
-    // most the single chosen slot borrowed here.
+pub(super) fn resolve(
+    prior: &GenerationSymbolIndexV1,
+    current: &GenerationSymbolIndexV1,
+    shared: &[u8],
+) -> Result<Vec<SymbolLineageCandidateV1>, LineageResolutionErrorV1> {
+    let (prior_keys, current_keys) = {
+        let mut ranks = Ranks::default();
+        let before = prior
+            .symbols
+            .iter()
+            .map(|row| ranks.key(row))
+            .collect::<Vec<_>>();
+        let after = current
+            .symbols
+            .iter()
+            .map(|row| ranks.key(row))
+            .collect::<Vec<_>>();
+        (before, after)
+    };
+    let mut sink = Sink::new(prior, current, shared);
+    // SAFETY: Blood borrows both key arrays and the shared mask synchronously.
+    // Each callback has exclusive access to the sink until it returns.
     let (status, trap) = unsafe {
-        let status = td_choose_lineage(
-            exact,
-            content.as_ptr(),
-            content.len(),
-            prior_group,
-            current_group,
-            eligible_group,
-            chosen.as_mut_ptr(),
-            chosen.len(),
+        let status = td_resolve_lineage(
+            prior_keys.as_ptr(),
+            prior_keys.len(),
+            current_keys.as_ptr(),
+            current_keys.len(),
+            shared.as_ptr(),
+            shared.len(),
+            std::ptr::from_mut(&mut sink) as usize,
+            receive,
         );
         (status, blood_last_trap_code())
     };
-    if trap != 0 {
-        return Err(contract(format!("Blood lineage choice trapped ({trap})")));
-    }
-    match status {
-        0 => Err(contract("Blood lineage choice refused input")),
-        1 => Ok(Decision::None),
-        2 => Ok(Decision::Unchanged),
-        3 => Ok(Decision::ExactChanged),
-        4 => Ok(Decision::Moved(selected(content.len(), chosen[0])?)),
-        5 => Ok(Decision::Renamed(selected(content.len(), chosen[0])?)),
-        6 => Ok(Decision::AmbiguousContent),
-        7 => Ok(Decision::ContentOnly),
-        8 => Ok(Decision::CountMismatch),
-        9 => Ok(Decision::QualifiedStructure),
-        10 => Ok(Decision::AmbiguousGroup),
-        status => Err(contract(format!(
-            "Blood lineage choice returned unknown status {status}"
-        ))),
-    }
-}
-
-fn selected(content_len: usize, chosen: u64) -> Result<usize, LineageResolutionErrorV1> {
-    let selected = usize::try_from(chosen)
-        .map_err(|_| contract("Blood lineage choice selected an unrepresentable index"))?;
-    if selected >= content_len {
-        return Err(contract(
-            "Blood lineage choice selected an unknown content index",
-        ));
-    }
-    Ok(selected)
+    sink.finish(status, trap)
 }

@@ -12,14 +12,123 @@ priv const LINEAGE_COUNT_MISMATCH: u32 = 8
 priv const LINEAGE_QUALIFIED_STRUCTURE: u32 = 9
 priv const LINEAGE_AMBIGUOUS_GROUP: u32 = 10
 
-@export("td_choose_lineage")
-pub fn choose_lineage(exact: u32, content: [u8], prior_group: u64,
-                      current_group: u64, eligible_group: u64,
-                      mut chosen: [u64]) -> u32 {
-    if chosen.len() != 1 { return LINEAGE_INVALID }
-    let decision = lineage_choice(exact, content, prior_group, current_group, eligible_group)
-    chosen[0] = decision.selected
-    decision.status
+@derive(Copy)
+priv struct LineageDecision {
+    status: u64
+    selected: u64
+    head: u64
+    count: u64
+}
+
+@derive(Copy)
+priv struct LineageLinks {
+    next_content: u64
+    next_group: u64
+    consumed_at: u64
+}
+
+priv fn plan_lineage(prior: [LineageKey], current: [LineageKey], exact_first: u32, rank_bound: u64,
+                          mut decisions: [LineageDecision], mut links: [LineageLinks]) -> u32 {
+    if exact_first > 1 || decisions.len() != current.len() || links.len() != prior.len() {
+        return LINEAGE_INVALID
+    }
+    let .Some(index) = lineage_index(prior, current, rank_bound) else { return LINEAGE_INVALID }
+    for i in 0..prior.len() {
+        links[i] = LineageLinks {
+            next_content: index.next_content[i],
+            next_group: index.next_group[i],
+            consumed_at: std.u64.MAX,
+        }
+    }
+
+    // Preclaims leave the prior group intact but remove exact matches from
+    // the current population before any unresolved symbol can claim them.
+    let sizes = Vec.filled(index.sizes.len(), 0u64)
+    for i in 0..current.len() {
+        let symbol = current[i]
+        let exact = index.exact[symbol.identity]
+        if exact_first == 1 && exact != std.u64.MAX {
+            if links[exact].consumed_at != std.u64.MAX { return LINEAGE_INVALID }
+            decisions[i] = exact_lineage(exact, prior[exact].content == symbol.content)
+            links[exact].consumed_at = 0
+        } else {
+            sizes[symbol.group] += 1
+        }
+    }
+
+    let eligibility = Vec.new<u8>()
+    let candidates = Vec.new<u64>()
+    for i in 0..current.len() {
+        let symbol = current[i]
+        let exact = index.exact[symbol.identity]
+        if exact_first == 1 && exact != std.u64.MAX { continue }
+        let decision = if exact != std.u64.MAX && links[exact].consumed_at == std.u64.MAX {
+            exact_lineage(exact, prior[exact].content == symbol.content)
+        } else {
+            resolve_lineage_evidence(prior, symbol, index, links, sizes[symbol.group],
+                                     mut eligibility, mut candidates)
+        }
+        decisions[i] = decision
+        if decision.selected != std.u64.MAX {
+            links[decision.selected].consumed_at = i + 1
+        }
+    }
+    1
+}
+
+priv fn exact_lineage(selected: u64, unchanged: bool) -> LineageDecision {
+    let choice = lineage_choice(if unchanged { 1u32 } else { 2 }, [], 0, 0, 0)
+    LineageDecision { status: choice.status.to_u64(), selected, head: std.u64.MAX, count: 1 }
+}
+
+priv fn resolve_lineage_evidence(prior: [LineageKey], symbol: LineageKey, index: LineageIndex,
+                                 links: [LineageLinks], current_size: u64,
+                                 mut eligibility: Vec<u8>, mut candidates: Vec<u64>) -> LineageDecision {
+    eligibility.clear()
+    candidates.clear()
+    let content = index.content[symbol.content]
+    let at = content
+    while at != std.u64.MAX {
+        if links[at].consumed_at == std.u64.MAX {
+            let ancestor = prior[at]
+            let flags = 0u8
+            if ancestor.kind == symbol.kind {
+                if ancestor.name == symbol.name { flags |= 1 }
+                if ancestor.file == symbol.file { flags |= 2 }
+            }
+            eligibility.push(flags)
+            candidates.push(at)
+        }
+        at = links[at].next_content
+    }
+    if !eligibility.is_empty() {
+        let choice = lineage_choice(0, eligibility, 0, 0, 0)
+        let selected = if choice.selected == std.u64.MAX { std.u64.MAX } else { candidates[choice.selected] }
+        return LineageDecision {
+            status: choice.status.to_u64(), selected, head: content, count: eligibility.len(),
+        }
+    }
+
+    let group = index.group[symbol.group]
+    let total = index.sizes[symbol.group]
+    let eligible = 0u64
+    let candidate = std.u64.MAX
+    at = group
+    while at != std.u64.MAX {
+        if links[at].consumed_at == std.u64.MAX {
+            eligible += 1
+            candidate = at
+        }
+        at = links[at].next_group
+    }
+    let choice = lineage_choice(0, [], total, current_size, eligible)
+    let mismatch = choice.status == LINEAGE_COUNT_MISMATCH
+    LineageDecision {
+        status: choice.status.to_u64(),
+        selected: if choice.status == LINEAGE_QUALIFIED_STRUCTURE { candidate } else { std.u64.MAX },
+        head: if mismatch || choice.status == LINEAGE_AMBIGUOUS_GROUP { group } else { std.u64.MAX },
+        count: if mismatch { std.num.max(total, current_size) } else { eligible },
+    }
 }
 
 @derive(Copy)
@@ -127,9 +236,12 @@ test "lineage choice applies content, count, and qualified-structure precedence"
 }
 
 test "lineage choice refuses malformed evidence" {
-    let too_many = [0u64, 0]
-    let status = choose_lineage(0, [], 0, 0, 0, mut too_many)
-    assert status == LINEAGE_INVALID
+    let decisions = [LineageDecision { status: 0, selected: 0, head: 0, count: 0 }]
+    let links = [LineageLinks { next_content: 0, next_group: 0, consumed_at: 0 }]
+    let key = LineageKey { identity: 0, content: 0, group: 0, name: 0, kind: 0, file: 0 }
+    assert plan_lineage([key], [], 0, 1, mut decisions, mut links) == LINEAGE_INVALID
+    assert plan_lineage([], [key], 0, 1, mut decisions, mut links) == LINEAGE_INVALID
+    assert plan_lineage([key], [key], 2, 2, mut decisions, mut links) == LINEAGE_INVALID
 
     assert lineage_choice(3, [], 0, 0, 0).status == LINEAGE_INVALID
     assert lineage_choice(0, [4u8], 0, 0, 0).status == LINEAGE_INVALID
