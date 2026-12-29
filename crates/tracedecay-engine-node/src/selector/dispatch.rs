@@ -1,10 +1,9 @@
 //! Blood drives the query while this synchronous adapter lends the sealed
 //! generation and collects the Node response. No callback survives td_select.
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
 use napi::Result;
 
-use super::{GenerationIndex, LineRange, PathSearch, Query, Render, Selection, Selector};
+use super::execution::{Host, SelectionHost};
+use super::{GenerationIndex, LineRange, Query, Selection, Selector};
 use crate::Control;
 use crate::capture::Roster;
 use crate::{blood, native_error};
@@ -56,13 +55,7 @@ struct Availability {
 
 unsafe extern "C" {
     fn td_valid_query(shape: &QueryShape, ranges: *const LineRange, count: usize) -> bool;
-    fn td_select(
-        operation: u32,
-        limit: usize,
-        files: &Availability,
-        context: usize,
-        callback: usize,
-    ) -> u32;
+    fn td_select(operation: u32, files: &Availability, host: &SelectionHost) -> u32;
 }
 
 impl Query {
@@ -87,15 +80,6 @@ impl Query {
     }
 }
 
-struct Provider<'a> {
-    index: &'a GenerationIndex,
-    prepared: &'a Roster,
-    query: &'a Query,
-    control: &'a Control,
-    result: Selection,
-    error: Option<napi::Error>,
-}
-
 impl GenerationIndex {
     pub(crate) fn select(
         &self,
@@ -115,28 +99,12 @@ impl GenerationIndex {
             target: query.to.as_ref().is_none_or(admitted),
             limited: self.tests.limited(),
         };
-        let mut provider = Provider {
-            index: self,
-            prepared,
-            query,
-            control,
-            result: Selection::empty(self.summary.clone(), query.operation),
-            error: None,
-        };
-        // SAFETY: the stack context is exclusively lent to synchronous, serial callbacks.
-        let status = blood::checked(unsafe {
-            td_select(
-                query.operation as u32,
-                query.limit,
-                &files,
-                std::ptr::from_mut(&mut provider) as usize,
-                run as *const () as usize,
-            )
-        })?;
-        if let Some(error) = provider.error {
-            return Err(error);
-        }
-        provider.result.state = match status {
+        let mut result = Selection::empty(self.summary.clone(), query.operation);
+        let mut host = Host::new(self, prepared, query, control, &mut result);
+        // SAFETY: Blood borrows this host only for synchronous, serial callbacks.
+        let status =
+            host.invoke(|host| unsafe { td_select(query.operation as u32, &files, host) })?;
+        result.state = match status {
             1 => "unavailable",
             2 => "not-required",
             3 => "not-found",
@@ -145,88 +113,6 @@ impl GenerationIndex {
             _ => return Err(native_error("invalid Blood query outcome")),
         }
         .to_owned();
-        Ok(provider.result)
-    }
-}
-
-impl Render<'_, '_> {
-    fn provide(
-        &mut self,
-        action: u32,
-        first: usize,
-        second: usize,
-        reply: &mut [usize; 2],
-    ) -> Result<bool> {
-        self.control.checkpoint()?;
-        match action {
-            1 => self.resolve(&self.query.selector, reply),
-            2 => self.resolve(
-                self.query
-                    .to
-                    .as_ref()
-                    .ok_or_else(|| native_error("missing path destination"))?,
-                reply,
-            ),
-            3 => self.symbols(),
-            4 => self.affected(first),
-            5 => self.related(first, second),
-            6 => self.path(first, second),
-            7 => {
-                self.references(first, second != 0)?;
-                Ok(true)
-            }
-            8 => {
-                let endpoint = match first {
-                    1 => "from",
-                    2 => "to",
-                    _ => return Err(native_error("invalid unresolved endpoint")),
-                };
-                self.result.path_search = Some(PathSearch {
-                    unresolved_endpoint: Some(endpoint.to_owned()),
-                    ..PathSearch::default()
-                });
-                Ok(true)
-            }
-            _ => Err(native_error("unknown Blood query request")),
-        }
-    }
-}
-
-unsafe extern "C" fn run(
-    context: usize,
-    action: u32,
-    first: usize,
-    second: usize,
-    reply: *mut [usize; 2],
-    len: usize,
-    words: *mut u64,
-    count: usize,
-) -> u32 {
-    if len != 2 || reply.is_null() || words.is_null() || count == 0 {
-        return 0;
-    }
-    // SAFETY: td_select lends the exclusive provider and two initialized reply words.
-    let (provider, reply) = unsafe { (&mut *(context as *mut Provider<'_>), &mut *reply) };
-    match catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: the query lends its initialized storage only for this callback.
-        let mut render = Render {
-            index: provider.index,
-            prepared: provider.prepared,
-            query: provider.query,
-            control: provider.control,
-            limit: provider.query.limit,
-            result: &mut provider.result,
-            storage: unsafe { std::slice::from_raw_parts_mut(words, count) },
-        };
-        render.provide(action, first, second, reply)
-    }))
-    .unwrap_or_else(|_| Err(native_error("query provider panicked")))
-    {
-        Ok(true) => 1,
-        Ok(false) => 2,
-        Err(error) => {
-            provider.error = Some(error);
-            0
-        }
+        Ok(result)
     }
 }

@@ -23,7 +23,18 @@ struct Lexicon {
 
 unsafe extern "C" {
     fn td_find_word(lex: *mut Lexicon, word: *const u8, len: usize) -> u32;
-    fn td_intern_word(lex: *mut Lexicon, word: *const u8, len: usize) -> u32;
+    fn td_word_scan(
+        buffers: u64,
+        lex: *mut Lexicon,
+        path: *const u8,
+        path_len: usize,
+        text: *const u8,
+        text_len: usize,
+        extra: *const u8,
+        extra_len: usize,
+        ends: *const usize,
+        count: usize,
+    ) -> u32;
     fn td_merge_words(
         shared: *mut Lexicon,
         text: *const u8,
@@ -59,7 +70,7 @@ impl Lexicon {
         if self.bytes == 0 {
             return "";
         }
-        // SAFETY: Blood only appends complete UTF-8 inputs supplied by number.
+        // SAFETY: Blood only appends complete UTF-8 inputs from the scanner.
         // Resizing needs an exclusive borrow, so this prefix cannot move.
         unsafe {
             std::str::from_utf8_unchecked(slice::from_raw_parts(self.text as *const u8, self.bytes))
@@ -140,16 +151,34 @@ impl Vocabulary {
         }
     }
 
-    pub(super) fn number(&mut self, word: &str) -> Result<u32> {
-        // SAFETY: the input comes from another lane or tokenizer and cannot
-        // alias the lexicon while Blood grows its buffers.
-        let id =
-            blood::checked(unsafe { td_intern_word(&mut self.lex, word.as_ptr(), word.len()) })?;
-        match id {
-            NO_ROOM => Ok(NO_ROOM),
-            u32::MAX => Err(native_error("cannot grow word vocabulary")),
-            id if (id as usize) < self.lex.count => Ok(id),
-            _ => Err(native_error("invalid vocabulary ordinal")),
+    pub(super) fn scan(&mut self, buffers: u64, path: &str, source: &str) -> Result<()> {
+        let mut extra = String::new();
+        let mut ends = Vec::new();
+        super::whole_modules(path, source, &mut extra, &mut ends)?;
+        if super::is_generated(source)? {
+            extra.push_str(super::HEADER);
+            ends.push(extra.len());
+        }
+        // SAFETY: all slices are live for the scan. This reader exclusively
+        // owns the lane handle and lexicon until its read callback returns.
+        let status = blood::checked(unsafe {
+            td_word_scan(
+                buffers,
+                &mut self.lex,
+                path.as_ptr(),
+                path.len(),
+                source.as_ptr(),
+                source.len(),
+                extra.as_ptr(),
+                extra.len(),
+                ends.as_ptr(),
+                ends.len(),
+            )
+        })?;
+        match status {
+            1 => Ok(()),
+            2 => Err(native_error("cannot grow word vocabulary")),
+            _ => Err(native_error("cannot keep the words of a file")),
         }
     }
 

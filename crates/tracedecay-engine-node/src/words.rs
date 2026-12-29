@@ -21,8 +21,8 @@ use regex::{Regex, RegexSet};
 use tracedecay_process_resources::resident_memory::release_process_allocator_memory_v1;
 
 use crate::blobs::{Blobs, CleanFiles, GitIndex};
-use crate::tokens::{USES, identifiers, text_words};
 mod checkouts;
+mod refresh;
 mod rows;
 mod vocabulary;
 use crate::{blood, cancelled, native_error};
@@ -113,14 +113,6 @@ struct Words {
     contents: Pool,
 }
 
-/// What one thread read, numbered by its own list of words.
-#[derive(Default)]
-struct Batch {
-    vocabulary: Vocabulary,
-    files: Vec<(u64, FileRow, Option<Vec<u32>>)>,
-    from_git: usize,
-}
-
 /// Text an editor holds that the disk does not have yet.
 #[napi(object)]
 pub struct Buffer {
@@ -161,14 +153,13 @@ static NAMESPACE: LazyLock<Option<Regex>> =
 
 /// Marks the modules that a file of JavaScript can export as a whole, by the last
 /// part of their name. What it passes on is not named there.
-fn whole_modules(path: &str, source: &str) -> Result<Vec<String>> {
+fn whole_modules(path: &str, source: &str, text: &mut String, ends: &mut Vec<usize>) -> Result<()> {
     if !is_script(path) || !source.contains("* as ") || !source.contains("export") {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let rows = NAMESPACE
         .iter()
         .flat_map(|names| names.captures_iter(source));
-    let mut modules = Vec::new();
     for row in rows {
         let name = &row[1];
         // SAFETY: both UTF-8 spans remain borrowed for the synchronous scan.
@@ -183,10 +174,12 @@ fn whole_modules(path: &str, source: &str) -> Result<Vec<String>> {
             } else {
                 stem
             };
-            modules.push(format!("whole module {stem}"));
+            text.push_str("whole module ");
+            text.push_str(stem);
+            ends.push(text.len());
         }
     }
-    Ok(modules)
+    Ok(())
 }
 
 unsafe extern "C" {
@@ -278,131 +271,26 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Contents {
     })
 }
 
-/// One thread's share of a refresh.
+/// What reading one file of a refresh needs.
 struct Reader<'a> {
     root: &'a Path,
     paths: &'a [String],
-    known: &'a Checkouts,
     keys: &'a RandomState,
     buffers: &'a HashMap<&'a str, &'a str>,
     clean: Option<&'a CleanFiles<'a>>,
     hosted: Option<&'a HashMap<&'a str, &'a CheckoutSource>>,
     stop: &'a blood::JobCell,
-    /// When to go on with what there is.
-    until: Option<Instant>,
     now: SystemTime,
 }
 
-struct Lane<'a> {
-    batch: Batch,
-    blobs: Option<Blobs<'a>>,
-    // The file ordinal distinguishes reused word positions across chunks.
-    places: Vec<(usize, usize)>,
-    file: usize,
-}
-
 impl Reader<'_> {
-    fn batches(&self) -> Result<(usize, Vec<Batch>)> {
-        let lanes: [_; 8] = std::array::from_fn(|_| {
-            Mutex::new(Lane {
-                batch: Batch::default(),
-                blobs: self.clean.map(|files| Blobs::new(files, self.root)),
-                places: Vec::new(),
-                file: 0,
-            })
-        });
-        let checked = blood::readers(
-            self.paths.len(),
-            true,
-            || {
-                Ok(!self.stop.is_cancelled()?
-                    && self.until.is_none_or(|until| Instant::now() < until))
-            },
-            |lane, range| {
-                let mut state = lanes[lane].lock().map_err(native_error)?;
-                self.read_chunk(&mut state, &self.paths[range])
-            },
-        )?;
-        let mut batches = Vec::new();
-        for lane in lanes {
-            let batch = lane.into_inner().map_err(native_error)?.batch;
-            if !batch.files.is_empty() {
-                batches.push(batch);
-            }
-        }
-        Ok((checked, batches))
-    }
-
-    fn read_chunk(&self, lane: &mut Lane<'_>, paths: &[String]) -> Result<()> {
-        let Lane {
-            batch,
-            blobs,
-            places,
-            file,
-        } = lane;
-        for path in paths {
-            let key = self.keys.hash_one(path);
-            let Some((row, source)) = self.source(path, key, blobs)? else {
-                continue;
-            };
-            let words = source
-                .map(|source| -> Result<Vec<u32>> {
-                    *file += 1;
-                    let mut words = Vec::new();
-                    let mut failure = None;
-                    let mut record = |word: &str, evidence: u32| {
-                        if failure.is_some() {
-                            return;
-                        }
-                        let number = match batch.vocabulary.number(word) {
-                            Ok(id) => id,
-                            Err(error) => {
-                                failure = Some(error);
-                                return;
-                            }
-                        };
-                        if number == NO_ROOM {
-                            words.push(NO_ROOM << 3);
-                            return;
-                        }
-                        if number as usize == places.len() {
-                            places.push((0, 0));
-                        }
-                        let place = &mut places[number as usize];
-                        if place.0 == *file {
-                            let seen: &mut u32 = &mut words[place.1];
-                            *seen |= evidence;
-                        } else {
-                            *place = (*file, words.len());
-                            words.push(number << 3 | evidence);
-                        }
-                    };
-                    identifiers(path, &source, &mut record)?;
-                    text_words(&source, false, USES, &mut record)?;
-                    for module in whole_modules(path, &source)? {
-                        record(&module, USES);
-                    }
-                    if is_generated(&source)? {
-                        record(HEADER, USES);
-                    }
-                    if let Some(error) = failure {
-                        return Err(error);
-                    }
-                    Ok(words)
-                })
-                .transpose()?;
-            batch.files.push((key, row, words));
-        }
-        batch.from_git = blobs.as_ref().map_or(0, |blobs| blobs.taken);
-        Ok(())
-    }
-
     /// The text of a file whose words are not known, and a row for it. The
     /// stamp comes first, so a change during the read shows up next time.
     fn source(
         &self,
         path: &str,
         key: u64,
+        known: &Checkouts,
         blobs: &mut Option<Blobs>,
     ) -> Result<Option<(FileRow, Option<String>)>> {
         let mut row = FileRow {
@@ -420,7 +308,7 @@ impl Reader<'_> {
                 return Ok(Some((row, None)));
             };
             if let Some(version) = &input.version
-                && self.known.known(key, Some(version), Stamp::default())?
+                && known.known(key, Some(version), Stamp::default())?
             {
                 return Ok(None);
             }
@@ -446,7 +334,7 @@ impl Reader<'_> {
             (Stamp::default(), Some(SystemTime::UNIX_EPOCH)),
             |metadata| Stamp::of(metadata, self.keys),
         );
-        if self.known.known(key, None, stamp)? {
+        if known.known(key, None, stamp)? {
             return Ok(None);
         }
         row.stamp = stamp;
@@ -478,158 +366,6 @@ impl Reader<'_> {
             }
             Contents::Unreadable => (row, None),
         }))
-    }
-}
-
-impl Words {
-    /// Reads the listed files that changed. An interruption keeps what was read.
-    #[allow(clippy::too_many_arguments)]
-    fn refresh(
-        &mut self,
-        root: &str,
-        paths: &[String],
-        buffers: &[Buffer],
-        git: Option<&GitIndex>,
-        hosted: Option<&[CheckoutSource]>,
-        stop: &blood::JobCell,
-        until: Option<Instant>,
-    ) -> Result<WordView> {
-        self.checkouts.select(root)?;
-        let buffers = buffers
-            .iter()
-            .map(|buffer| (buffer.path.as_str(), buffer.text.as_str()))
-            .collect::<HashMap<_, _>>();
-        let clean = git.filter(|_| hosted.is_none()).map(CleanFiles::new);
-        let hosted = hosted.map(|files| {
-            files
-                .iter()
-                .map(|file| (file.path.as_str(), file))
-                .collect()
-        });
-        let reader = Reader {
-            root: Path::new(root),
-            paths,
-            known: &self.checkouts,
-            keys: &self.keys,
-            buffers: &buffers,
-            clean: clean.as_ref(),
-            hosted: hosted.as_ref(),
-            stop,
-            until,
-            now: SystemTime::now(),
-        };
-        let (checked, batches) = reader.batches()?;
-        let changed = batches.iter().map(|batch| batch.files.len()).sum::<usize>();
-        let from_git = batches.iter().map(|batch| batch.from_git).sum::<usize>();
-        for (key, row, words) in self.number(batches)? {
-            let shared = words
-                .map(|words| self.contents.share(self.keys.hash_one(&words), &words))
-                .transpose()?
-                .flatten();
-            self.checkouts.put(key, row, shared)?;
-        }
-        let keys = paths
-            .iter()
-            .map(|path| self.keys.hash_one(path))
-            .collect::<Vec<_>>();
-        let (rows, bytes) = self.checkouts.view(&keys, checked)?;
-        let (mut left_out, mut data, mut links) = (Vec::new(), Vec::new(), Vec::new());
-        let mut pending = 0;
-        let mut sizes = Vec::with_capacity(paths.len());
-        let mut files = Vec::with_capacity(paths.len());
-        for (at, [kind, size, pin]) in (0_u32..).zip(rows) {
-            match kind {
-                0 => pending += 1,
-                1 => {}
-                2 => data.push(at),
-                3 => links.push(at),
-                _ => return Err(native_error("invalid checkout row kind")),
-            }
-            if kind != 0 && pin == 0 {
-                left_out.push(at);
-            }
-            sizes.push(u32::try_from(size).unwrap_or(u32::MAX));
-            // SAFETY: no checkout can be replaced while this refresh holds
-            // the index mutex. Each nonzero pin belongs to a retained row.
-            files.push((pin != 0).then(|| unsafe { FileWords::from_pin(pin as usize) }));
-        }
-        Ok(WordView {
-            vocabulary: Arc::clone(&self.vocabulary),
-            files,
-            sizes,
-            changed: u32::try_from(changed).unwrap_or(u32::MAX),
-            from_git: u32::try_from(from_git).unwrap_or(u32::MAX),
-            left_out,
-            data,
-            links,
-            pending,
-            bytes: self.bytes(bytes) as f64,
-        })
-    }
-
-    /// Replaces each thread's own word numbers by the shared ones.
-    #[allow(clippy::type_complexity)]
-    fn number(&self, batches: Vec<Batch>) -> Result<Vec<(u64, FileRow, Option<Vec<u32>>)>> {
-        unsafe extern "C" {
-            fn td_translate_words(
-                numbers: *const u32,
-                number_len: usize,
-                words: *mut u32,
-                word_len: usize,
-                no_room: u32,
-            ) -> u32;
-        }
-        let mut vocabulary = self.vocabulary.lock().map_err(native_error)?;
-        let numbered = batches
-            .into_iter()
-            .map(|batch| {
-                let numbers = vocabulary.merge(batch.vocabulary)?;
-                let files = batch.files;
-                Ok((numbers, Mutex::new(files)))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        drop(vocabulary);
-        blood::readers(
-            numbered.len(),
-            false,
-            || Ok(true),
-            |_, range| {
-                for (translation, files) in &numbered[range] {
-                    let numbers = translation.numbers();
-                    let mut files = files.lock().map_err(native_error)?;
-                    for (_, _, list) in files.iter_mut() {
-                        let Some(words) = list else { continue };
-                        // Part of a file's words would hide a name without a trace.
-                        // SAFETY: The shared map and exclusive word row are disjoint and live through translation.
-                        let translated = blood::checked(unsafe {
-                            td_translate_words(
-                                numbers.as_ptr(),
-                                numbers.len(),
-                                words.as_mut_ptr(),
-                                words.len(),
-                                NO_ROOM,
-                            )
-                        })?;
-                        match translated {
-                            1 => {}
-                            2 => *list = None,
-                            _ => return Err(native_error("invalid word translation")),
-                        }
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        let mut rows = Vec::new();
-        for (_, files) in numbered {
-            rows.extend(files.into_inner().map_err(native_error)?);
-        }
-        Ok(rows)
-    }
-
-    /// About how much memory the index holds.
-    fn bytes(&self, rows: usize) -> usize {
-        self.contents.bytes() + rows + self.vocabulary.lock().map_or(0, |words| words.bytes())
     }
 }
 

@@ -124,30 +124,25 @@ needs { AccountProvider, IndexMemory, std.Unsafe } {
     true
 }
 
-@export("td_account_evidence")
-pub fn account_evidence(files: u64, symbols: u64, followed: [AccountSymbol], pairs: [u64], classes: [u8],
+priv fn account_evidence(files: u64, symbols: u64, followed: [AccountSymbol], pairs: [u64], classes: [u8],
                         context: u64, compare: u64, prepare: u64, group: u64, read: u64, file: u64, visit: u64,
-                        stride: u64, load: u64, discard: u64, control: u64, check: u64) -> bool {
-    provide { std.Unsafe } {
-        provide { AccountProvider, Graph, IndexMemory } {
-            let groups = Map.new<u64, u64>()
-            let names = Vec.new<AccountName>()
-            let homes = Vec.new<AccountHome>()
-            if !group_accounts(symbols, followed,
-                { a, b => Graph.compare(compare, context, a, b) },
-                mut names, mut homes, mut groups) { return false }
-            if AccountProvider.prepare(prepare, context, names) != 1 { return false }
-            let inherited = Set.new<u64>()
-            if !account_targets(symbols, pairs, classes,
-                { id => AccountProvider.group(group, context, id) },
-                { => Graph.check(check, control) }, groups, mut inherited) { return false }
-            let rows = Vec.new<AccountEdge>()
-            if !index_accounts(mut rows, symbols, groups, inherited, { mut batch =>
-                AccountProvider.read(read, context, mut batch)
-            }) { return false }
-            visit_accounts(files, stride, context, load, discard, file, visit, rows, mut names, homes)
-        }
-    }
+                        stride: u64, load: u64, discard: u64, control: u64, check: u64) -> bool needs { std.Unsafe, AccountProvider, Graph, IndexMemory } {
+    let groups = Map.new<u64, u64>()
+    let names = Vec.new<AccountName>()
+    let homes = Vec.new<AccountHome>()
+    if !group_accounts(symbols, followed,
+        { a, b => Graph.compare(compare, context, a, b) },
+        mut names, mut homes, mut groups) { return false }
+    if AccountProvider.prepare(prepare, context, names) != 1 { return false }
+    let inherited = Set.new<u64>()
+    if !account_targets(symbols, pairs, classes,
+        { id => AccountProvider.group(group, context, id) },
+        { => Graph.check(check, control) }, groups, mut inherited) { return false }
+    let rows = Vec.new<AccountEdge>()
+    if !index_accounts(mut rows, symbols, groups, inherited, { mut batch =>
+        AccountProvider.read(read, context, mut batch)
+    }) { return false }
+    visit_accounts(files, stride, context, load, discard, file, visit, rows, mut names, homes)
 }
 
 priv fn join_account(mut m: Mention, edges: [AccountEdge], imports: [AccountEdge],

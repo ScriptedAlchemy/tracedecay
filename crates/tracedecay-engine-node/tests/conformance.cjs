@@ -1090,6 +1090,20 @@ test('rankBatch releases partial inputs and keeps queued records independent of 
   assert.deepEqual(scores.map(score => score.scoreMillionths), Array(7).fill(1_000_000));
 });
 
+test('rankBatch releases both admission slots after a candidate getter throws', async () => {
+  const candidate = {
+    ...fact,
+    get retrievalCount() {
+      throw new Error('candidate getter failed');
+    },
+  };
+  assert.throws(() => rankBatch('', [], [candidate], 1), /candidate getter failed/);
+  assert.deepEqual(await Promise.all([
+    rankBatch('', [], [], 1),
+    rankBatch('', [], [], 1),
+  ]), [[], []]);
+});
+
 test('rankBatch yields to callbacks queued for the same event-loop phase', async () => {
   const events = [];
   const ranking = immediate()
@@ -1142,6 +1156,48 @@ test('rankBatch shares capacity across Node workers until settlement', async () 
   } finally {
     await worker.terminate();
   }
+});
+
+test('rankBatch releases both admission slots after an unsettled worker terminates', () => {
+  const script = `
+    const assert = require('node:assert/strict');
+    const { once } = require('node:events');
+    const { Worker } = require('node:worker_threads');
+    const addon = process.argv[1];
+    const { rankBatch } = require(addon);
+
+    (async () => {
+      const gate = new Int32Array(new SharedArrayBuffer(4));
+      const worker = new Worker(\`
+        const { parentPort, workerData } = require('node:worker_threads');
+        const { rankBatch } = require(workerData.addon);
+        const jobs = [rankBatch('', [], [], 1), rankBatch('', [], [], 1)];
+        // Hold the JS settlement callbacks even if native work has finished.
+        parentPort.postMessage('admitted');
+        if (Atomics.wait(workerData.gate, 0, 0, 5000) === 'timed-out') throw Error('missing termination');
+        Promise.all(jobs).then(() => parentPort.postMessage('settled'));
+      \`, { eval: true, workerData: { addon, gate } });
+      try {
+        assert.deepEqual(await once(worker, 'message'), ['admitted']);
+        await worker.terminate();
+        assert.deepEqual(
+          await Promise.all([rankBatch('', [], [], 1), rankBatch('', [], [], 1)]),
+          [[], []],
+        );
+        process.stdout.write('released');
+      } finally {
+        await worker.terminate();
+      }
+    })().catch(error => {
+      console.error(error);
+      process.exitCode = 1;
+    });
+  `;
+  const result = execFileSync(process.execPath, ['-e', script, resolve(addon)], {
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  assert.equal(result, 'released');
 });
 
 test('rankBatch preserves MAP-C query roles, entity deduplication and fused scoring', async () => {
@@ -1383,6 +1439,19 @@ test('reach includes the frontier while accounting only follows names inside it'
   assert.deepEqual(deep.places.map(row => row.line), Array.from({ length: 20 }, (_, i) => i + 1));
   assert.equal(deep.places[0].name, 'caller');
   assert.equal(deep.morePlaces, 6);
+});
+
+test('accounting withholds partial observations when the caller walk is truncated', async t => {
+  const engine = new CodeEngine('fixture.account.capacity', 'checkout');
+  t.after(() => engine.close());
+  const path = 'lib.rs';
+  const callers = Array.from({ length: 2000 }, (_, i) => 'pub fn f' + i + '() { target(); }');
+  const sources = [{ path, source: ['pub fn target() {}', ...callers].join('\n') }];
+  await engine.index(sources);
+  const hosted = [{ path: 'notes.txt', bytes: Buffer.from('target'), size: 6, missing: false }];
+  const read = name => engine.account('callers', 2, sources, 'unused', ['notes.txt'], path, name, undefined, hosted);
+  assert.deepEqual(await read('target'), { truncated: true, places: [], morePlaces: 0, unreadable: [] });
+  assert.equal((await read('f0')).truncated, false);
 });
 
 test('later accounting batches can displace earlier names without losing omissions', async t => {

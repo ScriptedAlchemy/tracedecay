@@ -155,15 +155,10 @@ pub fn find_word(mut lex: Lexicon, word: [u8]) -> u32 {
     }
 }
 
-@export("td_intern_word")
-pub fn intern_word(mut lex: Lexicon, word: [u8]) -> u32 {
-    provide { std.Unsafe } {
-        provide { LexicalMemory } {
-            intern_exact(mut lex, word, word_hash(word), { slots => LexicalMemory.zeroed(slots, 8) }) catch {
-                InternError.Full => ID_LIMIT.to_u32(),
-                InternError.Allocation => std.u32.MAX,
-            }
-        }
+priv fn intern_word(mut lex: Lexicon, word: [u8]) -> u32 needs { std.Unsafe, LexicalMemory } {
+    intern_exact(mut lex, word, word_hash(word), { slots => LexicalMemory.zeroed(slots, 8) }) catch {
+        InternError.Full => ID_LIMIT.to_u32(),
+        InternError.Allocation => std.u32.MAX,
     }
 }
 
@@ -171,28 +166,32 @@ pub fn intern_word(mut lex: Lexicon, word: [u8]) -> u32 {
 // offset is dead, so the same allocation becomes the ordinal translation.
 @export("td_merge_words")
 pub fn merge_words(mut shared: Lexicon, text: [u8], mut ends: [u32]) -> u32 {
-    let start = 0u64
-    for i in 0..ends.len() {
-        let end = ends[i].to_u64()
-        if end < start || end > text.len() { return 0 }
-        let id = intern_word(mut shared, text[start..end])
-        if id == std.u32.MAX { return 2 }
-        ends[i] = id
-        start = end
+    provide { std.Unsafe, LexicalMemory } {
+        let start = 0u64
+        for i in 0..ends.len() {
+            let end = ends[i].to_u64()
+            if end < start || end > text.len() { return 0 }
+            let id = intern_word(mut shared, text[start..end])
+            if id == std.u32.MAX { return 2 }
+            ends[i] = id
+            start = end
+        }
+        if start == text.len() { 1 } else { 0 }
     }
-    if start == text.len() { 1 } else { 0 }
 }
 
 test "lane merge reuses offsets and respects shared spelling order" {
-    let lex = Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0, index: 0, slots: 0 }
-    assert intern_word(mut lex, [98u8]) == 0
-    let ends = [2u32, 3, 4]
-    assert merge_words(mut lex, [97u8, 97, 98, 97], mut ends) == 1
-    assert ends[0] == 1 && ends[1] == 0 && ends[2] == 2 && lex.count == 3
-    let malformed = [2u32, 1]
-    assert merge_words(mut lex, [97u8, 97], mut malformed) == 0
-    assert lex.count == 3
-    drop_lexicon(mut lex)
+    provide { std.Unsafe, LexicalMemory } {
+        let lex = Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0, index: 0, slots: 0 }
+        assert intern_word(mut lex, [98u8]) == 0
+        let ends = [2u32, 3, 4]
+        assert merge_words(mut lex, [97u8, 97, 98, 97], mut ends) == 1
+        assert ends[0] == 1 && ends[1] == 0 && ends[2] == 2 && lex.count == 3
+        let malformed = [2u32, 1]
+        assert merge_words(mut lex, [97u8, 97], mut malformed) == 0
+        assert lex.count == 3
+        drop_lexicon(mut lex)
+    }
 }
 
 @export("td_drop_lexicon")
@@ -264,20 +263,22 @@ pub fn mark_vocabulary(text: [u8], offsets: [u32], phrase: [u8], ends: [u64], fi
 }
 
 test "vocabulary growth never publishes a prefix of a refused name" {
-    let lex = Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0, index: 0, slots: 0 }
-    for i in 0..33 {
-        let word = [97u8, i.to_u8()]
-        assert intern_word(mut lex, word) == i.to_u32()
-        assert intern_word(mut lex, word) == i.to_u32()
-        for j in 0..(i + 1) { assert find_word(mut lex, [97u8, j.to_u8()]) == j.to_u32() }
-        assert lex.count == i + 1 && lex.bytes == 2 * (i + 1)
+    provide { std.Unsafe, LexicalMemory } {
+        let lex = Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0, index: 0, slots: 0 }
+        for i in 0..33 {
+            let word = [97u8, i.to_u8()]
+            assert intern_word(mut lex, word) == i.to_u32()
+            assert intern_word(mut lex, word) == i.to_u32()
+            for j in 0..(i + 1) { assert find_word(mut lex, [97u8, j.to_u8()]) == j.to_u32() }
+            assert lex.count == i + 1 && lex.bytes == 2 * (i + 1)
+        }
+        assert next_capacity(TEXT_LIMIT - 2, TEXT_LIMIT - 1, TEXT_LIMIT) == TEXT_LIMIT
+        drop_lexicon(mut lex)
+        assert lex.index == 0 && lex.slots == 0 && lex.bytes == 0 && lex.count == 0 && lex.text == 0 && lex.ends == 0
+        let marks = [WordMark { score: 0, parts: 0 }; 1]
+        assert mark_vocabulary([97u8], [2u32], [97u8], [1u64], false, mut marks) == 0
+        assert mark_vocabulary([97u8], [1u32], [97u8], [1u64, 0u64], false, mut marks) == 0
     }
-    assert next_capacity(TEXT_LIMIT - 2, TEXT_LIMIT - 1, TEXT_LIMIT) == TEXT_LIMIT
-    drop_lexicon(mut lex)
-    assert lex.index == 0 && lex.slots == 0 && lex.bytes == 0 && lex.count == 0 && lex.text == 0 && lex.ends == 0
-    let marks = [WordMark { score: 0, parts: 0 }; 1]
-    assert mark_vocabulary([97u8], [2u32], [97u8], [1u64], false, mut marks) == 0
-    assert mark_vocabulary([97u8], [1u32], [97u8], [1u64, 0u64], false, mut marks) == 0
 }
 
 @derive(Copy)
@@ -316,7 +317,7 @@ test "compact prefix and equality match a materialized spelling" {
 
 test "colliding spellings survive a failed resize and retain their original ids" {
     let lex = Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0, index: 0, slots: 0 }
-    provide { std.Unsafe } {
+    provide { std.Unsafe, LexicalMemory } {
         provide { LexicalMemory } {
             // Hash 7 wraps the first probe chain around the end of the table.
             for i in 0..24 {

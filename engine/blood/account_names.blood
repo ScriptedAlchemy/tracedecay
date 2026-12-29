@@ -75,8 +75,7 @@ priv fn set_account_homes(mut names: Vec<AccountName>, homes: [AccountHome], fil
 
 // Only spellings the identifier index can search are followed. The group
 // stays callable only if every admitted declaration is a method or function.
-@export("td_account_kind")
-pub fn account_kind(name: [u8], kind: [u8]) -> u32
+priv fn account_kind(name: [u8], kind: [u8]) -> u32
 ensures { result => result <= 2 }
 {
     if name.len() == 0 || (name[0] >= 48 && name[0] <= 57) { return 0 }

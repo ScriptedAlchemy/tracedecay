@@ -2,8 +2,8 @@ namespace engine
 
 // Variable-width strings are measured by the provider in UTF-8 bytes.
 // Fixed row charges and the whole-file transfer policy live here.
-@repr(C) @derive(Copy)
-pub struct FactInput {
+@derive(Copy)
+priv struct FactInput {
     text: u64
     symbols: u64
     references: u64
@@ -15,29 +15,6 @@ pub struct FactInput {
 priv struct FileCost {
     bytes: u64
     file: u64
-}
-
-priv fn workspace_bytes(count: u64) -> u64 {
-    if count == 0 { return 0 }
-    let stride = std.mem.size_of<FactInput>() + 1
-    if count > std.i64.MAX.to_u64() / stride { return 0 }
-    count * stride
-}
-
-// One zeroed allocation holds the FactInput rows followed by one flag byte
-// per file. The Rust bridge borrows the two regions separately.
-@export("td_fact_workspace")
-pub fn fact_workspace(count: u64) -> u64 {
-    let bytes = workspace_bytes(count)
-    if bytes == 0 { return 0 }
-    provide { IndexMemory } { IndexMemory.zeroed(1, bytes) }
-}
-
-@export("td_release_fact_workspace")
-pub fn release_fact_workspace(address: u64) {
-    if address != 0 {
-        provide { IndexMemory } { IndexMemory.release(address) }
-    }
 }
 
 // Smaller files go first. Canonical file order breaks ties. A rejected
@@ -85,33 +62,6 @@ priv fn plan_facts(files: [FactInput], pairs: [u64], anchors: [Anchor], mut fits
     true
 }
 
-@export("td_plan_facts")
-pub fn fact_transfer(files: [FactInput], pairs: [u64], anchors: [Anchor], mut fits: [u8],
-                     context: u64, check: u64) -> bool {
-    provide { std.Unsafe } {
-        provide { Graph } {
-            plan_facts(files, pairs, anchors, mut fits, { => Graph.check(check, context) })
-        }
-    }
-}
-
-test "fact workspace charges one input and flag per file and rejects overflow" {
-    let stride = std.mem.size_of<FactInput>() + 1
-    assert workspace_bytes(0) == 0
-    assert workspace_bytes(1) == stride
-    assert workspace_bytes(7) == 7 * stride
-    let limit = std.i64.MAX.to_u64() / stride
-    assert workspace_bytes(limit) == limit * stride
-    assert workspace_bytes(limit + 1) == 0
-    assert workspace_bytes(std.u64.MAX) == 0
-    assert fact_workspace(0) == 0
-    assert fact_workspace(limit + 1) == 0
-    let address = fact_workspace(2)
-    assert address != 0
-    release_fact_workspace(address)
-    release_fact_workspace(0)
-}
-
 test "each admitted file fits after every cheaper file and earlier tie" {
     for code in 0..64 {
         let costs = [code % 4, (code / 4) % 4, code / 16]
@@ -130,24 +80,25 @@ test "each admitted file fits after every cheaper file and earlier tie" {
 }
 
 // File slots and symbol slots are one-based. Zero denotes absent evidence.
-// A bound reference has the separate MAX sentinel and is never unresolved.
-priv fn fact_visible(slot: u64, anchors: [Anchor], fits: [u8]) -> Option<bool> {
-    if slot == 0 { return .Some(false) }
+// The result is the one-based file of a symbol slot, or zero when the slot or
+// its file is absent. A slot or file outside the tables is invalid evidence.
+priv fn source_file(slot: u64, anchors: [Anchor], files: u64) -> Option<u64> {
+    if slot == 0 { return .Some(0) }
     if slot > anchors.len() { return .None }
     let file = anchors[slot - 1].file_slot.to_u64()
-    if file == 0 { return .Some(false) }
-    if file > fits.len() { return .None }
-    .Some(fits[file - 1] == 1)
+    if file > files { return .None }
+    .Some(file)
+}
+
+priv fn fact_visible(slot: u64, anchors: [Anchor], fits: [u8]) -> Option<bool> {
+    let .Some(file) = source_file(slot, anchors, fits.len()) else { return .None }
+    .Some(file != 0 && fits[file - 1] == 1)
 }
 
 // A bounded page preserves the sealed order without materializing a second
 // graph. Symbol pages borrow their own anchor range. Edge and reference
 // pages carry packed generation evidence and borrow the entire anchor table.
-@export("td_fact_rows")
-pub fn fact_rows(kind: u32, evidence: [u64], anchors: [Anchor], fits: [u8], mut selected: [u8]) -> bool {
-    select_fact_rows(kind, evidence, anchors, fits, mut selected)
-}
-
+// A bound reference has the separate MAX sentinel and is never unresolved.
 priv fn select_fact_rows(kind: u32, evidence: [u64], anchors: [Anchor], fits: [u8], mut selected: [u8]) -> bool {
     if kind == 1 {
         if selected.len() != anchors.len() || evidence.len() != 0 { return false }
@@ -177,14 +128,14 @@ test "fact pages retain both endpoints or neither and omit resolved references" 
     for x in 0..2 {
         for y in 0..2 {
             let flags = [x.to_u8(), y.to_u8()]
-            assert fact_rows(1, [], [a,b], flags, mut selected)
+            assert select_fact_rows(1, [], [a,b], flags, mut selected)
             assert selected[0] == flags[0] && selected[1] == flags[1]
-            assert fact_rows(2, [0x200000001u64, 0x100000002u64], [a,b], flags, mut selected)
+            assert select_fact_rows(2, [0x200000001u64, 0x100000002u64], [a,b], flags, mut selected)
             assert selected[0] == (flags[0] & flags[1]) && selected[1] == selected[0]
-            assert fact_rows(3, [std.u64.MAX, 2u64], [a,b], flags, mut selected)
+            assert select_fact_rows(3, [std.u64.MAX, 2u64], [a,b], flags, mut selected)
             assert selected[0] == 0 && selected[1] == flags[1]
         }
     }
-    assert !fact_rows(2, [0u64, 0x300000001u64], [a,b], [1u8,1u8], mut selected)
-    assert !fact_rows(3, [0u64, 2u64], [a,b], [1u8], mut selected)
+    assert !select_fact_rows(2, [0u64, 0x300000001u64], [a,b], [1u8,1u8], mut selected)
+    assert !select_fact_rows(3, [0u64, 2u64], [a,b], [1u8], mut selected)
 }

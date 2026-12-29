@@ -1,0 +1,513 @@
+namespace engine
+
+// Blood carries out each step the query dispatcher asks for. It decides what
+// a selection admits, walks and truncates. The host answers typed questions
+// about sealed rows, writes response values, and lends candidate lists and
+// graphs for the length of one call. Nothing here outlives that call.
+
+@repr(C) @derive(Copy)
+pub struct SelectionHost {
+    context: u64
+    ask: u64
+    lend: u64
+    limit: u64
+    symbols: u64
+    depth: u32
+    has_member: bool
+}
+
+// Questions about sealed rows. Answers are 1 for yes, 2 for no or for the
+// end of a stream, and 0 when the host recorded a failure.
+priv const ASK_CONTINUE: u32 = 1
+priv const ASK_RENDERABLE: u32 = 2
+priv const ASK_FILE_OF: u32 = 3
+priv const ASK_EDGE: u32 = 4
+priv const ASK_METHOD: u32 = 5
+priv const ASK_NAMESAKE: u32 = 6
+priv const ASK_SITE: u32 = 7
+priv const ASK_SELECTED_FILE: u32 = 8
+
+// Values for the response.
+priv const WRITE_FAILURE: u32 = 20
+priv const WRITE_TRUNCATED: u32 = 21
+priv const WRITE_FILE: u32 = 22
+priv const WRITE_SYMBOL: u32 = 23
+priv const WRITE_NODE: u32 = 24
+priv const WRITE_RELATION: u32 = 25
+priv const WRITE_CLEAR_CANDIDATES: u32 = 26
+priv const WRITE_CANDIDATE: u32 = 27
+priv const WRITE_GROUP: u32 = 28
+priv const WRITE_CALLER: u32 = 29
+priv const WRITE_TEST: u32 = 30
+priv const WRITE_UNRESOLVED: u32 = 31
+priv const WRITE_PATH: u32 = 32
+priv const WRITE_MEMBERS: u32 = 33
+priv const WRITE_MEMBER_SOURCE: u32 = 34
+priv const WRITE_MEMBERS_TRUNCATED: u32 = 35
+
+priv const LEND_CANDIDATES: u32 = 1
+priv const LEND_GRAPH: u32 = 2
+priv const LEND_REFERENCES: u32 = 3
+
+// Why Blood refused a step. The host owns the message for each.
+priv const MISSING_PREFIX: u64 = 1
+priv const MISSING_ANCHOR: u64 = 2
+priv const BAD_MEMBERSHIP: u64 = 3
+priv const BAD_NODE: u64 = 4
+priv const BAD_EDGE: u64 = 5
+priv const BAD_GROUP: u64 = 6
+priv const BAD_MEMBER: u64 = 7
+priv const BAD_MODE: u64 = 8
+priv const BAD_ENDPOINT: u64 = 9
+priv const BAD_REQUEST: u64 = 10
+
+// Which graph the host opens and how it is read, as one word so that lending
+// it cannot borrow. Bit 0 follows outgoing edges, bits 1-2 name the evidence,
+// bit 3 keeps to the seed's own edges, bits 4-5 add imports and the rest name
+// the report.
+priv fn graph_plan(outgoing: u64, follow: u64, near: u64, imports: u64, shape: u64) -> u64 {
+    outgoing | (follow << 1) | (near << 3) | (imports << 4) | (shape << 6)
+}
+
+priv const FOLLOW_CALLS: u64 = 1
+priv const FOLLOW_DEPENDENCIES: u64 = 2
+priv const FOLLOW_REFERENCES: u64 = 3
+priv const IMPORT_NONE: u64 = 0
+priv const IMPORT_BINDINGS: u64 = 1
+priv const IMPORT_MODULES: u64 = 2
+priv const SHAPE_EDGES: u64 = 1
+priv const SHAPE_DEPENDENCIES: u64 = 2
+priv const SHAPE_GROUP: u64 = 3
+priv const SHAPE_PATH: u64 = 4
+priv const SHAPE_AFFECTED: u64 = 5
+
+priv const RELATION_EVIDENCE: u64 = 1
+priv const IMPORT_EVIDENCE: u64 = 2
+
+@derive(Copy)
+priv enum Stop { Refused }
+
+@derive(Copy)
+priv struct EdgeEnds {
+    source: u64
+    target: u64
+    evidence: u64
+}
+
+extern service SelectionCalls {
+    @indirect priv fn ask(callback: u64, context: u64, question: u32, first: u64, second: u64, mut words: [u64]) -> u32;
+    @indirect priv fn lend(callback: u64, context: u64, scope: u32, first: u64, second: u64,
+                           plan: u64, mut reply: [u64], mut storage: [u64]) -> u32;
+}
+
+priv fn reject(code: u64, ask: (u32, u64, u64, mut [u64]) -> u32) fails { Stop } {
+    let none = [0u64; 1]
+    let _recorded = ask(WRITE_FAILURE, code, 0, mut none)
+    fail .Refused
+}
+
+priv fn answer(question: u32, first: u64, second: u64, ask: (u32, u64, u64, mut [u64]) -> u32) -> bool fails { Stop } {
+    let none = [0u64; 1]
+    match ask(question, first, second, mut none) {
+        1 => true,
+        2 => false,
+        _ => fail .Refused,
+    }
+}
+
+priv fn write(part: u32, first: u64, second: u64, ask: (u32, u64, u64, mut [u64]) -> u32) fails { Stop } {
+    let none = [0u64; 1]
+    if ask(part, first, second, mut none) != 1 { fail .Refused }
+}
+
+priv fn value(question: u32, id: u64, ask: (u32, u64, u64, mut [u64]) -> u32) -> u64 fails { Stop } {
+    let word = [0u64; 1]
+    if ask(question, id, 0, mut word) != 1 { fail .Refused }
+    word[0]
+}
+
+priv fn first_time(action: u32, id: u64, mut storage: [u64], ask: (u32, u64, u64, mut [u64]) -> u32) -> bool fails { Stop } {
+    match apply_result(mut storage, action, id, 0, 0, 0) {
+        1 => return false,
+        2 => return true,
+        _ => reject(BAD_MEMBERSHIP, ask)?,
+    }
+    false
+}
+
+priv fn list_file(file: u64, mut storage: [u64], ask: (u32, u64, u64, mut [u64]) -> u32) fails { Stop } {
+    if first_time(1, file, mut storage, ask)? { write(WRITE_FILE, file, 0, ask)? }
+}
+
+// Supply one declaration without admitting it as a result node.
+priv fn cite(id: u64, mut storage: [u64], ask: (u32, u64, u64, mut [u64]) -> u32) fails { Stop } {
+    let slot = value(ASK_FILE_OF, id, ask)?
+    if slot == 0 { reject(MISSING_ANCHOR, ask)? }
+    if first_time(2, id, mut storage, ask)? { write(WRITE_SYMBOL, id, 0, ask)? }
+    list_file(slot - 1, mut storage, ask)?
+}
+
+// Node keys carry the file flag in the low bit. Files can always be shown.
+priv fn visible(key: u64, ask: (u32, u64, u64, mut [u64]) -> u32) -> bool fails { Stop } {
+    if key & 1 != 0 { return true }
+    answer(ASK_RENDERABLE, key >> 1, 0, ask)?
+}
+
+priv fn emit_key(key: u64, mut storage: [u64], ask: (u32, u64, u64, mut [u64]) -> u32) fails { Stop } {
+    if key & 1 == 0 { cite(key >> 1, mut storage, ask)? }
+    else { list_file(key >> 1, mut storage, ask)? }
+    write(WRITE_NODE, key >> 1, key & 1, ask)?
+}
+
+priv fn add_node(key: u64, mut storage: [u64], ask: (u32, u64, u64, mut [u64]) -> u32) -> bool fails { Stop } {
+    let shown = if visible(key, ask)? { 1u32 } else { 0u32 }
+    match apply_result(mut storage, 3, key, 0, 0, shown) {
+        1 => return true,
+        2 => {
+            emit_key(key, mut storage, ask)?
+            return true
+        },
+        3 => {
+            write(WRITE_TRUNCATED, 0, 0, ask)?
+            return false
+        },
+        _ => reject(BAD_NODE, ask)?,
+    }
+    false
+}
+
+priv fn edge_ends(edge: u64, ask: (u32, u64, u64, mut [u64]) -> u32) -> EdgeEnds fails { Stop } {
+    let words = [0u64; 3]
+    if ask(ASK_EDGE, edge, 0, mut words) != 1 { fail .Refused }
+    EdgeEnds { source: words[0], target: words[1], evidence: words[2] }
+}
+
+// Admit an edge together with both endpoints, so evidence is never orphaned.
+priv fn connect(edge: u64, mut storage: [u64], ask: (u32, u64, u64, mut [u64]) -> u32) -> bool fails { Stop } {
+    let ends = edge_ends(edge, ask)?
+    let shown = if visible(ends.source, ask)? { 1u32 } else { 0u32 }
+    if visible(ends.target, ask)? { shown = shown | 2 }
+    let outcome = apply_result(mut storage, 4, edge, ends.source, ends.target, shown)
+    if outcome & 4 != 0 { emit_key(ends.source, mut storage, ask)? }
+    if outcome & 8 != 0 { emit_key(ends.target, mut storage, ask)? }
+    match outcome & 3 {
+        1 => return true,
+        2 => {
+            write(WRITE_RELATION, edge, 0, ask)?
+            return true
+        },
+        3 => {
+            write(WRITE_TRUNCATED, 0, 0, ask)?
+            return false
+        },
+        _ => reject(BAD_EDGE, ask)?,
+    }
+    false
+}
+
+priv fn connect_all(edges: [u64], mut storage: [u64], ask: (u32, u64, u64, mut [u64]) -> u32) -> bool fails { Stop } {
+    for edge in edges {
+        if !connect(edge, mut storage, ask)? { return false }
+    }
+    true
+}
+
+// A selector that names a file shows it even without a matching declaration.
+priv fn admit_selected_file(mut storage: [u64], ask: (u32, u64, u64, mut [u64]) -> u32) fails { Stop } {
+    let slot = value(ASK_SELECTED_FILE, 0, ask)?
+    if slot != 0 { list_file(slot - 1, mut storage, ask)? }
+}
+
+// An endpoint keeps the uncapped count apart from the visible prefix. One
+// unrenderable candidate withholds them all, so it cannot leave a false
+// unique match behind.
+priv fn resolve_endpoint(ids: [u32], total: u64, mut reply: [u64], mut storage: [u64],
+                         ask: (u32, u64, u64, mut [u64]) -> u32) -> u32 fails { Stop } {
+    if reply.len() != 2 { fail .Refused }
+    for id in ids {
+        if !answer(ASK_RENDERABLE, id.to_u64(), 0, ask)? { return 2 }
+    }
+    write(WRITE_CLEAR_CANDIDATES, 0, 0, ask)?
+    for id in ids {
+        cite(id.to_u64(), mut storage, ask)?
+        write(WRITE_CANDIDATE, id.to_u64(), 0, ask)?
+    }
+    reply[0] = total
+    if total != 0 {
+        if ids.len() == 0 { reject(MISSING_PREFIX, ask)? }
+        reply[1] = ids[0].to_u64()
+    }
+    1
+}
+
+priv fn consume_candidates(purpose: u32, limit: u64, ids: [u32], total: u64, mut reply: [u64], mut storage: [u64],
+                           ask: (u32, u64, u64, mut [u64]) -> u32) -> u32 fails { Stop } {
+    if total > limit { write(WRITE_TRUNCATED, 0, 0, ask)? }
+    if purpose == SOURCE || purpose == TARGET {
+        return resolve_endpoint(ids, total, mut reply, mut storage, ask)?
+    }
+    if purpose != LIST && purpose != GROUPS { reject(BAD_REQUEST, ask)? }
+    admit_selected_file(mut storage, ask)?
+    if purpose == LIST {
+        for id in ids {
+            let _shown = add_node(id.to_u64() * 2, mut storage, ask)?
+        }
+    }
+    1
+}
+
+priv fn walk_plan(mode: u64, depth: u32) -> Option<u64> {
+    let outgoing = if mode == 5 { 1u64 } else { 0u64 }
+    let follow = match mode {
+        1 | 5 | 9 => FOLLOW_CALLS,
+        2 => FOLLOW_DEPENDENCIES,
+        3 => FOLLOW_REFERENCES,
+        _ => return .None,
+    }
+    // One hop never leaves the seed, so only its own edges are collected.
+    let near = if depth == 1 { 1u64 } else { 0u64 }
+    let imports = if follow == FOLLOW_CALLS { IMPORT_NONE }
+        else if follow == FOLLOW_DEPENDENCIES { IMPORT_MODULES }
+        else { IMPORT_BINDINGS }
+    let shape = if mode == 9 { SHAPE_GROUP }
+        else if follow == FOLLOW_DEPENDENCIES { SHAPE_DEPENDENCIES }
+        else { SHAPE_EDGES }
+    .Some(graph_plan(outgoing, follow, near, imports, shape))
+}
+
+// Member calls have no verified edge. A method caller query reports how many
+// methods share its name and, for one receiver pattern, the calling sources.
+priv fn member_calls(seed: u64, symbols: u64, has_member: bool, mut storage: [u64],
+                     ask: (u32, u64, u64, mut [u64]) -> u32) fails { Stop } {
+    if !answer(ASK_METHOD, seed, 0, ask)? { return }
+    let same = 0u64
+    for ordinal in 0..symbols {
+        if answer(ASK_NAMESAKE, ordinal, seed, ask)? { same += 1 }
+    }
+    write(WRITE_MEMBERS, same, 0, ask)?
+    if !has_member { return }
+    // Ordinal, source slot, name length and whether it matched at a site.
+    let row = [0u64; 4]
+    loop {
+        match ask(ASK_SITE, 0, 0, mut row) {
+            1 => {},
+            2 => break,
+            _ => fail .Refused,
+        }
+        if row[1] == 0 || row[2] > 512 || row[3] != 1 { continue }
+        let source = row[1] - 1
+        match apply_result(mut storage, 7, row[0], source * 2, 0, 0) {
+            1 => {},
+            2 => {
+                write(WRITE_MEMBER_SOURCE, source, 0, ask)?
+                let slot = value(ASK_FILE_OF, source, ask)?
+                if slot == 0 { reject(MISSING_ANCHOR, ask)? }
+                list_file(slot - 1, mut storage, ask)?
+            },
+            3 => {
+                write(WRITE_MEMBERS_TRUNCATED, 0, 0, ask)?
+                break
+            },
+            _ => reject(BAD_MEMBER, ask)?,
+        }
+    }
+}
+
+priv fn settled(status: u32) -> u32 fails { Stop } {
+    if status != 1 && status != 2 { fail .Refused }
+    status
+}
+
+// Returns 1 for an admitted step and 2 when its answer has to be withheld.
+priv fn perform_step(action: u32, first: u64, second: u64, host: SelectionHost,
+                     mut reply: [u64], mut storage: [u64],
+                     ask: (u32, u64, u64, mut [u64]) -> u32,
+                     lend: (u32, u64, u64, u64, mut [u64], mut [u64]) -> u32) -> u32 fails { Stop } {
+    let _alive = answer(ASK_CONTINUE, 0, 0, ask)?
+    if action == SOURCE || action == TARGET || action == LIST {
+        return settled(lend(LEND_CANDIDATES, action.to_u64(), host.limit, 0, mut reply, mut storage))?
+    }
+    if action == GROUPS {
+        let plan = graph_plan(0, FOLLOW_CALLS, 0, IMPORT_BINDINGS, SHAPE_AFFECTED)
+        let limit = std.num.min(host.limit, first)
+        return settled(lend(LEND_CANDIDATES, action.to_u64(), limit, plan, mut reply, mut storage))?
+    }
+    if action == WALK {
+        let _shown = add_node(first * 2, mut storage, ask)?
+        match walk_plan(second, host.depth) {
+            .Some(plan) => return settled(lend(LEND_GRAPH, first, 0, plan, mut reply, mut storage))?,
+            .None => reject(BAD_MODE, ask)?,
+        }
+    }
+    if action == PATH {
+        write(WRITE_CLEAR_CANDIDATES, 0, 0, ask)?
+        write(WRITE_CANDIDATE, first, 0, ask)?
+        write(WRITE_CANDIDATE, second, 0, ask)?
+        let plan = graph_plan(1, FOLLOW_CALLS, 0, IMPORT_NONE, SHAPE_PATH)
+        return settled(lend(LEND_GRAPH, first, second, plan, mut reply, mut storage))?
+    }
+    if action == REFERENCES {
+        if second != 0 { member_calls(first, host.symbols, host.has_member, mut storage, ask)? }
+        return settled(lend(LEND_REFERENCES, first, 0, 0, mut reply, mut storage))?
+    }
+    if action == UNRESOLVED {
+        if first != 1 && first != 2 { reject(BAD_ENDPOINT, ask)? }
+        write(WRITE_UNRESOLVED, first, 0, ask)?
+        return 1
+    }
+    reject(BAD_REQUEST, ask)?
+    0
+}
+
+// Direct callers come first, then each admitted route to a test.
+priv fn open_group(seed: u64, direct: bool, truncated: bool, callers: [u64], mut storage: [u64],
+                   ask: (u32, u64, u64, mut [u64]) -> u32) -> u32 fails { Stop } {
+    if truncated { write(WRITE_TRUNCATED, 0, 0, ask)? }
+    write(WRITE_GROUP, seed, 0, ask)?
+    if !direct { return 1 }
+    if apply_result(mut storage, 5, 0, 0, 0, 0) != 1 { reject(BAD_GROUP, ask)? }
+    for edge in callers {
+        let ends = edge_ends(edge, ask)?
+        if ends.evidence == RELATION_EVIDENCE && connect(edge, mut storage, ask)?
+            && first_time(6, ends.source, mut storage, ask)? {
+            write(WRITE_CALLER, ends.source >> 1, 0, ask)?
+        }
+    }
+    1
+}
+
+// Never split a route to fit the requested bounds.
+priv fn admit_path(seed: u64, truncated: bool, visited: u64, found: bool, route: [u64], mut storage: [u64],
+                   ask: (u32, u64, u64, mut [u64]) -> u32) -> u32 fails { Stop } {
+    if truncated { write(WRITE_TRUNCATED, 0, 0, ask)? }
+    if found {
+        if !add_node(seed * 2, mut storage, ask)? { return 2 }
+        if !connect_all(route, mut storage, ask)? { return 2 }
+    }
+    let flags = if found { 1u64 } else { 0u64 }
+    if truncated { flags = flags | 2 }
+    write(WRITE_PATH, visited, flags, ask)?
+    1
+}
+
+// Which end a reach report starts from (bit 0, the target) and what it
+// follows (bit 1, dependencies). A route is searched from its end, where
+// few declarations lead.
+@export("td_selection_reach")
+pub fn selection_reach(code: u32, has_target: bool) -> u32 {
+    let .Some(op) = operation(code) else { return 4 }
+    let plan = if has_target { 1u32 } else { 0u32 }
+    if op == .Impact { plan = plan | 2 }
+    plan
+}
+
+priv fn selection_step(host: SelectionHost, action: u32, first: u64, second: u64,
+                       mut reply: [u64], mut storage: Vec<u64>) -> u32 needs { SelectionCalls } {
+    perform_step(action, first, second, host, mut reply, mut storage,
+        { question, a, b, mut words => SelectionCalls.ask(host.ask, host.context, question, a, b, mut words) },
+        { scope, a, b, plan, mut out, mut kept => SelectionCalls.lend(host.lend, host.context, scope, a, b, plan, mut out, mut kept) }) catch { Stop.Refused => 0 }
+}
+
+@export("td_selection_candidates")
+pub fn selection_candidates(host: SelectionHost, purpose: u32, limit: u64, ids: [u32], total: u64,
+                            mut reply: [u64], mut storage: [u64]) -> u32 {
+    provide { std.Unsafe } {
+        provide { SelectionCalls } {
+            consume_candidates(purpose, limit, ids, total, mut reply, mut storage,
+                { question, a, b, mut words => SelectionCalls.ask(host.ask, host.context, question, a, b, mut words) }) catch { Stop.Refused => 0 }
+        }
+    }
+}
+
+priv fn connect_walk(truncated: bool, edges: [u64], mut storage: [u64],
+                     ask: (u32, u64, u64, mut [u64]) -> u32) -> u32 fails { Stop } {
+    if truncated { write(WRITE_TRUNCATED, 0, 0, ask)? }
+    // A capped edge does not end the report: later ones can join nodes that
+    // are already admitted.
+    for edge in edges {
+        let _complete = connect(edge, mut storage, ask)?
+    }
+    1
+}
+
+priv fn connect_evidence(edge: u64, imports_only: bool, mut storage: [u64],
+                         ask: (u32, u64, u64, mut [u64]) -> u32) -> u32 fails { Stop } {
+    if !imports_only || edge_ends(edge, ask)?.evidence == IMPORT_EVIDENCE {
+        let _complete = connect(edge, mut storage, ask)?
+    }
+    1
+}
+
+// A test is listed only when its whole route was admitted.
+priv fn admit_test(node: u64, route: [u64], mut storage: [u64],
+                   ask: (u32, u64, u64, mut [u64]) -> u32) -> u32 fails { Stop } {
+    if connect_all(route, mut storage, ask)? { write(WRITE_TEST, node >> 1, node & 1, ask)? }
+    1
+}
+
+priv fn admit_seed(symbol: u64, mut storage: [u64], ask: (u32, u64, u64, mut [u64]) -> u32) -> u32 fails { Stop } {
+    if add_node(symbol * 2, mut storage, ask)? { 1 } else { 2 }
+}
+
+// Add one admitted declaration as a group seed.
+@export("td_selection_admit")
+pub fn selection_admit(host: SelectionHost, symbol: u64, mut storage: [u64]) -> u32 {
+    provide { std.Unsafe } {
+        provide { SelectionCalls } {
+            admit_seed(symbol, mut storage,
+                { question, a, b, mut words => SelectionCalls.ask(host.ask, host.context, question, a, b, mut words) }) catch { Stop.Refused => 0 }
+        }
+    }
+}
+
+@export("td_selection_walk")
+pub fn selection_walk(host: SelectionHost, truncated: bool, edges: [u64], mut storage: [u64]) -> u32 {
+    provide { std.Unsafe } {
+        provide { SelectionCalls } {
+            connect_walk(truncated, edges, mut storage,
+                { question, a, b, mut words => SelectionCalls.ask(host.ask, host.context, question, a, b, mut words) }) catch { Stop.Refused => 0 }
+        }
+    }
+}
+
+@export("td_selection_edge")
+pub fn selection_edge(host: SelectionHost, edge: u64, imports_only: bool, mut storage: [u64]) -> u32 {
+    provide { std.Unsafe } {
+        provide { SelectionCalls } {
+            connect_evidence(edge, imports_only, mut storage,
+                { question, a, b, mut words => SelectionCalls.ask(host.ask, host.context, question, a, b, mut words) }) catch { Stop.Refused => 0 }
+        }
+    }
+}
+
+@export("td_selection_group")
+pub fn selection_group(host: SelectionHost, seed: u64, direct: bool, truncated: bool,
+                       callers: [u64], mut storage: [u64]) -> u32 {
+    provide { std.Unsafe } {
+        provide { SelectionCalls } {
+            open_group(seed, direct, truncated, callers, mut storage,
+                { question, a, b, mut words => SelectionCalls.ask(host.ask, host.context, question, a, b, mut words) }) catch { Stop.Refused => 0 }
+        }
+    }
+}
+
+@export("td_selection_test")
+pub fn selection_test(host: SelectionHost, node: u64, route: [u64], mut storage: [u64]) -> u32 {
+    provide { std.Unsafe } {
+        provide { SelectionCalls } {
+            admit_test(node, route, mut storage,
+                { question, a, b, mut words => SelectionCalls.ask(host.ask, host.context, question, a, b, mut words) }) catch { Stop.Refused => 0 }
+        }
+    }
+}
+
+@export("td_selection_path")
+pub fn selection_path(host: SelectionHost, seed: u64, truncated: bool, visited: u64, found: bool,
+                      route: [u64], mut storage: [u64]) -> u32 {
+    provide { std.Unsafe } {
+        provide { SelectionCalls } {
+            admit_path(seed, truncated, visited, found, route, mut storage,
+                { question, a, b, mut words => SelectionCalls.ask(host.ask, host.context, question, a, b, mut words) }) catch { Stop.Refused => 0 }
+        }
+    }
+}

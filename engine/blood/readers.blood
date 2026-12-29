@@ -33,13 +33,12 @@ priv fn consume(next: Atomic<u64>, files: u64, chunk: u64, admit: () -> u32,
     }
 }
 
-// Word readers amortize Git and vocabulary work over 32 paths. Name-site
-// parsing and vocabulary translation have uneven costs and claim one item.
+// Name-site parsing has uneven costs, so readers claim one file at a time.
 @export("td_readers")
-pub fn readers(files: u64, available: u64, words: bool, context: u64,
+pub fn readers(files: u64, available: u64, context: u64,
                admit: u64, callback: u64, mut checked: [u64]) -> u32 {
     if available == 0 || checked.len() != 1 || files > std.u64.MAX - 256 { return 0 }
-    let chunk = if words { 32u64 } else { 1 }
+    let chunk = 1u64
     let n = width(files, available, chunk)
     let next = Atomic.new(0u64)
     provide { std.Unsafe } {

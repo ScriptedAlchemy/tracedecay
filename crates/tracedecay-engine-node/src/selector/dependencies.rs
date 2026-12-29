@@ -3,11 +3,11 @@
 use napi::Result;
 use tracedecay_code_index::ImportNamespaceV1;
 
-use super::Render;
+use super::execution::Host;
 use crate::facts;
 use crate::traversal::{Graph, ImportFact};
 
-impl<'a> Render<'a, '_> {
+impl<'a> Host<'a, '_> {
     pub(super) fn add_imports(&mut self, graph: &mut Graph<'a>, modules: bool) -> Result<()> {
         let index = self.index;
         let imports = index.sealed.imports();

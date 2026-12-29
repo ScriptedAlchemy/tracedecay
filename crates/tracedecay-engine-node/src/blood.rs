@@ -500,7 +500,6 @@ unsafe extern "C" {
     fn td_readers(
         files: usize,
         available: usize,
-        words: bool,
         context: u64,
         admit: u64,
         run: u64,
@@ -545,11 +544,9 @@ unsafe extern "C" fn read_range(context: u64, lane: usize, start: usize, end: us
     readers.call(|| (readers.run)(lane, start..end).map(|()| true))
 }
 
-/// Blood owns admission, work assignment and joining. Only a soft budget
-/// stop may return a partial prefix. Hard failures discard the whole result.
+/// Blood owns admission, work assignment and joining. A failed read discards the result.
 pub(crate) fn readers(
     files: usize,
-    words: bool,
     admit: impl Fn() -> Result<bool> + Sync,
     run: impl Fn(usize, Range<usize>) -> Result<()> + Sync,
 ) -> Result<usize> {
@@ -566,7 +563,6 @@ pub(crate) fn readers(
         td_readers(
             files,
             available.get(),
-            words,
             std::ptr::from_ref(&readers) as u64,
             admit_read as *const () as u64,
             read_range as *const () as u64,
@@ -577,7 +573,7 @@ pub(crate) fn readers(
     if let Some(error) = readers.error.into_inner() {
         return Err(error);
     }
-    if status != 1 || completed > files || (!words && completed != files) {
+    if status != 1 || completed != files {
         return Err(native_error("incomplete Blood checkout read"));
     }
     Ok(completed)

@@ -1,0 +1,134 @@
+namespace engine
+
+// Every chain of three edges from a set with a self loop, a shared endpoint,
+// a back edge and a hidden target, under limits of one to three.
+@derive(Copy)
+priv struct SelectionCases {}
+
+impl verify.Model<u64, u64> for SelectionCases {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        if state == 0 { for input in 1..376 { out.push(input) } }
+    }
+    fn step(_m: Self, _state: u64, input: u64) -> Option<u64> { .Some(input) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if state != 0 && !selection_case(state - 1) {
+            broken.push(verify.FailureId.invariant("selection", .Custom("orphaned, repeated or unreported evidence")))
+        }
+    }
+}
+
+// Questions only the fake host answers, so a driver can observe it.
+priv const HAS_RELATION: u32 = 100
+priv const CAP_COUNT: u32 = 101
+priv const HOST_SOUND: u32 = 102
+
+priv fn selection_case(input: u64) -> bool {
+    let limit = 1 + input / 125
+    let digits = input % 125
+    // Node keys. Symbol 3 cannot be rendered.
+    let sources = [0u64, 2, 4, 4, 2]
+    let targets = [2u64, 4, 4, 0, 6]
+    let storage = result_storage(limit, false)
+    let nodes = Set.new<u64>()
+    let relations = Set.new<u64>()
+    let files = Vec.new<u64>()
+    let truncations = Vec.new<u64>()
+    let broken = Vec.new<u64>()
+    drive_chain(digits, limit, mut storage, { question, a, _b, mut words =>
+        if question == ASK_RENDERABLE { return if a == 3 { 2 } else { 1 } }
+        if question == HAS_RELATION { return if relations.contains(a) { 1 } else { 2 } }
+        if question == HOST_SOUND {
+            return if broken.len() == 0 && files.len() <= 1 && nodes.len() <= a && relations.len() <= a { 1 } else { 2 }
+        }
+        if question == CAP_COUNT { words[0] = truncations.len() }
+        else if question == ASK_FILE_OF { words[0] = 1 }
+        else if question == ASK_EDGE {
+            words[0] = sources[a]
+            words[1] = targets[a]
+            words[2] = RELATION_EVIDENCE
+        } else if question == WRITE_FILE { files.push(a) }
+        else if question == WRITE_NODE {
+            if a == 3 || nodes.contains(a * 2) { broken.push(a) }
+            nodes.insert(a * 2)
+        } else if question == WRITE_RELATION {
+            if relations.contains(a) || !nodes.contains(sources[a]) || !nodes.contains(targets[a]) { broken.push(a) }
+            relations.insert(a)
+        } else if question == WRITE_TRUNCATED { truncations.push(a) }
+        1
+    })
+}
+
+priv fn drive_chain(digits: u64, limit: u64, mut storage: [u64], ask: (u32, u64, u64, mut [u64]) -> u32) -> bool {
+    let left = digits
+    let word = [0u64; 1]
+    for _ in 0..3 {
+        let edge = left % 5
+        left /= 5
+        let _counted = ask(CAP_COUNT, 0, 0, mut word)
+        let before = word[0]
+        let complete = connect(edge, mut storage, ask) catch { Stop.Refused => return false }
+        if complete != (ask(HAS_RELATION, edge, 0, mut word) == 1) { return false }
+        let _recounted = ask(CAP_COUNT, 0, 0, mut word)
+        if complete == (word[0] != before) { return false }
+    }
+    ask(HOST_SOUND, limit, 0, mut word) == 1
+}
+
+test "admitted evidence is complete, unique, bounded and reports every cap" {
+    let space = verify.spec<SelectionCases, u64, u64>(SelectionCases {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 376
+}
+
+test "a route that does not fit publishes no path result" {
+    for limit in [1u64, 2] {
+        let storage = result_storage(limit, false)
+        let paths = Vec.new<u64>()
+        let route = [0u64]
+        let status = admit_path(0, false, 2, true, route, mut storage, { question, a, _b, mut words =>
+            if question == ASK_FILE_OF { words[0] = 1 }
+            else if question == ASK_EDGE {
+                words[0] = 0
+                words[1] = 2
+                words[2] = RELATION_EVIDENCE
+            } else if question == WRITE_PATH { paths.push(a) }
+            1
+        })?
+        assert status == (if limit == 1 { 2u32 } else { 1u32 })
+        assert paths.len() == (if limit == 1 { 0u64 } else { 1u64 })
+    }
+}
+
+test "one hidden candidate withholds an endpoint and a cap keeps the total" {
+    let cited = Vec.new<u64>()
+    let truncations = Vec.new<u64>()
+    check_endpoints({ question, a, _b, mut words =>
+        if question == ASK_RENDERABLE { return if a == 3 { 2 } else { 1 } }
+        if question == ASK_FILE_OF { words[0] = 1 }
+        else if question == WRITE_CANDIDATE { cited.push(a) }
+        else if question == WRITE_TRUNCATED { truncations.push(a) }
+        1
+    })?
+    assert cited == [1u64, 2] && truncations.len() == 1
+}
+
+priv fn check_endpoints(ask: (u32, u64, u64, mut [u64]) -> u32) fails { Stop } {
+    let storage = result_storage(2, false)
+    let reply = [0u64; 2]
+    let hidden = [1u32, 3]
+    assert consume_candidates(SOURCE, 2, hidden, 2, mut reply, mut storage, ask)? == 2
+    assert reply[0] == 0
+    let shown = [1u32, 2]
+    assert consume_candidates(SOURCE, 2, shown, 5, mut reply, mut storage, ask)? == 1
+    assert reply[0] == 5 && reply[1] == 1
+}
+
+test "each traversal mode names one view and unknown modes are refused" {
+    for mode in 0..16u64 {
+        let known = mode == 1 || mode == 2 || mode == 3 || mode == 5 || mode == 9
+        match walk_plan(mode, 1) {
+            .Some(plan) => assert known && (plan & 1) == (if mode == 5 { 1u64 } else { 0u64 }) && (plan & 8) == 8,
+            .None => assert !known,
+        }
+    }
+}

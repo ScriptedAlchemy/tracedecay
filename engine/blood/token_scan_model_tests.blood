@@ -1,0 +1,84 @@
+namespace engine
+
+// A state is a source of up to three fragments, one base-17 digit each. The
+// fragments open and close every construct the scanner keeps state for.
+@derive(Copy)
+priv struct TokenSources {}
+
+impl verify.Model<u64, u64> for TokenSources {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        if state >= 17 * 17 { return }
+        for piece in 1..17 { out.push(piece) }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state * 17 + action) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        let source = token_model_source(state)
+        let text = std.bytes.of_str(source)
+        for path in ["a.ts", "a.rs", "a.py", "a.sh", "a.c"] {
+            if !token_model_scan(std.bytes.of_str(path), text) {
+                broken.push(verify.FailureId.invariant("token scanner",
+                    .Custom("progress, block accounting, spans or refusal diverged")))
+            }
+        }
+    }
+}
+
+priv fn token_model_source(state: u64) -> str {
+    let pieces = ["{", "}", "(", ")", "\n", "fn ", "x", "\"", "`", "/", "*", "\\", "'", "#", "é", "$${"]
+    let source = ""
+    let rest = state
+    while rest > 0 {
+        source = "${pieces[(rest % 17) - 1]}$source"
+        rest /= 17
+    }
+    source
+}
+
+// Runs the production step over one source, checking the state after each.
+priv fn token_model_scan(path: [u8], text: [u8]) -> bool {
+    let scan = token_scanner(path)
+    let sound = true
+    let names = 0u64
+    let last = 0u64
+    while scan.at < text.len() && sound {
+        let before = scan.at
+        token_step(mut scan, text, { first, end, evidence =>
+            names += 1
+            if evidence == TOKEN_STAR {
+                sound = sound && first == 0 && end == 0
+            } else {
+                sound = sound && first < end && end <= text.len() && first >= last &&
+                    token_all_parts(text, first, end) && (text[first] & 192) != 128 &&
+                    (end == text.len() || (text[end] & 192) != 128) &&
+                    (evidence == TOKEN_USES || evidence == TOKEN_TITLE ||
+                        evidence == TOKEN_BINDS || evidence == TOKEN_DECLARES)
+                last = end
+            }
+            true
+        })
+        let bodies = 0u64
+        for i in 0..scan.blocks.len() {
+            if scan.blocks[i].block == .Body { bodies += 1 }
+        }
+        sound = sound && scan.at > before && scan.at <= text.len() && scan.bodies == bodies &&
+            (scan.family != .Script || bodies == 0)
+    }
+    sound && token_model_refusal(path, text, names)
+}
+
+// A receiver that refuses any one name hears no other.
+priv fn token_model_refusal(path: [u8], text: [u8], names: u64) -> bool {
+    for stop in 1..=names {
+        let calls = 0u64
+        let taken = token_scan(path, text, { _first, _end, _evidence => { calls += 1; calls < stop } })
+        if taken || calls != stop { return false }
+    }
+    true
+}
+
+test "every short source advances, balances its blocks and stops on refusal" {
+    let space = verify.spec<TokenSources, u64, u64>(TokenSources {}).explore(.{})
+    assert space.is_exhausted()
+    assert space.states_len() == 4369
+}

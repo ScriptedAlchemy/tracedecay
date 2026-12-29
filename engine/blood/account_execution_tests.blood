@@ -1,0 +1,119 @@
+namespace engine
+
+// A state packs three switches (truncated, refused run, cancelling check) with
+// up to three reached rows of five kinds: unindexed, test callback,
+// unsearchable, function and property.
+@derive(Copy)
+priv struct AccountRuns {}
+
+impl verify.Model<u64, u64> for AccountRuns {
+    fn init(_m: Self, mut out: Vec<u64>) {
+        for switches in 0..20 { out.push(switches) }
+    }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        // Three rows in bijective base five end below 156.
+        if state / 20 < 31 {
+            for kind in 0..5 { out.push(kind) }
+        }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> {
+        .Some(state % 20 + 20 * (state / 20 * 5 + action + 1))
+    }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !account_run_correct(state) {
+            broken.push(verify.FailureId.invariant("account_run", .Custom("wrong refusal, selection or stop")))
+        }
+    }
+}
+
+priv fn account_run_correct(state: u64) -> bool {
+    let truncated = state % 2 == 1
+    let refused = state / 2 % 2 == 1
+    // Zero never cancels. Otherwise this is the first check that fails.
+    let cancel = state / 4 % 5
+    let reached = Vec.new<AccountReached>()
+    let spellings = Vec.new<u8>()
+    let expected = Vec.new<AccountSymbol>()
+    let code = state / 20
+    while code > 0 {
+        let kind = (code - 1) % 5
+        code = (code - 1) / 5
+        let id = reached.len()
+        spellings.push(if kind == 2 { 57u8 } else { 102u8 })
+        let name_end = spellings.len()
+        for b in std.bytes.of_str(if kind == 4 { "property" } else { "function" }) { spellings.push(b) }
+        reached.push(AccountReached { id: id, file: if kind == 0 { 0 } else { 7 },
+            name_end: name_end, kind_end: spellings.len(), test_callback: kind == 1 })
+        if kind >= 3 { expected.push(AccountSymbol { id: id, file: 7, callable: kind == 3 }) }
+    }
+    let checks = 0u64
+    let runs = 0u64
+    let matched = true
+    // Spelling classification has its own tests. Here it only has to receive
+    // each row's own slices.
+    let status = run_account(truncated, reached, spellings,
+        { => checks += 1; if cancel != 0 && checks >= cancel { 0 } else { 1 } },
+        { name, kind =>
+            if name.len() != 1 || name[0] == 57 { 0 } else if kind.len() == 8 && kind[0] == 102 { 2 } else { 1 }
+        },
+        { followed =>
+            runs += 1
+            matched = followed.len() == expected.len()
+            if matched {
+                for i in 0..followed.len() {
+                    if followed[i].id != expected[i].id || followed[i].file != expected[i].file ||
+                       followed[i].callable != expected[i].callable { matched = false }
+                }
+            }
+            !refused
+        })
+    if truncated { return status == ACCOUNT_TRUNCATED && checks == 0 && runs == 0 }
+    if cancel != 0 && cancel <= reached.len() + 1 {
+        return status == ACCOUNT_FAILED && checks == cancel && runs == 0
+    }
+    runs == 1 && matched && status == if refused { ACCOUNT_FAILED } else { ACCOUNT_COMPLETE }
+}
+
+test "a truncated or cancelled walk never starts accounting and a refusal never completes it" {
+    let space = verify.spec<AccountRuns, u64, u64>(AccountRuns {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 3120
+}
+
+test "malformed spelling offsets refuse the whole run" {
+    let rows = [AccountReached { id: 0, file: 1, name_end: 2, kind_end: 1, test_callback: false }; 1]
+    let ran = false
+    for kind_end in [1u64, 3u64] {
+        rows[0].kind_end = kind_end
+        assert run_account(false, rows, [97u8, 98u8], { => 1 }, { _name, _kind => 2 },
+            { _followed => ran = true; true }) == ACCOUNT_FAILED
+    }
+    assert !ran
+}
+
+test "syntax rows fill in contiguous batches and stop at the first refusal" {
+    for total in [0u64, 1u64, 1024u64, 1025u64, 2049u64] {
+        let batches = (total + 1023) / 1024
+        // Zero never stops. Otherwise this check or fill is the one that fails.
+        for cancel in 0u64..4 {
+            for refuse in 0u64..4 {
+                let checks = 0u64
+                let fills = 0u64
+                let next = 0u64
+                let contiguous = true
+                let filled = fill_batches(total,
+                    { => checks += 1; if checks == cancel { 0 } else { 1 } },
+                    { start, end =>
+                        fills += 1
+                        if start != next || end <= start || end - start > 1024 || end > total { contiguous = false }
+                        next = end
+                        if fills == refuse { 0 } else { 1 }
+                    })
+                let cancelled = cancel != 0 && cancel <= batches && (refuse == 0 || cancel <= refuse)
+                let denied = refuse != 0 && refuse <= batches && !cancelled
+                assert contiguous && filled == (!cancelled && !denied)
+                assert fills == if cancelled { cancel - 1 } else if denied { refuse } else { batches }
+                assert !filled || next == total
+            }
+        }
+    }
+}

@@ -102,11 +102,6 @@ priv fn admit_relation(mut words: [u64], r: ResultRanges, edge: u64, source: u64
     INSERTED | flags | (if b == INSERTED { 8u32 } else { 0u32 })
 }
 
-@export("td_render")
-pub fn render_step(mut words: [u64], action: u32, id: u64, source: u64, target: u64, visible: u32) -> u32 {
-    apply_result(mut words, action, id, source, target, visible)
-}
-
 priv fn apply_result(mut words: [u64], action: u32, id: u64, source: u64, target: u64, visible: u32) -> u32 {
     if words.len() < 2 || words[0] == 0 || words[0] > 200 || words[1] > 200 { return 0 }
     let r = ranges_for(words[0], words[1])

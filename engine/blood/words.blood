@@ -142,8 +142,7 @@ priv fn sort_words(mut words: [u32]) {
 
 // A missing vocabulary id hides a whole row. The low three evidence bits stay
 // attached to the remapped id, and duplicate entries remain in the row.
-@export("td_translate_words")
-pub fn translate_words(numbers: [u32], mut words: [u32], no_room: u32) -> u32 {
+priv fn translate_words(numbers: [u32], mut words: [u32], no_room: u32) -> u32 {
     for i in 0..words.len() {
         let word = words[i]
         let id = (word >> 3).to_u64()

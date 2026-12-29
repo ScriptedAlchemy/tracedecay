@@ -24,7 +24,7 @@ use std::sync::OnceLock;
 
 use napi::Result;
 use napi_derive::napi;
-use tracedecay_code_index::name_sites::{NameRole, NameSites, name_sites};
+use tracedecay_code_index::name_sites::{NameRole, NameSite, NameSites, name_sites};
 use tracedecay_code_index::{ParserRegistry, is_test_framework_callback};
 use tracedecay_domain::RelationEdgeKindV1;
 
@@ -94,12 +94,24 @@ struct SourceMode {
     parsed: bool,
 }
 
+#[repr(C)]
+struct AccountReached {
+    id: usize,
+    file: usize,
+    name_end: usize,
+    kind_end: usize,
+    test_callback: bool,
+}
+
 unsafe extern "C" {
-    fn td_account_evidence(
+    fn td_account_execute(
+        truncated: bool,
+        reached: *const AccountReached,
+        reached_len: usize,
+        spellings: *const u8,
+        spellings_len: usize,
         files: usize,
         symbols: usize,
-        followed: *const AccountSymbol,
-        followed_len: usize,
         pairs: *const u64,
         pairs_len: usize,
         classes: *const u8,
@@ -116,8 +128,7 @@ unsafe extern "C" {
         discard: usize,
         control: usize,
         check: usize,
-    ) -> bool;
-    fn td_account_kind(name: *const u8, name_len: usize, kind: *const u8, kind_len: usize) -> u32;
+    ) -> u32;
     fn td_source_scan(
         text: *const u8,
         bytes: usize,
@@ -127,7 +138,7 @@ unsafe extern "C" {
         count: usize,
         data: bool,
     ) -> u32;
-    fn td_observe_source(
+    fn td_account_visit(
         text: *const u8,
         bytes: usize,
         path: *const u8,
@@ -138,9 +149,7 @@ unsafe extern "C" {
         count: usize,
         names: *const AccountName,
         name_count: usize,
-        sites: *const SourceSite,
         site_count: usize,
-        modules: *const ModuleSpan,
         module_count: usize,
         mode: *const SourceMode,
         edges: *const std::ffi::c_void,
@@ -148,18 +157,13 @@ unsafe extern "C" {
         imports: *const std::ffi::c_void,
         import_count: usize,
         context: usize,
+        fill_sites: usize,
+        fill_modules: usize,
         same: usize,
         finish: usize,
         control: usize,
         check: usize,
     ) -> bool;
-}
-
-#[repr(C)]
-struct AccountSymbol {
-    id: usize,
-    file: usize,
-    callable: bool,
 }
 
 #[repr(C)]
@@ -260,6 +264,79 @@ unsafe extern "C" fn same_name(
     }
 }
 
+// SAFETY: `out` must be an initialized, exclusively lent batch of `len` rows.
+unsafe fn fill<S, T>(
+    parsed: Option<&[S]>,
+    offset: usize,
+    out: *mut T,
+    len: usize,
+    row: impl Fn(&S) -> T,
+) -> u32 {
+    let Some(parsed) = parsed.and_then(|rows| rows.get(offset..)?.get(..len)) else {
+        return 0;
+    };
+    let out = unsafe { slice::from_raw_parts_mut(out, len) };
+    for (slot, source) in out.iter_mut().zip(parsed) {
+        *slot = row(source);
+    }
+    1
+}
+
+unsafe extern "C" fn fill_sites(
+    context: usize,
+    offset: usize,
+    out: *mut SourceSite,
+    len: usize,
+) -> u32 {
+    // SAFETY: Blood lends the batch and the visit's parsed file until return.
+    let names = unsafe { &*(context as *const LocalNames<'_>) };
+    let parsed = names.reading.sites.as_ref().map(|s| s.sites.as_slice());
+    let site_row = |site: &NameSite| {
+        let (role, default_export, top) = match &site.role {
+            NameRole::Declaration { default, top } => (1, *default, *top),
+            NameRole::Local => (2, false, false),
+            NameRole::Closing => (3, false, false),
+            NameRole::Export => (4, false, false),
+            NameRole::Type => (5, false, false),
+            NameRole::Value => (6, false, false),
+            NameRole::Import => (7, false, false),
+            NameRole::Member { .. } => (8, false, false),
+            NameRole::Path => (10, false, false),
+            NameRole::Renamed => (11, false, false),
+        };
+        SourceSite {
+            start: site.span.start,
+            end: site.span.end,
+            group: names.accountant.group(&site.name),
+            original: site
+                .original
+                .as_deref()
+                .map_or(0, |word| names.accountant.group(word)),
+            role,
+            default_export,
+            top,
+        }
+    };
+    unsafe { fill(parsed, offset, out, len, site_row) }
+}
+
+unsafe extern "C" fn fill_modules(
+    context: usize,
+    offset: usize,
+    out: *mut ModuleSpan,
+    len: usize,
+) -> u32 {
+    // SAFETY: same lifetimes as fill_sites.
+    let names = unsafe { &*(context as *const LocalNames<'_>) };
+    let parsed = names.reading.sites.as_ref().map(|s| s.modules.as_slice());
+    unsafe {
+        fill(parsed, offset, out, len, |span| ModuleSpan {
+            start: span.start,
+            end: span.end,
+        })
+    }
+}
+
 /// Everything in one file that a followed name stands in.
 struct Reading<'a> {
     text: Cow<'a, str>,
@@ -290,48 +367,29 @@ pub(crate) fn account(
     control: &Control,
 ) -> Result<Account> {
     let symbols = &index.sealed.symbols().symbols;
-    let (truncated, followed) = index.with_reached(query, control, true, |walk| {
-        let mut followed = Vec::new();
+    let (truncated, reached, spellings) = index.with_reached(query, control, true, |walk| {
+        let mut reached = Vec::new();
+        let mut spellings = Vec::new();
         for (node, _) in walk.visited() {
             control.checkpoint()?;
             let Node::Symbol(id) = node else {
                 return Err(native_error("unexpected accounting file node"));
             };
-            let Some(file) = index.file_of(id) else {
-                continue;
-            };
             let record = &symbols[id];
-            if is_test_framework_callback(record) {
-                continue;
-            }
-            // SAFETY: both canonical strings belong to this sealed generation.
-            let kind = blood::checked(unsafe {
-                td_account_kind(
-                    record.simple_name.as_ptr(),
-                    record.simple_name.len(),
-                    record.kind.as_ptr(),
-                    record.kind.len(),
-                )
-            })?;
-            if kind == 0 {
-                continue;
-            }
-            followed.push(AccountSymbol {
+            spellings.extend_from_slice(record.simple_name.as_bytes());
+            let name_end = spellings.len();
+            spellings.extend_from_slice(record.kind.as_bytes());
+            reached.push(AccountReached {
                 id,
-                file: file + 1,
-                callable: kind == 2,
+                file: index.file_of(id).map_or(0, |file| file + 1),
+                name_end,
+                kind_end: spellings.len(),
+                test_callback: is_test_framework_callback(record),
             });
         }
-        Ok((walk.truncated, followed))
+        Ok((walk.truncated, reached, spellings))
     })?;
-    let mut account = Account {
-        truncated,
-        ..Account::default()
-    };
-    // Thousands of names would take long and list too much to look at.
-    if truncated {
-        return Ok(account);
-    }
+    let mut account = Account::default();
     let parsers = ParserRegistry::new();
     let texts = sources
         .iter()
@@ -362,25 +420,28 @@ pub(crate) fn account(
         words: Vec::new(),
         ends: Vec::new(),
     };
-    let mut evidence = Accountant::evidence_rows(index, prepared, control)?;
     let mut context = AccountContext {
         accountant,
         files: &files,
         source_count: sources.len(),
         input,
-        evidence: &mut evidence,
+        prepared,
+        evidence: None,
         account: &mut account,
         control,
         error: None,
     };
     // SAFETY: the provider and all its inputs outlive this synchronous query.
     // Blood owns the directory and lends only the current file's slices.
-    let ok = blood::checked(unsafe {
-        td_account_evidence(
+    let status = blood::checked(unsafe {
+        td_account_execute(
+            truncated,
+            reached.as_ptr(),
+            reached.len(),
+            spellings.as_ptr(),
+            spellings.len(),
             files.len(),
             symbols.len(),
-            followed.as_ptr(),
-            followed.len(),
             pairs.as_ptr(),
             pairs.len(),
             classes.as_ptr(),
@@ -399,12 +460,19 @@ pub(crate) fn account(
             blood::check_control as *const () as usize,
         )
     })?;
-    if let Some(error) = context.error {
+    let error = context.error.take();
+    // The lazy evidence query still borrows the account through the context.
+    drop(context);
+    if let Some(error) = error {
         return Err(error);
     }
-    if !ok {
-        control.checkpoint()?;
-        return Err(native_error("invalid accounting directory"));
+    match status {
+        1 => {}
+        2 => account.truncated = true,
+        _ => {
+            control.checkpoint()?;
+            return Err(native_error("invalid accounting directory"));
+        }
     }
     Ok(account)
 }
@@ -431,7 +499,6 @@ fn read_window<'a>(
 ) -> Result<()> {
     blood::readers(
         files.len(),
-        false,
         || control.checkpoint().map(|()| true),
         |_, range| {
             for at in range {
@@ -543,7 +610,9 @@ struct AccountContext<'a> {
     files: &'a [String],
     source_count: usize,
     input: SourceInput<'a>,
-    evidence: &'a mut dyn Iterator<Item = Result<AccountInput>>,
+    prepared: &'a Roster,
+    /// Imports are resolved on the first read, which a refused run never makes.
+    evidence: Option<Box<dyn Iterator<Item = Result<AccountInput>> + 'a>>,
     account: &'a mut Account,
     control: &'a Control,
     error: Option<napi::Error>,
@@ -646,8 +715,16 @@ unsafe extern "C" fn read_evidence(context: usize, out: *mut AccountInput, len: 
     }
     ctx.provide(usize::MAX, |ctx| {
         let rows = unsafe { slice::from_raw_parts_mut(out, len) };
+        let evidence = match &mut ctx.evidence {
+            Some(evidence) => evidence,
+            empty => empty.insert(Box::new(Accountant::evidence_rows(
+                ctx.accountant.index,
+                ctx.prepared,
+                ctx.control,
+            )?)),
+        };
         for (i, slot) in rows.iter_mut().enumerate() {
-            let Some(row) = ctx.evidence.next() else {
+            let Some(row) = evidence.next() else {
                 return Ok(i);
             };
             *slot = row?;
@@ -691,46 +768,6 @@ unsafe extern "C" fn visit_file(
             FileReading::Unreadable => ctx.account.unreadable.push(path.clone()),
             FileReading::Found(reading) => {
                 let accountant = &ctx.accountant;
-                let group = |word: &str| {
-                    accountant
-                        .wanted
-                        .binary_search(&word)
-                        .map_or(0, |id| id + 1)
-                };
-                let mut sites = Vec::new();
-                let mut modules = Vec::new();
-                if let Some(parsed) = &reading.sites {
-                    for (i, site) in parsed.sites.iter().enumerate() {
-                        if i % 1024 == 0 {
-                            ctx.control.checkpoint()?;
-                        }
-                        let (role, default_export, top) = match &site.role {
-                            NameRole::Declaration { default, top } => (1, *default, *top),
-                            NameRole::Local => (2, false, false),
-                            NameRole::Closing => (3, false, false),
-                            NameRole::Export => (4, false, false),
-                            NameRole::Type => (5, false, false),
-                            NameRole::Value => (6, false, false),
-                            NameRole::Import => (7, false, false),
-                            NameRole::Member { .. } => (8, false, false),
-                            NameRole::Path => (10, false, false),
-                            NameRole::Renamed => (11, false, false),
-                        };
-                        sites.push(SourceSite {
-                            start: site.span.start,
-                            end: site.span.end,
-                            group: group(&site.name),
-                            original: site.original.as_deref().map_or(0, group),
-                            role,
-                            default_export,
-                            top,
-                        });
-                    }
-                    modules.extend(parsed.modules.iter().map(|span| ModuleSpan {
-                        start: span.start,
-                        end: span.end,
-                    }));
-                }
                 let mode = SourceMode {
                     calls: accountant.calls_only,
                     data: reading.data,
@@ -750,7 +787,7 @@ unsafe extern "C" fn visit_file(
                 // SAFETY: names, edges and imports are passed back unchanged while
                 // the Blood query still owns them. No borrowed slices escape.
                 let ok = blood::checked(unsafe {
-                    td_observe_source(
+                    td_account_visit(
                         reading.text.as_ptr(),
                         reading.text.len(),
                         path.as_ptr(),
@@ -761,16 +798,16 @@ unsafe extern "C" fn visit_file(
                         accountant.ends.len(),
                         names,
                         name_count,
-                        sites.as_ptr(),
-                        sites.len(),
-                        modules.as_ptr(),
-                        modules.len(),
+                        reading.sites.as_ref().map_or(0, |s| s.sites.len()),
+                        reading.sites.as_ref().map_or(0, |s| s.modules.len()),
                         &mode,
                         edges,
                         edge_count,
                         imports,
                         import_count,
                         std::ptr::from_mut(&mut out) as usize,
+                        fill_sites as *const () as usize,
+                        fill_modules as *const () as usize,
                         same_name as *const () as usize,
                         finish_places as *const () as usize,
                         std::ptr::from_ref(ctx.control) as usize,
@@ -792,6 +829,10 @@ unsafe extern "C" fn visit_file(
 }
 
 impl Accountant<'_> {
+    fn group(&self, word: &str) -> usize {
+        self.wanted.binary_search(&word).map_or(0, |id| id + 1)
+    }
+
     fn evidence_rows<'b>(
         index: &'b GenerationIndex,
         prepared: &'b Roster,

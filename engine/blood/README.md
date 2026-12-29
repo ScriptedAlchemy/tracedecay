@@ -165,6 +165,14 @@ retirement order. It assumes matching C layouts and valid C lifetimes for the
 borrowed header and provider records. It excludes destructor bodies and raw
 pointer safety.
 
+[Word refresh](word_refresh.blood) schedules readers in batches of 32 files.
+Each reader scans straight into a row, combining evidence for repeated
+spellings. It keeps its own vocabulary until the readers join. Blood then
+merges vocabularies in reader order, remaps each reader's rows in parallel
+and publishes in read order within each reader. If a spelling cannot fit,
+the view lists the whole file as omitted. Rust supplies checkout bytes, file
+stamps, regex matches, vocabulary locks and the references held by Node.
+
 The [word index](words.blood) admits up to 33,554,432 packed entries
 (128 MiB of identifiers and evidence). Blood allocates immutable rows,
 ranks declarations and titles, checks part coverage and looks up exact
@@ -274,7 +282,8 @@ lifetimes and unbounded cases.
   seals snapshots, resolves references and stores parsed documents.
 - [Fact transfer](facts.blood) charges fixed row costs, derives relation counts
   from the retained graph and admits complete files in increasing byte order.
-  Canonical file order breaks ties. Blood selects symbols, relations and
+  Canonical file order breaks ties. The [read loop](fact_transfer.blood)
+  checks cancellation between pages and selects symbols, relations and
   unresolved references from packed evidence in pages of 256 rows. Both
   endpoints of a relation must survive admission. Rust measures provider
   strings, resolves imports and renders selected records.
@@ -286,9 +295,10 @@ lifetimes and unbounded cases.
   with two slots. Node covers duplicate calls at capacity and late insertions.
 - [Query dispatch](query.blood) validates bounded selectors and filters, checks
   generation availability, resolves path endpoints in order and selects the
-  traversal view. Ambiguous or missing endpoints stop the search. A withheld
-  candidate or incomplete route makes the result unavailable. The synchronous
-  Rust provider supplies symbol evidence, graph rows and Node result values.
+  traversal view. [Selection](selector_execution.blood) handles candidates,
+  traversal plans and result limits. Ambiguous or missing endpoints stop
+  the search. A withheld candidate or incomplete route makes the result
+  unavailable. Rust supplies symbol evidence, graph rows and Node results.
 - [Result admission](render.blood) keeps membership in a Blood vector for
   the life of one query. Sorted ranges distinguish file and declaration
   citations, nodes, relations, direct callers, member sources and sites.
@@ -372,8 +382,10 @@ lifetimes and unbounded cases.
   comparator and checks a visit to unindexed text as well as both files.
 - [Reach and accounting](accounting.blood) distinguish the public walk from
   the names whose uses still need explaining. Both count the full traversal
-  against the budget. Accounting withholds truncated walks and omits names
-  at the last hop. Neither needs a list of followed edges. Blood builds a
+  against the budget. [Accounting execution](account_execution.blood)
+  refuses truncated walks before reading files, fills syntax rows in batches
+  of up to 1,024 and omits names at the last hop. Neither needs a list of
+  followed edges. Blood builds a
   [per-query evidence index](account_evidence.blood) from batches of 128
   rows, partitions by file and joins relations by end offset. Sealed import
   order determines the first enclosing binding, including unresolved ones.
@@ -400,13 +412,13 @@ lifetimes and unbounded cases.
   compares the selection with independent ordinal ranks for up to three
   positions and two output slots. Node exercises the production cap and CRLF.
 - [Word boundaries](source_matches.blood) are shared by source accounting
-  and whole-module search. [Text scanning](text_words.blood) emits batches
-  of UTF-8 byte spans for the checkout vocabulary. The code-oriented pass
-  keeps dollar signs and non-ASCII bytes. The independent text pass splits
-  Unicode punctuation and emits escape suffixes. Rust retains regex capture,
-  filesystem decoding, grammar-specific extraction and the heuristic token
-  reader for declarations and member bindings. Examples cover accented text,
-  escaped names and 257-word delivery, without proving Unicode table parity.
+  and whole-module search. The [token scanner](token_scan.blood) recognizes
+  declarations, member bindings, test titles and star exports. It keeps
+  dollar signs and non-ASCII bytes in code identifiers. The independent
+  [text pass](text_words.blood) splits Unicode punctuation and emits escape
+  suffixes. Both passes intern names directly in the reader's vocabulary.
+  Rust retains regex capture, filesystem decoding and grammar-specific
+  extraction.
 - [Ranking inputs](rank_inputs.blood) belong to one Blood box per call.
   Node reads JavaScript properties on the calling thread. Blood checks each
   UTF-8 length before Node copies the string, limits each record to 16 KiB
@@ -422,9 +434,9 @@ lifetimes and unbounded cases.
   records and refusals with two candidates and a five-byte batch.
   Recorded coefficient digests and score fixtures check specific examples.
   They do not prove equivalence across all Unicode strings or platforms.
-- [Source readers](readers.blood) schedule checkout reads, name accounting
-  and vocabulary translation. A Blood atomic assigns disjoint ranges after
-  admission. Each admitted range finishes before the join, so a soft stop
+- [Source readers](readers.blood) schedule checkout reads and name accounting.
+  A Blood atomic assigns disjoint ranges after admission. Each admitted
+  range finishes before the join, so a soft stop
   exposes only the completed prefix. The Blood [ticket directory](tickets.blood)
   routes cancellation to the latest registration for each ticket. Retirement
   checks cell identity so a displaced job cannot remove its successor.

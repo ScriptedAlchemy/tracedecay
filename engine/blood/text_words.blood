@@ -49,29 +49,6 @@ priv fn scan_words(text: [u8], code: bool, emit: (u64, u64) -> bool) -> bool {
     true
 }
 
-extern service WordSpans {
-    @indirect priv fn send(callback: u64, context: u64, spans: [u64]) -> u32;
-}
-
-@export("td_text_words")
-pub fn text_words(text: [u8], code: bool, callback: u64, context: u64) -> bool {
-    provide { std.Unsafe } {
-        provide { WordSpans } {
-            let spans = [0u64; 256]
-            let used = 0u64
-            let ok = scan_words(text, code, { first, end =>
-                spans[used] = first
-                spans[used + 1] = end
-                used += 2
-                if used < spans.len() { return true }
-                used = 0
-                WordSpans.send(callback, context, spans) == 1
-            })
-            ok && (used == 0 || WordSpans.send(callback, context, spans[0..used]) == 1)
-        }
-    }
-}
-
 test "text scans preserve escape order, Unicode separators and refusal" {
     let input = [92u8, 110u8, 120u8, 226u8, 128u8, 148u8, 121u8, 36u8, 49u8]
     let ranges = Vec.new<u64>()

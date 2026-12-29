@@ -18,13 +18,10 @@ use tracedecay_domain::{
 
 use crate::capture::Roster;
 use crate::declarations::{
-    Anchor, Chunk, Directory, EvidenceTable, GroupAction, Layout, QueryWindow, RelationInput, Site,
-    SymbolInfo, groups,
+    Anchor, Chunk, Directory, EvidenceTable, Layout, QueryWindow, RelationInput, Site, SymbolInfo,
 };
-use crate::facts::{self, File, Reference, Relation, Symbol};
-use crate::traversal::{
-    Direction, Edge, Evidence, Follow, Graph, GraphScope, Node, Report, Rows, Walk,
-};
+use crate::facts::{File, Reference, Relation, Symbol};
+use crate::traversal::{Direction, Follow, Graph, GraphScope, Node, Report, Walk};
 use crate::{
     Control,
     blood::{self, OrdinalSet},
@@ -34,19 +31,12 @@ use crate::{
 const VISIT_LIMIT: usize = 2000;
 
 unsafe extern "C" {
-    fn td_render(
-        words: *mut u64,
-        len: usize,
-        action: u32,
-        id: u64,
-        source: u64,
-        target: u64,
-        visible: u32,
-    ) -> u32;
+    fn td_selection_reach(operation: u32, has_target: bool) -> u32;
 }
 
 mod dependencies;
 mod dispatch;
+mod execution;
 mod references;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -551,19 +541,29 @@ impl GenerationIndex {
         accounting: bool,
         consume: impl FnOnce(Walk<'_>) -> Result<T>,
     ) -> Result<T> {
-        // A route is searched from its end, where few declarations lead.
-        let selector = query.to.as_ref().unwrap_or(&query.selector);
+        // SAFETY: only scalar values cross the ABI.
+        let plan = blood::checked(unsafe {
+            td_selection_reach(query.operation as u32, query.to.is_some())
+        })?;
+        if plan > 3 {
+            return Err(native_error("invalid Blood query outcome"));
+        }
+        let selector = query
+            .to
+            .as_ref()
+            .filter(|_| plan & 1 != 0)
+            .unwrap_or(&query.selector);
+        let follow = if plan & 2 != 0 {
+            Follow::Dependencies
+        } else {
+            Follow::Calls
+        };
         self.with_candidates(
             selector,
             query.ranges.as_deref(),
             VISIT_LIMIT,
             control,
             |seeds, seeds_total| {
-                let follow = if query.operation == Operation::Impact {
-                    Follow::Dependencies
-                } else {
-                    Follow::Calls
-                };
                 let graph = Graph::collect(
                     self,
                     Direction::Incoming,
@@ -644,497 +644,5 @@ impl GenerationIndex {
             control,
             consume,
         )
-    }
-}
-
-#[repr(u32)]
-#[derive(Clone, Copy)]
-enum Admission {
-    File = 1,
-    Declaration,
-    Node,
-    Relation,
-    BeginGroup,
-    Caller,
-    MemberSite,
-}
-
-struct Render<'a, 'r> {
-    index: &'a GenerationIndex,
-    prepared: &'a Roster,
-    query: &'a Query,
-    control: &'a Control,
-    limit: usize,
-    result: &'r mut Selection,
-    storage: &'r mut [u64],
-}
-
-impl<'a> Render<'a, '_> {
-    fn decide(
-        &mut self,
-        action: Admission,
-        id: u64,
-        source: u64,
-        target: u64,
-        visible: u32,
-    ) -> Result<u32> {
-        // SAFETY: the active query lent this exclusive slice. Blood retains no pointer.
-        blood::checked(unsafe {
-            td_render(
-                self.storage.as_mut_ptr(),
-                self.storage.len(),
-                action as u32,
-                id,
-                source,
-                target,
-                visible,
-            )
-        })
-    }
-
-    fn first(&mut self, action: Admission, id: u64) -> Result<bool> {
-        match self.decide(action, id, 0, 0, 0)? {
-            1 => Ok(false),
-            2 => Ok(true),
-            _ => Err(native_error("invalid Blood result membership")),
-        }
-    }
-
-    fn add_file(&mut self, file: usize) -> Result<()> {
-        if self.first(Admission::File, file as u64)? {
-            self.result
-                .files
-                .push(facts::file(&self.index.sealed.snapshot().files[file])?);
-        }
-        Ok(())
-    }
-
-    fn identifier(&self, node: Node) -> String {
-        let sealed = &self.index.sealed;
-        match node {
-            Node::Symbol(id) => sealed.symbols().symbols[id].occurrence.to_string(),
-            Node::File(file) => format!("file:{}", sealed.snapshot().files[file].logical_path),
-        }
-    }
-
-    // Supply one declaration without admitting it as a result node.
-    fn cite(&mut self, id: usize) -> Result<()> {
-        let anchor = self
-            .index
-            .selectable(id)
-            .ok_or_else(|| native_error("missing symbol anchor"))?;
-        if self.first(Admission::Declaration, id as u64)? {
-            let symbol = self.symbol(id, anchor);
-            self.result.symbols.push(symbol);
-        }
-        self.add_file(anchor.file())
-    }
-
-    fn visible(&self, node: Node) -> u32 {
-        match node {
-            Node::Symbol(id) => {
-                u32::from(self.index.selectable(id).is_some_and(Anchor::renderable))
-            }
-            Node::File(_) => 1,
-        }
-    }
-
-    fn emit(&mut self, node: Node) -> Result<()> {
-        match node {
-            Node::Symbol(id) => self.cite(id)?,
-            Node::File(file) => self.add_file(file)?,
-        }
-        let id = self.identifier(node);
-        self.result.nodes.push(id);
-        Ok(())
-    }
-
-    fn add(&mut self, node: Node) -> Result<bool> {
-        match self.decide(Admission::Node, node.key(), 0, 0, self.visible(node))? {
-            1 => Ok(true),
-            2 => {
-                self.emit(node)?;
-                Ok(true)
-            }
-            3 => {
-                self.result.truncated = true;
-                Ok(false)
-            }
-            _ => Err(native_error("invalid Blood node admission")),
-        }
-    }
-
-    fn symbol(&self, index: usize, anchor: &Anchor) -> Symbol {
-        let path = &self.index.sealed.snapshot().files[anchor.file()].logical_path;
-        let row = &self.index.sealed.symbols().symbols[index];
-        let mut symbol = facts::symbol(row, path, anchor.span(), false);
-        symbol.signature = symbol
-            .signature
-            .filter(|value| value.encode_utf16().count() <= 2048);
-        symbol
-    }
-
-    // Admit an edge together with both endpoints, so evidence is never orphaned.
-    fn connect(&mut self, graph: &Graph<'_>, id: usize) -> Result<bool> {
-        let edge = graph.edge(id);
-        let visible = self.visible(edge.source) | (self.visible(edge.target) << 1);
-        let outcome = self.decide(
-            Admission::Relation,
-            id as u64,
-            edge.source.key(),
-            edge.target.key(),
-            visible,
-        )?;
-        if outcome & 4 != 0 {
-            self.emit(edge.source)?;
-        }
-        if outcome & 8 != 0 {
-            self.emit(edge.target)?;
-        }
-        match outcome & 3 {
-            1 => return Ok(true),
-            2 => (),
-            3 => {
-                self.result.truncated = true;
-                return Ok(false);
-            }
-            _ => return Err(native_error("invalid Blood edge admission")),
-        }
-        let structural = |kind: &str, authority: &str, start: u64, name: Option<&str>| Relation {
-            source: self.identifier(edge.source),
-            target: self.identifier(edge.target),
-            kind: kind.to_owned(),
-            authority: authority.to_owned(),
-            start_byte: start as u32,
-            end_byte: start as u32,
-            name: name.map(str::to_owned),
-        };
-        let relation = match edge.evidence {
-            Evidence::Relation(row) => facts::relation(row)?,
-            Evidence::Import {
-                start,
-                name,
-                module,
-                ..
-            } => {
-                let authority = if module {
-                    "module_resolved"
-                } else {
-                    "name_resolved"
-                };
-                structural("imports", authority, start, name)
-            }
-            Evidence::Membership => structural("contains", "file_membership", 0, None),
-        };
-        self.result.relations.push(relation);
-        Ok(true)
-    }
-
-    fn symbols(&mut self) -> Result<bool> {
-        let selector = &self.query.selector;
-        self.index
-            .with_candidates(selector, None, self.limit, self.control, |ids, total| {
-                self.result.truncated = total > self.limit;
-                if let Some(file) = selector
-                    .path
-                    .as_ref()
-                    .and_then(|path| self.index.file(path))
-                {
-                    self.add_file(file)?;
-                }
-                for &raw in ids.iter() {
-                    let id = raw as usize;
-                    self.add(Node::Symbol(id))?;
-                }
-                Ok(true)
-            })
-    }
-
-    // Keep the uncapped count separate from the visible prefix. Withhold
-    // unrenderable candidates so they cannot create a false unique match.
-    fn resolve(&mut self, selector: &Selector, reply: &mut [usize; 2]) -> Result<bool> {
-        self.index
-            .with_candidates(selector, None, self.limit, self.control, |ids, total| {
-                self.result.truncated |= total > self.limit;
-                if !ids.iter().all(|&id| {
-                    self.index
-                        .selectable(id as usize)
-                        .is_some_and(Anchor::renderable)
-                }) {
-                    return Ok(false);
-                }
-                self.result.candidates.clear();
-                for &raw in ids.iter() {
-                    let id = raw as usize;
-                    self.cite(id)?;
-                    let candidate = self.identifier(Node::Symbol(id));
-                    self.result.candidates.push(candidate);
-                }
-                reply[0] = total;
-                if total != 0 {
-                    reply[1] = *ids
-                        .first()
-                        .ok_or_else(|| native_error("missing declaration prefix"))?
-                        as usize;
-                }
-                Ok(true)
-            })
-    }
-
-    fn collect(
-        &self,
-        direction: Direction,
-        follow: Follow,
-        near: Option<usize>,
-    ) -> Result<Graph<'a>> {
-        let index = self.index;
-        Graph::collect(
-            index,
-            direction,
-            follow,
-            near,
-            GraphScope::Anchored,
-            self.control,
-        )
-    }
-
-    fn related(&mut self, id: usize, mode: usize) -> Result<bool> {
-        let depth = self.query.depth;
-        self.add(Node::Symbol(id))?;
-        let (direction, follow) = match mode {
-            1 | 9 => (Direction::Incoming, Follow::Calls),
-            5 => (Direction::Outgoing, Follow::Calls),
-            2 => (Direction::Incoming, Follow::Dependencies),
-            3 => (Direction::Incoming, Follow::References(id)),
-            _ => return Err(native_error("invalid Blood traversal mode")),
-        };
-        let mut graph = self.collect(direction, follow, (depth == 1).then_some(id))?;
-        if follow != Follow::Calls {
-            self.add_imports(&mut graph, follow == Follow::Dependencies)?;
-        }
-        if mode == 9 {
-            graph.with_rows(self.control, |rows| self.group(rows, id, false))?;
-        } else {
-            let report = if follow == Follow::Dependencies {
-                Report::Dependencies
-            } else {
-                Report::Edges
-            };
-            graph.with_rows(self.control, |rows| {
-                rows.with_walk(
-                    [Node::Symbol(id)],
-                    depth,
-                    VISIT_LIMIT,
-                    report,
-                    self.control,
-                    |walk| {
-                        self.result.truncated |= walk.truncated;
-                        for &edge in walk.edges {
-                            self.connect(&graph, edge)?;
-                        }
-                        Ok(())
-                    },
-                )
-            })?;
-            if let Some(edge) = graph.membership() {
-                self.connect(&graph, edge)?;
-            }
-        }
-        Ok(true)
-    }
-
-    fn group(&mut self, rows: &mut Rows<'_, 'a>, id: usize, direct: bool) -> Result<()> {
-        let seed = Node::Symbol(id);
-        let graph = rows.graph;
-        rows.with_walk(
-            [seed],
-            self.query.depth,
-            VISIT_LIMIT,
-            Report::Tests(self.index.tests.routes()),
-            self.control,
-            |walk| {
-                self.result.truncated |= walk.truncated;
-                let mut group = SymbolGroup {
-                    symbol: self.identifier(seed),
-                    callers: Vec::new(),
-                    tests: Vec::new(),
-                };
-                if direct {
-                    if self.decide(Admission::BeginGroup, 0, 0, 0, 0)? != 1 {
-                        return Err(native_error("invalid Blood caller group"));
-                    }
-                    for &edge in walk.direct {
-                        let Edge {
-                            source, evidence, ..
-                        } = graph.edge(edge);
-                        if matches!(evidence, Evidence::Relation(_))
-                            && self.connect(graph, edge)?
-                            && self.first(Admission::Caller, source.key())?
-                        {
-                            group.callers.push(self.identifier(source));
-                        }
-                    }
-                }
-                for (node, route) in walk.routes() {
-                    let mut complete = true;
-                    for &edge in route {
-                        complete = self.connect(graph, edge)?;
-                        if !complete {
-                            break;
-                        }
-                    }
-                    if complete {
-                        group.tests.push(self.identifier(node));
-                    }
-                }
-                self.result
-                    .symbol_groups
-                    .get_or_insert_with(Vec::new)
-                    .push(group);
-                Ok(())
-            },
-        )
-    }
-
-    fn affected(&mut self, group_limit: usize) -> Result<bool> {
-        let selector = &self.query.selector;
-        let limit = self.limit.min(group_limit);
-        self.index.with_candidates(
-            selector,
-            self.query.ranges.as_deref(),
-            limit,
-            self.control,
-            |ids, total| {
-                self.result.truncated = total > limit;
-                if let Some(file) = selector
-                    .path
-                    .as_ref()
-                    .and_then(|path| self.index.file(path))
-                {
-                    self.add_file(file)?;
-                }
-                let mut graph = self.collect(Direction::Incoming, Follow::Calls, None)?;
-                self.add_imports(&mut graph, false)?;
-                graph.with_rows(self.control, |rows| {
-                    groups(ids, |action, id| {
-                        match action {
-                            GroupAction::Admit => return self.add(Node::Symbol(id)),
-                            GroupAction::Callers => self.group(rows, id, true)?,
-                            GroupAction::Imports => {
-                                for edge in rows.at(Node::Symbol(id)) {
-                                    if matches!(graph.edge(edge).evidence, Evidence::Import { .. })
-                                    {
-                                        self.connect(&graph, edge)?;
-                                    }
-                                }
-                            }
-                        }
-                        Ok(true)
-                    })?;
-                    Ok(true)
-                })
-            },
-        )
-    }
-
-    fn path(&mut self, from: usize, to: usize) -> Result<bool> {
-        let mut search = PathSearch::default();
-        let ends = [from, to];
-        self.result.candidates = ends
-            .iter()
-            .map(|&id| self.identifier(Node::Symbol(id)))
-            .collect();
-        let (seed, stop) = (Node::Symbol(from), Node::Symbol(to));
-        let graph = self.collect(Direction::Outgoing, Follow::Calls, None)?;
-        graph.with_rows(self.control, |rows| {
-            rows.with_walk(
-                [seed],
-                self.query.depth,
-                VISIT_LIMIT,
-                Report::To(stop),
-                self.control,
-                |walk| {
-                    search.visited_symbols = u32::try_from(walk.count).map_err(native_error)?;
-                    search.walk_truncated = walk.truncated;
-                    self.result.truncated |= walk.truncated;
-                    if let Some((_, route)) = walk.routes().next() {
-                        // Never split a route to fit the requested bounds.
-                        if !self.add(seed)? {
-                            return Ok(false);
-                        }
-                        for &edge in route {
-                            if !self.connect(&graph, edge)? {
-                                return Ok(false);
-                            }
-                        }
-                        search.found = true;
-                    }
-                    self.result.path_search = Some(search);
-                    Ok(true)
-                },
-            )
-        })
-    }
-
-    fn member_calls(&mut self, id: usize, members: bool) -> Result<()> {
-        let (index, control) = (self.index, self.control);
-        let symbols = &index.sealed.symbols().symbols;
-        let selected = &symbols[id];
-        if selected.kind != "method" || !members {
-            return Ok(());
-        }
-        let mut calls = MemberCalls {
-            sources: Vec::new(),
-            same_name_count: 0,
-            incomplete_sources: Vec::new(),
-            truncated: false,
-        };
-        for (ordinal, row) in symbols.iter().enumerate() {
-            control.checkpoint()?;
-            if row.kind == selected.kind
-                && row.simple_name == selected.simple_name
-                && index.selectable(ordinal).is_some()
-            {
-                calls.same_name_count += 1;
-            }
-        }
-        let Some((exact, suffix)) = &self.query.member else {
-            self.result.member_calls = Some(calls);
-            return Ok(());
-        };
-        for (ordinal, row) in index.unbound(control).enumerate() {
-            let (row, source) = row?;
-            if row.kind != RelationEdgeKindV1::Calls
-                || (row.reference_name != *exact && !row.reference_name.ends_with(suffix))
-                || row.reference_name.encode_utf16().count() > 512
-            {
-                continue;
-            }
-            if let Some(source) = source
-                && let Some(anchor) = index.selectable(source)
-                && anchor.has_site(row.evidence_span)
-            {
-                match self.decide(
-                    Admission::MemberSite,
-                    ordinal as u64,
-                    Node::Symbol(source).key(),
-                    0,
-                    0,
-                )? {
-                    1 => (),
-                    2 => {
-                        calls.sources.push(self.symbol(source, anchor));
-                        self.add_file(anchor.file())?;
-                    }
-                    3 => {
-                        calls.truncated = true;
-                        break;
-                    }
-                    _ => return Err(native_error("invalid Blood member evidence")),
-                }
-            }
-        }
-        self.result.member_calls = Some(calls);
-        Ok(())
     }
 }

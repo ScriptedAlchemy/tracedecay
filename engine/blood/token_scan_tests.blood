@@ -1,0 +1,68 @@
+namespace engine
+
+// Every identifier with its standing, in order. A star export has no span.
+priv fn token_reading(path: str, source: str) -> str {
+    let text = std.bytes.of_str(source)
+    let out = std.bytes.Bytes.new()
+    let taken = token_scan(std.bytes.of_str(path), text, { first, end, evidence =>
+        out.push_bytes(text[first..end])
+        out.push_byte(':')
+        out.push_u64(evidence.to_u64())
+        out.push_byte(' ')
+        true
+    })
+    assert taken
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+test "script declarations follow the outline of classes and star exports" {
+    let source = "export * from './m'\nexport class Box<T> {\n  value: T\n  get size() { return this.value }\n}\n"
+    assert token_reading("a.ts", source) ==
+        "export:0 :8 from:0 m:0 export:0 class:0 Box:4 T:0 value:2 T:0 get:0 size:2 return:0 this:0 value:0 "
+}
+
+test "test titles declare single names and mark the words of phrases" {
+    let source = "describe('roundtrip', () => { it.each(rows)('parses the input', x => {}) })"
+    assert token_reading("a.ts", source) == "describe:0 roundtrip:4 it:0 each:0 rows:0 parses:1 the:1 input:1 x:0 "
+}
+
+test "templates hold nested substitutions and patterns hold brackets" {
+    let source = "const s = `a $${b + `c $${d}`} e`; const r = /[/}]x/g; f(y)"
+    assert token_reading("a.ts", source) == "const:0 s:2 a:0 $$:0 b:0 c:0 $$:0 d:0 e:0 const:0 r:2 x:0 g:0 f:0 y:0 "
+}
+
+test "Rust lifetimes open no string and macro rules declare" {
+    let source = "impl<'a> Reader<'a> {\n    pub fn run(&mut self) -> u32 {\n        let total = self.at;\n    }\n}\nmacro_rules! twice { () => {}; }\n"
+    assert token_reading("a.rs", source) ==
+        "impl:0 a:0 Reader:0 a:0 pub:2 fn:0 run:4 mut:0 self:2 u32:0 let:0 total:0 self:0 at:0 macro_rules:0 twice:4 "
+}
+
+test "Python fields bind near the margin and hash comments are words" {
+    let source = "class A:\n    limit = 3\n    def run(self):\n        local = '#{x}'  # the note\n"
+    assert token_reading("a.py", source) == "class:0 A:4 limit:2 def:0 run:4 self:0 local:0 x:0 the:0 note:0 "
+}
+
+test "shell assignments and functions bind their sigil names" {
+    let source = "NAME=1\ngreet() {\n  echo \"$$NAME\"\n}\nexport PATH\n"
+    assert token_reading("a.sh", source) == "NAME:2 greet:2 echo:0 $$NAME:0 export:0 PATH:0 "
+}
+
+test "Unicode blanks are trimmed where a function value is sought" {
+    // The blank is also a run of non-ASCII bytes, so it reads as a word.
+    let source = "fn f() {\n  let g =\u{3000}(x) => x\n}"
+    assert token_reading("a.rs", source) == "fn:0 f:4 let:0 g:2 \u{3000}:0 x:0 x:0 "
+    let listed = "interface A {\n  run \u{2003}(): void\n}"
+    assert token_reading("a.ts", listed) == "interface:0 A:4 run:2 \u{2003}:0 void:0 "
+}
+
+test "only parsed files are read for declarations" {
+    assert token_reading("notes.md", "# 9 lives, $$x\nclass A") == "lives:0 $$x:0 class:0 A:0 "
+    assert token_reading("A.RS", "fn f") == "fn:0 f:4 "
+}
+
+test "a refused name ends the scan" {
+    let calls = 0u64
+    assert !token_scan(std.bytes.of_str("a.ts"), std.bytes.of_str("const a = 'b c' // d\ne"),
+        { _first, _end, _evidence => { calls += 1; calls < 3 } })
+    assert calls == 3
+}

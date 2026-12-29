@@ -1,0 +1,103 @@
+namespace engine
+
+// One declaration the walk reached, as the host's sealed records describe it.
+// Spellings hold each name and then its kind, in row order.
+@repr(C) @derive(Copy)
+pub struct AccountReached {
+    id: u64
+    file: u64
+    name_end: u64
+    kind_end: u64
+    test_callback: bool
+}
+
+priv const ACCOUNT_FAILED: u32 = 0
+priv const ACCOUNT_COMPLETE: u32 = 1
+priv const ACCOUNT_TRUNCATED: u32 = 2
+
+// Test framework callbacks, unindexed declarations and unsearchable names are
+// not followed. The followed rows live only as long as the run that reads them.
+priv fn run_account(truncated: bool, reached: [AccountReached], spellings: [u8], check: () -> u32,
+                    classify: ([u8], [u8]) -> u32, run: ([AccountSymbol]) -> bool) -> u32 {
+    // Thousands of names would take long and list too much to look at.
+    if truncated { return ACCOUNT_TRUNCATED }
+    let followed = Vec.new<AccountSymbol>()
+    let start = 0u64
+    let at = 0u64
+    loop {
+        // One check before each row and one before the run.
+        if check() != 1 { return ACCOUNT_FAILED }
+        if at == reached.len() { break }
+        let row = reached[at]
+        at += 1
+        if row.name_end < start || row.kind_end < row.name_end || row.kind_end > spellings.len() {
+            return ACCOUNT_FAILED
+        }
+        let kind = classify(spellings[start..row.name_end], spellings[row.name_end..row.kind_end])
+        start = row.kind_end
+        if row.file == 0 || row.test_callback || kind == 0 { continue }
+        followed.push(AccountSymbol { id: row.id, file: row.file, callable: kind == 2 })
+    }
+    if !run(followed) { return ACCOUNT_FAILED }
+    ACCOUNT_COMPLETE
+}
+
+@export("td_account_execute")
+pub fn account_execute(truncated: bool, reached: [AccountReached], spellings: [u8], files: u64, symbols: u64,
+                       pairs: [u64], classes: [u8], context: u64, compare: u64, prepare: u64, group: u64,
+                       read: u64, file: u64, visit: u64, stride: u64, load: u64, discard: u64,
+                       control: u64, check: u64) -> u32 {
+    provide { std.Unsafe } {
+        provide { Graph, AccountProvider, IndexMemory } {
+            run_account(truncated, reached, spellings, { => Graph.check(check, control) },
+                { name, kind => account_kind(name, kind) }, { followed =>
+                account_evidence(files, symbols, followed, pairs, classes, context, compare, prepare, group,
+                                 read, file, visit, stride, load, discard, control, check)
+            })
+        }
+    }
+}
+
+extern service AccountSyntax {
+    @indirect priv fn sites(callback: u64, context: u64, offset: u64, mut rows: [SourceSite]) -> u32;
+    @indirect priv fn modules(callback: u64, context: u64, offset: u64, mut rows: [ModuleSpan]) -> u32;
+}
+
+// The extractor fills rows a batch at a time, so a large file can be stopped.
+priv fn fill_batches(total: u64, check: () -> u32, fill: (u64, u64) -> u32) -> bool {
+    let start = 0u64
+    while start < total {
+        if check() != 1 { return false }
+        let end = start + std.num.min(total - start, 1024u64)
+        if fill(start, end) != 1 { return false }
+        start = end
+    }
+    true
+}
+
+// Syntax rows of one file, held only while it is observed. A row the extractor
+// leaves unfilled has role zero, which the observation refuses.
+@export("td_account_visit")
+pub fn account_visit(text: [u8], path: [u8], words: [u8], ends: [u64], names: [AccountName],
+                     site_count: u64, module_count: u64, mode: SourceMode,
+                     edges: [AccountEdge], imports: [AccountEdge], context: u64,
+                     fill_sites: u64, fill_modules: u64, same: u64, finish: u64,
+                     control: u64, check: u64) -> bool {
+    let sites = Vec.new<SourceSite>()
+    for _ in 0..site_count {
+        sites.push(SourceSite { start: 0, end: 0, group: 0, original: 0, role: 0, default_export: false, top: false })
+    }
+    let modules = Vec.new<ModuleSpan>()
+    for _ in 0..module_count { modules.push(ModuleSpan { start: 0, end: 0 }) }
+    provide { std.Unsafe } {
+        provide { AccountSyntax, Graph, AccountProvider, SourceOutput } {
+            let filled = fill_batches(site_count, { => Graph.check(check, control) }, { start, end =>
+                AccountSyntax.sites(fill_sites, context, start, mut sites[start..end])
+            }) && fill_batches(module_count, { => Graph.check(check, control) }, { start, end =>
+                AccountSyntax.modules(fill_modules, context, start, mut modules[start..end])
+            })
+            filled && observe_source(text, path, words, ends, names, sites, modules, mode, edges, imports,
+                                     context, same, finish, control, check)
+        }
+    }
+}

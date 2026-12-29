@@ -254,7 +254,7 @@ test('hosted checkout eviction preserves refreshed roots and previously returned
   assert.deepEqual([...replaced.holders(['OriginalName'])[0].files], []);
 });
 
-test('checkout text scans preserve span batches, escape suffixes and bare module uses', async () => {
+test('checkout scans keep long word lists, escape suffixes and bare module uses', async () => {
   const buffers = [
     { path: 'names.txt', text: Array.from({ length: 257 }, (_, i) => 'word' + i).join(' ') },
     { path: 'escapes.ts', text: '// \\nused café—right $sigil' },
@@ -265,4 +265,17 @@ test('checkout text scans preserve span batches, escape suffixes and bare module
   const names = ['word127', 'word128', 'word255', 'word256', 'nused', 'used', 'café', 'right', '$sigil', 'sigil', 'whole module tools'];
   assert.deepEqual(view.holders(names).map(row => [...row.files]),
     [[0], [0], [0], [0], [1], [1], [1], [1], [1], [1], [2]]);
+});
+
+test('a single row combines repeated declarations, uses and star exports', async () => {
+  const buffers = [
+    { path: 'api.ts', text: "export * from './lib';\nexport class Café {}\n" + 'new Café();\n'.repeat(1024) },
+    { path: 'user.ts', text: 'new Café();' },
+  ];
+  const view = await new WordIndex().refresh('test', buffers.map(row => row.path), 1, buffers);
+  const [name, star] = view.holders(['Café', 'export *']);
+  assert.deepEqual([...name.files], [0, 1]);
+  assert.deepEqual([...name.evidence], [4, 0]);
+  assert.deepEqual([...star.files], [0]);
+  assert.deepEqual([...star.evidence], [0]);
 });

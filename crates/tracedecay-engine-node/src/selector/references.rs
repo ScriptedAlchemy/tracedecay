@@ -5,7 +5,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use napi::Result;
 use tracedecay_code_index::chunks::CodeIndexUnresolvedReferenceV1 as Row;
 
-use super::{GenerationIndex, Render, Selection};
+use super::execution::Host;
+use super::{GenerationIndex, Selection};
 use crate::traversal::Node;
 use crate::{blood, facts, native_error};
 
@@ -30,9 +31,8 @@ struct Evidence<'a, 'r> {
     error: Option<napi::Error>,
 }
 
-impl Render<'_, '_> {
-    pub(super) fn references(&mut self, id: usize, members: bool) -> Result<()> {
-        self.member_calls(id, members)?;
+impl Host<'_, '_> {
+    pub(super) fn references(&mut self, storage: &mut [u64]) -> Result<()> {
         let mut rows = self.index.unbound(self.control).enumerate();
         let mut evidence = Evidence {
             index: self.index,
@@ -44,8 +44,8 @@ impl Render<'_, '_> {
         // both the iterator and every borrowed record sent through Blood.
         let ok = blood::checked(unsafe {
             td_references(
-                self.storage.as_mut_ptr(),
-                self.storage.len(),
+                storage.as_mut_ptr(),
+                storage.len(),
                 std::ptr::from_mut(&mut evidence) as usize,
                 read as *const () as usize,
                 eligible as *const () as usize,
