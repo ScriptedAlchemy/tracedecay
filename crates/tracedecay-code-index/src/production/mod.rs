@@ -62,11 +62,13 @@ use super::{
 mod go_satisfaction;
 mod helpers;
 mod module_resolution;
+mod records;
 mod resolution_view;
 mod typescript_receivers;
 mod typescript_resolution;
 pub use helpers::generation_language_revisions_are_current;
 use helpers::*;
+use records::Records;
 mod ignored_sources;
 use ignored_sources::IgnoredSourceRosterV1;
 pub use ignored_sources::{
@@ -850,13 +852,13 @@ pub struct CodeIndexPublishedGenerationV1 {
     chunks: GenerationChunkManifestV1,
     symbols: GenerationSymbolIndexV1,
     lineage: Vec<SymbolLineageCandidateV1>,
-    imports: Vec<CodeIndexImportEvidenceV1>,
-    edges: Vec<CanonicalRelationEdgeV1>,
+    imports: Arc<Records<CodeIndexImportEvidenceV1>>,
+    edges: Arc<Records<CanonicalRelationEdgeV1>>,
     /// Canonical unresolved-reference limitations derived while sealing:
     /// `Calls` rows are call sites without an edge, `Implements` rows are Go
     /// interfaces whose implementors the seal could not decide.
     unresolved_calls: Vec<CodeIndexUnresolvedReferenceV1>,
-    edge_abstentions: Vec<CodeIndexEdgeAbstentionV1>,
+    edge_abstentions: Arc<Records<CodeIndexEdgeAbstentionV1>>,
     statistics: CodeIndexGenerationStatisticsV1,
     coverage: CoverageSummaryV1,
     capability: CodeIndexCapabilityManifestV1,
@@ -1261,7 +1263,7 @@ impl CodeIndexPublishedGenerationV1 {
             .map(|(index, occurrence)| (*occurrence, index))
             .collect::<HashMap<_, _>>();
         let mut outgoing = vec![Vec::new(); occurrences_by_index.len()];
-        for edge in &self.edges {
+        for edge in self.edges() {
             checkpoint(control)?;
             if let (Some(&from), Some(&to)) = (
                 occurrence_indices.get(&edge.from_occurrence),
@@ -1593,7 +1595,7 @@ impl CodeIndexPublishedGenerationV1 {
                 let abstentions_match = edge_abstentions.len() == self.edge_abstentions.len()
                     && edge_abstentions
                         .iter()
-                        .zip(&self.edge_abstentions)
+                        .zip(self.edge_abstentions())
                         .all(|(left, right)| *left == right);
                 if !abstentions_match {
                     return Err(CodeIndexProductionErrorV1::Contract(
@@ -2085,12 +2087,19 @@ impl CodeIndexProductionOwnerV1 {
             },
         )?;
         checkpoint(control)?;
-        let (edges, edge_abstentions) = edge_evidence(&files, resolved.edges)?;
-        retained = retained.saturating_add(resident_bytes::vec_bytes(
-            &edges,
-            edges.capacity(),
-            resident_bytes::edge_heap_bytes,
-        ));
+        let RelationTables {
+            edges,
+            abstentions: edge_abstentions,
+        } = edge_evidence(&files, resolved.edges)?;
+        retained = retained
+            .saturating_add(resident_bytes::record_bytes(
+                &edges,
+                resident_bytes::edge_heap_bytes,
+            ))
+            .saturating_add(resident_bytes::record_bytes(
+                &edge_abstentions,
+                resident_bytes::abstention_heap_bytes,
+            ));
         let mut unresolved_calls =
             resolution_outputs::unresolved_calls_for_edges_charged(&files, &edges, &mut |bytes| {
                 memory.resize((retained as u64).saturating_add(bytes))
@@ -2164,7 +2173,7 @@ impl CodeIndexProductionOwnerV1 {
             edges.len(),
             resolved.ambiguous_name_drops,
         )?;
-        let imports = derive_import_evidence(&files);
+        let imports = derive_import_evidence(&files)?;
         let generation = CodeIndexPublishedGenerationV1 {
             manifest,
             snapshot: snapshot.clone(),

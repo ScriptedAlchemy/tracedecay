@@ -1,17 +1,27 @@
 use crate::chunks::CodeIndexImportEvidenceV1;
 
-use super::{CodeIndexProductionErrorV1, FileGenerationArtifactsV1};
+use super::{CodeIndexProductionErrorV1, FileGenerationArtifactsV1, Records};
+use std::sync::Arc;
 
-pub(super) fn derive_import_evidence<T>(files: &[T]) -> Vec<CodeIndexImportEvidenceV1>
+pub(super) fn derive_import_evidence<T>(
+    files: &[T],
+) -> Result<Arc<Records<CodeIndexImportEvidenceV1>>, CodeIndexProductionErrorV1>
 where
     T: AsRef<FileGenerationArtifactsV1>,
 {
-    derive_import_evidence_from(files.iter().map(AsRef::as_ref))
+    let count = files.iter().fold(0usize, |n, file| {
+        n.saturating_add(file.as_ref().artifacts.imports.len())
+    });
+    Records::seal(
+        count,
+        ordered_imports(files.iter().map(AsRef::as_ref)).cloned(),
+        |_| {},
+    )
 }
 
-fn derive_import_evidence_from<'a>(
+fn ordered_imports<'a>(
     files: impl Iterator<Item = &'a FileGenerationArtifactsV1>,
-) -> Vec<CodeIndexImportEvidenceV1> {
+) -> impl Iterator<Item = &'a CodeIndexImportEvidenceV1> {
     let mut files = files.collect::<Vec<_>>();
     files.sort_by(|left, right| {
         (
@@ -25,8 +35,7 @@ fn derive_import_evidence_from<'a>(
     });
     files
         .into_iter()
-        .flat_map(|file| file.artifacts.imports.iter().cloned())
-        .collect()
+        .flat_map(|file| file.artifacts.imports.iter())
 }
 
 pub(super) fn validate_import_evidence(
@@ -48,7 +57,7 @@ pub(super) fn validate_import_evidence(
             ));
         }
     }
-    if derive_import_evidence_from(files.iter().copied()) != imports {
+    if !ordered_imports(files.iter().copied()).eq(imports) {
         return Err(CodeIndexProductionErrorV1::Contract(
             "published import aggregate does not match file artifacts".to_owned(),
         ));

@@ -60,6 +60,20 @@ The decision model checks three job states and two invalid codes with and
 without expiry. The competing-task test uses Blood atomics. Node tests
 exercise the actual host callbacks. Neither verifies every thread schedule.
 
+[Sealed records](records.blood) allocates the generation's canonical edge,
+abstention and import arrays. Blood checks the byte count before allocation,
+publishes only a complete table and destroys the initialized prefix on a
+short write. The Rust extraction provider constructs typed values directly
+in the table, orders them and drops their nested fields. Generation clones
+share immutable handles. The final handle returns the table to Blood for
+destruction and release. Validation streams the file imports in canonical
+order without constructing a second aggregate.
+
+The bounded tests cover every initialized prefix for zero through four rows,
+oversize rejection and allocation refusal. They assume the provider reports
+the initialized count truthfully. They do not verify the record layout,
+Rust destructors or nested string allocations.
+
 [Generation assembly](assembly.blood) selects reuse or fresh extraction,
 allocates the prepared index and reservation slots, and charges the index
 plus the roster with saturating arithmetic. Rust supplies canonical extraction,

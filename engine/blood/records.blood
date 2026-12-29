@@ -1,0 +1,104 @@
+namespace engine
+
+// Canonical extraction records contain Rust-owned strings. Their byte layout
+// remains opaque. Only the provider may construct or destroy their values.
+extern service RecordProvider {
+    @indirect priv fn fill(callback: u64, context: u64, address: u64, count: u64) -> u64;
+    @indirect priv fn destroy(callback: u64, address: u64, count: u64);
+}
+
+@derive(Copy, Eq)
+priv enum SealResult { Ready, Invalid, Allocation, Incomplete }
+
+priv fn seal_records(count: u64, stride: u64, mut output: [u64],
+                     allocate: u64 -> u64, fill: (u64, u64) -> u64,
+                     destroy: (u64, u64) -> (), release: u64 -> ()) -> SealResult
+requires output.len() == 1 && output[0] == 0
+ensures { result => (output[0] != 0) == (result == .Ready && count != 0) }
+{
+    if stride == 0 || count > (std.u64.MAX / 2) / stride { return .Invalid }
+    if count == 0 { return .Ready }
+    let address = allocate(count * stride)
+    if address == 0 { return .Allocation }
+    let written = fill(address, count)
+    if written != count {
+        if written > 0 && written < count { destroy(address, written) }
+        release(address)
+        return .Incomplete
+    }
+    output[0] = address
+    .Ready
+}
+
+@export("td_seal_records")
+pub fn store_records(count: u64, stride: u64, mut output: [u64],
+                     context: u64, fill: u64, destroy: u64) -> u32 {
+    if output.len() != 1 || output[0] != 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { Bridge, RecordProvider } {
+            let status = seal_records(count, stride, mut output,
+                { size => Bridge.allocate(size) },
+                { address, rows => RecordProvider.fill(fill, context, address, rows) },
+                { address, rows => RecordProvider.destroy(destroy, address, rows) },
+                { address => Bridge.free(address) })
+            match status {
+                .Ready => 1,
+                .Invalid => 0,
+                .Allocation => 2,
+                .Incomplete => 3,
+            }
+        }
+    }
+}
+
+@export("td_release_records")
+pub fn release_records(address: u64, count: u64, destroy: u64) {
+    if address == 0 { return }
+    provide { std.Unsafe } {
+        provide { Bridge, RecordProvider } {
+            RecordProvider.destroy(destroy, address, count)
+            Bridge.free(address)
+        }
+    }
+}
+
+test "only a fully initialized table can escape sealing" {
+    for n in 0..5 {
+        for initialized in 0..(n + 1) {
+            let slot = [0u64; 1]
+            let bytes = 0u64
+            let dropped = 0u64
+            let freed = 0u64
+            let result = seal_records(n, 8, mut slot, { size =>
+                bytes = size
+                42
+            }, { _, _ => initialized }, { _, count => dropped += count }, { address => freed += address })
+            assert bytes == n * 8
+            if initialized == n {
+                assert result == .Ready && dropped == 0 && freed == 0
+                assert slot[0] == if n == 0 { 0 } else { 42 }
+            } else {
+                assert result == .Incomplete && dropped == initialized && freed == 42 && slot[0] == 0
+            }
+        }
+    }
+}
+
+test "record allocation refuses oversized tables before calling the provider" {
+    let slot = [0u64; 1]
+    let calls = 0u64
+    let drops = 0u64
+    let frees = 0u64
+    let fills = 0u64
+    for count in [1u64, std.u64.MAX] {
+        let status = seal_records(count, 8, mut slot, { _ =>
+            calls += 1
+            0
+        }, { _, _ =>
+            fills += 1
+            0
+        }, { _, _ => drops += 1 }, { _ => frees += 1 })
+        assert status == if count == 1 { SealResult.Allocation } else { SealResult.Invalid }
+    }
+    assert calls == 1 && drops == 0 && frees == 0 && fills == 0 && slot[0] == 0
+}

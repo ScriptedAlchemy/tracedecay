@@ -33,6 +33,12 @@ pub(crate) fn vec_bytes<T>(values: &[T], capacity: usize, heap: impl Fn(&T) -> u
         })
 }
 
+pub(super) fn record_bytes<T>(rows: &super::Records<T>, heap: impl Fn(&T) -> usize) -> usize {
+    ARC_HEADER_BYTES
+        .saturating_add(size_of_val(rows))
+        .saturating_add(vec_bytes(rows, rows.len(), heap))
+}
+
 pub(crate) fn opt(value: Option<&str>) -> usize {
     value.map_or(0, str::len)
 }
@@ -772,26 +778,14 @@ impl CodeIndexPublishedGenerationV1 {
             .saturating_add(symbol_records)
             .saturating_add(files)
             .saturating_add(index_handles)
-            .saturating_add(vec_bytes(
-                &self.edges,
-                self.edges.capacity(),
-                edge_heap_bytes,
-            ))
+            .saturating_add(record_bytes(&self.edges, edge_heap_bytes))
             .saturating_add(vec_bytes(
                 &self.unresolved_calls,
                 self.unresolved_calls.capacity(),
                 unresolved_heap_bytes,
             ))
-            .saturating_add(vec_bytes(
-                &self.edge_abstentions,
-                self.edge_abstentions.capacity(),
-                abstention_heap_bytes,
-            ))
-            .saturating_add(vec_bytes(
-                &self.imports,
-                self.imports.capacity(),
-                import_heap_bytes,
-            ))
+            .saturating_add(record_bytes(&self.edge_abstentions, abstention_heap_bytes))
+            .saturating_add(record_bytes(&self.imports, import_heap_bytes))
             .saturating_add(vec_bytes(
                 &self.lineage,
                 self.lineage.capacity(),

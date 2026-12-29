@@ -146,11 +146,11 @@ fn assert_seals_like_cold(
             control,
         )
         .unwrap();
-    assert_eq!(edited.edges, cold.edges);
+    assert_eq!(edited.edges(), cold.edges());
     assert_eq!(edited.unresolved_calls, cold.unresolved_calls);
     assert_eq!(edited.statistics, cold.statistics);
     assert_eq!(edited.coverage, cold.coverage);
-    assert_eq!(edited.imports, cold.imports);
+    assert_eq!(edited.imports(), cold.imports());
     for file in &edited.files {
         let prior = parent
             .files
@@ -162,7 +162,7 @@ fn assert_seals_like_cold(
         }
     }
     counts.edits += 1;
-    if edited.edges != parent.edges || edited.unresolved_calls != parent.unresolved_calls {
+    if edited.edges() != parent.edges() || edited.unresolved_calls != parent.unresolved_calls {
         counts.moved += 1;
     }
 }

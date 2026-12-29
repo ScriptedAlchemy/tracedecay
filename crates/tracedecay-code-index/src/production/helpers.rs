@@ -221,35 +221,41 @@ pub(crate) fn edge_order(
         ))
 }
 
-/// `files`' edge evidence: each file's own edges and `cross_file`, the
-/// edges resolution derives between them.
-pub(crate) fn edge_evidence<T>(
+pub(super) struct RelationTables {
+    pub(super) edges: Arc<Records<CanonicalRelationEdgeV1>>,
+    pub(super) abstentions: Arc<Records<CodeIndexEdgeAbstentionV1>>,
+}
+
+pub(super) fn edge_evidence<T: ResolutionFileV1>(
     files: &[T],
     cross_file: Vec<CanonicalRelationEdgeV1>,
-) -> Result<
-    (Vec<CanonicalRelationEdgeV1>, Vec<CodeIndexEdgeAbstentionV1>),
-    CodeIndexProductionErrorV1,
->
-where
-    T: ResolutionFileV1,
-{
+) -> Result<RelationTables, CodeIndexProductionErrorV1> {
     let facts = files
         .iter()
         .map(ResolutionFileV1::binding)
         .collect::<Result<Vec<_>, _>>()?;
-    let per_file = facts.iter().map(|file| file.edges().len()).sum::<usize>();
-    let mut edges = Vec::with_capacity(per_file.saturating_add(cross_file.len()));
-    for file in &facts {
-        edges.extend(file.edges().iter().cloned());
-    }
-    edges.extend(cross_file);
-    edges.sort_by(edge_order);
-    let mut abstentions = facts
+    let edge_count = facts
         .iter()
-        .flat_map(|file| file.edge_abstentions().iter().cloned())
-        .collect::<Vec<_>>();
-    abstentions.sort();
-    Ok((edges, abstentions))
+        .fold(cross_file.len(), |n, f| n.saturating_add(f.edges().len()));
+    let abstention_count = facts
+        .iter()
+        .fold(0usize, |n, f| n.saturating_add(f.edge_abstentions().len()));
+    let edges = Records::seal(
+        edge_count,
+        facts
+            .iter()
+            .flat_map(|file| file.edges().iter().cloned())
+            .chain(cross_file),
+        |rows| rows.sort_by(edge_order),
+    )?;
+    let abstentions = Records::seal(
+        abstention_count,
+        facts
+            .iter()
+            .flat_map(|file| file.edge_abstentions().iter().cloned()),
+        |rows| rows.sort(),
+    )?;
+    Ok(RelationTables { edges, abstentions })
 }
 
 pub(super) fn resolution_hash_capacity(entries: usize) -> usize {
