@@ -405,8 +405,10 @@ mod tests {
         );
         assert_eq!(
             memory
-                .pressure()
-                .last_sample()
+                .pressure
+                .observation
+                .lock()
+                .unwrap()
                 .unwrap()
                 .cgroup_headroom_bytes,
             Some(MIB)
@@ -451,8 +453,10 @@ mod tests {
         ));
         assert_eq!(
             memory
-                .pressure()
-                .last_sample()
+                .pressure
+                .observation
+                .lock()
+                .unwrap()
                 .unwrap()
                 .cgroup_headroom_bytes,
             Some(MIB)

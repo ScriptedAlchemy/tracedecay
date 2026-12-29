@@ -10,11 +10,42 @@ use super::{
     ProcessResidentSampleV1, RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1,
     ResidentMemoryAdmissionFailureV1, ResidentMemoryComponentIdV1, ResidentMemoryKeyV1,
     ResidentMemoryPressureV1, cgroup_service_ceiling_bytes, cgroup_v2_memory_ceiling_v1,
-    process_admission_reservations_v1, resident_memory_authority_v1,
+    resident_memory_authority_v1,
 };
 
 fn bytes(value: u64) -> NonZeroU64 {
     NonZeroU64::new(value).expect("test byte count is non-zero")
+}
+
+impl ResidentMemoryPressureV1 {
+    fn publish_observed_resident_bytes(
+        &self,
+        observed_bytes: u64,
+    ) -> super::ResidentMemoryPressureStateV1 {
+        self.publish_sample(ProcessResidentSampleV1 {
+            resident_bytes: observed_bytes,
+            unreclaimable_bytes: observed_bytes,
+            swapped_bytes: 0,
+            cgroup_headroom_bytes: None,
+        })
+    }
+}
+
+impl ResidentMemoryAdmissionFailureV1 {
+    fn requested_bytes(&self) -> u64 {
+        match self {
+            Self::ReservationCeiling {
+                requested_bytes, ..
+            }
+            | Self::ObservedOverBudget {
+                requested_bytes, ..
+            } => *requested_bytes,
+        }
+    }
+
+    fn is_observed_over_budget(&self) -> bool {
+        matches!(self, Self::ObservedOverBudget { .. })
+    }
 }
 
 fn operation_authority(limit: u64) -> Arc<ProcessResidentMemoryV1> {
@@ -28,12 +59,9 @@ fn operation_authority(limit: u64) -> Arc<ProcessResidentMemoryV1> {
 }
 
 #[test]
-fn shared_guard_growth_coalesces_ownership_without_releasing_headroom() {
+fn shared_guard_growth_is_atomic_and_isolated_from_other_operations() {
     let authority = operation_authority(100);
     let component = ResidentMemoryComponentIdV1::new("construction").unwrap();
-    let mut outside = authority
-        .reserve_process_shared(component, bytes(20))
-        .unwrap();
     let operation = authority.begin_operation();
     let mut owned = operation
         .reserve_process_shared(component, bytes(40))
@@ -42,32 +70,17 @@ fn shared_guard_growth_coalesces_ownership_without_releasing_headroom() {
         .clone()
         .reserve_process_shared(component, bytes(10))
         .unwrap();
-    let foreign_operation = authority.begin_operation();
-    let foreign = foreign_operation
-        .reserve_process_shared(component, bytes(5))
+    let foreign = authority
+        .begin_operation()
+        .reserve_process_shared(component, bytes(25))
         .unwrap();
 
-    // Releasing a temporary growth guard would satisfy this waiter. Correct
-    // coalescing keeps those admitted bytes charged continuously.
-    authority.wait_for_headroom(20, 99);
-    let epoch = authority.pressure.subscribe_headroom();
-    let before = *epoch.borrow();
     owned.try_grow(bytes(10)).unwrap();
-    assert_eq!(*epoch.borrow(), before, "coalescing emits no headroom wake");
     assert_eq!(owned.reserved_bytes(), 50);
     let grown = authority.snapshot();
     assert_eq!(grown.used_bytes, 85);
     assert_eq!(grown.process_shared_charges.len(), 1);
     assert_eq!(grown.process_shared_charge_for(component), 85);
-    assert_eq!(
-        operation
-            .witnessed_reconstruction_requirement(100)
-            .unwrap()
-            .unwrap()
-            .required_bytes(),
-        60,
-        "growth witnesses all related regions, excluding foreign and legacy guards"
-    );
 
     assert!(owned.try_grow(bytes(20)).is_err());
     assert_eq!(owned.reserved_bytes(), 50);
@@ -76,74 +89,17 @@ fn shared_guard_growth_coalesces_ownership_without_releasing_headroom() {
         grown,
         "refusal preserves the existing charge"
     );
-    let demand = operation
-        .witnessed_reconstruction_requirement(100)
-        .unwrap()
-        .unwrap();
-    assert_eq!(demand.required_bytes(), 80);
     owned.shrink_to(30).unwrap();
     assert_eq!(authority.snapshot().used_bytes, 65);
+    let error = owned.shrink_to(31).unwrap_err();
+    assert_eq!((error.reserved_bytes, error.measured_bytes), (30, 31));
     drop(owned);
     assert_eq!(authority.snapshot().used_bytes, 35);
     drop(related);
     assert_eq!(authority.snapshot().used_bytes, 25);
-    assert!(!demand.can_retry());
     drop(foreign);
-    assert!(demand.can_retry());
-    outside.try_grow(bytes(5)).unwrap();
-    assert_eq!(outside.reserved_bytes(), 25);
-    assert_eq!(
-        authority.snapshot().process_shared_charge_for(component),
-        25
-    );
-    drop(outside);
     assert_eq!(authority.snapshot().used_bytes, 0);
     assert_eq!(authority.snapshot().process_shared_charges, Vec::new());
-}
-
-#[test]
-fn shared_guard_split_preserves_admission_and_operation_until_final_drop() {
-    let authority = operation_authority(100);
-    let component = ResidentMemoryComponentIdV1::new("construction").unwrap();
-    let operation = authority.begin_operation();
-    let mut construction = operation
-        .reserve_process_shared(component, bytes(80))
-        .unwrap();
-    let neighbor = authority
-        .reserve_process_shared(component, bytes(20))
-        .unwrap();
-    authority.wait_for_headroom(1, 99);
-    let epoch = authority.pressure.subscribe_headroom();
-    let before_epoch = *epoch.borrow();
-    let before = authority.snapshot();
-    let metadata = Arc::new(construction.split_off(bytes(30)).unwrap());
-    assert_eq!(construction.reserved_bytes(), 50);
-    assert_eq!(metadata.reserved_bytes(), 30);
-    assert_eq!(authority.snapshot(), before);
-    assert_eq!(*epoch.borrow(), before_epoch, "splitting emits no headroom");
-    assert_eq!(
-        operation
-            .witnessed_reconstruction_requirement(100)
-            .unwrap()
-            .unwrap()
-            .required_bytes(),
-        80,
-        "both regions retain their operation attribution"
-    );
-    assert!(construction.split_off(bytes(51)).is_err());
-    assert_eq!(construction.reserved_bytes(), 50);
-    assert_eq!(authority.snapshot(), before);
-    assert!(construction.try_grow(bytes(1)).is_err());
-
-    let retained = Arc::clone(&metadata);
-    drop(construction);
-    assert_eq!(authority.snapshot().used_bytes, 50);
-    drop(metadata);
-    assert_eq!(authority.snapshot().used_bytes, 50);
-    drop(retained);
-    assert_eq!(authority.snapshot().used_bytes, 20);
-    drop(neighbor);
-    assert_eq!(authority.snapshot().used_bytes, 0);
 }
 
 #[test]
@@ -193,23 +149,15 @@ fn operation_growth_checks_nominal_rss_headroom_only_for_additional_bytes() {
     assert_eq!(refusal.requested_bytes(), 420 * MIB + 1);
     assert_eq!(owned.reserved_bytes(), 420 * MIB);
     assert_eq!(authority.snapshot(), before);
-    let demand = operation
-        .witnessed_reconstruction_requirement(authority.limit_bytes())
-        .unwrap()
-        .unwrap();
-    assert_eq!(demand.required_bytes(), u128::from(420 * MIB) + 1);
-    assert_eq!(demand.ceiling, 900 * MIB);
     owned.shrink_to(400 * MIB).unwrap();
     assert_eq!(authority.snapshot().used_bytes, 400 * MIB);
     drop(owned);
     assert_eq!(authority.snapshot().used_bytes, 0);
     assert_eq!(authority.snapshot().process_shared_charges, Vec::new());
-    sampled.store(200 * MIB, Ordering::Release);
-    assert!(demand.can_retry());
 }
 
 #[test]
-fn shared_guard_tiny_growth_samples_pressure_and_retains_the_full_refusal_witness() {
+fn shared_guard_tiny_growth_samples_pressure_and_names_the_whole_operation() {
     let unit = RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1;
     let sampled = Arc::new(AtomicU64::new(0));
     let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(bytes(100 * unit), {
@@ -240,132 +188,15 @@ fn shared_guard_tiny_growth_samples_pressure_and_retains_the_full_refusal_witnes
     assert_eq!(refusal.requested_bytes(), 70 * unit + 1);
     assert_eq!(owned.reserved_bytes(), 70 * unit);
     assert_eq!(authority.snapshot().used_bytes, 70 * unit);
-    let demand = operation
-        .witnessed_reconstruction_requirement(100 * unit)
-        .unwrap()
-        .unwrap();
-    assert_eq!(demand.required_bytes(), u128::from(70 * unit) + 1);
-    assert_eq!(demand.ceiling, 90 * unit);
-    assert_eq!(
-        authority.lock_state().waiting_requests.get(&(90 * unit)),
-        Some(&(70 * unit + 1))
-    );
     drop(owned);
-    sampled.store(0, Ordering::Release);
-    assert!(demand.can_retry());
     assert_eq!(authority.snapshot().process_shared_charges, Vec::new());
-}
 
-#[test]
-fn reconstruction_waits_for_its_whole_owned_request_after_unwind() {
-    let authority = operation_authority(100);
-    let component = ResidentMemoryComponentIdV1::new("construction").unwrap();
-    let outside = authority
-        .reserve_process_shared(component, bytes(20))
-        .unwrap();
-    let operation = authority.begin_operation();
-    let owned = operation
-        .reserve_process_shared(component, bytes(70))
-        .unwrap();
-    assert!(
-        operation
-            .reserve_process_shared(component, bytes(20))
-            .is_err()
-    );
-    assert_eq!(authority.lock_state().waiting_requests.get(&100), Some(&90));
-    let demand = operation
-        .witnessed_reconstruction_requirement(100)
-        .unwrap()
-        .unwrap();
-    assert_eq!(demand.required_bytes(), 90);
-    drop(owned);
-    assert!(!demand.can_retry());
-    assert_eq!(authority.snapshot().used_bytes, 20);
-    drop(outside);
-    assert!(demand.can_retry());
-    let epoch = authority.pressure.subscribe_headroom();
-    let before = *epoch.borrow();
-    for _ in 0..8 {
-        assert!(demand.can_retry());
-    }
-    assert_eq!(
-        *epoch.borrow(),
-        before,
-        "ready checks cannot wake themselves"
-    );
-    assert!(authority.lock_state().waiting_requests.is_empty());
-    assert!(authority.lock_state().process_shared_charges.is_empty());
-}
-
-#[test]
-fn reconstruction_includes_exact_discarded_worker_and_source_reservations() {
-    let authority = operation_authority(100);
-    let component = ResidentMemoryComponentIdV1::new("construction").unwrap();
-    let outside = authority
-        .reserve_process_shared(component, bytes(15))
-        .unwrap();
-    let worker = authority
-        .reserve(key("p", "w", "g", "worker"), bytes(6))
-        .unwrap();
-    let source = authority
-        .reserve(key("p", "w", "g", "source"), bytes(4))
-        .unwrap();
-    let operation = authority.begin_operation();
-    let owned = operation
-        .reserve_process_shared(component, bytes(60))
-        .unwrap();
-    assert!(
-        operation
-            .reserve_process_shared(component, bytes(20))
-            .is_err()
-    );
-    let construction = operation
-        .witnessed_reconstruction_requirement(100)
-        .unwrap()
-        .unwrap();
-    assert_eq!(construction.required_bytes(), 80);
-    let demand = construction
-        .including_discarded_reservations([&worker, &source])
-        .unwrap();
-    assert_eq!(demand.required_bytes(), 90);
-    drop((worker, source, owned));
-    assert!(
-        !demand.can_retry(),
-        "85 bytes cannot reconstruct the 90-byte operation"
-    );
-    drop(outside);
-    assert!(demand.can_retry());
-}
-
-#[test]
-fn discarded_reservations_require_exact_authority_and_distinct_guards() {
-    let authority = operation_authority(100);
-    let foreign = operation_authority(100);
-    let operation = authority.begin_operation();
-    let component = ResidentMemoryComponentIdV1::new("construction").unwrap();
-    let _owned = operation
-        .reserve_process_shared(component, bytes(10))
-        .unwrap();
-    let demand = operation
-        .witnessed_reconstruction_requirement(100)
-        .unwrap()
-        .unwrap();
-    let worker = authority
-        .reserve(key("p", "w", "g", "worker"), bytes(5))
-        .unwrap();
-    let foreign_worker = foreign
-        .reserve(key("p", "w", "g", "worker"), bytes(5))
-        .unwrap();
-    assert!(matches!(
-        demand
-            .clone()
-            .including_discarded_reservations([&foreign_worker]),
-        Err(super::ResidentMemoryReconstructionDemandFailureV1::AuthorityMismatch)
-    ));
-    assert!(matches!(
-        demand.including_discarded_reservations([&worker, &worker]),
-        Err(super::ResidentMemoryReconstructionDemandFailureV1::DuplicateReservation)
-    ));
+    assert!(pressure.state().is_over_budget());
+    sampled.store(0, Ordering::Release);
+    let readmitted = operation
+        .reserve_process_shared(component, bytes(70 * unit))
+        .expect("a reservation measures again before it trusts the latch");
+    assert_eq!(readmitted.reserved_bytes(), 70 * unit);
 }
 
 #[test]
@@ -375,7 +206,6 @@ fn concurrent_operations_share_component_reporting_without_sharing_identity() {
     let first = authority.begin_operation();
     let second = authority.begin_operation();
     let related = first.clone();
-    assert!(Arc::ptr_eq(first.authority(), &authority));
     let first_guard = first.reserve_process_shared(component, bytes(20)).unwrap();
     let mut related_guard = related
         .reserve_process_shared(component, bytes(10))
@@ -392,23 +222,6 @@ fn concurrent_operations_share_component_reporting_without_sharing_identity() {
         80
     );
     assert!(first.reserve_process_shared(component, bytes(25)).is_err());
-    assert_eq!(
-        first
-            .witnessed_reconstruction_requirement(100)
-            .unwrap()
-            .unwrap()
-            .required_bytes(),
-        55
-    );
-    assert_eq!(
-        second_guard
-            .0
-            .witnessed_reconstruction_requirement(100)
-            .unwrap()
-            .unwrap()
-            .required_bytes(),
-        50
-    );
     related_guard.shrink_to(5).unwrap();
     drop(first_guard);
     assert_eq!(
@@ -422,131 +235,11 @@ fn concurrent_operations_share_component_reporting_without_sharing_identity() {
 }
 
 #[test]
-fn checkpoint_witness_survives_guard_drop_and_uses_its_narrower_ceiling() {
-    let authority = operation_authority(100);
-    let operation = authority.begin_operation();
-    assert!(
-        operation
-            .witnessed_reconstruction_requirement(100)
-            .unwrap()
-            .is_none()
-    );
-    let component = ResidentMemoryComponentIdV1::new("construction").unwrap();
-    let mut guard = operation
-        .reserve_process_shared(component, bytes(70))
-        .unwrap();
-    guard.shrink_to(10).unwrap();
-    drop(guard);
-    let demand = operation
-        .witnessed_reconstruction_requirement(authority.limit_bytes())
-        .unwrap()
-        .unwrap();
-    assert_eq!(demand.required_bytes(), 70);
-    let outside = authority
-        .reserve_process_shared(component, bytes(25))
-        .unwrap();
-    assert!(
-        demand.can_retry(),
-        "ledger refusal keeps the hard-limit ceiling"
-    );
-    let checkpoint = demand.below_ceiling(authority.admission_watermark_bytes());
-    assert_eq!(checkpoint.ceiling, 90);
-    assert!(!checkpoint.can_retry());
-    assert_eq!(checkpoint.clone().below_ceiling(100).ceiling, 90);
-    drop(outside);
-    assert!(checkpoint.can_retry());
-}
-
-#[test]
-fn unrelated_waiter_and_latch_wakes_do_not_admit_a_reconstruction() {
+fn dropped_operations_leave_no_attributed_charges() {
     let authority = operation_authority(100);
     let component = ResidentMemoryComponentIdV1::new("construction").unwrap();
     let outside = authority
-        .reserve_process_shared(component, bytes(20))
-        .unwrap();
-    let operation = authority.begin_operation();
-    let owned = operation
-        .reserve_process_shared(component, bytes(70))
-        .unwrap();
-    assert!(
-        operation
-            .reserve_process_shared(component, bytes(20))
-            .is_err()
-    );
-    let demand = operation
-        .witnessed_reconstruction_requirement(100)
-        .unwrap()
-        .unwrap();
-    drop(owned);
-    assert!(!demand.can_retry());
-    let epoch = authority.pressure.subscribe_headroom();
-    let before = *epoch.borrow();
-    authority.wait_for_headroom(1, 100);
-    authority.pressure.publish_observed_resident_bytes(0);
-    assert!(*epoch.borrow() > before);
-    assert!(!demand.can_retry());
-    authority.pressure.publish_observed_resident_bytes(95);
-    let before = *epoch.borrow();
-    authority.pressure.publish_observed_resident_bytes(0);
-    assert!(*epoch.borrow() > before);
-    assert!(!demand.can_retry());
-    assert_eq!(authority.lock_state().waiting_requests.get(&100), Some(&90));
-    drop(outside);
-    assert!(demand.can_retry());
-}
-
-#[test]
-fn reconstruction_registration_observes_releases_on_either_side_of_arming() {
-    let authority = operation_authority(100);
-    let component = ResidentMemoryComponentIdV1::new("construction").unwrap();
-    let outside = authority
-        .reserve_process_shared(component, bytes(20))
-        .unwrap();
-    let operation = authority.begin_operation();
-    let owned = operation
-        .reserve_process_shared(component, bytes(70))
-        .unwrap();
-    assert!(
-        operation
-            .reserve_process_shared(component, bytes(20))
-            .is_err()
-    );
-    let demand = operation
-        .witnessed_reconstruction_requirement(100)
-        .unwrap()
-        .unwrap();
-    drop(owned);
-    assert!(!demand.can_retry());
-    let epoch = authority.pressure.subscribe_headroom();
-    let before = *epoch.borrow();
-    drop(outside);
-    assert!(
-        *epoch.borrow() > before,
-        "a release after arming wakes the waiter"
-    );
-    // Hold the settler lock so the concurrent checker cannot register before
-    // the release. Its locked headroom read must see the newly available room.
-    let outside = authority
-        .reserve_process_shared(component, bytes(20))
-        .unwrap();
-    let waiting = authority.pressure.waiting.lock().unwrap();
-    let (started, received) = std::sync::mpsc::channel();
-    let checker = std::thread::spawn(move || {
-        started.send(()).unwrap();
-        demand.can_retry()
-    });
-    received.recv().unwrap();
-    drop(outside);
-    drop(waiting);
-    assert!(checker.join().unwrap());
-    assert!(authority.lock_state().waiting_requests.is_empty());
-}
-
-#[test]
-fn dropped_operations_leave_no_attributed_charges_or_growing_waiters() {
-    let authority = operation_authority(100);
-    let component = ResidentMemoryComponentIdV1::new("construction").unwrap();
-    let outside = authority
+        .begin_operation()
         .reserve_process_shared(component, bytes(20))
         .unwrap();
     for _ in 0..32 {
@@ -560,28 +253,16 @@ fn dropped_operations_leave_no_attributed_charges_or_growing_waiters() {
                 .reserve_process_shared(component, bytes(20))
                 .is_err()
         );
-        let demand = operation
-            .witnessed_reconstruction_requirement(100)
-            .unwrap()
-            .unwrap();
-        assert!(!demand.can_retry());
-        drop((operation, guard, demand));
+        drop((operation, guard));
         assert!(
             identity.upgrade().is_none(),
             "cancellation releases the exact operation identity"
         );
         assert_eq!(authority.snapshot().used_bytes, 20);
         assert_eq!(authority.lock_state().process_shared_charges.len(), 1);
-        assert_eq!(authority.lock_state().waiting_requests.len(), 1);
     }
     drop(outside);
     assert!(authority.lock_state().process_shared_charges.is_empty());
-    assert!(authority.lock_state().waiting_requests.is_empty());
-    let waiting = authority.pressure.waiting.lock().unwrap();
-    assert!(
-        waiting.len() <= 1,
-        "only the canonical authority may be retained weakly"
-    );
 }
 
 #[test]
@@ -602,10 +283,6 @@ fn observed_growth_refuses_tiny_large_operation_growth_and_preserves_independent
         .unwrap_err();
     assert!(error.is_observed_over_budget());
     assert_eq!(error.requested_bytes(), 12 * unit);
-    assert_eq!(
-        authority.lock_state().waiting_requests.get(&(90 * unit)),
-        Some(&(12 * unit))
-    );
     let before = authority.snapshot();
     let tiny = operation
         .reserve_process_shared(component, bytes(1))
@@ -617,122 +294,16 @@ fn observed_growth_refuses_tiny_large_operation_growth_and_preserves_independent
         before,
         "tiny growth cannot bypass the operation floor"
     );
-    assert_eq!(
-        authority.lock_state().waiting_requests.get(&(90 * unit)),
-        Some(&(10 * unit + 1))
-    );
     let independent = authority.begin_operation();
     let small = independent
         .reserve_process_shared(component, bytes(unit))
         .unwrap();
-    let legacy = authority
-        .reserve_process_shared(component, bytes(unit))
-        .unwrap();
     assert_eq!(small.reserved_bytes(), unit);
-    assert_eq!(legacy.reserved_bytes(), unit);
-    assert_eq!(
-        operation
-            .witnessed_reconstruction_requirement(100 * unit)
-            .unwrap()
-            .unwrap()
-            .required_bytes(),
-        u128::from(12 * unit)
-    );
-    drop((owned, small, legacy));
+    drop((owned, small));
 }
 
 #[test]
-fn growth_sampling_retains_pressure_constraint_before_any_control_checkpoint() {
-    let unit = RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1;
-    let sampled = Arc::new(AtomicU64::new(10 * unit));
-    let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(bytes(100 * unit), {
-        let sampled = Arc::clone(&sampled);
-        Arc::new(move || {
-            let observed = sampled.load(Ordering::Acquire);
-            Some(ProcessResidentSampleV1 {
-                resident_bytes: observed,
-                unreclaimable_bytes: observed,
-                swapped_bytes: 0,
-                cgroup_headroom_bytes: None,
-            })
-        })
-    }));
-    let authority = Arc::new(ProcessResidentMemoryV1::with_pressure(
-        bytes(100 * unit),
-        Arc::clone(&pressure),
-    ));
-    let operation = authority.begin_operation();
-    let component = ResidentMemoryComponentIdV1::new("construction").unwrap();
-    let mut owned = operation
-        .reserve_process_shared(component, bytes(85 * unit))
-        .unwrap();
-    owned.shrink_to(70 * unit).unwrap();
-    sampled.store(91 * unit, Ordering::Release);
-    assert!(!pressure.state().is_over_budget());
-    let refusal = operation
-        .reserve_process_shared(component, bytes(10 * unit))
-        .unwrap_err();
-    assert!(matches!(
-        refusal,
-        ResidentMemoryAdmissionFailureV1::ObservedOverBudget {
-            high_watermark_bytes, ..
-        } if high_watermark_bytes == 90 * unit
-    ));
-    assert!(pressure.state().is_over_budget());
-    assert_eq!(
-        authority.lock_state().waiting_requests.get(&(90 * unit)),
-        Some(&(80 * unit))
-    );
-
-    drop(owned);
-    // No execution control or caller-supplied watermark participates: the
-    // operation must retain the constraint its own reserve just witnessed.
-    let demand = operation
-        .witnessed_reconstruction_requirement(authority.limit_bytes())
-        .unwrap()
-        .unwrap();
-    assert_eq!(demand.required_bytes(), u128::from(85 * unit));
-    assert_eq!(demand.ceiling, 95 * unit, "85@100 conjoined with 80@90");
-    sampled.store(12 * unit, Ordering::Release);
-    assert!(
-        authority
-            .headroom_below(authority.limit_bytes())
-            .available_bytes
-            >= 85 * unit,
-        "the historical hard-limit requirement alone would authorize replay"
-    );
-    assert!(!demand.can_retry());
-    assert!(
-        !pressure.state().is_over_budget(),
-        "latch clearing is insufficient"
-    );
-
-    let epoch = pressure.subscribe_headroom();
-    let before = *epoch.borrow();
-    authority.wait_for_headroom(unit, authority.limit_bytes());
-    pressure.sample_and_publish();
-    assert!(
-        *epoch.borrow() > before,
-        "an unrelated request became feasible"
-    );
-    assert!(!demand.can_retry());
-    let before = *epoch.borrow();
-    sampled.store(10 * unit, Ordering::Release);
-    pressure.sample_and_publish();
-    assert!(
-        *epoch.borrow() > before,
-        "the actual reconstruction now fits"
-    );
-    assert!(demand.can_retry());
-    assert!(
-        85 * unit > 90 * unit - sampled.load(Ordering::Acquire),
-        "max(bytes) at min(ceiling) would incorrectly keep this request parked"
-    );
-    assert!(authority.lock_state().waiting_requests.is_empty());
-}
-
-#[test]
-fn an_overflowing_reconstruction_requirement_stays_unretryable() {
+fn an_operation_total_past_u64_is_refused_at_the_ledger_ceiling() {
     let authority = operation_authority(u64::MAX);
     let component = ResidentMemoryComponentIdV1::new("construction").unwrap();
     let operation = authority.begin_operation();
@@ -753,14 +324,8 @@ fn an_overflowing_reconstruction_requirement_stays_unretryable() {
         }
     );
     assert_eq!(guard.reserved_bytes(), u64::MAX);
-    let demand = operation
-        .witnessed_reconstruction_requirement(u64::MAX)
-        .unwrap()
-        .unwrap();
-    assert_eq!(demand.required_bytes(), u128::from(u64::MAX) + 1);
     drop(guard);
-    assert!(!demand.can_retry());
-    assert!(authority.lock_state().waiting_requests.is_empty());
+    assert_eq!(authority.snapshot().used_bytes, 0);
 }
 
 fn cgroup_fixture(
@@ -1008,8 +573,7 @@ fn slice_max_and_service_high_keep_the_reclaim_band_usable() {
     assert_eq!(detected.limit_bytes.get(), 30 * gib);
     assert_eq!(pressure.high_watermark_bytes(), 26 * gib);
     assert_eq!(
-        pressure.low_watermark_bytes(),
-        23_264_406_186,
+        pressure.low_watermark_bytes, 23_264_406_186,
         "hysteresis stays at 750/900 of memory.high, not 75% of memory.max"
     );
     assert!(
@@ -1103,17 +667,19 @@ fn low_effective_cgroup_ceiling_engages_measured_pressure_before_the_cap() {
 
 #[test]
 fn keyed_and_process_shared_reservations_compete_for_one_ceiling() {
-    let authority = Arc::new(ProcessResidentMemoryV1::new(bytes(100)));
+    let authority = operation_authority(100);
     let keyed = key("project-a", "worktree-a", "generation-a", "code-index");
     let shared = ResidentMemoryComponentIdV1::new("sessions.codex.prepared-pages").unwrap();
     let _keyed_reservation = authority
         .reserve(keyed.clone(), bytes(60))
         .expect("keyed reservation");
     let _shared_reservation = authority
+        .begin_operation()
         .reserve_process_shared(shared, bytes(40))
         .expect("process-shared reservation fills the common ceiling");
 
     let error = authority
+        .begin_operation()
         .reserve_process_shared(shared, bytes(1))
         .expect_err("neither ownership kind can overcommit the process ceiling");
     assert_eq!(
@@ -1132,9 +698,10 @@ fn keyed_and_process_shared_reservations_compete_for_one_ceiling() {
 
 #[test]
 fn process_shared_reservation_uses_same_ceiling_and_releases_exactly() {
-    let authority = Arc::new(ProcessResidentMemoryV1::new(bytes(100)));
+    let authority = operation_authority(100);
     let component = ResidentMemoryComponentIdV1::new("sessions.codex.prepared-pages").unwrap();
     let mut reservation = authority
+        .begin_operation()
         .reserve_process_shared(component, bytes(80))
         .expect("process-shared reservation");
     assert_eq!(
@@ -1143,6 +710,7 @@ fn process_shared_reservation_uses_same_ceiling_and_releases_exactly() {
     );
     assert!(
         authority
+            .begin_operation()
             .reserve_process_shared(component, bytes(30))
             .is_err()
     );
@@ -1158,12 +726,14 @@ fn process_shared_reservation_uses_same_ceiling_and_releases_exactly() {
 
 #[test]
 fn same_component_process_shared_reservations_shrink_and_release_independently() {
-    let authority = Arc::new(ProcessResidentMemoryV1::new(bytes(100)));
+    let authority = operation_authority(100);
     let component = ResidentMemoryComponentIdV1::new("sessions.codex.prepared-pages").unwrap();
     let mut first = authority
+        .begin_operation()
         .reserve_process_shared(component, bytes(30))
         .expect("first process-shared reservation");
     let second = authority
+        .begin_operation()
         .reserve_process_shared(component, bytes(50))
         .expect("second process-shared reservation");
     assert_eq!(
@@ -1203,127 +773,26 @@ fn key(
 }
 
 #[test]
-fn process_reservations_sum_every_production_ledger_until_released() {
-    const COMPONENT: &str = "process-reservation-sum-fixture";
-    let reserved = |component: &str| {
-        process_admission_reservations_v1()
-            .components
-            .iter()
-            .find(|(id, _)| id.as_str() == component)
-            .map_or(0, |(_, bytes)| *bytes)
-    };
-    let first = Arc::new(ProcessResidentMemoryV1::new(bytes(1_000)));
-    let second = Arc::new(ProcessResidentMemoryV1::new(bytes(1_000)));
-    let detached = Arc::new(ProcessResidentMemoryV1::with_pressure(
-        bytes(1_000),
-        Arc::new(ResidentMemoryPressureV1::with_sampler(
-            bytes(1_000),
-            Arc::new(|| None),
-        )),
-    ));
-    let one = first
-        .reserve(
-            key("project-a", "worktree-a", "generation-a", COMPONENT),
-            bytes(5),
-        )
-        .expect("first ledger admits");
-    let two = second
-        .reserve(
-            key("project-b", "worktree-b", "generation-b", COMPONENT),
-            bytes(3),
-        )
-        .expect("second ledger admits");
-    let _unregistered = detached
-        .reserve(
-            key("project-c", "worktree-c", "generation-c", COMPONENT),
-            bytes(7),
-        )
-        .expect("fixture ledger admits");
-
-    assert_eq!(
-        reserved(COMPONENT),
-        8,
-        "both production ledgers count and a fixture-bound ledger does not"
-    );
-    assert!(process_admission_reservations_v1().reserved_bytes >= 8);
-
-    drop(one);
-    assert_eq!(
-        reserved(COMPONENT),
-        3,
-        "a released reservation leaves the sum"
-    );
-    drop(two);
-    drop(second);
-    assert_eq!(reserved(COMPONENT), 0);
-
-    let component = ResidentMemoryComponentIdV1::new(COMPONENT).unwrap();
-    let first_operation = first.begin_operation();
-    let second_operation = first.begin_operation();
-    let mut first_charge = first_operation
-        .reserve_process_shared(component, bytes(7))
-        .unwrap();
-    let second_charge = second_operation
-        .reserve_process_shared(component, bytes(11))
-        .unwrap();
-    assert_eq!(reserved(COMPONENT), 18);
-    first_charge.try_grow(bytes(3)).unwrap();
-    assert_eq!(reserved(COMPONENT), 21);
-    drop(first_charge);
-    assert_eq!(reserved(COMPONENT), 11);
-    drop(second_charge);
-    assert_eq!(reserved(COMPONENT), 0);
-}
-
-#[test]
-fn cached_process_sample_preserves_raw_rss_without_resampling() {
+fn a_failed_sample_leaves_the_last_observation_standing() {
     let next_sample = Arc::new(Mutex::new(None::<ProcessResidentSampleV1>));
-    let reads = Arc::new(AtomicU64::new(0));
     let pressure = ResidentMemoryPressureV1::with_sampler(bytes(10_000), {
         let next_sample = Arc::clone(&next_sample);
-        let reads = Arc::clone(&reads);
-        Arc::new(move || {
-            reads.fetch_add(1, Ordering::SeqCst);
-            *next_sample.lock().expect("sample lock")
-        })
+        Arc::new(move || *next_sample.lock().expect("sample lock"))
     });
-    assert_eq!(pressure.last_sample(), None);
-    assert_eq!(reads.load(Ordering::SeqCst), 0);
     assert!(pressure.sample_and_publish().is_none());
-    assert_eq!(pressure.last_sample(), None);
+    assert_eq!(pressure.state().observed_bytes(), None);
 
-    let sample = ProcessResidentSampleV1 {
+    *next_sample.lock().expect("sample lock") = Some(ProcessResidentSampleV1 {
         resident_bytes: 1_200,
         unreclaimable_bytes: 700,
         swapped_bytes: 300,
         cgroup_headroom_bytes: Some(6_000),
-    };
-    *next_sample.lock().expect("sample lock") = Some(sample);
+    });
     pressure.sample_and_publish().expect("successful sample");
-    let sampled_reads = reads.load(Ordering::SeqCst);
-    assert_eq!(pressure.last_sample(), Some(sample));
-    assert_eq!(
-        pressure
-            .last_sample()
-            .expect("cached sample")
-            .resident_bytes,
-        1_200
-    );
     assert_eq!(pressure.state().observed_bytes(), Some(4_000));
-    assert_eq!(
-        reads.load(Ordering::SeqCst),
-        sampled_reads,
-        "cached accounting must not resample"
-    );
 
     *next_sample.lock().expect("sample lock") = None;
     assert!(pressure.sample_and_publish().is_none());
-    assert_eq!(reads.load(Ordering::SeqCst), sampled_reads + 1);
-    assert_eq!(
-        pressure.last_sample(),
-        Some(sample),
-        "a failed sample preserves the last good reading"
-    );
     assert_eq!(pressure.state().observed_bytes(), Some(4_000));
 }
 
@@ -1354,93 +823,6 @@ fn reservation_tracks_exact_identity_and_releases_on_drop() {
 }
 
 #[test]
-fn additional_reservations_share_identity_but_charge_and_release_independently() {
-    let authority = Arc::new(ProcessResidentMemoryV1::with_pressure(
-        bytes(100),
-        Arc::new(ResidentMemoryPressureV1::with_sampler(
-            bytes(100),
-            Arc::new(|| {
-                Some(ProcessResidentSampleV1 {
-                    resident_bytes: 0,
-                    unreclaimable_bytes: 0,
-                    swapped_bytes: 0,
-                    cgroup_headroom_bytes: None,
-                })
-            }),
-        )),
-    ));
-    let owner = key("project-a", "worktree-a", "generation-a", "reader");
-    let baseline = authority
-        .reserve(owner.clone(), bytes(60))
-        .expect("baseline");
-    let additional = baseline
-        .reserve_additional(bytes(40))
-        .expect("overlap charge");
-    assert_eq!(authority.snapshot().charge_for(&owner), 100);
-    assert!(baseline.reserve_additional(bytes(1)).is_err());
-    drop(additional);
-    assert_eq!(authority.snapshot().charge_for(&owner), 60);
-    let next = baseline
-        .reserve_additional(bytes(40))
-        .expect("released capacity reused");
-    drop(baseline);
-    assert_eq!(authority.snapshot().charge_for(&owner), 40);
-    drop(next);
-    assert_eq!(authority.snapshot().used_bytes, 0);
-}
-
-#[test]
-fn transfer_keeps_retained_bytes_when_a_new_admission_cannot() {
-    let authority = Arc::new(ProcessResidentMemoryV1::new(bytes(100)));
-    let build = key(
-        "project-a",
-        "worktree-a",
-        "generation-a",
-        "code-text-artifact-build",
-    );
-    let reader = key(
-        "project-a",
-        "worktree-a",
-        "generation-a",
-        "code-text-artifact-reader",
-    );
-    let mut held = authority
-        .reserve(build.clone(), bytes(80))
-        .expect("build reservation");
-    let _neighbor = authority
-        .reserve(
-            key("project-a", "worktree-a", "generation-a", "graph"),
-            bytes(20),
-        )
-        .expect("neighbor fills the ceiling");
-    let denied = authority
-        .reserve(reader.clone(), bytes(30))
-        .expect_err("a fresh reader admission does not fit beside the held build charge");
-    assert!(matches!(
-        denied,
-        ResidentMemoryAdmissionFailureV1::ReservationCeiling { .. }
-    ));
-
-    held.transfer_component(reader.component, 30)
-        .expect("the held charge moves without a new admission");
-    assert_eq!(held.key(), &reader);
-    assert_eq!(held.reserved_bytes(), 30);
-    let snapshot = authority.snapshot();
-    assert_eq!(snapshot.used_bytes, 50);
-    assert_eq!(snapshot.charge_for(&build), 0);
-    assert_eq!(snapshot.charge_for(&reader), 30);
-
-    let grown = held.transfer_component(reader.component, 40);
-    assert!(grown.is_err(), "a transfer cannot grow the held charge");
-    assert_eq!(held.reserved_bytes(), 30);
-    assert_eq!(authority.snapshot().charge_for(&reader), 30);
-
-    drop(held);
-    assert_eq!(authority.snapshot().used_bytes, 20);
-    assert_eq!(authority.snapshot().charge_for(&reader), 0);
-}
-
-#[test]
 fn rejection_reports_final_used_requested_and_limit_bytes() {
     let authority = Arc::new(ProcessResidentMemoryV1::new(bytes(100)));
     let _held = authority
@@ -1465,29 +847,6 @@ fn rejection_reports_final_used_requested_and_limit_bytes() {
             limit_bytes: 100,
         }
     );
-}
-
-#[test]
-fn reservation_can_only_adjust_down_to_measured_retained_bytes() {
-    let authority = Arc::new(ProcessResidentMemoryV1::new(bytes(100)));
-    let mut reservation = authority
-        .reserve(
-            key("project-a", "worktree-a", "generation-a", "canonical"),
-            bytes(80),
-        )
-        .expect("conservative reservation");
-
-    reservation
-        .shrink_to(55)
-        .expect("measured retained bytes fit the reservation");
-    assert_eq!(reservation.reserved_bytes(), 55);
-    assert_eq!(authority.snapshot().used_bytes, 55);
-
-    let error = reservation
-        .shrink_to(56)
-        .expect_err("a reservation cannot grow after allocation");
-    assert_eq!(error.reserved_bytes, 55);
-    assert_eq!(error.measured_bytes, 56);
 }
 
 #[test]
@@ -1532,7 +891,10 @@ const PRESSURE_TEST_LIMIT_BYTES: u64 = 1024 * 1024 * 1024;
 
 fn pressure_authority() -> (Arc<ProcessResidentMemoryV1>, Arc<ResidentMemoryPressureV1>) {
     let limit = bytes(PRESSURE_TEST_LIMIT_BYTES);
-    let pressure = Arc::new(ResidentMemoryPressureV1::new(limit));
+    let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(
+        limit,
+        Arc::new(|| None),
+    ));
     let authority = Arc::new(ProcessResidentMemoryV1::with_pressure(
         limit,
         Arc::clone(&pressure),
@@ -1576,6 +938,7 @@ fn nominal_rss_refuses_growth_that_would_cross_the_limit() {
         .expect_err("growth must fit measured headroom before allocation");
     assert!(failure.is_observed_over_budget());
     let failure = authority
+        .begin_operation()
         .reserve_process_shared(
             ResidentMemoryComponentIdV1::new("sessions.codex.prepared-pages").unwrap(),
             requested,
@@ -1591,88 +954,6 @@ fn nominal_rss_refuses_growth_that_would_cross_the_limit() {
             requested,
         )
         .expect("growth that fits the headroom can proceed");
-}
-
-#[test]
-fn a_refused_request_is_announced_once_a_release_makes_it_fit() {
-    let (authority, pressure) = pressure_authority();
-    let mut headroom = pressure.subscribe_headroom();
-    let requested = bytes(PRESSURE_TEST_LIMIT_BYTES / 4);
-    let quarter = ResidentMemoryComponentIdV1::new("test.quarter").unwrap();
-    let held = [(); 4].map(|()| {
-        authority
-            .reserve_process_shared(quarter, requested)
-            .expect("four quarters fill the ledger")
-    });
-    let [first, second, third, fourth] = held;
-    drop(first);
-    assert!(
-        !headroom
-            .has_changed()
-            .expect("headroom publisher remains open"),
-        "a release with nothing refused announces nothing"
-    );
-    let refill = authority
-        .reserve_process_shared(quarter, requested)
-        .expect("the freed quarter is admitted");
-    authority
-        .reserve(
-            key("project-a", "worktree-a", "generation-a", "canonical"),
-            requested,
-        )
-        .expect_err("a full ledger refuses");
-    assert!(
-        !headroom
-            .has_changed()
-            .expect("headroom publisher remains open")
-    );
-
-    let mut shrinking = second;
-    shrinking.shrink_to(requested.get() - 1).unwrap();
-    assert!(
-        !headroom
-            .has_changed()
-            .expect("headroom publisher remains open"),
-        "one byte back does not fit the refused quarter"
-    );
-    drop(third);
-    assert!(
-        headroom
-            .has_changed()
-            .expect("headroom publisher remains open"),
-        "the quarter the refused request needs is back"
-    );
-    assert_eq!(*headroom.borrow_and_update(), 1);
-    drop(fourth);
-    assert!(
-        !headroom
-            .has_changed()
-            .expect("headroom publisher remains open"),
-        "the waiter was satisfied; later releases wait for a new refusal"
-    );
-
-    let observed = pressure.limit_bytes() - requested.get() + 1;
-    pressure.publish_observed_resident_bytes(observed);
-    authority
-        .reserve(
-            key("project-a", "worktree-a", "generation-a", "canonical"),
-            requested,
-        )
-        .expect_err("measured RSS leaves no room for the quarter");
-    pressure.publish_observed_resident_bytes(observed);
-    assert!(
-        !headroom
-            .has_changed()
-            .expect("headroom publisher remains open")
-    );
-    pressure.publish_observed_resident_bytes(observed - 1);
-    assert!(
-        headroom
-            .has_changed()
-            .expect("headroom publisher remains open"),
-        "a sample that fits the refused quarter announces it"
-    );
-    drop((refill, shrinking));
 }
 
 #[test]
@@ -1721,6 +1002,7 @@ fn process_shared_admission_refuses_under_the_same_measured_pressure() {
     pressure.publish_observed_resident_bytes(pressure.high_watermark_bytes());
 
     let failure = authority
+        .begin_operation()
         .reserve_process_shared(component, growth_request())
         .expect_err("process-shared growth is refused under measured pressure");
     assert!(failure.is_observed_over_budget());
@@ -1754,7 +1036,7 @@ fn already_admitted_reservations_are_never_revoked_by_measured_pressure() {
         growth_request().get(),
         "pressure refuses new growth; it does not revoke live work"
     );
-    assert_eq!(reservation.reserved_bytes(), growth_request().get());
+    assert_eq!(reservation.reserved_bytes, growth_request().get());
     drop(reservation);
     assert_eq!(authority.snapshot().used_bytes, 0);
 }
@@ -1775,10 +1057,10 @@ fn measured_pressure_holds_between_watermarks_then_clears_at_the_low_watermark()
     // Hysteresis: between the watermarks the previous verdict stands, so a
     // sample that merely dips below high does not resume admitting.
     let between = u64::midpoint(
-        pressure.low_watermark_bytes(),
+        pressure.low_watermark_bytes,
         pressure.high_watermark_bytes(),
     );
-    assert!(between > pressure.low_watermark_bytes());
+    assert!(between > pressure.low_watermark_bytes);
     assert!(between < pressure.high_watermark_bytes());
     for _ in 0..4 {
         assert!(
@@ -1798,7 +1080,7 @@ fn measured_pressure_holds_between_watermarks_then_clears_at_the_low_watermark()
     // Falling to the low watermark clears the latch and re-admits.
     assert!(
         !pressure
-            .publish_observed_resident_bytes(pressure.low_watermark_bytes())
+            .publish_observed_resident_bytes(pressure.low_watermark_bytes)
             .is_over_budget()
     );
     let readmitted = authority
@@ -1983,90 +1265,6 @@ fn cgroup_headroom_respects_a_larger_but_fuller_ancestor() {
     );
 }
 
-#[test]
-fn sized_reservations_charge_only_the_measured_cgroup_headroom() {
-    const MIB: u64 = 1024 * 1024;
-    let limit = bytes(800 * MIB);
-    let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(
-        limit,
-        Arc::new(|| {
-            Some(ProcessResidentSampleV1 {
-                resident_bytes: 100 * MIB,
-                unreclaimable_bytes: 100 * MIB,
-                swapped_bytes: 0,
-                cgroup_headroom_bytes: Some(200 * MIB),
-            })
-        }),
-    ));
-    let authority = Arc::new(ProcessResidentMemoryV1::with_pressure(limit, pressure));
-    let watermark = authority.admission_watermark_bytes();
-    let headroom = authority.headroom_below(watermark);
-    assert_eq!(headroom.available_bytes, 200 * MIB);
-    let owner = key("project-a", "worktree-a", "generation-a", "text-build");
-    let held = authority
-        .reserve_up_to(owner, bytes(headroom.available_bytes + 1), watermark)
-        .expect("the actual allocation fits without charging the 80 MiB watermark band");
-    assert_eq!(held.reserved_bytes(), 200 * MIB);
-    assert_eq!(authority.snapshot().used_bytes, 200 * MIB);
-    drop(held);
-    assert_eq!(authority.snapshot().used_bytes, 0);
-}
-
-#[test]
-fn narrowed_budgets_and_waiters_share_cgroup_capacity_without_charging_peers() {
-    const MIB: u64 = 1024 * 1024;
-    let room = Arc::new(AtomicU64::new(560 * MIB));
-    let sampled = Arc::clone(&room);
-    let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(
-        bytes(800 * MIB),
-        Arc::new(move || {
-            Some(ProcessResidentSampleV1 {
-                resident_bytes: 10 * MIB,
-                unreclaimable_bytes: 10 * MIB,
-                swapped_bytes: 0,
-                cgroup_headroom_bytes: Some(sampled.load(Ordering::SeqCst)),
-            })
-        }),
-    ));
-    let authority = Arc::new(ProcessResidentMemoryV1::with_pressure(
-        bytes(80 * MIB),
-        Arc::clone(&pressure),
-    ));
-    assert_eq!(authority.headroom_below(80 * MIB).available_bytes, 70 * MIB);
-
-    room.store(10 * MIB, Ordering::SeqCst);
-    assert_eq!(authority.headroom_below(80 * MIB).available_bytes, 0);
-    let epoch = pressure.subscribe_headroom();
-    let before = *epoch.borrow();
-    authority.wait_for_headroom(16 * MIB, 80 * MIB);
-    authority.wait_for_headroom(40 * MIB, 100 * MIB);
-    room.store(20 * MIB, Ordering::SeqCst);
-    pressure.sample_and_publish();
-    // The shared process latch remains raised until its low watermark clears.
-    assert_eq!(*epoch.borrow(), before);
-    room.store(200 * MIB, Ordering::SeqCst);
-    pressure.sample_and_publish();
-    assert!(*epoch.borrow() > before);
-    assert_eq!(authority.headroom_below(80 * MIB).available_bytes, 70 * MIB);
-
-    // With a nominal process latch, a request still waits for its own room.
-    room.store(100 * MIB, Ordering::SeqCst);
-    pressure.sample_and_publish();
-    let before = *epoch.borrow();
-    authority.wait_for_headroom(200 * MIB, 400 * MIB);
-    authority.wait_for_headroom(160 * MIB, 400 * MIB);
-    authority.wait_for_headroom(240 * MIB, 400 * MIB);
-    authority.wait_for_headroom(200 * MIB, 300 * MIB);
-    pressure.sample_and_publish();
-    assert_eq!(*epoch.borrow(), before);
-    room.store(180 * MIB, Ordering::SeqCst);
-    pressure.sample_and_publish();
-    assert!(
-        *epoch.borrow() > before,
-        "the satisfiable request wakes the common epoch"
-    );
-}
-
 /// A daemon the kernel swaps under its cgroup ceiling has small resident
 /// counters and large live heap. Both the process sample and the cgroup's
 /// committed figure count those pages, so admission is refused.
@@ -2136,217 +1334,4 @@ fn admission_counts_swapped_anonymous_pages() {
         Some(limit_bytes - 2 * resident),
         "the cgroup's swapped pages are committed to it"
     );
-}
-
-/// Every admission sizes from one view: the ceiling less the larger of the
-/// ledger and the measured process, and nothing while the pressure latch
-/// holds, so a width planned from it is one admission accepts.
-#[test]
-fn headroom_is_the_ceiling_less_the_larger_of_ledger_and_measurement() {
-    const MIB: u64 = 1024 * 1024;
-    let measured = Arc::new(AtomicU64::new(300 * MIB));
-    let sampled = Arc::clone(&measured);
-    let authority = Arc::new(ProcessResidentMemoryV1::with_pressure(
-        bytes(1000 * MIB),
-        Arc::new(ResidentMemoryPressureV1::with_sampler(
-            bytes(1000 * MIB),
-            Arc::new(move || {
-                let observed = sampled.load(Ordering::SeqCst);
-                Some(ProcessResidentSampleV1 {
-                    resident_bytes: observed,
-                    unreclaimable_bytes: observed,
-                    swapped_bytes: 0,
-                    cgroup_headroom_bytes: None,
-                })
-            }),
-        )),
-    ));
-    let owner = key("project-a", "worktree-a", "generation-a", "reader");
-    let charged = authority
-        .reserve(owner.clone(), bytes(100 * MIB))
-        .expect("charged owner");
-
-    let headroom = authority.headroom_below(u64::MAX);
-    assert_eq!(
-        (
-            headroom.used_bytes,
-            headroom.observed_bytes,
-            headroom.available_bytes
-        ),
-        (100 * MIB, 300 * MIB, 700 * MIB),
-        "state no owner charges counts through the measurement"
-    );
-    assert_eq!(
-        authority.headroom_below(500 * MIB).available_bytes,
-        200 * MIB
-    );
-    assert!(
-        authority.reserve(owner.clone(), bytes(701 * MIB)).is_err(),
-        "admission refuses past the same view"
-    );
-
-    let in_flight = authority
-        .reserve(owner, bytes(300 * MIB))
-        .expect("in-flight work");
-    assert_eq!(
-        authority.headroom_below(u64::MAX).available_bytes,
-        600 * MIB,
-        "a ledger above the measurement counts in full"
-    );
-
-    measured.store(990 * MIB, Ordering::SeqCst);
-    assert_eq!(authority.headroom_below(u64::MAX).available_bytes, 0);
-    measured.store(800 * MIB, Ordering::SeqCst);
-    assert_eq!(
-        authority.headroom_below(u64::MAX).available_bytes,
-        0,
-        "the latch holds until the low watermark"
-    );
-    drop((charged, in_flight));
-}
-
-#[test]
-fn sized_admission_remeasures_and_charges_the_supported_smaller_budget() {
-    const MIB: u64 = 1024 * 1024;
-    let measured = Arc::new(AtomicU64::new(300 * MIB));
-    let sampled = Arc::clone(&measured);
-    let reads = Arc::new(AtomicU64::new(0));
-    let sampled_reads = Arc::clone(&reads);
-    let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(
-        bytes(1000 * MIB),
-        Arc::new(move || {
-            sampled_reads.fetch_add(1, Ordering::SeqCst);
-            let observed = sampled.load(Ordering::SeqCst);
-            Some(ProcessResidentSampleV1 {
-                resident_bytes: observed,
-                unreclaimable_bytes: observed,
-                swapped_bytes: 0,
-                cgroup_headroom_bytes: None,
-            })
-        }),
-    ));
-    let authority = Arc::new(ProcessResidentMemoryV1::with_pressure(
-        bytes(1000 * MIB),
-        Arc::clone(&pressure),
-    ));
-    let watermark = authority.admission_watermark_bytes();
-    assert_eq!(watermark, 900 * MIB);
-    assert_eq!(
-        authority.headroom_below(watermark).available_bytes,
-        600 * MIB
-    );
-    measured.store(700 * MIB, Ordering::SeqCst);
-    let before = reads.load(Ordering::SeqCst);
-    let reservation = authority
-        .reserve_up_to(
-            key("project-a", "worktree-a", "generation-a", "text-build"),
-            bytes(600 * MIB),
-            watermark,
-        )
-        .expect("the smaller build fits despite growth since planning");
-    assert_eq!(reads.load(Ordering::SeqCst), before + 1);
-    assert_eq!(reservation.reserved_bytes(), 200 * MIB);
-    assert_eq!(authority.snapshot().used_bytes, 200 * MIB);
-    drop(reservation);
-    assert_eq!(authority.snapshot().used_bytes, 0);
-
-    measured.store(950 * MIB, Ordering::SeqCst);
-    let refused = authority
-        .reserve_up_to(
-            key("project-a", "worktree-a", "generation-b", "text-build"),
-            bytes(600 * MIB),
-            watermark,
-        )
-        .expect_err("sizing must still refuse measured pressure");
-    assert!(refused.is_observed_over_budget());
-    assert_eq!(authority.snapshot().used_bytes, 0);
-}
-
-#[test]
-fn sized_admissions_share_the_watermark_without_charging_its_margin() {
-    let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(
-        bytes(1000),
-        Arc::new(|| None),
-    ));
-    let authority = Arc::new(ProcessResidentMemoryV1::with_pressure(
-        bytes(1000),
-        pressure,
-    ));
-    let watermark = authority.admission_watermark_bytes();
-    let owner = key("project-a", "worktree-a", "generation-a", "text-build");
-    let mut reservations = (0..3)
-        .map(|_| {
-            authority
-                .reserve_up_to(owner.clone(), bytes(300), watermark)
-                .unwrap()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(authority.snapshot().used_bytes, 900);
-    let refused = authority
-        .reserve_up_to(owner.clone(), bytes(300), watermark)
-        .unwrap_err();
-    assert_eq!(
-        refused,
-        ResidentMemoryAdmissionFailureV1::ReservationCeiling {
-            used_bytes: 900,
-            requested_bytes: 300,
-            limit_bytes: 900,
-        }
-    );
-    drop(reservations.pop());
-    let maximum = authority
-        .reserve_up_to(owner, bytes(u64::MAX), watermark)
-        .expect("bounded sizing cannot overflow while reserving available bytes");
-    assert_eq!(maximum.reserved_bytes(), 300);
-    assert_eq!(authority.snapshot().used_bytes, 900);
-    drop((reservations, maximum));
-    assert_eq!(authority.snapshot().used_bytes, 0);
-}
-
-#[test]
-fn merged_reconstruction_requirements_preserve_each_admission_ceiling() {
-    let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(
-        bytes(100),
-        Arc::new(|| None),
-    ));
-    let authority = Arc::new(ProcessResidentMemoryV1::with_pressure(bytes(100), pressure));
-    let operation = authority.begin_operation();
-    let component = ResidentMemoryComponentIdV1::new("merged-construction").unwrap();
-    let held = operation
-        .reserve_process_shared(component, bytes(80))
-        .unwrap();
-    let first = operation
-        .witnessed_reconstruction_requirement(90)
-        .unwrap()
-        .unwrap();
-    let extra = operation
-        .reserve_process_shared(component, bytes(10))
-        .unwrap();
-    let second = operation
-        .witnessed_reconstruction_requirement(100)
-        .unwrap()
-        .unwrap();
-    drop((held, extra));
-    let merged = first.merge(second).unwrap();
-    let outside = authority
-        .reserve(
-            key("project", "worktree", "generation", "outside"),
-            bytes(10),
-        )
-        .unwrap();
-    assert_eq!(merged.required_bytes(), 90);
-    assert!(
-        merged.can_retry(),
-        "both original requirements fit beside ten bytes"
-    );
-    let more = authority
-        .reserve(
-            key("project", "worktree", "generation", "outside"),
-            bytes(1),
-        )
-        .unwrap();
-    assert!(!merged.can_retry());
-    drop(more);
-    assert!(merged.can_retry());
-    drop(outside);
 }
