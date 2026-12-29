@@ -349,12 +349,10 @@ impl Builder<'_> {
     fn derive_calls(&mut self, ledger: &Ledger) -> Result<Cost, Error> {
         let edges = &staged(self.relations.as_ref())?.edges;
         let memory = &mut self.memory;
-        let mut rows = unresolved_calls_for_edges_charged(ledger.files(), edges, &mut |bytes| {
+        let gaps = std::mem::take(&mut staged(self.resolved.as_mut())?.gaps);
+        let rows = unresolved_calls_for_edges_charged(ledger.files(), edges, gaps, &mut |bytes| {
             memory.resize(ledger.retained.saturating_add(bytes))
         })?;
-        rows.extend(std::mem::take(&mut staged(self.resolved.as_mut())?.gaps));
-        rows.sort();
-        rows.dedup();
         let cost = Cost::table(&rows, resident_bytes::unresolved_heap_bytes);
         self.call_rows = rows;
         Ok(cost)

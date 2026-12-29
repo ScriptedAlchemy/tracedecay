@@ -1,0 +1,197 @@
+namespace engine
+
+// Rust interns exact call-site keys and member spellings, then lends dense
+// ordinals for one file. Blood owns the evidence reduction and gap decision.
+extern service CallSiteSink {
+    @indirect priv fn emit(callback: u64, context: u64, ordinal: u64) -> u32;
+}
+
+@repr(C) @derive(Copy)
+pub struct CallReferenceRow {
+    site: u64
+    member: u64
+    evidence_len: u64
+    member_len: u64
+    import_len: u64
+    flags: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct CallEdgeRow {
+    site: u64
+    flags: u64
+}
+
+priv const CALL_REFERENCE_CALL: u64 = 1
+priv const CALL_REFERENCE_CANDIDATE: u64 = 2
+priv const CALL_REFERENCE_RECEIVER: u64 = 4
+priv const CALL_REFERENCE_UNMODELED_IMPORT: u64 = 8
+priv const CALL_REFERENCE_EXCLUDED: u64 = 16
+priv const CALL_REFERENCE_FLAGS: u64 = 31
+
+priv const CALL_EDGE_CALL: u64 = 1
+priv const CALL_EDGE_NAME_RESOLVED: u64 = 2
+priv const CALL_EDGE_FLAGS: u64 = 3
+
+priv const CALL_SITE_HAS_CANDIDATE: u64 = 1
+priv const CALL_SITE_BOUND: u64 = 2
+priv const CALL_SITE_NAME_RESOLVED: u64 = 4
+
+@derive(Copy)
+priv struct CallSiteEvidence {
+    member: u64
+    flags: u64
+}
+
+priv fn valid_call_batch(references: [CallReferenceRow], edges: [CallEdgeRow],
+                         site_count: u64, member_count: u64) -> bool {
+    if site_count > references.len() || member_count > references.len() { return false }
+    for row in references {
+        if row.flags & CALL_REFERENCE_FLAGS != row.flags { return false }
+        let call = row.flags & CALL_REFERENCE_CALL != 0
+        let candidate = row.flags & CALL_REFERENCE_CANDIDATE != 0
+        let receiver = row.flags & CALL_REFERENCE_RECEIVER != 0
+        if call {
+            if candidate == receiver || row.site >= site_count || row.evidence_len == 0 ||
+               row.member != std.u64.MAX && row.member >= member_count {
+                return false
+            }
+        } else if row.flags != 0 || row.site != std.u64.MAX || row.member != std.u64.MAX {
+            return false
+        }
+    }
+    for edge in edges {
+        if edge.flags & CALL_EDGE_FLAGS != edge.flags { return false }
+        if edge.site != std.u64.MAX && edge.site >= site_count { return false }
+    }
+    true
+}
+
+// A dotted call is only proved by a NameResolved edge and one unique
+// non-dotted candidate at that exact site. A later candidate clears the
+// member, even when it spells the same member. A bound call at the exact
+// import token satisfies an unmodeled import; module-owned languages and
+// TypeScript are excluded here because their import resolvers already supply
+// their gaps.
+priv fn call_limitations(references: [CallReferenceRow], edges: [CallEdgeRow],
+                         site_count: u64, member_count: u64,
+                         emit: (u64) -> u32) -> u32 {
+    if !valid_call_batch(references, edges, site_count, member_count) { return 0 }
+    let sites = Vec.filled(site_count, CallSiteEvidence { member: std.u64.MAX, flags: 0 })
+
+    for row in references {
+        if row.flags & CALL_REFERENCE_CALL == 0 ||
+           row.flags & CALL_REFERENCE_CANDIDATE == 0 {
+            continue
+        }
+        let site = sites[row.site]
+        site.member = if site.flags & CALL_SITE_HAS_CANDIDATE == 0 {
+            row.member
+        } else {
+            std.u64.MAX
+        }
+        site.flags = site.flags | CALL_SITE_HAS_CANDIDATE
+        sites[row.site] = site
+    }
+
+    for edge in edges {
+        if edge.flags & CALL_EDGE_CALL == 0 || edge.site == std.u64.MAX { continue }
+        let site = sites[edge.site]
+        site.flags = site.flags | CALL_SITE_BOUND
+        if edge.flags & CALL_EDGE_NAME_RESOLVED != 0 {
+            site.flags = site.flags | CALL_SITE_NAME_RESOLVED
+        }
+        sites[edge.site] = site
+    }
+
+    for i in 0..references.len() {
+        let row = references[i]
+        if row.flags & CALL_REFERENCE_CALL == 0 ||
+           row.flags & CALL_REFERENCE_EXCLUDED != 0 {
+            continue
+        }
+        let site = sites[row.site]
+        let receiver_gap = row.flags & CALL_REFERENCE_RECEIVER != 0 &&
+            (row.evidence_len != row.member_len ||
+             site.flags & CALL_SITE_NAME_RESOLVED == 0 ||
+             row.member == std.u64.MAX || site.member == std.u64.MAX ||
+             site.member != row.member)
+        let import_gap = row.flags & CALL_REFERENCE_UNMODELED_IMPORT != 0 &&
+            !(site.flags & CALL_SITE_BOUND != 0 && row.evidence_len == row.import_len)
+        if receiver_gap || import_gap {
+            if emit(i) != 1 { return 0 }
+        }
+    }
+    1
+}
+
+@export("td_call_limitations")
+pub fn export_call_limitations(references: [CallReferenceRow], edges: [CallEdgeRow],
+                               site_count: u64, member_count: u64,
+                               context: u64, emit: u64) -> u32 {
+    if context == 0 || emit == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { CallSiteSink } {
+            call_limitations(references, edges, site_count, member_count,
+                { ordinal => CallSiteSink.emit(emit, context, ordinal) })
+        }
+    }
+}
+
+test "a refused gap delivery stops call limitation decisions" {
+    let references = [CallReferenceRow {
+        site: 0,
+        member: 0,
+        evidence_len: 3,
+        member_len: 3,
+        import_len: 3,
+        flags: CALL_REFERENCE_CALL | CALL_REFERENCE_RECEIVER |
+               CALL_REFERENCE_UNMODELED_IMPORT,
+    }]
+    let edges = [CallEdgeRow { site: 0, flags: CALL_EDGE_CALL }]
+    let calls = 0u64
+    let status = call_limitations(references, edges, 1, 1, { _ordinal =>
+        calls += 1
+        0
+    })
+    assert status == 0 && calls == 1
+}
+
+test "two qualified candidates make a receiver call ambiguous" {
+    let references = [
+        CallReferenceRow {
+            site: 0,
+            member: 0,
+            evidence_len: 3,
+            member_len: 0,
+            import_len: 3,
+            flags: CALL_REFERENCE_CALL | CALL_REFERENCE_CANDIDATE,
+        },
+        CallReferenceRow {
+            site: 0,
+            member: 0,
+            evidence_len: 3,
+            member_len: 0,
+            import_len: 3,
+            flags: CALL_REFERENCE_CALL | CALL_REFERENCE_CANDIDATE,
+        },
+        CallReferenceRow {
+            site: 0,
+            member: 0,
+            evidence_len: 3,
+            member_len: 3,
+            import_len: 3,
+            flags: CALL_REFERENCE_CALL | CALL_REFERENCE_RECEIVER,
+        },
+    ]
+    let edges = [CallEdgeRow {
+        site: 0,
+        flags: CALL_EDGE_CALL | CALL_EDGE_NAME_RESOLVED,
+    }]
+    let emitted = Vec.new<u64>()
+    let status = call_limitations(references, edges, 1, 1, { ordinal =>
+        emitted.push(ordinal)
+        1
+    })
+    assert status == 1 && emitted.len() == 1 && emitted[0] == 2
+}

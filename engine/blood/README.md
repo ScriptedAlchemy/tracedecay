@@ -99,8 +99,9 @@ identity observations, plans extraction windows, allocates and sorts the file
 table, and sequences resolution, sealing and validation. Blood tracks the
 initialized prefix and requests charges for retained and temporary bytes.
 Rust still builds typed extraction records, performs cross-file resolution,
-computes canonical hashes and seals manifests and projections. Planning and
-sorting scratch space is outside the construction charge. The bounded model
+computes canonical hashes and seals manifests and projections. The construction charge covers
+chunk and symbol ordering scratch. File planning and file sorting scratch
+remain outside it. The bounded model
 checks refusal and cleanup with simulated providers. It cannot prove actual
 allocation sizes, provider behavior or Rust destructor safety.
 
@@ -111,7 +112,8 @@ before filling, populated from borrowed per-file records and sorted in place.
 Blood checks the byte count before allocation,
 publishes only a complete table and destroys the initialized prefix on a
 short write. The Rust extraction provider constructs typed values directly
-in the table, orders them and drops their nested fields. Generation clones
+in the table and drops their nested fields. Blood orders the aggregate
+chunk and symbol handles through typed comparisons. Generation clones
 share immutable handles. The final handle returns the table to Blood for
 destruction and release. Extraction fills the file table in bounded windows.
 A producer error stops the fill and returns its cause after prefix cleanup.
@@ -145,6 +147,13 @@ rejects repeated occurrences before checking for duplicate identities.
 Applying the occurrence permutation resets each ordinal to its own
 position. Blood reuses the same buffer for the identity check. Rust
 compares the typed keys and swaps the existing record handles.
+
+[Call-site evidence](call_sites.blood) combines references and bound calls
+at the same caller and byte span. A receiver requires one qualified
+candidate with the same member and a name-resolved edge at the exact
+token. A second candidate makes the site ambiguous even when both
+spellings match. Rust validates the references, assigns per-file ordinals
+and combines the reported gaps with those from the module resolvers.
 
 [Lineage](lineage.blood) distinguishes exact continuity from moves,
 renames and ambiguous matches. Rust indexes the available ancestors,
