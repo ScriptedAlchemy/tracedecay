@@ -1,0 +1,84 @@
+namespace engine
+
+// All sequences of length 0..4 over three distinct one-byte spellings:
+// 1 + 3 + 9 + 27 + 81 = 121 histories. A history is base-3 encoded with a
+// leading 1 sentinel; states below 81 can append another choice.
+@derive(Copy)
+priv struct LexiconHistories {}
+
+impl verify.Model<u64, u64> for LexiconHistories {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(1) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        if state < 81 {
+            for action in 0..3 { out.push(action) }
+        }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state * 3 + action) }
+}
+
+// Replays every insertion against a fresh real lexicon with a forced hash.
+// The expected ids and lookups come from a separate first-seen spelling list.
+priv fn lexicon_history_matches(encoded: u64) -> bool
+needs { std.Unsafe, LexicalMemory } {
+    let actions = [0u64; 4]
+    let count = 0u64
+    let code = encoded
+    while code > 1 {
+        actions[count] = code % 3
+        count += 1
+        code = code / 3
+    }
+    let lex = Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0, index: 0, slots: 0 }
+    let seen = Vec.new<u8>()
+    let ok = true
+    for position in 0..count {
+        let action = actions[count - 1 - position]
+        let letter = 97u8 + action.to_u8()
+        let word = [letter]
+        let expected_id = 0u64
+        let known = false
+        for j in 0..seen.len() {
+            if seen[j] == letter {
+                expected_id = j
+                known = true
+            }
+        }
+        if !known {
+            expected_id = seen.len()
+            seen.push(letter)
+        }
+        let id = intern_exact(mut lex, word, 7, { slots => LexicalMemory.zeroed(slots, 8) }) catch {
+            InternError.Full => std.u32.MAX,
+            InternError.Allocation => std.u32.MAX,
+        }
+        if id == std.u32.MAX || id.to_u64() != expected_id { ok = false }
+        if lex.count != seen.len() { ok = false }
+        for j in 0..seen.len() {
+            let probe = [seen[j]]
+            if lookup_word(lex, probe, 7) != .Some(j.to_u32()) { ok = false }
+        }
+        for choice in 0..3 {
+            let other = 97u8 + choice.to_u8()
+            let present = false
+            for j in 0..seen.len() {
+                if seen[j] == other { present = true }
+            }
+            if !present && lookup_word(lex, [other], 7) is .Some(_) { ok = false }
+        }
+    }
+    LexicalMemory.release(lex.text)
+    LexicalMemory.release(lex.ends)
+    LexicalMemory.release(lex.index)
+    ok
+}
+
+test "forced-hash histories preserve first-seen ids and full lookup" {
+    let space = verify.spec<LexiconHistories, u64, u64>(LexiconHistories {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 121
+    provide { std.Unsafe, LexicalMemory } {
+        for i in 0..space.states_len() {
+            let .Some(history) = space.get_cloned(i) else { assert false; return }
+            assert lexicon_history_matches(history)
+        }
+    }
+}

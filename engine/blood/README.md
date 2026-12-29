@@ -397,6 +397,15 @@ The discovery model checks 2,160 two-file cases against maximal feasible
 prefixes. Resource cleanup across the native boundary lacks an end-to-end
 model.
 
+The claim model checks 19 schedule prefixes for cancellation and completion
+with scripted loads and an indivisible compare-exchange. The invalidation
+model checks 2,916 revision chains using supplied identity and scope facts.
+It assumes correct identity comparisons. Further models check stable rows
+for 256 interleaved adjacency streams, declaration order for 512 input
+combinations, 1,296 packed word streams and 121 collision histories for
+the spelling index. These small inputs exercise insertion and reuse.
+They do not cover arbitrary table growth.
+
 The models do not prove the Rust memory model, C pointer lifetimes,
 unbounded graphs, parser correctness or scheduling fairness. The addon
 conformance tests exercise these interfaces with actual Node workers.

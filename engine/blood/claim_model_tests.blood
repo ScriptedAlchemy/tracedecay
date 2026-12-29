@@ -1,0 +1,154 @@
+namespace engine
+
+// Cancellation and completion each perform a load followed by a conditional
+// compare-exchange. Every legal interleaving preserves each racer's load before
+// its CAS: 4! / (2! * 2!) = 6 complete interleavings, 19 reachable prefix states
+// and 18 transitions. A history is encoded in base 4 with a leading 1 sentinel.
+//
+// Each simulated CAS is atomic with respect to the other racer's CAS: the
+// compare and store happen as one indivisible step in CAS order, so the first
+// successful exchange wins and a later exchange with a stale expected value
+// cannot write. Loads are scripted from the saved value observed at that load's
+// position in the interleaving.
+@derive(Copy)
+priv struct ClaimRaces {}
+
+impl verify.Model<u64, u64> for ClaimRaces {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(1) }
+
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        let seen = [false; 4]
+        let code = state
+        while code > 1 {
+            seen[code % 4] = true
+            code = code / 4
+        }
+        // 0 cancel load, 1 cancel CAS, 2 completion load, 3 completion CAS.
+        if !seen[0] { out.push(0) } else if !seen[1] { out.push(1) }
+        if !seen[2] { out.push(2) } else if !seen[3] { out.push(3) }
+    }
+
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state * 4 + action) }
+
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !correct_claim_prefix(state) {
+            broken.push(verify.FailureId.invariant("claim", .Custom("wrong claim race winner or refusal")))
+        }
+    }
+}
+
+priv fn correct_claim_prefix(encoded: u64) -> bool {
+    let events = [0u64; 4]
+    let count = 0u64
+    let code = encoded
+    while code > 1 {
+        events[count] = code % 4
+        count += 1
+        code = code / 4
+    }
+
+    let cell = CONTROL_RUNNING.to_u64()
+    let cancel_load = CONTROL_RUNNING
+    let claim_load = CONTROL_RUNNING
+    let cancel_result = 0u32
+    let claim_result = 0u32
+    let cancel_cas_calls = 0u64
+    let claim_cas_calls = 0u64
+    let writes = 0u64
+    let terminal_writes = 0u64
+    let stale_refusals = 0u64
+    let cancel_load_pos = 0u64
+    let cancel_cas_pos = 0u64
+    let claim_load_pos = 0u64
+    let claim_cas_pos = 0u64
+
+    for position in 0..count {
+        let event = events[count - 1 - position]
+        let at = position + 1
+        if event == 0 {
+            cancel_load = cell.to_u32()
+            cancel_load_pos = at
+        } else if event == 1 {
+            cancel_cas_pos = at
+            cancel_result = cancel_with(
+                { => cancel_load },
+                { expected, desired =>
+                    cancel_cas_calls += 1
+                    if cell == expected.to_u64() {
+                        if cell != CONTROL_RUNNING.to_u64() { terminal_writes += 1 }
+                        cell = desired.to_u64()
+                        writes += 1
+                        1
+                    } else {
+                        if expected == CONTROL_RUNNING { stale_refusals += 1 }
+                        0
+                    }
+                })
+        } else if event == 2 {
+            claim_load = cell.to_u32()
+            claim_load_pos = at
+        } else {
+            claim_cas_pos = at
+            claim_result = claim_with(
+                { => claim_load },
+                { expected, desired =>
+                    claim_cas_calls += 1
+                    if cell == expected.to_u64() {
+                        if cell != CONTROL_RUNNING.to_u64() { terminal_writes += 1 }
+                        cell = desired.to_u64()
+                        writes += 1
+                        1
+                    } else {
+                        if expected == CONTROL_RUNNING { stale_refusals += 1 }
+                        0
+                    }
+                })
+        }
+    }
+
+    if terminal_writes != 0 { return false }
+    let both_cas = cancel_cas_pos != 0 && claim_cas_pos != 0
+    if both_cas {
+        let cancel_first = cancel_cas_pos < claim_cas_pos
+        let first_result = if cancel_first { cancel_result } else { claim_result }
+        let second_result = if cancel_first { claim_result } else { cancel_result }
+        let first_pos = if cancel_first { cancel_cas_pos } else { claim_cas_pos }
+        let winner = if cancel_first { CONTROL_CANCELLED } else { CONTROL_COMPLETED }
+        let both_loaded_before = cancel_load_pos < first_pos && claim_load_pos < first_pos
+        if first_result != 1 || second_result != 2 { return false }
+        if writes != 1 || cell != winner.to_u64() { return false }
+        let expected_calls = if both_loaded_before { 2u64 } else { 1u64 }
+        if cancel_cas_calls + claim_cas_calls != expected_calls { return false }
+        let expected_stale = if both_loaded_before { 1u64 } else { 0u64 }
+        if stale_refusals != expected_stale { return false }
+    } else if cancel_cas_pos != 0 || claim_cas_pos != 0 {
+        let is_cancel = cancel_cas_pos != 0
+        let result = if is_cancel { cancel_result } else { claim_result }
+        let winner = if is_cancel { CONTROL_CANCELLED } else { CONTROL_COMPLETED }
+        let calls = if is_cancel { cancel_cas_calls } else { claim_cas_calls }
+        let other_calls = if is_cancel { claim_cas_calls } else { cancel_cas_calls }
+        if result != 1 || writes != 1 || cell != winner.to_u64() { return false }
+        if calls != 1 || other_calls != 0 { return false }
+    } else {
+        if writes != 0 || cell != CONTROL_RUNNING.to_u64() { return false }
+        if cancel_cas_calls != 0 || claim_cas_calls != 0 { return false }
+    }
+
+    let checkpoint_continue = checkpoint_with({ => cell.to_u32() }, false)
+    let checkpoint_expired = checkpoint_with({ => cell.to_u32() }, true)
+    let expected_continue: u32 = if cell == CONTROL_CANCELLED.to_u64() { 2 }
+                            else if cell == CONTROL_RUNNING.to_u64() || cell == CONTROL_COMPLETED.to_u64() { 1 }
+                            else { 0 }
+    let expected_expired: u32 = if cell == CONTROL_CANCELLED.to_u64() { 2 }
+                           else if cell == CONTROL_RUNNING.to_u64() || cell == CONTROL_COMPLETED.to_u64() { 3 }
+                           else { 0 }
+    checkpoint_continue == expected_continue && checkpoint_expired == expected_expired
+}
+
+test "cancel and completion claim races preserve load before CAS" {
+    let space = verify.spec<ClaimRaces, u64, u64>(ClaimRaces {}).explore(.{})
+    // There are 1, 2, 4, 6 and 6 legal prefixes at depths zero through four.
+    assert space.is_exhausted()
+    assert space.states_len() == 19
+    assert space.generated_edges() == 18
+}

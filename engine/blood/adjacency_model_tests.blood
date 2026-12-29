@@ -1,0 +1,91 @@
+namespace engine
+
+// Four unsorted keys drawn from 41, 42, 44 and 45 with repetition: 4^4 = 256
+// states cover duplicates, adjacent keys and the gap at 43.
+@derive(Copy)
+priv struct AdjacencyStreams {}
+
+impl verify.Model<u64, u64> for AdjacencyStreams {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        if state == 0 {
+            for next in 1..256 { out.push(next) }
+        }
+    }
+    fn step(_m: Self, _state: u64, next: u64) -> Option<u64> { .Some(next) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !adjacency_model_correct(state) {
+            broken.push(verify.FailureId.invariant("adjacency", .Custom("wrong row directory, stable ids or interruption")))
+        }
+    }
+}
+
+priv fn adjacency_model_keys(state: u64) -> Vec<u64> {
+    let choices = [41u64, 42, 44, 45]
+    let keys = Vec.new<u64>()
+    let rest = state
+    for _ in 0..4 {
+        keys.push(choices[rest % 4])
+        rest = rest / 4
+    }
+    keys
+}
+
+priv fn adjacency_model_correct(state: u64) -> bool {
+    let keys = adjacency_model_keys(state)
+    let checks = 0u64
+    let .Some(rows) = build_rows(4, { mut out =>
+        for i in 0..4 { out[i] = keys[i] }
+        1
+    }, { =>
+        checks += 1
+        1
+    }) else { return false }
+    if checks == 0 { return false }
+    let min_key = keys[0]
+    let max_key = keys[0]
+    for i in 1..4 {
+        min_key = std.num.min(min_key, keys[i])
+        max_key = std.num.max(max_key, keys[i])
+    }
+    let extent = max_key - min_key + 1
+    if rows.base != min_key { return false }
+    if rows.offsets.len() != extent + 1 { return false }
+    if rows.ids.len() != 4 { return false }
+    let expected_start = 0u64
+    for row in 0..extent {
+        if rows.offsets[row] != expected_start { return false }
+        let cursor = expected_start
+        for i in 0..4 {
+            if keys[i] != min_key + row { continue }
+            if cursor >= rows.offsets[row + 1] || rows.ids[cursor] != i { return false }
+            cursor += 1
+        }
+        if cursor != rows.offsets[row + 1] { return false }
+        expected_start = cursor
+    }
+    if rows.offsets[extent] != 4 || expected_start != 4 { return false }
+    for cut in 1..=checks {
+        let successful = 0u64
+        let interrupted = build_rows(4, { mut out =>
+            for i in 0..4 { out[i] = keys[i] }
+            1
+        }, { =>
+            if successful + 1 == cut {
+                successful += 1
+                return 0
+            }
+            successful += 1
+            1
+        })
+        let .None = interrupted else { return false }
+        if successful != cut { return false }
+    }
+    true
+}
+
+test "all unsorted adjacency streams preserve extents, stable ids and interruption" {
+    let space = verify.spec<AdjacencyStreams, u64, u64>(AdjacencyStreams {}).explore(.{})
+    assert space.is_exhausted()
+    assert space.states_len() == 256
+}

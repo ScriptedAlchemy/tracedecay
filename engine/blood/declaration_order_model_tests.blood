@@ -1,0 +1,56 @@
+namespace engine
+
+// Three rows in permuted id order. Nine bits independently give each row's
+// rank, start and offset a zero/one value, covering all 512 orderings.
+@derive(Copy)
+priv struct DeclarationOrders {}
+
+impl verify.Model<u64, u64> for DeclarationOrders {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        for bit in 0..9 {
+            if state & (1u64 << bit) == 0 { out.push(bit) }
+        }
+    }
+    fn step(_m: Self, state: u64, bit: u64) -> Option<u64> {
+        let mask = 1u64 << bit
+        if state & mask != 0 { return .None }
+        .Some(state | mask)
+    }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !correct_declarations(state) {
+            broken.push(verify.FailureId.invariant("declaration-order", .Custom("order or rows changed")))
+        }
+    }
+}
+
+priv fn correct_declarations(state: u64) -> bool {
+    let rows = Vec.new<Positioned>()
+    for id in [2u64, 0, 1] {
+        let fields = (state >> (id * 3)) & 7
+        let rank = (fields >> 2).to_u32()
+        let start = ((fields >> 1) & 1).to_u32()
+        let row = Declaration { id: id.to_u32(), file: 7, start, span: 5 }
+        rows.push(Positioned { row, rank, offset: fields & 1 })
+    }
+    order_declarations(mut rows)
+    let previous = 0u64
+    for i in 0..3 {
+        let entry = rows[i]
+        let id = entry.row.id.to_u64()
+        if id > 2 || entry.row.file != 7 || entry.row.span != 5 { return false }
+        let fields = (state >> (id * 3)) & 7
+        if entry.rank.to_u64() != fields >> 2 || entry.row.start.to_u64() != (fields >> 1) & 1 ||
+            entry.offset != fields & 1 { return false }
+        let key = fields * 3 + id
+        if i > 0 && key <= previous { return false }
+        previous = key
+    }
+    true
+}
+
+test "all declaration orderings preserve packed keys and original rows" {
+    let space = verify.spec<DeclarationOrders, u64, u64>(DeclarationOrders {}).explore(.{})
+    assert space.is_exhausted()
+    assert space.states_len() == 512
+}

@@ -1,0 +1,79 @@
+namespace engine
+
+// Two files across three revisions. Each of the six file/revision slots is
+// missing, content A, or content B; two scope compatibility bits cover the
+// two consecutive revision transitions. 3^6 * 2^2 = 2916 states.
+@derive(Copy)
+priv struct RevisionChains {}
+
+impl verify.Model<u64, u64> for RevisionChains {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        if state == 0 {
+            for next in 1..2916 { out.push(next) }
+        }
+    }
+    fn step(_m: Self, _state: u64, next: u64) -> Option<u64> { .Some(next) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !invalidation_correct(state) {
+            broken.push(verify.FailureId.invariant("invalidation", .Custom("wrong extraction flags or status")))
+        }
+    }
+}
+
+priv fn invalidation_correct(state: u64) -> bool {
+    let values = [0u64; 6]
+    let rest = state / 4
+    for i in 0..6 {
+        values[i] = rest % 3
+        rest = rest / 3
+    }
+    let compat = state % 4
+    let prior = [0u64; 2]
+    for file in 0..2 { prior[file] = values[file * 3] }
+    for transition in 0..2 {
+        let scope = ((compat >> transition) & 1) != 0
+        let flags = [0u8; 2]
+        for file in 0..2 {
+            let previous = values[file * 3 + transition]
+            let current = values[file * 3 + transition + 1]
+            let readable = current != 0
+            let identical = readable && previous != 0 && previous == current
+            let value: u8 = 0
+            if readable { value |= 1 }
+            if identical { value |= 2 }
+            flags[file] = value
+        }
+        let expected = [0u8; 2]
+        let any_readable = false
+        for file in 0..2 {
+            let current = values[file * 3 + transition + 1]
+            if current == 0 { continue }
+            any_readable = true
+            let retained = prior[file] == current
+            expected[file] = if scope && retained { 0 } else { 1 }
+        }
+        let expected_status: u32 = if !any_readable { 1 } else if scope { 2 } else { 3 }
+        let status = plan(scope, mut flags)
+        if status != expected_status { return false }
+        for file in 0..2 {
+            if flags[file] != expected[file] { return false }
+        }
+        for file in 0..2 { prior[file] = values[file * 3 + transition + 1] }
+    }
+    true
+}
+
+test "all two-file revision chains and scope compatibilities match extraction oracle" {
+    let space = verify.spec<RevisionChains, u64, u64>(RevisionChains {}).explore(.{})
+    assert space.is_exhausted()
+    assert space.states_len() == 2916
+}
+
+test "deletion then reappearance of a file requires extraction" {
+    let flags: Vec<u8> = [1, 0]
+    let status = plan(true, mut flags)
+    assert status == 2 && flags[0] == 1 && flags[1] == 0
+    // File 0 is A, missing, A; file 1 stays missing; both scopes compatible.
+    assert invalidation_correct(43)
+}
