@@ -118,11 +118,14 @@ export async function runCli(program: Effect.Effect<unknown, unknown>, streams: 
   const onTerminate = handler('SIGTERM');
   signals.on('SIGINT', onInterrupt);
   signals.on('SIGTERM', onTerminate);
+  let result: Outcome;
   try {
     const exit = await Promise.race([Effect.runPromiseExit(program, { signal: controller.signal }), abandoned]);
-    return await report(exit ? outcome(exit, received) : cancelled(received!), streams);
+    result = exit ? outcome(exit, received) : cancelled(received!);
   } finally {
+    // A signal must still terminate the process if the output consumer stalls.
     signals.off('SIGINT', onInterrupt);
     signals.off('SIGTERM', onTerminate);
   }
+  return report(result, streams);
 }
