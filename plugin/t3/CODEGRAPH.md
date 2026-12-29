@@ -215,7 +215,10 @@ lost with it. A question that runs out of time therefore waits for that read to 
 A T3 host that sends `checkoutSearch: 1` with a question can search the tracked files as Git
 stored them. A question about whole names then sends T3 the names instead of asking for the
 text of every file. `canHold` in `src/core/wordIndex.mjs` finds the files for a bare name this
-way, and `findWords` those that can use a declaration. A search takes up to 32 terms.
+way, and `findWords` those that can use a declaration. A search takes up to 32 terms, and about as long for one
+as for all of them. Each barrel on the way to a use is one more name to look for, so a chain of them took one search
+each. The first search therefore also asks for `export *`. The reader then reads up to 64 files of the declaration's own
+package that hold one of these, follows the barrels among them, and asks for all of their names at once.
 
 - T3 names files that can hold a name. The reader still reads each one through
   `checkoutBytes`, and the engine resolves every use in it.
@@ -229,7 +232,7 @@ way, and `findWords` those that can use a declaration. A search takes up to 32 t
 
 One search of 40,000 files takes seconds, so the reader keeps for 15 minutes what T3 said. It
 notes the size, times and inode of every tracked file before the first search. A file where
-they differ later is read instead of trusted. After more than 256 such changes, T3 searches
+they differ later is read instead of trusted. A deleted file that is still deleted did not change. After more than 256 such changes, T3 searches
 again. `tla/heldSearch.tla.ts` checks this rule.
 
 Free text can be any part of a name, which T3 cannot search for. The first such search reads

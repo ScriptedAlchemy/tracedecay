@@ -107,8 +107,8 @@ test('the index covers what T3 did not search, and everything when T3 cannot sea
   }
 
   const many = await ask(words => words.find([...Array.from({ length: 40 }, (_, i) => 'name' + i), 'whole module plugins']));
-  assert.deepEqual(many.searches.map(terms => terms.length), [1, 32, 14]);
-  assert.ok(many.searches.flat().some(term => term.join('|') === '* as|from|plugins"'));
+  assert.deepEqual(many.searches.map(terms => terms.length), [1, 32, 9]);
+  assert.ok(many.searches.flat().some(term => term.join('|') === '* as|from|plugins'));
   const long = await ask(words => words.find(['x'.repeat(257)]));
   assert.deepEqual([long.result._tag, long.searches.length, long.sent.length], ['Success', 1, 5], 'T3 takes no term this long');
 });

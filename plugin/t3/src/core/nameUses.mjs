@@ -89,7 +89,9 @@ function* enclosingModules(path, source, listed) {
   }
 }
 
-const scriptUses = Effect.fn('TraceDecay.scriptUses')(function* (wanted, { holding, search, stars, read, prepare, packageOf, keep }) {
+// T3 sends these in two reads, which take far less time than one search.
+const mostBeside = 64;
+const scriptUses = Effect.fn('TraceDecay.scriptUses')(function* (wanted, { listed, holding, search, stars, read, prepare, packageOf, keep }) {
   const outside = [];
   yield* prepare(wanted.map(row => row.path));
   for (const row of wanted) if (leavesFile(row, (yield* read(row.path)) ?? '')) outside.push(row);
@@ -97,49 +99,60 @@ const scriptUses = Effect.fn('TraceDecay.scriptUses')(function* (wanted, { holdi
   const named = new Set(outside.map(row => row.name)), homes = new Set(outside.map(row => row.path));
   const mentions = yield* search([...named]), whole = new Set(), near = new Set();
   const listsOne = new RegExp(`(?<![\\w$])(?:${[...named].map(RegExp.escape).join('|')})(?![\\w$])`);
-  const to = destinations(packageOf), imports = new Map(), barrels = new Set(), asked = new Set();
+  const to = destinations(packageOf), imports = new Map(), barrels = new Set(), asked = new Set(), others = new Set();
   // An export under another name is used by that name. A default export can be
   // used by any, so look for the name of its file.
-  const renames = Effect.fnUntraced(function* (path, source) {
-    const file = posix.basename(path).replace(scriptFamily, ''), others = [];
+  const renames = (path, source) => {
+    const file = posix.basename(path).replace(scriptFamily, '');
     for (const [, list] of source.matchAll(/\bexport\s*(?:type\s*)?\{([^}]*)\}/g))
-      for (const [, name, other] of list.matchAll(/([\w$]+)\s+as\s+([\w$]+)/g)) if (named.has(name)) others.push(other === 'default' ? file : other);
+      for (const [, name, other] of list.matchAll(/([\w$]+)\s+as\s+([\w$]+)/g)) if (named.has(name)) others.add(other === 'default' ? file : other);
     const [, main] = /\bexport\s+default\s+(?:async\s+)?(?:function\*?\s+|class\s+)?([\w$]+)/.exec(source) ?? [];
-    if (homes.has(path) && named.has(main)) others.push(file);
-    if (others.length) for (const path of yield* search(others)) mentions.add(path);
-  });
+    if (homes.has(path) && named.has(main)) others.add(file);
+  };
   for (const path of homes) {
     to.add(path);
-    yield* renames(path, (yield* read(path)) ?? '');
+    renames(path, (yield* read(path)) ?? '');
   }
-  for (let size = -1; size !== mentions.size + asked.size + barrels.size;) {
-    size = mentions.size + asked.size + barrels.size;
-    // Many files can hold a common name. Read those that also hold the name of a module that leads here.
-    const tails = to.tails().filter(tail => !asked.has(tail.join()));
-    for (const tail of tails) asked.add(tail.join());
-    const words = tails.map(([, word]) => word).filter(Boolean), modules = tails.map(([name]) => wholeModule + name);
-    const held = yield* holding([...words, ...modules]);
-    for (const word of words) for (const path of held.get(word)) near.add(path);
-    // `import * as rows from` with `export { rows }`, or `export const all = { rows }`, forwards a module without
-    // naming what is in it. The index marks such a file by the names of its modules.
-    for (const name of modules) for (const path of held.get(name)) whole.add(path);
-    const candidates = [...new Set([...mentions, ...stars, ...whole])]
-      .filter(path => !imports.has(path) && !homes.has(path) && keep(path) && (near.has(path) || to.beside(path)));
+  const follow = Effect.fnUntraced(function* (paths) {
+    const candidates = [...new Set(paths)].filter(path => !imports.has(path) && !homes.has(path) && keep(path));
     yield* prepare(candidates);
     for (const path of candidates) {
       const source = (yield* read(path)) ?? '', rows = specifiers(path, source);
       // `import { name } from` and a later `export { name }` forward it too.
       if (listExports(source).some(list => listsOne.test(list))) for (const row of rows) row.forwards = true;
-      if (whole.has(path)) for (const [, name, , text] of source.matchAll(namespace))
+      // `import * as rows from` with `export { rows }`, or `export const all = { rows }`, forwards a module without
+      // naming what is in it.
+      for (const [, name, , text] of source.matchAll(namespace))
         if (new RegExp(`\\bexport\\b[^;]{0,200}?(?<![\\w$.])${RegExp.escape(name)}(?![\\w$]|\\s*\\.)`).test(source)) rows.push({ forwards: true, ...target(path, text) });
       imports.set(path, rows);
-      yield* renames(path, source);
+      renames(path, source);
     }
-    for (const [path, rows] of imports) {
-      if (barrels.has(path) || !rows.some(row => row.forwards && to.leads(row))) continue;
-      barrels.add(path);
-      to.add(path);
+    for (let known = -1; known !== barrels.size;) {
+      known = barrels.size;
+      for (const [path, rows] of imports) {
+        if (barrels.has(path) || !rows.some(row => row.forwards && to.leads(row))) continue;
+        barrels.add(path);
+        to.add(path);
+      }
     }
+  });
+  // Every barrel gives a new name to look for. Most stand in the declaration's own package, where reading them shows a
+  // whole chain at once. Looking for the names of one after another would take a search each.
+  const packages = new Set([...homes].map(path => nearest(path, 'package.json', listed)));
+  yield* follow([...stars, ...mentions].filter(path => keep(path) && packages.has(nearest(path, 'package.json', listed))).slice(0, mostBeside));
+  const progress = () => mentions.size + asked.size + barrels.size + others.size;
+  for (let size = -1; size !== progress();) {
+    size = progress();
+    // Many files can hold a common name. Read those that also hold the name of a module that leads here.
+    const tails = to.tails().filter(tail => !asked.has(tail.join()));
+    for (const tail of tails) asked.add(tail.join());
+    const words = tails.map(([, word]) => word).filter(Boolean), modules = tails.map(([name]) => wholeModule + name);
+    const held = yield* holding([...others, ...words, ...modules]);
+    for (const name of others) for (const path of held.get(name)) mentions.add(path);
+    for (const word of words) for (const path of held.get(word)) near.add(path);
+    // The index marks a file that can forward a whole module by the names of its modules.
+    for (const name of modules) for (const path of held.get(name)) whole.add(path);
+    yield* follow([...mentions, ...stars, ...whole].filter(path => near.has(path) || to.beside(path)));
   }
   const files = [], direct = [];
   for (const [path, rows] of imports) {
@@ -245,9 +258,11 @@ export const usesOf = Effect.fn('TraceDecay.usesOf')(function* (wanted, { listed
   const names = yield* packageNames(wanted, { listed, read, prepare });
   const packageOf = path => names.get(nearest(path, 'package.json', listed)), modules = destinations(packageOf);
   for (const { path } of wanted) if (familyOf(path).name === 'script') modules.add(path);
-  // Later lookups of these ask T3 nothing. Each of its searches takes seconds on a large checkout.
-  const [stars] = yield* words.find([starExport, ...wanted.map(row => row.name),
-    ...modules.tails().flatMap(([name, word]) => [word, wholeModule + name]).filter(Boolean)]);
+  // Later lookups of these ask T3 nothing. Each of its searches takes seconds on a large checkout. When the first names
+  // take none, the barrels beside the declaration add theirs to the next one.
+  const first = [starExport, ...wanted.map(row => row.name)];
+  const [stars] = yield* words.find(words.known(first) ? first :
+    [...first, ...modules.tails().flatMap(([name, word]) => [word, wholeModule + name]).filter(Boolean)]);
   wanted = [...wanted, ...yield* renamed(wanted, { words, read, prepare, keep })];
   const files = new Set(), direct = new Set(), support = new Set();
   for (const [name, rows] of Map.groupBy(wanted, row => familyOf(row.path).name)) {
