@@ -74,10 +74,13 @@ export const offeredModel = (host, projectId) => Effect.map(readSettings(host, p
 let switches = 0;
 export const setSummaries = (host, projectId, input) => Effect.gen(function* () {
   const [{ pluginId, releaseId, hostApiVersion, generation }] = (yield* host.Runtime.FeatureRuntime).catalog;
+  const report = yield* readSettings(host, projectId);
+  const expectedSavedBy = report.state === 'ready' ? report.settings?.savedBy ?? null : null;
   const commandId = `switch-${process.pid}-${++switches}`;
   return yield* (yield* host.Domain.DomainCommit).execute({ pluginId, releaseId, hostApiVersion, generation, commandId, requestId: commandId,
     scope: { type: 'project', environmentId: host.environmentId, projectId }, domainId: projectSummaryDomain.localId,
-    commandName: 'set-project-summaries', commandVersion: '1', input: { ...input, ...(input.enabled && { hourlyLimit: 20 }) } }, host.principal);
+    commandName: setProjectSummaries.localId, commandVersion: setProjectSummaries.version,
+    input: { expectedSavedBy, ...input, ...(input.enabled && { hourlyLimit: 20 }) } }, host.principal);
 });
 
 /**
@@ -85,9 +88,9 @@ export const setSummaries = (host, projectId, input) => Effect.gen(function* () 
  * scripted, and this fixture counts what the plugin reads from threads. `modelLists: false` omits the project model read. While `offersModels` is false the screen reads an empty list.
  * @param {import('@rstest/core').TestContext} t
  * @param {string} projectId
- * @param {{ root?: string, answer?: ScriptAnswer, modelLists?: boolean, offersModels?: () => boolean, otherModels?: string[], account?: () => string, beforeScreenModelRead?: Effect.Effect<void>, onSettingsDecision?: () => void, settingsLogicalTime?: () => string | undefined }} [options]
+ * @param {{ root?: string, answer?: ScriptAnswer, modelLists?: boolean, offersModels?: () => boolean, otherModels?: string[], account?: () => string, beforeScreenModelRead?: Effect.Effect<void>, beforeCommandCommit?: (id: string) => Effect.Effect<void>, onSettingsDecision?: () => void, settingsLogicalTime?: () => string | undefined }} [options]
  */
-export async function projectSummaryHost(t, projectId, { root, answer = scripted(), modelLists = true, offersModels = () => true, otherModels, account, beforeScreenModelRead = Effect.void, onSettingsDecision, settingsLogicalTime } = {}) {
+export async function projectSummaryHost(t, projectId, { root, answer = scripted(), modelLists = true, offersModels = () => true, otherModels, account, beforeScreenModelRead = Effect.void, beforeCommandCommit, onSettingsDecision, settingsLogicalTime } = {}) {
   const manifest = traceDecayRelease('http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json');
   const host = await fixtureHost(t, projectId, manifest, root);
   const { featurePlugin } = await import('../src/server.ts');
@@ -157,7 +160,11 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
     }))),
   };
   const stores = await providerLayer(host.infrastructure, model, request => { requests.push(request); return script.answer(request); }, otherModels, root && join(root, 'provider-home'), account);
-  const services = host.Domain.layer.pipe(Layer.provideMerge(host.Runtime.layerFromSelection(
+  const domain = beforeCommandCommit ? Layer.fresh(host.Domain.layer).pipe(Layer.provide(Layer.effect(host.Sink.EventSinkV2,
+    Effect.map(host.Sink.EventSinkV2, sink => ({
+      ...sink, commitFeatureCommand: plan => Effect.andThen(beforeCommandCommit(plan.write.commandId), sink.commitFeatureCommand(plan)),
+    }))))) : host.Domain.layer;
+  const services = domain.pipe(Layer.provideMerge(host.Runtime.layerFromSelection(
     { format: 1, plugins: [{ enabled: true, release }] }, async () => ({ featurePlugin: plugin }))), Layer.provideMerge(stores));
   const drain = await drainGeneration(Layer.empty, 1);
   const project = { type: 'project', environmentId: host.environmentId, projectId };
@@ -180,9 +187,11 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
   /** @param {{ version?: string, confirmed?: boolean, principal?: typeof host.principal, commandId?: string }} [options] */
   const command = (scope, commandName, input, options = {}) => Effect.gen(function* () {
     const runtime = yield* host.Runtime.FeatureRuntime;
+    const commandVersion = options.version ?? projectSummaryDomain.commands.find(entry => entry.localId === commandName)?.version;
+    assert.ok(commandVersion);
     const commandId = options.commandId ?? `command-${process.pid}-${++ids}`;
     return yield* (yield* host.Domain.DomainCommit).execute({ ...identity, generation: runtime.catalog[0].generation, scope, commandId,
-      requestId: commandId, domainId: projectSummaryDomain.localId, commandName, commandVersion: options.version ?? '1', input,
+      requestId: commandId, domainId: projectSummaryDomain.localId, commandName, commandVersion, input,
       ...(options.confirmed !== undefined && { confirmed: options.confirmed }) }, options.principal ?? host.principal);
   });
   const write = events => Effect.flatMap(host.Sink.EventSinkV2, sink => sink.write({ events }));
@@ -235,10 +244,14 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
     }),
     choice: offeredModel(host, projectId),
     on: (options = {}) => Effect.gen(function* () {
-      const modelSelection = yield* offeredModel(host, projectId);
-      return yield* command(project, 'set-project-summaries', { enabled: true, modelSelection, hourlyLimit: 20, ...options });
+      const report = yield* readSettings(host, projectId);
+      assert.ok(report.state === 'ready');
+      const modelSelection = report.models?.[0];
+      assert.ok(modelSelection);
+      const expectedSavedBy = report.settings?.savedBy ?? null;
+      return yield* command(project, 'set-project-summaries', { expectedSavedBy, enabled: true, modelSelection, hourlyLimit: 20, ...options });
     }),
-    off: Effect.suspend(() => command(project, 'set-project-summaries', { enabled: false })),
+    off: setSummaries(host, projectId, { enabled: false }),
     settings: readSettings(host, projectId),
     /** @param {string} threadId @param {typeof searchProjectSummaries.input.Type} [input] */
     search: (threadId, input = {}) => invoke(searchProjectSummaries, thread(threadId), input),

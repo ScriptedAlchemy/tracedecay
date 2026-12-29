@@ -57,9 +57,9 @@ test('a stored review consent without a revision still decodes, and an HTTP choi
 test('a provider revision without its route cannot authorize a same-ID HTTP generator, and summaries need a listed provider', () => {
   const binding = { path: 'src/lib.rs', worktree: 'a'.repeat(64), digest: 'b'.repeat(64), decisionRevision: 2, feedbackRevision: 1 };
   const modelSelection = { ...target, revision: 'provider-only' };
-  assert.throws(() => Schema.decodeUnknownSync(setProjectSummaries.input)({ enabled: true, hourlyLimit: 20, modelSelection: target }));
+  assert.throws(() => Schema.decodeUnknownSync(setProjectSummaries.input)({ expectedSavedBy: null, enabled: true, hourlyLimit: 20, modelSelection: target }));
   assert.throws(() => Schema.decodeUnknownSync(setProjectSummaries.input)({
-    enabled: true, hourlyLimit: 20, modelSelection: { ...modelSelection, model: ' chosen-model ' },
+    expectedSavedBy: null, enabled: true, hourlyLimit: 20, modelSelection: { ...modelSelection, model: ' chosen-model ' },
   }));
   assert.throws(() => Schema.decodeUnknownSync(requestReview.input)({ ...binding, modelSelection }));
 });

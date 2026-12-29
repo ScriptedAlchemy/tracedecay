@@ -72,7 +72,9 @@ function controls({ models, settings }: Report, projectId: string, parameters: P
     return [
       text(`Use ${modelName(chosen)} with a limit of ${hourlyLimit} requests per hour.`),
       command(!settings?.enabled ? 'Enable summaries' : settings.stopped ? 'Retry summaries' : 'Save changes',
-        saveConversationSummaries.localId, { projectId, change: JSON.stringify({ enabled: true, modelSelection: chosen, hourlyLimit }) }),
+        saveConversationSummaries.localId, { projectId, change: JSON.stringify({
+          expectedSavedBy: settings?.savedBy ?? null, enabled: true, modelSelection: chosen, hourlyLimit,
+        }) }),
       { kind: 'submit', label: 'Edit selection', parameters: { review: false, model: modelKey(chosen), hourlyLimit: limit } },
     ];
   }
@@ -106,7 +108,7 @@ export const projectSummaryScreen = implementFeatureOperation(readConversationSu
     const { projectId } = scope;
     const items = status(report);
     if (report.settings?.enabled) items.push(command('Pause summaries', saveConversationSummaries.localId, {
-      projectId, change: JSON.stringify({ enabled: false }),
+      projectId, change: JSON.stringify({ expectedSavedBy: report.settings.savedBy ?? null, enabled: false }),
     }));
     const ids = report.orphans.slice(0, maxSummaryCleanup);
     return { sections: [
