@@ -527,6 +527,33 @@ test('syntax rows preserve UTF-8 spans, field labels, and malformed recovery', a
   ]);
 });
 
+test('syntax rows keep subtrees and new field names across page boundaries', async t => {
+  const engine = new CodeEngine('fixture.syntax-pages', 'fixture.worktree');
+  t.after(() => engine.close());
+  const prefix = 'pass\n'.repeat(127);
+  const examples = [
+    ['below.py', prefix, 255, [6, 0, 630, 634, 255]],
+    ['at.py', prefix + '# end\n', 256, [9, 0, 635, 640, 256]],
+    ['above.py', prefix + 'pass\n', 257, [5, 0, 635, 639, 257, 6, 0, 635, 639, 257]],
+    ['late.py', prefix + 'pass\nx = 42\n', 261, [13, 7, 640, 641, 260, 17, 9, 644, 646, 261]],
+  ];
+  await engine.index(examples.map(([path, source]) => ({ path, source })));
+  for (const [path, source, count, tail] of examples) {
+    const { state, names, nodes } = await engine.syntax(path);
+    assert.equal(state, 'rows', path);
+    assert.equal(nodes.length, count * 5, path);
+    assert.deepEqual([...nodes.slice(0, 5)], [3, 0, 0, source.length, count], path);
+    assert.deepEqual([...nodes.slice(-tail.length)], tail, path);
+    assert.deepEqual(names.slice(0, 4), ['', 'module', 'pass_statement', 'pass']);
+    if (path === 'at.py') assert.equal(names[4], 'comment');
+    if (path === 'late.py') {
+      assert.deepEqual(names.slice(4), [
+        'expression_statement', 'assignment', 'identifier', 'left', 'integer', 'right',
+      ]);
+    }
+  }
+});
+
 test('files past the transfer budget leave their siblings whole and are named', async t => {
   const engine = new CodeEngine('fixture.transfer', 'checkout');
   t.after(() => engine.close());
