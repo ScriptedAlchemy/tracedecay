@@ -353,6 +353,34 @@ fn unsupported_language_oversize_and_deadline_are_distinct() {
 }
 
 #[test]
+fn a_rejected_prepared_edit_leaves_the_previous_document_reusable() {
+    let initial = identity("commit-a", "tree-a", RepositoryDirtyStateV1::Clean);
+    let next = identity("commit-b", "tree-b", RepositoryDirtyStateV1::Dirty);
+    let before = "// λ\r\nfn before() {}\n";
+    let after = "// λ\r\nfn after() {}\n";
+    let (mut document, _) =
+        RetainedParseDocument::open(initial.clone(), "rust", before, ParseLimits::default())
+            .unwrap();
+
+    for invalid in [after.replace("\r\n", "\n "), after.trim_end().to_owned()] {
+        let result = document.reparse_prepared_with_control(next.clone(), after, invalid, None);
+        assert_eq!(result.unwrap_err(), ParseError::PreparedSourceShapeMismatch);
+        assert_eq!(document.identity(), &initial);
+        assert_eq!(document.source(), before);
+    }
+
+    let prepared = after.replace("λ", "  ");
+    let report = document
+        .reparse_prepared_with_control(next.clone(), after, prepared, None)
+        .unwrap();
+    assert_eq!(report.reuse, ParseReuse::Incremental);
+    assert_eq!(document.identity(), &next);
+    assert_eq!(document.source(), after);
+    let edit = report.source_edit.unwrap();
+    assert_eq!(edit.start_position, ParsePoint { row: 1, column: 3 });
+}
+
+#[test]
 fn retained_tree_never_crosses_repository_worktree_or_path_identity() {
     let source = "fn main() {}\n";
     let (mut document, _) = RetainedParseDocument::open(
