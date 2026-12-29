@@ -68,7 +68,7 @@ mod typescript_receivers;
 mod typescript_resolution;
 pub use helpers::generation_language_revisions_are_current;
 use helpers::*;
-use records::Records;
+pub(crate) use records::Records;
 mod ignored_sources;
 use ignored_sources::IgnoredSourceRosterV1;
 pub use ignored_sources::{
@@ -2138,17 +2138,33 @@ impl CodeIndexProductionOwnerV1 {
             unresolved_calls,
             resident_bytes::unresolved_heap_bytes,
         )?;
-        let chunks = GenerationChunkManifestV1::new(
+        let chunk_count = files
+            .iter()
+            .map(|file| file.artifacts.chunks.chunks.len())
+            .sum();
+        let symbol_count = files.iter().map(|file| file.artifacts.symbols.len()).sum();
+        retained = retained
+            .saturating_add(resident_bytes::record_storage::<
+                Arc<tracedecay_domain::CodeSearchChunkV1>,
+            >(chunk_count))
+            .saturating_add(resident_bytes::record_storage::<
+                Arc<crate::lineage::LineageSymbolRecordV1>,
+            >(symbol_count));
+        memory.resize(retained as u64)?;
+        let chunks = GenerationChunkManifestV1::from_files(
             manifest.generation_id.clone(),
-            files.iter().map(|f| f.artifacts.chunks.clone()).collect(),
+            &files
+                .iter()
+                .map(|f| &f.artifacts.chunks)
+                .collect::<Vec<_>>(),
         )
         .map_err(CodeIndexProductionErrorV1::Increment)?;
-        let symbols = GenerationSymbolIndexV1::new(
+        let symbols = GenerationSymbolIndexV1::from_rows(
             manifest.generation_id.clone(),
+            symbol_count,
             files
                 .iter()
-                .flat_map(|f| f.artifacts.symbols.iter().cloned())
-                .collect(),
+                .flat_map(|f| f.artifacts.symbols.iter().cloned()),
         )
         .map_err(CodeIndexProductionErrorV1::Lineage)?;
         checkpoint(control)?;

@@ -15,15 +15,18 @@ use rayon::prelude::*;
 use thiserror::Error;
 use tracedecay_domain::{
     ChangedCodeChunkSetV1, ChangedCodeChunkV1, CodeGenerationId, CodeSearchChunkId,
-    CodeSearchChunkV1, FileOccurrenceId, ManifestDigest,
+    CodeSearchChunkV1, ContentDigest, FileOccurrenceId, ManifestDigest,
 };
 
 use super::chunks::{ChunkingFailureV1, CodeFileChunksV1};
 use super::generations::placeholder_digest;
+use crate::production::Records;
 
 /// Chunk-manifest construction and comparison failures.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum ChunkIncrementErrorV1 {
+    #[error("chunk table failure: {0}")]
+    Table(String),
     #[error("a document or chunk belongs to a different generation")]
     MixedGeneration,
     #[error("the prior and current chunk manifests name the same generation")]
@@ -49,13 +52,20 @@ pub enum ChunkIncrementErrorV1 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GenerationChunkManifestV1 {
     generation_id: CodeGenerationId,
-    chunks: Vec<Arc<CodeSearchChunkV1>>,
+    chunks: Arc<Records<Arc<CodeSearchChunkV1>>>,
 }
 
 impl GenerationChunkManifestV1 {
     pub fn new(
         generation_id: CodeGenerationId,
         files: Vec<CodeFileChunksV1>,
+    ) -> Result<Self, ChunkIncrementErrorV1> {
+        Self::from_files(generation_id, &files.iter().collect::<Vec<_>>())
+    }
+
+    pub(crate) fn from_files(
+        generation_id: CodeGenerationId,
+        files: &[&CodeFileChunksV1],
     ) -> Result<Self, ChunkIncrementErrorV1> {
         generation_id.validate().map_err(|error| {
             ChunkIncrementErrorV1::NonCanonical(crate::noncanonical::noncanonical_from_domain(
@@ -83,16 +93,23 @@ impl GenerationChunkManifestV1 {
         validated.into_iter().collect::<Result<(), _>>()?;
 
         let capacity = files.iter().map(|file| file.chunks.len()).sum();
-        let mut chunks = Vec::with_capacity(capacity);
         let mut file_occurrences = BTreeSet::new();
         for file in files {
-            let occurrence = file.document.file_occurrence_id;
-            if !file_occurrences.insert(occurrence.clone()) {
-                return Err(ChunkIncrementErrorV1::DuplicateFileOccurrence(occurrence));
+            let occurrence = &file.document.file_occurrence_id;
+            if !file_occurrences.insert(occurrence) {
+                return Err(ChunkIncrementErrorV1::DuplicateFileOccurrence(
+                    occurrence.clone(),
+                ));
             }
-            chunks.extend(file.chunks);
         }
-        crate::parallelism::install(|| chunks.par_sort_by(|left, right| left.id.cmp(&right.id)))?;
+        let chunks = crate::parallelism::install(|| {
+            Records::seal(
+                capacity,
+                files.iter().flat_map(|file| file.chunks.iter().cloned()),
+                |rows| rows.par_sort_unstable_by(|left, right| left.id.cmp(&right.id)),
+            )
+        })?
+        .map_err(|error| ChunkIncrementErrorV1::Table(error.to_string()))?;
         if let Some(pair) = chunks.windows(2).find(|pair| pair[0].id == pair[1].id) {
             return Err(ChunkIncrementErrorV1::DuplicateChunk(pair[0].id.clone()));
         }
@@ -157,6 +174,77 @@ pub(crate) fn plan_shared_increment(
     )
 }
 
+unsafe extern "C" {
+    fn td_merge_chunks(
+        before: usize,
+        after: usize,
+        shared: bool,
+        context: usize,
+        compare: usize,
+        writer: usize,
+    ) -> u64;
+    fn blood_last_trap_code() -> i32;
+}
+
+struct Partition<'a> {
+    prior: &'a [Arc<CodeSearchChunkV1>],
+    current: &'a [Arc<CodeSearchChunkV1>],
+    added_or_changed: Vec<ChangedCodeChunkV1>,
+    deleted: Vec<ChangedCodeChunkV1>,
+    reused_pairs: Vec<(CodeSearchChunkId, ContentDigest)>,
+}
+
+unsafe extern "C" fn compare_keys(context: usize, i: usize, j: usize) -> u32 {
+    // SAFETY: the merge serializes access to its borrowed provider.
+    let rows = unsafe { &*(context as *const Partition<'_>) };
+    let (Some(a), Some(b)) = (rows.prior.get(i), rows.current.get(j)) else {
+        return 0;
+    };
+    // Low bits identify the smaller key (both bits for equal keys).
+    match a.id.cmp(&b.id) {
+        std::cmp::Ordering::Less => 1,
+        std::cmp::Ordering::Greater => 2,
+        std::cmp::Ordering::Equal => 3 | (u32::from(a.content_digest == b.content_digest) << 2),
+    }
+}
+
+unsafe extern "C" fn write_row(context: usize, kind: u32, i: usize, j: usize) -> u32 {
+    // SAFETY: no other callback is active during this write.
+    let rows = unsafe { &mut *(context as *mut Partition<'_>) };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        match kind {
+            1 => {
+                let old = rows.prior.get(i)?;
+                rows.deleted.push(ChangedCodeChunkV1 {
+                    chunk_id: old.id.clone(),
+                    prior_digest: Some(old.content_digest.clone()),
+                    current_digest: None,
+                });
+            }
+            2 | 4 => {
+                let new = rows.current.get(j)?;
+                rows.added_or_changed.push(ChangedCodeChunkV1 {
+                    chunk_id: new.id.clone(),
+                    prior_digest: if kind == 4 {
+                        Some(rows.prior.get(i)?.content_digest.clone())
+                    } else {
+                        None
+                    },
+                    current_digest: Some(new.content_digest.clone()),
+                });
+            }
+            3 => {
+                let new = rows.current.get(j)?;
+                rows.reused_pairs
+                    .push((new.id.clone(), new.content_digest.clone()));
+            }
+            _ => return None,
+        }
+        Some(())
+    }));
+    u32::from(matches!(result, Ok(Some(()))))
+}
+
 fn plan_increment(
     prior: Option<&GenerationChunkManifestV1>,
     current: &GenerationChunkManifestV1,
@@ -166,48 +254,37 @@ fn plan_increment(
         return Err(ChunkIncrementErrorV1::SameGeneration);
     }
 
-    // Manifests already enforce sorted, unique chunk IDs. Merge those rows
-    // directly instead of allocating and ordering a second copy of both keys.
-    let mut previous = prior
-        .into_iter()
-        .flat_map(|manifest| &manifest.chunks)
-        .peekable();
-    let mut added_or_changed = Vec::new();
-    let mut reused_pairs = Vec::new();
-
-    let mut reused = 0_u64;
-    let mut deleted = Vec::new();
-    for chunk in &current.chunks {
-        while let Some(removed) = previous.next_if(|prior| prior.id < chunk.id) {
-            deleted.push(ChangedCodeChunkV1 {
-                chunk_id: removed.id.clone(),
-                prior_digest: Some(removed.content_digest.clone()),
-                current_digest: None,
-            });
-        }
-        let prior_digest = previous
-            .next_if(|prior| prior.id == chunk.id)
-            .map(|prior| &prior.content_digest);
-        if prior_digest == Some(&chunk.content_digest) {
-            reused += 1;
-            if sharing.is_some() {
-                continue;
-            }
-            reused_pairs.push((chunk.id.clone(), chunk.content_digest.clone()));
-        } else {
-            added_or_changed.push(ChangedCodeChunkV1 {
-                chunk_id: chunk.id.clone(),
-                prior_digest: prior_digest.cloned(),
-                current_digest: Some(chunk.content_digest.clone()),
-            });
-        }
+    let mut rows = Partition {
+        prior: prior.map_or(&[], GenerationChunkManifestV1::chunks),
+        current: current.chunks(),
+        added_or_changed: Vec::new(),
+        deleted: Vec::new(),
+        reused_pairs: Vec::new(),
+    };
+    // SAFETY: Blood borrows the two sorted manifests synchronously. The
+    // provider writes only to the domain output and retains no row pointers.
+    let (reused, trap) = unsafe {
+        let count = td_merge_chunks(
+            rows.prior.len(),
+            rows.current.len(),
+            sharing.is_some(),
+            &mut rows as *mut Partition<'_> as usize,
+            compare_keys as *const () as usize,
+            write_row as *const () as usize,
+        );
+        (count, blood_last_trap_code())
+    };
+    if trap != 0 || reused == u64::MAX {
+        return Err(ChunkIncrementErrorV1::Table(format!(
+            "chunk merge refused (trap {trap})"
+        )));
     }
-    deleted.extend(previous.map(|removed| ChangedCodeChunkV1 {
-        chunk_id: removed.id.clone(),
-        prior_digest: Some(removed.content_digest.clone()),
-        current_digest: None,
-    }));
-
+    let Partition {
+        added_or_changed,
+        deleted,
+        reused_pairs,
+        ..
+    } = rows;
     let (reused_count, reused_digest) = match (prior, sharing) {
         (Some(parent), Some((digest, shared_files))) => {
             ChangedCodeChunkSetV1::seal_arc_shared_reused_partition(

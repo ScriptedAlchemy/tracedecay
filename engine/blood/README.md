@@ -78,7 +78,9 @@ without expiry. The competing-task test uses Blood atomics. Node tests
 exercise the actual host callbacks. Neither verifies every thread schedule.
 
 [Sealed records](records.blood) allocates the generation's file handles,
-canonical edges, abstentions, imports, unresolved calls and lineage rows.
+canonical edges, abstentions, imports, unresolved calls, lineage rows and
+the aggregate chunk and symbol handles. The latter two tables are reserved
+before filling, populated from borrowed per-file records and sorted in place.
 Blood checks the byte count before allocation,
 publishes only a complete table and destroys the initialized prefix on a
 short write. The Rust extraction provider constructs typed values directly
@@ -96,6 +98,16 @@ The bounded tests cover every initialized prefix for zero through four rows,
 oversize rejection and allocation refusal. They assume the provider reports
 the initialized count truthfully. They do not verify the record layout,
 Rust destructors or nested string allocations.
+
+[Chunk increments](increment.blood) merges sorted unique manifests in one
+pass. Blood owns the cursors, partition decisions and reuse count. A shared
+parent permits skipping the individual reuse writes. Rust compares opaque
+typed keys and digests, materializes domain rows and seals the canonical
+digest. A refused write discards the partial output. The bounded model checks
+all five membership and digest cases across three ordered keys in both
+sharing modes against direct enumeration, including the emitted ordinals.
+It assumes truthful comparisons and does not prove digest serialization,
+callback safety or correctness for unbounded manifests.
 
 [Generation assembly](assembly.blood) selects reuse or fresh extraction,
 allocates the prepared index and reservation slots, and charges the index

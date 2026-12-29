@@ -17,6 +17,7 @@
 //! mismatch inside a qualified-structure group abstains with
 //! [`ABSTAIN_CANDIDATE_COUNT_MISMATCH`] rather than guessing one.
 
+use crate::production::Records;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
@@ -182,6 +183,40 @@ impl LineageSymbolRecordV1 {
     }
 }
 
+/// Immutable symbol handles. A clone shares the allocation with its generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SymbolRows(Arc<Records<Arc<LineageSymbolRecordV1>>>);
+
+impl std::ops::Deref for SymbolRows {
+    type Target = [Arc<LineageSymbolRecordV1>];
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a SymbolRows {
+    type Item = &'a Arc<LineageSymbolRecordV1>;
+    type IntoIter = std::slice::Iter<'a, Arc<LineageSymbolRecordV1>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl Serialize for SymbolRows {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self[..].serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SymbolRows {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let rows = Vec::<Arc<LineageSymbolRecordV1>>::deserialize(deserializer)?;
+        Records::seal(rows.len(), rows.into_iter(), |_| {})
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 /// The canonically ordered symbol records of one sealed generation.
 ///
 /// Records are `Arc`-shared with the per-file artifacts they were flattened
@@ -191,7 +226,7 @@ impl LineageSymbolRecordV1 {
 pub struct GenerationSymbolIndexV1 {
     pub generation_id: CodeGenerationId,
     /// Canonically ordered by occurrence identity; duplicates are rejected.
-    pub symbols: Vec<Arc<LineageSymbolRecordV1>>,
+    pub symbols: SymbolRows,
 }
 
 impl GenerationSymbolIndexV1 {
@@ -199,12 +234,25 @@ impl GenerationSymbolIndexV1 {
     /// rejecting duplicate occurrences.
     pub fn new(
         generation_id: CodeGenerationId,
-        mut symbols: Vec<Arc<LineageSymbolRecordV1>>,
+        symbols: Vec<Arc<LineageSymbolRecordV1>>,
+    ) -> Result<Self, LineageResolutionErrorV1> {
+        Self::from_rows(generation_id, symbols.len(), symbols.into_iter())
+    }
+
+    pub(crate) fn from_rows(
+        generation_id: CodeGenerationId,
+        count: usize,
+        rows: impl Iterator<Item = Arc<LineageSymbolRecordV1>>,
     ) -> Result<Self, LineageResolutionErrorV1> {
         generation_id
             .validate()
             .map_err(|error| LineageResolutionErrorV1::Contract(error.to_string()))?;
-        symbols.sort_by(|left, right| left.occurrence.cmp(&right.occurrence));
+        let symbols = SymbolRows(
+            Records::seal(count, rows, |symbols| {
+                symbols.sort_unstable_by(|left, right| left.occurrence.cmp(&right.occurrence));
+            })
+            .map_err(|error| LineageResolutionErrorV1::Contract(error.to_string()))?,
+        );
         if symbols
             .windows(2)
             .any(|pair| pair[0].occurrence == pair[1].occurrence)
@@ -214,36 +262,7 @@ impl GenerationSymbolIndexV1 {
         let mut identities = HashSet::with_capacity(symbols.len());
         if symbols
             .iter()
-            .any(|symbol| !identities.insert(symbol.identity.clone()))
-        {
-            return Err(LineageResolutionErrorV1::DuplicateIdentity);
-        }
-        Ok(Self {
-            generation_id,
-            symbols,
-        })
-    }
-
-    /// Wrap an already-sorted, duplicate-free Arc symbol list under a serving
-    /// generation id.
-    #[cfg(test)]
-    pub(crate) fn from_sorted_arcs(
-        generation_id: CodeGenerationId,
-        symbols: Vec<Arc<LineageSymbolRecordV1>>,
-    ) -> Result<Self, LineageResolutionErrorV1> {
-        generation_id
-            .validate()
-            .map_err(|error| LineageResolutionErrorV1::Contract(error.to_string()))?;
-        if symbols
-            .windows(2)
-            .any(|pair| pair[0].occurrence >= pair[1].occurrence)
-        {
-            return Err(LineageResolutionErrorV1::DuplicateOccurrence);
-        }
-        let mut identities = std::collections::BTreeSet::new();
-        if symbols
-            .iter()
-            .any(|symbol| !identities.insert(symbol.identity.clone()))
+            .any(|symbol| !identities.insert(&symbol.identity))
         {
             return Err(LineageResolutionErrorV1::DuplicateIdentity);
         }
@@ -1343,6 +1362,16 @@ mod tests {
             generation(2),
             vec![record("sym.c1", 'a', "crate::alpha", "function", 'f', '0')],
         );
+        let wire = serde_json::to_value(&current).unwrap();
+        assert_eq!(
+            wire["symbols"],
+            serde_json::to_value(&current.symbols[..]).unwrap()
+        );
+        let decoded: GenerationSymbolIndexV1 = serde_json::from_value(wire).unwrap();
+        assert_eq!(decoded, current);
+        let shared = current.clone();
+        assert_eq!(shared.symbols.as_ptr(), current.symbols.as_ptr());
+        assert_ne!(decoded.symbols.as_ptr(), current.symbols.as_ptr());
         let first = resolver().resolve(&prior, &current).expect("first");
         let second = resolver().resolve(&prior, &current).expect("second");
         assert_eq!(first, second);
@@ -1445,11 +1474,9 @@ mod tests {
     fn arc_share_empty_fresh_persists_unchanged_continuity() {
         let shared = Arc::new(record("sym.s1", 'a', "crate::alpha", "function", 'f', '0'));
         let prior =
-            GenerationSymbolIndexV1::from_sorted_arcs(generation(1), vec![Arc::clone(&shared)])
-                .expect("prior");
-        let current =
-            GenerationSymbolIndexV1::from_sorted_arcs(generation(2), vec![Arc::clone(&shared)])
-                .expect("current");
+            GenerationSymbolIndexV1::new(generation(1), vec![Arc::clone(&shared)]).expect("prior");
+        let current = GenerationSymbolIndexV1::new(generation(2), vec![Arc::clone(&shared)])
+            .expect("current");
         let candidates = resolver()
             .resolve_fresh_symbol_ptrs(&prior, &current, &HashSet::new())
             .expect("shared continuity");
@@ -1475,12 +1502,12 @@ mod tests {
     fn arc_share_persists_unchanged_for_every_shared_symbol() {
         let shared_a = Arc::new(record("sym.a", 'a', "crate::alpha", "function", 'f', '0'));
         let shared_b = Arc::new(record("sym.b", 'b', "crate::beta", "function", 'f', '1'));
-        let prior = GenerationSymbolIndexV1::from_sorted_arcs(
+        let prior = GenerationSymbolIndexV1::new(
             generation(1),
             vec![Arc::clone(&shared_a), Arc::clone(&shared_b)],
         )
         .expect("prior");
-        let current = GenerationSymbolIndexV1::from_sorted_arcs(
+        let current = GenerationSymbolIndexV1::new(
             generation(2),
             vec![Arc::clone(&shared_a), Arc::clone(&shared_b)],
         )
@@ -1505,10 +1532,9 @@ mod tests {
     fn arc_share_reserves_shared_ancestor_from_fresh_content_match() {
         let shared = Arc::new(record("sym.s1", 'a', "crate::alpha", "function", 'f', '0'));
         let prior =
-            GenerationSymbolIndexV1::from_sorted_arcs(generation(1), vec![Arc::clone(&shared)])
-                .expect("prior");
+            GenerationSymbolIndexV1::new(generation(1), vec![Arc::clone(&shared)]).expect("prior");
         let fresh = Arc::new(record("sym.t1", 'c', "crate::alpha", "function", 'e', '0'));
-        let current = GenerationSymbolIndexV1::from_sorted_arcs(
+        let current = GenerationSymbolIndexV1::new(
             generation(2),
             vec![Arc::clone(&shared), Arc::clone(&fresh)],
         )
@@ -1532,14 +1558,12 @@ mod tests {
     #[test]
     fn arc_share_rename_emits_moved_from_deleted_prior_file() {
         let prior_in_a = Arc::new(record("sym.old", 'a', "crate::alpha", "function", 'e', 'c'));
-        let prior =
-            GenerationSymbolIndexV1::from_sorted_arcs(generation(1), vec![Arc::clone(&prior_in_a)])
-                .expect("prior");
+        let prior = GenerationSymbolIndexV1::new(generation(1), vec![Arc::clone(&prior_in_a)])
+            .expect("prior");
         // New file identity, same content + qualified name → Moved.
         let fresh_in_b = Arc::new(record("sym.new", 'b', "crate::alpha", "function", 'f', 'c'));
-        let current =
-            GenerationSymbolIndexV1::from_sorted_arcs(generation(2), vec![Arc::clone(&fresh_in_b)])
-                .expect("current");
+        let current = GenerationSymbolIndexV1::new(generation(2), vec![Arc::clone(&fresh_in_b)])
+            .expect("current");
         let fresh_ptrs = HashSet::from([Arc::as_ptr(&fresh_in_b)]);
         let candidates = resolver()
             .resolve_fresh_symbol_ptrs(&prior, &current, &fresh_ptrs)
@@ -1555,7 +1579,7 @@ mod tests {
         let shared_a = Arc::new(record("sym.a", 'a', "crate::alpha", "function", 'f', '0'));
         let shared_b = Arc::new(record("sym.b", 'b', "crate::beta", "function", 'f', '1'));
         let prior_for_fresh = Arc::new(record("sym.z", 'c', "crate::gamma", "function", 'd', '9'));
-        let prior = GenerationSymbolIndexV1::from_sorted_arcs(
+        let prior = GenerationSymbolIndexV1::new(
             generation(1),
             vec![
                 Arc::clone(&shared_a),
@@ -1565,7 +1589,7 @@ mod tests {
         )
         .expect("prior");
         let fresh = Arc::new(record("sym.af", 'c', "crate::gamma", "function", 'd', '2'));
-        let current = GenerationSymbolIndexV1::from_sorted_arcs(
+        let current = GenerationSymbolIndexV1::new(
             generation(2),
             vec![
                 Arc::clone(&shared_a),

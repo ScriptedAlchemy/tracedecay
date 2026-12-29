@@ -20,7 +20,7 @@ unsafe extern "C" {
     fn blood_last_trap_code() -> i32;
 }
 
-pub(super) struct Records<T> {
+pub(crate) struct Records<T> {
     address: usize,
     count: usize,
     rows: PhantomData<T>,
@@ -70,7 +70,7 @@ impl<T> Records<T> {
         }
     }
 
-    pub(super) fn seal<I: Iterator<Item = T>>(
+    pub(crate) fn seal<I: Iterator<Item = T>>(
         count: usize,
         mut rows: I,
         order: impl FnOnce(&mut [T]),
@@ -120,6 +120,14 @@ impl<T> Records<T> {
         Ok(Arc::new(table))
     }
 }
+
+impl<T: PartialEq> PartialEq for Records<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.deref() == other.deref()
+    }
+}
+
+impl<T: Eq> Eq for Records<T> {}
 
 impl<T: std::fmt::Debug> std::fmt::Debug for Records<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -1,0 +1,110 @@
+namespace engine
+
+// The provider exposes the order of two opaque keys and digest equality.
+// Only the domain serializer needs materialized rows, never a second key table.
+extern service ChunkProvider {
+    @indirect priv fn compare(callback: u64, context: u64, prior: u64, current: u64) -> u32;
+    @indirect priv fn write_row(callback: u64, context: u64, kind: u32, prior: u64, current: u64) -> u32;
+}
+
+priv const REMOVED_ROW: u32 = 1
+priv const ADDED_ROW: u32 = 2
+priv const REUSED_ROW: u32 = 3
+priv const CHANGED_ROW: u32 = 4
+
+priv fn merge_chunks(before: u64, after: u64, shared: bool,
+                     compare: (u64, u64) -> u32, emit: (u32, u64, u64) -> bool) -> u64
+requires before < std.u64.MAX && after < std.u64.MAX
+ensures { result => result == std.u64.MAX || (result <= before && result <= after) }
+{
+    let i = 0u64
+    let j = 0u64
+    let reused = 0u64
+    while i < before || j < after {
+        let kind = if i == before { ADDED_ROW } else if j == after { REMOVED_ROW } else {
+            match compare(i, j) {
+                1 => REMOVED_ROW,
+                2 => ADDED_ROW,
+                3 => CHANGED_ROW,
+                7 => REUSED_ROW,
+                _ => return std.u64.MAX,
+            }
+        }
+        if kind == REUSED_ROW { reused += 1 }
+        if (!shared || kind != REUSED_ROW) && !emit(kind, i, j) { return std.u64.MAX }
+        if kind != ADDED_ROW { i += 1 }
+        if kind != REMOVED_ROW { j += 1 }
+    }
+    reused
+}
+
+@export("td_merge_chunks")
+pub fn partition_chunks(before: u64, after: u64, shared: bool, context: u64, compare: u64, writer: u64) -> u64 {
+    if before == std.u64.MAX || after == std.u64.MAX { return std.u64.MAX }
+    provide { std.Unsafe } {
+        provide { ChunkProvider } {
+            merge_chunks(before, after, shared,
+                { i, j => ChunkProvider.compare(compare, context, i, j) },
+                { kind, i, j => ChunkProvider.write_row(writer, context, kind, i, j) == 1 })
+        }
+    }
+}
+
+@derive(Copy)
+priv struct ChunkCases {}
+
+impl verify.Model<u64, u64> for ChunkCases {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        if state == 0 { for input in 1..251 { out.push(input) } }
+    }
+    fn step(_m: Self, _state: u64, input: u64) -> Option<u64> { .Some(input) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if state != 0 && !chunk_case(state - 1) {
+            broken.push(verify.FailureId.invariant("increment", .Custom("incorrect partition or row ordinal")))
+        }
+    }
+}
+
+// Enumerate membership directly by key, independently of the cursor merge.
+priv fn chunk_case(input: u64) -> bool {
+    let shared = input >= 125
+    let digits = input % 125
+    let left = Vec.new<u64>()
+    let right = Vec.new<u64>()
+    let equal = [false; 3]
+    let expected = 0u64
+    let count = 0u64
+    for key in 0..3 {
+        let digit = digits % 5
+        digits /= 5
+        if digit != 0 && !(digit == 3 && shared) {
+            expected = expected * 1000 + digit * 100 + left.len() * 10 + right.len()
+        }
+        if digit == 3 {
+            equal[key] = true
+            count += 1
+        }
+        if digit == 1 || digit >= 3 { left.push(key) }
+        if digit >= 2 { right.push(key) }
+    }
+    let actual = 0u64
+    let reused = merge_chunks(left.len(), right.len(), shared, { i, j =>
+        if left[i] < right[j] { 1 } else if left[i] > right[j] { 2 } else if equal[left[i]] { 7 } else { 3 }
+    }, { kind, i, j =>
+        actual = actual * 1000 + kind.to_u64() * 100 + i * 10 + j
+        true
+    })
+    actual == expected && count == reused
+}
+
+test "chunk partitions match direct membership with and without sharing" {
+    let space = verify.spec<ChunkCases, u64, u64>(ChunkCases {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 251
+    let calls = 0u64
+    let failed = merge_chunks(2, 2, false, { _, _ => 3 }, { _, _, _ =>
+        calls += 1
+        false
+    })
+    assert failed == std.u64.MAX && calls == 1
+}

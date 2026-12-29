@@ -764,12 +764,10 @@ impl CodeIndexPublishedGenerationV1 {
             bytes.saturating_add(symbol_bytes(symbol))
         });
         let files = record_bytes(&self.files, |file| file_bytes(file));
-        let index_handles = size_of::<Arc<CodeSearchChunkV1>>().saturating_mul(
-            self.chunks
-                .chunks()
-                .len()
-                .saturating_add(self.symbols.symbols.capacity()),
-        );
+        let index_handles = record_storage::<Arc<CodeSearchChunkV1>>(self.chunks.chunks().len())
+            .saturating_add(record_storage::<Arc<LineageSymbolRecordV1>>(
+                self.symbols.symbols.len(),
+            ));
         let projection = projection_heap_bytes(&self.projection);
         let snapshot_bytes = vec_bytes(&snapshot.files, snapshot.files.capacity(), |file| {
             snapshot_file_heap_bytes(file)
