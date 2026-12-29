@@ -1069,6 +1069,27 @@ test('rankBatch refuses oversized and malformed inputs before queueing work', ()
   }
 });
 
+test('rankBatch releases partial inputs and keeps queued records independent of JS mutations', async () => {
+  const full = 'é'.repeat(8192);
+  const row = { ...fact, content: full, entities: [] };
+  const invalid = { ...row, updatedAt: Infinity };
+  let readContent = false;
+  const badCount = { retrievalCount: -1, get content() { readContent = true; return full; } };
+  assert.throws(() => rankBatch('', [], [badCount], 1), { code: 'InvalidArg' });
+  assert.equal(readContent, false);
+  assert.throws(() => rankBatch(full, [], [row, invalid], 1), { code: 'InvalidArg' });
+
+  const pending = rankBatch(full, [], Array(7).fill(row), 1);
+  row.content = 'changed';
+  row.entities.push('another entity');
+  row.trust = 0;
+  const other = rankBatch('sqlite', [], [], 1);
+  assert.throws(() => rankBatch('', [], [invalid], 1), { code: 'QueueFull' });
+  const [scores, empty] = await Promise.all([pending, other]);
+  assert.deepEqual(empty, []);
+  assert.deepEqual(scores.map(score => score.scoreMillionths), Array(7).fill(1_000_000));
+});
+
 test('rankBatch yields to callbacks queued for the same event-loop phase', async () => {
   const events = [];
   const ranking = immediate()

@@ -407,12 +407,19 @@ lifetimes and unbounded cases.
   filesystem decoding, grammar-specific extraction and the heuristic token
   reader for declarations and member bindings. Examples cover accented text,
   escaped names and 257-word delivery, without proving Unicode table parity.
-- [Ranking](ranking.blood) borrows one UTF-8 buffer and checked spans from
-  Node. Blood tokenizes, orders and deduplicates labels, encodes the MAP-C
+- [Ranking inputs](rank_inputs.blood) belong to one Blood box per call.
+  Node reads JavaScript properties on the calling thread. Blood checks each
+  UTF-8 length before Node copies the string, limits each record to 16 KiB
+  and the batch to 128 KiB, and validates numeric fields. The worker consumes
+  the box. If a call fails before scoring, the Node bridge drops the box.
+  The [scorer](ranking.blood) reads the stored strings directly. It tokenizes,
+  orders and deduplicates labels, encodes the MAP-C
   role and text vectors, and computes cosine similarity and score components
   in candidate order. Each vector contributes to a running sum before its
   storage is released. Dividing once before normalization preserves rounding.
-  Rust validates Node inputs and holds the queue permit through settlement.
+  Rust holds the queue permit through promise settlement.
+  The [input model](rank_inputs_tests.blood) checks byte limits, incomplete
+  records and refusals with two candidates and a five-byte batch.
   Recorded coefficient digests and score fixtures check specific examples.
   They do not prove equivalence across all Unicode strings or platforms.
 - [Source readers](readers.blood) schedule checkout reads, name accounting

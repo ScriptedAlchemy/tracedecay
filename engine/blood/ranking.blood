@@ -31,27 +31,13 @@ priv const NORM_FLOOR: f64 = 1e-10
 priv const MAX_CANDIDATES: u64 = 32
 priv const MAX_ENTITIES: u64 = 64
 
-// Spans address UTF-8 slices of one borrowed text blob. A query names its
-// content span and the first of its token spans; each candidate does the same
-// for its entities. Rust supplies the canonical strings and numeric inputs.
-@repr(C) @derive(Copy)
-pub struct RankSpan {
-    offset: u64
-    length: u64
+priv struct RankText {
+    content: str
+    entities: Vec<str>
 }
 
-@repr(C) @derive(Copy)
-pub struct RankQuery {
-    content: u64
-    entities: u64
-    entity_count: u64
-}
-
-@repr(C) @derive(Copy)
-pub struct RankCandidate {
-    content: u64
-    entities: u64
-    entity_count: u64
+priv struct RankCandidate {
+    text: RankText
     count: u64
     fts: f64
     jaccard: f64
@@ -67,7 +53,7 @@ priv enum RankError { InvalidInput, Interrupted }
 priv fn permit(outstanding: u64, candidates: u32) -> u32
 ensures { status => status != 1 || (outstanding < 2 && candidates <= 32) }
 {
-    if candidates > 32 { return 3 }
+    if candidates.to_u64() > MAX_CANDIDATES { return 3 }
     if outstanding >= 2 { return 2 }
     1
 }
@@ -305,71 +291,23 @@ priv fn score_candidate(fts: f64, jaccard: f64, cosine: f64, trust: f64, updated
     millionths[index] = Math.rounded(std.num.clamp(score, 0.0, 1.5) * 1000000.0).to_u32()
 }
 
-priv fn text_span(text: [u8], spans: [RankSpan], index: u64) -> str fails { RankError } {
-    if index >= spans.len() { fail .InvalidInput }
-    let span = spans[index]
-    if span.offset > text.len() || span.length > text.len() - span.offset { fail .InvalidInput }
-    let start = span.offset
-    let end = start + span.length
-    let piece = text[start..end]
-    let value = std.text.from_utf8_slice(piece) catch {
-        std.Malformed { .. } => fail .InvalidInput,
-    }
-    value
-}
-
-priv fn entity_texts(text: [u8], spans: [RankSpan], first: u64, count: u64) -> Vec<str> fails { RankError } {
-    if count > MAX_ENTITIES || first > spans.len() || count > spans.len() - first { fail .InvalidInput }
-    let values = Vec.new<str>()
-    for i in 0..count { values.push(text_span(text, spans, first + i)?) }
-    values
-}
-
-priv fn rank_all(text: [u8], spans: [RankSpan], query: RankQuery, candidates: [RankCandidate],
+priv fn rank_all(query: RankText, candidates: [RankCandidate],
                  now: f64, check: () -> u32, mut outputs: [f64], mut millionths: [u32])
 needs { Math } fails { RankError } {
     if candidates.len() > MAX_CANDIDATES || outputs.len() != candidates.len() * 5 ||
-        millionths.len() != candidates.len() || query.entity_count > MAX_ENTITIES {
+        millionths.len() != candidates.len() {
         fail .InvalidInput
     }
     let role_content = encode_atom(ROLE_CONTENT, check)?
     let role_entity = encode_atom(ROLE_ENTITY, check)?
-    let query_content = text_span(text, spans, query.content)?
-    let query_entities = entity_texts(text, spans, query.entities, query.entity_count)?
-    let query_vector = encode_fact(query_content, query_entities, role_content, role_entity, check)?
+    let query_vector = encode_fact(query.content, query.entities, role_content, role_entity, check)?
     let query_norm = norm_of(query_vector)
     for i in 0..candidates.len() {
         if check() == 0 { fail .Interrupted }
-        let candidate = candidates[i]
-        if candidate.entity_count > MAX_ENTITIES { fail .InvalidInput }
-        let content = text_span(text, spans, candidate.content)?
-        let entities = entity_texts(text, spans, candidate.entities, candidate.entity_count)?
-        let vector = encode_fact(content, entities, role_content, role_entity, check)?
+        let vector = encode_fact(candidates[i].text.content, candidates[i].text.entities, role_content, role_entity, check)?
         let cosine = similarity(query_vector, query_norm, vector)
-        score_candidate(candidate.fts, candidate.jaccard, cosine, candidate.trust, candidate.updated,
-            now, candidate.count, mut outputs, mut millionths, i)
-    }
-}
-
-// One synchronous batch computes MAP-C similarities and scores in candidate
-// order. Cancellation checks run between hash rounds, token runs and
-// candidates; a stopped batch returns 2 without promising partial outputs.
-@export("td_rank_batch")
-pub fn rank_batch(text: [u8], spans: [RankSpan], query: [RankQuery], candidates: [RankCandidate],
-                  now: f64, context: u64, check: u64, mut outputs: [f64], mut millionths: [u32]) -> u32 {
-    if query.len() != 1 { return 3 }
-    provide { std.Unsafe } {
-        provide { Math, RankControl } {
-            try {
-                rank_all(text, spans, query[0], candidates, now,
-                    { => RankControl.check(check, context) },
-                    mut outputs, mut millionths)?
-                1
-            } catch {
-                RankError.InvalidInput => 3,
-                RankError.Interrupted => 2,
-            }
-        }
+        score_candidate(candidates[i].fts, candidates[i].jaccard, cosine, candidates[i].trust, candidates[i].updated,
+            now, candidates[i].count, mut outputs, mut millionths, i)
     }
 }
 
@@ -384,12 +322,6 @@ priv fn bits_digest(values: [f64]) -> str {
     let out = Vec.new<u8>()
     for i in 0..32 { out.push(digest[i]) }
     std.text.to_hex(out)
-}
-
-priv fn span_for(mut blob: Vec<u8>, value: str) -> RankSpan {
-    let start = blob.len()
-    blob.push_str(value)
-    RankSpan { offset: start, length: value.len() }
 }
 
 // Recorded from the Rust encoder before this policy moved into Blood. Any
@@ -470,42 +402,6 @@ test "tokenization keeps Unicode lowercase, significant spaces and final sigma" 
     assert split.len() == 1 && split[0] == "x_y"
 }
 
-test "ranking preserves recorded fixture scores in candidate order" {
-    provide { Math } {
-        let blob = Vec.new<u8>()
-        let spans = Vec.new<RankSpan>()
-        spans.push(span_for(mut blob, "Grüße 東京 naïve café"))
-        spans.push(span_for(mut blob, "SQLite"))
-        spans.push(span_for(mut blob, "東京"))
-        spans.push(span_for(mut blob, "東京 café src/lib.rs"))
-        spans.push(span_for(mut blob, "sqlite"))
-        spans.push(span_for(mut blob, "SQLite"))
-        spans.push(span_for(mut blob, "東京"))
-        let query = [RankQuery { content: 0, entities: 1, entity_count: 2 }]
-        let candidates = [RankCandidate {
-            content: 3, entities: 4, entity_count: 3, count: 7,
-            fts: 0.625, jaccard: 0.25, trust: 0.79, updated: 1.0,
-        }]
-        let outputs = Vec.filled<f64>(5, 0.0)
-        let millionths = Vec.filled<u32>(1, 0)
-        let state = try {
-            rank_all(blob, spans, query[0], candidates, 1.0 + 365.0 * 86400000.0,
-                { => 1 }, mut outputs, mut millionths)?
-            1u32
-        } catch {
-            RankError.InvalidInput => 3u32,
-            RankError.Interrupted => 2u32,
-        }
-        assert state == 1
-        assert outputs[0] == 0.8533974202512957
-        assert outputs[1] == 0.9266987101256479
-        assert outputs[2] == 0.5
-        assert outputs[3] == 1.0415888308335968
-        assert outputs[4] == 0.24809479074101395
-        assert millionths[0] == 248095
-    }
-}
-
 test "scoring boundaries, clamped trust and annual half-life" {
     provide { Math } {
         let year = 31536000000.0
@@ -529,21 +425,20 @@ test "scoring boundaries, clamped trust and annual half-life" {
     }
 }
 
-test "ranking stops on interruption and refuses malformed spans" {
+test "ranking stops on interruption and refuses mismatched outputs" {
     provide { Math } {
-        let blob = Vec.new<u8>()
-        let spans = Vec.new<RankSpan>()
-        spans.push(span_for(mut blob, "sqlite"))
-        spans.push(span_for(mut blob, "sqlite"))
-        let query = [RankQuery { content: 0, entities: 1, entity_count: 0 }]
-        let candidates = [
-            RankCandidate { content: 1, entities: 1, entity_count: 0, count: 0, fts: 1.0, jaccard: 1.0, trust: 1.0, updated: 0.0 },
-            RankCandidate { content: 1, entities: 1, entity_count: 0, count: 0, fts: 1.0, jaccard: 1.0, trust: 1.0, updated: 0.0 },
-        ]
+        let query = RankText { content: "sqlite", entities: [] }
+        let candidates = Vec.new<RankCandidate>()
+        for _ in 0..2 {
+            candidates.push(RankCandidate {
+                text: RankText { content: "sqlite", entities: [] },
+                count: 0, fts: 1.0, jaccard: 1.0, trust: 1.0, updated: 0.0,
+            })
+        }
         let outputs = Vec.filled<f64>(10, -1.0)
         let millionths = Vec.filled<u32>(2, 99)
         let state = try {
-            rank_all(blob, spans, query[0], candidates, 1.0,
+            rank_all(query, candidates, 1.0,
                 { => 1 }, mut outputs, mut millionths)?
             1u32
         } catch {
@@ -555,7 +450,7 @@ test "ranking stops on interruption and refuses malformed spans" {
 
         let cancelled = 0u32
         let stopped = try {
-            rank_all(blob, spans, query[0], candidates, 1.0,
+            rank_all(query, candidates, 1.0,
                 { => cancelled += 1; if cancelled == 3 { 0 } else { 1 } }, mut outputs, mut millionths)?
             1u32
         } catch {
@@ -564,22 +459,15 @@ test "ranking stops on interruption and refuses malformed spans" {
         }
         assert stopped == 2
 
-        let invalid = [RankSpan { offset: 4, length: 8 }]
+        let short = Vec.filled<f64>(9, -1.0)
         let bad_state = try {
-            rank_all(blob, invalid, query[0], candidates, 1.0, { => 1 }, mut outputs, mut millionths)?
+            rank_all(query, candidates, 1.0, { => 1 }, mut short, mut millionths)?
             1u32
         } catch {
             RankError.InvalidInput => 3u32,
             RankError.Interrupted => 2u32,
         }
-        assert bad_state == 3
-
-        let too_many = Vec.filled<RankCandidate>(33, candidates[0])
-        let many_outputs = Vec.filled<f64>(165, 0.0)
-        let many_millionths = Vec.filled<u32>(33, 0)
-        assert rank_batch(blob, spans, query, too_many, 1.0, 0, 0, mut many_outputs, mut many_millionths) == 3
-        let no_query: Vec<RankQuery> = []
-        assert rank_batch(blob, spans, no_query, candidates, 1.0, 0, 0, mut outputs, mut millionths) == 3
+        assert bad_state == 3 && short[0] == -1.0
     }
 }
 

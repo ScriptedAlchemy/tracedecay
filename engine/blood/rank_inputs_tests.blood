@@ -1,0 +1,284 @@
+namespace engine
+
+priv fn add_record(mut inputs: RankInputs, content: str, entities: [str]) {
+    assert begin_rank_text(mut inputs, entities.len()) == .Accepted
+    let bytes = Vec.new<u8>()
+    bytes.push_str(content)
+    assert push_rank_text(mut inputs, bytes) == .Accepted
+    for entity in entities {
+        let text = Vec.new<u8>()
+        text.push_str(entity)
+        assert push_rank_text(mut inputs, text) == .Accepted
+    }
+    assert commit_rank_record(mut inputs) == .Accepted
+}
+
+test "assembled inputs reproduce the recorded fixture score" {
+    provide { Math } {
+        let limits = RankLimits { record: RANK_RECORD_BYTES, batch: RANK_BATCH_BYTES }
+        let inputs = new_rank_inputs(1, 1.0 + 365.0 * 86400000.0, limits)
+        let query_entities: Vec<str> = ["SQLite", "東京"]
+        add_record(mut inputs, "Grüße 東京 naïve café", query_entities)
+        assert !rank_inputs_complete(inputs)
+
+        assert set_rank_number(mut inputs, RANK_RETRIEVAL_COUNT, 7.0) == .Accepted
+        assert set_rank_number(mut inputs, RANK_FTS, 0.625) == .Accepted
+        assert set_rank_number(mut inputs, RANK_JACCARD, 0.25) == .Accepted
+        assert set_rank_number(mut inputs, RANK_TRUST, 0.79) == .Accepted
+        assert set_rank_number(mut inputs, RANK_UPDATED_AT, 1.0) == .Accepted
+        let entities: Vec<str> = ["sqlite", "SQLite", "東京"]
+        add_record(mut inputs, "東京 café src/lib.rs", entities)
+        assert rank_inputs_complete(inputs)
+
+        let outputs = Vec.filled<f64>(5, 0.0)
+        let millionths = Vec.filled<u32>(1, 0)
+        let .Some(query) = inputs.query else { assert false; return }
+        let ranked = try {
+            rank_all(query, inputs.candidates, inputs.now,
+                { => 1 }, mut outputs, mut millionths)?
+            true
+        } catch {
+            RankError.InvalidInput => false,
+            RankError.Interrupted => false,
+        }
+        assert ranked
+        assert outputs[0] == 0.8533974202512957
+        assert outputs[1] == 0.9266987101256479
+        assert outputs[2] == 0.5
+        assert outputs[3] == 1.0415888308335968
+        assert outputs[4] == 0.24809479074101395
+        assert millionths[0] == 248095
+    }
+}
+
+test "record and batch budgets admit their exact limits and nothing more" {
+    let handle = 0u64
+    assert open_rank_inputs(8, 1.0, mut handle) == 1
+    let full = Vec.filled<u8>(16384, 120u8)
+    assert rank_inputs_entities(handle, 65) == 4
+    assert rank_inputs_entities(handle, 1) == 1
+    assert rank_inputs_fits(handle, 16385) == 5
+    assert rank_inputs_text(handle, [255u8]) == 3
+    assert rank_inputs_text(handle, [120u8]) == 1
+    assert rank_inputs_fits(handle, 16384) == 5
+    assert rank_inputs_text(handle, full[0..16383]) == 1
+    assert rank_inputs_fits(handle, 0) == 0
+    assert rank_inputs_commit(handle) == 1
+
+    for _ in 0..7 {
+        assert rank_inputs_number(handle, RANK_RETRIEVAL_COUNT, 0.0) == 1
+        assert rank_inputs_entities(handle, 0) == 1
+        assert rank_inputs_text(handle, full[0..16384]) == 1
+        for field in 1u32..5 { assert rank_inputs_number(handle, field, 1.0) == 1 }
+        assert rank_inputs_commit(handle) == 1
+    }
+    assert rank_inputs_entities(handle, 0) == 1
+    assert rank_inputs_fits(handle, 1) == 5
+    assert rank_inputs_text(handle, full[0..1]) == 5
+    assert rank_inputs_fits(handle, 0) == 1
+    assert close_rank_inputs(handle)
+}
+
+test "numbers refuse non-finite values and inexact retrieval counts" {
+    let handle = 7u64
+    assert open_rank_inputs(33, 1.0, mut handle) == 3
+    assert handle == 0
+    assert open_rank_inputs(1, std.f64.INFINITY, mut handle) == 3
+    assert handle == 0
+
+    assert open_rank_inputs(1, 1.0, mut handle) == 1
+    let nan = std.f64.INFINITY - std.f64.INFINITY
+    for field in 0u32..5 { assert rank_inputs_number(handle, field, nan) == 6 }
+    let refused: Vec<f64> = [-1.0, 0.25, 9007199254740992.0]
+    for value in refused { assert rank_inputs_number(handle, RANK_RETRIEVAL_COUNT, value) == 7 }
+    assert rank_inputs_number(handle, RANK_RETRIEVAL_COUNT, -0.0) == 1
+    assert rank_inputs_number(handle, RANK_RETRIEVAL_COUNT, MAX_SAFE_INTEGER) == 1
+    assert rank_inputs_number(handle, 5, 1.0) == 0
+    assert close_rank_inputs(handle)
+}
+
+test "an abandoned batch closes once and its handle stays refused" {
+    let abandoned = 0u64
+    let other = 0u64
+    assert open_rank_inputs(1, 1.0, mut abandoned) == 1
+    assert open_rank_inputs(0, 1.0, mut other) == 1
+    assert rank_inputs_entities(abandoned, 1) == 1
+    assert rank_inputs_text(abandoned, [120u8]) == 1
+    assert rank_inputs_commit(abandoned) == 0
+
+    assert close_rank_inputs(abandoned)
+    assert !close_rank_inputs(abandoned)
+    let replacement = 0u64
+    assert open_rank_inputs(1, 1.0, mut replacement) == 1
+    assert replacement != abandoned
+    assert rank_inputs_entities(abandoned, 0) == 0
+    assert rank_inputs_fits(abandoned, 0) == 0
+    assert rank_inputs_text(abandoned, [120u8]) == 0
+    assert rank_inputs_number(abandoned, RANK_FTS, 1.0) == 0
+    assert rank_inputs_commit(abandoned) == 0
+
+    assert rank_inputs_entities(other, 0) == 1
+    assert close_rank_inputs(other)
+    assert close_rank_inputs(replacement)
+}
+
+test "ranking an incomplete batch writes nothing and still releases it" {
+    let handle = 0u64
+    assert open_rank_inputs(1, 1.0, mut handle) == 1
+    assert rank_inputs_entities(handle, 0) == 1
+    assert rank_inputs_text(handle, [120u8]) == 1
+    assert rank_inputs_commit(handle) == 1
+    let outputs = Vec.filled<f64>(5, -1.0)
+    let millionths = Vec.filled<u32>(1, 99)
+    assert run_rank_inputs(handle, 0, 0, mut outputs, mut millionths) == 0
+    assert outputs[0] == -1.0 && millionths[0] == 99
+    assert !close_rank_inputs(handle)
+    assert run_rank_inputs(handle, 0, 0, mut outputs, mut millionths) == 0
+}
+
+// The model keeps only what the intake decisions read: committed records,
+// batch and record bytes, the open record's shape and the received numbers.
+@derive(Copy)
+priv struct IntakeState {
+    records: u64
+    total: u64
+    open: bool
+    bytes: u64
+    entities: u64
+    strings: u64
+    numbers: u64
+}
+
+priv fn pack_state(state: IntakeState) -> u64 {
+    state.records + 10 * (state.total + 10 * ((if state.open { 1u64 } else { 0 }) +
+        10 * (state.bytes + 10 * (state.entities + 100 * (state.strings + 10 * state.numbers)))))
+}
+
+priv fn unpack_state(packed: u64) -> IntakeState {
+    IntakeState {
+        records: packed % 10,
+        total: packed / 10 % 10,
+        open: packed / 100 % 10 == 1,
+        bytes: packed / 1000 % 10,
+        entities: packed / 10000 % 100,
+        strings: packed / 1000000 % 10,
+        numbers: packed / 10000000,
+    }
+}
+
+// Two candidates, a three-byte record and a five-byte batch.
+priv fn restore_inputs(state: IntakeState) -> RankInputs {
+    let inputs = new_rank_inputs(2, 1.0, RankLimits { record: 3, batch: 5 })
+    inputs.bytes = state.total
+    if state.records > 0 { inputs.query = .Some(RankText { content: "", entities: [] }) }
+    for _ in 1..state.records {
+        let draft = empty_draft()
+        inputs.candidates.push(move draft.row)
+    }
+    inputs.draft.numbers = state.numbers.to_u32()
+    if state.open {
+        inputs.draft.open = true
+        inputs.draft.bytes = state.bytes
+        inputs.draft.strings = state.strings
+        inputs.draft.entities = state.entities
+    }
+    inputs
+}
+
+priv fn project_inputs(inputs: RankInputs) -> IntakeState {
+    let open = inputs.draft.open
+    IntakeState {
+        records: inputs.candidates.len() + (if inputs.query.is_some() { 1u64 } else { 0 }),
+        total: inputs.bytes,
+        open: open,
+        bytes: if open { inputs.draft.bytes } else { 0 },
+        entities: if open { inputs.draft.entities } else { 0 },
+        strings: if open { inputs.draft.strings } else { 0 },
+        numbers: inputs.draft.numbers.to_u64(),
+    }
+}
+
+priv fn apply_intake(mut inputs: RankInputs, action: u64) -> RankIntake {
+    let bytes = Vec.new<u8>()
+    if action == 4 { bytes.push_str("ab") }
+    if action == 5 { bytes.push_str("abcd") }
+    match action {
+        0 => begin_rank_text(mut inputs, 0),
+        1 => begin_rank_text(mut inputs, 1),
+        2 => begin_rank_text(mut inputs, 65),
+        3 | 4 | 5 => push_rank_text(mut inputs, bytes),
+        6 => set_rank_number(mut inputs, RANK_RETRIEVAL_COUNT, 1.0),
+        7 => {
+            for field in 1u32..5 { set_rank_number(mut inputs, field, 1.0) }
+            .Accepted
+        },
+        8 => set_rank_number(mut inputs, RANK_RETRIEVAL_COUNT, 0.5),
+        _ => commit_rank_record(mut inputs),
+    }
+}
+
+priv fn expected_intake(state: IntakeState, action: u64) -> RankIntake {
+    let slot = !state.open && state.records < 3
+    let wants_text = state.open && state.strings < state.entities + 1
+    let length: u64 = if action == 4 { 2 } else if action == 5 { 4 } else { 0 }
+    match action {
+        0 | 1 => if slot { .Accepted } else { .Misuse },
+        2 => if slot { .TooManyEntities } else { .Misuse },
+        3 | 4 | 5 => {
+            if !wants_text {
+                .Misuse
+            } else if state.bytes + length <= 3 && state.total + length <= 5 {
+                .Accepted
+            } else {
+                .OversizedText
+            }
+        },
+        6 | 7 => .Accepted,
+        8 => .BadCount,
+        _ => {
+            let numbers: u64 = if state.records == 0 { 0 } else { 31 }
+            if state.open && !wants_text && state.numbers == numbers { .Accepted } else { .Misuse }
+        },
+    }
+}
+
+@derive(Copy)
+priv struct IntakeTransitions {}
+
+impl verify.Model<u64, u64> for IntakeTransitions {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, _state: u64, mut out: Vec<u64>) {
+        for action in 0..10 { out.push(action) }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> {
+        let inputs = restore_inputs(unpack_state(state))
+        apply_intake(mut inputs, action)
+        .Some(pack_state(project_inputs(inputs)))
+    }
+    fn check(_m: Self, packed: u64, mut broken: Vec<verify.FailureId>) {
+        let state = unpack_state(packed)
+        if state.records > 3 || state.total > 5 || state.bytes > 3 || state.bytes > state.total {
+            broken.push(verify.FailureId.invariant("intake", .Custom("budget exceeded")))
+            return
+        }
+        let complete = state.records == 3 && !state.open && state.numbers == 0
+        if rank_inputs_complete(restore_inputs(state)) != complete {
+            broken.push(verify.FailureId.invariant("intake", .Custom("wrong completeness")))
+        }
+        for action in 0..10 {
+            let inputs = restore_inputs(state)
+            let verdict = apply_intake(mut inputs, action)
+            if verdict != expected_intake(state, action) {
+                broken.push(verify.FailureId.invariant("intake", .Custom("wrong verdict")))
+            }
+            if verdict != .Accepted && pack_state(project_inputs(inputs)) != packed {
+                broken.push(verify.FailureId.invariant("intake", .Custom("refusal changed inputs")))
+            }
+        }
+    }
+}
+
+test "bounded intake transitions keep budgets and refuse without effect" {
+    let space = verify.spec<IntakeTransitions, u64, u64>(IntakeTransitions {}).explore(.{})
+    assert space.is_exhausted()
+}

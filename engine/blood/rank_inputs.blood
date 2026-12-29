@@ -1,0 +1,239 @@
+namespace engine
+
+priv const RANK_RECORD_BYTES: u64 = 16384
+priv const RANK_BATCH_BYTES: u64 = 131072
+
+priv const RANK_RETRIEVAL_COUNT: u32 = 0
+priv const RANK_FTS: u32 = 1
+priv const RANK_JACCARD: u32 = 2
+priv const RANK_TRUST: u32 = 3
+priv const RANK_UPDATED_AT: u32 = 4
+priv const RANK_EVERY_NUMBER: u32 = 31
+
+priv const MAX_SAFE_INTEGER: f64 = 9007199254740991.0
+
+@derive(Copy, Eq)
+priv enum RankIntake {
+    Accepted
+    Misuse
+    AllocationFailed
+    InvalidBatch
+    TooManyEntities
+    OversizedText
+    NotFinite
+    BadCount
+}
+
+@derive(Copy)
+priv struct RankLimits {
+    record: u64
+    batch: u64
+}
+
+priv struct RankDraft {
+    row: RankCandidate
+    numbers: u32
+    open: bool
+    bytes: u64
+    entities: u64
+    strings: u64
+}
+
+priv struct RankInputs {
+    limits: RankLimits
+    expected: u64
+    now: f64
+    bytes: u64
+    query: Option<RankText>
+    candidates: Vec<RankCandidate>
+    draft: RankDraft
+}
+
+priv fn intake_code(result: RankIntake) -> u32 {
+    match result {
+        .Misuse => 0,
+        .Accepted => 1,
+        .AllocationFailed => 2,
+        .InvalidBatch => 3,
+        .TooManyEntities => 4,
+        .OversizedText => 5,
+        .NotFinite => 6,
+        .BadCount => 7,
+    }
+}
+
+priv fn empty_draft() -> RankDraft {
+    RankDraft {
+        row: RankCandidate {
+            text: RankText { content: "", entities: [] }, count: 0,
+            fts: 0.0, jaccard: 0.0, trust: 0.0, updated: 0.0,
+        },
+        numbers: 0,
+        open: false,
+        bytes: 0,
+        entities: 0,
+        strings: 0,
+    }
+}
+
+priv fn new_rank_inputs(expected: u64, now: f64, limits: RankLimits) -> RankInputs {
+    RankInputs {
+        limits: limits,
+        expected: expected,
+        now: now,
+        bytes: 0,
+        query: .None,
+        candidates: [],
+        draft: empty_draft(),
+    }
+}
+
+priv fn begin_rank_text(mut inputs: RankInputs, entities: u64) -> RankIntake {
+    if inputs.draft.open { return .Misuse }
+    if inputs.query.is_some() && inputs.candidates.len() >= inputs.expected { return .Misuse }
+    if entities > MAX_ENTITIES { return .TooManyEntities }
+    inputs.draft.entities = entities
+    inputs.draft.open = true
+    .Accepted
+}
+
+// Check the allowance before Node allocates a UTF-8 copy and again on the actual bytes.
+priv fn rank_text_fits(inputs: RankInputs, length: u64) -> RankIntake {
+    if !inputs.draft.open || inputs.draft.strings > inputs.draft.entities { return .Misuse }
+    if length > inputs.limits.record - inputs.draft.bytes ||
+        length > inputs.limits.batch - inputs.bytes { return .OversizedText }
+    .Accepted
+}
+
+priv fn push_rank_text(mut inputs: RankInputs, bytes: [u8]) -> RankIntake {
+    let verdict = rank_text_fits(inputs, bytes.len())
+    if verdict != .Accepted { return verdict }
+    let value = std.text.from_utf8_slice(bytes) catch {
+        std.Malformed { .. } => return .InvalidBatch,
+    }
+    if inputs.draft.strings == 0 {
+        inputs.draft.row.text.content = value
+    } else {
+        inputs.draft.row.text.entities.push(value)
+    }
+    inputs.draft.bytes += bytes.len()
+    inputs.bytes += bytes.len()
+    inputs.draft.strings += 1
+    .Accepted
+}
+
+priv fn set_rank_number(mut inputs: RankInputs, field: u32, value: f64) -> RankIntake {
+    if field > RANK_UPDATED_AT { return .Misuse }
+    if !std.f64.is_finite(value) { return .NotFinite }
+    if field == RANK_RETRIEVAL_COUNT {
+        if value < 0.0 || value > MAX_SAFE_INTEGER || std.f64.floor(value) != value { return .BadCount }
+        inputs.draft.row.count = value.to_u64()
+    } else if field == RANK_FTS {
+        inputs.draft.row.fts = value
+    } else if field == RANK_JACCARD {
+        inputs.draft.row.jaccard = value
+    } else if field == RANK_TRUST {
+        inputs.draft.row.trust = value
+    } else {
+        inputs.draft.row.updated = value
+    }
+    inputs.draft.numbers = inputs.draft.numbers | (1u32 << field)
+    .Accepted
+}
+
+priv fn commit_rank_record(mut inputs: RankInputs) -> RankIntake {
+    if !inputs.draft.open || inputs.draft.strings != inputs.draft.entities + 1 {
+        return .Misuse
+    }
+    let query = inputs.query.is_none()
+    let required = if query { 0u32 } else { RANK_EVERY_NUMBER }
+    if inputs.draft.numbers != required { return .Misuse }
+    let draft = std.mem.replace(mut inputs.draft, empty_draft())
+    if query {
+        inputs.query = .Some(move draft.row.text)
+    } else {
+        inputs.candidates.push(move draft.row)
+    }
+    .Accepted
+}
+
+priv fn rank_inputs_complete(inputs: RankInputs) -> bool {
+    !inputs.draft.open && inputs.draft.numbers == 0 && inputs.query.is_some() &&
+        inputs.candidates.len() == inputs.expected
+}
+
+@export("td_rank_inputs_open")
+pub fn open_rank_inputs(candidates: u32, now: f64, mut handle: u64) -> u32 {
+    handle = 0
+    if candidates.to_u64() > MAX_CANDIDATES || !std.f64.is_finite(now) { return intake_code(.InvalidBatch) }
+    let limits = RankLimits { record: RANK_RECORD_BYTES, batch: RANK_BATCH_BYTES }
+    let inputs = new_rank_inputs(candidates.to_u64(), now, limits)
+    match std.hot.try_box_new_shared<RankInputs>(move inputs) {
+        .Ok(opened) => {
+            handle = opened
+            intake_code(.Accepted)
+        },
+        .Err(_) => intake_code(.AllocationFailed),
+    }
+}
+
+@export("td_rank_inputs_entities")
+pub fn rank_inputs_entities(handle: u64, count: u64) -> u32 {
+    intake_code(std.hot.try_with_box_mut<RankInputs, RankIntake>(handle, {
+        mut inputs => begin_rank_text(mut inputs, count)
+    }) ?? .Misuse)
+}
+
+@export("td_rank_inputs_fits")
+pub fn rank_inputs_fits(handle: u64, length: u64) -> u32 {
+    intake_code(std.hot.try_with_box<RankInputs, RankIntake>(handle, {
+        inputs => rank_text_fits(inputs, length)
+    }) ?? .Misuse)
+}
+
+@export("td_rank_inputs_text")
+pub fn rank_inputs_text(handle: u64, text: [u8]) -> u32 {
+    intake_code(std.hot.try_with_box_mut<RankInputs, RankIntake>(handle, {
+        mut inputs => push_rank_text(mut inputs, text)
+    }) ?? .Misuse)
+}
+
+@export("td_rank_inputs_number")
+pub fn rank_inputs_number(handle: u64, field: u32, value: f64) -> u32 {
+    intake_code(std.hot.try_with_box_mut<RankInputs, RankIntake>(handle, {
+        mut inputs => set_rank_number(mut inputs, field, value)
+    }) ?? .Misuse)
+}
+
+@export("td_rank_inputs_commit")
+pub fn rank_inputs_commit(handle: u64) -> u32 {
+    intake_code(std.hot.try_with_box_mut<RankInputs, RankIntake>(handle, {
+        mut inputs => commit_rank_record(mut inputs)
+    }) ?? .Misuse)
+}
+
+@export("td_rank_inputs_run")
+pub fn run_rank_inputs(handle: u64, context: u64, check: u64, mut outputs: [f64],
+                       mut millionths: [u32]) -> u32 {
+    let .Some(inputs) = std.hot.try_box_into_inner<RankInputs>(handle) else { return 0 }
+    if !rank_inputs_complete(inputs) { return 0 }
+    let .Some(query) = inputs.query else { return 0 }
+    if check == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { Math, RankControl } {
+            try {
+                rank_all(query, inputs.candidates, inputs.now, { => RankControl.check(check, context) },
+                    mut outputs, mut millionths)?
+                1
+            } catch {
+                RankError.InvalidInput => 3,
+                RankError.Interrupted => 2,
+            }
+        }
+    }
+}
+
+@export("td_rank_inputs_close")
+pub fn close_rank_inputs(handle: u64) -> bool {
+    std.hot.try_box_drop<RankInputs>(handle)
+}
