@@ -406,6 +406,12 @@ lifetimes and unbounded cases.
   range, resumes admitted quanta and discards rejected trees. Rust supplies
   source bytes, fuel and clock observations, cancellation and the borrowed
   prior tree. Only an accepted tree transfers to the extraction provider.
+- [Syntax traversal](syntax_walk.blood) walks the recovered Tree-sitter tree
+  in preorder. Blood filters punctuation, tracks open nodes, records the
+  first row after each subtree and checks the row limit before polling for
+  cancellation. Rust lends the cursor, interns grammar spellings and checks
+  the subtree bounds before returning the five-column table. A failed or
+  interrupted walk discards the entire table.
 - [Inheritance](inheritance.blood) selects owners, base links and same-name
   candidates from sealed endpoint pairs. Structural flags share the class
   byte with the public traversal mask but never authorize a public edge.

@@ -4,8 +4,10 @@
 //! consumer never carries a second parser.
 
 use std::collections::HashMap;
+use std::ffi::{CStr, c_char, c_void};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use tree_sitter::TreeCursor;
+use tree_sitter::{Tree, TreeCursor, ffi::TSTreeCursor};
 
 use crate::incremental::{ParseGrammar, native};
 use crate::ts_provider::try_grammar;
@@ -29,27 +31,153 @@ pub enum SyntaxRead {
     Stopped,
 }
 
-struct Names<'tree> {
-    ids: HashMap<&'tree str, u32>,
-    list: Vec<&'tree str>,
+unsafe extern "C" {
+    fn td_syntax_walk(
+        cursor: *mut TSTreeCursor,
+        max_nodes: u64,
+        context: *mut c_void,
+        proceed: unsafe extern "C" fn(*mut c_void) -> bool,
+        emit: unsafe extern "C" fn(
+            *mut c_void,
+            *const c_char,
+            *const c_char,
+            bool,
+            u32,
+            u32,
+        ) -> u32,
+        finish: unsafe extern "C" fn(*mut c_void, *const u32, usize) -> u32,
+    ) -> u32;
+    fn blood_last_trap_code() -> i32;
 }
 
-impl<'tree> Names<'tree> {
-    fn id(&mut self, name: &'tree str) -> u32 {
-        *self.ids.entry(name).or_insert_with(|| {
-            self.list.push(name);
-            self.list.len() as u32 - 1
-        })
+struct WalkState<'a> {
+    names: HashMap<String, u32>,
+    nodes: Vec<u32>,
+    max_nodes: usize,
+    proceed: &'a dyn Fn() -> bool,
+    failure: Option<&'static str>,
+    finished: bool,
+}
+
+impl WalkState<'_> {
+    fn id(&mut self, spelling: &str) -> Result<u32, &'static str> {
+        if let Some(&id) = self.names.get(spelling) {
+            return Ok(id);
+        }
+        let id =
+            u32::try_from(self.names.len()).map_err(|_| "syntax spelling table exceeds u32")?;
+        self.names.insert(spelling.to_owned(), id);
+        Ok(id)
+    }
+
+    fn rows(self) -> SyntaxRows {
+        let mut names = vec![String::new(); self.names.len()];
+        for (name, id) in self.names {
+            names[id as usize] = name;
+        }
+        SyntaxRows {
+            names,
+            nodes: self.nodes,
+        }
     }
 }
 
-/// Punctuation carries no meaning a reader cannot recover from its parent.
-/// Keywords and operators in a field do.
-fn kept(cursor: &TreeCursor<'_>) -> bool {
-    let node = cursor.node();
-    node.is_named()
-        || cursor.field_id().is_some()
-        || node.kind().starts_with(|c: char| c.is_ascii_alphabetic())
+unsafe fn callback(
+    context: *mut c_void,
+    work: impl FnOnce(&mut WalkState<'_>) -> Result<bool, &'static str>,
+) -> bool {
+    // SAFETY: the walk invokes callbacks serially and never retains the context.
+    let Some(state) = (unsafe { context.cast::<WalkState<'_>>().as_mut() }) else {
+        return false;
+    };
+    if state.failure.is_some() {
+        return false;
+    }
+    state.failure = Some(match catch_unwind(AssertUnwindSafe(|| work(state))) {
+        Ok(Ok(result)) => return result,
+        Ok(Err(error)) => error,
+        Err(_) => "syntax walk callback panicked",
+    });
+    false
+}
+
+unsafe extern "C" fn walk_proceed(context: *mut c_void) -> bool {
+    // SAFETY: the state belongs to the active synchronous walk.
+    unsafe { callback(context, |state| Ok((state.proceed)())) }
+}
+
+unsafe extern "C" fn walk_emit(
+    context: *mut c_void,
+    kind: *const c_char,
+    field: *const c_char,
+    named: bool,
+    start: u32,
+    end: u32,
+) -> u32 {
+    // SAFETY: non-null spellings are nul-terminated grammar strings valid
+    // for this callback. The table owns each new spelling before returning.
+    u32::from(unsafe {
+        callback(context, |state| {
+            if start > end || state.nodes.len() / SYNTAX_COLUMNS >= state.max_nodes {
+                return Err("invalid syntax row");
+            }
+            let mut intern = |ptr: *const c_char, absent| {
+                let text = if ptr.is_null() {
+                    absent
+                } else {
+                    CStr::from_ptr(ptr)
+                        .to_str()
+                        .map_err(|_| "syntax spelling is not UTF-8")?
+                };
+                state.id(text)
+            };
+            let kind = intern(kind, "MISSING")?
+                .checked_mul(2)
+                .ok_or("syntax kind exceeds wire encoding")?;
+            let field = intern(field, "")?;
+            state
+                .nodes
+                .extend([kind | u32::from(named), field, start, end, 0]);
+            Ok(true)
+        })
+    })
+}
+
+unsafe extern "C" fn walk_finish(context: *mut c_void, ends: *const u32, len: usize) -> u32 {
+    // SAFETY: Blood lends one initialized end per emitted row until we return.
+    u32::from(unsafe {
+        callback(context, |state| {
+            if state.finished
+                || len != state.nodes.len() / SYNTAX_COLUMNS
+                || (len > 0 && (ends.is_null() || !ends.is_aligned()))
+            {
+                return Err("invalid syntax subtree table");
+            }
+            let ends = if len == 0 {
+                &[]
+            } else {
+                std::slice::from_raw_parts(ends, len)
+            };
+            for (i, &end) in ends.iter().enumerate() {
+                if end as usize <= i || end as usize > len {
+                    return Err("syntax subtree end outside the table");
+                }
+                state.nodes[i * SYNTAX_COLUMNS + 4] = end;
+            }
+            // Jump over each direct child once to verify nesting without a second stack.
+            for (i, &end) in ends.iter().enumerate() {
+                let mut child = i + 1;
+                while child < end as usize {
+                    child = ends[child] as usize;
+                }
+                if child != end as usize {
+                    return Err("syntax subtree crosses its parent");
+                }
+            }
+            state.finished = true;
+            Ok(true)
+        })
+    })
 }
 
 /// Parse `source` and flatten its tree. `proceed` is polled while parsing and
@@ -75,59 +203,53 @@ pub fn syntax_rows(
         Err(error) => return Err(error),
     };
 
-    let mut names = Names {
-        ids: HashMap::from([("", 0)]),
-        list: vec![""],
+    walk(&tree, max_nodes, proceed)
+}
+
+fn walk(tree: &Tree, max_nodes: usize, proceed: &dyn Fn() -> bool) -> Result<SyntaxRead, String> {
+    let mut state = WalkState {
+        names: HashMap::from([(String::new(), 0)]),
+        nodes: Vec::new(),
+        max_nodes,
+        proceed,
+        failure: None,
+        finished: false,
     };
-    let mut nodes: Vec<u32> = Vec::new();
-    let mut open: Vec<Option<usize>> = Vec::new();
-    let mut cursor = tree.walk();
-    loop {
-        if kept(&cursor) {
-            let row = nodes.len() / SYNTAX_COLUMNS;
-            if row >= max_nodes {
-                return Ok(SyntaxRead::TooLarge);
-            }
-            if row.is_multiple_of(4096) && !proceed() {
-                return Ok(SyntaxRead::Stopped);
-            }
-            let node = cursor.node();
-            let kind = if node.is_missing() {
-                "MISSING"
-            } else {
-                node.kind()
-            };
-            let kind = names.id(kind) * 2 + u32::from(node.is_named());
-            let field = cursor.field_name().map_or(0, |name| names.id(name));
-            let end = node.end_byte() as u32;
-            nodes.extend([kind, field, node.start_byte() as u32, end, 0]);
-            open.push(Some(row));
-        } else {
-            open.push(None);
-        }
-        if cursor.goto_first_child() {
-            continue;
-        }
-        loop {
-            if let Some(row) = open.pop().flatten() {
-                nodes[row * SYNTAX_COLUMNS + 4] = (nodes.len() / SYNTAX_COLUMNS) as u32;
-            }
-            if cursor.goto_next_sibling() {
-                break;
-            }
-            if !cursor.goto_parent() {
-                return Ok(SyntaxRead::Rows(SyntaxRows {
-                    names: names.list.into_iter().map(str::to_owned).collect(),
-                    nodes,
-                }));
-            }
-        }
+    let mut cursor = tree.walk().into_raw();
+    // SAFETY: the tree, cursor and context outlive this synchronous walk.
+    // Blood only moves the cursor. Rust reclaims it on every status and trap.
+    let (status, trap) = unsafe {
+        let status = td_syntax_walk(
+            &mut cursor,
+            max_nodes as u64,
+            std::ptr::from_mut(&mut state).cast(),
+            walk_proceed,
+            walk_emit,
+            walk_finish,
+        );
+        let trap = blood_last_trap_code();
+        drop(TreeCursor::from_raw(cursor));
+        (status, trap)
+    };
+    if let Some(error) = state.failure {
+        return Err(error.to_owned());
+    }
+    if trap != 0 {
+        return Err(format!("Blood syntax walker trapped ({trap})"));
+    }
+    match status {
+        1 if state.finished => Ok(SyntaxRead::Rows(state.rows())),
+        2 => Ok(SyntaxRead::TooLarge),
+        3 => Ok(SyntaxRead::Stopped),
+        other => Err(format!("Blood syntax walk failed (status {other})")),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SYNTAX_COLUMNS, SyntaxRead, SyntaxRows, syntax_rows};
+    use super::{SYNTAX_COLUMNS, SyntaxRead, SyntaxRows, syntax_rows, walk};
+    use crate::ts_provider::parse_extractor_source;
+    use std::cell::Cell;
 
     fn rows(key: &str, source: &str) -> SyntaxRows {
         match syntax_rows(key, source, 10_000, &|| true) {
@@ -182,6 +304,34 @@ mod tests {
             syntax_rows("rust", source, 7, &|| true),
             Ok(SyntaxRead::TooLarge)
         ));
+    }
+
+    #[test]
+    fn interrupted_walk_releases_the_cursor_without_publishing_a_prefix() {
+        let source = "x = 1\n".repeat(1400);
+        let tree = parse_extractor_source("python", "Python", &source).unwrap();
+        let polls = Cell::new(0);
+        let proceed = || {
+            polls.set(polls.get() + 1);
+            polls.get() == 1
+        };
+        assert!(matches!(
+            walk(&tree, 4096, &proceed),
+            Ok(SyntaxRead::TooLarge)
+        ));
+        assert_eq!(polls.get(), 1);
+        polls.set(0);
+        assert!(matches!(
+            walk(&tree, 10000, &proceed),
+            Ok(SyntaxRead::Stopped)
+        ));
+        assert_eq!(polls.get(), 2);
+        let Ok(SyntaxRead::Rows(retry)) = walk(&tree, 10000, &|| true) else {
+            panic!("the same tree must be readable after cancellation");
+        };
+        let expected = rows("python", &source);
+        assert_eq!(retry.names, expected.names);
+        assert_eq!(retry.nodes, expected.nodes);
     }
 
     #[test]

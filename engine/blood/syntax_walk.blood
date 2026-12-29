@@ -1,0 +1,139 @@
+namespace engine
+
+// Tree-sitter passes TSNode by value: four u32 context words, then id and tree.
+// `move` on every TSNode parameter preserves that ABI instead of passing a pointer.
+@repr(C) @derive(Copy)
+priv struct TSNode {
+    context0: u32
+    context1: u32
+    context2: u32
+    context3: u32
+    id: u64
+    tree: u64
+}
+
+extern service SyntaxWalkTree {
+    priv fn current_node(cursor: u64) -> TSNode = "ts_tree_cursor_current_node";
+    priv fn current_field_id(cursor: u64) -> u16 = "ts_tree_cursor_current_field_id";
+    priv fn current_field_name(cursor: u64) -> Option<std.ffi.Ptr<u8>> = "ts_tree_cursor_current_field_name";
+    priv fn first_child(cursor: u64) -> bool = "ts_tree_cursor_goto_first_child";
+    priv fn next_sibling(cursor: u64) -> bool = "ts_tree_cursor_goto_next_sibling";
+    priv fn parent(cursor: u64) -> bool = "ts_tree_cursor_goto_parent";
+    priv fn node_named(move node: TSNode) -> bool = "ts_node_is_named";
+    priv fn node_missing(move node: TSNode) -> bool = "ts_node_is_missing";
+    priv fn node_type(move node: TSNode) -> Option<std.ffi.Ptr<u8>> = "ts_node_type";
+    priv fn node_start(move node: TSNode) -> u32 = "ts_node_start_byte";
+    priv fn node_end(move node: TSNode) -> u32 = "ts_node_end_byte";
+}
+
+extern service SyntaxWalkCallbacks {
+    @indirect priv fn proceed(callback: u64, context: u64) -> bool;
+    @indirect priv fn emit(callback: u64, context: u64, kind: u64, field: u64,
+                           named: bool, start: u32, end: u32) -> u32;
+    @indirect priv fn finish(callback: u64, context: u64, ends: [u32]) -> u32;
+}
+
+priv fn syntax_keep(named: bool, field_id: u16, first_kind_byte: u8) -> bool {
+    named || field_id != 0 ||
+        (first_kind_byte >= 65u8 && first_kind_byte <= 90u8) ||
+        (first_kind_byte >= 97u8 && first_kind_byte <= 122u8)
+}
+
+priv fn syntax_emitted_kind(missing: bool, real_kind: u64) -> u64 {
+    if missing { 0 } else { real_kind }
+}
+
+priv fn syntax_close_row(mut ends: [u32], open_row: u64) -> bool {
+    if open_row == std.u64.MAX { return true }
+    if open_row >= ends.len() || ends.len() > std.u32.MAX.to_u64() { return false }
+    ends[open_row] = ends.len().to_u32()
+    true
+}
+
+@export("td_syntax_walk")
+pub fn td_syntax_walk(cursor: u64, max_nodes: u64, context: u64,
+                      proceed: u64, emit: u64, finish: u64) -> u32 {
+    if cursor == 0 || context == 0 || proceed == 0 || emit == 0 || finish == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { SyntaxWalkTree, SyntaxWalkCallbacks } {
+            let open = Vec.new<u64>()
+            let ends = Vec.new<u32>()
+            loop {
+                let node = SyntaxWalkTree.current_node(cursor)
+                let named_node = node
+                let named = SyntaxWalkTree.node_named(move named_node)
+                let kind_node = node
+                let .Some(kind_ptr) = SyntaxWalkTree.node_type(move kind_node) else { return 0 }
+                let kind_raw = kind_ptr.raw()
+                let first_kind_byte = kind_ptr.read_at(0)
+                let field_id = SyntaxWalkTree.current_field_id(cursor)
+
+                let open_row = if syntax_keep(named, field_id, first_kind_byte) {
+                    let row = ends.len()
+                    if row >= max_nodes || row >= std.u32.MAX.to_u64() { return 2 }
+                    if row % 4096 == 0 &&
+                       !SyntaxWalkCallbacks.proceed(proceed, context) {
+                        return 3
+                    }
+
+                    let missing_node = node
+                    let missing = SyntaxWalkTree.node_missing(move missing_node)
+                    let emitted_kind = syntax_emitted_kind(missing, kind_raw)
+                    let field = if field_id == 0 {
+                        0u64
+                    } else {
+                        match SyntaxWalkTree.current_field_name(cursor) {
+                            .Some(ptr) => ptr.raw(),
+                            .None => 0u64,
+                        }
+                    }
+                    let start_node = node
+                    let start = SyntaxWalkTree.node_start(move start_node)
+                    let end_node = node
+                    let end = SyntaxWalkTree.node_end(move end_node)
+                    if SyntaxWalkCallbacks.emit(emit, context, emitted_kind, field,
+                                                named, start, end) != 1 {
+                        return 0
+                    }
+                    ends.push(0u32)
+                    row
+                } else {
+                    std.u64.MAX
+                }
+                open.push(open_row)
+
+                if SyntaxWalkTree.first_child(cursor) { continue }
+                loop {
+                    if open.len() == 0 { return 0 }
+                    let top = open.len() - 1
+                    let popped_row = open[top]
+                    open.truncate(top)
+                    if !syntax_close_row(mut ends, popped_row) { return 0 }
+                    if SyntaxWalkTree.next_sibling(cursor) { break }
+                    if !SyntaxWalkTree.parent(cursor) {
+                        if SyntaxWalkCallbacks.finish(finish, context, ends) != 1 { return 0 }
+                        return 1
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "syntax walk keep policy uses the real kind before missing substitution" {
+    assert syntax_keep(true, 0u16, 43u8)
+    assert syntax_keep(false, 1u16, 43u8)
+    assert syntax_keep(false, 0u16, 102u8)
+    assert !syntax_keep(false, 0u16, 43u8)
+    assert syntax_emitted_kind(true, 99u64) == 0
+    assert syntax_emitted_kind(false, 99u64) == 99
+}
+
+test "syntax walk finalizes exclusive subtree ends" {
+    let ends = [0u32; 3]
+    assert syntax_close_row(mut ends, std.u64.MAX)
+    assert syntax_close_row(mut ends, 0)
+    assert syntax_close_row(mut ends, 2)
+    assert ends[0] == 3 && ends[1] == 0 && ends[2] == 3
+    assert !syntax_close_row(mut ends, 3)
+}
