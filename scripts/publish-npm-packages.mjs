@@ -95,19 +95,19 @@ const oldCounter = { tagged: '44.0.0', names: new Set(['darwin-arm64', 'linux-x6
 const replacesOldCounter = ({ name, tag, tagged, version }) => tag === 'latest' && tagged === oldCounter.tagged
   && oldCounter.names.has(name) && /^1\.\d+\.\d+$/.test(version);
 
-function refuseSuperseded(items, semver) {
-  const superseded = items.find(item => item.state === 'absent' && item.tagged && semver.gt(item.tagged, item.version)
-    && !replacesOldCounter(item));
-  if (superseded)
-    throw new Error(`${superseded.name}@${superseded.tag} is already ${superseded.tagged}. `
-      + `Publishing ${superseded.version} would move it back.`);
+function refuseSuperseded(item, semver) {
+  if (item.tagged && semver.gt(item.tagged, item.version) && !replacesOldCounter(item))
+    throw new Error(`${item.name}@${item.tag} is already ${item.tagged}. `
+      + `Publishing ${item.version} would move it back.`);
 }
 
-function verifyTag(document, { name, tag }, semver) {
+function verifyTag(document, { name, tag }, semver, candidate) {
   const counted = version => oldCounter.names.has(name) && oldCounter.versions.has(version);
   const highest = Object.keys(document.versions)
     .filter(version => semver.valid(version) && distTag(version) === tag && !counted(version))
     .sort(semver.rcompare)[0];
+  // A pending upload can repair a rolled-back tag only if it beats every release on the channel.
+  if (candidate && (!highest || semver.gt(candidate, highest))) return;
   const tagged = document['dist-tags'][tag];
   if (highest && (!semver.valid(tagged) || counted(tagged) || semver.lt(tagged, highest)))
     throw new Error(`${name}@${tag} is ${tagged ?? 'missing'}, but npm has ${highest}. `
@@ -119,13 +119,20 @@ async function publishPackages(command, files, cli = process.env.NPM_CLI) {
   const semver = createRequire(resolve(cli))('semver');
   const registry = (await run(process.execPath, [cli, 'config', 'get', 'registry'])).stdout.trim();
   const items = await Promise.all(files.map(file => describe(resolve(file))));
+  const inspect = async item => {
+    const document = await registryDocument(registry, item.name);
+    Object.assign(item, stateIn(document, item));
+    if (item.state === 'absent') {
+      refuseSuperseded(item, semver);
+      verifyTag(document, item, semver, item.version);
+    }
+  };
   // Decide about every package before changing any of them.
-  for (const item of items) Object.assign(item, await stateOf(registry, item));
+  for (const item of items) await inspect(item);
   const unnamed = items.filter(item => item.state === 'new-name');
   if (unnamed.length)
     throw new Error(`npm has no package named ${unnamed.map(item => item.name).join(', ')}. An npm owner must create each name `
       + 'before checking. Connect its GitHub OIDC trusted publisher in the two days before first publication. Keep the workflow tokenless. See docs/RELEASE-AUTOMATION.md.');
-  refuseSuperseded(items, semver);
   if (command === 'check') return items;
   // Independent packages can still publish after a failure. A rerun then has less to do.
   const failures = [];
@@ -138,9 +145,8 @@ async function publishPackages(command, files, cli = process.env.NPM_CLI) {
       await waitUntilPublished(registry, one);
     }));
     // Another release can finish while this one waits for the registry, so ask again right before publishing.
-    Object.assign(item, await stateOf(registry, item));
+    await inspect(item);
     if (item.state === 'published') return;
-    refuseSuperseded([item], semver);
     await upload(cli, registry, item);
     item.state = 'published-now';
   };
