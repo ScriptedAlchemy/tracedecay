@@ -1,0 +1,257 @@
+namespace engine
+
+// File and chunk rows stay in Rust and are observed by ordinal. Blood owns
+// the ordering scratch, the uniqueness rules, and the choice of reused
+// partition. An unreadable observation refuses before any row moves.
+
+extern service ChunkOrder {
+    @indirect priv fn swap(callback: u64, context: u64, a: u64, b: u64) -> u32;
+}
+
+priv const NO_REPEAT: u64 = std.u64.MAX
+
+priv const INITIAL: u32 = 0
+priv const SUCCESSOR: u32 = 1
+priv const SAME_GENERATION: u32 = 2
+
+@derive(Copy, Eq)
+priv enum IncrementPlan { Refused, Listed, Shared, Stale }
+
+// Equal keys keep their arrival order, so each run of one key starts with the
+// row that was observed first. A comparison answers 1, 2 or 3 for less,
+// greater or equal.
+priv fn ordinal_key(a: u64, b: u64, compare: (u64, u64) -> u32) -> u32 {
+    match compare(a, b) {
+        1 => 1,
+        2 => 2,
+        3 => if a < b { 1 } else if a > b { 2 } else { 3 },
+        _ => 0,
+    }
+}
+
+priv fn swap_rows(mut rows: [u64], a: u64, b: u64) {
+    let held = rows[a]
+    rows[a] = rows[b]
+    rows[b] = held
+}
+
+// A max-heap over ordinals sorts ascending at the end without a scratch
+// allocation. Invalid comparisons leave the table untouched.
+priv fn sift_down(mut order: [u64], start: u64, end: u64,
+                  compare: (u64, u64) -> u32) -> bool {
+    let root = start
+    while root * 2 + 1 < end {
+        let child = root * 2 + 1
+        let chosen = root
+        let first = ordinal_key(order[chosen], order[child], compare)
+        if first == 0 { return false }
+        if first == 1 { chosen = child }
+        if child + 1 < end {
+            let second = ordinal_key(order[chosen], order[child + 1], compare)
+            if second == 0 { return false }
+            if second == 1 { chosen = child + 1 }
+        }
+        if chosen == root { return true }
+        swap_rows(mut order, root, chosen)
+        root = chosen
+    }
+    true
+}
+
+priv fn sort_ordinals(move order: Vec<u64>,
+                      compare: (u64, u64) -> u32) -> Option<Vec<u64>> {
+    let count = order.len()
+    if count < 2 { return .Some(move order) }
+    let start = count / 2
+    while start > 0 {
+        start -= 1
+        if !sift_down(mut order, start, count, compare) { return .None }
+    }
+    let end = count
+    while end > 1 {
+        end -= 1
+        swap_rows(mut order, 0, end)
+        if !sift_down(mut order, 0, end, compare) { return .None }
+    }
+    .Some(move order)
+}
+
+priv fn ordinal_order(count: u64, compare: (u64, u64) -> u32) -> Option<Vec<u64>> {
+    let order = Vec.with_capacity<u64>(count)
+    for i in 0..count { order.push(i) }
+    sort_ordinals(move order, compare)
+}
+
+// The earliest arrival whose key an earlier row already used.
+priv fn first_repeated_row(count: u64, compare: (u64, u64) -> u32) -> Option<u64> {
+    if count < 2 { return .Some(NO_REPEAT) }
+    let .Some(order) = ordinal_order(count, compare) else { return .None }
+    let repeated = NO_REPEAT
+    for i in 1..order.len() {
+        let verdict = compare(order[i - 1], order[i])
+        if verdict == 3 { repeated = std.num.min(repeated, order[i]) }
+        else if verdict != 1 { return .None }
+    }
+    .Some(repeated)
+}
+
+// `order[i]` names the old position that belongs at `i`. Chase the cycles
+// directly, consuming the temporary permutation instead of copying rows.
+priv fn apply_order(mut order: [u64], swap: (u64, u64) -> bool) -> bool {
+    for i in 0..order.len() {
+        let cur = i
+        while order[cur] != i {
+            let next = order[cur]
+            if !swap(cur, next) { return false }
+            order[cur] = cur
+            cur = next
+        }
+        order[cur] = cur
+    }
+    true
+}
+
+priv fn sort_run(count: u64, compare: (u64, u64) -> u32, swap: (u64, u64) -> bool) -> bool {
+    if count < 2 { return true }
+    let .Some(order) = ordinal_order(count, compare) else { return false }
+    apply_order(mut order, swap)
+}
+
+// Merge sorted runs of `width` rows into a scratch permutation. The table
+// moves only after the whole order is proven, and the answer is the first
+// position holding a repeated key.
+priv fn merge_runs_into(source: [u64], mut dest: [u64], width: u64,
+                        compare: (u64, u64) -> u32) -> Option<()> requires width > 0 {
+    let count = source.len()
+    let start = 0u64
+    while start < count {
+        let middle = start + std.num.min(width, count - start)
+        let end = middle + std.num.min(width, count - middle)
+        let left = start
+        let right = middle
+        let at = start
+        while at < end {
+            if right == end {
+                dest[at] = source[left]
+                left += 1
+            } else if left == middle {
+                dest[at] = source[right]
+                right += 1
+            } else {
+                let order = compare(source[left], source[right])
+                if order == 0 || order > 3 { return .None }
+                if order == 2 {
+                    dest[at] = source[right]
+                    right += 1
+                } else {
+                    dest[at] = source[left]
+                    left += 1
+                }
+            }
+            at += 1
+        }
+        start = end
+    }
+    .Some(())
+}
+
+priv fn finish_merge(mut order: [u64], compare: (u64, u64) -> u32,
+                     swap: (u64, u64) -> bool) -> Option<u64> {
+    let repeated = NO_REPEAT
+    for i in 1..order.len() {
+        let seen = compare(order[i - 1], order[i])
+        if seen == 0 || seen == 2 || seen > 3 { return .None }
+        if seen == 3 && repeated == NO_REPEAT { repeated = i - 1 }
+    }
+    if !apply_order(mut order, swap) { return .None }
+    .Some(repeated)
+}
+
+priv fn merge_runs(count: u64, width: u64, compare: (u64, u64) -> u32,
+                   swap: (u64, u64) -> bool) -> Option<u64>
+requires width > 0
+{
+    if count < 2 { return .Some(NO_REPEAT) }
+    if width >= count {
+        let repeated = NO_REPEAT
+        for i in 1..count {
+            let seen = compare(i - 1, i)
+            if seen == 0 || seen == 2 || seen > 3 { return .None }
+            if seen == 3 && repeated == NO_REPEAT { repeated = i - 1 }
+        }
+        return .Some(repeated)
+    }
+    let order = Vec.with_capacity<u64>(count)
+    for i in 0..count { order.push(i) }
+    let merged = Vec.with_capacity<u64>(count)
+    for _ in 0..count { merged.push(0) }
+    let span = width
+    let source_is_order = true
+    while span < count {
+        if source_is_order {
+            let .Some(_) = merge_runs_into(order, mut merged, span, compare) else { return .None }
+        } else {
+            let .Some(_) = merge_runs_into(merged, mut order, span, compare) else { return .None }
+        }
+        source_is_order = !source_is_order
+        span += std.num.min(span, count - span)
+    }
+    if source_is_order { finish_merge(mut order, compare, swap) }
+    else { finish_merge(mut merged, compare, swap) }
+}
+
+// A generation never increments over itself. Only the successor of a published
+// parent that shares files may leave its reused rows unlisted.
+priv fn plan_rows(lineage: u32, before: u64, shared_files: u64) -> IncrementPlan {
+    if lineage == SAME_GENERATION { return .Stale }
+    if lineage != SUCCESSOR && (lineage != INITIAL || before != 0) { return .Refused }
+    if lineage == SUCCESSOR && shared_files > 0 { .Shared } else { .Listed }
+}
+
+@export("td_first_repeated_file")
+pub fn repeated_file(count: u64, context: u64, compare: u64, mut found: [u64]) -> u32 {
+    if found.len() != 1 { return 0 }
+    provide { std.Unsafe } {
+        provide { ChunkProvider } {
+            let .Some(row) = first_repeated_row(count, { i, j => ChunkProvider.compare(compare, context, i, j) })
+                else { return 0 }
+            found[0] = row
+            1
+        }
+    }
+}
+
+@export("td_sort_chunk_run")
+pub fn sort_chunk_run(count: u64, context: u64, compare: u64, swap: u64) -> u32 {
+    provide { std.Unsafe } {
+        provide { ChunkProvider, ChunkOrder } {
+            if sort_run(count, { i, j => ChunkProvider.compare(compare, context, i, j) },
+                        { i, j => ChunkOrder.swap(swap, context, i, j) == 1 }) { 1 } else { 0 }
+        }
+    }
+}
+
+@export("td_merge_chunk_runs")
+pub fn merge_chunk_runs(count: u64, width: u64, context: u64, compare: u64, swap: u64, mut found: [u64]) -> u32 {
+    if width == 0 || found.len() != 1 { return 0 }
+    provide { std.Unsafe } {
+        provide { ChunkProvider, ChunkOrder } {
+            let .Some(position) = merge_runs(count, width, { i, j => ChunkProvider.compare(compare, context, i, j) },
+                { i, j => ChunkOrder.swap(swap, context, i, j) == 1 })
+                else { return 0 }
+            found[0] = position
+            1
+        }
+    }
+}
+
+// 0 refused, 1 listed, 2 shared, 3 stale.
+@export("td_plan_increment")
+pub fn plan_increment(lineage: u32, before: u64, shared_files: u64) -> u32 {
+    match plan_rows(lineage, before, shared_files) {
+        .Refused => 0,
+        .Listed => 1,
+        .Shared => 2,
+        .Stale => 3,
+    }
+}

@@ -367,17 +367,34 @@ impl Builder<'_> {
 
     fn index(&mut self, ledger: &Ledger) -> Result<Cost, Error> {
         let files = ledger.files();
-        let generation_id = &self.input.manifest.generation_id;
-        self.chunks = Some(
-            GenerationChunkManifestV1::from_files(
-                generation_id.clone(),
-                &files
-                    .iter()
-                    .map(|file| &file.artifacts.chunks)
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(Error::Increment)?,
+        let generation_id = self.input.manifest.generation_id.clone();
+        let refs_bytes = files
+            .len()
+            .checked_mul(std::mem::size_of::<&crate::chunks::CodeFileChunksV1>())
+            .and_then(|bytes| u64::try_from(bytes).ok())
+            .ok_or_else(|| Error::Contract("file reference scratch size overflowed".to_owned()))?;
+        let base = ledger.retained;
+        let refs_base = base.saturating_add(refs_bytes);
+        self.memory.resize(refs_base)?;
+        let file_refs = files
+            .iter()
+            .map(|file| &file.artifacts.chunks)
+            .collect::<Vec<_>>();
+        let memory = &mut self.memory;
+        let chunks = GenerationChunkManifestV1::from_files_charged(
+            generation_id.clone(),
+            &file_refs,
+            refs_base,
+            |bytes| memory.resize(bytes),
         );
+        drop(file_refs);
+        let released = memory.resize(base);
+        let chunks = match (chunks, released) {
+            (Err(error), _) => return Err(error),
+            (Ok(_), Err(error)) => return Err(error),
+            (Ok(chunks), Ok(())) => chunks,
+        };
+        self.chunks = Some(chunks);
         self.symbols = Some(
             GenerationSymbolIndexV1::from_rows(
                 generation_id.clone(),

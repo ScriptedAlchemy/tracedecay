@@ -133,6 +133,13 @@ preamble and gap pieces. Rust folds adjacent whitespace, computes each
 canonical ID once and links children to the first body or member piece.
 The split path used for identity survives any widening of the display span.
 
+[Manifest planning](incremental_plan.blood) rejects repeated file occurrences,
+orders chunk ordinals in parallel runs and decides whether a successor can
+share its parent's reused partition. Rust compares typed keys and swaps
+reference-counted handles on Blood's instructions. Generation construction
+reserves temporary space for file references, duplicate detection, run
+ordering and merging, then releases each charge when the phase ends.
+
 [Chunk increments](increment.blood) merge sorted unique manifests in one
 pass. Blood owns the cursors, partition decisions and reuse count. A shared
 parent permits skipping the individual reuse writes. Rust compares opaque
