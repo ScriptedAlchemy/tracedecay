@@ -100,6 +100,8 @@ class Services:
             self.jobs[key] = {"final": False, "params": body["params"], "event": body["id"],
                               "input": body.get("input")}
             return {"id": key}
+        if call.startswith("get_active_jobs"):
+            return {"rows": [job for job in self.jobs.values() if not job["final"]]}
         if call.startswith("search_jobs"):
             if self.history is None:
                 raise RuntimeError("Search unavailable")
@@ -725,6 +727,24 @@ class BridgeTests(unittest.TestCase):
         self.services.jobs["j5"].update(final=True, code=0)
         self.turn()
         self.assertIn(("a", "success"), self.services.statuses)
+
+    def test_only_three_heavy_jobs_run_at_once_and_a_release_goes_first(self):
+        release = pull(9, "release")
+        release["head"]["ref"] = "release-please--branches--master"
+        self.services.pulls = [pull(1, "a"), pull(2, "b"), pull(3, "c"), release]
+        heavy = lambda: [job["params"]["ref"] for job in self.services.jobs.values()
+                         if job["event"] == "t3linux" and not job["final"]]
+        with patch.dict(bridge.REPOSITORIES, {TRACEDECAY: {
+                "branch": "master", "events": {"t3linux": {"status": LINUX_STATUS, "required": False}}}}):
+            self.turn()
+            first = heavy()
+            self.turn()
+            self.assertEqual(heavy(), first)
+            self.assertEqual((len(first), first[0]), (3, "release"))
+            next(job for job in self.services.jobs.values() if not job["final"]).update(final=True, code=0)
+            self.turn()
+            self.assertEqual(len(heavy()), 3)
+            self.assertEqual(len(self.services.jobs), 4)
 
     def test_a_job_learns_its_usual_duration(self):
         self.services.history = [600, 700.4, 0, 9000, 650]
