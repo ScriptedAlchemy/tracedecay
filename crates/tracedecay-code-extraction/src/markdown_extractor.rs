@@ -128,8 +128,8 @@ impl<'s> ExtractionState<'s> {
             "markdown inline",
             crate::ts_provider::markdown_grammar::INLINE_LANGUAGE,
         );
-        match native::parse_fragment(grammar, self.source, Some(range), None) {
-            Ok(tree) => Some(tree).filter(|tree| !crate::depth::is_too_deep(tree)),
+        match native::parse_embedded(grammar, self.source, range) {
+            Ok(tree) => tree,
             Err(error) => {
                 self.errors.push(error.to_string());
                 None

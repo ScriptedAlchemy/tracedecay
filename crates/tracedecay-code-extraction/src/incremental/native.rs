@@ -114,6 +114,17 @@ unsafe extern "C" fn observe(ctx: *mut c_void) -> u32 {
         | (u32::from(input.expired) << 2)
 }
 
+/// An embedded grammar can produce a deeper tree than its containing file.
+/// Only lend recursive extractors fragments within the same nesting limit.
+pub(crate) fn parse_embedded(
+    grammar: Grammar<'_>,
+    source: &[u8],
+    range: tree_sitter::Range,
+) -> Result<Option<Tree>, ParseError> {
+    let tree = parse_fragment(grammar, source, Some(range), None)?;
+    Ok((!crate::depth::is_too_deep(&tree)?).then_some(tree))
+}
+
 pub(crate) fn parse_fragment(
     mut grammar: Grammar<'_>,
     source: &[u8],

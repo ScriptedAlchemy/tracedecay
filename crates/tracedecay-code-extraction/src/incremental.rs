@@ -283,6 +283,8 @@ pub enum ParseError {
     TimedOut { limit: Duration },
     #[error("parser work limit exceeded")]
     WorkLimit,
+    #[error("Blood syntax depth walk failed (status {status}, trap {trap})")]
+    DepthWalkFailed { status: u32, trap: i32 },
     #[error("Tree-sitter did not produce a syntax tree")]
     ParseFailed,
 }

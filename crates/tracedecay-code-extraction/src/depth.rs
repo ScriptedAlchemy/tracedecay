@@ -6,9 +6,9 @@
 //! the limit is parsed again as a single literal of the same bytes, which keeps
 //! every other declaration and every source position.
 
-use std::ops::Range;
+use tree_sitter::{Tree, TreeCursor, ffi::TSTreeCursor};
 
-use tree_sitter::Tree;
+use crate::incremental::ParseError;
 
 /// Levels an extractor may be asked to walk. People write a few dozen.
 pub const MAX_TREE_DEPTH: usize = 1_000;
@@ -18,87 +18,139 @@ pub const MAX_TREE_DEPTH: usize = 1_000;
 /// touches are ever backed by memory.
 pub const EXTRACTION_STACK_BYTES: usize = 16 * 1024 * 1024;
 
-/// Where a part that is both malformed and too deep is cut. Recovering from the
-/// errors in what a deeper cut leaves can take as long as the first parse.
-const MALFORMED_DEPTH: usize = 50;
+unsafe extern "C" {
+    fn td_syntax_depth(
+        cursor: *mut TSTreeCursor,
+        max_depth: u64,
+        pass: u32,
+        text: *mut u8,
+        len: usize,
+    ) -> u32;
+    fn blood_last_trap_code() -> i32;
+}
+
+#[repr(u32)]
+enum DepthPass {
+    Probe = 0,
+    Subtree = 1,
+    Item = 2,
+    Root = 3,
+}
+
+fn walk_depth(tree: &Tree, pass: DepthPass, text: &mut [u8]) -> Result<bool, ParseError> {
+    let mut cursor = tree.walk().into_raw();
+    // SAFETY: the tree, cursor and text outlive this synchronous call. Blood
+    // retains none of them and Rust reclaims the cursor on every return.
+    let (status, trap) = unsafe {
+        let status = td_syntax_depth(
+            &mut cursor,
+            MAX_TREE_DEPTH as u64,
+            pass as u32,
+            text.as_mut_ptr(),
+            text.len(),
+        );
+        let trap = blood_last_trap_code();
+        drop(TreeCursor::from_raw(cursor));
+        (status, trap)
+    };
+    match (status, trap) {
+        (1, 0) => Ok(false),
+        (2, 0) => Ok(true),
+        _ => Err(ParseError::DepthWalkFailed { status, trap }),
+    }
+}
 
 /// Whether some node of `tree` lies past [`MAX_TREE_DEPTH`].
-pub(crate) fn is_too_deep(tree: &Tree) -> bool {
-    !owners_of_deep_nodes(tree, 0).is_empty()
+pub(crate) fn is_too_deep(tree: &Tree) -> Result<bool, ParseError> {
+    walk_depth(tree, DepthPass::Probe, &mut [])
 }
 
 /// Return `tree`, or a parse of `source` without its deepest parts and `true`.
-pub(crate) fn limit<E>(
+pub(crate) fn limit(
     source: &str,
     mut tree: Tree,
-    mut parse: impl FnMut(&str) -> Result<Tree, E>,
-) -> Result<(Tree, bool), E> {
+    mut parse: impl FnMut(&str) -> Result<Tree, ParseError>,
+) -> Result<(Tree, bool), ParseError> {
+    if !is_too_deep(&tree)? {
+        return Ok((tree, false));
+    }
+
     let mut text = source.as_bytes().to_vec();
     // A grammar can answer the literal with another deep tree. Then the whole
     // top-level item goes, and at last the whole file.
-    for level in [MAX_TREE_DEPTH, 1, 0] {
-        let deep = owners_of_deep_nodes(&tree, level);
-        if deep.is_empty() {
-            return Ok((tree, level != MAX_TREE_DEPTH));
+    for pass in [DepthPass::Subtree, DepthPass::Item, DepthPass::Root] {
+        if !walk_depth(&tree, pass, &mut text)? {
+            return Ok((tree, true));
         }
-        for range in deep {
-            let start = range.start;
-            for byte in &mut text[range] {
-                if !matches!(byte, b'\r' | b'\n') {
-                    *byte = b' ';
-                }
-            }
-            // A number stands in an expression, a statement and most types.
-            if level == MAX_TREE_DEPTH && text[start] == b' ' {
-                text[start] = b'0';
-            }
-        }
-        // Nodes begin and end on character boundaries, so this stays UTF-8.
-        tree = parse(&String::from_utf8_lossy(&text))?;
+        let masked =
+            std::str::from_utf8(&text).map_err(|_| ParseError::PreparedSourceShapeMismatch)?;
+        tree = parse(masked)?;
     }
     Ok((tree, true))
-}
-
-/// The ancestors at `level` of every node past the limit, in source order.
-/// At the limit itself, a malformed part is owned by a higher ancestor.
-fn owners_of_deep_nodes(tree: &Tree, level: usize) -> Vec<Range<usize>> {
-    let mut owners = Vec::new();
-    let mut owner = 0..0;
-    let mut malformed = None;
-    let mut cursor = tree.walk();
-    let mut depth = 0;
-    loop {
-        if depth == MALFORMED_DEPTH && level == MAX_TREE_DEPTH {
-            let node = cursor.node();
-            malformed = node.has_error().then(|| node.byte_range());
-        }
-        if depth == level {
-            owner = malformed
-                .clone()
-                .unwrap_or_else(|| cursor.node().byte_range());
-        }
-        if depth < MAX_TREE_DEPTH {
-            if cursor.goto_first_child() {
-                depth += 1;
-                continue;
-            }
-        } else if cursor.node().child_count() > 0 && owners.last() != Some(&owner) {
-            owners.push(owner.clone());
-        }
-        while !cursor.goto_next_sibling() {
-            if !cursor.goto_parent() {
-                return owners;
-            }
-            depth -= 1;
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::ops::ControlFlow;
 
-    use tree_sitter::{ParseOptions, Parser};
+    use tree_sitter::{ParseOptions, Parser, Tree};
+
+    use super::DepthPass;
+    use crate::incremental::ParseError;
+
+    fn deep_tree() -> (String, Tree) {
+        let nested = format!(
+            "{}1{}",
+            "(".repeat(super::MAX_TREE_DEPTH),
+            ")".repeat(super::MAX_TREE_DEPTH)
+        );
+        let item = format!("fn deep() {{\r\n    let α = {nested};\r\n}}");
+        let source = format!("{item}\r\nfn after() {{}}\r\n");
+        let mut parser = Parser::new();
+        parser
+            .set_language(&crate::ts_provider::try_language("rust").unwrap())
+            .unwrap();
+        let tree = parser.parse(&source, None).unwrap();
+        (source, tree)
+    }
+
+    #[test]
+    fn wider_cuts_preserve_line_endings_and_mask_only_the_selected_owners() {
+        let (source, tree) = deep_tree();
+        let sibling = "\r\nfn after() {}\r\n";
+        let boundary = source.len() - sibling.len();
+        let mut text = source.as_bytes().to_vec();
+        assert!(super::walk_depth(&tree, DepthPass::Item, &mut text).unwrap());
+        assert_eq!(&text[boundary..], sibling.as_bytes());
+        assert!(
+            text[..boundary]
+                .iter()
+                .all(|byte| matches!(byte, b' ' | b'\r' | b'\n'))
+        );
+        assert!(super::walk_depth(&tree, DepthPass::Root, &mut text).unwrap());
+        for (before, after) in source.bytes().zip(text) {
+            assert_eq!(
+                after,
+                if matches!(before, b'\r' | b'\n') {
+                    before
+                } else {
+                    b' '
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_short_repair_buffer_rejects_the_walk_and_leaves_the_tree_readable() {
+        let (_, tree) = deep_tree();
+        let mut short = *b"x";
+        assert!(matches!(
+            super::walk_depth(&tree, DepthPass::Subtree, &mut short),
+            Err(ParseError::DepthWalkFailed { status: 0, trap: 0 })
+        ));
+        assert_eq!(short, *b"x");
+        assert!(super::is_too_deep(&tree).unwrap());
+    }
 
     /// Recovering from errors is most of the work in a malformed file, and
     /// what is left after the cut must not repeat it.
@@ -131,13 +183,16 @@ mod tests {
                         None,
                         Some(ParseOptions::new().progress_callback(&mut progress)),
                     )
-                    .ok_or(());
+                    .ok_or(ParseError::ParseFailed);
                 steps.push(count);
                 tree
             };
             let tree = parse(&source).expect("parse");
             let (tree, cut) = super::limit(&source, tree, &mut parse).expect("limit");
-            assert!(cut && !super::is_too_deep(&tree), "{open}");
+            assert!(
+                cut && !super::is_too_deep(&tree).expect("depth check"),
+                "{open}"
+            );
             let (first, again) = (steps[0], steps[1..].iter().sum::<u32>());
             assert!(again * 2 <= first, "{open}: {first} steps, then {again}");
         }

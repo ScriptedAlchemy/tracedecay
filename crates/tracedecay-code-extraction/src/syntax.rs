@@ -186,15 +186,12 @@ pub fn syntax_rows(
     let fitted = crate::grammar_limits::fit(recovery, source);
     let source = fitted.as_ref().map_or(source, |fit| fit.text.as_str());
     let grammar = ParseGrammar::new(language_key, try_grammar(language_key)?);
-    let parse = |text: &str| {
-        native::parse_fragment(grammar, text.as_bytes(), None, Some(proceed))
-            .map_err(|error| error.to_string())
-    };
+    let parse = |text: &str| native::parse_fragment(grammar, text.as_bytes(), None, Some(proceed));
     let parsed = parse(source).and_then(|tree| recovery.retry(source, tree, parse));
     let (tree, _) = match parsed {
         Ok(tree) => tree,
         Err(_) if !proceed() => return Ok(SyntaxRead::Stopped),
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.to_string()),
     };
 
     walk(&tree, max_nodes, proceed)

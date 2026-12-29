@@ -406,6 +406,12 @@ lifetimes and unbounded cases.
   range, resumes admitted quanta and discards rejected trees. Rust supplies
   source bytes, fuel and clock observations, cancellation and the borrowed
   prior tree. Only an accepted tree transfers to the extraction provider.
+- [Nesting limits](syntax_walk.blood) use a Tree-sitter cursor to detect a
+  child beyond the extractor limit. Only then does Rust copy the source for
+  repair. Blood masks the affected subtrees in place, preserving byte offsets
+  and line endings. If a repaired tree is still too deep, the next passes
+  mask the enclosing top-level items and finally the root. Rust reparses
+  with the remaining fuel and reports partial coverage.
 - [Syntax traversal](syntax_walk.blood) walks the recovered Tree-sitter tree
   in preorder. Blood filters punctuation, checks the row limit before
   polling for cancellation and interns kind and field names by spelling in

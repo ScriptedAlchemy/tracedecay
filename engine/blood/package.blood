@@ -7,5 +7,6 @@ Package {
         "ts_tree_cursor_current_node", "ts_tree_cursor_current_field_id", "ts_tree_cursor_current_field_name",
         "ts_tree_cursor_goto_first_child", "ts_tree_cursor_goto_next_sibling", "ts_tree_cursor_goto_parent",
         "ts_node_is_named", "ts_node_is_missing", "ts_node_type", "ts_node_start_byte", "ts_node_end_byte",
+        "ts_node_has_error", "ts_node_child_count",
         "@indirect", "fma", "log1p", "pow", "round"] }
 }

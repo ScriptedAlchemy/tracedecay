@@ -1398,9 +1398,9 @@ impl RustExtractor {
             end_point: close.start_position(),
         };
         let grammar = ParseGrammar::new("rust", crate::ts_provider::rust_grammar::LANGUAGE);
-        let tree = match native::parse_fragment(grammar, state.source, Some(range), None) {
-            Ok(tree) if !crate::depth::is_too_deep(&tree) => tree,
-            Ok(_) => return MacroItemBody::Unparsed,
+        let tree = match native::parse_embedded(grammar, state.source, range) {
+            Ok(Some(tree)) => tree,
+            Ok(None) => return MacroItemBody::Unparsed,
             Err(error) => {
                 state.errors.push(error.to_string());
                 return MacroItemBody::Unparsed;

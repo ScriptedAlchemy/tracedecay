@@ -2,6 +2,8 @@
 //! Substitute tokens only for parsing. Extractors still read the author's bytes.
 use tree_sitter::Tree;
 
+use crate::incremental::ParseError;
+
 mod c;
 mod cpp;
 mod fortran;
@@ -42,12 +44,12 @@ impl Grammar {
         }
     }
 
-    pub(crate) fn retry<E>(
+    pub(crate) fn retry(
         self,
         source: &str,
         tree: Tree,
-        parse: impl FnOnce(&str) -> Result<Tree, E>,
-    ) -> Result<(Tree, bool), E> {
+        parse: impl FnOnce(&str) -> Result<Tree, ParseError>,
+    ) -> Result<(Tree, bool), ParseError> {
         // Finding a node's parent recurses once per level above it, so a repair
         // may only read a tree within the limit.
         if !tree.root_node().has_error()
@@ -62,7 +64,7 @@ impl Grammar {
                     | Self::Ruby
                     | Self::Other
             )
-            || crate::depth::is_too_deep(&tree)
+            || crate::depth::is_too_deep(&tree)?
         {
             return Ok((tree, false));
         }
