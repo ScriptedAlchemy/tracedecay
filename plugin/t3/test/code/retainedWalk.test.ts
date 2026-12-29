@@ -30,11 +30,13 @@ async function checkout(t: TestContext, files: Record<string, string>) {
   let reader: ReturnType<typeof createReader> | undefined;
   t.onTestFinished(async () => {
     await reader?.close();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10 });
   });
   const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args],
     { cwd: root, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
   git('init', '-q', '-b', 'main', '--template=');
+  // A large commit starts maintenance in the background, which writes to the repository while it is removed.
+  git('config', 'maintenance.auto', 'false');
   const write = async (path: string, content: string) => {
     const file = join(root, path);
     await mkdir(dirname(file), { recursive: true });

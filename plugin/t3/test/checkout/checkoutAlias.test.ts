@@ -34,7 +34,7 @@ test('a linked survey retains the registered project resident and keeps its own 
       declarationNames() {}
       selectProjectCodeV1() {}
       indexRetained() {}
-      index() { return {}; }
+      index() { return { coverage: { notRead: [] } }; }
       impact() { return { sourceDigest: 'fixture', symbols: [], callers: [], tests: [] }; }
       cancel() {}
       close() {}

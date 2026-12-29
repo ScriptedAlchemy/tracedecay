@@ -389,7 +389,10 @@ test('an edit to a caller during indexing invalidates the impact snapshot', asyn
       declarationNames() { throw new Error('The impact path must use its own reader'); }
       selectProjectCodeV1() { throw new Error('The impact path must use its own reader'); }
       indexRetained() { throw new Error('A cold query cannot reuse indexed files'); }
-      async index() { require('node:fs').writeFileSync(__dirname + '/use.rs', 'pub fn caller() {}'); }
+      async index() {
+        require('node:fs').writeFileSync(__dirname + '/use.rs', 'pub fn caller() {}');
+        return { coverage: { notRead: [] } };
+      }
       async impact() { return { sourceDigest: 'initial', symbols: [], callers: [], tests: [] }; }
       cancel() {}
       close() {}

@@ -342,7 +342,9 @@ test('other mentions are explained again only after a file that holds the name c
   const account = rs.spyOn(CodeEngine.prototype, 'account');
   const calls = { operation: 'callers', symbol };
   const notes = (value: ProjectCodeAnswer) => value.coverage.limitations.join('\n');
-  // A file that was just written can change again without a new stamp.
+  // A file that was just written can change again without a new stamp. Building the fixture can take
+  // longer than that lasts, so write it again right before the question.
+  await write('page.html', files['page.html']!);
   await run(calls);
   await run(calls);
   assert.equal(account.mock.calls.length, 2);
