@@ -27,11 +27,15 @@ export function reviewFixture(host, scope) {
   const client = Effect.gen(function* () {
     const runtime = yield* host.Runtime.FeatureRuntime;
     const commits = yield* host.Domain.DomainCommit;
-    const target = { ...identity, releaseId: runtime.catalog[0].releaseId, scope, generation: runtime.catalog[0].generation };
+    const [{ releaseId, generation, operations }] = runtime.catalog;
+    const target = { ...identity, releaseId, scope, generation };
     return {
-      read: (operationId, input) => runtime.invoke({ ...target,
-        requestId: 'read-' + ++request, operationId, operationVersion: '1', input,
-        deadlineMs: 30000 }, host.principal).pipe(Effect.map(result => result.value)),
+      read: (operationId, input) => {
+        const operation = operations.find(({ localId }) => localId === operationId);
+        assert.ok(operation, 'Operation missing from the active release: ' + operationId);
+        return runtime.invoke({ ...target, requestId: 'read-' + ++request, operationId, operationVersion: operation.version,
+          input, deadlineMs: 30000 }, host.principal).pipe(Effect.map(result => result.value));
+      },
       write: (commandId, domainId, commandName, input, principal = host.principal) => commits.execute({
         ...target, commandId, requestId: 'write-' + ++request, domainId, commandName, input,
         commandVersion: commandName === 'remember' ? remember.version : '1',

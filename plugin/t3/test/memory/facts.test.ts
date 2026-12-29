@@ -358,8 +358,8 @@ testInstalled('search joins facts and decisions, shows each citation state and f
     assert.deepEqual([listed.truncated, listed.text.length], [true, 600]);
     assert.equal(items(yield* author('memory-search', { id: big.value.id }))[0]?.text, long);
     const page = yield* author('memory-search', { limit: 2 });
-    assert.equal(page.value.next, 2);
-    assert.equal(items(yield* author('memory-search', { limit: 2, offset: 2 })).length, 2);
+    assert.deepEqual(page.value.next, { offset: 2, memoryRevision: page.value.memoryRevision, decisionRevision: page.value.decisionRevision });
+    assert.equal(items(yield* author('memory-search', { limit: 2, cursor: page.value.next })).length, 2);
   }));
 });
 
