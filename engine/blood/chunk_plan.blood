@@ -152,6 +152,8 @@ ensures { result => result <= 2 }
     if checkpoint() == 0 { return 2 }
     let count = parents.len()
     let first_symbol_start = source.len()
+    let spans_ordered = true
+    let previous_start = 0u64
     for i in 0..count {
         let start = spans[i * 2]
         let end = spans[i * 2 + 1]
@@ -161,6 +163,8 @@ ensures { result => result <= 2 }
         let parent = parents[i]
         if parent != std.u64.MAX && parent >= count { return 0 }
         if start < first_symbol_start { first_symbol_start = start }
+        if i > 0 && start < previous_start { spans_ordered = false }
+        previous_start = start
     }
 
     // Group child starts by parent ordinal and sort each parent's boundaries.
@@ -242,19 +246,25 @@ ensures { result => result <= 2 }
     }
 
     if checkpoint() == 0 { return 2 }
-    let covered = Vec.with_capacity<PlanSpan>(count)
-    for i in 0..count {
-        covered.push(PlanSpan { start: spans[i * 2], end: spans[i * 2 + 1] })
-    }
-    covered.sort_by { a, b =>
-        if a.start != b.start { a.start.cmp(b.start) } else { a.end.cmp(b.end) }
+    let covered = Vec.new<PlanSpan>()
+    if !spans_ordered {
+        for i in 0..count {
+            covered.push(PlanSpan { start: spans[i * 2], end: spans[i * 2 + 1] })
+        }
+        covered.sort_by { a, b =>
+            if a.start != b.start { a.start.cmp(b.start) } else { a.end.cmp(b.end) }
+        }
     }
 
     let cursor = if count == 0 { 0u64 } else { first_symbol_start }
     let gap_ordinal = 0u64
-    for i in 0..covered.len() {
+    for i in 0..count {
         if i % 1024 == 0 && checkpoint() == 0 { return 2 }
-        let range = covered[i]
+        let range = if spans_ordered {
+            PlanSpan { start: spans[i * 2], end: spans[i * 2 + 1] }
+        } else {
+            covered[i]
+        }
         if range.start > cursor {
             if !emit_fallback(source, cursor, range.start, WINDOW_GAP, cursor,
                               GRAIN_WINDOW, std.u64.MAX, gap_ordinal, 0, emit) {

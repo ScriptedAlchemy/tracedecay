@@ -1,0 +1,134 @@
+namespace engine
+
+@derive(Copy)
+priv struct SymbolPlanRow {
+    start: u64
+    end: u64
+    name_rank: u64
+    kind_rank: u64
+    original: u64
+}
+
+@derive(Copy, Eq, Hash)
+priv struct SymbolPlanCountKey {
+    name_rank: u64
+    kind_rank: u64
+}
+
+// Input rows are quads of start, end, name rank, and kind rank. Output rows
+// are triples of original index, enclosing sorted index, and occurrence index.
+// Parents are sorted row ordinals, or `u64.MAX` for a root.
+@export("td_plan_symbols")
+pub fn td_plan_symbols(rows: [u64], mut plan: [u64]) -> u32 {
+    if rows.len() % 4 != 0 { return 0 }
+    let count = rows.len() / 4
+    if plan.len() != count * 3 { return 0 }
+
+    let entries = Vec.with_capacity<SymbolPlanRow>(count)
+    for index in 0..count {
+        let base = index * 4
+        let start = rows[base]
+        let end = rows[base + 1]
+        if start > end { return 0 }
+        entries.push(SymbolPlanRow {
+            start,
+            end,
+            name_rank: rows[base + 2],
+            kind_rank: rows[base + 3],
+            original: index,
+        })
+    }
+
+    entries.sort_by { left, right =>
+        if left.start != right.start {
+            left.start.cmp(right.start)
+        } else if left.end != right.end {
+            right.end.cmp(left.end)
+        } else if left.name_rank != right.name_rank {
+            left.name_rank.cmp(right.name_rank)
+        } else if left.kind_rank != right.kind_rank {
+            left.kind_rank.cmp(right.kind_rank)
+        } else {
+            left.original.cmp(right.original)
+        }
+    }
+
+    // The stack contains the smallest earlier enclosing rows. Equal spans do
+    // not enter the stack, so every later equal span resolves to the earliest.
+    let enclosing = Vec.with_capacity<u64>(count)
+    let occurrences = Map.new<SymbolPlanCountKey, u64>()
+    for index in 0..count {
+        let row = entries[index]
+        while enclosing.len() > 0 &&
+              entries[enclosing[enclosing.len() - 1]].end < row.end {
+            let top = enclosing.len() - 1
+            enclosing.truncate(top)
+        }
+        let parent = if enclosing.len() == 0 {
+            std.u64.MAX
+        } else {
+            enclosing[enclosing.len() - 1]
+        }
+        if parent == std.u64.MAX ||
+           entries[parent].start != row.start ||
+           entries[parent].end != row.end {
+            enclosing.push(index)
+        }
+
+        let key = SymbolPlanCountKey {
+            name_rank: row.name_rank,
+            kind_rank: row.kind_rank,
+        }
+        let occurrence = occurrences.lookup(key) ?? 0u64
+        occurrences.insert(key, occurrence + 1)
+
+        let output = index * 3
+        plan[output] = row.original
+        plan[output + 1] = parent
+        plan[output + 2] = occurrence
+    }
+    1
+}
+
+test "duplicate spans keep the earliest parent and count occurrences in sorted order" {
+    let rows = [
+        10u64, 20, 2, 1,
+        10, 20, 1, 0,
+        10, 20, 1, 0,
+    ]
+    let plan = [0u64; 9]
+    assert td_plan_symbols(rows, mut plan) == 1
+    assert plan[0] == 1 && plan[1] == std.u64.MAX && plan[2] == 0
+    assert plan[3] == 2 && plan[4] == 0 && plan[5] == 1
+    assert plan[6] == 0 && plan[7] == 0 && plan[8] == 0
+}
+
+test "nested and preceding spans use the containment stack" {
+    let rows = [
+        0u64, 100, 0, 0,
+        20, 30, 0, 1,
+        25, 28, 0, 2,
+        10, 60, 0, 1,
+        20, 30, 0, 1,
+        70, 80, 0, 3,
+    ]
+    let plan = [0u64; 18]
+    assert td_plan_symbols(rows, mut plan) == 1
+    // Sorted: outer(0), child(3), child(1), duplicate(4), inner(2), sibling(5).
+    assert plan[0] == 0 && plan[1] == std.u64.MAX && plan[2] == 0
+    assert plan[3] == 3 && plan[4] == 0 && plan[5] == 0
+    assert plan[6] == 1 && plan[7] == 1 && plan[8] == 1
+    assert plan[9] == 4 && plan[10] == 2 && plan[11] == 2
+    assert plan[12] == 2 && plan[13] == 2 && plan[14] == 0
+    assert plan[15] == 5 && plan[16] == 0 && plan[17] == 0
+}
+
+test "invalid plan shapes and reversed spans are refused" {
+    let plan = [0u64; 3]
+    assert td_plan_symbols([0u64, 1, 0], mut plan) == 0
+    assert td_plan_symbols([0u64, 1, 0, 0], mut plan) == 1
+    let short_plan = [0u64; 2]
+    assert td_plan_symbols([0u64, 1, 0, 0], mut short_plan) == 0
+    let reversed_plan = [0u64; 3]
+    assert td_plan_symbols([2u64, 1, 0, 0], mut reversed_plan) == 0
+}

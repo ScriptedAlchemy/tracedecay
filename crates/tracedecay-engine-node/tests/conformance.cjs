@@ -934,6 +934,56 @@ test('retained indexing matches a full rebuild and rejects an invalid or cancell
   assert.deepEqual(await cold.facts(true), next);
 });
 
+test('retained nested symbol spans follow Unicode whitespace edits', async t => {
+  const engine = new CodeEngine('fixture.unicode-nested', 'fixture.worktree');
+  const cold = new CodeEngine('fixture.unicode-nested', 'fixture.worktree');
+  t.after(() => { engine.close(); cold.close(); });
+  const path = 'src/container.ts';
+  const fixture = [
+    'export class Container {',
+    '  render() {',
+    '    return "ready";',
+    '  }',
+    '}',
+    '',
+  ].join('\n');
+  const stable = { path: 'src/stable.ts', source: 'export const kept = "ready";\n' };
+  const versions = [' ', '\u00A0', '\u2003', '\u3000'].map(space => space + fixture);
+  const head = 'c'.repeat(40);
+  await engine.index([{ path, source: versions[0] }, stable], head);
+  const baseline = (await engine.facts(true)).symbols
+    .filter(row => row.path === path)
+    .sort((left, right) => left.startByte - right.startByte)
+    .map(({ name, qualifiedName, startByte, endByte, startLine }) =>
+      ({ name, qualifiedName, startByte, endByte, startLine }));
+  assert.deepEqual(baseline.map(row => [row.name, row.qualifiedName]), [
+    ['Container', path + '::Container'],
+    ['render', path + '::Container::render'],
+  ]);
+
+  for (const source of versions.slice(1)) {
+    await engine.indexRetained([{ path, source }],
+      [{ path: stable.path, digest: digest(stable.source) }], head);
+    await cold.index([{ path, source }, stable], head);
+    const retained = await engine.facts(true);
+    const fresh = await cold.facts(true);
+    assert.deepEqual(retained, fresh);
+
+    const shift = Buffer.byteLength(source) - Buffer.byteLength(versions[0]);
+    const expected = baseline.map(row => ({
+      ...row,
+      startByte: row.startByte + shift,
+      endByte: row.endByte + shift,
+    }));
+    const actual = retained.symbols
+      .filter(row => row.path === path)
+      .sort((left, right) => left.startByte - right.startByte)
+      .map(({ name, qualifiedName, startByte, endByte, startLine }) =>
+        ({ name, qualifiedName, startByte, endByte, startLine }));
+    assert.deepEqual(actual, expected);
+  }
+});
+
 test('retained edits rebind calls and import evidence to the current roster', async t => {
   const retain = ({ path, source }) => ({ path, digest: digest(source) });
   const withoutGeneration = ({ generation, ...result }) => result;

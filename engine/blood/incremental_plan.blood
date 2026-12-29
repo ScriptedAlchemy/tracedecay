@@ -82,6 +82,19 @@ priv fn ordinal_order(count: u64, compare: (u64, u64) -> u32) -> Option<Vec<u64>
     sort_ordinals(move order, compare)
 }
 
+// Validate an ascending row order through its ordinal accessor and retain the
+// first position whose key repeats the row before it.
+priv fn first_adjacent_repeat(count: u64, compare: (u64, u64) -> u32,
+                              ordinal: (u64) -> u64) -> Option<u64> {
+    let repeated = NO_REPEAT
+    for i in 1..count {
+        let seen = compare(ordinal(i - 1), ordinal(i))
+        if seen == 0 || seen == 2 || seen > 3 { return .None }
+        if seen == 3 && repeated == NO_REPEAT { repeated = i - 1 }
+    }
+    .Some(repeated)
+}
+
 // The earliest arrival whose key an earlier row already used.
 priv fn first_repeated_row(count: u64, compare: (u64, u64) -> u32) -> Option<u64> {
     if count < 2 { return .Some(NO_REPEAT) }
@@ -157,12 +170,8 @@ priv fn merge_runs_into(source: [u64], mut dest: [u64], width: u64,
 
 priv fn finish_merge(mut order: [u64], compare: (u64, u64) -> u32,
                      swap: (u64, u64) -> bool) -> Option<u64> {
-    let repeated = NO_REPEAT
-    for i in 1..order.len() {
-        let seen = compare(order[i - 1], order[i])
-        if seen == 0 || seen == 2 || seen > 3 { return .None }
-        if seen == 3 && repeated == NO_REPEAT { repeated = i - 1 }
-    }
+    let .Some(repeated) = first_adjacent_repeat(order.len(), compare, { i => order[i] })
+        else { return .None }
     if !apply_order(mut order, swap) { return .None }
     .Some(repeated)
 }
@@ -173,13 +182,7 @@ requires width > 0
 {
     if count < 2 { return .Some(NO_REPEAT) }
     if width >= count {
-        let repeated = NO_REPEAT
-        for i in 1..count {
-            let seen = compare(i - 1, i)
-            if seen == 0 || seen == 2 || seen > 3 { return .None }
-            if seen == 3 && repeated == NO_REPEAT { repeated = i - 1 }
-        }
-        return .Some(repeated)
+        return first_adjacent_repeat(count, compare, { i => i })
     }
     let order = Vec.with_capacity<u64>(count)
     for i in 0..count { order.push(i) }
@@ -210,7 +213,7 @@ priv fn plan_rows(lineage: u32, before: u64, shared_files: u64) -> IncrementPlan
 
 @export("td_first_repeated_file")
 pub fn repeated_file(count: u64, context: u64, compare: u64, mut found: [u64]) -> u32 {
-    if found.len() != 1 { return 0 }
+    if found.len() != 1 || (count >= 2 && compare == 0) { return 0 }
     provide { std.Unsafe } {
         provide { ChunkProvider } {
             let .Some(row) = first_repeated_row(count, { i, j => ChunkProvider.compare(compare, context, i, j) })
@@ -223,6 +226,7 @@ pub fn repeated_file(count: u64, context: u64, compare: u64, mut found: [u64]) -
 
 @export("td_sort_chunk_run")
 pub fn sort_chunk_run(count: u64, context: u64, compare: u64, swap: u64) -> u32 {
+    if count >= 2 && (compare == 0 || swap == 0) { return 0 }
     provide { std.Unsafe } {
         provide { ChunkProvider, ChunkOrder } {
             if sort_run(count, { i, j => ChunkProvider.compare(compare, context, i, j) },
@@ -233,7 +237,8 @@ pub fn sort_chunk_run(count: u64, context: u64, compare: u64, swap: u64) -> u32 
 
 @export("td_merge_chunk_runs")
 pub fn merge_chunk_runs(count: u64, width: u64, context: u64, compare: u64, swap: u64, mut found: [u64]) -> u32 {
-    if width == 0 || found.len() != 1 { return 0 }
+    if width == 0 || found.len() != 1 || (count >= 2 && compare == 0) ||
+       (count >= 2 && width < count && swap == 0) { return 0 }
     provide { std.Unsafe } {
         provide { ChunkProvider, ChunkOrder } {
             let .Some(position) = merge_runs(count, width, { i, j => ChunkProvider.compare(compare, context, i, j) },

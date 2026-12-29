@@ -157,3 +157,47 @@ fn possible_merge_abstains_with_all_prior_alternatives() {
     assert_eq!(abstention.reason, ABSTAIN_CANDIDATE_COUNT_MISMATCH);
     assert_eq!(abstention.candidate_count, 2);
 }
+
+#[test]
+fn same_name_precedes_same_file_and_consumes_each_content_prior_once() {
+    let prior = index(
+        1,
+        vec![
+            symbol("symbol.prior.name", 'a', "crate::shared", '1', '0'),
+            symbol("symbol.prior.file", 'b', "crate::renamed", '2', '0'),
+        ],
+    );
+    let current = index(
+        2,
+        vec![
+            symbol("symbol.current.two", 'd', "crate::shared", '2', '0'),
+            symbol("symbol.current.one", 'c', "crate::shared", '2', '0'),
+        ],
+    );
+
+    let candidates = SymbolLineageResolver::new()
+        .resolve(&prior, &current)
+        .expect("lineage resolves");
+
+    assert_eq!(candidates.len(), 2);
+    let by_name = &candidates[0];
+    assert_eq!(by_name.current_occurrence.as_str(), "symbol.current.one");
+    assert_eq!(by_name.prior_occurrence.as_str(), "symbol.prior.name");
+    assert_eq!(by_name.kind, LineageKindV1::Moved);
+    assert_eq!(by_name.method, LineageMethodV1::ContentDigestMatch);
+    assert_eq!(by_name.confidence, LineageConfidenceKindV1::Structural);
+    assert_eq!(
+        by_name.alternatives,
+        vec![id::<SymbolOccurrenceId>("symbol.prior.file")]
+    );
+    assert!(by_name.abstention.is_none());
+
+    let by_file = &candidates[1];
+    assert_eq!(by_file.current_occurrence.as_str(), "symbol.current.two");
+    assert_eq!(by_file.prior_occurrence.as_str(), "symbol.prior.file");
+    assert_eq!(by_file.kind, LineageKindV1::Renamed);
+    assert_eq!(by_file.method, LineageMethodV1::ContentDigestMatch);
+    assert_eq!(by_file.confidence, LineageConfidenceKindV1::Exact);
+    assert!(by_file.alternatives.is_empty());
+    assert!(by_file.abstention.is_none());
+}

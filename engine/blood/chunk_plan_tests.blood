@@ -189,3 +189,21 @@ test "invalid plan inputs are refused before emission" {
         { _grain, _symbol, _split, _start, _end => emitted += 1; 1 }) == 0
     assert emitted == 0
 }
+
+test "gap spans and split paths agree for sorted and shuffled symbols" {
+    let source = std.bytes.of_str("0123456789ABCDEF")
+    let parents = [std.u64.MAX, std.u64.MAX, std.u64.MAX]
+    let ordered = chunk_pieces(source, [2, 4, 6, 8, 10, 12], parents, false)
+    let shuffled = chunk_pieces(source, [10, 12, 2, 4, 6, 8], parents, false)
+    assert ordered.len() == 10 && shuffled.len() == 10
+    for i in 7..10 {
+        let a = ordered[i]
+        let b = shuffled[i]
+        assert a.grain == GRAIN_WINDOW && b.grain == GRAIN_WINDOW
+        assert a.start == (i - 6) * 4 && b.start == a.start
+        assert a.end == (if i == 9 { 16 } else { a.start + 2 }) && b.end == a.end
+        assert a.split_len == 3 && b.split_len == 3
+        assert a.split0 == (i - 7).to_u32() && b.split0 == a.split0
+        assert a.split1 == 0 && b.split1 == 0 && a.split2 == b.split2
+    }
+}

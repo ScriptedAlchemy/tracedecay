@@ -17,6 +17,8 @@
 //! mismatch inside a qualified-structure group abstains with
 //! [`ABSTAIN_CANDIDATE_COUNT_MISMATCH`] rather than guessing one.
 
+mod choice;
+
 use crate::production::Records;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -307,39 +309,15 @@ impl SymbolLineageResolver {
             return Err(LineageResolutionErrorV1::SameGeneration);
         }
 
-        let mut by_identity: BTreeMap<&str, usize> = BTreeMap::new();
-        let mut by_content: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-        let mut by_group: BTreeMap<(&str, &str, &str), Vec<usize>> = BTreeMap::new();
-        for (index, symbol) in prior.symbols.iter().enumerate() {
-            by_identity.insert(symbol.identity.as_str(), index);
-            by_content
-                .entry(symbol.content_digest.as_str())
-                .or_default()
-                .push(index);
-            by_group.entry(symbol.group_key()).or_default().push(index);
-        }
-        let mut current_group_sizes: BTreeMap<(&str, &str, &str), usize> = BTreeMap::new();
-        for symbol in &current.symbols {
-            *current_group_sizes.entry(symbol.group_key()).or_insert(0) += 1;
-        }
-
-        let mut consumed = vec![false; prior.symbols.len()];
         let mut candidates = Vec::new();
-        for symbol in &current.symbols {
-            let resolution = self.resolve_one(
-                prior,
-                current,
-                symbol,
-                &by_identity,
-                &by_content,
-                &by_group,
-                &current_group_sizes,
-                &mut consumed,
-            )?;
-            if let Some(candidate) = resolution {
-                candidates.push(candidate);
-            }
-        }
+        self.resolve_indexed(
+            prior,
+            current,
+            0..prior.symbols.len(),
+            &current.symbols,
+            &mut vec![false; prior.symbols.len()],
+            &mut candidates,
+        )?;
         Ok(candidates)
     }
 
@@ -418,42 +396,17 @@ impl SymbolLineageResolver {
                 available_prior.push(index);
             }
         }
-        let empty_shared = HashSet::new();
         let scan_cost = fresh_symbols.len().saturating_mul(available_prior.len());
         let mut consumed = vec![false; prior.symbols.len()];
         if scan_cost > 1_000_000 {
-            let mut by_identity: BTreeMap<&str, usize> = BTreeMap::new();
-            let mut by_content: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-            let mut by_group: BTreeMap<(&str, &str, &str), Vec<usize>> = BTreeMap::new();
-            for &index in &available_prior {
-                let symbol = &prior.symbols[index];
-                by_identity.insert(symbol.identity.as_str(), index);
-                by_content
-                    .entry(symbol.content_digest.as_str())
-                    .or_default()
-                    .push(index);
-                by_group.entry(symbol.group_key()).or_default().push(index);
-            }
-            let mut current_group_sizes: BTreeMap<(&str, &str, &str), usize> = BTreeMap::new();
-            for symbol in &fresh_symbols {
-                *current_group_sizes.entry(symbol.group_key()).or_insert(0) += 1;
-            }
-            for symbol in &fresh_symbols {
-                let resolution = self.resolve_one_reserving_shared(
-                    prior,
-                    current,
-                    symbol,
-                    &by_identity,
-                    &by_content,
-                    &by_group,
-                    &current_group_sizes,
-                    &mut consumed,
-                    &empty_shared,
-                )?;
-                if let Some(candidate) = resolution {
-                    candidates.push(candidate);
-                }
-            }
+            self.resolve_indexed(
+                prior,
+                current,
+                available_prior,
+                &fresh_symbols,
+                &mut consumed,
+                &mut candidates,
+            )?;
             return Ok(candidates);
         }
 
@@ -471,11 +424,8 @@ impl SymbolLineageResolver {
             }
             match matched {
                 Some(ancestor) => {
-                    let kind = if ancestor.content_digest == symbol.content_digest {
-                        LineageKindV1::Unchanged
-                    } else {
-                        LineageKindV1::StructuralContinuity
-                    };
+                    let kind =
+                        choice::exact_kind(ancestor.content_digest == symbol.content_digest)?;
                     if let Some(candidate) = self.candidate(
                         prior,
                         current,
@@ -497,10 +447,32 @@ impl SymbolLineageResolver {
             return Ok(candidates);
         }
 
-        let mut by_identity: BTreeMap<&str, usize> = BTreeMap::new();
-        let mut by_content: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-        let mut by_group: BTreeMap<(&str, &str, &str), Vec<usize>> = BTreeMap::new();
-        for &index in &available_prior {
+        self.resolve_indexed(
+            prior,
+            current,
+            available_prior,
+            &unresolved,
+            &mut consumed,
+            &mut candidates,
+        )?;
+        Ok(candidates)
+    }
+
+    /// Shared files are excluded before indexing. All remaining ancestors
+    /// contribute to group sizes, even after an exact match consumes one.
+    fn resolve_indexed(
+        &self,
+        prior: &GenerationSymbolIndexV1,
+        current: &GenerationSymbolIndexV1,
+        available: impl IntoIterator<Item = usize>,
+        symbols: &[Arc<LineageSymbolRecordV1>],
+        consumed: &mut [bool],
+        candidates: &mut Vec<SymbolLineageCandidateV1>,
+    ) -> Result<(), LineageResolutionErrorV1> {
+        let mut by_identity = BTreeMap::new();
+        let mut by_content = BTreeMap::<_, Vec<usize>>::new();
+        let mut by_group = BTreeMap::<_, Vec<usize>>::new();
+        for index in available {
             let symbol = &prior.symbols[index];
             by_identity.insert(symbol.identity.as_str(), index);
             by_content
@@ -509,12 +481,12 @@ impl SymbolLineageResolver {
                 .push(index);
             by_group.entry(symbol.group_key()).or_default().push(index);
         }
-        let mut current_group_sizes: BTreeMap<(&str, &str, &str), usize> = BTreeMap::new();
-        for symbol in &unresolved {
-            *current_group_sizes.entry(symbol.group_key()).or_insert(0) += 1;
+        let mut current_group_sizes = BTreeMap::<_, usize>::new();
+        for symbol in symbols {
+            *current_group_sizes.entry(symbol.group_key()).or_default() += 1;
         }
-        for symbol in &unresolved {
-            let resolution = self.resolve_one_reserving_shared(
+        for symbol in symbols {
+            if let Some(candidate) = self.resolve_one(
                 prior,
                 current,
                 symbol,
@@ -522,192 +494,14 @@ impl SymbolLineageResolver {
                 &by_content,
                 &by_group,
                 &current_group_sizes,
-                &mut consumed,
-                &empty_shared,
-            )?;
-            if let Some(candidate) = resolution {
+                consumed,
+            )? {
                 candidates.push(candidate);
             }
         }
-        Ok(candidates)
+        Ok(())
     }
 
-    /// Like [`Self::resolve_one`], but ancestors present in `shared_ptrs` are
-    /// treated as already consumed (Arc-shared carry-forward).
-    #[allow(clippy::too_many_arguments)]
-    fn resolve_one_reserving_shared(
-        &self,
-        prior: &GenerationSymbolIndexV1,
-        current: &GenerationSymbolIndexV1,
-        symbol: &LineageSymbolRecordV1,
-        by_identity: &BTreeMap<&str, usize>,
-        by_content: &BTreeMap<&str, Vec<usize>>,
-        by_group: &BTreeMap<(&str, &str, &str), Vec<usize>>,
-        current_group_sizes: &BTreeMap<(&str, &str, &str), usize>,
-        consumed: &mut [bool],
-        shared_ptrs: &HashSet<*const LineageSymbolRecordV1>,
-    ) -> Result<Option<SymbolLineageCandidateV1>, LineageResolutionErrorV1> {
-        let reserved = |index: usize| {
-            consumed[index] || shared_ptrs.contains(&Arc::as_ptr(&prior.symbols[index]))
-        };
-        if let Some(index) = by_identity.get(symbol.identity.as_str()).copied()
-            && !reserved(index)
-        {
-            consumed[index] = true;
-            let ancestor = &prior.symbols[index];
-            let kind = if ancestor.content_digest == symbol.content_digest {
-                LineageKindV1::Unchanged
-            } else {
-                LineageKindV1::StructuralContinuity
-            };
-            return self.candidate(
-                prior,
-                current,
-                symbol,
-                ancestor,
-                kind,
-                LineageMethodV1::ExactIdentityTuple,
-                LineageConfidenceKindV1::Exact,
-                vec![],
-                None,
-            );
-        }
-
-        let content_candidates: Vec<usize> = by_content
-            .get(symbol.content_digest.as_str())
-            .map_or_default(|indices| {
-                indices
-                    .iter()
-                    .copied()
-                    .filter(|index| !reserved(*index))
-                    .collect()
-            });
-        match content_candidates.len() {
-            0 => {}
-            count => {
-                let same_name: Vec<usize> = content_candidates
-                    .iter()
-                    .copied()
-                    .filter(|index| {
-                        let ancestor = &prior.symbols[*index];
-                        ancestor.kind == symbol.kind
-                            && ancestor.qualified_name == symbol.qualified_name
-                    })
-                    .collect();
-                let same_file: Vec<usize> = content_candidates
-                    .iter()
-                    .copied()
-                    .filter(|index| {
-                        let ancestor = &prior.symbols[*index];
-                        ancestor.kind == symbol.kind
-                            && ancestor.file_identity == symbol.file_identity
-                    })
-                    .collect();
-                let selected = if same_name.len() == 1 {
-                    Some((same_name[0], LineageKindV1::Moved))
-                } else if same_name.is_empty() && same_file.len() == 1 {
-                    Some((same_file[0], LineageKindV1::Renamed))
-                } else {
-                    None
-                };
-                if let Some((index, kind)) = selected {
-                    let confidence = if count == 1 {
-                        LineageConfidenceKindV1::Exact
-                    } else {
-                        LineageConfidenceKindV1::Structural
-                    };
-                    let alternatives: Vec<SymbolOccurrenceId> = content_candidates
-                        .iter()
-                        .copied()
-                        .filter(|other| *other != index)
-                        .map(|other| prior.symbols[other].occurrence.clone())
-                        .collect();
-                    consumed[index] = true;
-                    let ancestor = &prior.symbols[index];
-                    return self.candidate(
-                        prior,
-                        current,
-                        symbol,
-                        ancestor,
-                        kind,
-                        LineageMethodV1::ContentDigestMatch,
-                        confidence,
-                        alternatives,
-                        None,
-                    );
-                }
-                let has_structural_continuity =
-                    same_name.iter().chain(same_file.iter()).next().is_some();
-                return self.abstain(
-                    prior,
-                    current,
-                    symbol,
-                    &content_candidates,
-                    if has_structural_continuity {
-                        ABSTAIN_AMBIGUOUS_CONTENT_MATCH
-                    } else {
-                        ABSTAIN_CONTENT_ONLY_MATCH
-                    },
-                    count,
-                );
-            }
-        }
-
-        let all_group_candidates: Vec<usize> = by_group
-            .get(&symbol.group_key())
-            .cloned()
-            .unwrap_or_default();
-        let current_group_size = current_group_sizes
-            .get(&symbol.group_key())
-            .copied()
-            .unwrap_or(0);
-        if !all_group_candidates.is_empty() && all_group_candidates.len() != current_group_size {
-            return self.abstain(
-                prior,
-                current,
-                symbol,
-                &all_group_candidates,
-                ABSTAIN_CANDIDATE_COUNT_MISMATCH,
-                all_group_candidates.len().max(current_group_size),
-            );
-        }
-
-        let group_candidates: Vec<usize> = all_group_candidates
-            .into_iter()
-            .filter(|index| !reserved(*index))
-            .collect();
-        match group_candidates.len() {
-            0 => Ok(None),
-            1 => {
-                let index = group_candidates[0];
-                consumed[index] = true;
-                let ancestor = &prior.symbols[index];
-                self.candidate(
-                    prior,
-                    current,
-                    symbol,
-                    ancestor,
-                    LineageKindV1::StructuralContinuity,
-                    LineageMethodV1::QualifiedStructureMatch,
-                    LineageConfidenceKindV1::Structural,
-                    vec![],
-                    None,
-                )
-            }
-            count => self.abstain(
-                prior,
-                current,
-                symbol,
-                &group_candidates,
-                ABSTAIN_AMBIGUOUS_NAME_GROUP,
-                count,
-            ),
-        }
-    }
-
-    /// Resolve one current symbol. Evidence strength decides the method:
-    /// exact identity tuple first, then content digest, then qualified
-    /// structure. Anything ambiguous abstains; no evidence emits nothing.
     #[allow(clippy::too_many_arguments)]
     fn resolve_one(
         &self,
@@ -720,18 +514,14 @@ impl SymbolLineageResolver {
         current_group_sizes: &BTreeMap<(&str, &str, &str), usize>,
         consumed: &mut [bool],
     ) -> Result<Option<SymbolLineageCandidateV1>, LineageResolutionErrorV1> {
-        // 1. Exact identity tuple: the declared repository, language,
-        //    qualified-structure, and source-evidence tuple is unchanged.
-        if let Some(index) = by_identity.get(symbol.identity.as_str())
-            && !consumed[*index]
-        {
-            consumed[*index] = true;
-            let ancestor = &prior.symbols[*index];
-            let kind = if ancestor.content_digest == symbol.content_digest {
-                LineageKindV1::Unchanged
-            } else {
-                LineageKindV1::StructuralContinuity
-            };
+        let exact = by_identity
+            .get(symbol.identity.as_str())
+            .copied()
+            .filter(|index| !consumed[*index]);
+        if let Some(index) = exact {
+            let ancestor = &prior.symbols[index];
+            let kind = choice::exact_kind(ancestor.content_digest == symbol.content_digest)?;
+            consumed[index] = true;
             return self.candidate(
                 prior,
                 current,
@@ -745,10 +535,6 @@ impl SymbolLineageResolver {
             );
         }
 
-        // 2. Content digest plus structural continuity: byte-identical bodies
-        //    must also retain either an exact qualified name (move) or exact
-        //    file identity (rename), with the same symbol kind. Content alone
-        //    never proves lineage.
         let content_candidates: Vec<usize> = by_content
             .get(symbol.content_digest.as_str())
             .map_or_default(|indices| {
@@ -758,107 +544,112 @@ impl SymbolLineageResolver {
                     .filter(|index| !consumed[*index])
                     .collect()
             });
-        match content_candidates.len() {
-            0 => {}
-            count => {
-                let same_name: Vec<usize> = content_candidates
-                    .iter()
-                    .copied()
-                    .filter(|index| {
-                        let ancestor = &prior.symbols[*index];
-                        ancestor.kind == symbol.kind
-                            && ancestor.qualified_name == symbol.qualified_name
-                    })
-                    .collect();
-                let same_file: Vec<usize> = content_candidates
-                    .iter()
-                    .copied()
-                    .filter(|index| {
-                        let ancestor = &prior.symbols[*index];
-                        ancestor.kind == symbol.kind
-                            && ancestor.file_identity == symbol.file_identity
-                    })
-                    .collect();
-                let selected = if same_name.len() == 1 {
-                    Some((same_name[0], LineageKindV1::Moved))
-                } else if same_name.is_empty() && same_file.len() == 1 {
-                    Some((same_file[0], LineageKindV1::Renamed))
-                } else {
-                    None
-                };
-                if let Some((index, kind)) = selected {
-                    let confidence = if count == 1 {
-                        LineageConfidenceKindV1::Exact
-                    } else {
-                        LineageConfidenceKindV1::Structural
-                    };
-                    let alternatives: Vec<SymbolOccurrenceId> = content_candidates
-                        .iter()
-                        .copied()
-                        .filter(|other| *other != index)
-                        .map(|other| prior.symbols[other].occurrence.clone())
-                        .collect();
-                    consumed[index] = true;
-                    let ancestor = &prior.symbols[index];
-                    return self.candidate(
-                        prior,
-                        current,
-                        symbol,
-                        ancestor,
-                        kind,
-                        LineageMethodV1::ContentDigestMatch,
-                        confidence,
-                        alternatives,
-                        None,
-                    );
+        let content_eligibility: Vec<u8> = content_candidates
+            .iter()
+            .map(|index| {
+                let ancestor = &prior.symbols[*index];
+                let mut eligibility = 0;
+                if ancestor.kind == symbol.kind {
+                    if ancestor.qualified_name == symbol.qualified_name {
+                        eligibility |= 1;
+                    }
+                    if ancestor.file_identity == symbol.file_identity {
+                        eligibility |= 2;
+                    }
                 }
-                let has_structural_continuity =
-                    same_name.iter().chain(same_file.iter()).next().is_some();
-                return self.abstain(
+                eligibility
+            })
+            .collect();
+
+        let (all_group_candidates, current_group_size) = if content_candidates.is_empty() {
+            let key = symbol.group_key();
+            (
+                by_group.get(&key).map_or(&[][..], Vec::as_slice),
+                current_group_sizes.get(&key).copied().unwrap_or(0),
+            )
+        } else {
+            (&[][..], 0)
+        };
+        let group_candidates: Vec<usize> = all_group_candidates
+            .iter()
+            .copied()
+            .filter(|index| !consumed[*index])
+            .collect();
+        let decision = choice::choose(
+            0,
+            &content_eligibility,
+            all_group_candidates.len(),
+            current_group_size,
+            group_candidates.len(),
+        )?;
+        match decision {
+            choice::Decision::None => Ok(None),
+            choice::Decision::Moved(selected) | choice::Decision::Renamed(selected) => {
+                let kind = if matches!(decision, choice::Decision::Moved(_)) {
+                    LineageKindV1::Moved
+                } else {
+                    LineageKindV1::Renamed
+                };
+                let Some(&index) = content_candidates.get(selected) else {
+                    return Err(LineageResolutionErrorV1::Contract(
+                        "lineage choice selected an unknown content candidate".to_owned(),
+                    ));
+                };
+                let confidence = if content_candidates.len() == 1 {
+                    LineageConfidenceKindV1::Exact
+                } else {
+                    LineageConfidenceKindV1::Structural
+                };
+                let alternatives: Vec<SymbolOccurrenceId> = content_candidates
+                    .iter()
+                    .copied()
+                    .filter(|other| *other != index)
+                    .map(|other| prior.symbols[other].occurrence.clone())
+                    .collect();
+                consumed[index] = true;
+                let ancestor = &prior.symbols[index];
+                self.candidate(
                     prior,
                     current,
                     symbol,
-                    &content_candidates,
-                    if has_structural_continuity {
-                        ABSTAIN_AMBIGUOUS_CONTENT_MATCH
-                    } else {
-                        ABSTAIN_CONTENT_ONLY_MATCH
-                    },
-                    count,
-                );
+                    ancestor,
+                    kind,
+                    LineageMethodV1::ContentDigestMatch,
+                    confidence,
+                    alternatives,
+                    None,
+                )
             }
-        }
-
-        // 3. Qualified structure: same file identity, qualified name, and
-        //    kind, but a shifted identity tuple (a same-name sibling changed
-        //    the occurrence index). Never name similarity alone.
-        let all_group_candidates: Vec<usize> = by_group
-            .get(&symbol.group_key())
-            .cloned()
-            .unwrap_or_default();
-        let current_group_size = current_group_sizes
-            .get(&symbol.group_key())
-            .copied()
-            .unwrap_or(0);
-        if !all_group_candidates.is_empty() && all_group_candidates.len() != current_group_size {
-            return self.abstain(
+            choice::Decision::AmbiguousContent => self.abstain(
                 prior,
                 current,
                 symbol,
-                &all_group_candidates,
+                &content_candidates,
+                ABSTAIN_AMBIGUOUS_CONTENT_MATCH,
+                content_candidates.len(),
+            ),
+            choice::Decision::ContentOnly => self.abstain(
+                prior,
+                current,
+                symbol,
+                &content_candidates,
+                ABSTAIN_CONTENT_ONLY_MATCH,
+                content_candidates.len(),
+            ),
+            choice::Decision::CountMismatch => self.abstain(
+                prior,
+                current,
+                symbol,
+                all_group_candidates,
                 ABSTAIN_CANDIDATE_COUNT_MISMATCH,
                 all_group_candidates.len().max(current_group_size),
-            );
-        }
-
-        let group_candidates: Vec<usize> = all_group_candidates
-            .into_iter()
-            .filter(|index| !consumed[*index])
-            .collect();
-        match group_candidates.len() {
-            0 => Ok(None),
-            1 => {
-                let index = group_candidates[0];
+            ),
+            choice::Decision::QualifiedStructure => {
+                let Some(&index) = group_candidates.first() else {
+                    return Err(LineageResolutionErrorV1::Contract(
+                        "lineage choice selected no qualified-structure candidate".to_owned(),
+                    ));
+                };
                 consumed[index] = true;
                 let ancestor = &prior.symbols[index];
                 self.candidate(
@@ -873,14 +664,19 @@ impl SymbolLineageResolver {
                     None,
                 )
             }
-            count => self.abstain(
+            choice::Decision::AmbiguousGroup => self.abstain(
                 prior,
                 current,
                 symbol,
                 &group_candidates,
                 ABSTAIN_AMBIGUOUS_NAME_GROUP,
-                count,
+                group_candidates.len(),
             ),
+            choice::Decision::Unchanged | choice::Decision::ExactChanged => {
+                Err(LineageResolutionErrorV1::Contract(
+                    "lineage choice returned an exact result without exact evidence".to_owned(),
+                ))
+            }
         }
     }
 
@@ -1096,6 +892,59 @@ mod tests {
 
     fn resolver() -> SymbolLineageResolver {
         SymbolLineageResolver::new()
+    }
+
+    #[test]
+    fn generation_symbol_index_sorts_out_of_order_occurrences() {
+        let index = index(
+            generation(1),
+            vec![
+                record("sym.b", 'a', "crate::alpha", "function", 'f', '0'),
+                record("sym.c", 'b', "crate::beta", "function", 'f', '1'),
+                record("sym.a", 'c', "crate::gamma", "function", 'f', '2'),
+            ],
+        );
+
+        assert_eq!(
+            index
+                .symbols
+                .iter()
+                .map(|symbol| (symbol.occurrence.as_str(), symbol.qualified_name.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("sym.a", "crate::gamma"),
+                ("sym.b", "crate::alpha"),
+                ("sym.c", "crate::beta"),
+            ]
+        );
+    }
+
+    #[test]
+    fn generation_symbol_index_rejects_duplicate_occurrences_before_identities() {
+        for key in ['b', 'a'] {
+            let result = GenerationSymbolIndexV1::new(
+                generation(1),
+                vec![
+                    Arc::new(record("sym.a", 'a', "crate::alpha", "function", 'f', '0')),
+                    Arc::new(record("sym.a", key, "crate::beta", "function", 'f', '1')),
+                ],
+            );
+
+            assert_eq!(result, Err(LineageResolutionErrorV1::DuplicateOccurrence));
+        }
+    }
+
+    #[test]
+    fn generation_symbol_index_rejects_duplicate_identities_with_distinct_occurrences() {
+        let result = GenerationSymbolIndexV1::new(
+            generation(1),
+            vec![
+                Arc::new(record("sym.a", 'a', "crate::alpha", "function", 'f', '0')),
+                Arc::new(record("sym.b", 'a', "crate::beta", "function", 'f', '1')),
+            ],
+        );
+
+        assert_eq!(result, Err(LineageResolutionErrorV1::DuplicateIdentity));
     }
 
     #[test]
@@ -1401,34 +1250,6 @@ mod tests {
         assert_eq!(
             resolver().resolve(&prior, &prior),
             Err(LineageResolutionErrorV1::SameGeneration)
-        );
-
-        // Duplicate occurrences in one index are non-canonical.
-        let duplicate = GenerationSymbolIndexV1::new(
-            generation(3),
-            vec![
-                Arc::new(record("sym.d1", 'a', "crate::alpha", "function", 'f', '0')),
-                Arc::new(record("sym.d1", 'b', "crate::beta", "function", 'f', '1')),
-            ],
-        );
-        assert_eq!(
-            duplicate,
-            Err(LineageResolutionErrorV1::DuplicateOccurrence)
-        );
-
-        // The same logical identity cannot name two generation-local
-        // occurrences. Accepting it would let map insertion order choose an
-        // ancestor before the resolver can abstain.
-        let duplicate_identity = GenerationSymbolIndexV1::new(
-            generation(3),
-            vec![
-                Arc::new(record("sym.d1", 'a', "crate::alpha", "function", 'f', '0')),
-                Arc::new(record("sym.d2", 'a', "crate::alpha", "function", 'f', '0')),
-            ],
-        );
-        assert_eq!(
-            duplicate_identity,
-            Err(LineageResolutionErrorV1::DuplicateIdentity)
         );
 
         // Consumption is one-to-one: two identical current symbols cannot

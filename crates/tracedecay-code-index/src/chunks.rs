@@ -40,6 +40,8 @@ use crate::extract::{ExtractionBatchV1, ParseOutcomeV1};
 
 mod artifacts;
 mod plan;
+mod prefix;
+mod symbols;
 
 pub use artifacts::{
     CodeFileIndexArtifactsV1, CodeIndexCallableArityV1, CodeIndexEdgeAbstentionReasonV1,
@@ -751,14 +753,9 @@ fn bind_typescript_types(
 }
 
 /// Byte offset of one line start for every line in the source.
+#[cfg(test)]
 fn line_offsets(bytes: &[u8]) -> Vec<u64> {
-    let mut offsets = vec![0u64];
-    for (index, byte) in bytes.iter().enumerate() {
-        if *byte == b'\n' {
-            offsets.push(index as u64 + 1);
-        }
-    }
-    offsets
+    prefix::line_offsets(bytes).expect("Blood line starts")
 }
 
 /// Convert a tree-sitter row/column to a clamped byte offset.
@@ -1013,18 +1010,12 @@ impl DeterministicCodeChunker {
             )
         })?;
         let full_len = full_source.len() as u64;
-        let mut parsed_prefix_end = 0;
-        for range in &batch.parsed_ranges {
-            if range.start_byte > parsed_prefix_end {
-                break;
-            }
-            parsed_prefix_end = parsed_prefix_end.max(range.end_byte.min(full_len));
-        }
-        for range in batch.error_ranges.iter().chain(&batch.unsupported_ranges) {
-            if range.start_byte < parsed_prefix_end {
-                parsed_prefix_end = range.start_byte;
-            }
-        }
+        let parsed_prefix_end = prefix::parsed_prefix_end(
+            full_len,
+            &batch.parsed_ranges,
+            &batch.error_ranges,
+            &batch.unsupported_ranges,
+        )?;
         let parsed_prefix_end = usize::try_from(parsed_prefix_end).map_err(|error| {
             ChunkingFailureV1::NonCanonicalIdentity(
                 crate::noncanonical::NonCanonicalCauseV1::new(
@@ -1050,7 +1041,7 @@ impl DeterministicCodeChunker {
         }
 
         let len = source.len() as u64;
-        let offsets = line_offsets(source.as_bytes());
+        let offsets = prefix::line_offsets(source.as_bytes())?;
         let file_identity = self.file_identity(&file.file.logical_path)?;
         let mut symbol_rows = {
             let _span = tracing::trace_span!("code_index.chunk.symbol_rows").entered();
@@ -1156,9 +1147,9 @@ impl DeterministicCodeChunker {
     }
 
     /// Reduce extractor nodes to canonically ordered, identity-stable symbol
-    /// rows. Sorting by span and qualified name before assigning same-name
-    /// occurrence indices keeps identity independent of extractor enumeration
-    /// order; identity payloads never contain line numbers.
+    /// rows. Blood assigns ordering, parents, and same-name occurrence indices
+    /// from canonical spans and borrowed lexicographic ranks; Rust materializes
+    /// the rows and binds canonical identities.
     fn symbol_rows(
         &self,
         file_occurrence_id: &FileOccurrenceId,
@@ -1203,7 +1194,7 @@ impl DeterministicCodeChunker {
             derives.dedup();
         }
 
-        let mut raw: Vec<Raw> = nodes
+        let raw: Vec<Raw> = nodes
             .iter()
             .filter(|node| is_symbol_kind(&node.kind))
             .map(|node| {
@@ -1247,48 +1238,27 @@ impl DeterministicCodeChunker {
             })
             .filter(|node| !node.span.is_empty())
             .collect();
-        // Outer spans first: ascending start, descending end.
-        raw.sort_by(|left, right| {
-            left.span
-                .start_byte
-                .cmp(&right.span.start_byte)
-                .then(right.span.end_byte.cmp(&left.span.end_byte))
-                .then(left.qualified_name.cmp(&right.qualified_name))
-                .then(left.kind.cmp(&right.kind))
-        });
-
-        let mut rows = Vec::with_capacity(raw.len());
-        // Parent = the smallest enclosing span among earlier (outer-or-equal)
-        // rows; equal spans resolve to the earliest row. Rows are sorted
-        // start-ascending/end-descending, so a containment stack of earlier
-        // row indices yields that encloser after popping non-enclosing tops.
-        // A row whose span equals its parent's is not pushed, keeping every
-        // later equal span resolved to the earliest row.
-        let mut enclosing: Vec<usize> = Vec::new();
-        let mut occurrence_counts: HashMap<(&str, &str), u32> = HashMap::with_capacity(raw.len());
-        for (index, node) in raw.iter().enumerate() {
-            while enclosing
-                .last()
-                .is_some_and(|&candidate| raw[candidate].span.end_byte < node.span.end_byte)
-            {
-                enclosing.pop();
-            }
-            let parent = enclosing.last().copied();
-            if parent.is_none_or(|parent_index| raw[parent_index].span != node.span) {
-                enclosing.push(index);
-            }
-            let occurrences = occurrence_counts
-                .entry((node.qualified_name.as_str(), node.kind.as_str()))
-                .or_insert(0);
-            let occurrence_index = *occurrences;
-            *occurrences += 1;
+        let planned = symbols::plan(
+            &raw,
+            |node| node.span,
+            |node| &node.qualified_name,
+            |node| &node.kind,
+        )?;
+        let mut raw = raw.into_iter().map(Some).collect::<Vec<_>>();
+        let mut rows = Vec::with_capacity(planned.len());
+        for plan in planned {
+            let node = raw[plan.original_index].take().ok_or_else(|| {
+                ChunkingFailureV1::Contract(
+                    "symbol planner emitted a non-permutation original index".into(),
+                )
+            })?;
             let identity = canonical_digest(
                 SYMBOL_IDENTITY_SEPARATOR,
                 &(
                     file_identity.as_str(),
                     node.qualified_name.as_str(),
                     node.kind.as_str(),
-                    occurrence_index,
+                    plan.occurrence_index,
                 ),
             )
             .map(|digest| {
@@ -1297,24 +1267,24 @@ impl DeterministicCodeChunker {
             })?;
             let occurrence = symbol_occurrence_id(file_occurrence_id, &identity)?;
             rows.push(SymbolRow {
-                node_id: node.node_id.clone(),
+                node_id: node.node_id,
                 span: node.span,
-                name: node.name.clone(),
-                qualified_name: node.qualified_name.clone(),
-                kind: node.kind.clone(),
-                visibility: node.visibility.clone(),
+                name: node.name,
+                qualified_name: node.qualified_name,
+                kind: node.kind,
+                visibility: node.visibility,
                 branches: node.branches,
                 loops: node.loops,
                 max_nesting: node.max_nesting,
                 complexity_analysis: node.complexity_analysis,
                 line_span: node.line_span,
                 start_line: node.start_line,
-                signature: node.signature.clone(),
-                docstring: node.docstring.clone(),
+                signature: node.signature,
+                docstring: node.docstring,
                 is_async: node.is_async,
-                derives: node.derives.clone(),
+                derives: node.derives,
                 skip_test_coverage: node.skip_test_coverage,
-                parent,
+                parent: plan.parent,
                 identity,
                 occurrence,
                 arity: None,

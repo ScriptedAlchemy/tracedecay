@@ -632,3 +632,97 @@ fn concurrent_extraction_of_one_document_shares_one_retained_artifact() {
     assert_eq!(stats.incremental_extractions, 1);
     assert_eq!(stats.retained_documents, 1);
 }
+
+#[test]
+fn retained_pool_noop_reuse_refreshes_lru_order() {
+    let pool = SharedRetainedParsePool::new(RetainedParsePoolLimits {
+        max_documents: 2,
+        max_total_source_bytes: 64,
+        document: ParseLimits {
+            max_source_bytes: 64,
+            max_changed_ranges: 8,
+            max_parse_time: Duration::from_millis(250),
+        },
+    })
+    .expect("valid pool limits");
+    let alpha = "fn alpha() {}\n";
+    let bravo = "fn bravo() {}\n";
+    let charlie = "fn charlie() {}\n";
+    let parse = |name: &str, source: &str| {
+        pool.parse(
+            identity(&format!("worktree.lru-{name}"), "commit-a", "tree-a"),
+            "rust",
+            source,
+        )
+        .expect("parse")
+    };
+
+    assert_eq!(parse("alpha", alpha).reuse, ParseReuse::Initial);
+    assert_eq!(parse("bravo", bravo).reuse, ParseReuse::Initial);
+    assert_eq!(parse("alpha", alpha).reuse, ParseReuse::Noop);
+    assert_eq!(parse("charlie", charlie).reuse, ParseReuse::Initial);
+    assert_eq!(parse("alpha", alpha).reuse, ParseReuse::Noop);
+    assert_eq!(parse("bravo", bravo).reuse, ParseReuse::Initial);
+
+    let stats = pool.stats();
+    assert_eq!(stats.initial_parses, 4);
+    assert_eq!(stats.noop_parses, 2);
+    assert_eq!(stats.evicted_documents, 2);
+    assert_eq!(stats.retained_documents, 2);
+    assert_eq!(stats.retained_source_bytes, 28);
+}
+
+#[test]
+fn retained_pool_enforces_document_and_total_byte_limits_together() {
+    let pool = SharedRetainedParsePool::new(RetainedParsePoolLimits {
+        max_documents: 3,
+        max_total_source_bytes: 40,
+        document: ParseLimits {
+            max_source_bytes: 32,
+            max_changed_ranges: 8,
+            max_parse_time: Duration::from_millis(250),
+        },
+    })
+    .expect("valid pool limits");
+    let sources = ["fn a() {}\n", "fn b() {}\n", "fn c() {}\n", "fn d() {}\n"];
+    let large = "fn e() { let value = 123; }\n";
+    assert_eq!(sources.map(str::len), [10, 10, 10, 10]);
+    assert_eq!(large.len(), 28);
+    let parse = |name: &str, source: &str| {
+        pool.parse(
+            identity(&format!("worktree.limits-{name}"), "commit-a", "tree-a"),
+            "rust",
+            source,
+        )
+        .expect("parse")
+    };
+
+    for (name, source) in ["alpha", "bravo", "charlie", "delta"]
+        .into_iter()
+        .zip(sources)
+    {
+        assert_eq!(parse(name, source).reuse, ParseReuse::Initial);
+    }
+    let after_document_limit = pool.stats();
+    assert_eq!(after_document_limit.initial_parses, 4);
+    assert_eq!(after_document_limit.evicted_documents, 1);
+    assert_eq!(after_document_limit.retained_documents, 3);
+    assert_eq!(after_document_limit.retained_source_bytes, 30);
+
+    assert_eq!(parse("echo", large).reuse, ParseReuse::Initial);
+    let after_byte_limit = pool.stats();
+    assert_eq!(after_byte_limit.initial_parses, 5);
+    assert_eq!(after_byte_limit.evicted_documents, 3);
+    assert_eq!(after_byte_limit.retained_documents, 2);
+    assert_eq!(after_byte_limit.retained_source_bytes, 38);
+
+    assert_eq!(parse("echo", large).reuse, ParseReuse::Noop);
+    assert_eq!(parse("bravo", sources[1]).reuse, ParseReuse::Initial);
+
+    let stats = pool.stats();
+    assert_eq!(stats.initial_parses, 6);
+    assert_eq!(stats.noop_parses, 1);
+    assert_eq!(stats.evicted_documents, 4);
+    assert_eq!(stats.retained_documents, 2);
+    assert_eq!(stats.retained_source_bytes, 38);
+}

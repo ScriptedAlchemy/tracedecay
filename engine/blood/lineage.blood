@@ -1,0 +1,137 @@
+namespace engine
+
+priv const LINEAGE_INVALID: u32 = 0
+priv const LINEAGE_NONE: u32 = 1
+priv const LINEAGE_UNCHANGED: u32 = 2
+priv const LINEAGE_EXACT_CHANGED: u32 = 3
+priv const LINEAGE_MOVED: u32 = 4
+priv const LINEAGE_RENAMED: u32 = 5
+priv const LINEAGE_AMBIGUOUS_CONTENT: u32 = 6
+priv const LINEAGE_CONTENT_ONLY: u32 = 7
+priv const LINEAGE_COUNT_MISMATCH: u32 = 8
+priv const LINEAGE_QUALIFIED_STRUCTURE: u32 = 9
+priv const LINEAGE_AMBIGUOUS_GROUP: u32 = 10
+
+@export("td_choose_lineage")
+pub fn choose_lineage(exact: u32, content: [u8], prior_group: u64,
+                      current_group: u64, eligible_group: u64,
+                      mut chosen: [u64]) -> u32 {
+    if chosen.len() != 1 { return LINEAGE_INVALID }
+    let decision = lineage_choice(exact, content, prior_group, current_group, eligible_group)
+    chosen[0] = decision.selected
+    decision.status
+}
+
+@derive(Copy)
+priv struct LineageChoice {
+    status: u32
+    selected: u64
+}
+
+priv fn lineage_status(status: u32) -> LineageChoice {
+    LineageChoice { status, selected: std.u64.MAX }
+}
+
+// A unique qualified name takes precedence over a same-file rename.
+// Group counts only matter when no eligible ancestor has matching content.
+priv fn lineage_choice(exact: u32, content: [u8], prior_group: u64,
+                       current_group: u64, eligible_group: u64) -> LineageChoice {
+    if exact > 2 || eligible_group > prior_group {
+        return lineage_status(LINEAGE_INVALID)
+    }
+    for i in 0..content.len() {
+        if content[i] > 3 { return lineage_status(LINEAGE_INVALID) }
+    }
+
+    if exact == 1 { return lineage_status(LINEAGE_UNCHANGED) }
+    if exact == 2 { return lineage_status(LINEAGE_EXACT_CHANGED) }
+
+    if content.len() > 0 {
+        let same_name = 0u64
+        let same_name_index = std.u64.MAX
+        let same_file = 0u64
+        let same_file_index = std.u64.MAX
+        for i in 0..content.len() {
+            let flags = content[i]
+            if flags & 1 != 0 {
+                same_name += 1
+                same_name_index = i
+            }
+            if flags & 2 != 0 {
+                same_file += 1
+                same_file_index = i
+            }
+        }
+        if same_name == 1 {
+            return LineageChoice { status: LINEAGE_MOVED, selected: same_name_index }
+        }
+        if same_name == 0 && same_file == 1 {
+            return LineageChoice { status: LINEAGE_RENAMED, selected: same_file_index }
+        }
+        if same_name > 0 || same_file > 0 {
+            return lineage_status(LINEAGE_AMBIGUOUS_CONTENT)
+        }
+        return lineage_status(LINEAGE_CONTENT_ONLY)
+    }
+
+    if prior_group > 0 && prior_group != current_group {
+        return lineage_status(LINEAGE_COUNT_MISMATCH)
+    }
+    if eligible_group == 0 { return lineage_status(LINEAGE_NONE) }
+    if eligible_group == 1 { return lineage_status(LINEAGE_QUALIFIED_STRUCTURE) }
+    lineage_status(LINEAGE_AMBIGUOUS_GROUP)
+}
+
+test "lineage choice gives exact evidence precedence" {
+    let unchanged = lineage_choice(1, [1u8, 2], 2, 1, 2)
+    assert unchanged.status == LINEAGE_UNCHANGED
+    assert unchanged.selected == std.u64.MAX
+
+    let changed = lineage_choice(2, [3u8], 2, 1, 2)
+    assert changed.status == LINEAGE_EXACT_CHANGED
+    assert changed.selected == std.u64.MAX
+}
+
+test "lineage choice selects unique content continuity before abstaining" {
+    let moved = lineage_choice(0, [0u8, 1, 2], 0, 0, 0)
+    assert moved.status == LINEAGE_MOVED && moved.selected == 1
+
+    let name_wins = lineage_choice(0, [3u8], 0, 0, 0)
+    assert name_wins.status == LINEAGE_MOVED && name_wins.selected == 0
+
+    let renamed = lineage_choice(0, [0u8, 2], 0, 0, 0)
+    assert renamed.status == LINEAGE_RENAMED && renamed.selected == 1
+
+    let ambiguous = lineage_choice(0, [1u8, 1], 0, 0, 0)
+    assert ambiguous.status == LINEAGE_AMBIGUOUS_CONTENT
+
+    let content_only = lineage_choice(0, [0u8, 0], 0, 0, 0)
+    assert content_only.status == LINEAGE_CONTENT_ONLY
+}
+
+test "lineage choice applies content, count, and qualified-structure precedence" {
+    let content_wins = lineage_choice(0, [2u8], 2, 1, 2)
+    assert content_wins.status == LINEAGE_RENAMED
+
+    let mismatch = lineage_choice(0, [], 2, 1, 2)
+    assert mismatch.status == LINEAGE_COUNT_MISMATCH
+
+    let qualified = lineage_choice(0, [], 1, 1, 1)
+    assert qualified.status == LINEAGE_QUALIFIED_STRUCTURE
+
+    let ambiguous = lineage_choice(0, [], 2, 2, 2)
+    assert ambiguous.status == LINEAGE_AMBIGUOUS_GROUP
+
+    let none = lineage_choice(0, [], 2, 2, 0)
+    assert none.status == LINEAGE_NONE
+}
+
+test "lineage choice refuses malformed evidence" {
+    let too_many = [0u64, 0]
+    let status = choose_lineage(0, [], 0, 0, 0, mut too_many)
+    assert status == LINEAGE_INVALID
+
+    assert lineage_choice(3, [], 0, 0, 0).status == LINEAGE_INVALID
+    assert lineage_choice(0, [4u8], 0, 0, 0).status == LINEAGE_INVALID
+    assert lineage_choice(0, [], 1, 0, 2).status == LINEAGE_INVALID
+}

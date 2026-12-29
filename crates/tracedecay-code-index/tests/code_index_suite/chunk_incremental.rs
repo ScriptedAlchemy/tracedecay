@@ -133,6 +133,48 @@ fn manifest(
 }
 
 #[test]
+fn uneven_manifest_arrivals_preserve_sorted_rows_and_increment_digests() {
+    let prior_generation = generation(21);
+    let current_generation = generation(22);
+    let build = |generation: &CodeGenerationId, paths: [&str; 3], shuffle: bool| {
+        let mut files = paths
+            .into_iter()
+            .enumerate()
+            .map(|(index, path)| {
+                let mut file = baseline_file(generation, &format!("file.{path}"), path);
+                file.chunks.truncate(index + 1);
+                file.document.chunk_ids.truncate(index + 1);
+                if shuffle {
+                    file.chunks.reverse();
+                    file.document.chunk_ids.reverse();
+                }
+                file
+            })
+            .collect::<Vec<_>>();
+        if shuffle {
+            files.rotate_right(1);
+        }
+        manifest(generation, files)
+    };
+    let plan = |shuffle| {
+        let prior = build(&prior_generation, ["a", "b", "c"], shuffle);
+        let current = build(&current_generation, ["b", "c", "d"], shuffle);
+        assert!(
+            current
+                .chunks()
+                .windows(2)
+                .all(|pair| pair[0].id < pair[1].id)
+        );
+        plan_chunk_increment(Some(&prior), &current).unwrap()
+    };
+    let ordered = plan(false);
+    assert_eq!(ordered.reused_count, 3);
+    assert_eq!(ordered.added_or_changed.len(), 3);
+    assert_eq!(ordered.deleted.len(), 3);
+    assert_eq!(plan(true), ordered);
+}
+
+#[test]
 fn mixed_increment_preserves_sorted_change_partitions() {
     let prior_generation = generation(1);
     let current_generation = generation(2);

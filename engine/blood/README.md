@@ -126,6 +126,24 @@ oversize rejection and allocation refusal. They assume the provider reports
 the initialized count truthfully. They do not verify the record layout,
 Rust destructors or nested string allocations.
 
+[Parsed ranges](parsed_prefix.blood) stop at the first gap or earlier
+excluded byte. Blood computes the line starts for this prefix and
+[orders declarations](symbol_plan.blood) by span, qualified name and kind.
+It selects the enclosing declaration and assigns same-name occurrence
+numbers. Rust lends lexical ranks, validates the returned ordinals and
+binds the canonical identities.
+
+[Lineage](lineage.blood) distinguishes exact continuity from moves,
+renames and ambiguous matches. Rust indexes the available ancestors,
+excludes shared files and consumed rows, and records alternatives and
+abstentions. A unique qualified name takes precedence over a same-file
+rename when content matches several ancestors.
+
+[Parse eviction](parse_eviction.blood) keeps the newest suffix of older
+documents that fits beside the incoming document under both limits.
+Rust owns the Tree-sitter documents, maintains recency and byte charges,
+and removes the selected prefix under the pool lock.
+
 [Chunk planning](chunk_plan.blood) borrows the parsed UTF-8 prefix and its
 line starts. Blood splits oversized bodies at stable member boundaries,
 places overlapping windows on character boundaries and emits the signature,

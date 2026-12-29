@@ -1,0 +1,35 @@
+namespace engine
+
+// The newly parsed document is already charged against the limits. Only
+// a prefix of the older documents can be evicted, in least-recently-used order.
+@export("td_plan_parse_evictions")
+pub fn plan_parse_evictions(costs: [u64], incoming: u64, max_documents: u64,
+                            max_bytes: u64, mut count: [u64]) -> u32 {
+    if count.len() != 1 || max_documents == 0 || incoming > max_bytes { return 0 }
+    let remaining = max_bytes - incoming
+    let start = costs.len()
+    let slots = max_documents - 1
+    while start > 0 && slots > 0 {
+        let cost = costs[start - 1]
+        if cost > remaining { break }
+        remaining -= cost
+        slots -= 1
+        start -= 1
+    }
+    count[0] = start
+    1
+}
+
+test "retained parses preserve the newest suffix within both limits" {
+    let count = [0u64]
+    assert plan_parse_evictions([9u64, 4, 7], 5, 2, 100, mut count) == 1
+    assert count[0] == 2
+    assert plan_parse_evictions([1u64, 9, 3], 5, 4, 9, mut count) == 1
+    assert count[0] == 2
+    assert plan_parse_evictions([7u64, 3], 5, 3, 15, mut count) == 1
+    assert count[0] == 0
+    assert plan_parse_evictions([std.u64.MAX, 2], 5, 3, 5, mut count) == 1
+    assert count[0] == 2
+    assert plan_parse_evictions([], 6, 1, 5, mut count) == 0
+    assert plan_parse_evictions([], 5, 0, 5, mut count) == 0
+}

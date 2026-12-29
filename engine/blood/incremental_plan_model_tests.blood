@@ -171,3 +171,27 @@ test "an unreadable or unsorted table is refused without moving a row" {
     assert first_repeated_row(3, { _, _ => 0 }).is_none()
     assert rows[0] == 30 && rows[1] == 10 && rows[2] == 20
 }
+
+test "late invalid merge comparisons refuse without moving a row" {
+    let single_keys = [10u64, 20, 30]
+    let single_swaps = 0u64
+    let single_result = merge_runs(3, 3,
+        { i, j => if i == 1 && j == 2 { 0 } else { key_order(single_keys[i], single_keys[j]) } },
+        { _, _ => single_swaps += 1; true })
+    assert single_result.is_none() && single_swaps == 0
+
+    let merged_keys = [20u64, 30, 10, 40]
+    let merged_swaps = 0u64
+    let merged_result = merge_runs(4, 2,
+        { i, j => if i == 2 && j == 0 { 0 } else { key_order(merged_keys[i], merged_keys[j]) } },
+        { _, _ => merged_swaps += 1; true })
+    assert merged_result.is_none() && merged_swaps == 0
+}
+
+test "merge_runs refuses a failed swap" {
+    let keys = [20u64, 30, 10, 40]
+    let attempts = 0u64
+    let result = merge_runs(4, 2, { i, j => key_order(keys[i], keys[j]) },
+        { _, _ => attempts += 1; false })
+    assert result.is_none() && attempts == 1
+}

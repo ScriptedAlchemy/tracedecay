@@ -22,6 +22,19 @@ use tracedecay_code_extraction::parsed_extraction::{
 use tracedecay_code_extraction::{ExtractionArtifactV1, LanguageExtractor};
 use tracedecay_domain::{ExtractorRevision, ManifestDigest, ProjectId, RepositoryId, WorktreeId};
 
+unsafe extern "C" {
+    fn td_plan_parse_evictions(
+        costs: *const u64,
+        costs_len: usize,
+        incoming: usize,
+        max_documents: usize,
+        max_total_source_bytes: usize,
+        count: *mut usize,
+        count_len: usize,
+    ) -> u32;
+    fn blood_last_trap_code() -> i32;
+}
+
 const DEFAULT_MAX_RETAINED_DOCUMENTS: usize = 256;
 const DEFAULT_MAX_RETAINED_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -123,8 +136,7 @@ struct RetainedEntry {
 #[derive(Default)]
 struct RetainedParsePoolState {
     documents: BTreeMap<ParseDocumentKey, Arc<Mutex<RetainedEntry>>>,
-    source_bytes: BTreeMap<ParseDocumentKey, usize>,
-    lru: VecDeque<ParseDocumentKey>,
+    lru: VecDeque<(ParseDocumentKey, usize)>,
     stats: RetainedParsePoolStats,
     clear_epoch: u64,
     last_retained: Option<Instant>,
@@ -231,8 +243,11 @@ impl SharedRetainedParsePool {
                     .state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                touch(&mut state.lru, &key);
-                (state.documents.get(&key).cloned(), state.clear_epoch)
+                let existing = state.documents.get(&key).cloned();
+                if existing.is_some() {
+                    touch(&mut state.lru, &key);
+                }
+                (existing, state.clear_epoch)
             };
 
             match existing {
@@ -302,15 +317,8 @@ impl SharedRetainedParsePool {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if state.clear_epoch == admission_epoch {
-                        state.documents.insert(key.clone(), entry);
-                        state.source_bytes.insert(key.clone(), current_size);
-                        state.last_retained = Some(Instant::now());
-                        touch(&mut state.lru, &key);
-                        evict_to_limits(&mut state, &key, self.limits);
+                        admit_document(&mut state, key, entry, current_size, self.limits)?;
                         record_success(&mut state.stats, &report, parsed.as_ref());
-                        state.stats.retained_documents = state.documents.len();
-                        state.stats.retained_source_bytes =
-                            state.source_bytes.values().copied().sum();
                     }
                     drop(state);
                     Ok((report, parsed))
@@ -524,14 +532,15 @@ impl SharedRetainedParsePool {
             .get(&key)
             .is_some_and(|current| Arc::ptr_eq(current, &entry));
         if is_still_retained {
-            state.source_bytes.insert(key.clone(), current_size);
-            state.last_retained = Some(Instant::now());
-            touch(&mut state.lru, &key);
-            evict_to_limits(&mut state, &key, self.limits);
+            admit_document(
+                &mut state,
+                key,
+                Arc::clone(&entry),
+                current_size,
+                self.limits,
+            )?;
         }
         record_success(&mut state.stats, &report, extraction.as_ref());
-        state.stats.retained_documents = state.documents.len();
-        state.stats.retained_source_bytes = state.source_bytes.values().copied().sum();
         drop(state);
         Ok((report, extraction))
     }
@@ -577,38 +586,103 @@ impl SharedRetainedParsePool {
     }
 }
 
-fn touch(lru: &mut VecDeque<ParseDocumentKey>, key: &ParseDocumentKey) {
-    lru.retain(|candidate| candidate != key);
-    lru.push_back(key.clone());
+fn take_lru_entry(
+    lru: &mut VecDeque<(ParseDocumentKey, usize)>,
+    key: &ParseDocumentKey,
+) -> Option<(ParseDocumentKey, usize)> {
+    let position = lru.iter().position(|(candidate, _)| candidate == key)?;
+    lru.remove(position)
 }
 
-fn evict_to_limits(
+fn touch(lru: &mut VecDeque<(ParseDocumentKey, usize)>, key: &ParseDocumentKey) {
+    if let Some(entry) = take_lru_entry(lru, key) {
+        lru.push_back(entry);
+    }
+}
+
+fn admit_document(
     state: &mut RetainedParsePoolState,
-    protected: &ParseDocumentKey,
+    key: ParseDocumentKey,
+    entry: Arc<Mutex<RetainedEntry>>,
+    incoming: usize,
     limits: RetainedParsePoolLimits,
-) {
-    loop {
-        let bytes: usize = state.source_bytes.values().copied().sum();
-        if state.documents.len() <= limits.max_documents && bytes <= limits.max_total_source_bytes {
-            break;
+) -> Result<(), ParseError> {
+    // A reparse has already changed the tree. On refusal, discard its stale
+    // charge and entry together, leaving all other documents untouched.
+    if let Some((_, previous)) = take_lru_entry(&mut state.lru, &key) {
+        state.stats.retained_source_bytes -= previous;
+    }
+    let evict = match eviction_count(state, incoming, limits) {
+        Ok(count) => count,
+        Err(error) => {
+            state.documents.remove(&key);
+            state.stats.retained_documents = state.documents.len();
+            state.stats.failed_parses = state.stats.failed_parses.saturating_add(1);
+            return Err(error);
         }
-        let Some(candidate) = state.lru.pop_front() else {
-            break;
-        };
-        if &candidate == protected {
-            state.lru.push_back(candidate);
-            if state.documents.len() == 1 {
-                break;
-            }
-            continue;
-        }
-        // Removing the map's Arc is safe while another caller owns a clone:
-        // that parse completes atomically but no longer counts as retained and
-        // cannot reinsert itself after this eviction.
+    };
+    for (candidate, bytes) in state.lru.drain(..evict) {
+        // Outstanding Arc owners finish parsing but cannot reinsert an evicted tree.
         state.documents.remove(&candidate);
-        state.source_bytes.remove(&candidate);
+        state.stats.retained_source_bytes -= bytes;
         state.stats.evicted_documents = state.stats.evicted_documents.saturating_add(1);
     }
+    state.documents.insert(key.clone(), entry);
+    state.lru.push_back((key, incoming));
+    state.stats.retained_source_bytes += incoming;
+    state.stats.retained_documents = state.documents.len();
+    state.last_retained = Some(Instant::now());
+    Ok(())
+}
+
+fn eviction_count(
+    state: &RetainedParsePoolState,
+    incoming: usize,
+    limits: RetainedParsePoolLimits,
+) -> Result<usize, ParseError> {
+    let available = limits
+        .max_total_source_bytes
+        .checked_sub(incoming)
+        .ok_or(ParseError::ParseFailed)?;
+    if state.lru.len() < limits.max_documents && state.stats.retained_source_bytes <= available {
+        return Ok(0);
+    }
+    let costs = state
+        .lru
+        .iter()
+        .map(|(_, bytes)| *bytes as u64)
+        .collect::<Vec<_>>();
+    let mut count = usize::MAX;
+    // SAFETY: the slice and output word are live for this synchronous call.
+    let (status, trap) = unsafe {
+        let status = td_plan_parse_evictions(
+            costs.as_ptr(),
+            costs.len(),
+            incoming,
+            limits.max_documents,
+            limits.max_total_source_bytes,
+            &mut count,
+            1,
+        );
+        (status, blood_last_trap_code())
+    };
+    if status != 1
+        || trap != 0
+        || count > costs.len()
+        || costs.len() - count >= limits.max_documents
+    {
+        return Err(ParseError::ParseFailed);
+    }
+    let freed = state
+        .lru
+        .iter()
+        .take(count)
+        .map(|(_, bytes)| *bytes)
+        .sum::<usize>();
+    if state.stats.retained_source_bytes - freed > available {
+        return Err(ParseError::ParseFailed);
+    }
+    Ok(count)
 }
 
 fn record_success(
