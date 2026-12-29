@@ -5,6 +5,7 @@ import type { FeatureClient, FeatureReadScope } from '@t3tools/plugin-api/featur
 import { identity } from '../../src/schema.ts';
 import { FileAccessError } from '../../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { bindWorldReaders } from '../../src/worldReaders.ts';
+import { mapNotice, noticeScope } from '../../src/mapNotice.ts';
 
 const project = { type: 'project', environmentId: 'environment', projectId: 'project' } as const;
 const thread = { environmentId: 'environment', projectId: 'project', threadId: 'first-thread' };
@@ -134,4 +135,59 @@ test('aborted reads cannot deliver late evidence after another thread opens with
     ['checkout-graph', thread.threadId, previous.signal],
     ['checkout-map', next.threadId, active.signal],
   ]);
+});
+
+
+function orderedReads(projectId: string) {
+  const replies: Array<(result: unknown) => void> = [];
+  const reader = bindWorldReaders({
+    invoke: () => new Promise(resolve => { replies.push(resolve); }),
+  } as unknown as FeatureClient, { type: 'project', environmentId: 'environment', projectId });
+  const signal = new AbortController().signal;
+  const scope = noticeScope('environment', projectId);
+  return { reader, replies, signal, scope, map: (query = mapQuery) => reader.readMap(query, signal) };
+}
+
+test('map notices ignore an older problem that arrives after a newer clean answer', async () => {
+  const { replies, signal, scope, map } = orderedReads('notice-older-problem');
+  const older = map(), newer = map();
+  replies[1]!({ ok: true, value: survey });
+  await newer;
+  assert.equal(mapNotice.get(scope), undefined);
+  replies[0]!({ ok: true, value: { ...survey, unkept: 'storage' } });
+  assert.deepEqual(await older, { ...survey, unkept: 'storage' });
+  assert.equal(mapNotice.get(scope), undefined);
+});
+
+test('map notices keep a newer problem when an older clean answer arrives', async () => {
+  const { replies, scope, map } = orderedReads('notice-older-clean');
+  const older = map(), newer = map();
+  replies[1]!({ ok: true, value: { ...survey, unkept: 'storage' } });
+  await newer;
+  assert.match(mapNotice.get(scope) ?? '', /could not save new places/);
+  replies[0]!({ ok: true, value: survey });
+  await older;
+  assert.match(mapNotice.get(scope) ?? '', /could not save new places/);
+});
+
+test('a failed newer map read does not stop an older answer from counting', async () => {
+  const { replies, scope, map } = orderedReads('notice-newer-failure');
+  const older = map(), newer = map();
+  replies[1]!({ ok: false, code: 'plugin-error', pluginError: { reason: 'unavailable' } });
+  await assert.rejects(newer);
+  replies[0]!({ ok: true, value: { ...survey, unkept: 'storage' } });
+  await older;
+  assert.match(mapNotice.get(scope) ?? '', /could not save new places/);
+});
+
+test('map notice ordering is independent for each project', async () => {
+  const first = orderedReads('notice-project-one'), second = orderedReads('notice-project-two');
+  const olderFirst = first.map(), cleanSecond = second.map();
+  second.replies[0]!({ ok: true, value: survey });
+  await cleanSecond;
+  assert.equal(mapNotice.get(second.scope), undefined);
+  first.replies[0]!({ ok: true, value: { ...survey, unkept: 'storage' } });
+  await olderFirst;
+  assert.match(mapNotice.get(first.scope) ?? '', /could not save new places/);
+  assert.equal(mapNotice.get(second.scope), undefined);
 });

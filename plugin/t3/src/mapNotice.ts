@@ -23,14 +23,26 @@ export const mapNotice = {
 };
 export const noticeScope = (environmentId: string, projectId: string) => JSON.stringify([environmentId, projectId]);
 
-/** Say it once places are not being kept, and stop once they are. */
-export function noteMap(scope: string, answer: Answer) {
-  const refused = !answer.ok && answer.pluginError && 'reason' in answer.pluginError && answer.pluginError.reason === 'incompatible';
-  const problem = answer.ok ? answer.value.unkept : refused ? 'refused' as const : undefined;
-  if (!answer.ok && !problem) return;
-  const message = problem && messages[problem];
-  if (message === notices.get(scope)) return;
-  if (message) notices.set(scope, message);
-  else notices.delete(scope);
-  for (const listener of listeners) listener();
+const applied = new Map<string, number>();
+let latest = 0;
+
+/**
+ * Take a read's place before awaiting it. Only the newest read that answered
+ * about the map may change its notice, so a late reply cannot undo a newer one.
+ */
+export function readingMap(scope: string) {
+  const sequence = ++latest;
+  /** Say it once places are not being kept, and stop once they are. */
+  return (answer: Answer) => {
+    const refused = !answer.ok && answer.pluginError && 'reason' in answer.pluginError && answer.pluginError.reason === 'incompatible';
+    const problem = answer.ok ? answer.value.unkept : refused ? 'refused' as const : undefined;
+    if (!answer.ok && !problem) return;
+    if (sequence < (applied.get(scope) ?? 0)) return;
+    applied.set(scope, sequence);
+    const message = problem && messages[problem];
+    if (message === notices.get(scope)) return;
+    if (message) notices.set(scope, message);
+    else notices.delete(scope);
+    for (const listener of listeners) listener();
+  };
 }
