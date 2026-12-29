@@ -11,6 +11,9 @@ use tracedecay_domain::{ChangedCodeChunkV1, CodeSearchChunkId, CodeSearchChunkV1
 
 use super::ChunkIncrementErrorV1;
 use crate::chunks::CodeFileChunksV1;
+use crate::production::{
+    CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as ProductionError, checkpoint,
+};
 
 unsafe extern "C" {
     fn td_first_repeated_file(
@@ -43,6 +46,73 @@ unsafe extern "C" {
 }
 
 type Chunk = Arc<CodeSearchChunkV1>;
+
+type Charge<'a> = dyn FnMut(u64) -> Result<(), ProductionError> + 'a;
+
+fn with_scratch<T>(
+    charge: &mut Charge<'_>,
+    bytes: u64,
+    work: impl FnOnce() -> Result<T, ProductionError>,
+) -> Result<T, ProductionError> {
+    if bytes == 0 {
+        return work();
+    }
+    charge(bytes)?;
+    let result = work();
+    let released = charge(0);
+    let value = result?;
+    released?;
+    Ok(value)
+}
+
+// Blood calls these synchronously. Check both comparisons and permutation
+// swaps so a large run stays interruptible after the final comparison.
+struct OrderContext<'a, T> {
+    rows: T,
+    control: &'a dyn CodeIndexExecutionControlV1,
+    steps: usize,
+    failure: Option<ProductionError>,
+}
+
+impl<T> OrderContext<'_, T> {
+    fn proceed(&mut self) -> bool {
+        if self.failure.is_some() {
+            return false;
+        }
+        let check = self.steps.is_multiple_of(1024);
+        self.steps = self.steps.wrapping_add(1);
+        if check {
+            self.failure = match catch_unwind(AssertUnwindSafe(|| checkpoint(self.control))) {
+                Ok(result) => result.err(),
+                Err(_) => Some(ProductionError::Contract(
+                    "chunk ordering checkpoint panicked".to_owned(),
+                )),
+            };
+        }
+        self.failure.is_none()
+    }
+}
+
+fn order<T>(
+    rows: T,
+    control: &dyn CodeIndexExecutionControlV1,
+    export: impl FnOnce(usize) -> u32,
+) -> Result<(), ProductionError> {
+    let mut context = OrderContext {
+        rows,
+        control,
+        steps: 0,
+        failure: None,
+    };
+    let result = call("ordering", || {
+        export(std::ptr::from_mut(&mut context) as usize)
+    });
+    if let Some(error) = context.failure {
+        return Err(error);
+    }
+    result.map_err(ProductionError::Increment)?;
+    Ok(())
+}
 
 /// How the current generation's key relates to the prior one.
 #[derive(Clone, Copy)]
@@ -92,9 +162,12 @@ fn order_code(ordering: Ordering) -> u32 {
 }
 
 unsafe extern "C" fn compare_occurrences(context: usize, i: usize, j: usize) -> u32 {
-    // SAFETY: the file list is borrowed for the synchronous call.
-    let files = unsafe { *(context as *const &[&CodeFileChunksV1]) };
-    let (Some(a), Some(b)) = (files.get(i), files.get(j)) else {
+    // SAFETY: first_repeated_file lends this context until the export returns.
+    let ctx = unsafe { &mut *(context as *mut OrderContext<'_, &[&CodeFileChunksV1]>) };
+    if !ctx.proceed() {
+        return 0;
+    }
+    let (Some(a), Some(b)) = (ctx.rows.get(i), ctx.rows.get(j)) else {
         return 0;
     };
     order_code(
@@ -104,116 +177,105 @@ unsafe extern "C" fn compare_occurrences(context: usize, i: usize, j: usize) -> 
     )
 }
 
-/// Index of the first file whose occurrence an earlier file already used.
 pub(super) fn first_repeated_file(
     files: &[&CodeFileChunksV1],
-    charge: &mut dyn FnMut(u64) -> bool,
-) -> Result<Option<usize>, ChunkIncrementErrorV1> {
-    let scratch = if files.len() > 1 {
-        files
-            .len()
-            .checked_mul(size_of::<u64>())
-            .and_then(|bytes| u64::try_from(bytes).ok())
-            .ok_or_else(|| {
-                ChunkIncrementErrorV1::Table("chunk file scratch size overflowed".to_owned())
-            })?
-    } else {
-        0
-    };
-    if scratch > 0 && !charge(scratch) {
-        return Err(ChunkIncrementErrorV1::Table(
-            "chunk file scratch admission refused".to_owned(),
-        ));
+    charge: &mut Charge<'_>,
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<Option<usize>, ProductionError> {
+    if files.len() < 2 {
+        return Ok(None);
     }
-    let mut found = usize::MAX;
-    // SAFETY: Blood borrows the list synchronously and writes one word.
-    let result = call("manifest", || unsafe {
-        td_first_repeated_file(
-            files.len(),
-            &files as *const &[&CodeFileChunksV1] as usize,
-            compare_occurrences as *const () as usize,
-            &mut found,
-            1,
-        )
-    });
-    if scratch > 0 && !charge(0) {
-        return Err(ChunkIncrementErrorV1::Table(
-            "chunk file scratch release refused".to_owned(),
-        ));
-    }
-    result?;
-    Ok((found != usize::MAX).then_some(found))
+    let scratch = files
+        .len()
+        .checked_mul(size_of::<u64>())
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .ok_or_else(|| {
+            ProductionError::Increment(ChunkIncrementErrorV1::Table(
+                "chunk file scratch size overflowed".to_owned(),
+            ))
+        })?;
+    with_scratch(charge, scratch, || {
+        let mut found = usize::MAX;
+        // SAFETY: Blood borrows the file context and writes one word.
+        order(files, control, |context| unsafe {
+            td_first_repeated_file(
+                files.len(),
+                context,
+                compare_occurrences as *const () as usize,
+                &mut found,
+                1,
+            )
+        })?;
+        Ok((found != usize::MAX).then_some(found))
+    })
 }
 
 unsafe extern "C" fn compare_ids(context: usize, i: usize, j: usize) -> u32 {
-    // SAFETY: Blood borrows the run synchronously and serializes the callbacks.
-    let rows = unsafe { &*(context as *const &mut [Chunk]) };
-    let (Some(a), Some(b)) = (rows.get(i), rows.get(j)) else {
+    // SAFETY: each synchronous run or merge exclusively borrows its context.
+    let ctx = unsafe { &mut *(context as *mut OrderContext<'_, &mut [Chunk]>) };
+    if !ctx.proceed() {
+        return 0;
+    }
+    let (Some(a), Some(b)) = (ctx.rows.get(i), ctx.rows.get(j)) else {
         return 0;
     };
     order_code(a.id.cmp(&b.id))
 }
 
 unsafe extern "C" fn swap_chunks(context: usize, i: usize, j: usize) -> u32 {
-    // SAFETY: comparisons have finished and this callback has exclusive access.
-    let rows = unsafe { &mut *(context as *mut &mut [Chunk]) };
-    if i >= rows.len() || j >= rows.len() {
+    // SAFETY: same exclusive context as compare_ids, after comparisons finish.
+    let ctx = unsafe { &mut *(context as *mut OrderContext<'_, &mut [Chunk]>) };
+    if !ctx.proceed() || i >= ctx.rows.len() || j >= ctx.rows.len() {
         return 0;
     }
-    rows.swap(i, j);
+    ctx.rows.swap(i, j);
     1
 }
 
-fn sort_run(mut run: &mut [Chunk]) -> Result<(), ChunkIncrementErrorV1> {
-    // SAFETY: the borrowed slice is live until Blood finishes the permutation.
-    call("ordering", || unsafe {
-        td_sort_chunk_run(
-            run.len(),
-            std::ptr::from_mut(&mut run) as usize,
-            compare_ids as *const () as usize,
-            swap_chunks as *const () as usize,
-        )
-    })?;
-    Ok(())
-}
-
-/// Hold construction-memory admission for the Blood ordering scratch over
-/// the exact parallel-run and merge phases.
 pub(super) fn order_chunks(
     chunks: &mut [Chunk],
-    charge: &mut dyn FnMut(u64) -> bool,
-) -> Result<Option<usize>, ChunkIncrementErrorV1> {
+    charge: &mut Charge<'_>,
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<Option<usize>, ProductionError> {
+    checkpoint(control)?;
     let count = chunks.len();
     if count < 2 {
         return Ok(None);
     }
     let width = count.div_ceil(rayon::current_num_threads()).max(1);
-    let run_bytes = run_sort_scratch_bytes(count, width)?;
-    if run_bytes > 0 && !charge(run_bytes) {
-        return Err(ChunkIncrementErrorV1::Table(
-            "chunk run scratch admission refused".to_owned(),
-        ));
-    }
-    let runs = chunks.par_chunks_mut(width).try_for_each(sort_run);
-    if run_bytes > 0 && !charge(0) {
-        return Err(ChunkIncrementErrorV1::Table(
-            "chunk run scratch release refused".to_owned(),
-        ));
-    }
-    runs?;
-    let merge_bytes = merge_scratch_bytes(count, width)?;
-    if merge_bytes > 0 && !charge(merge_bytes) {
-        return Err(ChunkIncrementErrorV1::Table(
-            "chunk merge scratch admission refused".to_owned(),
-        ));
-    }
-    let result = merge_chunk_runs(chunks, width);
-    if merge_bytes > 0 && !charge(0) {
-        return Err(ChunkIncrementErrorV1::Table(
-            "chunk merge scratch release refused".to_owned(),
-        ));
-    }
-    result
+    let run_bytes = run_sort_scratch_bytes(count, width).map_err(ProductionError::Increment)?;
+    with_scratch(charge, run_bytes, || {
+        chunks.par_chunks_mut(width).try_for_each(|run| {
+            let len = run.len();
+            // SAFETY: parallel runs use disjoint slices until every call returns.
+            order(run, control, |context| unsafe {
+                td_sort_chunk_run(
+                    len,
+                    context,
+                    compare_ids as *const () as usize,
+                    swap_chunks as *const () as usize,
+                )
+            })
+        })
+    })?;
+    checkpoint(control)?;
+    let merge_bytes = merge_scratch_bytes(count, width).map_err(ProductionError::Increment)?;
+    with_scratch(charge, merge_bytes, || {
+        let mut found = usize::MAX;
+        // SAFETY: the parallel calls have joined and found receives one word.
+        order(chunks, control, |context| unsafe {
+            td_merge_chunk_runs(
+                count,
+                width,
+                context,
+                compare_ids as *const () as usize,
+                swap_chunks as *const () as usize,
+                &mut found,
+                1,
+            )
+        })?;
+        Ok((found != usize::MAX).then_some(found))
+    })
 }
 
 fn run_sort_scratch_bytes(count: usize, width: usize) -> Result<u64, ChunkIncrementErrorV1> {
@@ -244,27 +306,6 @@ fn merge_scratch_bytes(count: usize, width: usize) -> Result<u64, ChunkIncrement
         .ok_or_else(|| {
             ChunkIncrementErrorV1::Table("chunk merge scratch size overflowed".to_owned())
         })
-}
-
-fn merge_chunk_runs(
-    mut chunks: &mut [Chunk],
-    width: usize,
-) -> Result<Option<usize>, ChunkIncrementErrorV1> {
-    let count = chunks.len();
-    let mut found = usize::MAX;
-    // SAFETY: as in `sort_run`; `found` receives one word.
-    call("ordering", || unsafe {
-        td_merge_chunk_runs(
-            count,
-            width,
-            std::ptr::from_mut(&mut chunks) as usize,
-            compare_ids as *const () as usize,
-            swap_chunks as *const () as usize,
-            &mut found,
-            1,
-        )
-    })?;
-    Ok((found != usize::MAX).then_some(found))
 }
 
 unsafe extern "C" fn compare_keys(context: usize, i: usize, j: usize) -> u32 {

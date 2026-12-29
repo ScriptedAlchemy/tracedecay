@@ -383,6 +383,7 @@ impl Builder<'_> {
             generation_id.clone(),
             &file_refs,
             refs_base,
+            self.input.control,
             |bytes| memory.resize(bytes),
         );
         drop(file_refs);

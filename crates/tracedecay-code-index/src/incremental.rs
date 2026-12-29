@@ -21,7 +21,11 @@ use tracedecay_domain::{
 
 use super::chunks::{ChunkingFailureV1, CodeFileChunksV1};
 use super::generations::placeholder_digest;
-use crate::production::{CodeIndexProductionErrorV1, Records};
+use crate::production::CodeIndexProductionErrorV1::Increment;
+use crate::production::{
+    CodeIndexExecutionControlV1, CodeIndexProductionErrorV1, Records,
+    UninterruptibleCodeIndexControlV1, checkpoint,
+};
 
 /// Chunk-manifest construction and comparison failures.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
@@ -61,25 +65,37 @@ impl GenerationChunkManifestV1 {
         generation_id: CodeGenerationId,
         files: Vec<CodeFileChunksV1>,
     ) -> Result<Self, ChunkIncrementErrorV1> {
-        Self::from_files(
+        Self::from_files_charged(
             generation_id,
             &files.iter().collect::<Vec<_>>(),
-            &mut |_| true,
+            0,
+            &UninterruptibleCodeIndexControlV1,
+            |_| Ok(()),
         )
+        .map_err(|error| match error {
+            CodeIndexProductionErrorV1::Increment(error) => error,
+            CodeIndexProductionErrorV1::Parallelism(error) => error.into(),
+            other => ChunkIncrementErrorV1::Table(other.to_string()),
+        })
     }
 
-    fn from_files(
+    /// Hold the exact Blood ordering scratch against the construction budget.
+    pub(crate) fn from_files_charged(
         generation_id: CodeGenerationId,
         files: &[&CodeFileChunksV1],
-        charge: &mut (dyn FnMut(u64) -> bool + Send),
-    ) -> Result<Self, ChunkIncrementErrorV1> {
-        validate_generation(&generation_id)?;
-        validate_files(files)?;
+        base: u64,
+        control: &dyn CodeIndexExecutionControlV1,
+        mut resize: impl FnMut(u64) -> Result<(), CodeIndexProductionErrorV1> + Send,
+    ) -> Result<Self, CodeIndexProductionErrorV1> {
+        checkpoint(control)?;
+        validate_generation(&generation_id).map_err(Increment)?;
+        validate_files(files).map_err(Increment)?;
 
-        if let Some(repeat) = native::first_repeated_file(files, charge)? {
-            return Err(ChunkIncrementErrorV1::DuplicateFileOccurrence(
+        let mut charge = |bytes| resize(base.saturating_add(bytes));
+        if let Some(repeat) = native::first_repeated_file(files, &mut charge, control)? {
+            return Err(Increment(ChunkIncrementErrorV1::DuplicateFileOccurrence(
                 files[repeat].document.file_occurrence_id.clone(),
-            ));
+            )));
         }
         let capacity = files.iter().map(|file| file.chunks.len()).sum();
         let mut repeated = Ok(None);
@@ -87,44 +103,21 @@ impl GenerationChunkManifestV1 {
             Records::seal(
                 capacity,
                 files.iter().flat_map(|file| file.chunks.iter().cloned()),
-                |rows| repeated = native::order_chunks(rows, charge),
+                |rows| repeated = native::order_chunks(rows, &mut charge, control),
             )
-        })?
-        .map_err(|error| ChunkIncrementErrorV1::Table(error.to_string()))?;
+        })
+        .map_err(|error| Increment(error.into()))?
+        .map_err(|error| Increment(ChunkIncrementErrorV1::Table(error.to_string())))?;
         if let Some(position) = repeated? {
-            return Err(ChunkIncrementErrorV1::DuplicateChunk(
+            return Err(Increment(ChunkIncrementErrorV1::DuplicateChunk(
                 chunks[position].id.clone(),
-            ));
+            )));
         }
-
+        checkpoint(control)?;
         Ok(Self {
             generation_id,
             chunks,
         })
-    }
-
-    /// Construct a production manifest while holding the exact Blood ordering
-    /// scratch against the index construction memory authority.
-    pub(crate) fn from_files_charged(
-        generation_id: CodeGenerationId,
-        files: &[&CodeFileChunksV1],
-        base: u64,
-        mut resize: impl FnMut(u64) -> Result<(), CodeIndexProductionErrorV1> + Send,
-    ) -> Result<Self, CodeIndexProductionErrorV1> {
-        let mut failure = None;
-        let result = Self::from_files(generation_id, files, &mut |bytes| match resize(
-            base.saturating_add(bytes),
-        ) {
-            Ok(()) => true,
-            Err(error) => {
-                failure.get_or_insert(error);
-                false
-            }
-        });
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        result.map_err(CodeIndexProductionErrorV1::Increment)
     }
 
     /// The generation all chunks are anchored to.
@@ -293,13 +286,29 @@ fn map_chunking_error(error: ChunkingFailureV1) -> ChunkIncrementErrorV1 {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ChunkIncrementErrorV1, CodeIndexProductionErrorV1, GenerationChunkManifestV1,
-        plan_chunk_increment,
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
     };
-    use crate::chunks::{CodeFileChunksV1, CodeSearchDocumentV1, CodeSearchEligibilityV1};
-    use crate::parallelism::{CodeIndexParallelismErrorV1, force_install_failure_for_test};
-    use tracedecay_domain::{CodeGenerationId, ContentDigest, FileOccurrenceId};
+
+    use super::{ChunkIncrementErrorV1, GenerationChunkManifestV1, plan_chunk_increment};
+    use crate::chunks::{
+        CodeFileChunksV1, CodeSearchDocumentV1, CodeSearchEligibilityV1, content_digest,
+    };
+    use crate::parallelism::{
+        CodeIndexParallelismErrorV1, CodeIndexWorkerRuntimeV1, force_install_failure_for_test,
+    };
+    use crate::production::{
+        CodeIndexExecutionControlV1, CodeIndexInterruptionV1, CodeIndexProductionErrorV1,
+        UninterruptibleCodeIndexControlV1,
+    };
+    use tracedecay_domain::configuration::CodeIndexWorkerSelectionV1;
+    use tracedecay_domain::test_fixtures::id;
+    use tracedecay_domain::{
+        BoundedChunkText, ChunkerRevision, CodeGenerationId, CodeSearchChunkAnchorV1,
+        CodeSearchChunkGrainV1, CodeSearchChunkId, CodeSearchChunkV1, ContentDigest,
+        FileOccurrenceId, LanguageDescriptorRevision, SourceSpan,
+    };
 
     fn empty_file(generation: &CodeGenerationId, occurrence: &str) -> CodeFileChunksV1 {
         CodeFileChunksV1 {
@@ -311,6 +320,71 @@ mod tests {
                 chunk_ids: Vec::new(),
             },
             chunks: Vec::new(),
+        }
+    }
+
+    fn chunk_file(
+        generation: &CodeGenerationId,
+        occurrence: &str,
+        chunk_ids: [&str; 2],
+    ) -> CodeFileChunksV1 {
+        let file_occurrence_id = id::<FileOccurrenceId>(occurrence);
+        let chunks = chunk_ids
+            .into_iter()
+            .enumerate()
+            .map(|(ordinal, chunk_id)| {
+                let text = format!("fn chunk_{ordinal}() {{}}");
+                let start_byte = ordinal as u64 * 32;
+                Arc::new(CodeSearchChunkV1 {
+                    id: id::<CodeSearchChunkId>(chunk_id),
+                    anchor: CodeSearchChunkAnchorV1 {
+                        generation_id: generation.clone(),
+                        file_occurrence_id: file_occurrence_id.clone(),
+                        symbol_occurrence_id: None,
+                        parent_chunk_id: None,
+                        source_span: SourceSpan {
+                            start_byte,
+                            end_byte: start_byte + text.len() as u64,
+                        },
+                        grain: CodeSearchChunkGrainV1::FileWindow,
+                        ordinal: ordinal as u32,
+                    },
+                    content_digest: content_digest(text.as_bytes()),
+                    language_descriptor_revision: id::<LanguageDescriptorRevision>(
+                        "descriptor.rust.v1",
+                    ),
+                    chunker_revision: id::<ChunkerRevision>("chunker.v1"),
+                    exact_terms: vec![],
+                    subtokens: vec![],
+                    text: BoundedChunkText::new(text).expect("bounded fixture text"),
+                })
+            })
+            .collect::<Vec<_>>();
+        CodeFileChunksV1 {
+            document: CodeSearchDocumentV1 {
+                generation_id: generation.clone(),
+                file_occurrence_id,
+                content_digest: content_digest(b"ordering fixture"),
+                eligibility: CodeSearchEligibilityV1::Eligible,
+                chunk_ids: chunks.iter().map(|chunk| chunk.id.clone()).collect(),
+            },
+            chunks,
+        }
+    }
+
+    struct InterruptWhileCharged {
+        armed: AtomicBool,
+        reason: CodeIndexInterruptionV1,
+    }
+
+    impl CodeIndexExecutionControlV1 for InterruptWhileCharged {
+        fn is_cancelled(&self) -> bool {
+            self.reason == CodeIndexInterruptionV1::Cancelled && self.armed.load(Ordering::Acquire)
+        }
+
+        fn is_deadline_exceeded(&self) -> bool {
+            self.reason == CodeIndexInterruptionV1::DeadlineExceeded
+                && self.armed.load(Ordering::Acquire)
         }
     }
 
@@ -354,6 +428,7 @@ mod tests {
             generation.clone(),
             &files,
             64,
+            &UninterruptibleCodeIndexControlV1,
             |bytes| {
                 charges.push(bytes);
                 Ok(())
@@ -367,8 +442,12 @@ mod tests {
             "one two-row Blood order table is held and released"
         );
 
-        let refused =
-            GenerationChunkManifestV1::from_files_charged(generation, &files, 64, |bytes| {
+        let refused = GenerationChunkManifestV1::from_files_charged(
+            generation,
+            &files,
+            64,
+            &UninterruptibleCodeIndexControlV1,
+            |bytes| {
                 if bytes > 64 {
                     Err(CodeIndexProductionErrorV1::ResidentMemoryRefused(
                         "test construction limit".to_owned(),
@@ -376,8 +455,9 @@ mod tests {
                 } else {
                     Ok(())
                 }
-            })
-            .expect_err("scratch admission must refuse");
+            },
+        )
+        .expect_err("scratch admission must refuse");
         assert!(matches!(
             refused,
             CodeIndexProductionErrorV1::ResidentMemoryRefused(_)
@@ -397,6 +477,7 @@ mod tests {
             generation.clone(),
             &files,
             64,
+            &UninterruptibleCodeIndexControlV1,
             |bytes| {
                 charges.push(bytes);
                 if bytes == 64 {
@@ -418,14 +499,96 @@ mod tests {
             other => panic!("expected the original resident-memory refusal, got {other:?}"),
         }
 
-        let retried =
-            GenerationChunkManifestV1::from_files_charged(generation.clone(), &files, 64, |_| {
-                Ok(())
-            })
-            .expect("identical manifest retries cleanly");
+        let retried = GenerationChunkManifestV1::from_files_charged(
+            generation.clone(),
+            &files,
+            64,
+            &UninterruptibleCodeIndexControlV1,
+            |_| Ok(()),
+        )
+        .expect("identical manifest retries cleanly");
         let expected =
             GenerationChunkManifestV1::new(generation, vec![first, second]).expect("manifest");
         assert_eq!(retried, expected);
         assert!(retried.chunks().is_empty());
+    }
+
+    #[test]
+    fn interruption_during_each_ordering_step_releases_scratch_and_allows_retry() {
+        let runtime = CodeIndexWorkerRuntimeV1::build(
+            CodeIndexWorkerSelectionV1::Exact { workers: 2 },
+            2,
+            1 << 40,
+        )
+        .expect("two-worker runtime");
+        let _entered = runtime.enter();
+        let generation =
+            CodeGenerationId::new("generation.ordering-cancellation").expect("generation");
+        let first = chunk_file(
+            &generation,
+            "file.ordering.first",
+            ["chunk.v1.ordering.z", "chunk.v1.ordering.a"],
+        );
+        let second = chunk_file(
+            &generation,
+            "file.ordering.second",
+            ["chunk.v1.ordering.y", "chunk.v1.ordering.b"],
+        );
+        let files = [&first, &second];
+        let base = 64;
+        let charges = [base + 16, base, base + 32, base, base + 64, base];
+        for (index, reason) in [
+            (0, CodeIndexInterruptionV1::Cancelled),
+            (2, CodeIndexInterruptionV1::DeadlineExceeded),
+            (4, CodeIndexInterruptionV1::Cancelled),
+        ] {
+            let control = InterruptWhileCharged {
+                armed: AtomicBool::new(false),
+                reason,
+            };
+            let mut observed = Vec::new();
+            let refused = GenerationChunkManifestV1::from_files_charged(
+                generation.clone(),
+                &files,
+                base,
+                &control,
+                |bytes| {
+                    observed.push(bytes);
+                    // Release disarms the probe. A check after ordering would miss it.
+                    control
+                        .armed
+                        .store(bytes == charges[index], Ordering::Release);
+                    Ok(())
+                },
+            )
+            .expect_err("interrupt before publication");
+            assert!(
+                matches!(refused, CodeIndexProductionErrorV1::Interrupted(actual) if actual == reason)
+            );
+            assert_eq!(observed, charges[..index + 2]);
+        }
+
+        let mut retry_charges = Vec::new();
+        let retried = GenerationChunkManifestV1::from_files_charged(
+            generation,
+            &files,
+            base,
+            &UninterruptibleCodeIndexControlV1,
+            |bytes| {
+                retry_charges.push(bytes);
+                Ok(())
+            },
+        )
+        .expect("identical manifest retries cleanly");
+
+        assert_eq!(retry_charges, charges);
+        assert_eq!(retried.chunks().len(), 4);
+        assert!(
+            retried
+                .chunks()
+                .windows(2)
+                .all(|pair| pair[0].id <= pair[1].id),
+            "retry publishes a complete sorted manifest"
+        );
     }
 }
