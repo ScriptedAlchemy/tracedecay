@@ -75,12 +75,15 @@ function EarlierTurns({ scope }: { scope: Scope }) {
   const { client, read } = useReads(scope);
   const [earlier, setEarlier] = useState<Earlier | null>();
   const [notice, setNotice] = useState('');
+  const checking = useRef<AbortController>(undefined);
   const change = useRef<{ id: string; send: () => Promise<void> }>(undefined);
   const [busy, setBusy] = useState(false);
   async function check() {
+    checking.current?.abort();
+    const own = checking.current = new AbortController();
     setNotice('');
     setEarlier(undefined);
-    const result = await read(readEarlierTurns, {});
+    const result = await read(readEarlierTurns, {}, own.signal);
     if (result !== undefined) setEarlier(result);
   }
   async function start({ optIn, turns }: Extract<Earlier, { state: 'ready' }>) {
@@ -121,6 +124,7 @@ function Details({ scope }: { scope: Scope }) {
   const [query, setQuery] = useState('');
   const searching = useRef<AbortController>(undefined);
   async function search(text: string, cursor?: NonNullable<Page['next']>) {
+    if (!cursor) setPage(undefined);
     setNotice('Checking saved summaries…');
     // Only the last search may answer. An older one that is slower would put its list under the newer query.
     searching.current?.abort();
