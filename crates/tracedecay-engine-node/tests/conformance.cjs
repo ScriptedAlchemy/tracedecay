@@ -464,6 +464,69 @@ test('a roster with no readable source explains every file and stays usable', as
   assert.deepEqual((await engine.facts()).symbols.map(row => row.name), ['target']);
 });
 
+test('syntax rows preserve UTF-8 spans, field labels, and malformed recovery', async t => {
+  const engine = new CodeEngine('fixture.syntax-rows', 'fixture.worktree');
+  t.after(() => engine.close());
+  const sources = {
+    'lib.rs': '// λ\nfn add(x: i32) -> i32 { x + 1 }',
+    'a.py': 'if True\n    pass\n',
+  };
+  await engine.index(Object.entries(sources).map(([path, source]) => ({ path, source })));
+
+  const decodedRows = result => {
+    const nodes = Array.from(result.nodes);
+    assert.equal(nodes.length % 5, 0);
+    return Array.from({ length: nodes.length / 5 }, (_, row) => {
+      const at = row * 5;
+      return [
+        result.names[nodes[at] >>> 1],
+        result.names[nodes[at + 1]],
+        Boolean(nodes[at] & 1),
+        nodes[at + 2],
+        nodes[at + 3],
+        nodes[at + 4],
+      ];
+    });
+  };
+
+  const rust = await engine.syntax('lib.rs');
+  assert.deepEqual([rust.state, rust.digest], ['rows', digest(sources['lib.rs'])]);
+  assert.deepEqual(rust.names, [
+    '', 'source_file', 'line_comment', 'function_item', 'fn', 'identifier', 'name',
+    'parameters', 'parameter', 'pattern', 'primitive_type', 'type', 'return_type',
+    'block', 'body', 'binary_expression', 'left', '+', 'operator', 'integer_literal',
+    'right',
+  ]);
+  assert.deepEqual(decodedRows(rust), [
+    ['source_file', '', true, 0, 37, 15],
+    ['line_comment', '', true, 0, 5, 2],
+    ['function_item', '', true, 6, 37, 15],
+    ['fn', '', false, 6, 8, 4],
+    ['identifier', 'name', true, 9, 12, 5],
+    ['parameters', 'parameters', true, 12, 20, 9],
+    ['parameter', '', true, 13, 19, 9],
+    ['identifier', 'pattern', true, 13, 14, 8],
+    ['primitive_type', 'type', true, 16, 19, 9],
+    ['primitive_type', 'return_type', true, 24, 27, 10],
+    ['block', 'body', true, 28, 37, 15],
+    ['binary_expression', '', true, 30, 35, 15],
+    ['identifier', 'left', true, 30, 31, 13],
+    ['+', 'operator', false, 32, 33, 14],
+    ['integer_literal', 'right', true, 34, 35, 15],
+  ]);
+
+  const python = await engine.syntax('a.py');
+  assert.deepEqual([python.state, python.digest], ['rows', digest(sources['a.py'])]);
+  assert.deepEqual(python.names, ['', 'module', 'ERROR', 'if', 'true', 'identifier']);
+  assert.deepEqual(decodedRows(python), [
+    ['module', '', true, 0, 17, 5],
+    ['ERROR', '', true, 0, 16, 5],
+    ['if', '', false, 0, 2, 3],
+    ['true', '', true, 3, 7, 4],
+    ['identifier', '', true, 12, 16, 5],
+  ]);
+});
+
 test('files past the transfer budget leave their siblings whole and are named', async t => {
   const engine = new CodeEngine('fixture.transfer', 'checkout');
   t.after(() => engine.close());
