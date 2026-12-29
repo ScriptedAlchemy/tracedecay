@@ -1,23 +1,12 @@
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::common::{ExtractionState, local_node_id};
+use crate::common::ExtractionState;
 use crate::complexity::{ComplexityMetrics, OCAML_COMPLEXITY, count_complexity};
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
-};
+use crate::types::{EdgeKind, Node, NodeKind, Visibility};
 
 pub struct OcamlExtractor;
 
 impl OcamlExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node)
-    }
-
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
@@ -47,16 +36,9 @@ impl OcamlExtractor {
 
     fn visit_value_definition(state: &mut ExtractionState, node: TsNode<'_>) {
         // value_definition contains one or more let_binding nodes.
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "let_binding" {
-                    Self::visit_let_binding(state, child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "let_binding" {
+                Self::visit_let_binding(state, child);
             }
         }
     }
@@ -82,9 +64,6 @@ impl OcamlExtractor {
         };
         let docstring = Self::extract_docstring(state, node);
         let sig = Self::first_line(state, node);
-        let start_line = node.start_position().row as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
 
         let metrics = if is_fn && node.child_count() > 0 {
             count_complexity(node, &OCAML_COMPLEXITY, state.source)
@@ -93,41 +72,13 @@ impl OcamlExtractor {
         };
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line: node.end_position().row as u32,
-            start_column: node.start_position().column as u32,
-            end_column: node.end_position().column as u32,
             signature: sig,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
             unsafe_blocks: 0,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(kind, name.clone(), node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if is_fn && let Some(body) = node.child_by_field_name("body") {
             Self::extract_calls(state, body, &id);
@@ -137,135 +88,39 @@ impl OcamlExtractor {
     /// Emit a Class node for each `binding_kind` child: `type_binding` under a
     /// `type_definition`, `class_binding` under a `class_definition`.
     fn visit_class_bindings(state: &mut ExtractionState, node: TsNode<'_>, binding_kind: &str) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == binding_kind
-                    && let Some(name_node) = child.child_by_field_name("name")
-                {
-                    let name = state.node_text(name_node);
-                    let start_line = child.start_position().row as u32;
-                    let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-                    let id = local_node_id(
-                        &state.file_path,
-                        state.source,
-                        &NodeKind::Class,
-                        name,
-                        child,
-                    );
-                    let sig = Self::first_line(state, child);
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == binding_kind
+                && let Some(name_node) = child.child_by_field_name("name")
+            {
+                let name = state.node_text(name_node);
+                let sig = Self::first_line(state, child);
 
-                    let graph_node = Node {
-                        id: id.clone(),
-                        kind: NodeKind::Class,
-                        name: name.to_string(),
-                        qualified_name,
-                        file_path: state.file_path.clone(),
-                        start_line,
-                        attrs_start_line: start_line,
-                        end_line: child.end_position().row as u32,
-                        start_column: child.start_position().column as u32,
-                        end_column: child.end_position().column as u32,
-                        signature: sig,
-                        docstring: None,
-                        visibility: Visibility::Pub,
-                        is_async: false,
-                        branches: 0,
-                        loops: 0,
-                        returns: 0,
-                        max_nesting: 0,
-                        unsafe_blocks: 0,
-                        unchecked_calls: 0,
-                        assertions: 0,
-                        complexity_analysis: ComplexityAnalysisV1::Complete,
-                        updated_at: state.timestamp,
-                        parent_id: None,
-                    };
-                    state.nodes.push(graph_node);
-
-                    if let Some(parent_id) = state.parent_node_id() {
-                        state.edges.push(Edge {
-                            source: parent_id.to_string(),
-                            target: id,
-                            kind: EdgeKind::Contains,
-                            line: Some(start_line),
-                        });
-                    }
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+                let graph_node = Node {
+                    signature: sig,
+                    ..state.declaration(NodeKind::Class, name, child)
+                };
+                state.push_declaration(graph_node);
             }
         }
     }
 
     fn visit_module_definition(state: &mut ExtractionState, node: TsNode<'_>) {
         // module_definition contains module_binding nodes.
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "module_binding"
-                    && let Some(name_node) = child.child_by_field_name("name")
-                {
-                    let name = state.node_text(name_node);
-                    let start_line = child.start_position().row as u32;
-                    let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-                    let id = local_node_id(
-                        &state.file_path,
-                        state.source,
-                        &NodeKind::Module,
-                        name,
-                        child,
-                    );
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "module_binding"
+                && let Some(name_node) = child.child_by_field_name("name")
+            {
+                let name = state.node_text(name_node);
 
-                    let graph_node = Node {
-                        id: id.clone(),
-                        kind: NodeKind::Module,
-                        name: name.to_string(),
-                        qualified_name,
-                        file_path: state.file_path.clone(),
-                        start_line,
-                        attrs_start_line: start_line,
-                        end_line: child.end_position().row as u32,
-                        start_column: child.start_position().column as u32,
-                        end_column: child.end_position().column as u32,
-                        signature: None,
-                        docstring: None,
-                        visibility: Visibility::Pub,
-                        is_async: false,
-                        branches: 0,
-                        loops: 0,
-                        returns: 0,
-                        max_nesting: 0,
-                        unsafe_blocks: 0,
-                        unchecked_calls: 0,
-                        assertions: 0,
-                        complexity_analysis: ComplexityAnalysisV1::Complete,
-                        updated_at: state.timestamp,
-                        parent_id: None,
-                    };
-                    state.nodes.push(graph_node);
+                let graph_node = state.declaration(NodeKind::Module, name, child);
+                let id = graph_node.id.clone();
+                state.push_declaration(graph_node);
 
-                    if let Some(parent_id) = state.parent_node_id() {
-                        state.edges.push(Edge {
-                            source: parent_id.to_string(),
-                            target: id.clone(),
-                            kind: EdgeKind::Contains,
-                            line: Some(start_line),
-                        });
-                    }
-
-                    state.node_stack.push((name.to_string(), id));
-                    if let Some(body) = child.child_by_field_name("body") {
-                        Self::visit_children(state, body);
-                    }
-                    state.node_stack.pop();
+                state.node_stack.push((name.to_string(), id));
+                if let Some(body) = child.child_by_field_name("body") {
+                    Self::visit_children(state, body);
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+                state.node_stack.pop();
             }
         }
     }
@@ -278,44 +133,14 @@ impl OcamlExtractor {
             .unwrap_or("?")
             .trim_end_matches(';')
             .to_string();
-        let start_line = node.start_position().row as u32;
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Use, &name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Use,
-            name,
             qualified_name: format!("{}::open", state.file_path),
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line: node.end_position().row as u32,
-            start_column: node.start_position().column as u32,
-            end_column: node.end_position().column as u32,
             signature: Some(text.trim().to_string()),
-            docstring: None,
             visibility: Visibility::Private,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Use, name, node)
         };
-        state.nodes.push(graph_node);
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extracts an OCaml value name from a pattern node.
@@ -334,32 +159,16 @@ impl OcamlExtractor {
     }
 
     fn extract_calls(state: &mut ExtractionState, node: TsNode<'_>, fn_id: &str) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "application_expression" {
-                    // First child is the callee.
-                    if let Some(callee) = child.child(0) {
-                        let name = state.node_text(callee);
-                        state.unresolved_refs.push(UnresolvedRef {
-                            from_node_id: fn_id.to_string(),
-                            reference_name: name.to_string(),
-                            reference_kind: EdgeKind::Calls,
-                            line: child.start_position().row as u32,
-                            column: child.start_position().column as u32,
-                            file_path: state.file_path.clone(),
-                            unmodeled_import: None,
-                            argument_count: None,
-                        });
-                    }
-                    Self::extract_calls(state, child, fn_id);
-                } else if !matches!(child.kind(), "let_binding" | "fun_expression") {
-                    Self::extract_calls(state, child, fn_id);
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "application_expression" {
+                // First child is the callee.
+                if let Some(callee) = child.child(0) {
+                    let name = state.node_text(callee);
+                    state.push_reference(fn_id, name, EdgeKind::Calls, child);
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+                Self::extract_calls(state, child, fn_id);
+            } else if !matches!(child.kind(), "let_binding" | "fun_expression") {
+                Self::extract_calls(state, child, fn_id);
             }
         }
     }
@@ -398,8 +207,8 @@ impl crate::LanguageExtractor for OcamlExtractor {
         tree: &Tree,
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
-        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(Self::extract_tree(
-            file_path, source, tree, scope,
-        ))
+        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
+            crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node),
+        )
     }
 }

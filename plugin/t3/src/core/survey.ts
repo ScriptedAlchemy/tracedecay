@@ -194,7 +194,6 @@ export function placesInputFor<const Scope extends Schema.Struct.Fields>(scope: 
     Schema.Struct({ ...scope, ...proposalInput }),
   ]);
 }
-export const placesInput = placesInputFor({});
 
 export const workerSurveyInput = surveyFields
   .mapFields(fields => ({

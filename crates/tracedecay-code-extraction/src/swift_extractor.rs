@@ -1,119 +1,30 @@
 /// Tree-sitter based Swift source code extractor.
 ///
 /// Parses Swift source files and emits nodes and edges for the code graph.
-use std::time::Instant;
-
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::common::local_node_id;
 use crate::complexity::{SWIFT_COMPLEXITY, count_complexity};
 use crate::traversal::{
     CallOwner, EnclosingMembers, OwnerBindings, ShadowedCallNames, find_direct_child_by_kind,
 };
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
-    Visibility,
-};
+use crate::types::{EdgeKind, Node, NodeKind, UnresolvedRef, Visibility};
 
 /// Extracts code graph nodes and edges from Swift source files using tree-sitter.
 pub struct SwiftExtractor;
 
-/// Internal state used during AST traversal.
-struct ExtractionState<'s> {
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
-    unresolved_refs: Vec<UnresolvedRef>,
-    errors: Vec<String>,
-    /// Stack of (name, `node_id`) for building qualified names and parent edges.
-    node_stack: Vec<(String, String)>,
-    file_path: String,
-    source: &'s [u8],
-    timestamp: u64,
-    /// Depth of class/struct/enum/protocol/extension nesting. > 0 means inside a type body.
-    class_depth: usize,
+type ExtractionState<'s> = crate::common::ExtractionState<'s, SwiftState>;
+
+/// What the swift walk tracks beyond the shared state.
+#[derive(Default)]
+struct SwiftState {
     /// Members of the types around the owners visited so far.
     enclosing_members: EnclosingMembers,
 }
 
-impl<'s> ExtractionState<'s> {
-    fn new(file_path: &str, source: &'s str) -> Self {
-        let timestamp = crate::common::unix_timestamp_secs();
-        Self {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            unresolved_refs: Vec::new(),
-            errors: Vec::new(),
-            node_stack: Vec::new(),
-            file_path: file_path.to_string(),
-            source: source.as_bytes(),
-            timestamp,
-            class_depth: 0,
-            enclosing_members: EnclosingMembers::default(),
-        }
-    }
-
-    /// Returns the current qualified name prefix from the node stack.
-    ///
-    /// The file root is pushed onto `node_stack` as the first frame when
-    /// extraction begins, so iterating the stack already yields the file
-    /// path as the leading segment.
-    fn qualified_prefix(&self) -> String {
-        self.node_stack
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join("::")
-    }
-
-    /// Returns the current parent node ID, or None if at file root level.
-    fn parent_node_id(&self) -> Option<&str> {
-        self.node_stack.last().map(|(_, id)| id.as_str())
-    }
-
-    /// Gets the text of a tree-sitter node from the source.
-    fn node_text(&self, node: TsNode<'_>) -> &'s str {
-        node.utf8_text(self.source).unwrap_or("<invalid utf8>")
-    }
-}
-
 impl SwiftExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-        start: Instant,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        let mut state = ExtractionState::new(file_path, source);
-
-        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
-        let file_node_id = file_node.id.clone();
-        state.nodes.push(file_node);
-        state.node_stack.push((file_path.to_string(), file_node_id));
-
-        let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
-            Self::visit_node(&mut state, child);
-        });
-
-        state.node_stack.pop();
-
-        crate::parsed_extraction::ParsedExtraction::complete(
-            Self::build_result(state, start),
-            scope,
-            metrics,
-        )
-    }
-
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                Self::visit_node(state, child);
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
+        for child in node.children(&mut node.walk()) {
+            Self::visit_node(state, child);
         }
     }
 
@@ -144,49 +55,11 @@ impl SwiftExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Use, &name, node);
-
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Use,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(state.node_text(node).trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Use, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Dispatch `class_declaration` based on the `declaration_kind` field.
@@ -230,55 +103,14 @@ impl SwiftExtractor {
         let name = Self::extract_type_name(state, node);
         let docstring = Self::extract_docstring(state, node);
         let signature = Self::extract_first_line_signature(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Class,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Class,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Class, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_inheritance(state, node, &id);
 
@@ -298,55 +130,14 @@ impl SwiftExtractor {
         let name = Self::extract_type_name(state, node);
         let docstring = Self::extract_docstring(state, node);
         let signature = Self::extract_first_line_signature(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Struct,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Struct,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Struct, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations_from_modifiers(state, node, &id);
 
@@ -364,49 +155,14 @@ impl SwiftExtractor {
         let name = Self::extract_type_name(state, node);
         let docstring = Self::extract_docstring(state, node);
         let signature = Self::extract_first_line_signature(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Enum, &name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Enum,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Enum, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name.clone(), id));
         state.class_depth += 1;
@@ -419,20 +175,13 @@ impl SwiftExtractor {
 
     /// Visit enum body children, extracting enum entries as `EnumVariant` nodes.
     fn visit_enum_body(state: &mut ExtractionState, body: TsNode<'_>) {
-        let mut cursor = body.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "enum_entry" => Self::visit_enum_entry(state, child),
-                    "function_declaration" => Self::visit_function(state, child),
-                    "init_declaration" => Self::visit_init(state, child),
-                    "property_declaration" => Self::visit_property(state, child),
-                    _ => {}
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in body.children(&mut body.walk()) {
+            match child.kind() {
+                "enum_entry" => Self::visit_enum_entry(state, child),
+                "function_declaration" => Self::visit_function(state, child),
+                "init_declaration" => Self::visit_init(state, child),
+                "property_declaration" => Self::visit_property(state, child),
+                _ => {}
             }
         }
     }
@@ -455,55 +204,11 @@ impl SwiftExtractor {
                     .to_string()
             });
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::EnumVariant,
-            &name,
-            node,
-        );
-
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::EnumVariant,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(state.node_text(node).trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::EnumVariant, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract an extension declaration.
@@ -522,55 +227,14 @@ impl SwiftExtractor {
 
         let docstring = Self::extract_docstring(state, node);
         let signature = Self::extract_first_line_signature(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Extension,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Extension,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Extension, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name.clone(), id));
         state.class_depth += 1;
@@ -590,55 +254,14 @@ impl SwiftExtractor {
 
         let docstring = Self::extract_docstring(state, node);
         let signature = Self::extract_first_line_signature(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Interface,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Interface,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Interface, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations_from_modifiers(state, node, &id);
 
@@ -654,20 +277,13 @@ impl SwiftExtractor {
 
     /// Visit protocol body children, extracting protocol function declarations as Method nodes.
     fn visit_protocol_body(state: &mut ExtractionState, body: TsNode<'_>) {
-        let mut cursor = body.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "protocol_function_declaration" => {
-                        Self::visit_protocol_function(state, child);
-                    }
-                    "property_declaration" => Self::visit_property(state, child),
-                    _ => {}
+        for child in body.children(&mut body.walk()) {
+            match child.kind() {
+                "protocol_function_declaration" => {
+                    Self::visit_protocol_function(state, child);
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+                "property_declaration" => Self::visit_property(state, child),
+                _ => {}
             }
         }
     }
@@ -683,56 +299,13 @@ impl SwiftExtractor {
             })
             .unwrap_or_else(|| "<anonymous>".to_string());
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Method,
-            &name,
-            node,
-        );
         let signature = Self::extract_first_line_signature(state, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Method,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Method, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract a function or method declaration.
@@ -758,50 +331,17 @@ impl SwiftExtractor {
         let is_async = Self::has_async_keyword(node);
         let signature = Self::extract_first_line_signature(state, node);
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
         let metrics = count_complexity(node, &SWIFT_COMPLEXITY, state.source);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
             is_async,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(kind, name.clone(), node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_owned_calls(state, node, &id);
 
@@ -814,56 +354,16 @@ impl SwiftExtractor {
         let visibility = Self::extract_visibility(state, node);
         let signature = Self::extract_first_line_signature(state, node);
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Constructor,
-            &name,
-            node,
-        );
         let metrics = count_complexity(node, &SWIFT_COMPLEXITY, state.source);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Constructor,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(NodeKind::Constructor, name, node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_owned_calls(state, node, &id);
 
@@ -882,50 +382,15 @@ impl SwiftExtractor {
             NodeKind::Const
         };
         let visibility = Self::extract_visibility(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
         let text = state.node_text(node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.lines().next().unwrap_or("").trim().to_string()),
-            docstring: None,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations_from_modifiers(state, node, &id);
     }
@@ -941,55 +406,11 @@ impl SwiftExtractor {
             })
             .unwrap_or_else(|| "<anonymous>".to_string());
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::TypeAlias,
-            &name,
-            node,
-        );
-
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::TypeAlias,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(state.node_text(node).trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::TypeAlias, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract the type name from a `class_declaration` node.
@@ -1018,35 +439,17 @@ impl SwiftExtractor {
     ///
     /// Creates Extends `UnresolvedRef` for each inherited type.
     fn extract_inheritance(state: &mut ExtractionState, node: TsNode<'_>, class_id: &str) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "inheritance_specifier" {
-                    // The inheritance_specifier has a child with field "inherits_from"
-                    // which is a user_type containing the parent type name.
-                    if let Some(inherits_from) = child.child_by_field_name("inherits_from") {
-                        let base_name = find_direct_child_by_kind(inherits_from, "type_identifier")
-                            .map_or_else(
-                                || state.node_text(inherits_from).to_string(),
-                                |ti| state.node_text(ti).to_string(),
-                            );
-                        let line = inherits_from.start_position().row as u32;
-                        let column = inherits_from.start_position().column as u32;
-                        state.unresolved_refs.push(UnresolvedRef {
-                            from_node_id: class_id.to_string(),
-                            reference_name: base_name,
-                            reference_kind: EdgeKind::Extends,
-                            line,
-                            column,
-                            file_path: state.file_path.clone(),
-                            unmodeled_import: None,
-                            argument_count: None,
-                        });
-                    }
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "inheritance_specifier" {
+                // The inheritance_specifier has a child with field "inherits_from"
+                // which is a user_type containing the parent type name.
+                if let Some(inherits_from) = child.child_by_field_name("inherits_from") {
+                    let base_name = find_direct_child_by_kind(inherits_from, "type_identifier")
+                        .map_or_else(
+                            || state.node_text(inherits_from).to_string(),
+                            |ti| state.node_text(ti).to_string(),
+                        );
+                    state.push_reference(class_id, base_name, EdgeKind::Extends, inherits_from);
                 }
             }
         }
@@ -1079,23 +482,16 @@ impl SwiftExtractor {
     ///
     /// Looks for a `visibility_modifier` inside `modifiers` to determine visibility.
     fn extract_visibility(state: &ExtractionState, node: TsNode<'_>) -> Visibility {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "modifiers"
-                    && let Some(vis_mod) = find_direct_child_by_kind(child, "visibility_modifier")
-                {
-                    let text = state.node_text(vis_mod);
-                    return match text {
-                        "private" | "fileprivate" => Visibility::Private,
-                        "internal" => Visibility::PubCrate,
-                        _ => Visibility::Pub,
-                    };
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "modifiers"
+                && let Some(vis_mod) = find_direct_child_by_kind(child, "visibility_modifier")
+            {
+                let text = state.node_text(vis_mod);
+                return match text {
+                    "private" | "fileprivate" => Visibility::Private,
+                    "internal" => Visibility::PubCrate,
+                    _ => Visibility::Pub,
+                };
             }
         }
         // Default: Swift internal (we map to Pub for simplicity, like other extractors).
@@ -1106,16 +502,9 @@ impl SwiftExtractor {
     ///
     /// In tree-sitter-swift, `async` is an anonymous child node with kind "async".
     fn has_async_keyword(node: TsNode<'_>) -> bool {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "async" {
-                    return true;
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "async" {
+                return true;
             }
         }
         false
@@ -1164,9 +553,13 @@ impl SwiftExtractor {
     fn extract_owned_calls(state: &mut ExtractionState, owner: TsNode<'_>, id: &str) {
         let mut bindings = OwnerBindings::default();
         Self::collect_bindings(state, owner, &mut bindings);
-        bindings.record_enclosing_members(&state.enclosing_members, owner, |ancestor, members| {
-            Self::record_members(state, ancestor, members);
-        });
+        bindings.record_enclosing_members(
+            &state.language.enclosing_members,
+            owner,
+            |ancestor, members| {
+                Self::record_members(state, ancestor, members);
+            },
+        );
         Self::extract_call_sites(state, owner, CallOwner::new(id, &bindings));
     }
 
@@ -1265,37 +658,30 @@ impl SwiftExtractor {
     /// Calls references. A local function is not a graph symbol, so its calls
     /// belong to the enclosing function.
     fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, owner: CallOwner<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "call_expression" => {
-                        if let Some((site, name)) = Self::call_site(state, child, owner) {
-                            state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: owner.id.to_string(),
-                                reference_name: state.node_text(name).to_owned(),
-                                reference_kind: EdgeKind::Calls,
-                                line: site.start_position().row as u32,
-                                column: site.start_position().column as u32,
-                                file_path: state.file_path.clone(),
-                                unmodeled_import: None,
-                                argument_count: None,
-                            });
-                        }
-                        Self::extract_call_sites(state, child, owner);
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "call_expression" => {
+                    if let Some((site, name)) = Self::call_site(state, child, owner) {
+                        state.unresolved_refs.push(UnresolvedRef {
+                            from_node_id: owner.id.to_string(),
+                            reference_name: state.node_text(name).to_owned(),
+                            reference_kind: EdgeKind::Calls,
+                            line: site.start_position().row as u32,
+                            column: site.start_position().column as u32,
+                            file_path: state.file_path.clone(),
+                            unmodeled_import: None,
+                            argument_count: None,
+                        });
                     }
-                    "function_declaration" => {
-                        Self::extract_call_sites(state, child, owner.local_function());
-                    }
-                    // Members of a local type belong to that type.
-                    "init_declaration" | "class_declaration" | "protocol_declaration" => {}
-                    _ => {
-                        Self::extract_call_sites(state, child, owner);
-                    }
+                    Self::extract_call_sites(state, child, owner);
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
+                "function_declaration" => {
+                    Self::extract_call_sites(state, child, owner.local_function());
+                }
+                // Members of a local type belong to that type.
+                "init_declaration" | "class_declaration" | "protocol_declaration" => {}
+                _ => {
+                    Self::extract_call_sites(state, child, owner);
                 }
             }
         }
@@ -1320,26 +706,12 @@ impl SwiftExtractor {
             }
         }
         // Also check children of a "modifiers" child node.
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "modifiers" {
-                    let mut inner = child.walk();
-                    if inner.goto_first_child() {
-                        loop {
-                            let m = inner.node();
-                            if m.kind() == "attribute" {
-                                Self::extract_annotations_from_node(state, m, target_id);
-                            }
-                            if !inner.goto_next_sibling() {
-                                break;
-                            }
-                        }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "modifiers" {
+                for m in child.children(&mut child.walk()) {
+                    if m.kind() == "attribute" {
+                        Self::extract_annotations_from_node(state, m, target_id);
                     }
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
                 }
             }
         }
@@ -1352,64 +724,8 @@ impl SwiftExtractor {
         target_id: &str,
     ) {
         let annot_name = Self::extract_annotation_name(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::@{}", state.qualified_prefix(), annot_name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::AnnotationUsage,
-            &annot_name,
-            node,
-        );
-
-        let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::AnnotationUsage,
-            name: annot_name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
-            signature: Some(state.node_text(node).trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Private,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
-        };
-        state.nodes.push(graph_node);
-
-        state.unresolved_refs.push(UnresolvedRef {
-            from_node_id: id.clone(),
-            reference_name: annot_name,
-            reference_kind: EdgeKind::Annotates,
-            line: start_line,
-            column: start_column,
-            file_path: state.file_path.clone(),
-            unmodeled_import: None,
-            argument_count: None,
-        });
-
-        state.edges.push(Edge {
-            source: id,
-            target: target_id.to_string(),
-            kind: EdgeKind::Annotates,
-            line: Some(start_line),
-        });
+        let signature = state.node_text(node).trim().to_string();
+        state.push_annotation(annot_name, signature, node, target_id);
     }
 
     /// Extract the name from a Swift `attribute` node.
@@ -1434,17 +750,6 @@ impl SwiftExtractor {
             .trim()
             .to_string()
     }
-
-    /// Build the final `ExtractionResult` from the accumulated state.
-    fn build_result(state: ExtractionState, start: Instant) -> ExtractionResult {
-        ExtractionResult {
-            nodes: state.nodes,
-            edges: state.edges,
-            unresolved_refs: state.unresolved_refs,
-            errors: state.errors,
-            duration_ms: start.elapsed().as_millis() as u64,
-        }
-    }
 }
 
 impl crate::LanguageExtractor for SwiftExtractor {
@@ -1464,13 +769,9 @@ impl crate::LanguageExtractor for SwiftExtractor {
         tree: &Tree,
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
-        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(Self::extract_tree(
-            file_path,
-            source,
-            tree,
-            scope,
-            Instant::now(),
-        ))
+        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
+            crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node),
+        )
     }
 }
 

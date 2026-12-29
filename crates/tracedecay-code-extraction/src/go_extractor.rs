@@ -15,8 +15,7 @@ use crate::extraction_artifact::{
 };
 use crate::traversal::{ShadowedCallNames, find_direct_child_by_kind, record_binding_pattern};
 use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
-    generate_node_id,
+    ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, Visibility, generate_node_id,
 };
 
 /// Extracts code graph nodes and edges from Go source files using tree-sitter.
@@ -34,10 +33,7 @@ impl GoExtractor {
         let mut imports = Vec::new();
         let mut method_sets = Vec::new();
 
-        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
-        let file_node_id = file_node.id.clone();
-        state.nodes.push(file_node);
-        state.node_stack.push((file_path.to_string(), file_node_id));
+        state.open_file(source, tree);
 
         let metrics = if file_path.ends_with(".mod") {
             Self::visit_module_manifest(&mut state, source);
@@ -206,89 +202,31 @@ impl GoExtractor {
             || "<unknown>".to_string(),
             |n| state.node_text(n).to_string(),
         );
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::GoPackage,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::GoPackage,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(state.node_text(node).to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::GoPackage, name, node)
         };
-        state.nodes.push(graph_node);
-
-        // Contains edge from parent (File).
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract import declarations. Each import spec becomes a Use node.
     fn visit_imports(state: &mut ExtractionState, node: TsNode<'_>) {
         // Imports can be: import "foo" or import ( "foo"; "bar" )
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "import_spec" => {
-                        Self::visit_single_import(state, child);
-                    }
-                    "import_spec_list" => {
-                        // Walk into the spec list to find individual import_spec nodes.
-                        let mut inner = child.walk();
-                        if inner.goto_first_child() {
-                            loop {
-                                let spec = inner.node();
-                                if spec.kind() == "import_spec" {
-                                    Self::visit_single_import(state, spec);
-                                }
-                                if !inner.goto_next_sibling() {
-                                    break;
-                                }
-                            }
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "import_spec" => {
+                    Self::visit_single_import(state, child);
+                }
+                "import_spec_list" => {
+                    // Walk into the spec list to find individual import_spec nodes.
+                    for spec in child.children(&mut child.walk()) {
+                        if spec.kind() == "import_spec" {
+                            Self::visit_single_import(state, spec);
                         }
                     }
-                    _ => {}
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+                _ => {}
             }
         }
     }
@@ -298,62 +236,17 @@ impl GoExtractor {
         let text = state.node_text(node);
         // Strip quotes from the import path.
         let path = text.trim().trim_matches('"').to_string();
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), path);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Use, &path, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Use,
-            name: path.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
-            docstring: None,
             visibility: Visibility::Private,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Use, path.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        // Contains edge from parent (File).
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         // Unresolved Uses reference.
-        state.unresolved_refs.push(UnresolvedRef {
-            from_node_id: id,
-            reference_name: path,
-            reference_kind: EdgeKind::Uses,
-            line: start_line,
-            column: start_column,
-            file_path: state.file_path.clone(),
-            unmodeled_import: None,
-            argument_count: None,
-        });
+        state.push_reference(&id, path, EdgeKind::Uses, node);
     }
 
     /// Extract a function declaration node.
@@ -366,57 +259,16 @@ impl GoExtractor {
         let visibility = Self::go_visibility(&name);
         let signature = Some(Self::extract_signature(state, node));
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Function,
-            &name,
-            node,
-        );
         let metrics = count_complexity(node, &GO_COMPLEXITY, state.source);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Function,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(NodeKind::Function, name.clone(), node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        // Contains edge from parent.
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_type_params(state, node, &id);
 
@@ -440,57 +292,16 @@ impl GoExtractor {
         let visibility = Self::go_visibility(&name);
         let signature = Some(Self::extract_signature(state, node));
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::StructMethod,
-            &name,
-            node,
-        );
         let metrics = count_complexity(node, &GO_COMPLEXITY, state.source);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::StructMethod,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(NodeKind::StructMethod, name, node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        // Contains edge from parent (File).
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if let Some((type_name, type_params)) = Self::extract_receiver(state, node, &id) {
             let method = Self::method_signature(state, node, &type_params);
@@ -520,18 +331,11 @@ impl GoExtractor {
         node: TsNode<'_>,
     ) {
         // A type_declaration contains either a type_spec or a type_alias child.
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "type_spec" => Self::visit_type_spec(state, method_sets, child, node),
-                    "type_alias" => Self::visit_type_alias(state, method_sets, child, node),
-                    _ => {}
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "type_spec" => Self::visit_type_spec(state, method_sets, child, node),
+                "type_alias" => Self::visit_type_alias(state, method_sets, child, node),
+                _ => {}
             }
         }
     }
@@ -572,56 +376,15 @@ impl GoExtractor {
         let docstring = Self::extract_docstring(state, decl_node);
         let text = state.node_text(decl_node);
         let signature = text.find('{').map(|pos| text[..pos].trim().to_string());
-        let start_line = decl_node.start_position().row as u32;
-        let end_line = decl_node.end_position().row as u32;
-        let start_column = decl_node.start_position().column as u32;
-        let end_column = decl_node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Struct,
-            name,
-            decl_node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Struct,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Struct, name, decl_node)
         };
-        state.nodes.push(graph_node);
-
-        // Contains edge from parent.
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         method_sets.push(ExtractedGoMethodSetRowV1 {
             node_id: id.clone(),
@@ -640,16 +403,9 @@ impl GoExtractor {
         struct_id: &str,
     ) {
         if let Some(field_list) = find_direct_child_by_kind(struct_type, "field_declaration_list") {
-            let mut cursor = field_list.walk();
-            if cursor.goto_first_child() {
-                loop {
-                    let child = cursor.node();
-                    if child.kind() == "field_declaration" {
-                        Self::extract_single_field(state, method_sets, child, struct_id);
-                    }
-                    if !cursor.goto_next_sibling() {
-                        break;
-                    }
+            for child in field_list.children(&mut field_list.walk()) {
+                if child.kind() == "field_declaration" {
+                    Self::extract_single_field(state, method_sets, child, struct_id);
                 }
             }
         }
@@ -694,56 +450,14 @@ impl GoExtractor {
         );
         let visibility = Self::go_visibility(&name);
         let text = state.node_text(node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Field,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Field,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
-            docstring: None,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Field, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        // Contains edge from parent (the struct).
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         // Extract struct tags (raw_string_literal in field_declaration).
         if let Some(tag_node) = find_direct_child_by_kind(node, "raw_string_literal") {
@@ -760,11 +474,7 @@ impl GoExtractor {
     ) {
         let tag_text = state.node_text(tag_node);
         let start_line = tag_node.start_position().row as u32;
-        let end_line = tag_node.end_position().row as u32;
-        let start_column = tag_node.start_position().column as u32;
-        let end_column = tag_node.end_position().column as u32;
         let tag_name = format!("{field_name}:tag");
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), tag_name);
         let id = local_node_id(
             &state.file_path,
             state.source,
@@ -774,30 +484,9 @@ impl GoExtractor {
         );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::StructTag,
-            name: tag_name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(tag_text.to_string()),
-            docstring: None,
             visibility: Visibility::Private,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::StructTag, tag_name, tag_node)
         };
         state.nodes.push(graph_node);
 
@@ -823,56 +512,15 @@ impl GoExtractor {
         let docstring = Self::extract_docstring(state, decl_node);
         let text = state.node_text(decl_node);
         let signature = text.find('{').map(|pos| text[..pos].trim().to_string());
-        let start_line = decl_node.start_position().row as u32;
-        let end_line = decl_node.end_position().row as u32;
-        let start_column = decl_node.start_position().column as u32;
-        let end_column = decl_node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::InterfaceType,
-            name,
-            decl_node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::InterfaceType,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::InterfaceType, name, decl_node)
         };
-        state.nodes.push(graph_node);
-
-        // Contains edge from parent.
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         // Extract embedded interfaces (type_elem children).
         Self::extract_interface_embeddings(state, iface_type, &id);
@@ -937,49 +585,12 @@ impl GoExtractor {
         let name = state.node_text(name_node).to_string();
         let visibility = Self::go_visibility(&name);
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::AbstractMethod,
-            &name,
-            node,
-        );
-        state.nodes.push(Node {
-            id: id.clone(),
-            kind: NodeKind::AbstractMethod,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line: node.end_position().row as u32,
-            start_column: node.start_position().column as u32,
-            end_column: node.end_position().column as u32,
+        state.push_declaration(Node {
             signature: Some(state.node_text(node).trim().to_string()),
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::AbstractMethod, name, node)
         });
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
     }
 
     /// Extract embedded interface types from an `interface_type` node.
@@ -988,30 +599,12 @@ impl GoExtractor {
         iface_type: TsNode<'_>,
         iface_id: &str,
     ) {
-        let mut cursor = iface_type.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "type_elem" {
-                    // type_elem contains a type_identifier for the embedded interface.
-                    if let Some(type_id) = find_direct_child_by_kind(child, "type_identifier") {
-                        let embedded_name = state.node_text(type_id);
-                        let line = child.start_position().row as u32;
-                        let column = child.start_position().column as u32;
-                        state.unresolved_refs.push(UnresolvedRef {
-                            from_node_id: iface_id.to_string(),
-                            reference_name: embedded_name.to_string(),
-                            reference_kind: EdgeKind::Extends,
-                            line,
-                            column,
-                            file_path: state.file_path.clone(),
-                            unmodeled_import: None,
-                            argument_count: None,
-                        });
-                    }
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
+        for child in iface_type.children(&mut iface_type.walk()) {
+            if child.kind() == "type_elem" {
+                // type_elem contains a type_identifier for the embedded interface.
+                if let Some(type_id) = find_direct_child_by_kind(child, "type_identifier") {
+                    let embedded_name = state.node_text(type_id);
+                    state.push_reference(iface_id, embedded_name, EdgeKind::Extends, child);
                 }
             }
         }
@@ -1032,10 +625,6 @@ impl GoExtractor {
         let docstring = Self::extract_docstring(state, decl_node);
         let text = state.node_text(decl_node);
         let start_line = decl_node.start_position().row as u32;
-        let end_line = decl_node.end_position().row as u32;
-        let start_column = decl_node.start_position().column as u32;
-        let end_column = decl_node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
         let id = local_node_id(
             &state.file_path,
             state.source,
@@ -1058,30 +647,10 @@ impl GoExtractor {
         }
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::TypeAlias,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::TypeAlias, name, decl_node)
         };
         state.nodes.push(graph_node);
 
@@ -1107,10 +676,6 @@ impl GoExtractor {
         let docstring = Self::extract_docstring(state, decl_node);
         let text = state.node_text(decl_node);
         let start_line = decl_node.start_position().row as u32;
-        let end_line = decl_node.end_position().row as u32;
-        let start_column = decl_node.start_position().column as u32;
-        let end_column = decl_node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
         let id = local_node_id(
             &state.file_path,
             state.source,
@@ -1124,30 +689,10 @@ impl GoExtractor {
         });
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::TypeAlias,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::TypeAlias, name, decl_node)
         };
         state.nodes.push(graph_node);
 
@@ -1164,16 +709,9 @@ impl GoExtractor {
 
     /// Extract a const declaration. May contain multiple `const_spec` children.
     fn visit_const_declaration(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "const_spec" {
-                    Self::visit_const_spec(state, child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "const_spec" {
+                Self::visit_const_spec(state, child);
             }
         }
     }
@@ -1186,73 +724,23 @@ impl GoExtractor {
         );
         let visibility = Self::go_visibility(&name);
         let text = state.node_text(node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Const,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Const,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
-            docstring: None,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Const, name, node)
         };
-        state.nodes.push(graph_node);
-
-        // Contains edge from parent.
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract a var declaration. May contain multiple `var_spec` children.
     fn visit_var_declaration(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "var_spec" => Self::visit_var_spec(state, child),
-                    // `var ( … )` groups its specs in a list.
-                    "var_spec_list" => Self::visit_var_declaration(state, child),
-                    _ => {}
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "var_spec" => Self::visit_var_spec(state, child),
+                // `var ( … )` groups its specs in a list.
+                "var_spec_list" => Self::visit_var_declaration(state, child),
+                _ => {}
             }
         }
     }
@@ -1265,56 +753,14 @@ impl GoExtractor {
         );
         let visibility = Self::go_visibility(&name);
         let text = state.node_text(node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Static,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Static,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
-            docstring: None,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Static, name, node)
         };
-        state.nodes.push(graph_node);
-
-        // Contains edge from parent.
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
         // `var registry = build()` runs at package initialization; the
         // variable owns its initializer's calls.
         Self::extract_call_sites(state, node, &id);
@@ -1330,51 +776,39 @@ impl GoExtractor {
     ) -> Option<(String, Vec<String>)> {
         let mut receiver = None;
         // The first parameter_list child is the receiver.
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "parameter_list" {
-                    // This is the receiver parameter list.
-                    // Extract the type name from the parameter_declaration inside.
-                    if let Some(param) = find_direct_child_by_kind(child, "parameter_declaration") {
-                        receiver = Self::extract_receiver_type_name(state, param);
-                        if let Some((type_name, _)) = receiver.clone() {
-                            let line = child.start_position().row as u32;
-                            let column = child.start_position().column as u32;
-                            // Create an unresolved Receives reference.
-                            state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: method_id.to_string(),
-                                reference_name: type_name.clone(),
-                                reference_kind: EdgeKind::Receives,
-                                line,
-                                column,
-                                file_path: state.file_path.clone(),
-                                unmodeled_import: None,
-                                argument_count: None,
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "parameter_list" {
+                // This is the receiver parameter list.
+                // Extract the type name from the parameter_declaration inside.
+                if let Some(param) = find_direct_child_by_kind(child, "parameter_declaration") {
+                    receiver = Self::extract_receiver_type_name(state, param);
+                    if let Some((type_name, _)) = receiver.clone() {
+                        let line = child.start_position().row as u32;
+                        // Create an unresolved Receives reference.
+                        state.push_reference(
+                            method_id,
+                            type_name.clone(),
+                            EdgeKind::Receives,
+                            child,
+                        );
+                        // Also try to create a direct Receives edge if we can find
+                        // the struct node. We look for it by matching name.
+                        let struct_id = state
+                            .nodes
+                            .iter()
+                            .find(|n| n.kind == NodeKind::Struct && n.name == type_name)
+                            .map(|n| n.id.clone());
+                        if let Some(struct_id) = struct_id {
+                            state.edges.push(Edge {
+                                source: method_id.to_string(),
+                                target: struct_id,
+                                kind: EdgeKind::Receives,
+                                line: Some(line),
                             });
-                            // Also try to create a direct Receives edge if we can find
-                            // the struct node. We look for it by matching name.
-                            let struct_id = state
-                                .nodes
-                                .iter()
-                                .find(|n| n.kind == NodeKind::Struct && n.name == type_name)
-                                .map(|n| n.id.clone());
-                            if let Some(struct_id) = struct_id {
-                                state.edges.push(Edge {
-                                    source: method_id.to_string(),
-                                    target: struct_id,
-                                    kind: EdgeKind::Receives,
-                                    line: Some(line),
-                                });
-                            }
                         }
                     }
-                    break;
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+                break;
             }
         }
         receiver
@@ -1552,67 +986,35 @@ impl GoExtractor {
     /// Extract type parameters (generics) from a function or method declaration.
     fn extract_type_params(state: &mut ExtractionState, node: TsNode<'_>, parent_id: &str) {
         if let Some(type_params) = find_direct_child_by_kind(node, "type_parameter_list") {
-            let mut cursor = type_params.walk();
-            if cursor.goto_first_child() {
-                loop {
-                    let child = cursor.node();
-                    if child.kind() == "type_parameter_declaration" {
-                        // Each type_parameter_declaration has an identifier for the param name.
-                        if let Some(ident) = find_direct_child_by_kind(child, "identifier") {
-                            let name = state.node_text(ident);
-                            let start_line = child.start_position().row as u32;
-                            let end_line = child.end_position().row as u32;
-                            let start_column = child.start_position().column as u32;
-                            let end_column = child.end_position().column as u32;
-                            let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-                            let id = local_node_id(
-                                &state.file_path,
-                                state.source,
-                                &NodeKind::GenericParam,
-                                name,
-                                child,
-                            );
-                            let text = state.node_text(child);
+            for child in type_params.children(&mut type_params.walk()) {
+                if child.kind() == "type_parameter_declaration" {
+                    // Each type_parameter_declaration has an identifier for the param name.
+                    if let Some(ident) = find_direct_child_by_kind(child, "identifier") {
+                        let name = state.node_text(ident);
+                        let start_line = child.start_position().row as u32;
+                        let id = local_node_id(
+                            &state.file_path,
+                            state.source,
+                            &NodeKind::GenericParam,
+                            name,
+                            child,
+                        );
+                        let text = state.node_text(child);
 
-                            let graph_node = Node {
-                                id: id.clone(),
-                                kind: NodeKind::GenericParam,
-                                name: name.to_string(),
-                                qualified_name,
-                                file_path: state.file_path.clone(),
-                                start_line,
-                                attrs_start_line: start_line,
-                                end_line,
-                                start_column,
-                                end_column,
-                                signature: Some(text.trim().to_string()),
-                                docstring: None,
-                                visibility: Visibility::Private,
-                                is_async: false,
-                                branches: 0,
-                                loops: 0,
-                                returns: 0,
-                                max_nesting: 0,
-                                unsafe_blocks: 0,
-                                unchecked_calls: 0,
-                                assertions: 0,
-                                complexity_analysis: ComplexityAnalysisV1::Complete,
-                                updated_at: state.timestamp,
-                                parent_id: None,
-                            };
-                            state.nodes.push(graph_node);
+                        let graph_node = Node {
+                            signature: Some(text.trim().to_string()),
+                            visibility: Visibility::Private,
+                            ..state.declaration(NodeKind::GenericParam, name, child)
+                        };
+                        state.nodes.push(graph_node);
 
-                            // Contains edge from the function/method.
-                            state.edges.push(Edge {
-                                source: parent_id.to_string(),
-                                target: id,
-                                kind: EdgeKind::Contains,
-                                line: Some(start_line),
-                            });
-                        }
-                    }
-                    if !cursor.goto_next_sibling() {
-                        break;
+                        // Contains edge from the function/method.
+                        state.edges.push(Edge {
+                            source: parent_id.to_string(),
+                            target: id,
+                            kind: EdgeKind::Contains,
+                            line: Some(start_line),
+                        });
                     }
                 }
             }
@@ -1726,34 +1128,20 @@ impl GoExtractor {
     /// calls in its body (`go func() { work() }()`) belong to the enclosing
     /// function.
     fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, fn_node_id: &str) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "call_expression"
-                    && let Some(callee) = child.named_child(0)
-                    && callee.kind() != "func_literal"
-                {
-                    // The callee is an identifier or a selector_expression.
-                    state.unresolved_refs.push(UnresolvedRef {
-                        from_node_id: fn_node_id.to_string(),
-                        reference_name: tracedecay_domain::bounded_call_name(
-                            state.node_text(callee),
-                        )
-                        .into_owned(),
-                        reference_kind: EdgeKind::Calls,
-                        line: child.start_position().row as u32,
-                        column: child.start_position().column as u32,
-                        file_path: state.file_path.clone(),
-                        unmodeled_import: None,
-                        argument_count: None,
-                    });
-                }
-                Self::extract_call_sites(state, child, fn_node_id);
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "call_expression"
+                && let Some(callee) = child.named_child(0)
+                && callee.kind() != "func_literal"
+            {
+                // The callee is an identifier or a selector_expression.
+                state.push_reference(
+                    fn_node_id,
+                    tracedecay_domain::bounded_call_name(state.node_text(callee)).into_owned(),
+                    EdgeKind::Calls,
+                    child,
+                );
             }
+            Self::extract_call_sites(state, child, fn_node_id);
         }
     }
 

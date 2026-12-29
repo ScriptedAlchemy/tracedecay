@@ -1,22 +1,11 @@
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{ExtractionState, local_node_id};
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
-};
+use crate::types::{ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, Visibility};
 
 pub struct ClojureExtractor;
 
 impl ClojureExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node)
-    }
-
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
@@ -57,52 +46,14 @@ impl ClojureExtractor {
         let Some(name) = Self::nth_sym(state, node, 1) else {
             return;
         };
-        let start_line = node.start_position().row as u32;
         let qualified_name = format!("{}::{}", state.file_path, name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Module,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Module,
-            name: name.clone(),
             qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line: node.end_position().row as u32,
-            start_column: node.start_position().column as u32,
-            end_column: node.end_position().column as u32,
-            signature: None,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Module, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name, id));
         Self::visit_children(state, node);
@@ -120,47 +71,15 @@ impl ClojureExtractor {
         } else {
             NodeKind::Function
         };
-        let start_line = node.start_position().row as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
         let sig = Self::first_line(state, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line: node.end_position().row as u32,
-            start_column: node.start_position().column as u32,
-            end_column: node.end_position().column as u32,
             signature: sig,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_calls(state, node, &id, 2);
     }
@@ -170,47 +89,13 @@ impl ClojureExtractor {
         let Some(name) = Self::nth_sym(state, node, 1) else {
             return;
         };
-        let start_line = node.start_position().row as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
         let sig = Self::first_line(state, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line: node.end_position().row as u32,
-            start_column: node.start_position().column as u32,
-            end_column: node.end_position().column as u32,
             signature: sig,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     fn visit_require(state: &mut ExtractionState, node: TsNode<'_>) {
@@ -263,16 +148,9 @@ impl ClojureExtractor {
 
     /// Returns the text of the first `sym_lit` child.
     fn first_sym(state: &ExtractionState, node: TsNode<'_>) -> Option<String> {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "sym_lit" {
-                    return Some(state.node_text(child).to_string());
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "sym_lit" {
+                return Some(state.node_text(child).to_string());
             }
         }
         None
@@ -281,19 +159,12 @@ impl ClojureExtractor {
     /// Returns the text of the Nth `sym_lit` child (0-indexed among named children).
     fn nth_sym(state: &ExtractionState, node: TsNode<'_>, n: usize) -> Option<String> {
         let mut count = 0;
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "sym_lit" {
-                    if count == n {
-                        return Some(state.node_text(child).to_string());
-                    }
-                    count += 1;
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "sym_lit" {
+                if count == n {
+                    return Some(state.node_text(child).to_string());
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+                count += 1;
             }
         }
         None
@@ -301,17 +172,10 @@ impl ClojureExtractor {
 
     /// Returns the first `str_lit` child, used for docstrings.
     fn extract_string_child(state: &ExtractionState, node: TsNode<'_>) -> Option<String> {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "str_lit" {
-                    let text = state.node_text(child);
-                    return Some(text.trim_matches('"').to_string());
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "str_lit" {
+                let text = state.node_text(child);
+                return Some(text.trim_matches('"').to_string());
             }
         }
         None
@@ -342,16 +206,7 @@ impl ClojureExtractor {
                         head.as_str(),
                         "defn" | "defn-" | "defmacro" | "def" | "defonce" | "ns"
                     ) {
-                        state.unresolved_refs.push(UnresolvedRef {
-                            from_node_id: fn_id.to_string(),
-                            reference_name: head,
-                            reference_kind: EdgeKind::Calls,
-                            line: child.start_position().row as u32,
-                            column: child.start_position().column as u32,
-                            file_path: state.file_path.clone(),
-                            unmodeled_import: None,
-                            argument_count: None,
-                        });
+                        state.push_reference(fn_id, head, EdgeKind::Calls, child);
                     }
                     Self::extract_calls(state, child, fn_id, 1);
                 }
@@ -387,8 +242,8 @@ impl crate::LanguageExtractor for ClojureExtractor {
         tree: &Tree,
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
-        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(Self::extract_tree(
-            file_path, source, tree, scope,
-        ))
+        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
+            crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node),
+        )
     }
 }

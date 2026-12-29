@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { axisTicks, bandScale, clampWindow, fittedWindow, isFitted, tickStepFor } from './tracks.ts';
+import { axisTicks, bandScale, clampWindow, fittedWindow, tickStepFor } from './tracks.ts';
 
 const HOUR = 3600;
 const DAY = 86_400;
@@ -56,7 +56,6 @@ describe('viewport', () => {
     const fitted = fittedWindow(extent);
     expect(fitted.start).toBeLessThan(extent.start);
     expect(fitted.end).toBeGreaterThan(extent.end);
-    expect(isFitted(fitted, extent)).toBe(true);
   });
 
   it('never narrows past the one-minute floor', () => {

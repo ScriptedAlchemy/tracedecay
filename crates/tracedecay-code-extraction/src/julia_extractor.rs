@@ -2,9 +2,7 @@ use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{ExtractionState, local_node_id};
 use crate::complexity::{ComplexityMetrics, JULIA_COMPLEXITY, count_complexity};
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
-};
+use crate::types::{Edge, EdgeKind, Node, NodeKind, Visibility};
 
 pub struct JuliaExtractor;
 
@@ -76,15 +74,6 @@ impl<'s> ExtractionState<'s> {
 }
 
 impl JuliaExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node)
-    }
-
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
@@ -222,76 +211,30 @@ impl JuliaExtractor {
     fn visit_import(state: &mut ExtractionState, node: TsNode<'_>) {
         let text = state.node_text(node);
         let name = text.split_whitespace().nth(1).unwrap_or("?").to_string();
-        let start_line = node.start_position().row as u32;
         let qualified_name = format!("{}::{}", state.file_path, name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Use, &name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Use,
-            name,
             qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line: node.end_position().row as u32,
-            start_column: node.start_position().column as u32,
-            end_column: node.end_position().column as u32,
             signature: Some(text.trim().to_string()),
-            docstring: None,
             visibility: Visibility::Private,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Use, name, node)
         };
-        state.nodes.push(graph_node);
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     fn extract_calls(state: &mut ExtractionState, node: TsNode<'_>, fn_id: &str) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "call_expression" {
-                    if let Some(callee) = child.child_by_field_name("function") {
-                        let name = state.node_text(callee);
-                        state.unresolved_refs.push(UnresolvedRef {
-                            from_node_id: fn_id.to_string(),
-                            reference_name: name.to_string(),
-                            reference_kind: EdgeKind::Calls,
-                            line: child.start_position().row as u32,
-                            column: child.start_position().column as u32,
-                            file_path: state.file_path.clone(),
-                            unmodeled_import: None,
-                            argument_count: None,
-                        });
-                    }
-                    Self::extract_calls(state, child, fn_id);
-                } else if !matches!(
-                    child.kind(),
-                    "function_definition" | "macro_definition" | "struct_definition"
-                ) {
-                    Self::extract_calls(state, child, fn_id);
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "call_expression" {
+                if let Some(callee) = child.child_by_field_name("function") {
+                    let name = state.node_text(callee);
+                    state.push_reference(fn_id, name, EdgeKind::Calls, child);
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+                Self::extract_calls(state, child, fn_id);
+            } else if !matches!(
+                child.kind(),
+                "function_definition" | "macro_definition" | "struct_definition"
+            ) {
+                Self::extract_calls(state, child, fn_id);
             }
         }
     }
@@ -328,8 +271,8 @@ impl crate::LanguageExtractor for JuliaExtractor {
         tree: &Tree,
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
-        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(Self::extract_tree(
-            file_path, source, tree, scope,
-        ))
+        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
+            crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node),
+        )
     }
 }

@@ -1,22 +1,11 @@
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::common::{ExtractionState, local_node_id};
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
-};
+use crate::common::ExtractionState;
+use crate::types::{EdgeKind, Node, NodeKind, Visibility};
 
 pub struct ElixirExtractor;
 
 impl ElixirExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node)
-    }
-
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
@@ -55,52 +44,10 @@ impl ElixirExtractor {
     fn visit_defmodule(state: &mut ExtractionState, node: TsNode<'_>) {
         // defmodule MyModule do ... end
         let name = Self::call_arg_name(state, node).unwrap_or_else(|| "?".to_string());
-        let start_line = node.start_position().row as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Module,
-            &name,
-            node,
-        );
 
-        let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Module,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line: node.end_position().row as u32,
-            start_column: node.start_position().column as u32,
-            end_column: node.end_position().column as u32,
-            signature: None,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
-        };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let graph_node = state.declaration(NodeKind::Module, name.clone(), node);
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name, id));
         if let Some(body) = Self::find_do_block(node) {
@@ -112,16 +59,7 @@ impl ElixirExtractor {
     fn visit_def(state: &mut ExtractionState, node: TsNode<'_>, is_private: bool) {
         // def name(args) do ... end
         let name = Self::call_arg_name(state, node).unwrap_or_else(|| "?".to_string());
-        let start_line = node.start_position().row as u32;
         let sig = Self::first_line(state, node);
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Function,
-            &name,
-            node,
-        );
         let visibility = if is_private {
             Visibility::Private
         } else {
@@ -131,41 +69,13 @@ impl ElixirExtractor {
         let docstring = Self::extract_doc(state, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Function,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line: node.end_position().row as u32,
-            start_column: node.start_position().column as u32,
-            end_column: node.end_position().column as u32,
             signature: sig,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Function, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if let Some(body) = Self::find_do_block(node) {
             Self::extract_calls(state, body, &id);
@@ -174,53 +84,13 @@ impl ElixirExtractor {
 
     fn visit_defmacro(state: &mut ExtractionState, node: TsNode<'_>) {
         let name = Self::call_arg_name(state, node).unwrap_or_else(|| "?".to_string());
-        let start_line = node.start_position().row as u32;
         let sig = Self::first_line(state, node);
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Function,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Function,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line: node.end_position().row as u32,
-            start_column: node.start_position().column as u32,
-            end_column: node.end_position().column as u32,
             signature: sig,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Function, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     fn visit_defstruct(state: &mut ExtractionState, node: TsNode<'_>) {
@@ -230,96 +100,26 @@ impl ElixirExtractor {
             .node_stack
             .last()
             .map_or_else(|| "?".to_string(), |(n, _)| n.clone());
-        let start_line = node.start_position().row as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Class,
-            &name,
-            node,
-        );
         let sig = Self::first_line(state, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Class,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line: node.end_position().row as u32,
-            start_column: node.start_position().column as u32,
-            end_column: node.end_position().column as u32,
             signature: sig,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Class, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     fn visit_use(state: &mut ExtractionState, node: TsNode<'_>) {
         let text = state.node_text(node);
-        let start_line = node.start_position().row as u32;
         let name = Self::call_arg_name(state, node).unwrap_or_else(|| "?".to_string());
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Use, &name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Use,
-            name,
             qualified_name: format!("{}::use", state.file_path),
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line: node.end_position().row as u32,
-            start_column: node.start_position().column as u32,
-            end_column: node.end_position().column as u32,
             signature: Some(text.trim().to_string()),
-            docstring: None,
             visibility: Visibility::Private,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Use, name, node)
         };
-        state.nodes.push(graph_node);
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Returns the identifier of the function being called (the `call` head).
@@ -329,16 +129,9 @@ impl ElixirExtractor {
             return Some(state.node_text(target).to_string());
         }
         // Fall back: first identifier child.
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "identifier" {
-                    return Some(state.node_text(child).to_string());
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "identifier" {
+                return Some(state.node_text(child).to_string());
             }
         }
         None
@@ -347,43 +140,36 @@ impl ElixirExtractor {
     /// Returns the name from the first argument of a call (e.g. module name in defmodule).
     fn call_arg_name(state: &ExtractionState, node: TsNode<'_>) -> Option<String> {
         // Look for the `arguments` child, then find the first alias/identifier/call.
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "arguments"
-                    && let Some(arg) = child.named_child(0)
-                {
-                    return Some(state.node_text(arg).to_string());
-                }
-                // For `def name(args)` the function name might be directly a `call`
-                // child (a call of name/args).
-                if child.kind() == "call"
-                    && let Some(inner_head) = Self::call_head(state, child)
-                {
-                    return Some(inner_head);
-                }
-                if child.kind() == "alias" || child.kind() == "identifier" {
-                    let text = state.node_text(child);
-                    // Skip the defmodule/def keyword itself.
-                    if !matches!(
-                        text,
-                        "defmodule"
-                            | "def"
-                            | "defp"
-                            | "defmacro"
-                            | "defmacrop"
-                            | "defstruct"
-                            | "import"
-                            | "require"
-                            | "use"
-                            | "alias"
-                    ) {
-                        return Some(text.to_string());
-                    }
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "arguments"
+                && let Some(arg) = child.named_child(0)
+            {
+                return Some(state.node_text(arg).to_string());
+            }
+            // For `def name(args)` the function name might be directly a `call`
+            // child (a call of name/args).
+            if child.kind() == "call"
+                && let Some(inner_head) = Self::call_head(state, child)
+            {
+                return Some(inner_head);
+            }
+            if child.kind() == "alias" || child.kind() == "identifier" {
+                let text = state.node_text(child);
+                // Skip the defmodule/def keyword itself.
+                if !matches!(
+                    text,
+                    "defmodule"
+                        | "def"
+                        | "defp"
+                        | "defmacro"
+                        | "defmacrop"
+                        | "defstruct"
+                        | "import"
+                        | "require"
+                        | "use"
+                        | "alias"
+                ) {
+                    return Some(text.to_string());
                 }
             }
         }
@@ -392,19 +178,8 @@ impl ElixirExtractor {
 
     /// Finds a `do_block` child for recursing into body.
     fn find_do_block(node: TsNode<'_>) -> Option<TsNode<'_>> {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "do_block" || child.kind() == "body" {
-                    return Some(child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
-        }
-        None
+        node.children(&mut node.walk())
+            .find(|child| matches!(child.kind(), "do_block" | "body"))
     }
 
     fn extract_doc(state: &ExtractionState, node: TsNode<'_>) -> Option<String> {
@@ -421,36 +196,20 @@ impl ElixirExtractor {
     }
 
     fn extract_calls(state: &mut ExtractionState, node: TsNode<'_>, fn_id: &str) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "call" {
-                    let head = Self::call_head(state, child);
-                    if let Some(name) = head
-                        && !matches!(
-                            name.as_str(),
-                            "def" | "defp" | "defmacro" | "defmacrop" | "defmodule"
-                        )
-                    {
-                        state.unresolved_refs.push(UnresolvedRef {
-                            from_node_id: fn_id.to_string(),
-                            reference_name: name,
-                            reference_kind: EdgeKind::Calls,
-                            line: child.start_position().row as u32,
-                            column: child.start_position().column as u32,
-                            file_path: state.file_path.clone(),
-                            unmodeled_import: None,
-                            argument_count: None,
-                        });
-                    }
-                    Self::extract_calls(state, child, fn_id);
-                } else {
-                    Self::extract_calls(state, child, fn_id);
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "call" {
+                let head = Self::call_head(state, child);
+                if let Some(name) = head
+                    && !matches!(
+                        name.as_str(),
+                        "def" | "defp" | "defmacro" | "defmacrop" | "defmodule"
+                    )
+                {
+                    state.push_reference(fn_id, name, EdgeKind::Calls, child);
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+                Self::extract_calls(state, child, fn_id);
+            } else {
+                Self::extract_calls(state, child, fn_id);
             }
         }
     }
@@ -478,8 +237,8 @@ impl crate::LanguageExtractor for ElixirExtractor {
         tree: &Tree,
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
-        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(Self::extract_tree(
-            file_path, source, tree, scope,
-        ))
+        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
+            crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node),
+        )
     }
 }

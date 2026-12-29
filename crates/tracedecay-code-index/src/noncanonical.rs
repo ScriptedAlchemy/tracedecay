@@ -275,14 +275,6 @@ pub fn noncanonical_from_domain(error: DomainError) -> NonCanonicalCauseV1 {
     NonCanonicalCauseV1::from_domain(error)
 }
 
-/// Map an opaque displayable failure under a stable reason code.
-pub fn noncanonical_detail(
-    reason_code: NonCanonicalReasonCodeV1,
-    error: impl fmt::Display,
-) -> NonCanonicalCauseV1 {
-    NonCanonicalCauseV1::new(reason_code).with(NonCanonicalDetailKeyV1::Detail, error.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
