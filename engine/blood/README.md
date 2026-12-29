@@ -129,6 +129,25 @@ checks that retry preserves previous ordinals. This exercises allocation
 refusal at the index boundary, without proving raw memory safety or all
 allocation failure sequences.
 
+The [checkout cache](checkouts.blood) owns the sixteen most recently
+selected roots. Each root stores its full name and a resizable table of
+file rows. The host supplies randomized path keys, platform stamps and
+hosted versions. Blood copies version bytes, distinguishes a missing
+version from an empty version, and checks the stamp only for settled disk
+rows. A read joins its lanes before changing the table. Only the completed
+prefix enters a view. An omitted file expires on its 32nd missed refresh.
+A new root is allocated before evicting the oldest one. A failed file
+allocation leaves its prior row intact. Publication is per row, so a later
+failure can leave earlier complete rows cached.
+
+Each live row may hold a strong reference to a shared word block. Blood
+acquires and releases this reference through the Arc provider. Views
+retain independent references. The 33-state age model checks reset and
+expiration. It assumes serialized refreshes and distinct file keys. It
+does not prove pointer safety, reference counts or absence of hash
+collisions. Native tests exercise chain growth and replacement. Node tests
+exercise version changes, root eviction and views retained across clear.
+
 The [file roster](roster.blood) allocates contiguous slots for the sorted
 provider records and their extraction flags. Blood checks capacity and the
 combined byte budget for new and retained files before each insertion.

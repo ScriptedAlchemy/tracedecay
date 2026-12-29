@@ -1,0 +1,355 @@
+namespace engine
+
+// Root names and hosted versions follow their fixed headers in the same
+// allocation. Only the pin for a shared word block crosses back into Rust.
+@repr(C) @derive(Copy)
+priv struct WordRoot {
+    next: u64
+    length: u64
+    buckets: u64
+    slots: u64
+    count: u64
+    bytes: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CachedFile {
+    next: u64
+    key: u64
+    size: u64
+    stamp: u64
+    pin: u64
+    length: u64
+    flags: u64
+    age: u64
+}
+
+extern service WordPins {
+    @indirect priv fn retain(callback: u64, borrowed: u64) -> u64;
+    @indirect priv fn release(callback: u64, pin: u64);
+}
+
+priv fn same_tail(address: u64, bytes: [u8]) -> bool needs { std.Unsafe } {
+    let stored = std.ffi.Ptr.from_raw<u8>(address)
+    for i in 0..bytes.len() {
+        if stored.read_at(i) != bytes[i] { return false }
+    }
+    true
+}
+
+priv fn copy_tail(address: u64, bytes: [u8]) needs { std.Unsafe } {
+    let stored = std.ffi.MutPtr.from_raw<u8>(address)
+    for i in 0..bytes.len() { stored.write_at(i, bytes[i]) }
+}
+
+priv fn discard_file(address: u64, pin: u64, release: u64)
+needs { IndexMemory, WordPins } {
+    if pin != 0 { WordPins.release(release, pin) }
+    IndexMemory.release(address)
+}
+
+priv fn discard_root(address: u64, release: u64) -> u64
+needs { IndexMemory, WordPins, std.Unsafe } {
+    let root = std.ffi.Ptr.from_raw<WordRoot>(address).read()
+    if root.slots != 0 {
+        let buckets = std.ffi.Ptr.from_raw<u64>(root.buckets)
+        for i in 0..root.slots {
+            let at = buckets.read_at(i)
+            while at != 0 {
+                let row = std.ffi.Ptr.from_raw<CachedFile>(at).read()
+                discard_file(at, row.pin, release)
+                at = row.next
+            }
+        }
+        IndexMemory.release(root.buckets)
+    }
+    IndexMemory.release(address)
+    root.next
+}
+
+// Most recently refreshed root first. Allocate before eviction so refusal
+// cannot invalidate the old head. Both headers start with their next link.
+priv fn select_root(head: u64, name: [u8], release: u64) -> u64
+needs { IndexMemory, WordPins, std.Unsafe } {
+    let previous = 0u64
+    let at = head
+    let count = 0u64
+    let tail_parent = 0u64
+    while at != 0 {
+        let root = std.ffi.Ptr.from_raw<WordRoot>(at).read()
+        if root.length == name.len() && same_tail(at + std.mem.size_of<WordRoot>(), name) {
+            if previous != 0 {
+                std.ffi.MutPtr.from_raw<u64>(previous).write(root.next)
+                std.ffi.MutPtr.from_raw<u64>(at).write(head)
+            }
+            return at
+        }
+        tail_parent = previous
+        previous = at
+        at = root.next
+        count += 1
+    }
+    let bytes = std.mem.size_of<WordRoot>() + name.len()
+    let address = IndexMemory.zeroed(1, bytes)
+    if address == 0 { return 0 }
+    std.ffi.MutPtr.from_raw<WordRoot>(address).write(WordRoot {
+        next: head, length: name.len(), buckets: 0, slots: 0, count: 0, bytes: bytes
+    })
+    copy_tail(address + std.mem.size_of<WordRoot>(), name)
+    if count == 16 {
+        std.ffi.MutPtr.from_raw<u64>(tail_parent).write(0)
+        discard_root(previous, release)
+    }
+    address
+}
+
+@export("td_checkout_select")
+pub fn checkout_select(head: u64, name: [u8], release: u64) -> u64 {
+    provide { std.Unsafe } {
+        provide { IndexMemory, WordPins } { select_root(head, name, release) }
+    }
+}
+
+@export("td_checkout_drop")
+pub fn checkout_drop(head: u64, release: u64) {
+    provide { std.Unsafe } {
+        provide { IndexMemory, WordPins } {
+            let at = head
+            while at != 0 { at = discard_root(at, release) }
+        }
+    }
+}
+
+// Return the link containing this key or the vacant link at chain end.
+// The path key is already randomized per index by the platform provider.
+priv fn file_link(root: WordRoot, key: u64) -> u64
+needs { std.Unsafe }
+requires root.slots != 0
+{
+    let link = root.buckets + 8 * (key % root.slots)
+    loop {
+        let at = std.ffi.Ptr.from_raw<u64>(link).read()
+        if at == 0 || std.ffi.Ptr.from_raw<CachedFile>(at).read().key == key { return link }
+        link = at
+    }
+}
+
+priv fn cached_file(head: u64, key: u64) -> u64 needs { std.Unsafe } {
+    let root = std.ffi.Ptr.from_raw<WordRoot>(head).read()
+    if root.slots == 0 { return 0 }
+    std.ffi.Ptr.from_raw<u64>(file_link(root, key)).read()
+}
+
+// Read only while the source workers are active. A missing hosted version
+// never proves freshness, even when both files contain the same bytes.
+@export("td_checkout_known")
+pub fn checkout_known(head: u64, key: u64, hosted: bool, version: [u8], size: u64, stamp: u64) -> bool {
+    provide { std.Unsafe } {
+        let at = cached_file(head, key)
+        if at == 0 { return false }
+        let row = std.ffi.Ptr.from_raw<CachedFile>(at).read()
+        if hosted {
+            return row.flags & 8 != 0 && row.length == version.len() &&
+                same_tail(at + std.mem.size_of<CachedFile>(), version)
+        }
+        row.flags & 4 != 0 && row.size == size && row.stamp == stamp
+    }
+}
+
+priv fn grow_files(mut root: WordRoot) -> bool
+needs { IndexMemory, std.Unsafe } {
+    if root.count < root.slots { return true }
+    let slots = std.num.max(8u64, root.slots * 2)
+    if slots > std.i64.MAX.to_u64() / 8 { return false }
+    let address = IndexMemory.zeroed(slots, 8)
+    if address == 0 { return false }
+    let target = std.ffi.MutPtr.from_raw<u64>(address)
+    if root.slots != 0 {
+        let old = std.ffi.Ptr.from_raw<u64>(root.buckets)
+        for i in 0..root.slots {
+            let at = old.read_at(i)
+            while at != 0 {
+                let row = std.ffi.Ptr.from_raw<CachedFile>(at).read()
+                let bucket = row.key % slots
+                std.ffi.MutPtr.from_raw<u64>(at).write(target.read_at(bucket))
+                target.write_at(bucket, at)
+                at = row.next
+            }
+        }
+        IndexMemory.release(root.buckets)
+    }
+    root.bytes += (slots - root.slots) * 8
+    root.slots = slots
+    root.buckets = address
+    true
+}
+
+priv fn put_file(head: u64, key: u64, size: u64, stamp: u64, flags: u64, version: [u8], pin: u64, retain: u64, release: u64) -> bool
+needs { IndexMemory, WordPins, std.Unsafe } {
+    let owner = std.ffi.MutPtr.from_raw<WordRoot>(head)
+    let root = owner.read()
+    let bytes = std.mem.size_of<CachedFile>() + version.len()
+    let address = IndexMemory.zeroed(1, bytes)
+    if address == 0 { return false }
+    if !grow_files(mut root) {
+        IndexMemory.release(address)
+        return false
+    }
+    let link = std.ffi.MutPtr.from_raw<u64>(file_link(root, key))
+    let old = link.read()
+    let next = 0u64
+    let previous = 0u64
+    if old != 0 {
+        let row = std.ffi.Ptr.from_raw<CachedFile>(old).read()
+        next = row.next
+        previous = row.pin
+        root.bytes -= std.mem.size_of<CachedFile>() + row.length
+    } else { root.count += 1 }
+    let held = if pin == 0 { 0u64 } else { WordPins.retain(retain, pin) }
+    std.ffi.MutPtr.from_raw<CachedFile>(address).write(CachedFile {
+        next: next, key: key, size: size, stamp: stamp, pin: held,
+        length: version.len(), flags: flags, age: 0
+    })
+    copy_tail(address + std.mem.size_of<CachedFile>(), version)
+    link.write(address)
+    root.bytes += bytes
+    owner.write(root)
+    if old != 0 { discard_file(old, previous, release) }
+    true
+}
+
+@export("td_checkout_put")
+pub fn checkout_put(head: u64, key: u64, size: u64, stamp: u64, flags: u64, version: [u8], pin: u64, retain: u64, release: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { IndexMemory, WordPins } { put_file(head, key, size, stamp, flags, version, pin, retain, release) }
+    }
+}
+
+// Only the completed prefix of this refresh may reset the age of a row.
+@export("td_checkout_view")
+pub fn checkout_view(head: u64, keys: [u64], checked: u64, mut output: [u64]) -> bool {
+    if checked > keys.len() || output.len() != keys.len() * 3 { return false }
+    provide { std.Unsafe } {
+        for i in 0..checked {
+            let at = cached_file(head, keys[i])
+            if at == 0 { continue }
+            let file = std.ffi.MutPtr.from_raw<CachedFile>(at)
+            let row = file.read()
+            row.age = 0
+            file.write(row)
+            output[i * 3] = 1 + (row.flags & 3)
+            output[i * 3 + 1] = row.size
+            output[i * 3 + 2] = row.pin
+        }
+    }
+    true
+}
+
+// Zero marks a file used in this refresh. One marks the start of the next
+// refresh. On the 32nd consecutive omission the row expires.
+priv fn next_file_age(age: u64) -> Option<u64>
+requires age <= 32
+{
+    if age == 32 { return .None }
+    .Some(age + 1)
+}
+
+priv fn prune_files(head: u64, release: u64)
+needs { IndexMemory, WordPins, std.Unsafe } {
+    let owner = std.ffi.MutPtr.from_raw<WordRoot>(head)
+    let root = owner.read()
+    for i in 0..root.slots {
+        let link = root.buckets + i * 8
+        loop {
+            let at = std.ffi.Ptr.from_raw<u64>(link).read()
+            if at == 0 { break }
+            let file = std.ffi.MutPtr.from_raw<CachedFile>(at)
+            let row = file.read()
+            match next_file_age(row.age) {
+                .Some(age) => {
+                    row.age = age
+                    file.write(row)
+                    link = at
+                },
+                .None => {
+                    std.ffi.MutPtr.from_raw<u64>(link).write(row.next)
+                    root.bytes -= std.mem.size_of<CachedFile>() + row.length
+                    root.count -= 1
+                    discard_file(at, row.pin, release)
+                },
+            }
+        }
+    }
+    owner.write(root)
+}
+
+@export("td_checkout_finish")
+pub fn checkout_finish(head: u64, release: u64) -> u64 {
+    provide { std.Unsafe } {
+        provide { IndexMemory, WordPins } { prune_files(head, release) }
+        let bytes = 0u64
+        let at = head
+        while at != 0 {
+            let root = std.ffi.Ptr.from_raw<WordRoot>(at).read()
+            bytes += root.bytes
+            at = root.next
+        }
+        bytes
+    }
+}
+
+test "checkout chain replacement, growth and expiry preserve unrelated versions" {
+    let root = checkout_select(0, [97u8], 0)
+    assert root != 0
+    for i in 0..40 {
+        assert checkout_put(root, i * 64, 2, i, 8, [i.to_u8()], 0, 0, 0)
+    }
+    assert checkout_put(root, 64, 2, 1, 4, [], 0, 0, 0)
+    assert checkout_known(root, 64, false, [], 2, 1)
+    assert !checkout_known(root, 64, false, [], 2, 0)
+    assert !checkout_known(root, 64, true, [1u8], 0, 0)
+    assert checkout_known(root, 128, true, [2u8], 0, 0)
+    let before = checkout_finish(root, 0)
+    for i in 0..32 {
+        let output = [0u64; 6]
+        assert checkout_view(root, [64u64, 128], 1, mut output)
+        assert output[0] == 1 && output[1] == 2 && output[3] == 0
+        let bytes = checkout_finish(root, 0)
+        assert (bytes == before) == (i < 31)
+    }
+    assert checkout_known(root, 64, false, [], 2, 1)
+    assert !checkout_known(root, 128, true, [2u8], 0, 0)
+    checkout_drop(root, 0)
+}
+
+@derive(Copy)
+priv struct CheckoutAges {}
+
+// State zero is absent. Live states encode one plus consecutive omissions.
+// A successful read resets the age even when the contents did not change.
+impl verify.Model<u64, u64> for CheckoutAges {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, _state: u64, mut out: Vec<u64>) {
+        out.push(0)
+        out.push(1)
+    }
+    fn step(_m: Self, state: u64, checked: u64) -> Option<u64> {
+        if state == 0 && checked == 0 { return .Some(0) }
+        match next_file_age(if checked == 1 { 0 } else { state }) {
+            .Some(age) => .Some(age),
+            .None => .Some(0),
+        }
+    }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if state > 32 || next_file_age(0) != .Some(1) ||
+           (state < 32 && next_file_age(state) != .Some(state + 1)) ||
+           (state == 32 && next_file_age(state) is .Some(_)) {
+            broken.push(verify.FailureId.invariant("checkout", .Custom("wrong refresh retention interval")))
+        }
+    }
+}
+
+test "a cached file expires after exactly 32 omissions" {
+    let space = verify.spec<CheckoutAges, u64, u64>(CheckoutAges {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 33
+}

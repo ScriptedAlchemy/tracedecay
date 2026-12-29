@@ -87,6 +87,27 @@ unsafe extern "C" {
 }
 
 impl FileWords {
+    pub(super) unsafe extern "C" fn retain_pin(borrowed: usize) -> usize {
+        // SAFETY: publication borrows a live FileWords until this call returns.
+        let words = unsafe { &*(borrowed as *const Self) };
+        Arc::into_raw(Arc::clone(&words.0)) as usize
+    }
+
+    pub(super) unsafe extern "C" fn release_pin(pin: usize) {
+        // SAFETY: Blood returns one live strong reference from retain_pin.
+        drop(unsafe { Arc::from_raw(pin as *const Block) });
+    }
+
+    pub(super) unsafe fn from_pin(pin: usize) -> Self {
+        let ptr = pin as *const Block;
+        // SAFETY: the checkout still owns the original pin throughout this
+        // borrow. The view takes an independent strong reference.
+        unsafe {
+            Arc::increment_strong_count(ptr);
+            Self(Arc::from_raw(ptr))
+        }
+    }
+
     pub(super) fn store(used: usize, words: &[u32]) -> Result<Option<Self>> {
         let mut address = 0;
         // SAFETY: Blood copies the entire slice before returning a non-null address.

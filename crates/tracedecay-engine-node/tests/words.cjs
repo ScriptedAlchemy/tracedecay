@@ -230,3 +230,26 @@ test('old views keep exact spellings after vocabulary growth across refreshes', 
   assert.equal(shared.files.length, buffers.length);
   assert.deepEqual([...wrongCase.files], []);
 });
+
+test('hosted checkout eviction preserves refreshed roots and previously returned views', async () => {
+  const index = new WordIndex();
+  const load = (root, version, name) => {
+    const bytes = Buffer.from('export const ' + name + ' = 1;');
+    return index.refresh(root, ['a.ts'], 1, undefined, undefined, undefined,
+      [{ path: 'a.ts', bytes, version, size: bytes.length, missing: false }]);
+  };
+  const original = await load('root0', '', 'OriginalName');
+  for (let i = 1; i < 16; i++) await load('root' + i, '', 'NeighborName');
+  assert.equal((await load('root0', '', 'OriginalName')).changed, 0);
+  await load('root16', '', 'NewestName');
+  assert.equal((await load('root0', '', 'OriginalName')).changed, 0);
+  assert.equal((await load('root1', '', 'NeighborName')).changed, 1);
+  const replaced = await load('root0', 'new', 'ChangedName');
+  assert.equal(replaced.changed, 1);
+  assert.deepEqual([...replaced.holders(['ChangedName'])[0].files], [0]);
+  assert.equal((await load('root0', undefined, 'UnknownVersion')).changed, 1);
+  assert.equal((await load('root0', undefined, 'UnknownVersion')).changed, 1);
+  index.clear();
+  assert.deepEqual([...original.holders(['OriginalName'])[0].files], [0]);
+  assert.deepEqual([...replaced.holders(['OriginalName'])[0].files], []);
+});

@@ -8,7 +8,7 @@
 //! declaration from a use, so its answers only choose files.
 
 use std::collections::{HashMap, HashSet};
-use std::hash::{BuildHasher, BuildHasherDefault, Hasher, RandomState};
+use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -23,15 +23,16 @@ use tracedecay_process_resources::resident_memory::release_process_allocator_mem
 
 use crate::blobs::{Blobs, CleanFiles, GitIndex};
 use crate::tokens::{USES, identifiers};
+mod checkouts;
 mod rows;
 mod vocabulary;
 use crate::{blood, cancelled, native_error};
+use checkouts::Checkouts;
 use rows::{FileWords, Mark};
 use vocabulary::Vocabulary;
 
 /// Larger files are not parsed either.
 pub(crate) const MAX_FILE_BYTES: u64 = 1024 * 1024;
-const MAX_CHECKOUTS: usize = 16;
 /// A file changed this recently may change again within one clock tick.
 const SETTLING: Duration = Duration::from_secs(2);
 const LONGEST_WORD: usize = 512;
@@ -48,22 +49,6 @@ static GENERATED: LazyLock<std::result::Result<RegexSet, regex::Error>> = LazyLo
         r"(?i)^\W*do not (?:edit|modify)(?:\W*$|\W+(?:auto[- ]?)?generated\b|,? (?:this file|manually|by hand|directly)\b)",
     ])
 });
-
-/// File paths are already hashed by the checkout owner.
-#[derive(Default)]
-struct KeyHasher(u64);
-
-impl Hasher for KeyHasher {
-    fn write(&mut self, _: &[u8]) {}
-
-    fn write_u64(&mut self, key: u64) {
-        self.0 = key;
-    }
-
-    fn finish(&self) -> u64 {
-        self.0
-    }
-}
 
 /// The number of every word that found no room.
 const NO_ROOM: u32 = u32::MAX >> 3;
@@ -115,9 +100,6 @@ struct FileRow {
     stamp: Stamp,
     settled: bool,
     version: Option<String>,
-    seen: u32,
-    /// Absent when the words are not known.
-    words: Option<FileWords>,
     kind: Kind,
 }
 
@@ -130,25 +112,13 @@ enum Kind {
     Link,
 }
 
-/// The rows of a checkout by a hash of each path. That two of a million paths
-/// share one has odds of one in thirty million.
-type FileRows = HashMap<u64, FileRow, BuildHasherDefault<KeyHasher>>;
-
-#[derive(Default)]
-struct Checkout {
-    files: FileRows,
-    turn: u32,
-    used: u64,
-}
-
 #[derive(Default)]
 struct Words {
     keys: RandomState,
     vocabulary: Arc<Mutex<Vocabulary>>,
+    checkouts: Checkouts,
     contents: HashSet<FileWords>,
     entries: usize,
-    checkouts: HashMap<String, Checkout>,
-    clock: u64,
 }
 
 /// What one thread read, numbered by its own list of words.
@@ -359,7 +329,7 @@ fn every_word<'a>(source: &'a str, mut found: impl FnMut(&'a str)) {
 struct Reader<'a> {
     root: &'a Path,
     paths: &'a [String],
-    known: &'a FileRows,
+    known: &'a Checkouts,
     keys: &'a RandomState,
     buffers: &'a HashMap<&'a str, &'a str>,
     clean: Option<&'a CleanFiles<'a>>,
@@ -490,8 +460,6 @@ impl Reader<'_> {
             stamp: Stamp::default(),
             settled: false,
             version: None,
-            seen: 0,
-            words: None,
             kind: Kind::Text,
         };
         if let Some(&text) = self.buffers.get(path) {
@@ -503,7 +471,7 @@ impl Reader<'_> {
                 return Ok(Some((row, None)));
             };
             if let Some(version) = &input.version
-                && self.known.get(&key).and_then(|row| row.version.as_ref()) == Some(version)
+                && self.known.known(key, Some(version), Stamp::default())?
             {
                 return Ok(None);
             }
@@ -529,11 +497,7 @@ impl Reader<'_> {
             (Stamp::default(), Some(SystemTime::UNIX_EPOCH)),
             |metadata| Stamp::of(metadata, self.keys),
         );
-        if self
-            .known
-            .get(&key)
-            .is_some_and(|row| row.settled && row.stamp == stamp)
-        {
+        if self.known.known(key, None, stamp)? {
             return Ok(None);
         }
         row.stamp = stamp;
@@ -581,11 +545,7 @@ impl Words {
         stop: &blood::JobCell,
         until: Option<Instant>,
     ) -> Result<WordView> {
-        self.clock += 1;
-        let clock = self.clock;
-        let mut checkout = self.checkouts.remove(root).unwrap_or_default();
-        checkout.used = clock;
-        checkout.turn = checkout.turn.wrapping_add(1);
+        self.checkouts.select(root)?;
         let buffers = buffers
             .iter()
             .map(|buffer| (buffer.path.as_str(), buffer.text.as_str()))
@@ -600,7 +560,7 @@ impl Words {
         let reader = Reader {
             root: Path::new(root),
             paths,
-            known: &checkout.files,
+            known: &self.checkouts,
             keys: &self.keys,
             buffers: &buffers,
             clean: clean.as_ref(),
@@ -609,71 +569,37 @@ impl Words {
             until,
             now: SystemTime::now(),
         };
-        let (checked, batches) = match reader.batches() {
-            Ok(batches) => batches,
-            Err(error) => {
-                self.checkouts.insert(root.to_owned(), checkout);
-                return Err(error);
-            }
-        };
+        let (checked, batches) = reader.batches()?;
         let changed = batches.iter().map(|batch| batch.files.len()).sum::<usize>();
         let from_git = batches.iter().map(|batch| batch.from_git).sum::<usize>();
-        let numbered = match self.number(batches) {
-            Ok(files) => files,
-            Err(error) => {
-                self.checkouts.insert(root.to_owned(), checkout);
-                return Err(error);
-            }
-        };
-        for (key, mut row, words) in numbered {
-            row.words = match words.map(|words| self.share(&words)).transpose() {
-                Ok(row) => row.flatten(),
-                Err(error) => {
-                    self.checkouts.insert(root.to_owned(), checkout);
-                    return Err(error);
-                }
-            };
-            checkout.files.insert(key, row);
+        for (key, row, words) in self.number(batches)? {
+            let shared = words.map(|words| self.share(&words)).transpose()?.flatten();
+            self.checkouts.put(key, row, shared)?;
         }
+        let keys = paths
+            .iter()
+            .map(|path| self.keys.hash_one(path))
+            .collect::<Vec<_>>();
+        let (rows, bytes) = self.checkouts.view(&keys, checked)?;
         let (mut left_out, mut data, mut links) = (Vec::new(), Vec::new(), Vec::new());
         let mut pending = 0;
-        let (sizes, files) = paths
-            .iter()
-            .zip(0_u32..)
-            .map(|(path, at)| {
-                // The words of a file that was not checked again can be out of date.
-                let row = checkout.files.get_mut(&self.keys.hash_one(path));
-                let Some(row) = row.filter(|_| (at as usize) < checked) else {
-                    pending += 1;
-                    return (0, None);
-                };
-                row.seen = checkout.turn;
-                if row.words.is_none() {
-                    left_out.push(at);
-                }
-                match row.kind {
-                    Kind::Text => {}
-                    Kind::Data => data.push(at),
-                    Kind::Link => links.push(at),
-                }
-                let size = u32::try_from(row.stamp.size).unwrap_or(u32::MAX);
-                (size, row.words.clone())
-            })
-            .unzip();
-        // Two questions can list different kinds of files, so keep a row a while.
-        let turn = checkout.turn;
-        checkout
-            .files
-            .retain(|_, row| turn.wrapping_sub(row.seen) < 32);
-        self.checkouts.insert(root.to_owned(), checkout);
-        if self.checkouts.len() > MAX_CHECKOUTS
-            && let Some(oldest) = self
-                .checkouts
-                .iter()
-                .min_by_key(|(_, checkout)| checkout.used)
-                .map(|(root, _)| root.clone())
-        {
-            self.checkouts.remove(&oldest);
+        let mut sizes = Vec::with_capacity(paths.len());
+        let mut files = Vec::with_capacity(paths.len());
+        for (at, [kind, size, pin]) in (0_u32..).zip(rows) {
+            match kind {
+                0 => pending += 1,
+                1 => {}
+                2 => data.push(at),
+                3 => links.push(at),
+                _ => return Err(native_error("invalid checkout row kind")),
+            }
+            if kind != 0 && pin == 0 {
+                left_out.push(at);
+            }
+            sizes.push(u32::try_from(size).unwrap_or(u32::MAX));
+            // SAFETY: no checkout can be replaced while this refresh holds
+            // the index mutex. Each nonzero pin belongs to a retained row.
+            files.push((pin != 0).then(|| unsafe { FileWords::from_pin(pin as usize) }));
         }
         Ok(WordView {
             vocabulary: Arc::clone(&self.vocabulary),
@@ -685,7 +611,7 @@ impl Words {
             data,
             links,
             pending,
-            bytes: self.bytes() as f64,
+            bytes: self.bytes(bytes) as f64,
         })
     }
 
@@ -771,12 +697,7 @@ impl Words {
     }
 
     /// About how much memory the index holds.
-    fn bytes(&self) -> usize {
-        let rows = self
-            .checkouts
-            .values()
-            .map(|checkout| table_bytes::<(u64, FileRow)>(checkout.files.capacity()))
-            .sum::<usize>();
+    fn bytes(&self, rows: usize) -> usize {
         // Arc counters and descriptor plus one allocator word for each block.
         self.entries * size_of::<u32>()
             + self.contents.len() * 48
