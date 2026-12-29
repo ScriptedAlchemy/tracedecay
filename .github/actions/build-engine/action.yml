@@ -1,8 +1,8 @@
 name: Build or reuse the native engine
 description: >
   Compiles the engine addon, or restores the exact file an earlier run compiled
-  from the same inputs. key.mjs covers every file that can change its bytes. A
-  run can restore only what its own branch or master saved.
+  from the same inputs and with the requested test already passed. A run can
+  restore only what its own branch or master saved.
 
 inputs:
   profile:
@@ -12,7 +12,7 @@ inputs:
     description: Bazel job limit.
     default: auto
   test:
-    description: Bazel test that must pass before a newly compiled engine is saved.
+    description: Bazel test required to qualify this cache entry.
     default: ""
   setup-bazel-key:
     description: Disk-cache name for setup-bazel. Leave empty if the caller has already set up Bazel.
@@ -45,7 +45,10 @@ runs:
       shell: bash
       env:
         PROFILE: ${{ inputs.profile }}
-      run: echo "key=$(node .github/actions/build-engine/key.mjs "$RUNNER_OS-$RUNNER_ARCH" "$PROFILE")" >> "$GITHUB_OUTPUT"
+        TEST: ${{ inputs.test }}
+      run: |
+        key=$(node .github/actions/build-engine/key.mjs "$RUNNER_OS-$RUNNER_ARCH" "$PROFILE" "$TEST")
+        printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
 
     - name: Restore the same engine
       id: cache
