@@ -31,6 +31,9 @@ def pull(number, sha, user=bridge.OWNER_ID, repository=TRACEDECAY, base="master"
             "head": {"sha": sha, "repo": repository and {"full_name": repository}}}
 
 
+AT_ONCE = bridge.AT_ONCE
+
+
 class Services:
     """GitHub and xyOps with just enough state to run whole turns."""
 
@@ -127,7 +130,8 @@ class BridgeTests(unittest.TestCase):
         ssh = patch.object(bridge.subprocess, "run", lambda command, **_: self.touched.append(command[-1]))
         ssh.start()
         self.addCleanup(ssh.stop)
-        for name, replacement in (("github", self.services.github), ("xyops", self.services.xyops),
+        # Only the tests of these limits use them.
+        for name, replacement in (("github", self.services.github), ("xyops", self.services.xyops), ("AT_ONCE", ()),
                                   ("print", lambda *_, **__: None)):
             override = patch.object(bridge, name, replacement, create=True)
             override.start()
@@ -736,23 +740,46 @@ class BridgeTests(unittest.TestCase):
         self.turn()
         self.assertIn(("a", "success"), self.services.statuses)
 
-    def test_only_three_heavy_jobs_run_at_once_and_a_release_goes_first(self):
+    def test_only_two_heavy_jobs_run_at_once_and_a_release_goes_first(self):
         release = pull(9, "release")
         release["head"]["ref"] = "release-please--branches--master"
         self.services.pulls = [pull(1, "a"), pull(2, "b"), pull(3, "c"), release]
         heavy = lambda: [job["params"]["ref"] for job in self.services.jobs.values()
                          if job["event"] == "t3linux" and not job["final"]]
-        with patch.dict(bridge.REPOSITORIES, {TRACEDECAY: {
+        with patch.object(bridge, "AT_ONCE", AT_ONCE), patch.dict(bridge.REPOSITORIES, {TRACEDECAY: {
                 "branch": "master", "events": {"t3linux": {"status": LINUX_STATUS, "required": False}}}}):
             self.turn()
             first = heavy()
             self.turn()
             self.assertEqual(heavy(), first)
-            self.assertEqual((len(first), first[0]), (3, "release"))
+            self.assertEqual((len(first), first[0]), (2, "release"))
             next(job for job in self.services.jobs.values() if not job["final"]).update(final=True, code=0)
             self.turn()
-            self.assertEqual(len(heavy()), 3)
-            self.assertEqual(len(self.services.jobs), 4)
+            self.assertEqual(len(heavy()), 2)
+            self.assertEqual(len(self.services.jobs), 3)
+
+    def test_t3_code_gets_a_place_beside_tracedecays_heavy_jobs(self):
+        self.services.pulls = [pull(number, f"td{number}") for number in range(1, 5)]
+        self.services.t3_pulls = [pull(number, f"t3{number}", repository=T3CODE, base="main") for number in range(1, 5)]
+        events = lambda name: {"events": {name: {"status": name, "required": False, "pull_requests_only": True}}}
+        with patch.object(bridge, "AT_ONCE", AT_ONCE), patch.object(bridge, "REPOSITORIES", {
+                TRACEDECAY: {"branch": "master", **events("t3linux")}, T3CODE: {"branch": "main", **events("t3forklinux")}}):
+            self.turn()
+            self.turn()
+            self.assertEqual([job["event"] for job in self.services.jobs.values()], ["t3linux", "t3linux", "t3forklinux"])
+            self.services.pulls[0] = pull(1, "newer")
+            self.turn()
+        self.assertEqual(self.running(), ["td2", "t31", "newer"], "a replaced job does not hold its place")
+
+    def test_a_job_that_reached_its_time_limit_failed_and_does_not_start_again(self):
+        self.services.pulls = [pull(1, "a")]
+        self.turn()
+        self.services.jobs["j2"].update(final=True, code="abort", description=(
+            "Job elapsed time has exceeded maximum limit of 1 hour, 15 minutes."))
+        self.turn()
+        self.turn()
+        self.assertIn(("a", "failure"), self.services.statuses)
+        self.assertEqual(self.running(), ["m1"])
 
     def test_a_release_goes_first_on_the_mac_and_the_others_start_again(self):
         events = {"tdmac": {"status": MAC_STATUS, "required": False, "cancel_superseded": False}}

@@ -391,8 +391,9 @@ def xyops(call: str, body: dict | None = None) -> dict:
 
 
 # Full T3 suites on ubuntu-main. On 2026-12-28 they passed with three at once, and with
-# more than four they ran into their time limits.
-AT_ONCE = (({"t3linux", "t3forklinux"}, 3), ({"tdmac"}, 1))
+# more than four they ran into their time limits. TraceDecay's turn comes first, so it
+# leaves one place for T3 Code.
+AT_ONCE = (({"t3linux", "t3forklinux"}, 3), ({"t3linux"}, 2), ({"tdmac"}, 1))
 # A release always goes first on the MacBook. These workflows build or test one there.
 MAC_EVENTS = {"tdmac", "t3ios", "t3mobile"}
 RELEASES = {
@@ -645,6 +646,9 @@ def settle(repository: str, status: str, job: dict) -> None:
             report(repository, status, job, "pending", "Draft checks passed. Ready checks still required.")
         else:
             report(repository, status, job, "success", f"Passed in {minutes}")
+    elif result.get("code") == "abort" and "elapsed time has exceeded" in (result.get("description") or ""):
+        # A test that hangs would hang again, so this is a result. Other stopped jobs start again.
+        report(repository, status, job, "failure", f"Reached its time limit after {minutes}. Open the log on the tailnet.")
     elif result.get("code") == "abort":
         report(repository, status, job, "error", f"Stopped: {result.get('description') or 'aborted'}")
         job["stopped"] = True
@@ -742,7 +746,8 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
     for events, most in AT_ONCE:
         if event in events and launches:
             # The rest wait for a later turn. A job that waits in xyOps would use up its time limit.
-            running = sum(row["event"] in events for row in xyops("get_active_jobs/v1?limit=100")["rows"])
+            running = sum(row["event"] in events and row["id"] not in stop
+                          for row in xyops("get_active_jobs/v1?limit=100")["rows"])
             launches.sort(key=lambda item: not item[1].head_ref.startswith("release-please--"))
             launches = launches[:max(0, most - running)]
 
