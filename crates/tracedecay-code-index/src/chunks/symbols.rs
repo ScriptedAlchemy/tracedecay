@@ -20,28 +20,6 @@ fn contract(message: impl Into<String>) -> ChunkingFailureV1 {
     ChunkingFailureV1::Contract(message.into())
 }
 
-// String ranks preserve UTF-8 lexical order and equality without copying strings
-// across the ABI. Reuse the same ordinal buffer for both columns.
-fn rank_column<T>(
-    nodes: &[T],
-    key: impl Fn(&T) -> &str,
-    order: &mut [usize],
-    rows: &mut [[u64; 4]],
-    column: usize,
-) {
-    order.sort_unstable_by_key(|&index| key(&nodes[index]));
-    let mut previous = None;
-    let mut rank = 0;
-    for &index in order.iter() {
-        let value = key(&nodes[index]);
-        if previous != Some(value) {
-            rank += 1;
-            previous = Some(value);
-        }
-        rows[index][column] = rank;
-    }
-}
-
 pub(super) fn plan<T>(
     nodes: &[T],
     span: impl Fn(&T) -> SourceSpan,
@@ -53,12 +31,25 @@ pub(super) fn plan<T>(
         .iter()
         .map(|node| {
             let span = span(node);
-            [span.start_byte, span.end_byte, 0, 0]
+            [span.start_byte, span.end_byte, 0]
         })
         .collect::<Vec<_>>();
     let mut order = (0..count).collect::<Vec<_>>();
-    rank_column(nodes, name, &mut order, &mut rows, 2);
-    rank_column(nodes, kind, &mut order, &mut rows, 3);
+    // Rank the borrowed (name, kind) pair once so Blood compares one dense
+    // lexicographic rank instead of two string-derived columns.
+    order.sort_unstable_by(|&left, &right| {
+        (name(&nodes[left]), kind(&nodes[left])).cmp(&(name(&nodes[right]), kind(&nodes[right])))
+    });
+    let mut pair_rank = 0_u64;
+    let mut previous = None;
+    for &index in &order {
+        let current = (name(&nodes[index]), kind(&nodes[index]));
+        if previous.is_some_and(|previous| previous != current) {
+            pair_rank += 1;
+        }
+        rows[index][2] = pair_rank;
+        previous = Some(current);
+    }
     drop(order);
     let rows = rows.as_flattened();
     let mut output = vec![[0u64; 3]; count];
