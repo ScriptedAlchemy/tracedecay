@@ -237,8 +237,9 @@ const writeTurn = defineFeatureTask({
         yield* commit(id, mutation('skip-'), rows => {
           if (rows.record?.status !== 'prepared') return undefined;
           const { sentBy: _sent, halved: _halved, leftOut: _leftOut, ...record } = rows.record;
-          const failedInRow = rows.usage.failedInRow + Number(options.inRow !== undefined);
-          halt = options.stop ?? (failedInRow >= maxFailuresInRow ? options.inRow : undefined);
+          const inRow = rows.settings?.optIn === optIn ? options.inRow : undefined;
+          const failedInRow = rows.usage.failedInRow + Number(inRow !== undefined);
+          halt = options.stop ?? (failedInRow >= maxFailuresInRow ? inRow : undefined);
           return { record: { ...record, status: 'skipped', reason, triedAt: at },
             usage: { ...rows.usage, took: took(rows.usage, at), failedInRow, skipped: rows.usage.skipped + 1 }, ...halted(rows, halt, at) };
         });
