@@ -1,0 +1,104 @@
+namespace engine
+
+@repr(C) @derive(Copy)
+pub struct RecoveryCallable {
+    start_row: u64
+    start_column: u64
+    end_row: u64
+    end_column: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct RecoveryTerminator {
+    offset: u64
+    row: u64
+    column: u64
+}
+
+// 0 means complete, 1 selects the existing site, and i + 2 selects terminator i.
+// Keep checking source order after the first gap so malformed input fails closed.
+@export("td_recovery_coverage")
+pub fn td_recovery_coverage(callables: [RecoveryCallable], terminators: [RecoveryTerminator],
+                            first_byte: u64) -> u64 {
+    let result = if first_byte == std.u64.MAX { 0u64 } else { 1 }
+    if terminators.len() == 0 { return result }
+
+    let spans = Vec.with_capacity<DeltaSpan>(callables.len())
+    for callable in callables {
+        let start = DeltaPoint { row: callable.start_row, column: callable.start_column }
+        let end = DeltaPoint { row: callable.end_row, column: callable.end_column }
+        if end < start { return std.u64.MAX }
+        spans.push(DeltaSpan { start, end })
+    }
+    spans.sort_by { left, right => left.start.cmp(right.start) }
+
+    // Only earlier starts qualify. The origin, like an empty set of ends,
+    // cannot strictly enclose any point.
+    let next = 0u64
+    let furthest = DeltaPoint { row: 0, column: 0 }
+    let previous = furthest
+    for i in 0..terminators.len() {
+        let site = terminators[i]
+        let point = DeltaPoint { row: site.row, column: site.column }
+        if point < previous || (i > 0 && site.offset < terminators[i - 1].offset) {
+            return std.u64.MAX
+        }
+        previous = point
+        if result >= 2 || (result == 1 && first_byte <= site.offset) { continue }
+        while next < spans.len() && spans[next].start < point {
+            if spans[next].end > furthest { furthest = spans[next].end }
+            next += 1
+        }
+        if furthest <= point { result = i + 2 }
+    }
+    result
+}
+
+test "recovery requires a terminator strictly inside a callable" {
+    let span = RecoveryCallable { start_row: 1, start_column: 2, end_row: 1, end_column: 4 }
+    let start = RecoveryTerminator { offset: 12, row: 1, column: 2 }
+    let inside = RecoveryTerminator { offset: 13, row: 1, column: 3 }
+    let end = RecoveryTerminator { offset: 14, row: 1, column: 4 }
+    assert td_recovery_coverage([span], [start], std.u64.MAX) == 2
+    assert td_recovery_coverage([span], [inside], std.u64.MAX) == 0
+    assert td_recovery_coverage([span], [end], std.u64.MAX) == 2
+}
+
+test "recovery sorts callable starts and retains the furthest overlapping end" {
+    let spans = [
+        RecoveryCallable { start_row: 2, start_column: 1, end_row: 2, end_column: 3 },
+        RecoveryCallable { start_row: 0, start_column: 5, end_row: 3, end_column: 0 },
+        RecoveryCallable { start_row: 2, start_column: 6, end_row: 4, end_column: 2 },
+    ]
+    let sites = [
+        RecoveryTerminator { offset: 10, row: 1, column: 0 },
+        RecoveryTerminator { offset: 24, row: 2, column: 4 },
+        RecoveryTerminator { offset: 30, row: 3, column: 0 },
+    ]
+    assert td_recovery_coverage(spans, sites, std.u64.MAX) == 0
+}
+
+test "the earliest unowned terminator wins only before the existing site" {
+    let span = RecoveryCallable { start_row: 0, start_column: 0, end_row: 0, end_column: 3 }
+    let sites = [
+        RecoveryTerminator { offset: 1, row: 0, column: 1 },
+        RecoveryTerminator { offset: 4, row: 0, column: 4 },
+        RecoveryTerminator { offset: 5, row: 0, column: 5 },
+    ]
+    assert td_recovery_coverage([], [], std.u64.MAX) == 0
+    assert td_recovery_coverage([], [], 0) == 1
+    assert td_recovery_coverage([], sites, std.u64.MAX) == 2
+    assert td_recovery_coverage([span], sites, 3) == 1
+    assert td_recovery_coverage([span], sites, 4) == 1
+    assert td_recovery_coverage([span], sites, 5) == 3
+}
+
+test "recovery rejects reversed spans and out of order terminators" {
+    let reversed = RecoveryCallable { start_row: 1, start_column: 0, end_row: 0, end_column: 4 }
+    let site = RecoveryTerminator { offset: 3, row: 0, column: 3 }
+    let earlier = RecoveryTerminator { offset: 2, row: 0, column: 4 }
+    let behind = RecoveryTerminator { offset: 4, row: 0, column: 2 }
+    assert td_recovery_coverage([reversed], [site], std.u64.MAX) == std.u64.MAX
+    assert td_recovery_coverage([], [site, earlier], std.u64.MAX) == std.u64.MAX
+    assert td_recovery_coverage([], [site, behind], std.u64.MAX) == std.u64.MAX
+}

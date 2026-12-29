@@ -12,7 +12,7 @@ pub use recovery::syntax_recovery;
 
 use std::collections::{BTreeSet, HashMap};
 
-use tracedecay_domain::{ExtractionResult, Node, NodeKind};
+use tracedecay_domain::{ExtractionResult, NodeKind};
 use tree_sitter::{Node as TreeSitterNode, Tree};
 
 use crate::ExtractionArtifactV1;
@@ -266,64 +266,4 @@ pub struct SyntaxRecoveryV1 {
     pub unrecovered_sites: usize,
     /// The earliest unrecovered site in source order.
     pub first_unrecovered: Option<SyntaxRecoverySiteV1>,
-}
-
-impl SyntaxRecoveryV1 {
-    /// The earliest site that can hide or misplace a declaration or a call
-    /// owner, given the rows extracted from the same tree. `None` means every
-    /// declaration the source spells is in `nodes` under its own parent.
-    pub fn first_unaccounted(&self, nodes: &[Node]) -> Option<SyntaxRecoverySiteV1> {
-        let terminator =
-            self.first_unowned_terminator(nodes)
-                .map(|(byte, start)| SyntaxRecoverySiteV1 {
-                    kind: SyntaxRecoverySiteKindV1::Missing {
-                        token: ";".to_owned(),
-                    },
-                    start_byte: byte,
-                    end_byte: byte,
-                    start,
-                });
-        match (&self.first_unrecovered, terminator) {
-            (Some(site), Some(terminator)) if terminator.start_byte < site.start_byte => {
-                Some(terminator)
-            }
-            (Some(site), _) => Some(site.clone()),
-            (None, terminator) => terminator,
-        }
-    }
-
-    /// The first terminator no extracted callable strictly encloses.
-    fn first_unowned_terminator(&self, nodes: &[Node]) -> Option<(usize, ParsePoint)> {
-        if self.inserted_terminators.is_empty() {
-            return None;
-        }
-        let mut callables = nodes
-            .iter()
-            .filter(|node| node.kind.is_callable_kind())
-            .map(|node| {
-                (
-                    (node.start_line as usize, node.start_column as usize),
-                    (node.end_line as usize, node.end_column as usize),
-                )
-            })
-            .collect::<Vec<_>>();
-        callables.sort_unstable();
-        // Terminators arrive in source order, so one sweep tracks the
-        // furthest end among callables that start before each of them.
-        let mut next = 0;
-        let mut furthest_end = None;
-        self.inserted_terminators
-            .iter()
-            .copied()
-            .find(|(_, point)| {
-                let point = (point.row, point.column);
-                while let Some((start, end)) = callables.get(next).copied()
-                    && start < point
-                {
-                    furthest_end = furthest_end.max(Some(end));
-                    next += 1;
-                }
-                furthest_end.is_none_or(|end| end <= point)
-            })
-    }
 }

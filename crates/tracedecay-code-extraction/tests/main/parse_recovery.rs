@@ -42,7 +42,10 @@ fn complete(file: (&str, &str), source: &str) -> ExtractionResult {
     let (report, result) = extract(file, source);
     assert_eq!(report.completeness, ParseCompleteness::Complete, "{source}");
     assert_eq!(
-        report.syntax.first_unaccounted(&result.nodes),
+        report
+            .syntax
+            .first_unaccounted(&result.nodes)
+            .expect("check recovery for a complete parse"),
         None,
         "{source}"
     );
@@ -59,6 +62,7 @@ fn partial(file: (&str, &str), source: &str) -> (SyntaxRecoverySiteV1, Extractio
     let site = report
         .syntax
         .first_unaccounted(&result.nodes)
+        .expect("check recovery for a partial parse")
         .unwrap_or_else(|| panic!("missing diagnostic for {source}"));
     (site, result)
 }
@@ -358,10 +362,51 @@ const FOREACH_BODY: &str = "int count(jv keys) {\n  int n = 0;\n  jv_array_forea
 fn statement_macro_inside_a_callable_does_not_hide_a_later_error() {
     let (report, result) = extract(C, FOREACH_BODY);
     declaration(&result, "count", 0);
-    assert_eq!(report.syntax.first_unaccounted(&result.nodes), None);
+    assert_eq!(
+        report
+            .syntax
+            .first_unaccounted(&result.nodes)
+            .expect("check recovery for the statement macro"),
+        None
+    );
     let site = syntax_error(C, &format!("{FOREACH_BODY}int broken(int a, {{\n}}\n"));
     assert_eq!(site.kind, SyntaxRecoverySiteKindV1::Error);
     assert_eq!(site.start, ParsePoint { row: 7, column: 0 });
+}
+
+#[test]
+fn removing_a_callable_exposes_its_missing_terminator_before_a_later_error() {
+    let source = concat!(
+        "int f(void) { return 1 }\n",
+        "int g(void) { return 2 }\n",
+        "int broken(int a, {\n}\n",
+    );
+    let (report, mut result) = extract(C, source);
+    declaration(&result, "f", 0);
+    declaration(&result, "g", 1);
+    let site = report
+        .syntax
+        .first_unaccounted(&result.nodes)
+        .expect("check recovery with both callables")
+        .expect("the malformed declaration remains unaccounted");
+    assert_eq!(site.kind, SyntaxRecoverySiteKindV1::Error);
+    assert_eq!(site.start, ParsePoint { row: 2, column: 0 });
+
+    result.nodes.retain(|node| node.name != "g");
+    assert_eq!(
+        report
+            .syntax
+            .first_unaccounted(&result.nodes)
+            .expect("check recovery without the second callable"),
+        Some(SyntaxRecoverySiteV1 {
+            kind: SyntaxRecoverySiteKindV1::Missing {
+                token: ";".to_owned(),
+            },
+            start_byte: 47,
+            end_byte: 47,
+            start: ParsePoint { row: 1, column: 22 },
+        })
+    );
 }
 
 #[test]

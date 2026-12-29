@@ -1264,7 +1264,8 @@ fn inserted_terminator_inside_a_callable_keeps_parse_partial_and_coverage_whole(
     assert_eq!(
         report
             .syntax
-            .first_unaccounted(&extracted.artifact.result.nodes),
+            .first_unaccounted(&extracted.artifact.result.nodes)
+            .expect("check recovery inside the extracted function"),
         None
     );
 }
@@ -1285,6 +1286,7 @@ fn inserted_terminator_outside_any_callable_stays_unaccounted() {
     let site = report
         .syntax
         .first_unaccounted(&extracted.artifact.result.nodes)
+        .expect("check recovery of the top-level constant")
         .expect("top-level terminator has no callable owner");
     assert_eq!(site.start, ParsePoint { row: 0, column: 15 });
     assert_eq!((site.start_byte, site.end_byte), (15, 15));

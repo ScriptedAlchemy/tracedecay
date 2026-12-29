@@ -73,7 +73,7 @@ pub(super) fn parse_for_indexing(
         // recovery with its first site.
         let unaccounted = report
             .syntax
-            .first_unaccounted(&extraction.artifact.result.nodes);
+            .first_unaccounted(&extraction.artifact.result.nodes)?;
         // Only the C family uses statement macros with this recovery.
         // Other grammars keep their existing incomplete-file contract.
         let syntax_only = matches!(language.as_str(), "c" | "cpp")

@@ -1,18 +1,106 @@
 use std::ffi::{CStr, c_char};
 use std::panic::catch_unwind;
 
+use tracedecay_domain::Node;
 use tree_sitter::{Tree, TreeCursor, ffi::TSTreeCursor};
 
 use super::{SyntaxRecoverySiteKindV1, SyntaxRecoverySiteV1, SyntaxRecoveryV1};
 use crate::incremental::{ParseError, ParsePoint};
 
+#[repr(C)]
+struct RecoveryCallable {
+    start_row: u64,
+    start_column: u64,
+    end_row: u64,
+    end_column: u64,
+}
+
+#[repr(C)]
+struct RecoveryTerminator {
+    offset: u64,
+    row: u64,
+    column: u64,
+}
+
 unsafe extern "C" {
+    fn td_recovery_coverage(
+        callables: *const RecoveryCallable,
+        callables_len: usize,
+        terminators: *const RecoveryTerminator,
+        terminators_len: usize,
+        first_byte: u64,
+    ) -> u64;
     fn td_recovery_sites(
         cursor: *mut TSTreeCursor,
         context: usize,
         finish: unsafe extern "C" fn(usize, *const u64, usize, *const u32, usize) -> u32,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
+}
+
+impl SyntaxRecoveryV1 {
+    /// The earliest site that can hide or misplace a declaration or a call
+    /// owner, given the rows extracted from the same tree. `Ok(None)` means
+    /// every declaration the source spells is in `nodes` under its own parent.
+    pub fn first_unaccounted(
+        &self,
+        nodes: &[Node],
+    ) -> Result<Option<SyntaxRecoverySiteV1>, ParseError> {
+        let terminators: Vec<_> = self
+            .inserted_terminators
+            .iter()
+            .map(|&(offset, point)| RecoveryTerminator {
+                offset: offset as u64,
+                row: point.row as u64,
+                column: point.column as u64,
+            })
+            .collect();
+        let nodes = if terminators.is_empty() { &[] } else { nodes };
+        let callables: Vec<_> = nodes
+            .iter()
+            .filter(|node| node.kind.is_callable_kind())
+            .map(|node| RecoveryCallable {
+                start_row: node.start_line.into(),
+                start_column: node.start_column.into(),
+                end_row: node.end_line.into(),
+                end_column: node.end_column.into(),
+            })
+            .collect();
+        let first_byte = self
+            .first_unrecovered
+            .as_ref()
+            .map_or(u64::MAX, |site| site.start_byte as u64);
+        // SAFETY: Blood borrows both initialized C-layout slices only for this call.
+        let (status, trap) = unsafe {
+            let status = td_recovery_coverage(
+                callables.as_ptr(),
+                callables.len(),
+                terminators.as_ptr(),
+                terminators.len(),
+                first_byte,
+            );
+            (status, blood_last_trap_code())
+        };
+        match (status, trap, &self.first_unrecovered) {
+            (0, 0, None) => Ok(None),
+            (1, 0, Some(site)) => Ok(Some(site.clone())),
+            (code @ 2.., 0, _) if code - 2 < self.inserted_terminators.len() as u64 => {
+                let (byte, start) = self.inserted_terminators[(code - 2) as usize];
+                Ok(Some(SyntaxRecoverySiteV1 {
+                    kind: SyntaxRecoverySiteKindV1::Missing {
+                        token: ";".to_owned(),
+                    },
+                    start_byte: byte,
+                    end_byte: byte,
+                    start,
+                }))
+            }
+            _ => Err(ParseError::RecoveryFailed {
+                status: status.min(u64::from(u32::MAX)) as u32,
+                trap,
+            }),
+        }
+    }
 }
 
 enum RecoverySink {
