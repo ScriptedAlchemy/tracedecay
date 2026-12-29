@@ -229,6 +229,9 @@ If the `fleet` command is installed, run test suites, builds, lint and typecheck
 
 ## Shared work
 
+- Never mention GitHub users in a pull request that you open or edit. Leave `@name` out of its
+  title, description and comments, and out of its commit messages. Write package names without
+  the `@`, because GitHub can read a scope as a user.
 - Enable squash auto-merge when opening a PR, including follow-up and release
   PRs (`gh pr merge <number> --auto --squash`). Required checks gate the merge.
 - Honor active file ownership, preserve peer edits, and stage only coherent
