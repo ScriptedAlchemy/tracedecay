@@ -441,6 +441,44 @@ test.skipIf(Boolean(skip))('restoring the same controller after removal permits 
     assert.equal(panel.calls.length, 1, 'Restoring navigation does not restart the current project read');
   }, 30000);
 
+test.skipIf(Boolean(skip))('a recreated project exposes its unchanged checkout only after a fresh listing', async t => {
+    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, onSurface } = await load();
+    Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: true });
+    t.onTestFinished(() => { Reflect.deleteProperty(globalThis, '__TRACEDECAY_HAS_ENGINE__'); });
+    const project = (generation: string) => [{ ...projects[0], generation }];
+    const host = destinations(project('first'));
+    const listing = (checkoutId: string) => ({ ok: true, value: { checkoutId, members: [], partial: false } });
+    let reply = Promise.resolve(listing('root'));
+    host.navigation.readProject = partial<NonNullable<Navigation['readProject']>>(
+      (_identity: unknown, operation: { localId: string }) => operation.localId === 'project-members' ? reply : Promise.resolve(forbidden));
+    function Checkout() {
+      const travel = useProjectTravel();
+      const current = travel?.places?.find(place => place.id === origin.projectId);
+      return createElement('output', null, current?.checkoutId ?? 'unknown');
+    }
+    const container = document.createElement('div');
+    const view = createRoot(container);
+    t.onTestFinished(() => act(() => view.unmount()));
+    await act(() => view.render(createElement(onSurface(ProjectNavigation), {
+      environmentId: origin.environmentId, projectId: origin.projectId, navigation: host.navigation,
+      children: createElement(Checkout),
+    })));
+    const checkout = () => container.querySelector('output')?.textContent;
+    assert.equal(checkout(), 'root');
+
+    const stale = Promise.withResolvers<ReturnType<typeof listing>>();
+    reply = stale.promise;
+    await act(() => host.update(project('second')));
+    assert.equal(checkout(), 'unknown');
+    const fresh = Promise.withResolvers<ReturnType<typeof listing>>();
+    reply = fresh.promise;
+    await act(() => host.update(project('third')));
+    await act(() => stale.resolve(listing('obsolete')));
+    assert.equal(checkout(), 'unknown');
+    await act(() => fresh.resolve(listing('root')));
+    assert.equal(checkout(), 'root');
+  }, 30000);
+
 test.skipIf(Boolean(skip))('a destination replaced under the same ID and title withdraws its streets and rooms before another read', async t => {
     const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, useRegionWalk, onSurface } = await load();
     Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: true });
