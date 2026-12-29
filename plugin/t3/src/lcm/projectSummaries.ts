@@ -373,17 +373,21 @@ const keys = (...names: readonly string[]) => names.map(key => ({ collectionId, 
 const settingsPlan = (
   { command, records, logicalTime, allocatedIds }: FeatureProjectDecisionInput<typeof ProjectSummaryChange.Type>,
   result: FeatureProjectPlan['result'],
-): FeatureProjectPlan => {
+): Result.Result<FeatureProjectPlan, { message: string }> => {
   const [row, usageRow] = records ?? [];
   const previous = settingsOf(row);
+  // T3 replans on any collection conflict. Only another settings save invalidates the reviewed choice.
+  if (command.expectedSavedBy !== (previous?.savedBy ?? null)) {
+    return Result.fail({ message: 'Summary settings changed. Review the current settings and try again.' });
+  }
   const savedBy = allocatedIds[0]!;
-  const save = (settings: Settings): FeatureProjectPlan => ({ result, projectWrites: [{
+  const save = (settings: Settings) => Result.succeed<FeatureProjectPlan>({ result, projectWrites: [{
     collectionId, mutationId: 'set-project-summaries', expectedRevision: row?.revision ?? 0,
     changes: [{ type: 'put', key: settingsKey, value: settings }, { type: 'put', key: usageKey,
       value: { ...Option.getOrElse(decodeUsage(usageRow?.record?.value), () => noUsage), failedInRow: 0 } }],
   }] });
   if (!command.enabled) {
-    if (!previous) return { result };
+    if (!previous) return Result.succeed({ result });
     const { stopped: _stopped, ...rest } = previous;
     return save({ ...rest, enabled: false, changedAt: logicalTime, savedBy });
   }
@@ -405,16 +409,15 @@ const readSettingsRows = { reads: () => keys(settingsKey, usageKey) };
 export const projectSummaries = {
   declaration: projectSummaryDomain, state: ProjectSummaryState, initialState: noneWaiting, events: [], tasks: [prepareTurn, writeTurn],
   commands: [
-    implementFeatureProjectCommand(setProjectSummaries, input => Result.succeed(
-      settingsPlan(input, { enabled: input.command.enabled }),
-    ), undefined, readSettingsRows),
+    implementFeatureProjectCommand(setProjectSummaries, input =>
+      settingsPlan(input, { enabled: input.command.enabled }), undefined, readSettingsRows),
     implementFeatureProjectCommand(saveConversationSummaries, input => {
       if (!screenMatchesProject(input)) return Result.fail(wrongScreen);
       const command = Option.getOrUndefined(decodeScreenChange(input.command.parameters.change));
       if (command === undefined) return Result.fail({ message: 'Review your model and hourly limit and try again.' });
-      return Result.succeed(settingsPlan({ ...input, command }, {
+      return settingsPlan({ ...input, command }, {
         message: command.enabled ? 'Summary settings saved.' : 'Summaries paused.',
-      }));
+      });
     }, undefined, readSettingsRows),
     implementFeatureProjectCommand(deleteProjectSummaries, input => {
       if (!screenMatchesProject(input)) return Result.fail(wrongScreen);

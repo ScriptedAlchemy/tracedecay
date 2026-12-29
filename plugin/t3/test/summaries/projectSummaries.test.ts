@@ -135,7 +135,7 @@ hostTest('turning summaries on needs a model and starts with new turns only', op
   await app.run(Effect.gen(function* () {
     yield* app.start('a', 'b');
     for (const ordinal of [1, 2, 3]) yield* app.say('a', ordinal);
-    const refused = yield* Effect.exit(app.command(app.project, 'set-project-summaries', { enabled: true, hourlyLimit: 20 }));
+    const refused = yield* Effect.exit(app.command(app.project, 'set-project-summaries', { expectedSavedBy: null, enabled: true, hourlyLimit: 20 }));
     assert.equal(refused._tag, 'Failure');
     assert.equal(ready(yield* app.settings).settings, null);
 

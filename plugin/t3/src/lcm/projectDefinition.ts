@@ -98,13 +98,15 @@ export const writeProjectSummary = { ...taskPolicy, localId: 'write-project-summ
 
 const Turn = Schema.Struct({ runId: RunId, completedAt: Schema.String });
 const refused = Schema.Literals(['changed', 'off']);
+const expectedSavedBy = Schema.NullOr(Schema.String);
 export const ProjectSummaryChange = Schema.Union([
-  Schema.Struct({ enabled: Schema.Literal(false) }),
-  Schema.Struct({ enabled: Schema.Literal(true), modelSelection: ProviderChoice, hourlyLimit: HourlyLimit }),
+  Schema.Struct({ expectedSavedBy, enabled: Schema.Literal(false) }),
+  Schema.Struct({ expectedSavedBy, enabled: Schema.Literal(true), modelSelection: ProviderChoice, hourlyLimit: HourlyLimit }),
 ]);
 export const setProjectSummaries = defineFeatureCommand({
-  localId: 'set-project-summaries', version: '1', scope: 'project',
-  input: ProjectSummaryChange, output: Schema.Struct({ enabled: Schema.Boolean }), error: Schema.Never,
+  localId: 'set-project-summaries', version: '2', scope: 'project',
+  input: ProjectSummaryChange, output: Schema.Struct({ enabled: Schema.Boolean }),
+  error: Schema.Struct({ message: Schema.String }),
 });
 
 export const conversationSummariesScreen = {
@@ -115,7 +117,7 @@ export const readConversationSummariesScreen = defineFeatureScreenOperation({
   localId: conversationSummariesScreen.operationId, version: '1', scope: 'project',
 });
 export const saveConversationSummaries = defineFeatureScreenCommand({
-  localId: 'save-conversation-summaries', version: '1', scope: 'project',
+  localId: 'save-conversation-summaries', version: '2', scope: 'project',
 });
 export const deleteProjectSummaries = defineFeatureScreenCommand({
   localId: 'delete-project-summaries', version: '2', scope: 'project',

@@ -275,7 +275,7 @@ test('both commands accept a 256-character provider model and reject a longer on
     const selected = { ...modelSelection, model: 'm'.repeat(length), source: 'provider' };
     const review = () => decodeRequest({ ...binding, modelSelection: selected });
     const { source: _source, ...choice } = { ...selected, revision: 'r1' };
-    const summary = () => decodeSummary({ enabled: true, modelSelection: choice, hourlyLimit: 20 });
+    const summary = () => decodeSummary({ expectedSavedBy: null, enabled: true, modelSelection: choice, hourlyLimit: 20 });
     if (length === 256) {
       assert.deepEqual(review().modelSelection, selected);
       const result = summary();
