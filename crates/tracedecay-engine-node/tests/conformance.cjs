@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { createHook } = require('node:async_hooks');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { getEventListeners, once } = require('node:events');
@@ -16,19 +17,21 @@ const { CodeEngine, rankBatch } = require(resolve(addon));
 
 const digest = source => 'sha256:' + createHash('sha256').update(source).digest('hex');
 
+function indexWorkers() {
+  if (process.platform !== 'linux') return [];
+  return readdirSync('/proc/self/task').flatMap(id => {
+    try {
+      const name = readFileSync('/proc/self/task/' + id + '/comm', 'utf8').trim();
+      return name.startsWith('tracedecay-') ? [name] : [];
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return [];
+    }
+  });
+}
+
 if (process.platform === 'linux') {
   test('supplied sources allocate one index worker per active engine and release it on close', async t => {
-    function indexWorkers() {
-      return readdirSync('/proc/self/task').flatMap(id => {
-        try {
-          const name = readFileSync('/proc/self/task/' + id + '/comm', 'utf8').trim();
-          return name.startsWith('tracedecay-') ? [name] : [];
-        } catch (error) {
-          if (error.code !== 'ENOENT') throw error;
-          return [];
-        }
-      });
-    }
     const before = indexWorkers();
     const samples = { before: before.length, unopened: [], indexed: [], closed: [] };
     const file = { path: 'lib.rs', source: 'pub fn target() {}' };
@@ -76,6 +79,54 @@ if (process.platform === 'linux') {
     }
   });
 }
+
+test('a terminated worker releases an unsettled replacement and the next engine works', async () => {
+  const before = indexWorkers();
+  const gate = new Int32Array(new SharedArrayBuffer(4));
+  const worker = new Worker(`
+    const { parentPort, workerData } = require('node:worker_threads');
+    const { CodeEngine } = require(workerData.addon);
+    (async () => {
+      const engine = new CodeEngine('fixture.worker-teardown', 'checkout');
+      await engine.index([{ path: 'lib.rs', source: 'pub fn initial() {}' }]);
+      const pending = engine.index([{ path: 'lib.rs', source: 'pub fn replacement() {}' }]);
+      if (!(pending instanceof Promise)) throw Error('replacement did not return a promise');
+      // Keep settlement off the event loop until the parent terminates this worker.
+      parentPort.postMessage('admitted');
+      if (Atomics.wait(workerData.gate, 0, 0, 5000) === 'timed-out') {
+        throw Error('missing termination');
+      }
+    })().catch(error => {
+      setImmediate(() => { throw error; });
+    });
+  `, { eval: true, workerData: { addon: resolve(addon), gate } });
+  try {
+    assert.deepEqual(
+      await once(worker, 'message', { signal: AbortSignal.timeout(5000) }),
+      ['admitted'],
+    );
+    if (process.platform === 'linux') {
+      assert.equal(indexWorkers().length, before.length + 1);
+    }
+    await worker.terminate();
+    if (process.platform === 'linux') {
+      const deadline = Date.now() + 5000;
+      while (indexWorkers().length > before.length && Date.now() < deadline) await delay(10);
+      assert.deepEqual(indexWorkers(), before);
+    }
+  } finally {
+    await worker.terminate();
+  }
+
+  const engine = new CodeEngine('fixture.worker-teardown.after', 'checkout');
+  try {
+    const path = 'lib.rs';
+    const indexed = await engine.index([{ path, source: 'pub fn fresh() {}' }]);
+    assert.equal((await engine.impact(path, 'fresh')).generation, indexed.generation);
+  } finally {
+    engine.close();
+  }
+});
 
 test('impact and project symbols exclude attributes while keeping same-named declarations', async t => {
   const engine = new CodeEngine('fixture.attributes', 'fixture.worktree');
@@ -203,6 +254,37 @@ test('a rejected request releases admission before another job or close', async 
   engine.close();
   assert.throws(() => engine.beginSample(), { code: 'Closing' });
   assert.equal(engine.cancel(), false);
+});
+
+test('cancelling a queued replacement preserves the saved generation and retries', async t => {
+  const engine = new CodeEngine('fixture.queued-cancel', 'checkout');
+  t.after(() => engine.close());
+  const path = 'lib.rs';
+  const saved = await engine.index([{ path, source: 'pub fn saved() {}' }]);
+  let cancelOutcome;
+  const hook = createHook({
+    init(_, type) {
+      if (type !== 'PROMISE') return;
+      hook.disable();
+      // Cancel after admission but before the native worker can run.
+      cancelOutcome = engine.cancel();
+    },
+  });
+  let pending;
+  hook.enable();
+  try {
+    pending = engine.index([{ path, source: 'pub fn discarded() {}' }]);
+  } finally {
+    hook.disable();
+  }
+  assert.equal(cancelOutcome, true);
+  await assert.rejects(pending, { code: 'Cancelled' });
+  const preserved = await engine.impact(path);
+  assert.equal(preserved.generation, saved.generation);
+  assert.equal(preserved.symbols[0].name, 'saved');
+  const retried = await engine.index([{ path, source: 'pub fn retried() {}' }]);
+  assert.notEqual(retried.generation, saved.generation);
+  assert.equal((await engine.impact(path)).symbols[0].name, 'retried');
 });
 
 test('coverage snapshots stay isolated and restore original generation after a sample', async t => {
