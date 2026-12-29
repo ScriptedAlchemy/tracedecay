@@ -37,14 +37,21 @@ export function memberPlaces(project: Destination, environmentId: string, checko
 export function useProjectMembers(read: Reader | undefined, environmentId: string, current: string, projects: readonly Destination[]) {
   const [held, hold] = useState(none);
   const listed = JSON.stringify(projects.map(({ projectId, label, generation }) => [projectId, label, generation]));
+  // Withdraw replaced projects immediately and forget them before comparing fresh replies.
+  const retainCurrent = useMemo(() => {
+    const generations = new Map(projects.map(project => [project.projectId, project.generation]));
+    return (before: ReadonlyMap<string, ProjectMembers>) => {
+      const kept = [...before].filter(([id, entry]) => generations.has(id) && generations.get(id) === entry.generation);
+      return kept.length === before.size ? before : new Map(kept);
+    };
+  }, [listed]);
   useEffect(() => {
     if (!read) return hold(none);
     const controller = new AbortController();
     const { signal } = controller;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const ordered = [...projects].sort((a, b) => Number(b.projectId === current) - Number(a.projectId === current));
-    const ids = new Set(ordered.map(project => project.projectId));
-    hold(before => [...before.keys()].every(id => ids.has(id)) ? before : new Map([...before].filter(([id]) => ids.has(id))));
+    hold(retainCurrent);
     let listing = false;
     async function list() {
       listing = true;
@@ -84,8 +91,6 @@ export function useProjectMembers(read: Reader | undefined, environmentId: strin
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', show);
     };
-  }, [read, environmentId, current, listed]);
-  // A project replaced under the same ID takes its members with it, before anything is read again.
-  return useMemo(() => read ? new Map([...held].filter(([id, { generation }]) =>
-    projects.some(project => project.projectId === id && project.generation === generation))) : none, [read, held, listed]);
+  }, [read, environmentId, current, retainCurrent]);
+  return useMemo(() => read ? retainCurrent(held) : none, [read, held, retainCurrent]);
 }
