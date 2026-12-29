@@ -9,6 +9,7 @@ on:
     paths:
       - .github/actions/build-engine/**
       - crates/**
+      - engine/**
       - patches/**
       - scripts/bazel/**
       - scripts/BUILD.bazel

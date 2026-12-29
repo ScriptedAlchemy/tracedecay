@@ -1,9 +1,9 @@
 use std::fmt::Display;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Instant;
 
 use napi::bindgen_prelude::{Array, AsyncTask, JsObjectValue, Object};
-use napi::{Env, Error, JsString, Result, Status, Task};
+use napi::{Env, Error, JsString, JsValue, Result, Status, Task, sys};
 use napi_derive::napi;
 use tracedecay_code_index::parallelism::{
     CodeIndexWorkerRuntimeV1, EnteredCodeIndexWorkerRuntimeV1, install,
@@ -26,7 +26,6 @@ mod capture;
 mod declarations;
 mod facts;
 mod generation;
-mod ranking;
 mod selector;
 mod traversal;
 mod words;
@@ -45,29 +44,11 @@ static RESIDENT_MEMORY: OnceLock<Arc<ProcessResidentMemoryV1>> = OnceLock::new()
 pub(crate) struct Control {
     cell: blood::JobCell,
     started: Instant,
-    // Abort listeners and extraction probes cannot return errors directly.
+    // Extraction probes cannot return errors directly.
     fault: OnceLock<String>,
 }
 
 impl Control {
-    fn new() -> Result<Self> {
-        Ok(Self {
-            cell: blood::JobCell::new()?,
-            started: Instant::now(),
-            fault: OnceLock::new(),
-        })
-    }
-
-    fn cancel(&self) -> Result<bool> {
-        self.cell.cancel()
-    }
-
-    fn request_stop(&self) {
-        if let Err(error) = self.cancel() {
-            self.fault.get_or_init(|| error.to_string());
-        }
-    }
-
     fn check_fault(&self) -> Result<()> {
         if let Some(reason) = self.fault.get() {
             return Err(native_error(reason));
@@ -212,6 +193,26 @@ impl Job {
                 Ok((work(&providers.scope, control)?, None))
             },
         )
+    }
+}
+
+unsafe extern "C" {
+    fn rank_host_load() -> bool;
+    fn rank_host_register(env: sys::napi_env, exports: sys::napi_value) -> bool;
+}
+
+// SAFETY: LazyLock serializes initialization of the shared Node-API function table.
+static RANK_HOST: LazyLock<bool> = LazyLock::new(|| unsafe { rank_host_load() });
+
+/// Adds `rankBatch`, which runs in C and Blood, to this addon's exports.
+#[napi(module_exports)]
+pub fn register_rank_host(exports: Object<'_>, env: Env) -> Result<()> {
+    // SAFETY: both handles belong to this registration call, and the host
+    // resolves its Node-API functions before it uses them.
+    if *RANK_HOST && unsafe { rank_host_register(env.raw(), exports.raw()) } {
+        Ok(())
+    } else {
+        Err(native_error("cannot register rankBatch"))
     }
 }
 

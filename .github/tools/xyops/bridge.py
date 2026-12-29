@@ -69,7 +69,7 @@ REPOSITORIES = {
                     ".github/actions/setup-bazel/**",
                     ".github/actions/setup-pnpm/**",
                     "crates/tracedecay-engine-node/**",
-                    "engine/blood/**",
+                    "engine/**",
                     "crates/tracedecay-process-resources/**",
                     "crates/tracedecay-code-index/**",
                     "crates/tracedecay-code-extraction/**",

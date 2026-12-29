@@ -89,6 +89,10 @@ cc_import(
 
 cc_library(
     name = "engine",
+    hdrs = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["engine.h"],
+    }),
     deps = [":native"],
     linkopts = select({
         "@platforms//os:windows": [
@@ -103,5 +107,8 @@ cc_library(
         ],
         "//conditions:default": [],
     }),
-    visibility = ["//crates/tracedecay-code-extraction:__pkg__"],
+    visibility = [
+        "//crates/tracedecay-code-extraction:__pkg__",
+        "//engine/node:__pkg__",
+    ],
 )

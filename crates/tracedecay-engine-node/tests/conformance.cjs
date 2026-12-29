@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
-const { once } = require('node:events');
+const { getEventListeners, once } = require('node:events');
 const { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
@@ -1129,6 +1129,22 @@ test('rankBatch bounds outstanding work and releases capacity after cancellation
   await assert.rejects(rankBatch('sqlite', [], batch, 1, controller.signal), { code: 'Cancelled' });
   assert.equal((await rankBatch('sqlite', [], batch, 1)).length, 32);
   assert.equal((await second).length, 32);
+});
+
+test('rankBatch detaches each listener when a shared signal outlives its jobs', async () => {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const outstanding = () => getEventListeners(signal, 'abort').length;
+  const first = rankBatch('sqlite', [], [fact], 1, signal);
+  const second = rankBatch('', [], [], 1, signal);
+  assert.equal(outstanding(), 2);
+  assert.throws(() => rankBatch('', [], [], 1, signal), { code: 'QueueFull' });
+  assert.equal(outstanding(), 2);
+  await Promise.all([first, second]);
+  assert.equal(outstanding(), 0);
+  controller.abort();
+  await assert.rejects(rankBatch('', [], [], 1, signal), { code: 'Cancelled' });
+  assert.equal(outstanding(), 0);
 });
 
 test('rankBatch shares capacity across Node workers until settlement', async () => {

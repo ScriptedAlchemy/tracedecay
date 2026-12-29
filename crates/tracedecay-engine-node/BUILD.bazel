@@ -22,6 +22,7 @@ rust_shared_library(
         + glob(["assets/**","fixtures/**","data/**","resources/**","vendor/**"], allow_empty = True),
     version = "1.0.0-beta.160",  # x-release-please-version
     deps = all_crate_deps(normal = True) + ["//crates/tracedecay-code-index:tracedecay-code-index", "//crates/tracedecay-domain:tracedecay-domain", "//crates/tracedecay-process-resources:tracedecay-process-resources", ":build_script_build"],
+    link_deps = ["//engine/node:host"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(normal = True),
     rustc_flags = perf_rustc_flags(2),

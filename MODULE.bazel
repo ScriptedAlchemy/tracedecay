@@ -223,3 +223,13 @@ http_archive(
     sha256 = "26bbe6ab2fc277aca02817b9020e592d89e1af0b32552dfbc6a0aa7e460205ca",
     build_file_content = """filegroup(name = "sources", srcs = glob(["*.blood"]), visibility = ["//visibility:public"])""",
 )
+
+# The Node-API declarations alone. The host process supplies the functions.
+http_archive(
+    name = "node_api_headers",
+    urls = ["https://registry.npmjs.org/node-api-headers/-/node-api-headers-1.9.0.tgz"],
+    sha256 = "6cbfac49542194ae2c8f1dee5fa2dc00d66bec9cbf3b59e3a4e5f16d14eb0d19",
+    strip_prefix = "package",
+    build_file_content = """load("@rules_cc//cc:cc_library.bzl", "cc_library")
+cc_library(name = "headers", hdrs = glob(["include/*.h"]), includes = ["include"], visibility = ["//visibility:public"])""",
+)

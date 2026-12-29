@@ -73,12 +73,9 @@ unsafe extern "C" {
         size: usize,
         destroy: u64,
     ) -> u32;
-    fn td_finish_ranking(cell: usize, load: usize, cas: usize, clock: usize, control: usize)
-    -> u32;
     fn td_job_expired(elapsed: u64) -> bool;
     fn td_control_open() -> usize;
     fn td_control_close(address: usize);
-    fn td_control_cancel(address: usize, load: usize, cas: usize) -> u32;
     fn td_control_checkpoint(address: usize, elapsed: u64, load: usize) -> u32;
     fn td_control_is_cancelled(address: usize, load: usize) -> u32;
     fn blood_last_trap_code() -> i32;
@@ -294,21 +291,6 @@ impl JobCell {
         Ok(Self(address, None))
     }
 
-    pub(crate) fn cancel(&self) -> Result<bool> {
-        // SAFETY: both callbacks are synchronous and operate on this live cell only.
-        match checked(unsafe {
-            td_control_cancel(
-                self.0,
-                load_byte as *const () as usize,
-                exchange_byte as *const () as usize,
-            )
-        })? {
-            1 => Ok(true),
-            2 => Ok(false),
-            _ => Err(native_error("invalid Blood job transition")),
-        }
-    }
-
     pub(crate) fn checkpoint(&self, elapsed: u64) -> Result<u32> {
         // SAFETY: the loader borrows this cell only during this call.
         checked(unsafe { td_control_checkpoint(self.0, elapsed, load_byte as *const () as usize) })
@@ -340,7 +322,7 @@ impl Drop for JobCell {
                 )
             }
         } else {
-            // SAFETY: the last ranking or word refresh handle is gone.
+            // SAFETY: the last word refresh handle is gone.
             unsafe { td_control_close(self.0) }
         }
     }
@@ -421,26 +403,6 @@ impl Control {
     pub(super) fn deadline_reached(&self) -> Result<bool> {
         // SAFETY: the clock observation is passed by value.
         checked(unsafe { td_job_expired(self.elapsed_ms()) })
-    }
-
-    pub(super) fn finish_ranking(&self) -> Result<()> {
-        // SAFETY: the abort listener and this call share only the atomic cell.
-        let status = checked(unsafe {
-            td_finish_ranking(
-                self.cell.0,
-                load_byte as *const () as usize,
-                exchange_byte as *const () as usize,
-                clock as *const () as usize,
-                std::ptr::from_ref(self) as usize,
-            )
-        })?;
-        self.check_fault()?;
-        match status {
-            1 => Ok(()),
-            2 => Err(cancelled()),
-            3 => Err(timed_out()),
-            _ => Err(native_error("invalid Blood ranking settlement")),
-        }
     }
 }
 

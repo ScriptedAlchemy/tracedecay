@@ -83,8 +83,9 @@ repeated close during a replacement with both generation slots occupied.
 [Job control](cancellation.blood) allocates a zeroed byte per job and
 retires it when the last worker or abort listener releases its handle.
 Blood decides which transitions may compete and interprets the result.
-Rust supplies an atomic acquire load and an acquire-release compare-exchange,
-plus elapsed whole milliseconds from a monotonic clock. [Settlement](jobs.blood)
+The caller supplies an atomic acquire load and an acquire-release
+compare-exchange, plus elapsed whole milliseconds from a monotonic clock. That
+is Rust for engine jobs and the C host for ranking. [Settlement](jobs.blood)
 claims completion before the final clock sample for both generation work
 and ranking. Blood refuses publication at 30,000 ms or later. Cancellation
 takes precedence over expiry. A failed compare-exchange refuses the operation. A bridge
@@ -423,13 +424,15 @@ lifetimes and unbounded cases.
   Node reads JavaScript properties on the calling thread. Blood checks each
   UTF-8 length before Node copies the string, limits each record to 16 KiB
   and the batch to 128 KiB, and validates numeric fields. The worker consumes
-  the box. If a call fails before scoring, the Node bridge drops the box.
+  the box. If a call fails before scoring, the C host drops the box.
   The [scorer](ranking.blood) reads the stored strings directly. It tokenizes,
   orders and deduplicates labels, encodes the MAP-C
   role and text vectors, and computes cosine similarity and score components
   in candidate order. Each vector contributes to a running sum before its
   storage is released. Dividing once before normalization preserves rounding.
-  Rust holds the queue permit through promise settlement.
+  The [C host](../node/ranking.c) reads the properties, queues the batch on
+  Node's worker pool and holds the queue permit through promise settlement. No
+  Rust runs in a ranking call. The addon only registers the function on load.
   The [input model](rank_inputs_tests.blood) checks byte limits, incomplete
   records and refusals with two candidates and a five-byte batch.
   Recorded coefficient digests and score fixtures check specific examples.

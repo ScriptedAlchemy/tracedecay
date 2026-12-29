@@ -104,6 +104,11 @@ NO_DEFAULT_FEATURES = "!no-default-features"
 # The shipped artifact is the in-process Node engine. Its normal+build closure
 # must reach every grammar tier and no test transport or daemon member.
 PRODUCTION_ROOT = "tracedecay-engine-node"
+# Libraries that Bazel builds outside Cargo, by the crate that calls them.
+NATIVE_LIBRARIES = {
+    "tracedecay-code-extraction": "//engine/blood:engine",
+    PRODUCTION_ROOT: "//engine/node:host",
+}
 PRODUCTION_CONTEXT = (PRODUCTION_ROOT, "normal,build", frozenset())
 GRAMMAR_PROFILE_PACKAGES = ("tracedecay-code-index", "tracedecay-code-extraction")
 GRAMMAR_TIERS = frozenset({"lite", "medium", "full"})
@@ -1208,8 +1213,7 @@ def main():
                     + ",",
                     f'    version = "{p["version"]}",',
                     f"    deps = {external} + [{q(deps)}],",
-                    *(['    link_deps = ["//engine/blood:engine"],']
-                      if name == "tracedecay-code-extraction" else []),
+                    *([f'    link_deps = ["{NATIVE_LIBRARIES[name]}"],'] if name in NATIVE_LIBRARIES else []),
                     f"    proc_macro_deps = {macros},",
                     '    aliases = aliases(normal = True),',
                     rustc_flags_attr,

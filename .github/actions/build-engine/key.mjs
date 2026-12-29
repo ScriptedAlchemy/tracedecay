@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
-const inputs = ['.github/actions/build-engine', 'crates', 'engine/blood', 'patches', 'scripts/bazel', 'scripts/BUILD.bazel', 'BUILD.bazel', 'MODULE.bazel', 'MODULE.bazel.lock',
+const inputs = ['.github/actions/build-engine', 'crates', 'engine', 'patches', 'scripts/bazel', 'scripts/BUILD.bazel', 'BUILD.bazel', 'MODULE.bazel', 'MODULE.bazel.lock',
   '.bazelrc', '.bazelversion', '.cargo', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml'];
 const version = readFileSync('version.txt', 'utf8').trim();
 const files = execFileSync('git', ['ls-files', '-z', '--', ...inputs], { encoding: 'utf8' }).split('\0').filter(Boolean).sort();

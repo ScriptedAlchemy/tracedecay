@@ -1,0 +1,27 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+# Node-API entry points that call Blood without Rust. The Rust addon links
+# this library and registers its functions on the same exports object.
+cc_library(
+    name = "host",
+    srcs = ["ranking.c"],
+    copts = select({
+        "@platforms//os:windows": ["/std:c11"],
+        "//conditions:default": [
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+        ],
+    }),
+    # dlsym lives outside libc before glibc 2.34.
+    linkopts = select({
+        "@platforms//os:linux": ["-ldl"],
+        "//conditions:default": [],
+    }),
+    local_defines = ["NAPI_VERSION=8"],
+    visibility = ["//crates/tracedecay-engine-node:__pkg__"],
+    deps = [
+        "//engine/blood:engine",
+        "@node_api_headers//:headers",
+    ],
+)
