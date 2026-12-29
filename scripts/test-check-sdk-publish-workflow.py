@@ -150,7 +150,7 @@ class SdkPublishBoundaryTests(unittest.TestCase):
         workflows = {path.name: yaml.safe_load(path.read_text())
                      for path in (ROOT / ".github/workflows").glob("*.yml")}
         CHECKER.check_sole_publishers(workflows)
-        for file, (name, environment, _) in CHECKER.PUBLISHERS.items():
+        for file, (name, environment, _, _) in CHECKER.PUBLISHERS.items():
             changed = copy.deepcopy(workflows)
             changed[file]["jobs"][name]["environment"] = "unprotected"
             with self.assertRaisesRegex(ValueError, f"protected {environment} environment"):
@@ -163,6 +163,26 @@ class SdkPublishBoundaryTests(unittest.TestCase):
         rogue["ci.yml"]["jobs"]["gates"]["steps"].append({"uses": CHECKER.PUBLISH_ACTION})
         with self.assertRaisesRegex(ValueError, "ci.yml job gates may not publish to npm"):
             CHECKER.check_sole_publishers(rogue)
+
+    def test_every_npm_publisher_queues_its_package_family(self) -> None:
+        workflows = {path.name: yaml.safe_load(path.read_text())
+                     for path in (ROOT / ".github/workflows").glob("*.yml")}
+        for file, (name, _, _, queue) in CHECKER.PUBLISHERS.items():
+            with self.subTest(file=file, change="removed"):
+                changed = copy.deepcopy(workflows)
+                del changed[file]["jobs"][name]["concurrency"]
+                with self.assertRaisesRegex(ValueError, f"its own {queue} group with queue: max"):
+                    CHECKER.check_sole_publishers(changed)
+            with self.subTest(file=file, change="cancels"):
+                changed = copy.deepcopy(workflows)
+                changed[file]["jobs"][name]["concurrency"]["cancel-in-progress"] = True
+                with self.assertRaisesRegex(ValueError, f"its own {queue} group with queue: max"):
+                    CHECKER.check_sole_publishers(changed)
+            with self.subTest(file=file, change="shared"):
+                changed = copy.deepcopy(workflows)
+                changed[file]["jobs"][name]["concurrency"]["group"] = "npm-publish-shared"
+                with self.assertRaisesRegex(ValueError, f"its own {queue} group with queue: max"):
+                    CHECKER.check_sole_publishers(changed)
 
     def test_substituted_artifact_id_and_cross_run_sources_are_rejected(self) -> None:
         download = CHECKER.actions(self.publish["steps"], "actions/download-artifact")[0]["with"]

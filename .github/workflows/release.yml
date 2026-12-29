@@ -660,6 +660,10 @@ jobs:
       needs.publish-assets.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    concurrency:
+      group: npm-publish-sdk
+      cancel-in-progress: false
+      queue: max
     environment: npm-tracedecay-sdk
     permissions:
       contents: read
