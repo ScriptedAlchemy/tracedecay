@@ -15,22 +15,30 @@ priv struct TSNode {
 extern service SyntaxWalkTree {
     priv fn current_node(cursor: u64) -> TSNode = "ts_tree_cursor_current_node";
     priv fn current_field_id(cursor: u64) -> u16 = "ts_tree_cursor_current_field_id";
-    priv fn current_field_name(cursor: u64) -> Option<std.ffi.Ptr<u8>> = "ts_tree_cursor_current_field_name";
+    priv fn current_field_name(cursor: u64) -> Option<std.ffi.CStr> = "ts_tree_cursor_current_field_name";
     priv fn first_child(cursor: u64) -> bool = "ts_tree_cursor_goto_first_child";
     priv fn next_sibling(cursor: u64) -> bool = "ts_tree_cursor_goto_next_sibling";
     priv fn parent(cursor: u64) -> bool = "ts_tree_cursor_goto_parent";
     priv fn node_named(move node: TSNode) -> bool = "ts_node_is_named";
     priv fn node_missing(move node: TSNode) -> bool = "ts_node_is_missing";
-    priv fn node_type(move node: TSNode) -> Option<std.ffi.Ptr<u8>> = "ts_node_type";
+    priv fn node_type(move node: TSNode) -> Option<std.ffi.CStr> = "ts_node_type";
     priv fn node_start(move node: TSNode) -> u32 = "ts_node_start_byte";
     priv fn node_end(move node: TSNode) -> u32 = "ts_node_end_byte";
 }
 
 extern service SyntaxWalkCallbacks {
     @indirect priv fn proceed(callback: u64, context: u64) -> bool;
-    @indirect priv fn emit(callback: u64, context: u64, kind: u64, field: u64,
-                           named: bool, start: u32, end: u32) -> u32;
+    @indirect priv fn name(callback: u64, context: u64, spelling: u64) -> u32;
+    @indirect priv fn page(callback: u64, context: u64, words: [u32]) -> u32;
     @indirect priv fn finish(callback: u64, context: u64, ends: [u32]) -> u32;
+}
+
+priv const SYNTAX_PAGE_WORDS: u64 = 256 * 5
+
+@derive(Copy)
+priv struct SpellingEntry {
+    id: u32
+    fresh: bool
 }
 
 priv fn syntax_keep(named: bool, field_id: u16, first_kind_byte: u8) -> bool {
@@ -39,8 +47,30 @@ priv fn syntax_keep(named: bool, field_id: u16, first_kind_byte: u8) -> bool {
         (first_kind_byte >= 97u8 && first_kind_byte <= 122u8)
 }
 
-priv fn syntax_emitted_kind(missing: bool, real_kind: u64) -> u64 {
-    if missing { 0 } else { real_kind }
+priv fn syntax_kind_spelling(missing: bool, move real_kind: std.ffi.CStr) -> std.ffi.CStr {
+    if missing { c"MISSING" } else { real_kind }
+}
+
+priv fn syntax_spellings() -> Map<str, u32> {
+    let spellings = Map.new<str, u32>()
+    let empty: str = ""
+    spellings.insert(move empty, 0u32)
+    spellings
+}
+
+priv fn syntax_intern_spelling(mut spellings: Map<str, u32>,
+                               spelling: std.ffi.CStr) -> Option<SpellingEntry> {
+    let text = spelling.to_str() catch {
+        std.Malformed { .. } => return .None,
+    }
+    if spellings.lookup_str(text) is .Some(id) {
+        return .Some(SpellingEntry { id, fresh: false })
+    }
+    let next = spellings.len()
+    if next > std.u32.MAX.to_u64() { return .None }
+    let id = next.to_u32()
+    spellings.insert(move text, id)
+    .Some(SpellingEntry { id, fresh: true })
 }
 
 priv fn syntax_close_row(mut ends: [u32], open_row: u64) -> bool {
@@ -52,20 +82,25 @@ priv fn syntax_close_row(mut ends: [u32], open_row: u64) -> bool {
 
 @export("td_syntax_walk")
 pub fn td_syntax_walk(cursor: u64, max_nodes: u64, context: u64,
-                      proceed: u64, emit: u64, finish: u64) -> u32 {
-    if cursor == 0 || context == 0 || proceed == 0 || emit == 0 || finish == 0 { return 0 }
+                      proceed: u64, name: u64, page: u64, finish: u64) -> u32 {
+    if cursor == 0 || context == 0 || proceed == 0 || name == 0 ||
+       page == 0 || finish == 0 {
+        return 0
+    }
     provide { std.Unsafe } {
         provide { SyntaxWalkTree, SyntaxWalkCallbacks } {
             let open = Vec.new<u64>()
             let ends = Vec.new<u32>()
+            let spellings = syntax_spellings()
+            let page_words = Vec.with_capacity<u32>(SYNTAX_PAGE_WORDS)
             loop {
                 let node = SyntaxWalkTree.current_node(cursor)
                 let named_node = node
                 let named = SyntaxWalkTree.node_named(move named_node)
                 let kind_node = node
-                let .Some(kind_ptr) = SyntaxWalkTree.node_type(move kind_node) else { return 0 }
-                let kind_raw = kind_ptr.raw()
-                let first_kind_byte = kind_ptr.read_at(0)
+                let .Some(kind_cstr) = SyntaxWalkTree.node_type(move kind_node) else { return 0 }
+                let first_kind_byte =
+                    std.ffi.Ptr.from_raw<u8>(kind_cstr.as_ptr()).read_at(0)
                 let field_id = SyntaxWalkTree.current_field_id(cursor)
 
                 let open_row = if syntax_keep(named, field_id, first_kind_byte) {
@@ -78,22 +113,52 @@ pub fn td_syntax_walk(cursor: u64, max_nodes: u64, context: u64,
 
                     let missing_node = node
                     let missing = SyntaxWalkTree.node_missing(move missing_node)
-                    let emitted_kind = syntax_emitted_kind(missing, kind_raw)
-                    let field = if field_id == 0 {
-                        0u64
+                    let kind_spelling =
+                        syntax_kind_spelling(missing, move kind_cstr)
+                    let .Some(kind_entry) = syntax_intern_spelling(mut spellings,
+                                                                    kind_spelling) else {
+                        return 0
+                    }
+                    if kind_entry.id > std.u32.MAX / 2 { return 0 }
+                    if kind_entry.fresh &&
+                       SyntaxWalkCallbacks.name(name, context, kind_spelling.as_ptr()) != 1 {
+                        return 0
+                    }
+                    let field_name_id = if field_id == 0 {
+                        0u32
                     } else {
                         match SyntaxWalkTree.current_field_name(cursor) {
-                            .Some(ptr) => ptr.raw(),
-                            .None => 0u64,
+                            .Some(field_spelling) => {
+                                let .Some(field_entry) =
+                                    syntax_intern_spelling(mut spellings, field_spelling)
+                                else {
+                                    return 0
+                                }
+                                if field_entry.fresh &&
+                                   SyntaxWalkCallbacks.name(name, context,
+                                                             field_spelling.as_ptr()) != 1 {
+                                    return 0
+                                }
+                                field_entry.id
+                            }
+                            .None => 0u32,
                         }
                     }
                     let start_node = node
                     let start = SyntaxWalkTree.node_start(move start_node)
                     let end_node = node
                     let end = SyntaxWalkTree.node_end(move end_node)
-                    if SyntaxWalkCallbacks.emit(emit, context, emitted_kind, field,
-                                                named, start, end) != 1 {
-                        return 0
+                    let named_bit = if named { 1u32 } else { 0u32 }
+                    page_words.push(kind_entry.id * 2 + named_bit)
+                    page_words.push(field_name_id)
+                    page_words.push(start)
+                    page_words.push(end)
+                    page_words.push(0u32)
+                    if page_words.len() == SYNTAX_PAGE_WORDS {
+                        if SyntaxWalkCallbacks.page(page, context, page_words) != 1 {
+                            return 0
+                        }
+                        page_words.truncate(0)
                     }
                     ends.push(0u32)
                     row
@@ -111,6 +176,11 @@ pub fn td_syntax_walk(cursor: u64, max_nodes: u64, context: u64,
                     if !syntax_close_row(mut ends, popped_row) { return 0 }
                     if SyntaxWalkTree.next_sibling(cursor) { break }
                     if !SyntaxWalkTree.parent(cursor) {
+                        if page_words.len() > 0 {
+                            if SyntaxWalkCallbacks.page(page, context, page_words) != 1 {
+                                return 0
+                            }
+                        }
                         if SyntaxWalkCallbacks.finish(finish, context, ends) != 1 { return 0 }
                         return 1
                     }
@@ -125,8 +195,44 @@ test "syntax walk keep policy uses the real kind before missing substitution" {
     assert syntax_keep(false, 1u16, 43u8)
     assert syntax_keep(false, 0u16, 102u8)
     assert !syntax_keep(false, 0u16, 43u8)
-    assert syntax_emitted_kind(true, 99u64) == 0
-    assert syntax_emitted_kind(false, 99u64) == 99
+}
+
+test "syntax walk interns spelling equality across kinds and fields including MISSING" {
+    let spellings = syntax_spellings()
+    let real_kind = c"identifier"
+    let real = syntax_kind_spelling(false, move real_kind)
+    let .Some(first) = syntax_intern_spelling(mut spellings, real) else {
+        assert false
+        return
+    }
+    assert first.id == 1 && first.fresh
+    let .Some(same) = syntax_intern_spelling(mut spellings, c"identifier") else {
+        assert false
+        return
+    }
+    assert same.id == first.id && !same.fresh
+    let .Some(empty) = syntax_intern_spelling(mut spellings, c"") else {
+        assert false
+        return
+    }
+    assert empty.id == 0 && !empty.fresh
+    let .Some(field) = syntax_intern_spelling(mut spellings, c"name") else {
+        assert false
+        return
+    }
+    assert field.id == 2 && field.fresh
+    let missing_kind = c"identifier"
+    let missing = syntax_kind_spelling(true, move missing_kind)
+    let .Some(missing_entry) = syntax_intern_spelling(mut spellings, missing) else {
+        assert false
+        return
+    }
+    assert missing_entry.id == 3 && missing_entry.fresh
+    let .Some(missing_again) = syntax_intern_spelling(mut spellings, c"MISSING") else {
+        assert false
+        return
+    }
+    assert missing_again.id == missing_entry.id && !missing_again.fresh
 }
 
 test "syntax walk finalizes exclusive subtree ends" {

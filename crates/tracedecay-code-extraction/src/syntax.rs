@@ -3,7 +3,6 @@
 //! The rows come from the same grammar table and recovery as extraction, so a
 //! consumer never carries a second parser.
 
-use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -37,49 +36,20 @@ unsafe extern "C" {
         max_nodes: u64,
         context: *mut c_void,
         proceed: unsafe extern "C" fn(*mut c_void) -> bool,
-        emit: unsafe extern "C" fn(
-            *mut c_void,
-            *const c_char,
-            *const c_char,
-            bool,
-            u32,
-            u32,
-        ) -> u32,
+        name: unsafe extern "C" fn(*mut c_void, *const c_char) -> u32,
+        page: unsafe extern "C" fn(*mut c_void, *const u32, usize) -> u32,
         finish: unsafe extern "C" fn(*mut c_void, *const u32, usize) -> u32,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
 }
 
 struct WalkState<'a> {
-    names: HashMap<String, u32>,
+    names: Vec<String>,
     nodes: Vec<u32>,
     max_nodes: usize,
     proceed: &'a dyn Fn() -> bool,
     failure: Option<&'static str>,
     finished: bool,
-}
-
-impl WalkState<'_> {
-    fn id(&mut self, spelling: &str) -> Result<u32, &'static str> {
-        if let Some(&id) = self.names.get(spelling) {
-            return Ok(id);
-        }
-        let id =
-            u32::try_from(self.names.len()).map_err(|_| "syntax spelling table exceeds u32")?;
-        self.names.insert(spelling.to_owned(), id);
-        Ok(id)
-    }
-
-    fn rows(self) -> SyntaxRows {
-        let mut names = vec![String::new(); self.names.len()];
-        for (name, id) in self.names {
-            names[id as usize] = name;
-        }
-        SyntaxRows {
-            names,
-            nodes: self.nodes,
-        }
-    }
 }
 
 unsafe fn callback(
@@ -106,38 +76,62 @@ unsafe extern "C" fn walk_proceed(context: *mut c_void) -> bool {
     unsafe { callback(context, |state| Ok((state.proceed)())) }
 }
 
-unsafe extern "C" fn walk_emit(
-    context: *mut c_void,
-    kind: *const c_char,
-    field: *const c_char,
-    named: bool,
-    start: u32,
-    end: u32,
-) -> u32 {
-    // SAFETY: non-null spellings are nul-terminated grammar strings valid
-    // for this callback. The table owns each new spelling before returning.
+unsafe extern "C" fn walk_name(context: *mut c_void, spelling: *const c_char) -> u32 {
+    // SAFETY: Blood lends the walk state and one nul-terminated grammar
+    // string until the callback returns. Only an owned spelling escapes.
     u32::from(unsafe {
         callback(context, |state| {
-            if start > end || state.nodes.len() / SYNTAX_COLUMNS >= state.max_nodes {
-                return Err("invalid syntax row");
+            if state.finished {
+                return Err("syntax spelling after finish");
             }
-            let mut intern = |ptr: *const c_char, absent| {
-                let text = if ptr.is_null() {
-                    absent
-                } else {
-                    CStr::from_ptr(ptr)
-                        .to_str()
-                        .map_err(|_| "syntax spelling is not UTF-8")?
-                };
-                state.id(text)
-            };
-            let kind = intern(kind, "MISSING")?
-                .checked_mul(2)
-                .ok_or("syntax kind exceeds wire encoding")?;
-            let field = intern(field, "")?;
-            state
-                .nodes
-                .extend([kind | u32::from(named), field, start, end, 0]);
+            if spelling.is_null() {
+                return Err("syntax spelling is null");
+            }
+            let spelling = CStr::from_ptr(spelling)
+                .to_str()
+                .map_err(|_| "syntax spelling is not UTF-8")?;
+            if spelling.is_empty() {
+                return Err("syntax spelling is empty");
+            }
+            state.names.push(spelling.to_owned());
+            Ok(true)
+        })
+    })
+}
+
+unsafe extern "C" fn walk_page(context: *mut c_void, words: *const u32, len: usize) -> u32 {
+    const MAX_PAGE_WORDS: usize = 256 * SYNTAX_COLUMNS;
+
+    // SAFETY: Blood lends one initialized page until this callback returns.
+    u32::from(unsafe {
+        callback(context, |state| {
+            if state.finished
+                || len == 0
+                || !len.is_multiple_of(SYNTAX_COLUMNS)
+                || len > MAX_PAGE_WORDS
+                || words.is_null()
+                || !words.is_aligned()
+            {
+                return Err("invalid syntax page");
+            }
+            let page = std::slice::from_raw_parts(words, len);
+            let row_count = state.nodes.len() / SYNTAX_COLUMNS + len / SYNTAX_COLUMNS;
+            if row_count > state.max_nodes {
+                return Err("syntax page exceeds node limit");
+            }
+            let name_count = state.names.len();
+            for row in page.as_chunks::<SYNTAX_COLUMNS>().0 {
+                let kind = (row[0] >> 1) as usize;
+                if row[2] > row[3]
+                    || kind == 0
+                    || kind >= name_count
+                    || row[1] as usize >= name_count
+                    || row[4] != 0
+                {
+                    return Err("invalid syntax row");
+                }
+            }
+            state.nodes.extend_from_slice(page);
             Ok(true)
         })
     })
@@ -208,7 +202,7 @@ pub fn syntax_rows(
 
 fn walk(tree: &Tree, max_nodes: usize, proceed: &dyn Fn() -> bool) -> Result<SyntaxRead, String> {
     let mut state = WalkState {
-        names: HashMap::from([(String::new(), 0)]),
+        names: vec![String::new()],
         nodes: Vec::new(),
         max_nodes,
         proceed,
@@ -224,7 +218,8 @@ fn walk(tree: &Tree, max_nodes: usize, proceed: &dyn Fn() -> bool) -> Result<Syn
             max_nodes as u64,
             std::ptr::from_mut(&mut state).cast(),
             walk_proceed,
-            walk_emit,
+            walk_name,
+            walk_page,
             walk_finish,
         );
         let trap = blood_last_trap_code();
@@ -238,7 +233,10 @@ fn walk(tree: &Tree, max_nodes: usize, proceed: &dyn Fn() -> bool) -> Result<Syn
         return Err(format!("Blood syntax walker trapped ({trap})"));
     }
     match status {
-        1 if state.finished => Ok(SyntaxRead::Rows(state.rows())),
+        1 if state.finished => Ok(SyntaxRead::Rows(SyntaxRows {
+            names: state.names,
+            nodes: state.nodes,
+        })),
         2 => Ok(SyntaxRead::TooLarge),
         3 => Ok(SyntaxRead::Stopped),
         other => Err(format!("Blood syntax walk failed (status {other})")),
@@ -247,7 +245,7 @@ fn walk(tree: &Tree, max_nodes: usize, proceed: &dyn Fn() -> bool) -> Result<Syn
 
 #[cfg(test)]
 mod tests {
-    use super::{SYNTAX_COLUMNS, SyntaxRead, SyntaxRows, syntax_rows, walk};
+    use super::{SYNTAX_COLUMNS, SyntaxRead, SyntaxRows, WalkState, syntax_rows, walk, walk_page};
     use crate::ts_provider::parse_extractor_source;
     use std::cell::Cell;
 
@@ -304,6 +302,28 @@ mod tests {
             syntax_rows("rust", source, 7, &|| true),
             Ok(SyntaxRead::TooLarge)
         ));
+    }
+
+    #[test]
+    fn an_unknown_field_rejects_the_whole_page_before_append() {
+        let mut state = WalkState {
+            names: vec![String::new(), "module".to_owned()],
+            nodes: Vec::new(),
+            max_nodes: 3,
+            proceed: &|| true,
+            failure: None,
+            finished: false,
+        };
+        let root = [3, 0, 0, 10, 0];
+        let children = [3, 0, 0, 4, 0, 3, 2, 5, 10, 0];
+        let context = std::ptr::from_mut(&mut state).cast();
+        // SAFETY: both pages and the exclusive context live through both calls.
+        unsafe {
+            assert_eq!(walk_page(context, root.as_ptr(), root.len()), 1);
+            assert_eq!(walk_page(context, children.as_ptr(), children.len()), 0);
+        }
+        assert_eq!(state.nodes, root);
+        assert!(state.failure.is_some());
     }
 
     #[test]
