@@ -185,6 +185,77 @@ fn proved_receivers_bind_while_unbound_receivers_remain_partial() {
 }
 
 #[test]
+fn rust_receiver_evidence_does_not_leak_between_resolved_and_unproven_calls() {
+    let source = r#"struct Payload {
+    material: String,
+}
+
+impl Payload {
+    fn material(&self) -> &str {
+        &self.material
+    }
+}
+
+pub fn compare(payload: &Payload, values: &[Payload]) -> usize {
+    let direct = payload.material().len();
+    let nested = values.iter().map(|value| value.material().len()).sum::<usize>();
+    direct + nested
+}
+"#;
+    let graph = sealed_graph_of(&[("rs/src/lib.rs", source)]);
+    let caller = graph.symbol("rs/src/lib.rs::compare");
+    let target = graph.symbol("rs/src/lib.rs::Payload::material");
+
+    let calls = graph
+        .generation
+        .edges()
+        .iter()
+        .filter(|edge| {
+            edge.kind == RelationEdgeKindV1::Calls
+                && edge.from_occurrence == caller
+                && edge.to_occurrence == target
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(calls.len(), 1);
+    let bound = calls[0];
+
+    let gaps = graph
+        .generation
+        .unresolved_calls()
+        .iter()
+        .filter(|gap| {
+            gap.kind == RelationEdgeKindV1::Calls
+                && gap.from_occurrence == caller
+                && gap
+                    .reference_name
+                    .rsplit(['.', ':'])
+                    .next()
+                    .is_some_and(|member| member == "material")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(gaps.len(), 1);
+    let gap = gaps[0];
+
+    let direct_member =
+        source.find("payload.material").expect("typed call site") + "payload.".len();
+    let unproven_member =
+        source.find("value.material").expect("unproven call site") + "value.".len();
+    assert_eq!(bound.evidence_span.start_byte as usize, direct_member);
+    assert_eq!(
+        bound.evidence_span.end_byte as usize,
+        direct_member + "material".len()
+    );
+    assert_eq!(gap.evidence_span.start_byte as usize, unproven_member);
+    assert_eq!(
+        gap.evidence_span.end_byte as usize,
+        unproven_member + "material".len()
+    );
+    assert_ne!(bound.evidence_span, gap.evidence_span);
+    assert!(graph.callers_partial("rs/src/lib.rs::Payload::material"));
+    assert!(graph.callees_partial("rs/src/lib.rs::compare"));
+}
+
+#[test]
 fn typescript_receiver_edges_keep_lexical_scopes_and_exact_evidence() {
     let source = r#"class Worker { execute() {} static staticOnly() {} }
 class Other { execute() {} }
