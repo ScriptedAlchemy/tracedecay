@@ -24,8 +24,7 @@ type Street = {
   /** Census terraces. Absent when the reader supplies no permanent lots. */
   rows?: ReadonlySet<number> | undefined;
   readAt: number;
-  /** The structure read has settled or is unavailable for these buildings. */
-  profiled: boolean;
+  structure: 'unread' | 'settled' | 'unavailable';
 };
 
 /**
@@ -133,7 +132,8 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       const sites = decorated(regionStreet(project, street.survey.checkoutId, street.survey.entries,
         table, street.occupied, active, street.survey, street.offset), () => undefined, street.sites);
       return [{ ...street, project, sites,
-        ...(travelled && { readAt: 0, read: active || street.survey.source === 'workspace' ? undefined : regionPlaces?.(project.id) }) }];
+        ...(travelled && { readAt: 0, structure: street.structure === 'unavailable' ? 'unread' : street.structure,
+          read: active || street.survey.source === 'workspace' ? undefined : regionPlaces?.(project.id) }) }];
     }) : [];
     setWorld({ scopeKey, registry, readGraph, regionPlaces, canRead, waiting: false, streets: retained });
     // The walk samples geometry per course. Replan if its destination still stands. The square's own
@@ -263,7 +263,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       return;
     }
     const street: Street = { project, ...address, survey, occupied: 0, rows, sites, readAt: Date.now(),
-      profiled: !!profiles?.size || !!known?.profiled,
+      structure: profiles?.size ? 'settled' : known?.structure ?? 'unread',
       read: active || survey.source === 'workspace' ? undefined : known?.read ?? regionPlaces?.(project.id) };
     publish(known ? held.current.map(row => row === known ? street : row) : [...held.current, street]);
   }
@@ -336,14 +336,15 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       }
       if (signal.aborted) return;
     }
-    publish(held.current.map(row => row === street ? { ...row, sites, profiled: true } : row));
+    publish(held.current.map(row => row === street ? { ...row, sites, structure: 'settled' } : row));
   }
   async function run() {
     const centre = walker.current?.lane;
     if (centre === undefined || job.current || (town?.current?.ownerDocument ?? document).hidden) return;
     trim(centre);
     const next = nextPage(centre);
-    const street = next ? undefined : held.current.find(row => row.rows && !row.profiled && !pending.current.has(row) && row.survey !== home?.page);
+    const street = next ? undefined : held.current.find(row => row.rows && row.structure === 'unread' &&
+      !pending.current.has(row) && row.survey !== home?.page);
     if (!next && !street) {
       // Every step replaces the timer, so the end of a rest is set again here.
       const rests = readable().map(({ id }) => resting.current.get(id) ?? 0).filter(until => until > Date.now() && until < Infinity);
@@ -505,7 +506,8 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       if (rows) resting.current.delete(project.id);
       else resting.current.set(project.id, Infinity);
       const canProfile = readGraph && survey.source !== 'workspace';
-      const fresh: Street = { project, directory, offset, survey, occupied, sites: next, rows, readAt: Date.now(), profiled: !canProfile,
+      const fresh: Street = { project, directory, offset, survey, occupied, sites: next, rows, readAt: Date.now(),
+        structure: canProfile ? 'unread' : 'settled',
         read: survey.source === 'workspace' ? undefined : regionPlaces?.(project.id) };
       if (known) retireGraph(known);
       publish(known ? held.current.map(row => row === known ? fresh : row) : [...held.current, fresh]);
@@ -515,6 +517,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       const request = new AbortController();
       pending.current.set(fresh, request);
       let sites = fresh.sites;
+      let structure: Street['structure'] = 'settled';
       try {
         const graph = await readGraph(project.id, {
           checkoutId: survey.checkoutId, head: survey.head, paths: survey.entries.map(entry => entry.path),
@@ -524,11 +527,11 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
         const { profiles } = worldMap(survey.entries, survey, graph);
         if (profiles.size) sites = decorated(sites, path => profiles.get(path));
       } catch {
-        if (!request.signal.aborted) tell('Project structure unavailable. You can still explore.');
+        structure = 'unavailable';
       } finally {
         pending.current.delete(fresh);
         if (!request.signal.aborted)
-          publish(held.current.map(row => row === fresh ? { ...row, sites, profiled: true } : row));
+          publish(held.current.map(row => row === fresh ? { ...row, sites, structure } : row));
       }
     } catch {
       if (!controller.signal.aborted) invalidate('Project streets unavailable. Try again.');
@@ -538,6 +541,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     if (!site.region) return;
     const { project, entry } = site.region;
     const { street } = directories.get(site.key)!;
+    const status = notice || (street.structure === 'unavailable' ? 'Project structure unavailable. You can still explore.' : '');
     const next = street.offset + street.sites.length;
     const inner = memberPlace(places, project.id, entry), closed = closedReason(places, project.id, entry);
     return <section className="td-coast-card td-gate-card" aria-label="Project street">
@@ -555,7 +559,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
         <button type="button" onClick={() => go(JSON.stringify(['project', project.id]))}>Walk back to gate</button>
       </div>
       {life}
-      {notice && <small role="status">{notice}</small>}
+      {status && <small role="status">{status}</small>}
     </section>;
   }
   // Each page repeats its project's hills. The latest reading holds every earlier one.

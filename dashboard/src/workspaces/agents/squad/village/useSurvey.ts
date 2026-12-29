@@ -34,7 +34,7 @@ export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?
   const cancel = useRef<() => void>(undefined);
   const touch = useRef<() => void>(undefined);
   const [revision, refresh] = useState(0);
-  const [data, save] = useState<SurveyResult & { query: MapQuery }>();
+  const [data, save] = useState<SurveyResult & { query: MapQuery; interrupted?: true }>();
   const [rootData, saveRoot] = useState<SurveyResult>();
   const [project, saveProject] = useState<{ reader: SurveyReader; id: string; branch: string | null }>();
   const [status, setStatus] = useState<{ reader: SurveyReader; query: MapQuery; state: 'busy' | 'error' | 'denied' }>();
@@ -85,9 +85,12 @@ export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?
           if (controller.signal.aborted) return;
           answered.current = error instanceof SupersededReadError ? -1 : at;
           if (answered.current >= 0) {
-            save(undefined);
+            const denied = error instanceof FileAccessError;
+            // Keep the address for retrying the walk without exposing the unread street.
+            save(before => !denied && before?.reader === activeReader && before.query === query
+              ? { ...before, interrupted: true } : undefined);
             saveRoot(undefined);
-            setStatus({ reader: activeReader, query, state: error instanceof FileAccessError ? 'denied' : 'error' });
+            setStatus({ reader: activeReader, query, state: denied ? 'denied' : 'error' });
           }
         } finally {
           if (!controller.signal.aborted) {
@@ -116,6 +119,7 @@ export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?
     touch.current?.();
   }, [files]);
   const current = status?.reader === reader && status?.query === query ? status.state : undefined;
+  const page = data?.reader === reader && data?.query === query ? data : undefined;
   return {
     query,
     go,
@@ -136,6 +140,7 @@ export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?
     busy: current === 'busy',
     error: current === 'error' || current === 'denied',
     denied: current === 'denied',
-    value: data?.reader === reader && data?.query === query ? data.value : undefined,
+    interrupted: page?.interrupted ? page.value : undefined,
+    value: page?.interrupted ? undefined : page?.value,
   };
 }

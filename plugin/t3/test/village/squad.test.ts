@@ -1241,6 +1241,62 @@ test('a reader sees retrying while a pass is in flight and never a false unchang
   await assert.rejects(readSquadPage(store), { reason: 'unavailable' });
 });
 
+test('a partial refresh preserves the retry for a row it has yet to replace', async () => {
+  const store = workerStore();
+  const edited = Array.from({ length: 63 }, (_, i) => 'edited-' + i);
+  const ids = ['owed', ...edited];
+  await store.run(ids, undefined, {
+    threadSource: id => id === 'owed' ? {
+      ...sourceFor(id), readWorkspace: Effect.fail(new FeatureEvidenceError({ reason: 'unavailable' })),
+    } : sourceFor(id),
+  });
+  assert.deepEqual(checkpointOf(store)!.unread, ['owed']);
+  const original = store.records.get('thread/owed')!;
+  assert.ok(original.gaps.includes(unreadGap));
+
+  const reads: string[] = [];
+  const window = (cursor: string | undefined) => ({
+    cursor: 'checkpoint-2', completeness: 'complete', watermark: 2,
+    items: cursor === 'checkpoint-2' ? [] : edited.map(changed),
+  });
+  const before = store.commits.length;
+  await store.run(ids, before + 1, { window, threadSource: countingReads(reads) });
+  assert.equal(store.commits.length, before + 1);
+  assert.deepEqual(reads, [...edited, 'owed']);
+  assert.equal(store.records.get('thread/owed'), original);
+  assert.deepEqual(checkpointOf(store)!.unread, ['owed']);
+
+  reads.length = 0;
+  await store.run(ids, undefined, { window, threadSource: countingReads(reads) });
+  assert.deepEqual(reads, [...edited, 'owed']);
+  assert.ok(!store.records.get('thread/owed')!.gaps.includes(unreadGap));
+  assert.equal(checkpointOf(store)!.unread, undefined);
+});
+
+test('a matching revision cannot attest to catch-up after the roster worker stops', async () => {
+  const store = workerStore();
+  const ready = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const worker = store.run(['one'], undefined, {
+    onReady: () => { ready.resolve(); return release.promise; },
+  });
+  await Promise.race([ready.promise, worker]);
+  try {
+    const knownRevision = store.commits.length;
+    assert.equal((await readSquadPage(store, { knownRevision })).state, 'unchanged');
+    await assert.rejects(readSquadPage(store, { knownRevision }, undefined, async key => {
+      if (key === 'checkpoint') {
+        release.resolve();
+        await worker;
+      }
+    }), { reason: 'conflict' });
+    await assert.rejects(readSquadPage(store, { knownRevision }), { reason: 'unavailable' });
+  } finally {
+    release.resolve();
+    await worker;
+  }
+});
+
 test('only an unreplayed window is reported after snapshot recovery, including on the next restart', async () => {
   const store = workerStore();
   async function observe(cursor: string | undefined, watermark: number, completeness: string, expected: unknown) {
@@ -3052,6 +3108,35 @@ test('only exact active tool items animate a call and input bodies stay out of t
   assert.deepEqual(summary.operations.map(o => o.kind),
     ['test','web_search','file_search','file_change','message','command','tool_call']);
   assert.doesNotMatch(JSON.stringify(summary), /private-|pnpm test/);
+});
+
+test('an active tool outside the detail limit leaves a gap in the thread summary', async () => {
+  const item = (input: string) => fileItem('command', 'tool', {
+    type: 'command_execution', input, status: 'running', completedAt: null,
+  });
+  const source = (input: string, options?: SourceOptions) => sourceFor('lead', {
+    thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null), executionNode('tool', 'tool_call', 'root')],
+    'turn-item': [item(input)],
+  }, false, false, options);
+  const command = 'echo ' + 'x'.repeat(8192 - encodeTurnItem(item('echo ')).length);
+  const gap = 'Some active tools have no detail.';
+  const read = (input: string, options?: SourceOptions) =>
+    Effect.runPromise(readThreadOnce(source(input, options), ThreadId.make('lead')));
+  const complete = await read(command);
+  assert.deepEqual(complete.operations.map(entry => entry.kind), ['command']);
+  assert.ok(!complete.gaps.includes(gap));
+
+  const oversized = await read(command + 'x');
+  assert.deepEqual(oversized.operations.map(entry => entry.kind), ['tool_call']);
+  assert.ok(oversized.gaps.includes(gap));
+
+  const truncated = await read(command + 'x', {
+    queryPage: ({ turnItemFilter }, page) => turnItemFilter === 'active-tools'
+      ? { ...page, items: page.items.map(row => ({ ...row, characters: 8192 })) } : page,
+  });
+  assert.deepEqual(truncated.operations.map(entry => entry.kind), ['tool_call']);
+  assert.ok(truncated.gaps.includes(gap));
 });
 
 test('terminal tool outcomes survive storage with exact actors and leave live operations and private bodies out of Replay', async () => {

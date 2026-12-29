@@ -272,9 +272,11 @@ rebuild, choose a fresh private SQLite file for the destination.
    `{"operation":"import","provider":"local","sessionId":"design","archive":…}`.
    Keep the archive and its page metadata intact. Each request must fit the
    262,144-byte limit, including the envelope. Each page commits separately.
-   After interruption, retry the last page. A conflicting live revision
-   rejects that page. Import preserves local capture grants, cursors and
-   unrelated runs.
+   After interruption, retry the last page. For an ordinary archive, sending
+   its first page again restarts the transfer even if that page is unchanged.
+   If a later page then returns `stale`, resend the intervening pages in order.
+   A conflicting live revision rejects that page. Import preserves local
+   capture grants, cursors and unrelated runs.
 
 `erase` revokes capture, retains the cursor and tombstones every run in scope,
 including evidence gaps. Even after a new grant, imports suppress previously

@@ -65,7 +65,7 @@ local model connection. Both recheck authority at dispatch. See the
 
 ## How a tick shares the summary queue
 
-Each tick applies the history invalidations present when the pass starts. Later writes remain queued for the next pass. A new revocation or edit still blocks dispatch and publication through the live consent and revision checks.
+Each tick applies the history invalidations present when the pass starts. Later writes remain queued for the next pass. Only the current lease holder can apply invalidations and advance the history cursor. A new revocation or edit still blocks dispatch and publication through the live consent and revision checks.
 
 The CLI claims up to eight due summaries per tick. Each source provider gets one turn per round. The queue records the last session each provider claimed in the same transaction as the claims. Short ticks and restarts resume the rotation. A retry joins the rotation when its deadline passes.
 
@@ -73,7 +73,7 @@ Two source providers can prepare evidence at once. Each provider processes its c
 
 ## Timing and recovery
 
-The first pass runs immediately. The scheduler waits for the requested interval after each pass. Job intervals must be at least one minute. Missed intervals coalesce into one run. An edit before dispatch cancels the old definition. An edit during generation prevents delivery. The next pass reads the new configuration. A terminal failure requires explicit recovery. A successful recovery restarts the interval.
+The first pass runs immediately. The scheduler waits for the requested interval after each pass. Job intervals must be at least one minute. Missed intervals coalesce into one run. An edit before dispatch cancels the old definition. An edit during generation prevents delivery. The next pass reads the new configuration. A terminal failure requires explicit recovery. A successful recovery restarts the interval. The report is replaced atomically under the store lease, so a superseded process cannot overwrite the retry's report.
 
 Set `settings.enabled` to false to stop new dispatches. SIGINT or SIGTERM cancels the active request and releases the lease after settlement. The deadline applies to the entire one-shot command or to each provider request in the foreground scheduler.
 

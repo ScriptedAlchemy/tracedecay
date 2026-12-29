@@ -773,12 +773,21 @@ test('a project with a hundred worktrees reads twelve addresses, four at a time'
 
   const many = Array.from({ length: 120 }, (_, i) => row('tree-' + i));
   const nested = Array.from({ length: 30 }, (_, i) => row('nested-' + i, 'nested'));
-  const full = await list([...nested, ...many], name => identity(name, name.startsWith('nested') ? foreign : own));
+  const finalReads = new Set(many.slice(11, 15).map(row => row.name));
+  const replies = Promise.withResolvers<void>();
+  let waiting = 0;
+  const full = await list([...nested, ...many], name => Effect.gen(function* () {
+    if (finalReads.has(name)) {
+      if (++waiting === finalReads.size) replies.resolve();
+      yield* Effect.promise(() => replies.promise);
+    }
+    return yield* identity(name, name.startsWith('nested') ? foreign : own);
+  }));
+  assert.equal(waiting, 4);
   assert.equal(full.incomplete, false);
   assert.deepEqual(full.worktrees.map(tree => tree.name), many.map(tree => tree.name), 'Every worktree is listed, so none looks withdrawn');
   const addressed = full.worktrees.filter(tree => tree.checkoutId);
-  // Reads that were under way when the twelfth address arrived still count.
-  assert.ok(addressed.length >= 12 && addressed.length <= 15, String(addressed.length));
+  assert.equal(addressed.length, 12);
   assert.equal(addressed[0]!.checkoutId, digest(['at', 'tree-0']));
   assert.equal(most, 4);
   assert.ok(reads.filter(name => name.startsWith('nested')).length <= 4, 'One answer settles a whole repository');
