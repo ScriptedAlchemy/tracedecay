@@ -120,12 +120,14 @@ function Details({ scope }: { scope: Scope }) {
   const [notice, setNotice] = useState('');
   const [query, setQuery] = useState('');
   const searching = useRef<AbortController>(undefined);
-  async function search(text: string, offset = 0) {
+  async function search(text: string, cursor?: NonNullable<Page['next']>) {
     setNotice('Checking saved summaries…');
     // Only the last search may answer. An older one that is slower would put its list under the newer query.
     searching.current?.abort();
     const own = searching.current = new AbortController();
-    const result = await read(searchProjectSummaries, { ...(text && { query: text }), ...(offset && { offset }) }, own.signal);
+    const input = text ? { query: text } : {};
+    let result = await read(searchProjectSummaries, { ...input, ...(cursor && { cursor }) }, own.signal);
+    if (cursor && result?.state === 'conflict') result = await read(searchProjectSummaries, input, own.signal);
     if (result === undefined) return;
     if (result?.state !== 'ready') return setNotice('The summaries could not be read.');
     setQuery(text);
@@ -133,6 +135,7 @@ function Details({ scope }: { scope: Scope }) {
     if (!result.enabled) return setNotice(offNotice);
     setNotice(result.summaries.length ? '' : text ? 'No summary has all of these words.' : 'This project has no summaries yet.');
   }
+  const next = page?.next;
   return <>
     <p>Short summaries of finished turns in this project. Turn them on or off in Settings, under Plugins and TraceDecay. Searching calls no model.</p>
     <p>Summaries saved in the old thread format can’t be read here. Use “Check this thread’s earlier turns” to make new summaries from the original messages.</p>
@@ -146,7 +149,7 @@ function Details({ scope }: { scope: Scope }) {
     <p role="status">{notice}</p>
     {page?.summaries.map(summary => <Summary key={summary.id} scope={scope} summary={summary} />)}
     {!!page?.hidden && <p>{page.hidden === 1 ? 'One summary is' : `${page.hidden} summaries are`} hidden because a message changed or the thread is archived or deleted.</p>}
-    {page && page.next !== null && <button type="button" onClick={() => void search(query, page.next ?? 0)}>Next summaries</button>}
+    {next && <button type="button" onClick={() => void search(query, next)}>Next summaries</button>}
     <EarlierTurns scope={scope} />
   </>;
 }
