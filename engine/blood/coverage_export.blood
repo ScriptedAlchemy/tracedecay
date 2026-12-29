@@ -1,0 +1,26 @@
+namespace engine
+
+extern service CoverageSink {
+    @indirect priv fn check(callback: u64, context: u64) -> u32;
+    @indirect priv fn emit(callback: u64, context: u64, root: u64, ids: [u64]) -> u32;
+}
+
+// The root count is written before the first row, so the caller can tell a
+// complete walk from one that omitted roots.
+@export("td_coverage_walk")
+pub fn traverse_coverage(nodes: u64, flags: [u8], annotations: [u64], pairs: [u64], limit: u64,
+                         mut count: [u64], context: u64, check: u64, emit: u64) -> u32 {
+    if count.len() != 1 || context == 0 || check == 0 || emit == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { CoverageSink } {
+            let roots = Vec.new<u64>()
+            let selected = coverage_roots(nodes, flags, annotations,
+                { => CoverageSink.check(check, context) }, mut roots)
+            if selected != 1 { return selected }
+            count[0] = roots.len()
+            coverage_walk(nodes, pairs, roots, limit,
+                { => CoverageSink.check(check, context) },
+                { root, ids => CoverageSink.emit(emit, context, root, ids) })
+        }
+    }
+}

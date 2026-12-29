@@ -26,7 +26,7 @@ pub(crate) struct Records<T> {
     rows: PhantomData<T>,
 }
 
-unsafe extern "C" fn destroy<T>(address: usize, count: usize) {
+pub(super) unsafe extern "C" fn destroy<T>(address: usize, count: usize) {
     // SAFETY: Blood passes only the initialized prefix, once, before free.
     unsafe { ptr::drop_in_place(ptr::slice_from_raw_parts_mut(address as *mut T, count)) }
 }
@@ -48,26 +48,19 @@ unsafe extern "C" fn fill<I: Iterator>(context: usize, address: usize, count: us
 }
 
 impl<T> Records<T> {
-    /// A failed producer stops the fill. Blood destroys the initialized prefix
-    /// before we return the original cancellation or extraction error.
-    pub(super) fn try_seal(
-        count: usize,
-        mut produce: impl FnMut(usize) -> Result<T, Error>,
-        order: impl FnOnce(&mut [T]),
-    ) -> Result<Arc<Self>, Error> {
-        let mut failure = None;
-        let rows = (0..count).map_while(|index| match produce(index) {
-            Ok(row) => Some(row),
-            Err(error) => {
-                failure = Some(error);
-                None
-            }
-        });
-        let result = Self::seal(count, rows, order);
-        match failure {
-            Some(error) => Err(error),
-            None => result,
-        }
+    /// Take over a table that Blood filled within a larger transaction.
+    ///
+    /// # Safety
+    /// `address` must name `count` initialized rows of `T` allocated by Blood,
+    /// or be zero when `count` is zero. The caller must hold the only claim to
+    /// release them, which this handle assumes.
+    pub(super) unsafe fn adopt(address: usize, count: usize) -> Arc<Self> {
+        const { assert!(align_of::<T>() <= 16 && size_of::<T>() > 0) };
+        Arc::new(Self {
+            address,
+            count,
+            rows: PhantomData,
+        })
     }
 
     pub(crate) fn seal<I: Iterator<Item = T>>(
@@ -155,25 +148,7 @@ impl<T> Drop for Records<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, Error, Records};
-
-    #[test]
-    fn failed_producer_releases_prefix_and_preserves_cause() {
-        let row = Arc::new(1);
-        let result = Records::try_seal(
-            4,
-            |index| {
-                if index == 2 {
-                    return Err(Error::Contract("producer stopped".into()));
-                }
-                assert!(index < 2);
-                Ok(row.clone())
-            },
-            |_| panic!("partial table was published"),
-        );
-        assert!(matches!(result, Err(Error::Contract(message)) if message == "producer stopped"));
-        assert_eq!(Arc::strong_count(&row), 1);
-    }
+    use super::{Arc, Records};
 
     #[test]
     fn incomplete_and_excess_records_release_every_initialized_value() {

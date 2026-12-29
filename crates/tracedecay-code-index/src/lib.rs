@@ -56,25 +56,19 @@ pub fn is_test_marker(record: &lineage::LineageSymbolRecordV1) -> bool {
     record.kind == "annotation_usage" && is_test_annotation_name(&record.simple_name)
 }
 
-fn is_test_annotation_name(name: &str) -> bool {
-    matches!(
-        name.rsplit("::").next().unwrap_or(name),
-        "test" | "wasm_bindgen_test" | "rstest" | "parameterized"
-    )
+unsafe extern "C" {
+    fn td_test_file(path: *const u8, len: usize) -> bool;
+    fn td_test_annotation(name: *const u8, len: usize) -> bool;
 }
 
-/// Directory components (ASCII case-insensitive) that mark every file below
-/// them as test code.
-const TEST_DIRECTORY_COMPONENTS: [&str; 5] = ["test", "tests", "__tests__", "spec", "e2e"];
+fn is_test_annotation_name(name: &str) -> bool {
+    // SAFETY: the pointer borrows the initialized bytes of `name` for this
+    // synchronous call, and the Blood predicate does not retain it.
+    unsafe { td_test_annotation(name.as_ptr(), name.len()) }
+}
 
-/// Filename markers (ASCII case-insensitive) that mark a file as test code
-/// wherever it lives.
-const TEST_FILE_NAME_MARKERS: [&str; 4] = [".test.", ".spec.", "_test.", "_spec."];
-
-/// Naming heuristic over a `/`-separated logical path: `true` when a
-/// directory component is exactly one of `TEST_DIRECTORY_COMPONENTS`, the
-/// final filename contains one of `TEST_FILE_NAME_MARKERS`, or the filename
-/// follows pytest's `test_*.py` discovery pattern.
+/// Blood matches directory components and filename markers ignoring ASCII
+/// case. The pytest filename pattern `test_*.py` is case-sensitive.
 ///
 /// Components that merely contain a marker word (`contest/`, `latest.rs`) do
 /// not match, and a marker inside a directory name (`fixtures.test.d/`) is
@@ -82,24 +76,9 @@ const TEST_FILE_NAME_MARKERS: [&str; 4] = [".test.", ".spec.", "_test.", "_spec.
 /// heuristic, distinct from parser-proven test annotations; native-path
 /// normalization belongs to the admission boundary that produced the path.
 pub fn is_test_file(path: &str) -> bool {
-    let mut components = path.rsplit('/');
-    let file_name = components.next().unwrap_or_default();
-    (file_name.starts_with("test_") && file_name.ends_with(".py"))
-        || TEST_FILE_NAME_MARKERS
-            .iter()
-            .any(|marker| contains_ascii_case_insensitive(file_name, marker))
-        || components.any(|directory| {
-            TEST_DIRECTORY_COMPONENTS
-                .iter()
-                .any(|name| directory.eq_ignore_ascii_case(name))
-        })
-}
-
-fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
-    haystack
-        .as_bytes()
-        .windows(needle.len())
-        .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+    // SAFETY: the pointer borrows the initialized bytes of `path` for this
+    // synchronous call, and the Blood predicate does not retain it.
+    unsafe { td_test_file(path.as_ptr(), path.len()) }
 }
 
 #[cfg(test)]
@@ -108,10 +87,24 @@ mod is_test_file_tests {
 
     #[test]
     fn qualified_test_attributes_preserve_their_test_marker() {
-        for annotation in ["test", "tokio::test", "async_std::test"] {
+        for annotation in [
+            "test",
+            "tokio::test",
+            "async_std::test",
+            "crate::nested::rstest",
+            "wasm_bindgen_test",
+            "parameterized",
+        ] {
             assert!(is_test_annotation_name(annotation), "{annotation}");
         }
-        for annotation in ["cfg", "tokio::main", "test_support"] {
+        for annotation in [
+            "cfg",
+            "tokio::main",
+            "test_support",
+            "test::",
+            "tokio::Test",
+            "x:test",
+        ] {
             assert!(!is_test_annotation_name(annotation), "{annotation}");
         }
     }
@@ -135,6 +128,8 @@ mod is_test_file_tests {
             "crates/x/tests/",
             "packages/app/src/__tests__/deep/nested/helper.js",
             "src/pkg/test_client.py",
+            "src/資料/TeStS/helper.rs",
+            "src/test_.py",
         ] {
             assert!(is_test_file(path), "{path}");
         }
@@ -161,6 +156,8 @@ mod is_test_file_tests {
             "src/testnet/client.rs",
             "src/test_support.rs",
             "src/pkg/contest_client.py",
+            "src/TEST_client.py",
+            "src/test_client.PY",
             "tests",
             "",
         ] {

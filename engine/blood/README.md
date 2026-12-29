@@ -88,7 +88,17 @@ The decision model checks three job states and two invalid codes with and
 without expiry. The competing-task test uses Blood atomics. Node tests
 exercise the actual host callbacks. Neither verifies every thread schedule.
 
-[Sealed records](records.blood) allocates the generation's file handles,
+[Generation materialization](materialization.blood) decides reuse from parent
+identity observations, plans extraction windows, allocates and sorts the file
+table, and sequences resolution, sealing and validation. Blood tracks the
+initialized prefix and requests charges for retained and temporary bytes.
+Rust still builds typed extraction records, performs cross-file resolution,
+computes canonical hashes and seals manifests and projections. Planning and
+sorting scratch space is outside the construction charge. The bounded model
+checks refusal and cleanup with simulated providers. It cannot prove actual
+allocation sizes, provider behavior or Rust destructor safety.
+
+[Sealed records](records.blood) allocates tables for
 canonical edges, abstentions, imports, unresolved calls, lineage rows and
 the aggregate chunk and symbol handles. The latter two tables are reserved
 before filling, populated from borrowed per-file records and sorted in place.
@@ -122,15 +132,33 @@ callback safety or correctness for unbounded manifests.
 
 [Generation assembly](assembly.blood) selects reuse or fresh extraction,
 allocates the prepared index and reservation slots, and charges the index
-plus the roster with saturating arithmetic. Rust supplies canonical extraction,
-index population and the shared process memory service. A provider returns
-success only after writing its slot. Blood destroys initialized values and
-releases storage in reverse allocation order on refusal or retirement.
+plus the roster with saturating arithmetic. The [generation
+header](generation.blood) is a typed borrowed header carrying `Roster`,
+`IndexStorage` and the report handle. Rust supplies canonical extraction,
+index population and the shared process memory service. Rust owns the staging
+destructors and nested provider records. A provider returns success only after
+writing its slot. Blood destroys initialized values and releases storage in
+reverse allocation order on refusal. At retirement, Blood calls the destructor
+callback for published values, drops the report and frees the index,
+reservation and roster blocks.
+
+[Generation report storage](generation_report.blood) copies the ID, provider,
+counts and omissions into a `std.hot` shared box. The stored copy is independent
+of returned JavaScript results. The [report renderer](report_render.blood)
+borrows that box during impact.
+
 The [assembly model](assembly_tests.blood) covers fresh and reusable scopes,
 ordinary and saturating charges, unread and invalid inputs, and failure at
 each provider or allocation step. It checks cleanup across two closes.
 The model assumes synchronous callbacks that honor the initialization
 contract. It cannot verify Rust destructors or pointer validity.
+
+The finite [retirement model](generation_model_tests.blood) covers sealed and
+unsealed headers across zero through three prepared rows. It checks one
+destructor callback, one report drop and one release per nonzero block in
+retirement order. It assumes matching C layouts and valid C lifetimes for the
+borrowed header and provider records. It excludes destructor bodies and raw
+pointer safety.
 
 The [word index](words.blood) admits up to 33,554,432 packed entries
 (128 MiB of identifiers and evidence). Blood allocates immutable rows,
@@ -146,8 +174,12 @@ The table has no deletions and grows before occupancy exceeds three quarters.
 Merging a worker batch consumes its offset array in order, replacing each
 offset with the shared ordinal after reading the corresponding spelling.
 The worker no longer needs those offsets to address text. Rust lowercases
-Unicode per identifier, deduplicates rows and pins shared rows across views
-with Arc. The last view returns
+Unicode per identifier and pins shared rows across views with Arc. The
+[word pool](word_pool.blood) follows collision chains and compares the packed
+words before sharing a row. Under capacity pressure it rebuilds the directory
+with only the rows pinned outside the pool. The eight-state model varies
+liveness for three colliding rows and substitutes an equality predicate for
+raw memory reads. The last view returns
 each allocation to Blood even after the checkout cache has been cleared.
 The two-identifier model exhausts the evidence bits for split search terms.
 A second model checks compact equality and prefix matching against explicit
@@ -177,9 +209,18 @@ does not prove pointer safety, reference counts or absence of hash
 collisions. Native tests exercise chain growth and replacement. Node tests
 exercise version changes, root eviction and views retained across clear.
 
+[Source admission](source_admission.blood) orders validated paths, refuses
+duplicates before reading their payloads and budgets incoming source bytes.
+[Capture](source_admission_capture.blood) walks the sorted prior roster once
+to match paths and reject stale retained digests. Node lends JavaScript
+properties and owns converted strings. The bounded models assume stable path
+storage and synchronous providers.
+
 The [file roster](roster.blood) allocates contiguous slots for the sorted
 provider records and their extraction flags. Blood checks capacity and the
 combined byte budget for new and retained files before each insertion.
+Retained bytes accumulate with saturating addition only after successful file
+admission, and a refused file leaves them unchanged.
 Rust initializes the granted slot immediately, borrows its canonical logical
 path for binary search and destroys the initialized prefix before Blood frees
 the block. The extraction provider retains the strings, source buffers and
@@ -210,6 +251,18 @@ it through the same allocator.
 [Ordinal sets](attribution.blood) validate ordinals before allocating immutable
 test attribution bitmaps. A limited generation reports potential tests and
 lends no confirmed roots to route selection.
+
+[Root selection](coverage_roots.blood) combines callable flags with test paths
+and annotation edges. An annotation outside the chunk table can mark a
+callable but cannot itself become a traversal root.
+[Coverage traversal](coverage_walk.blood) builds its graph from canonical Rust
+ordinal pairs and emits unique reachability for each root, including the root,
+in sorted order. It checks cancellation. Blood refuses output beyond the
+cumulative 128 Ki occurrence limit supplied by Rust. For a limited generation,
+[limited roots](limited_roots.blood) uses fallback annotations and test paths
+only to mark potential roots. The three-node model covers all 64 directed
+graphs and checks reachability and ordering. It excludes storage, pointer
+lifetimes and unbounded cases.
 
 - [Index planning](index.blood) uses canonical scope and file comparisons to
   decide which files need extraction. The Rust index provider captures and
@@ -297,8 +350,11 @@ lends no confirmed roots to route selection.
   in Blood for the duration of a query. The key scratch buffer is released
   before traversal. Grouped walks share the rows and each gets a fresh
   breadth-first queue. [Walk reporting](walk.blood) sorts each row using
-  the bridge's typed source comparator, selects endpoints from packed pairs
+  [source order](traversal_order.blood), selects endpoints from packed pairs
   and import links, and stores requested visits, evidence and routes in Blood.
+  [Graph state](traversal.blood) owns projected relations and imports and
+  releases them together. Blood allocates seeds and orders evidence by rank,
+  path ordinal and span. Rust supplies evidence fields and compares tied names.
   Routes share a contiguous step buffer. The bridge borrows the completed
   report for synchronous rendering and can read adjacency rows directly.
 - [Accounting names](account_names.blood) groups reached declarations by

@@ -1,0 +1,132 @@
+namespace engine
+
+// Compare bytes[start..end] with a lowercase ASCII word. Folding only the
+// input is exact because no word contains an uppercase letter.
+priv fn word_matches(bytes: [u8], start: u64, end: u64, word: str, fold: bool) -> bool
+requires start <= end && end <= bytes.len()
+{
+    if end - start != word.len() { return false }
+    for i in 0..word.len() {
+        let b = bytes[start + i]
+        let folded = if fold && b >= 65 && b <= 90 { b + 32 } else { b }
+        if folded != word.byte(i) { return false }
+    }
+    true
+}
+
+priv fn test_directory(path: [u8], start: u64, end: u64) -> bool
+requires start <= end && end <= path.len()
+{
+    word_matches(path, start, end, "test", true) ||
+        word_matches(path, start, end, "tests", true) ||
+        word_matches(path, start, end, "__tests__", true) ||
+        word_matches(path, start, end, "spec", true) ||
+        word_matches(path, start, end, "e2e", true)
+}
+
+// Every filename marker is six bytes: ".test.", ".spec.", "_test.", "_spec.".
+priv fn marked_filename(path: [u8], start: u64) -> bool
+requires start <= path.len()
+{
+    let at = start
+    while path.len() - at >= 6 {
+        if (path[at] == 46 || path[at] == 95) &&
+            (word_matches(path, at + 1, at + 6, "test.", true) ||
+             word_matches(path, at + 1, at + 6, "spec.", true)) { return true }
+        at += 1
+    }
+    false
+}
+
+// Pytest discovery is case-sensitive, unlike directories and markers.
+priv fn pytest_filename(path: [u8], start: u64) -> bool
+requires start <= path.len()
+{
+    path.len() - start >= 8 &&
+        word_matches(path, start, start + 5, "test_", false) &&
+        word_matches(path, path.len() - 3, path.len(), ".py", false)
+}
+
+// Logical paths are separated by '/'. The final component is the filename,
+// even when empty, and never counts as a directory.
+@export("td_test_file")
+pub fn export_test_file(path: [u8]) -> bool { test_file(path) }
+
+priv fn test_file(path: [u8]) -> bool {
+    let start = 0u64
+    for i in 0..path.len() {
+        if path[i] == 47 {
+            if test_directory(path, start, i) { return true }
+            start = i + 1
+        }
+    }
+    pytest_filename(path, start) || marked_filename(path, start)
+}
+
+// Only the segment after the last "::" names the annotation.
+@export("td_test_annotation")
+pub fn export_test_annotation(name: [u8]) -> bool { test_annotation(name) }
+
+priv fn test_annotation(name: [u8]) -> bool {
+    let start = 0u64
+    for i in 1..name.len() {
+        if name[i - 1] == 58 && name[i] == 58 { start = i + 1 }
+    }
+    word_matches(name, start, name.len(), "test", false) ||
+        word_matches(name, start, name.len(), "wasm_bindgen_test", false) ||
+        word_matches(name, start, name.len(), "rstest", false) ||
+        word_matches(name, start, name.len(), "parameterized", false)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn file_without_heap(path: str) -> bool { test_file(path) }
+
+@budget(max_heap_allocs: 0)
+priv fn annotation_without_heap(name: str) -> bool { test_annotation(name) }
+
+test "test directories match whole components ignoring ASCII case" {
+    assert file_without_heap("tests/integration.rs")
+    assert file_without_heap("a/TeSt/b/c.rs")
+    assert file_without_heap("a/__TESTS__/b.js")
+    assert file_without_heap("Spec/models.rb")
+    assert file_without_heap("E2E/login.ts")
+    assert file_without_heap("/tests/")
+    assert file_without_heap("src/資料/TeStS/helper.rs")
+    assert !file_without_heap("src/contest/a.rs")
+    assert !file_without_heap("src/e2e_helpers/a.rs")
+    assert !file_without_heap("src/fixtures.test.d/a.rs")
+    assert !file_without_heap("tests")
+    assert !file_without_heap("")
+    assert !file_without_heap("/")
+}
+
+test "filename markers ignore ASCII case and pytest names do not" {
+    assert file_without_heap("src/Utils.Test.ts")
+    assert file_without_heap("src/utils.SPEC.js")
+    assert file_without_heap("src/utils_test.rs")
+    assert file_without_heap("src/utils_Spec.py")
+    assert file_without_heap(".test.")
+    assert file_without_heap("src/test_client.py")
+    assert file_without_heap("test_.py")
+    assert !file_without_heap("src/TEST_client.py")
+    assert !file_without_heap("src/test_client.PY")
+    assert !file_without_heap("src/test_support.rs")
+    assert !file_without_heap("src/test.rs")
+    assert !file_without_heap("src/latest.rs")
+    assert !file_without_heap("src/a.test")
+}
+
+test "test annotations match the last qualified segment exactly" {
+    assert annotation_without_heap("test")
+    assert annotation_without_heap("tokio::test")
+    assert annotation_without_heap("crate::nested::rstest")
+    assert annotation_without_heap("wasm_bindgen_test")
+    assert annotation_without_heap("parameterized")
+    assert annotation_without_heap(":::test")
+    assert !annotation_without_heap("")
+    assert !annotation_without_heap("test::")
+    assert !annotation_without_heap("test::main")
+    assert !annotation_without_heap("tokio::Test")
+    assert !annotation_without_heap("x:test")
+    assert !annotation_without_heap("test_support")
+}

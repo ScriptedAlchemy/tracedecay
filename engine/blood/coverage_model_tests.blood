@@ -1,0 +1,161 @@
+namespace engine
+
+// Six bits encode every directed graph on three nodes without self edges.
+// Each action adds one absent edge, so exploration covers all 64 graphs.
+@derive(Copy)
+priv struct CoverageGraphs {}
+
+impl verify.Model<u64, u64> for CoverageGraphs {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        for bit in 0..6 {
+            if !present(state, bit) { out.push(1u64 << bit) }
+        }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state | action) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !correct_coverage(state) {
+            broken.push(verify.FailureId.invariant("coverage", .Custom("incorrect reachability, order or root sequence")))
+        }
+    }
+}
+
+priv fn coverage_edge(state: u64, from: u64, to: u64) -> bool {
+    if from == to { return false }
+    let slot = if to > from { to - 1 } else { to }
+    present(state, from * 2 + slot)
+}
+
+// With three nodes, every simple path has at most two hops and the only
+// possible intermediate is the remaining node.
+priv fn coverage_reaches(state: u64, from: u64, to: u64) -> bool {
+    if from == to || coverage_edge(state, from, to) { return true }
+    let middle = 3 - from - to
+    coverage_edge(state, from, middle) && coverage_edge(state, middle, to)
+}
+
+priv fn correct_coverage(state: u64) -> bool {
+    let pairs = Vec.new<u64>()
+    // Descending insertion keeps the input order from supplying sorted output.
+    for a in 0..3 {
+        for b in 0..3 {
+            let from = 2 - a
+            let to = 2 - b
+            if coverage_edge(state, from, to) {
+                pairs.push(from)
+                pairs.push(to)
+            }
+        }
+    }
+    let roots = [0u64, 1, 2]
+    let emitted = 0u64
+    let valid = true
+    let status = coverage_walk(3, pairs, roots, 9, { => 1 }, { root, ids =>
+        if emitted >= 3 || root != emitted {
+            valid = false
+            return 0
+        }
+        emitted += 1
+        let at = 0u64
+        for node in 0..3 {
+            if coverage_reaches(state, root, node) {
+                if at >= ids.len() || ids[at] != node {
+                    valid = false
+                    return 0
+                }
+                at += 1
+            }
+        }
+        if at != ids.len() {
+            valid = false
+            return 0
+        }
+        1
+    })
+    status == 1 && valid && emitted == 3
+}
+
+test "coverage matches direct reachability on every three-node graph" {
+    let space = verify.spec<CoverageGraphs, u64, u64>(CoverageGraphs {}).explore(.{})
+    assert space.is_exhausted()
+    assert space.states_len() == 64
+}
+
+test "duplicate edges emit each covered node once" {
+    let pairs = [0u64, 1, 0, 1, 1, 0]
+    let roots = [0u64]
+    let emitted = 0u64
+    let status = coverage_walk(2, pairs, roots, 2, { => 1 }, { root, ids =>
+        emitted += 1
+        if root == 0 && ids.len() == 2 && ids[0] == 0 && ids[1] == 1 { 1 } else { 0 }
+    })
+    assert status == 1 && emitted == 1
+}
+
+test "malformed coverage inputs are refused before emission" {
+    let roots = [0u64]
+    let emitted = 0u64
+    let odd = [0u64, 1, 2]
+    assert coverage_walk(3, odd, roots, 9, { => 1 }, { _root, _ids => emitted += 1; 1 }) == 0
+    let bad_source = [3u64, 0]
+    assert coverage_walk(3, bad_source, roots, 9, { => 1 }, { _root, _ids => emitted += 1; 1 }) == 0
+    let bad_target = [0u64, 3]
+    assert coverage_walk(3, bad_target, roots, 9, { => 1 }, { _root, _ids => emitted += 1; 1 }) == 0
+    let edge = [0u64, 1]
+    let bad_root = [3u64]
+    assert coverage_walk(3, edge, bad_root, 9, { => 1 }, { _root, _ids => emitted += 1; 1 }) == 0
+    assert emitted == 0
+}
+
+test "a refused emission stops coverage" {
+    let pairs = [0u64, 1, 1, 2]
+    let roots = [0u64, 1, 2]
+    for refused in 0..3 {
+        let calls = 0u64
+        let status = coverage_walk(3, pairs, roots, 9, { => 1 }, { root, _ids =>
+            calls += 1
+            if root == refused { 0 } else { 1 }
+        })
+        assert status == 0 && calls == refused + 1
+    }
+}
+
+// Refuse each checkpoint reached by a complete walk in turn.
+test "cancellation at every coverage checkpoint is reported" {
+    let pairs = [0u64, 1, 1, 2]
+    let roots = [0u64, 1, 2]
+    let checks = 0u64
+    let complete = coverage_walk(3, pairs, roots, 9, { =>
+        checks += 1
+        1
+    }, { _root, _ids => 1 })
+    assert complete == 1 && checks > 0
+    for stop in 0..checks {
+        let seen = 0u64
+        let status = coverage_walk(3, pairs, roots, 9, { =>
+            seen += 1
+            if seen == stop + 1 { 0 } else { 1 }
+        }, { _root, _ids => 1 })
+        assert status == 2 && seen == stop + 1
+    }
+}
+
+// The chain retains 3 + 2 + 1 nodes. Limits 3..5 admit every root alone,
+// so only a budget accumulated across roots refuses them.
+test "the coverage budget accumulates across roots" {
+    let pairs = [0u64, 1, 1, 2]
+    let roots = [0u64, 1, 2]
+    for limit in 0..7 {
+        let retained = 0u64
+        let status = coverage_walk(3, pairs, roots, limit, { => 1 }, { _root, ids =>
+            retained += ids.len()
+            1
+        })
+        assert retained <= limit
+        if limit == 6 {
+            assert status == 1 && retained == 6
+        } else {
+            assert status == 3
+        }
+    }
+}
