@@ -513,10 +513,21 @@ pub(crate) struct OrdinalSet {
     words: usize,
 }
 
-#[repr(C)]
-pub(crate) struct TypeLink {
-    pub owner: usize,
-    pub target: usize,
+pub(crate) enum Member {
+    Followed,
+    SameName,
+    Other,
+}
+
+unsafe extern "C" fn classify_member<F: Fn(usize) -> Member>(provider: u64, member: usize) -> u32 {
+    // SAFETY: the synchronous walk borrows its caller's classifier.
+    let classify = unsafe { &*(provider as *const F) };
+    match catch_unwind(AssertUnwindSafe(|| classify(member))) {
+        Ok(Member::Followed) => 1,
+        Ok(Member::SameName) => 2,
+        Ok(Member::Other) => 3,
+        Err(_) => 0,
+    }
 }
 
 pub(crate) unsafe extern "C" fn check_control(context: u64) -> u32 {
@@ -528,12 +539,12 @@ pub(crate) unsafe extern "C" fn check_control(context: u64) -> u32 {
 unsafe extern "C" {
     fn td_inherited(
         symbols: usize,
-        owners: *const usize,
-        owners_len: usize,
-        bases: *const TypeLink,
-        bases_len: usize,
-        candidates: *const TypeLink,
-        candidates_len: usize,
+        pairs: *const u64,
+        pairs_len: usize,
+        classes: *const u8,
+        classes_len: usize,
+        provider: u64,
+        classify: u64,
         context: u64,
         check: u64,
         result: *mut usize,
@@ -565,11 +576,11 @@ impl OrdinalSet {
         Self::from_result(symbols, status, result)
     }
 
-    pub(crate) fn inherited(
+    pub(crate) fn inherited<F: Fn(usize) -> Member>(
         symbols: usize,
-        owners: &[usize],
-        bases: &[TypeLink],
-        candidates: &[TypeLink],
+        pairs: &[u64],
+        classes: &[u8],
+        classify: F,
         control: &Control,
     ) -> Result<Self> {
         let mut result = [0; 2];
@@ -577,12 +588,12 @@ impl OrdinalSet {
         let status = checked(unsafe {
             td_inherited(
                 symbols,
-                owners.as_ptr(),
-                owners.len(),
-                bases.as_ptr(),
-                bases.len(),
-                candidates.as_ptr(),
-                candidates.len(),
+                pairs.as_ptr(),
+                pairs.len(),
+                classes.as_ptr(),
+                classes.len(),
+                &classify as *const F as u64,
+                classify_member::<F> as *const () as u64,
                 control as *const Control as u64,
                 check_control as *const () as u64,
                 result.as_mut_ptr(),

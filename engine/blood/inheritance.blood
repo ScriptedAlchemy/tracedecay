@@ -1,7 +1,7 @@
 namespace engine
 
-@repr(C) @derive(Copy)
-pub struct TypeLink {
+@derive(Copy)
+priv struct TypeLink {
     owner: u64
     target: u64
 }
@@ -32,16 +32,48 @@ priv fn inherited_members(owners: [u64], bases: [TypeLink], candidates: [TypeLin
     .Some(move result)
 }
 
+extern service MemberProvider {
+    @indirect priv fn classify(callback: u64, context: u64, member: u64) -> u32;
+}
+
+// Only name comparison needs the host's canonical strings. The same sealed
+// pairs used by public walks supply the owner and base graph.
+priv fn select_inherited(symbols: u64, pairs: [u64], classes: [u8],
+                         classify: u64 -> u32, check: () -> u32) -> Option<Vec<u64>> {
+    if pairs.len() != classes.len() { return .None }
+    let owners = Vec.new<u64>()
+    let bases = Vec.new<TypeLink>()
+    let candidates = Vec.new<TypeLink>()
+    for i in 0..pairs.len() {
+        if i % 1024 == 0 && check() == 0 { return .None }
+        if classes[i] & (BASE_LINK | MEMBER_LINK) == 0 { continue }
+        let source = pairs[i] & 0xffffffffu64
+        let target = pairs[i] >> 32
+        if source == 0 || target == 0 { continue }
+        if source > symbols || target > symbols { return .None }
+        let link = TypeLink { owner: source - 1, target: target - 1 }
+        if classes[i] & BASE_LINK != 0 {
+            bases.push(link)
+        } else {
+            match classify(link.target) {
+                1 => owners.push(link.owner),
+                2 => candidates.push(link),
+                3 => continue,
+                _ => return .None,
+            }
+        }
+    }
+    inherited_members(owners, bases, candidates, check)
+}
+
 @export("td_inherited")
-pub fn inherited(symbols: u64, owners: [u64], bases: [TypeLink], candidates: [TypeLink],
+pub fn inherited(symbols: u64, pairs: [u64], classes: [u8], provider: u64, classify: u64,
                  context: u64, check: u64, mut result: [u64]) -> u32 {
     if result.len() != 2 || symbols > std.u32.MAX.to_u64() { return 0 }
-    for link in bases {
-        if link.owner >= symbols || link.target >= symbols { return 2 }
-    }
     provide { std.Unsafe } {
-        provide { Graph, OrdinalMemory } {
-            let .Some(ids) = inherited_members(owners, bases, candidates,
+        provide { Graph, OrdinalMemory, MemberProvider } {
+            let .Some(ids) = select_inherited(symbols, pairs, classes,
+                { member => MemberProvider.classify(classify, provider, member) },
                 { => Graph.check(check, context) }) else { return 0 }
             let bits = ordinals(symbols, ids) catch {
                 OrdinalError.InvalidOrdinal => return 2,

@@ -350,30 +350,13 @@ impl<'a> Accountant<'a> {
         control: &'a Control,
     ) -> Result<Self> {
         let mut relations = HashMap::<_, Vec<_>>::new();
-        let mut owners = Vec::new();
-        let mut bases = Vec::new();
-        let mut candidates = Vec::new();
-        for (edge, source, target) in index.relations() {
+        for (edge, source, _) in index.relations() {
             control.checkpoint()?;
-            let link = blood::TypeLink {
-                owner: source,
-                target,
-            };
-            match edge.kind {
-                RelationEdgeKindV1::Contains => {
-                    let member = &index.sealed.symbols().symbols[target];
-                    if let Some(group) = wanted.get(&member.simple_name) {
-                        if group.ids.contains(&target) {
-                            owners.push(source);
-                        } else {
-                            candidates.push(link);
-                        }
-                    }
-                    continue;
-                }
-                RelationEdgeKindV1::Implements | RelationEdgeKindV1::Extends => bases.push(link),
-                RelationEdgeKindV1::Annotates => continue,
-                _ => {}
+            if matches!(
+                edge.kind,
+                RelationEdgeKindV1::Contains | RelationEdgeKindV1::Annotates
+            ) {
+                continue;
             }
             // An answer shows only relations from code it can show.
             if let Some(file) = index.file_of(source) {
@@ -383,18 +366,12 @@ impl<'a> Accountant<'a> {
                     .push(edge);
             }
         }
-        let files = index
-            .sealed
-            .snapshot()
-            .files
-            .iter()
-            .enumerate()
-            .map(|(at, row)| (row.logical_path.as_str(), at))
-            .collect::<HashMap<_, _>>();
+        let (pairs, classes, _) = index.graph_inputs();
+        let symbols = &index.sealed.symbols().symbols;
         let mut imports = HashMap::<_, Vec<_>>::new();
         for import in facts::imports(index, prepared, true, control)? {
             let import = import?;
-            if let Some(&file) = files.get(import.row.logical_path.as_str()) {
+            if let Some(file) = index.file(&import.row.logical_path) {
                 imports.entry(file).or_default().push(Import {
                     local: import.row.local_name.as_deref(),
                     span: (import.row.span.start_byte, import.row.span.end_byte),
@@ -407,10 +384,14 @@ impl<'a> Accountant<'a> {
         }
         Ok(Self {
             inherited: blood::OrdinalSet::inherited(
-                index.sealed.symbols().symbols.len(),
-                &owners,
-                &bases,
-                &candidates,
+                symbols.len(),
+                pairs,
+                classes,
+                |target| match wanted.get(&symbols[target].simple_name) {
+                    Some(group) if group.ids.contains(&target) => blood::Member::Followed,
+                    Some(_) => blood::Member::SameName,
+                    None => blood::Member::Other,
+                },
                 control,
             )?,
             index,

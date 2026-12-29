@@ -355,10 +355,9 @@ impl GenerationIndex {
                     RelationEdgeKindV1::Annotates => 3,
                     RelationEdgeKindV1::Uses
                     | RelationEdgeKindV1::TypeOf
-                    | RelationEdgeKindV1::Implements
-                    | RelationEdgeKindV1::Extends
                     | RelationEdgeKindV1::Returns
                     | RelationEdgeKindV1::Receives => 4,
+                    RelationEdgeKindV1::Implements | RelationEdgeKindV1::Extends => 5,
                 },
             });
             if edge.kind == RelationEdgeKindV1::Annotates && markers.contains(&edge.from_occurrence)

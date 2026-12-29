@@ -29,8 +29,8 @@ priv fn correct_projection(state: u64) -> bool {
     let restricted = present(state, 4)
     let eligible = !anchored || (present(state, 0) && present(state, 1))
     let pairs = [0x200000001u64, 0x100000002, 0x200000001, 0x200000001, 0x100000002, 1, 0x100000000]
-    let classes = [relation_class(1, 1), relation_class(2, 4), relation_class(3, 2),
-                   relation_class(1, 3), relation_class(4, 1), 1u8, 1u8]
+    let classes = [evidence_class(1, 1), evidence_class(2, 4), evidence_class(3, 2),
+                   evidence_class(1, 3), evidence_class(4, 1), 1u8, 1u8]
     for kind in 1..4 {
         let view = GraphView { reference: if restricted { 1 } else { 2 }, near: if restricted { 1 } else { 0 }, kind: kind.to_u32(), incoming, anchored }
         let membership = [99u64]

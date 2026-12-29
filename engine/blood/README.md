@@ -245,9 +245,11 @@ lends no confirmed roots to route selection.
   range, resumes admitted quanta and discards rejected trees. Rust supplies
   source bytes, fuel and clock observations, cancellation and the borrowed
   prior tree. Only an accepted tree transfers to the extraction provider.
-- [Inheritance](inheritance.blood) walks from owners of followed methods through
-  base types and implemented interfaces using the same compressed rows and
-  breadth-first traversal. Blood returns a bitmap of same-name candidates
+- [Inheritance](inheritance.blood) selects owners, base links and same-name
+  candidates from sealed endpoint pairs. Structural flags share the class
+  byte with the public traversal mask but never authorize a public edge.
+  Blood walks base types and implemented interfaces using the compressed
+  rows and breadth-first traversal. It returns a bitmap of same-name candidates
   reachable from those owners. Rust supplies the name comparisons and retains
   the canonical relation rows for reporting individual source locations.
 - [Relation selection](projection.blood) admits verified edges by view, direction,

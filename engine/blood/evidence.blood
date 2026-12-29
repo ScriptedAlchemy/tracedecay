@@ -29,8 +29,19 @@ ensures { c => c == 0 || c == 1 || c == 2 || c == 4 }
         2 => 4,
         3 => 0,
         4 => 2,
+        5 => 2,
         _ => 0,
     }
+}
+
+// Low bits authorize public graph views. Accounting also needs the
+// structural kind independently of authority, including unpublished uses.
+priv const MEMBER_LINK: u8 = 8
+priv const BASE_LINK: u8 = 16
+
+priv fn evidence_class(authority: u32, role: u32) -> u8 {
+    let kind = relation_class(authority, role)
+    if role == 2 { kind | MEMBER_LINK } else if role == 5 { kind | BASE_LINK } else { kind }
 }
 
 priv fn published(id: u64, symbols: u64) -> u64
@@ -60,7 +71,7 @@ priv fn bind_sites(symbols: u64, edges: [RelationInput], references: [Site], mut
         if i % 1024 == 0 && check() == 0 { fail .Interrupted }
         let edge = edges[i]
         sites.insert(edge.site)
-        classes[i] = relation_class(edge.authority, edge.role)
+        classes[i] = evidence_class(edge.authority, edge.role)
         rows[i] = published(edge.site.source, symbols) | (published(edge.target, symbols) << 32)
     }
     let pending = 0u64

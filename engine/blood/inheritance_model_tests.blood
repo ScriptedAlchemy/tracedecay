@@ -51,18 +51,28 @@ priv fn oracle_reachable(state: u64, owner: u64) -> bool {
 }
 
 priv fn correct_inheritance(state: u64) -> bool {
-    let bases = Vec.new<TypeLink>()
+    let pairs = Vec.new<u64>()
+    let classes = Vec.new<u8>()
     for owner in 0..3 {
         for target in 0..3 {
-            if owner != target && link_on(state, owner, target) {
-                bases.push(TypeLink { owner: owner, target: target })
+            if link_on(state, owner, target) {
+                pairs.push((owner + 1) | ((target + 1) << 32))
+                classes.push(evidence_class(2, 5))
+            }
+        }
+        if seeded(state, owner) {
+            // Accounting includes structural evidence even when the public
+            // walk excludes its authority. Duplicate owners are harmless.
+            for authority in 3..5 {
+                pairs.push((owner + 1) | ((owner + 4) << 32))
+                classes.push(evidence_class(authority.to_u32(), 2))
             }
         }
     }
-    let owners = Vec.new<u64>()
-    for owner in 0..3 {
-        if seeded(state, owner) { owners.push(owner); owners.push(owner) }
-    }
+    pairs.push(0)
+    classes.push(evidence_class(1, 2))
+    pairs.push(1 | (7u64 << 32))
+    classes.push(evidence_class(1, 4))
     // Unsorted, repeated candidate owners with distinct target ids.
     let candidates = [
         TypeLink { owner: 2, target: 10 },
@@ -72,7 +82,13 @@ priv fn correct_inheritance(state: u64) -> bool {
         TypeLink { owner: 0, target: 14 },
         TypeLink { owner: 1, target: 15 }
     ]
-    let .Some(ids) = inherited_members(owners, bases, candidates, { => 1u32 }) else { return false }
+    for link in candidates {
+        pairs.push((link.owner + 1) | ((link.target + 1) << 32))
+        classes.push(evidence_class(1, 2))
+    }
+    let .Some(ids) = select_inherited(16, pairs, classes,
+        { member => if member < 6 { 1 } else if member >= 10 { 2 } else { 3 } },
+        { => 1 }) else { return false }
     let at = 0u64
     for candidate in candidates {
         if oracle_reachable(state, candidate.owner) {

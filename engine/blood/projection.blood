@@ -40,7 +40,7 @@ priv fn select_relations(view: GraphView, pairs: [u64], classes: [u8], anchors: 
         let start = if view.incoming { target } else { source }
         if view.near != 0 && view.near != start { continue }
         if view.anchored && (anchors[source - 1].file_slot == 0 || anchors[target - 1].file_slot == 0) { continue }
-        if classes[i] == 4 && target == view.reference { membership[0] = 0 }
+        if classes[i] & 4 != 0 && target == view.reference { membership[0] = 0 }
         ids.push(i.to_u32())
     }
     move ids
