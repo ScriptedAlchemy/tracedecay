@@ -1,13 +1,11 @@
-//! The hash table accelerates exact spelling lookup. Blood assigns the ids,
-//! stores original UTF-8 and scores a whole vocabulary in a single call.
-use std::collections::HashMap;
-use std::hash::BuildHasherDefault;
+//! Blood owns the exact spelling index, UTF-8 bytes and ordinal offsets.
+//! Rust borrows the text for Unicode case conversion and lane merging.
 use std::slice;
 
 use napi::Result;
 
+use super::NO_ROOM;
 use super::rows::Mark;
-use super::{KeyHasher, NO_ROOM, table_bytes, word_key};
 use crate::{blood, native_error};
 
 #[repr(C)]
@@ -19,10 +17,20 @@ struct Lexicon {
     count: usize,
     text_capacity: usize,
     capacity: usize,
+    index: usize,
+    slots: usize,
 }
 
 unsafe extern "C" {
+    fn td_find_word(lex: *mut Lexicon, word: *const u8, len: usize) -> u32;
     fn td_intern_word(lex: *mut Lexicon, word: *const u8, len: usize) -> u32;
+    fn td_merge_words(
+        shared: *mut Lexicon,
+        text: *const u8,
+        bytes: usize,
+        ends: *mut u32,
+        count: usize,
+    ) -> u32;
     fn td_drop_lexicon(lex: *mut Lexicon);
     fn td_mark_vocabulary(
         text: *const u8,
@@ -41,7 +49,7 @@ unsafe extern "C" {
 
 impl Drop for Lexicon {
     fn drop(&mut self) {
-        // SAFETY: only this non-copyable owner releases the two buffers.
+        // SAFETY: only this non-copyable owner releases the vocabulary allocations.
         unsafe { td_drop_lexicon(self) }
     }
 }
@@ -69,11 +77,48 @@ impl Lexicon {
 
 #[derive(Default)]
 pub(super) struct Vocabulary {
-    numbers: HashMap<u64, u32, BuildHasherDefault<KeyHasher>>,
     lex: Lexicon,
 }
 
+/// Owns only the consumed lane's offset buffer. Its entries now hold IDs,
+/// so it cannot be used to slice UTF-8 again.
+pub(super) struct Translation(Lexicon);
+
+impl Translation {
+    pub(super) fn numbers(&self) -> &[u32] {
+        self.0.offsets()
+    }
+}
+
 impl Vocabulary {
+    pub(super) fn merge(&mut self, mut lane: Self) -> Result<Translation> {
+        let source = &mut lane.lex;
+        if source.count != 0 {
+            // SAFETY: the consumed lane has distinct text and offset allocations.
+            // Only the shared lexicon may grow. A failed merge drops the lane
+            // without interpreting the partially rewritten offsets.
+            let status = blood::checked(unsafe {
+                td_merge_words(
+                    &mut self.lex,
+                    source.text().as_ptr(),
+                    source.bytes,
+                    source.ends as *mut u32,
+                    source.count,
+                )
+            })?;
+            match status {
+                1 => {}
+                2 => return Err(native_error("cannot grow word vocabulary")),
+                _ => return Err(native_error("invalid lane vocabulary offsets")),
+            }
+        }
+        Ok(Translation(Lexicon {
+            ends: std::mem::take(&mut source.ends),
+            count: source.count,
+            ..Lexicon::default()
+        }))
+    }
+
     fn text(&self, number: u32) -> &str {
         let ends = self.lex.offsets();
         let at = number as usize;
@@ -81,41 +126,35 @@ impl Vocabulary {
         &self.lex.text()[start as usize..ends[at] as usize]
     }
 
-    pub(super) fn texts(&self) -> impl Iterator<Item = &str> {
+    fn texts(&self) -> impl Iterator<Item = &str> {
         (0..self.lex.count).map(|number| self.text(number as u32))
     }
 
-    pub(super) fn find(&self, word: &str) -> Option<u32> {
-        let number = *self.numbers.get(&word_key(word))?;
-        (self.text(number) == word).then_some(number)
+    pub(super) fn find(&mut self, word: &str) -> Result<Option<u32>> {
+        // SAFETY: the lexicon is exclusively borrowed and the input stays live.
+        let id = blood::checked(unsafe { td_find_word(&mut self.lex, word.as_ptr(), word.len()) })?;
+        match id {
+            NO_ROOM => Ok(None),
+            id if (id as usize) < self.lex.count => Ok(Some(id)),
+            _ => Err(native_error("invalid vocabulary lookup")),
+        }
     }
 
     pub(super) fn number(&mut self, word: &str) -> Result<u32> {
-        let key = word_key(word);
-        if let Some(&number) = self.numbers.get(&key) {
-            return Ok(if self.text(number) == word {
-                number
-            } else {
-                NO_ROOM
-            });
-        }
-        // SAFETY: the source belongs to a distinct batch or tokenizer. Blood
-        // can grow both buffers while the lexicon is exclusively borrowed.
+        // SAFETY: the input comes from another lane or tokenizer and cannot
+        // alias the lexicon while Blood grows its buffers.
         let id =
             blood::checked(unsafe { td_intern_word(&mut self.lex, word.as_ptr(), word.len()) })?;
         match id {
             NO_ROOM => Ok(NO_ROOM),
             u32::MAX => Err(native_error("cannot grow word vocabulary")),
-            id if id as usize + 1 == self.lex.count => {
-                self.numbers.insert(key, id);
-                Ok(id)
-            }
+            id if (id as usize) < self.lex.count => Ok(id),
             _ => Err(native_error("invalid vocabulary ordinal")),
         }
     }
 
     pub(super) fn bytes(&self) -> usize {
-        table_bytes::<(u64, u32)>(self.numbers.capacity())
+        self.lex.slots * size_of::<u64>()
             + self.lex.text_capacity
             + self.lex.capacity * size_of::<u32>()
     }

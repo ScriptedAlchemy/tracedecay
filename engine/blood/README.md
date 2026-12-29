@@ -111,14 +111,23 @@ separate value. The [vocabulary](vocabulary.blood) owns append-only UTF-8
 text and offsets for worker batches and the shared index. Blood assigns
 ordinals, checks the 64 MiB text budget, and scores the vocabulary in one
 call per search. A failed growth can leave spare capacity. Only a complete
-word advances both logical lengths. Rust maintains the hash lookup, checks
-collisions against the original spelling, lowercases Unicode per identifier,
-deduplicates rows and pins shared rows across views with Arc. The last view returns
+word advances both logical lengths. Blood stores a hash and one-based ordinal
+in each occupied slot and compares the original UTF-8 bytes on hash matches.
+The table has no deletions and grows before occupancy exceeds three quarters.
+Merging a worker batch consumes its offset array in order, replacing each
+offset with the shared ordinal after reading the corresponding spelling.
+The worker no longer needs those offsets to address text. Rust lowercases
+Unicode per identifier, deduplicates rows and pins shared rows across views
+with Arc. The last view returns
 each allocation to Blood even after the checkout cache has been cleared.
 The two-identifier model exhausts the evidence bits for split search terms.
 A second model checks compact equality and prefix matching against explicit
 separator removal for names up to three characters over a four-byte alphabet.
 Neither model covers concurrent refreshes or Unicode case conversion.
+A native test forces a single probe chain through two failed resizes and
+checks that retry preserves previous ordinals. This exercises allocation
+refusal at the index boundary, without proving raw memory safety or all
+allocation failure sequences.
 
 The [file roster](roster.blood) allocates contiguous slots for the sorted
 provider records and their extraction flags. Blood checks capacity and the

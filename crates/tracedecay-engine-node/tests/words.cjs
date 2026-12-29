@@ -210,3 +210,23 @@ test('vocabulary scores compact names, repeated parts and expanding Unicode fold
   assert.deepEqual([...view.rank(['i\u0307sim']).files], [6]);
   assert.deepEqual([...view.holdingParts([])], []);
 });
+
+test('old views keep exact spellings after vocabulary growth across refreshes', async () => {
+  const index = new WordIndex();
+  const first = await index.refresh('test', ['first.ts'], 1, [
+    { path: 'first.ts', text: 'const Entry = entry + Größe;' },
+  ]);
+  const buffers = Array.from({ length: 320 }, (_, i) => ({
+    path: i + '.ts', text: 'const Entry' + i + ' = Entry + entry;',
+  }));
+  const next = await index.refresh('test', buffers.map(row => row.path), 2, buffers);
+  const [upper, lower, absent, unicode] = first.holders(['Entry', 'entry', 'Entry319', 'Größe']);
+  assert.deepEqual([...upper.files], [0]);
+  assert.deepEqual([...lower.files], [0]);
+  assert.deepEqual([...absent.files], []);
+  assert.deepEqual([...unicode.files], [0]);
+  const [last, shared, wrongCase] = next.holders(['Entry319', 'Entry', 'entry319']);
+  assert.deepEqual([...last.files], [319]);
+  assert.equal(shared.files.length, buffers.length);
+  assert.deepEqual([...wrongCase.files], []);
+});

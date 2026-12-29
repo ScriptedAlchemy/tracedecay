@@ -49,7 +49,7 @@ static GENERATED: LazyLock<std::result::Result<RegexSet, regex::Error>> = LazyLo
     ])
 });
 
-/// The key of a word is its hash already.
+/// File paths are already hashed by the checkout owner.
 #[derive(Default)]
 struct KeyHasher(u64);
 
@@ -63,21 +63,6 @@ impl Hasher for KeyHasher {
     fn finish(&self) -> u64 {
         self.0
     }
-}
-
-fn word_key(word: &str) -> u64 {
-    // Folding both halves of the product lets every bit reach every other.
-    let mix = |key: u64, bits: u64| {
-        let product = u128::from(key ^ bits ^ 0xf39c_c060_5ced_c835) * 0x9e37_79b9_7f4a_7c15;
-        (product as u64) ^ (product >> 64) as u64
-    };
-    word.as_bytes()
-        .chunks(8)
-        .fold(mix(0, word.len() as u64), |key, chunk| {
-            let mut bytes = [0; 8];
-            bytes[..chunk.len()].copy_from_slice(chunk);
-            mix(key, u64::from_le_bytes(bytes))
-        })
 }
 
 /// The number of every word that found no room.
@@ -720,11 +705,7 @@ impl Words {
         let numbered = batches
             .into_iter()
             .map(|batch| {
-                let numbers = batch
-                    .vocabulary
-                    .texts()
-                    .map(|text| vocabulary.number(text))
-                    .collect::<Result<Vec<_>>>()?;
+                let numbers = vocabulary.merge(batch.vocabulary)?;
                 let files = batch.files;
                 Ok((numbers, Mutex::new(files)))
             })
@@ -735,7 +716,8 @@ impl Words {
             false,
             || Ok(true),
             |_, range| {
-                for (numbers, files) in &numbered[range] {
+                for (translation, files) in &numbered[range] {
+                    let numbers = translation.numbers();
                     let mut files = files.lock().map_err(native_error)?;
                     for (_, _, list) in files.iter_mut() {
                         let Some(words) = list else { continue };
@@ -1058,11 +1040,11 @@ impl WordView {
     /// For each of `names`, the files that hold it as a whole identifier.
     #[napi]
     pub fn holders(&self, names: Vec<String>) -> Result<Vec<Holders>> {
-        let vocabulary = self.vocabulary.lock().map_err(native_error)?;
+        let mut vocabulary = self.vocabulary.lock().map_err(native_error)?;
         let numbers = names
             .iter()
             .map(|name| vocabulary.find(name))
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
         drop(vocabulary);
         let mut held = numbers
             .iter()

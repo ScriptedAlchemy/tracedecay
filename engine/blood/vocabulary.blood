@@ -10,9 +10,12 @@ pub struct Lexicon {
     count: u64
     text_capacity: u64
     capacity: u64
+    index: u64
+    slots: u64
 }
 
 extern service LexicalMemory {
+    priv fn zeroed(count: u64, size: u64) -> u64 = "calloc";
     priv fn resize(address: u64, bytes: u64) -> u64 = "realloc";
     priv fn release(address: u64) = "free";
 }
@@ -35,8 +38,8 @@ priv fn append_word(mut lex: Lexicon, word: [u8]) -> u32
 needs { LexicalMemory, std.Unsafe } fails { InternError }
 requires lex.bytes <= lex.text_capacity && lex.text_capacity <= TEXT_LIMIT
 requires lex.count <= lex.capacity && lex.capacity <= ID_LIMIT
+requires lex.count < ID_LIMIT && word.len() <= TEXT_LIMIT - lex.bytes
 {
-    if lex.count == ID_LIMIT || word.len() > TEXT_LIMIT - lex.bytes { fail .Full }
     let end = lex.bytes + word.len()
     let bytes = next_capacity(lex.text_capacity, end, TEXT_LIMIT)
     if bytes != lex.text_capacity {
@@ -64,11 +67,99 @@ requires lex.count <= lex.capacity && lex.capacity <= ID_LIMIT
     id.to_u32()
 }
 
+// A persistent vocabulary outlives the exporting call. Store only copyable
+// integers in its C allocation. Each slot packs a hash above a one-based
+// ordinal, so growing either UTF-8 buffer cannot invalidate an index entry.
+priv fn word_hash(word: [u8]) -> u64 {
+    std.hash.wyhash(word, 0) & 0xffffffff
+}
+
+priv fn spelling_is(lex: Lexicon, id: u64, word: [u8]) -> bool
+needs { std.Unsafe }
+requires id < lex.count
+{
+    let ends = std.ffi.Ptr.from_raw<u32>(lex.ends)
+    let start = if id == 0 { 0u64 } else { ends.read_at(id - 1).to_u64() }
+    if ends.read_at(id).to_u64() != start + word.len() { return false }
+    if word.len() == 0 { return true }
+    let text = std.ffi.Ptr.from_raw<u8>(lex.text)
+    for i in 0..word.len() {
+        if text.read_at(start + i) != word[i] { return false }
+    }
+    true
+}
+
+priv fn lookup_word(lex: Lexicon, word: [u8], hash: u64) -> Option<u32>
+needs { std.Unsafe }
+{
+    if lex.slots == 0 { return .None }
+    let entries = std.ffi.Ptr.from_raw<u64>(lex.index)
+    let at = hash % lex.slots
+    for _ in 0..lex.slots {
+        let entry = entries.read_at(at)
+        if entry == 0 { return .None }
+        if entry >> 32 == hash {
+            let id = (entry & 0xffffffff) - 1
+            if spelling_is(lex, id, word) { return .Some(id.to_u32()) }
+        }
+        at = (at + 1) % lex.slots
+    }
+    .None
+}
+
+// There are no deletes and the table is at most three quarters full.
+priv fn place_word(address: u64, slots: u64, entry: u64)
+needs { std.Unsafe }
+requires slots > 0 && entry != 0
+{
+    let entries = std.ffi.MutPtr.from_raw<u64>(address)
+    let at = (entry >> 32) % slots
+    while entries.read_at(at) != 0 { at = (at + 1) % slots }
+    entries.write_at(at, entry)
+}
+
+priv fn intern_exact(mut lex: Lexicon, word: [u8], hash: u64, allocate: u64 -> u64) -> u32
+needs { LexicalMemory, std.Unsafe } fails { InternError }
+requires hash <= 0xffffffff
+ensures { id => id.to_u64() < lex.count }
+{
+    if lookup_word(lex, word, hash) is .Some(id) { return id }
+    if lex.count == ID_LIMIT || word.len() > TEXT_LIMIT - lex.bytes { fail .Full }
+    if lex.count >= lex.slots / 4 * 3 {
+        let slots = std.num.max(8u64, lex.slots * 2)
+        let index = allocate(slots)
+        if index == 0 { fail .Allocation }
+        if lex.slots != 0 {
+            let old = std.ffi.Ptr.from_raw<u64>(lex.index)
+            for i in 0..lex.slots {
+                let entry = old.read_at(i)
+                if entry != 0 { place_word(index, slots, entry) }
+            }
+            LexicalMemory.release(lex.index)
+        }
+        lex.index = index
+        lex.slots = slots
+    }
+    let id = append_word(mut lex, word)?
+    place_word(lex.index, lex.slots, (hash << 32) | (id.to_u64() + 1))
+    id
+}
+
+@export("td_find_word")
+pub fn find_word(mut lex: Lexicon, word: [u8]) -> u32 {
+    provide { std.Unsafe } {
+        match lookup_word(lex, word, word_hash(word)) {
+            .Some(id) => id,
+            .None => ID_LIMIT.to_u32(),
+        }
+    }
+}
+
 @export("td_intern_word")
 pub fn intern_word(mut lex: Lexicon, word: [u8]) -> u32 {
     provide { std.Unsafe } {
         provide { LexicalMemory } {
-            append_word(mut lex, word) catch {
+            intern_exact(mut lex, word, word_hash(word), { slots => LexicalMemory.zeroed(slots, 8) }) catch {
                 InternError.Full => ID_LIMIT.to_u32(),
                 InternError.Allocation => std.u32.MAX,
             }
@@ -76,13 +167,42 @@ pub fn intern_word(mut lex: Lexicon, word: [u8]) -> u32 {
     }
 }
 
+// The lane is consumed. After a spelling has been interned its ending
+// offset is dead, so the same allocation becomes the ordinal translation.
+@export("td_merge_words")
+pub fn merge_words(mut shared: Lexicon, text: [u8], mut ends: [u32]) -> u32 {
+    let start = 0u64
+    for i in 0..ends.len() {
+        let end = ends[i].to_u64()
+        if end < start || end > text.len() { return 0 }
+        let id = intern_word(mut shared, text[start..end])
+        if id == std.u32.MAX { return 2 }
+        ends[i] = id
+        start = end
+    }
+    if start == text.len() { 1 } else { 0 }
+}
+
+test "lane merge reuses offsets and respects shared spelling order" {
+    let lex = Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0, index: 0, slots: 0 }
+    assert intern_word(mut lex, [98u8]) == 0
+    let ends = [2u32, 3, 4]
+    assert merge_words(mut lex, [97u8, 97, 98, 97], mut ends) == 1
+    assert ends[0] == 1 && ends[1] == 0 && ends[2] == 2 && lex.count == 3
+    let malformed = [2u32, 1]
+    assert merge_words(mut lex, [97u8, 97], mut malformed) == 0
+    assert lex.count == 3
+    drop_lexicon(mut lex)
+}
+
 @export("td_drop_lexicon")
 pub fn drop_lexicon(mut lex: Lexicon) {
     provide { LexicalMemory } {
         LexicalMemory.release(lex.text)
         LexicalMemory.release(lex.ends)
+        LexicalMemory.release(lex.index)
     }
-    lex = Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0 }
+    lex = Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0, index: 0, slots: 0 }
 }
 
 // Compare against the concatenated phrase without constructing a temporary
@@ -144,14 +264,17 @@ pub fn mark_vocabulary(text: [u8], offsets: [u32], phrase: [u8], ends: [u64], fi
 }
 
 test "vocabulary growth never publishes a prefix of a refused name" {
-    let lex = Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0 }
+    let lex = Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0, index: 0, slots: 0 }
     for i in 0..33 {
-        assert intern_word(mut lex, [97u8, 98u8]) == i.to_u32()
+        let word = [97u8, i.to_u8()]
+        assert intern_word(mut lex, word) == i.to_u32()
+        assert intern_word(mut lex, word) == i.to_u32()
+        for j in 0..(i + 1) { assert find_word(mut lex, [97u8, j.to_u8()]) == j.to_u32() }
         assert lex.count == i + 1 && lex.bytes == 2 * (i + 1)
     }
     assert next_capacity(TEXT_LIMIT - 2, TEXT_LIMIT - 1, TEXT_LIMIT) == TEXT_LIMIT
     drop_lexicon(mut lex)
-    assert lex.bytes == 0 && lex.count == 0 && lex.text == 0 && lex.ends == 0
+    assert lex.index == 0 && lex.slots == 0 && lex.bytes == 0 && lex.count == 0 && lex.text == 0 && lex.ends == 0
     let marks = [WordMark { score: 0, parts: 0 }; 1]
     assert mark_vocabulary([97u8], [2u32], [97u8], [1u64], false, mut marks) == 0
     assert mark_vocabulary([97u8], [1u32], [97u8], [1u64, 0u64], false, mut marks) == 0
@@ -189,4 +312,32 @@ impl verify.Model<u64, u64> for CompactNames {
 test "compact prefix and equality match a materialized spelling" {
     let space = verify.spec<CompactNames, u64, u64>(CompactNames {}).explore(.{})
     assert space.is_exhausted() && space.states_len() == 85
+}
+
+test "colliding spellings survive a failed resize and retain their original ids" {
+    let lex = Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0, index: 0, slots: 0 }
+    provide { std.Unsafe } {
+        provide { LexicalMemory } {
+            // Hash 7 wraps the first probe chain around the end of the table.
+            for i in 0..24 {
+                let word = [97u8, i.to_u8()]
+                if i == 6 || i == 12 {
+                    let refused = intern_exact(mut lex, word, 7, { _ => 0 }) catch {
+                        InternError.Allocation => std.u32.MAX,
+                        InternError.Full => ID_LIMIT.to_u32(),
+                    }
+                    assert refused == std.u32.MAX && lex.count == i && lex.bytes == i * 2
+                    assert lookup_word(lex, word, 7) is .None
+                    for j in 0..i {
+                        assert lookup_word(lex, [97u8, j.to_u8()], 7) == .Some(j.to_u32())
+                    }
+                }
+                let id = intern_exact(mut lex, word, 7, { slots => LexicalMemory.zeroed(slots, 8) }) catch { _ => { assert false; return } }
+                assert id == i.to_u32()
+                let again = intern_exact(mut lex, word, 7, { _ => 0 }) catch { _ => { assert false; return } }
+                assert again == id && lex.count == i + 1
+            }
+        }
+    }
+    drop_lexicon(mut lex)
 }
