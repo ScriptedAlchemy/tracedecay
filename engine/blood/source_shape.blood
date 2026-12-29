@@ -1,0 +1,62 @@
+namespace engine
+
+@export("td_prepared_shape")
+pub fn td_prepared_shape(source: [u8], prepared: [u8]) -> u32 {
+    if source.len() != prepared.len() { return 2 }
+    for i in 0..source.len() {
+        if (source[i] == '\n') != (prepared[i] == '\n') { return 2 }
+    }
+    1
+}
+
+// Recovery must preserve UTF-8 boundaries and both bytes of CRLF.
+priv fn replaceable_byte(byte: u8) -> bool {
+    byte < 128 && byte != '\r' && byte != '\n'
+}
+
+@export("td_recovery_shape")
+pub fn td_recovery_shape(source: [u8], candidate: [u8], mut last: [u64]) -> u32 {
+    if last.len() != 1 { return 0 }
+    if source.len() != candidate.len() { return 2 }
+    let changed = source.len()
+    for i in 0..source.len() {
+        if source[i] == candidate[i] { continue }
+        if !replaceable_byte(source[i]) || !replaceable_byte(candidate[i]) { return 2 }
+        changed = i
+    }
+    if changed == source.len() { return 3 }
+    last[0] = changed
+    1
+}
+
+test "preparation preserves byte length and LF offsets only" {
+    let source = std.bytes.of_str("é\r\n")
+    assert td_prepared_shape(source, std.bytes.of_str("abc\n")) == 1
+    assert td_prepared_shape(source, std.bytes.of_str("abc\nx")) == 2
+    assert td_prepared_shape(source, std.bytes.of_str("ab\nc")) == 2
+    assert td_prepared_shape(source, std.bytes.of_str("abcd")) == 2
+}
+
+test "recovery reports the last changed byte before the unchanged suffix" {
+    let source = std.bytes.of_str("aé\r\nbc")
+    let last = [std.u64.MAX]
+    assert td_recovery_shape(source, std.bytes.of_str("Xé\r\nYc"), mut last) == 1
+    assert last[0] == 5
+    assert td_recovery_shape(source, std.bytes.of_str("Xé\r\nbc"), mut last) == 1
+    assert last[0] == 0
+    assert td_recovery_shape(source, source, mut last) == 3
+    assert td_recovery_shape([], [], mut last) == 3
+}
+
+test "recovery refuses changes to line endings and non-ASCII bytes in either direction" {
+    let last = [std.u64.MAX]
+    let plain = std.bytes.of_str("ab")
+    for text in ["a\r", "a\n", "é"] {
+        let protected = std.bytes.of_str(text)
+        assert td_recovery_shape(plain, protected, mut last) == 2
+        assert td_recovery_shape(protected, plain, mut last) == 2
+    }
+    assert td_recovery_shape(plain, [], mut last) == 2
+    let extra = [0u64, 0]
+    assert td_recovery_shape(plain, plain, mut extra) == 0
+}

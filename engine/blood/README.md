@@ -406,6 +406,20 @@ lifetimes and unbounded cases.
   range, resumes admitted quanta and discards rejected trees. Rust supplies
   source bytes, fuel and clock observations, cancellation and the borrowed
   prior tree. Only an accepted tree transfers to the extraction provider.
+- [Scanner limits](grammar_fit.blood) check Markdown, Kotlin, Python, Ruby
+  and Perl before parsing. Rust copies the input only when Blood requests
+  a rewrite. The second pass preserves byte offsets and line endings.
+  The [Objective-C guard](grammar_objc.blood) rejects excessive block depth
+  before the scanner runs.
+- [Incremental edits](minimal_edit.blood) stop at UTF-8 boundaries and
+  report byte columns. Blood checks the [ordered edits](edit_validation.blood)
+  against the evolving length and verifies [prepared source](source_shape.blood)
+  before Rust edits a copy of the retained tree.
+- For [C](recovery_c.blood), [Fortran](recovery_fortran.blood) and
+  [TypeScript](recovery_typescript.blood), Blood walks the damaged tree and
+  proposes a repair. Rust handles C++ repairs and decides whether to accept
+  the single retry. Blood checks all changed bytes for ASCII substitutions
+  that preserve line endings and identifies the last edit for the C++ check.
 - [Nesting limits](syntax_walk.blood) use a Tree-sitter cursor to detect a
   child beyond the extractor limit. Only then does Rust copy the source for
   repair. Blood masks the affected subtrees in place, preserving byte offsets

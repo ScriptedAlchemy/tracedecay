@@ -1,0 +1,79 @@
+namespace engine
+
+// The scanner stores two bytes per block alongside up to 255 string
+// delimiters and two header bytes in Tree-sitter's 1,024-byte buffer.
+priv const PYTHON_MAX_BLOCKS: u64 = 380
+
+priv fn python_line(source: [u8], start: u64) -> (u64, u64) {
+    let width: u64 = 0
+    let at: u64 = start
+    loop {
+        let byte = grammar_at(source, at)
+        if byte == ' ' {
+            width = (width + 1) & 0xffff
+        } else if byte == '\t' {
+            width = (width + 8) & 0xffff
+        } else if byte == '\n' || byte == '\r' || byte == 12 {
+            width = 0
+        } else if byte == '\\' &&
+                  (grammar_at(source, at + 1) == '\n' ||
+                   grammar_at(source, at + 1) == '\r') {
+            if grammar_at(source, at + 1) == '\r' &&
+               grammar_at(source, at + 2) == '\n' {
+                at += 2
+            } else {
+                at += 1
+            }
+        } else {
+            break
+        }
+        at += 1
+    }
+    (at, width)
+}
+
+priv fn fit_python(source: [u8], mut output: [u8]) -> bool {
+    // Every open block has a distinct 16-bit width. One bit per width
+    // bounds memory independently of the number of lines.
+    let words = Vec.filled(1024, 0u64)
+    let distinct: u64 = 0
+    let start: u64 = 0
+    while start < source.len() {
+        let (at, width) = python_line(source, start)
+        let word = width >> 6
+        let mask = 1u64 << (width & 63)
+        if words[word] & mask == 0 {
+            words[word] |= mask
+            distinct += 1
+            if distinct > PYTHON_MAX_BLOCKS && output.len() == 0 { return true }
+        }
+        start = grammar_line_end(source, at) + 1
+    }
+    if distinct <= PYTHON_MAX_BLOCKS { return false }
+
+    let selected: u64 = 0
+    let limit: u64 = 0
+    for word in 0..words.len() {
+        let bits = words[word]
+        if bits == 0 { continue }
+        for bit in 0..64 {
+            if bits & (1u64 << bit) == 0 { continue }
+            selected += 1
+            if selected > PYTHON_MAX_BLOCKS {
+                limit = word * 64 + bit
+                break
+            }
+        }
+        if selected > PYTHON_MAX_BLOCKS { break }
+    }
+    start = 0
+    while start < source.len() {
+        let (at, width) = python_line(source, start)
+        let end = grammar_line_end(source, at)
+        if width >= limit {
+            grammar_blank(mut output, at, end)
+        }
+        start = end + 1
+    }
+    true
+}

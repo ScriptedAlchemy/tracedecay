@@ -183,7 +183,7 @@ pub fn syntax_rows(
     proceed: &dyn Fn() -> bool,
 ) -> Result<SyntaxRead, String> {
     let recovery = crate::incremental::recovery::Grammar::for_key(language_key);
-    let fitted = crate::grammar_limits::fit(recovery, source);
+    let fitted = crate::grammar_limits::fit(recovery, source).map_err(|error| error.to_string())?;
     let source = fitted.as_ref().map_or(source, |fit| fit.text.as_str());
     let grammar = ParseGrammar::new(language_key, try_grammar(language_key)?);
     let parse = |text: &str| native::parse_fragment(grammar, text.as_bytes(), None, Some(proceed));

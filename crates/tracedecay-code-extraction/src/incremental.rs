@@ -18,10 +18,13 @@ use tree_sitter_language::LanguageFn;
 use crate::parsed_extraction::{SyntaxRecoveryV1, syntax_recovery};
 use crate::ts_provider;
 
+mod edits;
 mod extraction;
 pub(crate) mod native;
 pub(crate) use native::Grammar as ParseGrammar;
 pub(crate) mod recovery;
+
+use self::edits::{minimal_edit, validate_edits, validate_prepared_source};
 
 /// Default per-document source bound. It matches the LSP overlay hard limit.
 pub const DEFAULT_MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024;
@@ -122,6 +125,7 @@ impl ParseDocumentIdentity {
 /// Leaf-owned byte row/column point. Columns are bytes, matching Tree-sitter;
 /// LSP UTF-16 conversion remains in the gateway.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(C)]
 pub struct ParsePoint {
     pub row: usize,
     pub column: usize,
@@ -145,6 +149,7 @@ impl From<Point> for ParsePoint {
 /// One ordered edit expressed against the document state produced by the
 /// preceding edit in the same batch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(C)]
 pub struct ParseInputEdit {
     pub start_byte: usize,
     pub old_end_byte: usize,
@@ -285,6 +290,12 @@ pub enum ParseError {
     WorkLimit,
     #[error("Blood syntax depth walk failed (status {status}, trap {trap})")]
     DepthWalkFailed { status: u32, trap: i32 },
+    #[error("Blood grammar fitting failed (status {status}, trap {trap})")]
+    GrammarFitFailed { status: u32, trap: i32 },
+    #[error("Blood edit planning failed (status {status}, trap {trap})")]
+    EditPlanFailed { status: u32, trap: i32 },
+    #[error("Blood syntax recovery failed (status {status}, trap {trap})")]
+    RecoveryFailed { status: u32, trap: i32 },
     #[error("Tree-sitter did not produce a syntax tree")]
     ParseFailed,
 }
@@ -517,7 +528,10 @@ impl RetainedParseDocument {
         if self.recovered {
             return self.replace_normalized(next_identity, new_source, new_parsed_source, control);
         }
-        let source_edit = source_edit.unwrap_or_else(|| minimal_edit(&self.source, &new_source));
+        let source_edit = match source_edit {
+            Some(edit) => edit,
+            None => minimal_edit(&self.source, &new_source)?,
+        };
         let mut edited_tree = self.tree.clone();
         for edit in edits {
             edited_tree.edit(&(*edit).into());
@@ -622,7 +636,7 @@ impl RetainedParseDocument {
                 control,
             );
         }
-        let edit = minimal_edit(&self.source, &new_source);
+        let edit = minimal_edit(&self.source, &new_source)?;
         self.apply_edits_normalized(
             next_identity,
             &[edit],
@@ -711,18 +725,6 @@ fn ensure_source_bound(source: &str, limits: ParseLimits) -> Result<(), ParseErr
     Ok(())
 }
 
-fn validate_prepared_source(source: &str, prepared: &str) -> Result<(), ParseError> {
-    let same_shape = source.len() == prepared.len()
-        && source
-            .bytes()
-            .zip(prepared.bytes())
-            .all(|(original, parsed)| (original == b'\n') == (parsed == b'\n'));
-    if !same_shape {
-        return Err(ParseError::PreparedSourceShapeMismatch);
-    }
-    Ok(())
-}
-
 /// Discovery and full extraction use the same work bound and repairs as indexing.
 pub(crate) fn parse_fresh(
     parser: ParseGrammar<'_>,
@@ -754,7 +756,7 @@ fn parse_with_deadline(
 ) -> Result<ParsedTree, ParseError> {
     let started = Instant::now();
     if matches!(grammar, recovery::Grammar::ObjectiveC)
-        && crate::grammar_limits::objc_blocks_too_deep(source)
+        && crate::grammar_limits::objc_blocks_too_deep(source)?
     {
         return Err(ParseError::WorkLimit);
     }
@@ -781,7 +783,7 @@ fn parse_with_deadline(
         );
     }
     crate::observe::measure_parse_file(|| {
-        let fitted = crate::grammar_limits::fit(grammar, source);
+        let fitted = crate::grammar_limits::fit(grammar, source)?;
         // The prior tree describes the author's bytes.
         let old_tree = old_tree.filter(|_| fitted.is_none());
         let (source, incomplete) = fitted
@@ -827,79 +829,6 @@ fn parse_with_deadline(
             elapsed: started.elapsed(),
         })
     })
-}
-
-fn validate_edits(
-    initial_len: usize,
-    expected_len: usize,
-    edits: &[ParseInputEdit],
-) -> Result<(), ParseError> {
-    let mut current_len = initial_len;
-    for (index, edit) in edits.iter().enumerate() {
-        if edit.start_byte > edit.old_end_byte
-            || edit.old_end_byte > current_len
-            || edit.new_end_byte < edit.start_byte
-        {
-            return Err(ParseError::InvalidEdit {
-                detail: format!("edit {index} has byte bounds outside the evolving source"),
-            });
-        }
-        let removed = edit.old_end_byte - edit.start_byte;
-        let inserted = edit.new_end_byte - edit.start_byte;
-        current_len = current_len
-            .checked_sub(removed)
-            .and_then(|value| value.checked_add(inserted))
-            .ok_or_else(|| ParseError::InvalidEdit {
-                detail: format!("edit {index} overflows source length"),
-            })?;
-    }
-    if current_len != expected_len {
-        return Err(ParseError::InvalidEdit {
-            detail: format!(
-                "ordered edits produce {current_len} bytes but supplied source has {expected_len}"
-            ),
-        });
-    }
-    Ok(())
-}
-
-fn minimal_edit(before: &str, after: &str) -> ParseInputEdit {
-    let before_bytes = before.as_bytes();
-    let after_bytes = after.as_bytes();
-    let mut prefix = before_bytes
-        .iter()
-        .zip(after_bytes)
-        .take_while(|(left, right)| left == right)
-        .count();
-    while !before.is_char_boundary(prefix) || !after.is_char_boundary(prefix) {
-        prefix -= 1;
-    }
-
-    let available_before = before.len() - prefix;
-    let available_after = after.len() - prefix;
-    let mut suffix = before_bytes[prefix..]
-        .iter()
-        .rev()
-        .zip(after_bytes[prefix..].iter().rev())
-        .take(available_before.min(available_after))
-        .take_while(|(left, right)| left == right)
-        .count();
-    while !before.is_char_boundary(before.len() - suffix)
-        || !after.is_char_boundary(after.len() - suffix)
-    {
-        suffix -= 1;
-    }
-
-    let old_end = before.len() - suffix;
-    let new_end = after.len() - suffix;
-    ParseInputEdit {
-        start_byte: prefix,
-        old_end_byte: old_end,
-        new_end_byte: new_end,
-        start_position: point_at(before, prefix),
-        old_end_position: point_at(before, old_end),
-        new_end_position: point_at(after, new_end),
-    }
 }
 
 fn point_at(source: &str, byte: usize) -> ParsePoint {
@@ -1142,7 +1071,7 @@ mod tests {
     fn minimal_edit_is_confined_to_the_changed_token() {
         let before = "fn unchanged() {}\nfn edited() -> u32 { 1 }\n";
         let after = "fn unchanged() {}\nfn edited() -> u32 { 123 }\n";
-        let edit = minimal_edit(before, after);
+        let edit = minimal_edit(before, after).unwrap();
 
         assert_eq!(&before[edit.start_byte..edit.old_end_byte], "");
         assert_eq!(&after[edit.start_byte..edit.new_end_byte], "23");

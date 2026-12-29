@@ -1,0 +1,81 @@
+namespace engine
+
+// Ruby stores the character count in one byte. Names opened on the
+// same line share the scanner's serialization buffer.
+priv const RUBY_MAX_NAME: u64 = 255
+priv const RUBY_LINE_NAMES: u64 = 700
+
+priv fn ruby_name_length(source: [u8], word: u64) -> u64 {
+    let quote = grammar_at(source, word)
+    let quoted = quote == '"' || quote == '\'' || quote == '`'
+    let start = if quoted { word + 1 } else { word }
+    let length: u64 = 0
+    // Even for four-byte characters this reaches the first excess name byte.
+    let end = std.num.min(source.len(), start + RUBY_MAX_NAME * 4 + 1)
+    for at in start..end {
+        let byte = source[at]
+        if quoted {
+            if byte == quote { break }
+        } else if byte < 128 && byte != '_' && !grammar_alnum(byte) {
+            break
+        }
+        if !grammar_tail(byte) { length += 1 }
+    }
+    length
+}
+
+priv fn fit_ruby(source: [u8], mut output: [u8]) -> bool {
+    let at: u64 = 0
+    let names: u64 = 0
+    let changed = false
+    while at + 2 < source.len() {
+        if source[at] == '\n' { names = 0 }
+        if source[at] != '<' || source[at + 1] != '<' {
+            at += 1
+            continue
+        }
+        let word = at + 2
+        if source[word] == '-' || source[word] == '~' { word += 1 }
+        let length = ruby_name_length(source, word)
+        if length > RUBY_MAX_NAME || names + length > RUBY_LINE_NAMES {
+            if output.len() == 0 { return true }
+            // Addition preserves both operands and their source offsets.
+            grammar_blank(mut output, at, word)
+            output[at] = '+'
+            changed = true
+        } else if length > 0 {
+            names += length + 4
+        }
+        at = word
+    }
+    changed
+}
+
+test "Ruby measures heredoc names in characters and preserves quoted operands" {
+    let name = ""
+    for _ in 0..255 { name.push("🌍") }
+    let probe = Vec.new<u8>()
+    assert !fit_ruby(std.bytes.of_str("<<~$name"), mut probe)
+    assert !fit_ruby(std.bytes.of_str("<<\"$name\"x"), mut probe)
+    let text = "<<~${name}_\r\n<<-' $name'\n<<\" $name\"\n<<` $name`\n<< \" $name\""
+    let expected = "+  ${name}_\r\n+  ' $name'\n+ \" $name\"\n+ ` $name`\n<< \" $name\""
+    let source = std.bytes.of_str(text)
+    assert fit_ruby(source, mut probe)
+    let output = std.bytes.of_str(text)
+    assert fit_ruby(source, mut output)
+    assert output == std.bytes.of_str(expected)
+}
+
+test "Ruby charges four bytes per accepted name and resets at a line feed" {
+    let name = ""
+    for _ in 0..230 { name.push("E") }
+    // Two accepted names cost 468, leaving 232 characters on the line.
+    let line = "<<$name, <<$name, <<${name}12"
+    let probe = Vec.new<u8>()
+    assert !fit_ruby(std.bytes.of_str(line), mut probe)
+    assert fit_ruby(std.bytes.of_str("${line}3"), mut probe)
+    let text = "$line, <<X\r\n<<$name"
+    let output = std.bytes.of_str(text)
+    assert fit_ruby(std.bytes.of_str(text), mut output)
+    assert output == std.bytes.of_str("$line, + X\r\n<<$name")
+}

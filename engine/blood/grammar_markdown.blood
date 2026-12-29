@@ -1,0 +1,83 @@
+namespace engine
+
+// Tree-sitter gives the scanner 1,024 bytes. Markdown saves five bytes
+// plus four per open quote or list item.
+priv const MARKDOWN_MAX_BLOCKS: u64 = 200
+
+priv fn markdown_blocks(line: [u8], open: u64) -> u64 {
+    let markers: u64 = 0
+    let columns: u64 = 0
+    for at in 0..line.len() {
+        let byte = line[at]
+        if byte == ' ' {
+            columns += 1
+        } else if byte == '\t' {
+            columns += 4
+        } else if byte == '>' {
+            markers += 1
+        } else if byte >= '0' && byte <= '9' {
+            continue
+        } else if (byte == '-' || byte == '+' || byte == '*' || byte == '.' || byte == ')') &&
+                  (at + 1 == line.len() || grammar_space(line[at + 1])) {
+            markers += 1
+        } else {
+            break
+        }
+    }
+    // Each two columns can keep one earlier block open.
+    markers + std.num.min(open, columns / 2)
+}
+
+priv fn fit_markdown(source: [u8], mut output: [u8]) -> bool {
+    let open: u64 = 0
+    let start: u64 = 0
+    let changed = false
+    while start < source.len() {
+        let end = grammar_line_end(source, start)
+        let blocks = markdown_blocks(source[start..end], open)
+        if blocks > MARKDOWN_MAX_BLOCKS {
+            if output.len() == 0 { return true }
+            grammar_blank(mut output, start, end)
+            changed = true
+        } else {
+            // Blank lines and removed lines leave the previous nesting intact.
+            let content = end
+            while content > start && grammar_space(source[content - 1]) { content -= 1 }
+            if content > start { open = blocks }
+        }
+        start = end + 1
+    }
+    changed
+}
+
+test "Markdown distinguishes a rule from a final list marker at the block limit" {
+    let source = Vec.filled(200, 62u8)
+    let probe = Vec.new<u8>()
+    assert td_fit_grammar(1, source, mut probe) == 1
+    source.push(45)
+    assert td_fit_grammar(1, source, mut probe) == 2
+    source.push(45)
+    source.push(45)
+    assert td_fit_grammar(1, source, mut probe) == 1
+}
+
+test "Markdown keeps nesting across blanks and preserves byte positions around excess blocks" {
+    let source = std.bytes.Bytes.new()
+    for _ in 0..200 { source.push_byte(62) }
+    source.push_str("\r\n \t\r\n")
+    let start = source.len()
+    for _ in 0..100 { source.push_byte(9) }
+    source.push_str("1) é")
+    let end = source.len()
+    source.push_str("\r\n# After")
+    let probe = Vec.new<u8>()
+    assert td_fit_grammar(1, source.view_of(), mut probe) == 2
+    let output = Vec.new<u8>()
+    for byte in source.view_of() { output.push(byte) }
+    assert td_fit_grammar(1, source.view_of(), mut output) == 2
+    let input = source.view_of()
+    for i in 0..input.len() {
+        if i >= start && i < end { assert output[i] == ' ' }
+        else { assert output[i] == input[i] }
+    }
+}

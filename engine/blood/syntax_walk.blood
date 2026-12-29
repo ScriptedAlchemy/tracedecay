@@ -24,8 +24,29 @@ extern service SyntaxWalkTree {
     priv fn node_type(move node: TSNode) -> Option<std.ffi.CStr> = "ts_node_type";
     priv fn node_start(move node: TSNode) -> u32 = "ts_node_start_byte";
     priv fn node_end(move node: TSNode) -> u32 = "ts_node_end_byte";
+    priv fn node_error(move node: TSNode) -> bool = "ts_node_is_error";
     priv fn node_has_error(move node: TSNode) -> bool = "ts_node_has_error";
     priv fn node_child_count(move node: TSNode) -> u32 = "ts_node_child_count";
+    priv fn node_child(move node: TSNode, index: u32) -> TSNode = "ts_node_child";
+    priv fn node_parent(move node: TSNode) -> TSNode = "ts_node_parent";
+    priv fn node_previous(move node: TSNode) -> TSNode = "ts_node_prev_sibling";
+    priv fn node_next(move node: TSNode) -> TSNode = "ts_node_next_sibling";
+}
+
+priv fn recovery_kind(node: TSNode, expected: str) -> bool needs { SyntaxWalkTree } {
+    if node.id == 0 { return false }
+    let kind_node = node
+    let .Some(kind) = SyntaxWalkTree.node_type(move kind_node) else { return false }
+    let spelling = kind.to_str() catch {
+        std.Malformed { .. } => return false,
+    }
+    spelling == expected
+}
+
+priv fn recovery_line_start(source: [u8], at: u64) -> u64 {
+    let start = at
+    while start > 0 && source[start - 1] != '\n' { start -= 1 }
+    start
 }
 
 extern service SyntaxWalkCallbacks {

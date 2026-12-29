@@ -1,0 +1,28 @@
+namespace engine
+
+test "Python counts distinct 16-bit widths and trims the widest line even when it comes first" {
+    let source = std.bytes.Bytes.new()
+    for _ in 0..379 { source.push_byte(32) }
+    source.push_str("\\\r\n x\r\n")
+    for width in 0..379 {
+        for _ in 0..width { source.push_byte(32) }
+        source.push_str("y\n")
+    }
+    // 8,192 tabs wrap to width zero, already present in the file.
+    for _ in 0..8192 { source.push_byte(9) }
+    source.push_str("z\n")
+    let probe = Vec.new<u8>()
+    assert td_fit_grammar(3, source.view_of(), mut probe) == 1
+    for _ in 0..379 { source.push_byte(32) }
+    source.push_str("w\n")
+    assert td_fit_grammar(3, source.view_of(), mut probe) == 2
+    let output = Vec.new<u8>()
+    for byte in source.view_of() { output.push(byte) }
+    assert td_fit_grammar(3, source.view_of(), mut output) == 2
+    let input = source.view_of()
+    assert input[383] == 'x'
+    for i in 0..input.len() {
+        if i == 383 { assert output[i] == ' ' }
+        else { assert output[i] == input[i] }
+    }
+}

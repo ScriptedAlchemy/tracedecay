@@ -1,0 +1,66 @@
+namespace engine
+
+priv fn edit_end_point(source: [u8], start: u64, end: u64,
+                       start_row: u64, line_start: u64) -> (u64, u64) {
+    let row = start_row
+    let line = line_start
+    let at = start
+    while at < end {
+        let newline = std.bytes.find_byte(source, at, end, '\n')
+        if newline == end { break }
+        row += 1
+        at = newline + 1
+        line = at
+    }
+    (row, end - line)
+}
+
+// Rust lends two UTF-8 strings. Count lines while matching the prefix so
+// both end points only need to scan their respective changed bytes.
+@export("td_minimal_edit")
+pub fn td_minimal_edit(before: [u8], after: [u8], mut result: [u64]) -> u32 {
+    plan_edit(before, after, mut result)
+}
+
+priv fn plan_edit(before: [u8], after: [u8], mut result: [u64]) -> u32 {
+    if result.len() != EDIT_WORDS { return 0 }
+    let start = 0u64
+    let row = 0u64
+    let line_start = 0u64
+    while start < before.len() && start < after.len() && before[start] == after[start] {
+        if before[start] == '\n' {
+            row += 1
+            line_start = start + 1
+        }
+        start += 1
+    }
+    while grammar_tail(grammar_at(before, start)) || grammar_tail(grammar_at(after, start)) {
+        if start == line_start { return 0 }
+        start -= 1
+    }
+
+    let old_end = before.len()
+    let new_end = after.len()
+    while old_end > start && new_end > start && before[old_end - 1] == after[new_end - 1] {
+        old_end -= 1
+        new_end -= 1
+    }
+    // The matched suffix is identical, including any partial leading scalar.
+    while old_end < before.len() && grammar_tail(before[old_end]) {
+        old_end += 1
+        new_end += 1
+    }
+
+    let (old_row, old_column) = edit_end_point(before, start, old_end, row, line_start)
+    let (new_row, new_column) = edit_end_point(after, start, new_end, row, line_start)
+    result[0] = start
+    result[1] = old_end
+    result[2] = new_end
+    result[3] = row
+    result[4] = start - line_start
+    result[5] = old_row
+    result[6] = old_column
+    result[7] = new_row
+    result[8] = new_column
+    1
+}

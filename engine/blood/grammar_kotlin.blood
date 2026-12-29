@@ -1,0 +1,178 @@
+namespace engine
+
+// A malformed template can leave a string open permanently. Bound the
+// whole file below the scanner's abort at 1,025 open strings.
+priv const KOTLIN_MAX_TEMPLATES: u64 = 1_000
+
+@derive(Copy)
+priv struct KotlinString {
+    triple: bool
+    // Includes the template's opening brace. Zero means literal text.
+    braces: u64
+}
+
+priv fn kotlin_template(source: [u8], at: u64) -> bool {
+    if source[at] != '$' { return false }
+    let next = grammar_at(source, at + 1)
+    next == '{' || (next >= 'A' && next <= 'Z') ||
+        (next >= 'a' && next <= 'z') || next >= 128
+}
+
+priv fn kotlin_comment_end(source: [u8], start: u64) -> u64 {
+    let at = start + 2
+    let depth: u64 = 1
+    while depth > 0 && at < source.len() {
+        let next = grammar_at(source, at + 1)
+        if source[at] == '*' && next == '/' {
+            depth -= 1
+            at += 2
+        } else if source[at] == '/' && next == '*' {
+            depth += 1
+            at += 2
+        } else {
+            at += 1
+        }
+    }
+    at
+}
+
+priv fn kotlin_character(source: [u8], at: u64) -> bool {
+    let next = grammar_at(source, at + 1)
+    next == '\\' || ((next == '"' || next == '{' || next == '}') &&
+        grammar_at(source, at + 2) == '\'')
+}
+
+priv fn fit_kotlin(source: [u8], mut output: [u8]) -> bool {
+    let candidates: u64 = 0
+    for i in 0..source.len() {
+        if kotlin_template(source, i) {
+            candidates += 1
+            if candidates > KOTLIN_MAX_TEMPLATES { break }
+        }
+    }
+    if candidates <= KOTLIN_MAX_TEMPLATES { return false }
+
+    // Charge nested templates together only when their outer string closes.
+    let strings = Vec.new<KotlinString>()
+    let kept: u64 = 0
+    let pending: u64 = 0
+    let outermost: u64 = 0
+    let changed = false
+    let at: u64 = 0
+    while at < source.len() {
+        let byte = source[at]
+        let triple = byte == '"' && grammar_at(source, at + 1) == '"' &&
+            grammar_at(source, at + 2) == '"'
+        if strings.len() > 0 {
+            let top = strings.len() - 1
+            if strings[top].braces == 0 {
+                if kotlin_template(source, at) {
+                    pending += 1
+                    if source[at + 1] == '{' { strings[top].braces = 1 }
+                    at += 2
+                    while at < source.len() && source[at] >= 128 { at += 1 }
+                } else if byte == '\\' {
+                    at += 2
+                } else if byte == '"' && (triple || !strings[top].triple) {
+                    let end = at
+                    at += 1
+                    if strings[top].triple {
+                        while grammar_at(source, at) == '"' { at += 1 }
+                    }
+                    strings.truncate(top)
+                    if top == 0 {
+                        if kept + pending > KOTLIN_MAX_TEMPLATES {
+                            grammar_blank(mut output, outermost, end)
+                            changed = true
+                        } else {
+                            kept += pending
+                        }
+                        pending = 0
+                    }
+                } else {
+                    at += 1
+                }
+                continue
+            }
+            if byte == '{' { strings[top].braces += 1 }
+            if byte == '}' { strings[top].braces -= 1 }
+        }
+
+        // Outside literal text, a stray template may indicate lost sync.
+        if kotlin_template(source, at) {
+            if kept < KOTLIN_MAX_TEMPLATES {
+                kept += 1
+            } else {
+                grammar_blank(mut output, at, at + 1)
+                changed = true
+            }
+        }
+        if byte == '"' {
+            at += if triple { 3 } else { 1 }
+            if strings.len() == 0 { outermost = at }
+            strings.push(KotlinString { triple, braces: 0 })
+        } else if byte == '/' && grammar_at(source, at + 1) == '/' {
+            at = grammar_line_end(source, at)
+        } else if byte == '/' && grammar_at(source, at + 1) == '*' {
+            at = kotlin_comment_end(source, at)
+        } else if byte == '\'' && kotlin_character(source, at) {
+            at += 3
+        } else {
+            at += 1
+        }
+    }
+    if kept + pending > KOTLIN_MAX_TEMPLATES {
+        grammar_blank(mut output, outermost, source.len())
+        changed = true
+    }
+    changed
+}
+
+test "Kotlin counts active templates and preserves comments, quotes and line breaks" {
+    let prefix = ""
+    for _ in 0..500 {
+        prefix.push("val a = \"$$b \\$$c $${d(\"}\", '\"', '{', '}')}\" // \"$$x\n")
+    }
+    prefix.push("/* /* $$x */ \"$$y */\n")
+    let probe = Vec.new<u8>()
+    assert !fit_kotlin(std.bytes.of_str(prefix), mut probe)
+    let input = "$prefix\"\"\"$$é\r\n$$A\"\"\"\" $$b $$_ $$9"
+    let source = std.bytes.of_str(input)
+    assert fit_kotlin(source, mut probe)
+    let output = std.bytes.of_str(input)
+    assert fit_kotlin(source, mut output)
+    let expected = "$prefix\"\"\"   \r\n  \"\"\"\"  b $$_ $$9"
+    assert output.len() == expected.len()
+    for i in 0..output.len() { assert output[i] == expected.byte(i) }
+}
+
+test "Kotlin blanks a deep outer string as a unit and retains the next string" {
+    let input = ""
+    for _ in 0..3000 { input.push("\"$${") }
+    input.push("1")
+    for _ in 0..3000 { input.push("}\"") }
+    let closing = input.len() - 1
+    input.push("\nval b = \"$$c\"\n")
+    let source = std.bytes.of_str(input)
+    let output = std.bytes.of_str(input)
+    assert fit_kotlin(source, mut output)
+    for i in 0..output.len() {
+        if i > 0 && i < closing { assert output[i] == ' ' }
+        else { assert output[i] == source[i] }
+    }
+}
+
+test "Kotlin blanks an unterminated template through EOF only above the limit" {
+    let input = "val a = \""
+    let start = input.len()
+    for _ in 0..1000 { input.push("$$x") }
+    let probe = Vec.new<u8>()
+    assert !fit_kotlin(std.bytes.of_str(input), mut probe)
+    input.push("$${ /* open")
+    let source = std.bytes.of_str(input)
+    let output = std.bytes.of_str(input)
+    assert fit_kotlin(source, mut probe)
+    assert fit_kotlin(source, mut output)
+    for i in 0..start { assert output[i] == source[i] }
+    for i in start..output.len() { assert output[i] == ' ' }
+}

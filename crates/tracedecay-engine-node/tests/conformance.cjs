@@ -489,6 +489,30 @@ test('depth cuts preserve later callers and clear on a shallow edit', async t =>
   }
 });
 
+test('Python scanner limits preserve later syntax offsets and clear after an edit', async t => {
+  const engine = new CodeEngine('fixture.scanner', 'fixture.worktree');
+  t.after(() => engine.close());
+  const path = 'src/widths.py';
+  for (const widths of [381, 380]) {
+    const comments = Array.from({ length: widths }, (_, i) => ' '.repeat(i) + '# λ');
+    const source = [...comments, 'def after():', '    return 1', ''].join('\r\n');
+    const indexed = await engine.index([{ path, source }]);
+    assert.deepEqual(indexed.partialPaths, widths > 380 ? [path] : []);
+    const facts = await engine.facts();
+    assert.deepEqual(facts.symbols.map(row => [row.name, row.startLine]), [['after', widths + 1]]);
+    const syntax = await engine.syntax(path);
+    assert.deepEqual([syntax.state, syntax.digest], ['rows', digest(source)]);
+    const start = Buffer.byteLength(source.slice(0, source.indexOf('after')));
+    const spans = [];
+    for (let i = 0; i < syntax.nodes.length; i += 5) {
+      if (syntax.names[syntax.nodes[i] >>> 1] === 'identifier') {
+        spans.push([syntax.nodes[i + 2], syntax.nodes[i + 3]]);
+      }
+    }
+    assert.deepEqual(spans, [[start, start + 5]]);
+  }
+});
+
 test('syntax rows preserve UTF-8 spans, field labels, and malformed recovery', async t => {
   const engine = new CodeEngine('fixture.syntax-rows', 'fixture.worktree');
   t.after(() => engine.close());

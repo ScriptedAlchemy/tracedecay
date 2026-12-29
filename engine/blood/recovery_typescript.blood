@@ -1,0 +1,85 @@
+namespace engine
+
+// A generic signature after a newline can make the grammar close an
+// interface early. Require a typed call on both sides of the missing brace.
+priv fn overload_error(missing: TSNode) -> Option<TSNode> needs { SyntaxWalkTree } {
+    if !recovery_kind(missing, "}") { return .None }
+    let body_node = missing
+    let body = SyntaxWalkTree.node_parent(move body_node)
+    if !recovery_kind(body, "interface_body") { return .None }
+    let previous_node = missing
+    let signature = SyntaxWalkTree.node_previous(move previous_node)
+    if !recovery_kind(signature, "call_signature") { return .None }
+    let start_node = missing
+    let cutoff = SyntaxWalkTree.node_start(move start_node)
+    let end_node = signature
+    if SyntaxWalkTree.node_end(move end_node) != cutoff { return .None }
+    let count_node = signature
+    let count = SyntaxWalkTree.node_child_count(move count_node)
+    if count == 0 { return .None }
+    let last_node = signature
+    let last = SyntaxWalkTree.node_child(move last_node, count - 1)
+    if !recovery_kind(last, "type_annotation") { return .None }
+
+    // The error follows the outermost owner ending at the cut, which may
+    // include an export statement around the interface declaration.
+    let owner = body
+    loop {
+        let owner_node = owner
+        let parent = SyntaxWalkTree.node_parent(move owner_node)
+        if parent.id == 0 { break }
+        let parent_end = parent
+        if SyntaxWalkTree.node_end(move parent_end) != cutoff { break }
+        owner = parent
+    }
+    let next_node = owner
+    let damaged = SyntaxWalkTree.node_next(move next_node)
+    let error_node = damaged
+    if damaged.id == 0 || !SyntaxWalkTree.node_error(move error_node) { return .None }
+    let params_node = damaged
+    let params = SyntaxWalkTree.node_child(move params_node, 0)
+    if !recovery_kind(params, "type_parameters") { return .None }
+    let params_start = params
+    let error_start = damaged
+    if SyntaxWalkTree.node_start(move params_start) != SyntaxWalkTree.node_start(move error_start) {
+        return .None
+    }
+    let args_node = damaged
+    let annotation_node = damaged
+    if !recovery_kind(SyntaxWalkTree.node_child(move args_node, 1), "formal_parameters") ||
+       !recovery_kind(SyntaxWalkTree.node_child(move annotation_node, 2), "type_annotation") {
+        return .None
+    }
+    .Some(damaged)
+}
+
+@export("td_repair_typescript")
+pub fn td_repair_typescript(cursor: u64, source: [u8], mut output: [u8]) -> u32 {
+    if cursor == 0 || output.len() != source.len() { return 0 }
+    provide { std.Unsafe } {
+        provide { SyntaxWalkTree } {
+            let status = 1u32
+            loop {
+                let node = SyntaxWalkTree.current_node(cursor)
+                if node.id == 0 { return 0 }
+                let missing_node = node
+                let subtree = node
+                let error_node = node
+                if SyntaxWalkTree.node_missing(move missing_node) {
+                    if overload_error(node) is .Some(damaged) {
+                        let result = separate_overloads(source, mut output, node, damaged)
+                        if result == 0 { return 0 }
+                        if result == 2 { status = 2 }
+                    }
+                } else if SyntaxWalkTree.node_has_error(move subtree) &&
+                          !SyntaxWalkTree.node_error(move error_node) &&
+                          SyntaxWalkTree.first_child(cursor) {
+                    continue
+                }
+                while !SyntaxWalkTree.next_sibling(cursor) {
+                    if !SyntaxWalkTree.parent(cursor) { return status }
+                }
+            }
+        }
+    }
+}
