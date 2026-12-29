@@ -7,7 +7,7 @@ import type { Look } from './springRoutes.ts';
 import type { WalkPose as FootPosition } from './walking.ts';
 import type { Resident } from './residents.ts';
 import { restorePose, type WalkPose, type Road } from './walkRoad.ts';
-import { departingLane, matchesCheckout, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { departingLane, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
 import { validPath } from './worldmap.ts';
 import { completed, observations } from './history.ts';
 import { bandSpan, placeAt } from './worldPlan.ts';
@@ -185,6 +185,11 @@ function uniquePathIndex(rows: readonly { path: string }[], path: string) {
   return index;
 }
 
+export function surveyAuthority(value: RepositorySurvey) {
+  return JSON.stringify([value.checkoutId, value.branch, value.head, value.source,
+    ...(value.source === 'indexed' ? [value.projectId, value.generation] : [])]);
+}
+
 export async function locateStreet(
   path: string, root: RepositorySurvey, read: NonNullable<ProjectWork['readMap']>, signal: AbortSignal,
 ) {
@@ -192,10 +197,7 @@ export async function locateStreet(
   const directory = path.slice(0, Math.max(0, path.lastIndexOf('/')));
   const page = await read({ directory, locate: path, branches: false, offset: 0 }, signal);
   signal.throwIfAborted();
-  if (!matchesCheckout(page, { id: root.checkoutId, branch: root.branch }) ||
-      page.head !== root.head || page.source !== root.source) return;
-  if (root.source === 'indexed' && (page.source !== 'indexed' ||
-      root.projectId !== page.projectId || root.generation !== page.generation)) return;
+  if (surveyAuthority(page) !== surveyAuthority(root)) return;
   const index = uniquePathIndex(page.entries, path);
   const entry = page.entries[index];
   // A nested repository has a gate on this street, so it is found like a file.

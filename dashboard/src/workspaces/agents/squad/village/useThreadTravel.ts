@@ -6,7 +6,7 @@ import { residentThread } from './walkPeople.ts';
 import type { CoastalSurvey } from './CoastalWalk.tsx';
 import { fileAddress } from './coastalDistrict.ts';
 import { ownerOf } from './members.ts';
-import { locateStreet, observedDestination, type Course, type RoomAddress } from './threadTravel.ts';
+import { locateStreet, observedDestination, surveyAuthority, type Course, type RoomAddress } from './threadTravel.ts';
 
 type Visit = { actor: string; file: string | undefined; at: number | undefined };
 type Guidance = {
@@ -41,14 +41,14 @@ export const pause = (ms: number, signal: AbortSignal) => new Promise<void>(reso
   signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
 });
 async function lookUp(path: string, root: RepositorySurvey, read: NonNullable<ProjectWork['readMap']>, signal: AbortSignal) {
+  const authority = surveyAuthority(root);
   for (let tries = 0; ; tries++) {
     let page: RepositorySurvey | undefined;
     try {
       const street = await locateStreet(path, root, async (query, signal) => page = await read(query, signal), signal);
       if (street) return { street };
       const failure: RouteFailure = !page ? 'missing'
-        : page.checkoutId !== root.checkoutId || page.branch !== root.branch || page.head !== root.head || page.source !== root.source ||
-          (page.source === 'indexed' && root.source === 'indexed' && page.generation !== root.generation) ? 'changed'
+        : surveyAuthority(page) !== authority ? 'changed'
         : page.entries.some(entry => !entry.folder && entry.path === path) ? 'unverified' : 'missing';
       return { failure };
     } catch (error) {
@@ -156,7 +156,8 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
   const automatic = !!(explicit || destination || journey?.switched || visit || initial.current !== targetId || attempt);
   // A refresh may replace the checkout or remove a working file without a new observation.
   // Revalidate an existing course without turning the initial survey into an automatic visit.
-  const id = JSON.stringify([targetId, value?.checkoutId, value?.branch, value?.head, value?.source]);
+  const id = JSON.stringify([targetId, value && surveyAuthority(value)]);
+  const hasSurvey = !!survey?.value;
   // A path inside a member checkout is that checkout's file, even when this one has the same path.
   const inner = path && value && (destination || !mismatch) ? ownerOf(travel?.places, travel?.currentId, path, value.checkoutId) : undefined;
   const present = !path || !!inner || value?.entries.some(entry => (!entry.folder || entry.repository) && entry.path === path);
@@ -169,6 +170,7 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
   const enabled = explicit || !!destination || (!!journey && !!owner && owner.actor.id === work?.currentActorId);
   const unknown = explicit && !target;
   const pending = !unknown && !suspended && enabled && automatic && !paused && !current;
+  // Replaced survey pages with the same authority must leave the retry timer running.
   useLayoutEffect(() => {
     if (unknown) {
       guide(undefined);
@@ -184,7 +186,7 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
     // that fallback to conceal a denied, stale, or mismatched lookup.
     if (withoutMap) return local && home ? go(home) : blocked('resident');
     if (!value) {
-      if (survey?.value) blocked('changed');
+      if (hasSurvey) blocked('changed');
       else if (!reader) blocked('unsupported');
       return;
     }
@@ -214,7 +216,8 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
       go(fileAddress(value.checkoutId, path));
     }, () => { if (!signal.aborted) blocked('lookup'); });
     return () => controller.abort();
-  }, [id, pending, unknown, error, deniedLocation, reader, destination, value, survey?.value, path, home, actor?.id, via, inner?.place.id, inner?.path]);
+  }, [id, pending, unknown, error, deniedLocation, reader, destination, hasSurvey, path, home, actor?.id, via,
+    inner?.place.id, inner?.place.closed, inner?.path]);
 
   if (!enabled || !automatic) return;
   const phase = paused ? 'paused' : unknown ? 'unknown' : current?.phase ?? 'finding';
