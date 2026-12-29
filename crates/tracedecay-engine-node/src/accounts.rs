@@ -15,6 +15,7 @@
 //! In a file that did not parse, only a relation or import that leads to a followed
 //! declaration explains a place. The other forms need a tree that can be trusted.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -110,6 +111,9 @@ unsafe extern "C" {
         read: usize,
         file: usize,
         visit: usize,
+        stride: usize,
+        load: usize,
+        discard: usize,
         control: usize,
         check: usize,
     ) -> bool;
@@ -178,7 +182,7 @@ struct AccountInput {
 struct LocalNames<'a> {
     accountant: &'a Accountant<'a>,
     path: &'a str,
-    reading: &'a Reading,
+    reading: &'a Reading<'a>,
     places: &'a mut Vec<OpenPlace>,
     omitted: u32,
     error: Option<napi::Error>,
@@ -257,8 +261,8 @@ unsafe extern "C" fn same_name(
 }
 
 /// Everything in one file that a followed name stands in.
-struct Reading {
-    text: String,
+struct Reading<'a> {
+    text: Cow<'a, str>,
     sites: Option<NameSites>,
     /// Lines mean nothing in it.
     data: bool,
@@ -344,16 +348,11 @@ pub(crate) fn account(
             .map(|file| (file.path.as_str(), file))
             .collect()
     });
-    let load = |names: &Accountant<'_>| {
-        read_all(
-            &parsers,
-            Path::new(root),
-            &files,
-            &texts,
-            names,
-            hosted.as_ref(),
-            control,
-        )
+    let input = SourceInput {
+        parsers: &parsers,
+        root: Path::new(root),
+        texts,
+        hosted,
     };
     let (pairs, classes, _) = index.graph_inputs();
     let accountant = Accountant {
@@ -368,8 +367,7 @@ pub(crate) fn account(
         accountant,
         files: &files,
         source_count: sources.len(),
-        load: &load,
-        readings: Vec::new(),
+        input,
         evidence: &mut evidence,
         account: &mut account,
         control,
@@ -394,6 +392,9 @@ pub(crate) fn account(
             read_evidence as *const () as usize,
             account_file as *const () as usize,
             visit_file as *const () as usize,
+            size_of::<OnceLock<FileReading<'_>>>(),
+            load_files as *const () as usize,
+            discard_files as *const () as usize,
             std::ptr::from_ref(control) as usize,
             blood::check_control as *const () as usize,
         )
@@ -408,25 +409,26 @@ pub(crate) fn account(
     Ok(account)
 }
 
-enum FileReading {
+enum FileReading<'a> {
     NoMention,
     Unreadable,
-    Found(Reading),
+    Found(Reading<'a>),
 }
 
-/// Each completed read fills one row. An unfilled cell is a scheduler error.
-fn read_all(
-    parsers: &ParserRegistry,
-    root: &Path,
+struct SourceInput<'a> {
+    parsers: &'a ParserRegistry,
+    root: &'a Path,
+    texts: HashMap<&'a str, &'a str>,
+    hosted: Option<HashMap<&'a str, &'a CheckoutSource>>,
+}
+
+fn read_window<'a>(
+    input: &SourceInput<'a>,
     files: &[String],
-    texts: &HashMap<&str, &str>,
     names: &Accountant<'_>,
-    hosted: Option<&HashMap<&str, &CheckoutSource>>,
     control: &Control,
-) -> Result<Vec<FileReading>> {
-    let rows = (0..files.len())
-        .map(|_| OnceLock::new())
-        .collect::<Vec<_>>();
+    rows: &[OnceLock<FileReading<'a>>],
+) -> Result<()> {
     blood::readers(
         files.len(),
         false,
@@ -434,23 +436,26 @@ fn read_all(
         |_, range| {
             for at in range {
                 let path = &files[at];
-                let (text, data) = match texts.get(path.as_str()) {
-                    Some(text) => ((*text).to_owned(), false),
-                    None => match match hosted {
-                        None => read(&root.join(path)),
+                let (text, data) = match input.texts.get(path.as_str()) {
+                    Some(text) => (Cow::Borrowed(*text), false),
+                    None => match match &input.hosted {
+                        None => read(&input.root.join(path)),
                         Some(files) => files
                             .get(path.as_str())
                             .and_then(|file| file.bytes.as_ref())
                             .map_or(Contents::Unreadable, |bytes| decode(bytes.to_vec())),
                     } {
-                        Contents::Text(text) => (text, false),
+                        Contents::Text(text) => (Cow::Owned(text), false),
                         Contents::Data(bytes) => {
                             // UTF-16 without a mark, or source with a stray NUL.
                             let bytes = bytes
                                 .into_iter()
                                 .filter(|byte| *byte != 0)
                                 .collect::<Vec<_>>();
-                            (String::from_utf8_lossy(&bytes).into_owned(), true)
+                            (
+                                Cow::Owned(String::from_utf8_lossy(&bytes).into_owned()),
+                                true,
+                            )
                         }
                         Contents::Unreadable => {
                             rows[at]
@@ -475,7 +480,7 @@ fn read_all(
                 if scan != 1 {
                     let sites = match scan {
                         2 => None,
-                        3 => name_sites(parsers, path, &text, &names.wanted),
+                        3 => name_sites(input.parsers, path, &text, &names.wanted),
                         _ => return Err(native_error("invalid source scan")),
                     };
                     let broken = sites.as_ref().is_some_and(|sites| sites.broken);
@@ -497,21 +502,47 @@ fn read_all(
             Ok(())
         },
     )?;
-    control.checkpoint()?;
-    rows.into_iter()
-        .map(|row| {
-            row.into_inner()
-                .ok_or_else(|| native_error("missing checkout read"))
-        })
-        .collect()
+    control.checkpoint()
+}
+
+unsafe extern "C" fn load_files(context: usize, address: usize, start: usize, count: usize) -> u32 {
+    // SAFETY: Blood grants count aligned, uninitialized cells at the supplied
+    // stride. No reader outlives read_window, including on admission failure.
+    let ctx = unsafe { &mut *(context as *mut AccountContext<'_>) };
+    let ptr = address as *mut OnceLock<FileReading<'_>>;
+    for offset in 0..count {
+        unsafe { ptr.add(offset).write(OnceLock::new()) };
+    }
+    let ok = ctx.provide(0, |ctx| {
+        let files = ctx
+            .files
+            .get(start..)
+            .and_then(|tail| tail.get(..count))
+            .ok_or_else(|| native_error("invalid accounting window"))?;
+        let cells = unsafe { slice::from_raw_parts(ptr, count) };
+        read_window(&ctx.input, files, &ctx.accountant, ctx.control, cells)?;
+        Ok(1)
+    });
+    if ok == 0 {
+        // A failed load never transfers its initialized cells to Blood.
+        unsafe { discard_files(address, count) };
+    }
+    ok
+}
+
+unsafe extern "C" fn discard_files(address: usize, count: usize) {
+    // SAFETY: every cell was initialized before dispatch. OnceLock drops
+    // only completed reads. The driver releases the allocation separately.
+    let cells =
+        std::ptr::slice_from_raw_parts_mut(address as *mut OnceLock<FileReading<'_>>, count);
+    unsafe { std::ptr::drop_in_place(cells) };
 }
 
 struct AccountContext<'a> {
     accountant: Accountant<'a>,
     files: &'a [String],
     source_count: usize,
-    load: &'a dyn Fn(&Accountant<'_>) -> Result<Vec<FileReading>>,
-    readings: Vec<FileReading>,
+    input: SourceInput<'a>,
     evidence: &'a mut dyn Iterator<Item = Result<AccountInput>>,
     account: &'a mut Account,
     control: &'a Control,
@@ -583,7 +614,6 @@ unsafe extern "C" fn prepare_names(context: usize, ptr: *const AccountName, coun
                 .extend_from_slice(symbol.simple_name.as_bytes());
             ctx.accountant.ends.push(ctx.accountant.words.len());
         }
-        ctx.readings = (ctx.load)(&ctx.accountant)?;
         Ok(1)
     })
 }
@@ -634,6 +664,7 @@ unsafe extern "C" fn account_file(context: usize, at: usize) -> usize {
 
 unsafe extern "C" fn visit_file(
     context: usize,
+    cell: usize,
     at: usize,
     slot: usize,
     names: *const AccountName,
@@ -650,9 +681,10 @@ unsafe extern "C" fn visit_file(
             .files
             .get(at)
             .ok_or_else(|| native_error("invalid accounting file"))?;
-        match ctx
-            .readings
-            .get(at)
+        // SAFETY: this cell belongs to the joined window until discard_files.
+        let reading = unsafe { &*(cell as *const OnceLock<FileReading<'_>>) };
+        match reading
+            .get()
             .ok_or_else(|| native_error("missing accounting file"))?
         {
             FileReading::NoMention => {}

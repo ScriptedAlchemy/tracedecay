@@ -1222,7 +1222,7 @@ test('parallel name accounting keeps withheld files in request order', async t =
   const path = 'src/lib.rs';
   const sources = [{ path, source: 'pub fn target() {}' }];
   await engine.index(sources);
-  const others = Array.from({ length: 33 }, (_, i) => 'src/other' + i + '.rs');
+  const others = Array.from({ length: 130 }, (_, i) => 'src/other' + i + '.rs');
   const hosted = others.filter((_, i) => i % 2 === 0).map(path => ({
     path, bytes: Buffer.from('fn unrelated() {}'), size: 17, missing: false,
   }));

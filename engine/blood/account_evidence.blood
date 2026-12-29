@@ -30,7 +30,9 @@ extern service AccountProvider {
     @indirect priv fn group(callback: u64, context: u64, symbol: u64) -> u64;
     @indirect priv fn read(callback: u64, context: u64, mut rows: [AccountInput]) -> u64;
     @indirect priv fn file(callback: u64, context: u64, index: u64) -> u64;
-    @indirect priv fn visit(callback: u64, context: u64, index: u64, slot: u64, names: [AccountName], edges: [AccountEdge], imports: [AccountEdge]) -> u32;
+    @indirect priv fn load(callback: u64, context: u64, address: u64, start: u64, count: u64) -> u32;
+    @indirect priv fn discard(callback: u64, address: u64, count: u64);
+    @indirect priv fn visit(callback: u64, context: u64, cell: u64, index: u64, slot: u64, names: [AccountName], edges: [AccountEdge], imports: [AccountEdge]) -> u32;
     @indirect priv fn same(callback: u64, context: u64, binding: u64, name: u64, start: u64, broken: bool) -> u32;
 }
 
@@ -82,12 +84,52 @@ priv fn account_targets(symbols: u64, pairs: [u64], classes: [u8],
     true
 }
 
+// Keep at most 64 file readings live across the ordered render.
+// Each successful load joins all workers and transfers the initialized
+// prefix to this scope, including when rendering stops on cancellation.
+priv fn reading_count(remaining: u64) -> u64
+requires remaining > 0
+ensures { n => n > 0 && n <= remaining && n <= 64 }
+{
+    std.num.min(remaining, 64u64)
+}
+
+priv fn visit_accounts(files: u64, stride: u64, context: u64, load: u64, discard: u64,
+                       file: u64, visit: u64, rows: [AccountEdge], mut names: Vec<AccountName>,
+                       homes: [AccountHome]) -> bool
+needs { AccountProvider, IndexMemory, std.Unsafe } {
+    if files == 0 { return true }
+    if stride == 0 || stride > std.i64.MAX.to_u64() / 64 { return false }
+    let address = IndexMemory.zeroed(reading_count(files), stride)
+    if address == 0 { return false }
+    defer IndexMemory.release(address)
+    let start = 0u64
+    while start < files {
+        let count = reading_count(files - start)
+        if AccountProvider.load(load, context, address, start, count) != 1 { return false }
+        defer AccountProvider.discard(discard, address, count)
+        for offset in 0..count {
+            let i = start + offset
+            let slot = AccountProvider.file(file, context, i)
+            if slot == std.u64.MAX { return false }
+            let cell = address + offset * stride
+            set_account_homes(mut names, homes, slot, true)
+            if !account_file(rows, slot, { edges, imports =>
+                AccountProvider.visit(visit, context, cell, i, slot, names, edges, imports)
+            }) { return false }
+            set_account_homes(mut names, homes, slot, false)
+        }
+        start += count
+    }
+    true
+}
+
 @export("td_account_evidence")
 pub fn account_evidence(files: u64, symbols: u64, followed: [AccountSymbol], pairs: [u64], classes: [u8],
                         context: u64, compare: u64, prepare: u64, group: u64, read: u64, file: u64, visit: u64,
-                        control: u64, check: u64) -> bool {
+                        stride: u64, load: u64, discard: u64, control: u64, check: u64) -> bool {
     provide { std.Unsafe } {
-        provide { AccountProvider, Graph } {
+        provide { AccountProvider, Graph, IndexMemory } {
             let groups = Map.new<u64, u64>()
             let names = Vec.new<AccountName>()
             let homes = Vec.new<AccountHome>()
@@ -103,16 +145,7 @@ pub fn account_evidence(files: u64, symbols: u64, followed: [AccountSymbol], pai
             if !index_accounts(mut rows, symbols, groups, inherited, { mut batch =>
                 AccountProvider.read(read, context, mut batch)
             }) { return false }
-            for i in 0..files {
-                let slot = AccountProvider.file(file, context, i)
-                if slot == std.u64.MAX { return false }
-                set_account_homes(mut names, homes, slot, true)
-                if !account_file(rows, slot, { edges, imports =>
-                    AccountProvider.visit(visit, context, i, slot, names, edges, imports)
-                }) { return false }
-                set_account_homes(mut names, homes, slot, false)
-            }
-            true
+            visit_accounts(files, stride, context, load, discard, file, visit, rows, mut names, homes)
         }
     }
 }
