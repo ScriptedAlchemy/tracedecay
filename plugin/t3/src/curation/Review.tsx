@@ -22,13 +22,14 @@ const verdicts = [
 ] as const;
 const uncertain = 'Feedback status unknown. Retry the same feedback to recover its receipt.';
 
-export function Review({ report, scope, container, disabled, openFile, lockInspection, invalidateInspection }: {
+export function Review({ report, scope, container, disabled, retracting, openFile, lockInspection, invalidateInspection }: {
   report: Report;
   scope: WorkspacePanelProps['scope'];
   container: RefObject<HTMLDetailsElement | null>;
   disabled: boolean;
+  retracting: boolean;
   openFile: (path: string) => void;
-  lockInspection: (locked: boolean) => void;
+  lockInspection: (locked: boolean) => boolean;
   invalidateInspection: (notice: string) => void;
 }) {
   const client = useFeatureClient();
@@ -56,6 +57,7 @@ export function Review({ report, scope, container, disabled, openFile, lockInspe
     client.commandAvailability(identity, decisionCurationDomain.localId, recordDecisionFeedback, scope).available;
   const canAssist = canRead && client.availability?.(identity, readModelReview, scope).available === true;
   const current = canRead && !disabled ? review : undefined;
+  const blocked = disabled || retracting;
   const feedback = new Map(current?.feedback.map(row => [row.decisionRevision, row.verdict]));
   const decisions = [...report.decisions, ...(current?.matches ?? [])];
   const queue = current?.review.flatMap(({ decisionRevision }) =>
@@ -86,7 +88,7 @@ export function Review({ report, scope, container, disabled, openFile, lockInspe
   }, [canRead]);
 
   async function read(saved = '') {
-    if (!container.current?.open || !canRead || !binding || reading.current || writing.current || assisting) return;
+    if (!container.current?.open || !canRead || !binding || reading.current || writing.current || assisting || retracting) return;
     const controller = new AbortController();
     reading.current = controller;
     const { signal } = controller;
@@ -130,12 +132,12 @@ export function Review({ report, scope, container, disabled, openFile, lockInspe
   }
 
   async function submit(request: Pending) {
-    if (!container.current?.open || !canWrite || disabled || assisting || reading.current || writing.current) return;
+    if (!container.current?.open || !canWrite || blocked || assisting || reading.current || writing.current) return;
+    if (!pending && !lockInspection(true)) return;
     const controller = new AbortController();
     writing.current = controller;
     const { signal } = controller;
     setPending(request);
-    lockInspection(true);
     setBusy(true);
     setReview(undefined);
     setNotice('Saving feedback…');
@@ -165,8 +167,9 @@ export function Review({ report, scope, container, disabled, openFile, lockInspe
   }
 
   function assist(locked: boolean) {
+    if (!lockInspection(locked)) return false;
     setAssisting(locked);
-    lockInspection(locked);
+    return true;
   }
 
   function decision(item: Decision) {
@@ -186,13 +189,13 @@ export function Review({ report, scope, container, disabled, openFile, lockInspe
       {verified && current && canAssist && selected === 'unhelpful' && binding &&
         <ModelReview key={`${item.revision}:${current.feedbackRevision}`} scope={scope} note={item.note}
           target={{ ...binding, decisionRevision: item.revision, feedbackRevision: current.feedbackRevision }}
-          disabled={busy || disabled || !!pending} onLock={assist} invalidateInspection={invalidateInspection} />}
+          disabled={busy || blocked || !!pending} onLock={assist} invalidateInspection={invalidateInspection} />}
       {verified && <>
         {selected && <p>Current feedback · {verdicts.find(([value]) => value === selected)?.[1]}</p>}
         {canWrite && <div className="td-decision-feedback" role="group" aria-label={`Feedback for decision ${item.revision}`}>
           {verdicts.map(([value, label]) => <button key={value} type="button" aria-pressed={selected === value}
-            disabled={busy || disabled || assisting || !!pending || selected === value} onClick={() => choose(value)}>{label}</button>)}
-          {selected && <button type="button" disabled={busy || disabled || assisting || !!pending} onClick={() => choose(null)}>
+            disabled={busy || blocked || assisting || !!pending || selected === value} onClick={() => choose(value)}>{label}</button>)}
+          {selected && <button type="button" disabled={busy || blocked || assisting || !!pending} onClick={() => choose(null)}>
             Clear feedback
           </button>}
         </div>}
@@ -201,12 +204,12 @@ export function Review({ report, scope, container, disabled, openFile, lockInspe
   }
 
   return <>
-    {canRead && !pending && <button type="button" disabled={busy || disabled || assisting}
+    {canRead && !pending && <button type="button" disabled={busy || blocked || assisting}
       onClick={() => void read()}>{current ? 'Refresh decision review' : 'Review decisions'}</button>}
     {(canRead || pending) && <p className="td-decision-status" role="status" tabIndex={-1} ref={status}>
       {notice || (pending && !busy ? uncertain : '')}
     </p>}
-    {pending && <button type="button" disabled={busy || disabled || !canWrite} onClick={() => void submit(pending)}>
+    {pending && <button type="button" disabled={busy || blocked || !canWrite} onClick={() => void submit(pending)}>
       Retry same feedback
     </button>}
     {current && <section aria-label="Decisions to review">
