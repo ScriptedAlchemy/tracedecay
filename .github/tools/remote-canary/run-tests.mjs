@@ -3,6 +3,7 @@
 // Put the longest files first. `KEY=value@file` sets a variable for one run of a file, `A=1,B=2@file` several.
 // Fails if any test is skipped or todo, so an absent T3_ROOT, browser or remote cannot pass as success.
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -45,17 +46,21 @@ async function run({ name, file, env }, index) {
   const printed = [];
   child.stdout?.on('data', data => printed.push(data));
   child.stderr?.on('data', data => printed.push(data));
-  const code = await new Promise((resolve, reject) => child.once('error', reject).once('close', resolve));
+  const [code, signal] = await once(child, 'close');
   let report = '';
   if (!rstest && code === 0) report = readFileSync(tap, 'utf8');
   const lines = report.split('\n');
   const complete = rstest || (lines.includes('# skipped 0') && lines.includes('# todo 0'));
   const seconds = Math.round((performance.now() - started) / 1000);
-  const problem = code !== 0 ? 'failed' : complete ? '' : 'did not run every test';
+  let problem = '';
+  if (signal) problem = `received ${signal}`;
+  else if (code !== 0) problem = `exited with code ${code}`;
+  else if (!complete) problem = 'did not run every test';
   results.push({ name, seconds, problem });
   if (printed.length) process.stdout.write(Buffer.concat([Buffer.from(`\n=== ${name}\n`), ...printed]));
   if (!complete) console.error(lines.filter(line => /# (SKIP|TODO)/.test(line)).join('\n'));
-  if (problem) console.error(`${process.env.GITHUB_ACTIONS ? '::error::' : ''}${name} ${problem} after ${seconds} s`);
+  // xyOps collects lines starting with FAIL, including when the runner died after printing a passing summary.
+  if (problem) console.error(`${process.env.GITHUB_ACTIONS ? '::error::' : 'FAIL '}${name} ${problem} after ${seconds} s`);
 }
 
 const queue = runs.entries();
