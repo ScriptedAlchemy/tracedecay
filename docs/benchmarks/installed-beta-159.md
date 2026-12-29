@@ -182,3 +182,70 @@ exclude live model latency.
 These data establish sampled parity and identify cold-start and eviction
 costs. They do not measure human discovery time, sustained frame rate,
 live provider latency or every unrelated-project wakeup on beta.159.
+
+## Recovery and publication boundaries
+
+The current CLI reads source. The old Rust installation owns interrupted
+edits, their compare-and-swap checks and journal. [Reconcile an interrupted
+edit](../USER-GUIDE.md#resolve-interrupted-source-edits-before-upgrading)
+there before upgrading. Saving a file in the reader comparison exercises
+index invalidation. It cannot verify or repair an old edit transaction.
+
+[Packaged checks at 60d202bbac](https://github.com/ScriptedAlchemy/tracedecay/actions/runs/51886243193)
+retained decisions across worktree removal, disablement and cold rebuild.
+Cancellation preserved the published generation. Retraction survived
+reopening and exact retries. With the [recovery fixture](https://github.com/ScriptedAlchemy/tracedecay/pull/5943)
+on Linux x64, forced process loss exposed the missing events 21–257
+in the panel (70 s including setup). Reconstruction cleared the gap and
+verified deletion and retirement of the edited citation (53.8 s).
+
+For the same conversation intervals, the [ingestion benchmark](https://github.com/ScriptedAlchemy/tracedecay/blob/0e9fa4930ccb5b5a2c2b4262a6c374c481fce858/plugin/t3/test/benchmarks/ingestion.bench.ts)
+used TraceDecay `0e9fa4930ccb` and T3 `082ec9e5ed11`, four CPUs on a shared
+Linux x64 EPYC 7742, two pairs, one burst and a single submission lane.
+Each store had eight deliveries and 7,584 bytes on restart. The standalone
+modes included CLI, MCP, LSP, dashboard, scheduler, crash replay and erasure.
+
+| Mode | Cold convergence ms | Burst ms | Restart convergence ms | Crash, replay and erasure ms |
+| --- | ---: | ---: | ---: | ---: |
+| Hosted | 7,039 | 3,982 | 4,356 | Separate recovery case |
+| Standalone | 3,511 | 3,996 | 4,886 | 11,969 |
+| Both | 8,516 | 7,645 | 10,990 | 11,034 |
+
+One observation per mode. Cold and restart exclude startup. Worker change
+pages and commits stayed constant in the 2.5 s idle sample. Running both
+cost more than running either alone on these inputs.
+
+In the separate [paired-host trial](https://github.com/ScriptedAlchemy/tracedecay/issues/5209),
+a Mac arm64 client and a Linux x64 peer exchanged opted-in activity. Code,
+private knowledge and transcripts stayed local. One already admitted reply
+finished after revocation. The next request was denied. That trial used v7
+and JS-only Linux assets. It establishes the transport boundary only.
+
+## Follow-up on the 42,987-file checkout
+
+The Mac arm64 CLI in [Nightly .623](https://github.com/ScriptedAlchemy/t3code/releases/tag/v0.1.19-nightly.20261229.623)
+at `32195580630d` matched the published archive SHA-256
+`22c804852fee205fddd3e0e6183f8f0cc73df5357b0d73f5edb34a273c425e74`.
+Restart the isolated server on the same profile and run the .619 sequence
+above. Compare the response fields, then group the server spans by the
+trace ID of each `ws.rpc.projectCode.query` call.
+
+| Operation | .619 ms | .623 ms | File reads .619 / .623 | Byte batches .619 / .623 |
+| --- | ---: | ---: | ---: | ---: |
+| Symbols | 2,291 | 1,949 | 7,328 / 508 | 257 / 41 |
+| Bare callers | 389 | 389 | 0 / 0 | 0 / 0 |
+| Qualified callers | 10,179 | 5,864 | 0 / 0 | 0 / 0 |
+
+The counts use the `WorkspaceFileSystem.readCheckoutFile` and
+`WorkspaceFileSystem.readCheckoutBytes` spans. They count host operations,
+not physical disk reads. Each sequence launched one worker channel and
+recorded one worker query per request. There were no additional worker
+launches in these traces. Reads of the other-project inventory still
+occurred 107, 5 and 8 times in each sequence. A metadata read does not
+establish that another project worker ran.
+
+The recorded generations, candidate locations, returned names, edge counts,
+coverage notes and definition digests agreed. [T3 change 1037](https://github.com/ScriptedAlchemy/t3code/pull/1037)
+reduced repeated folder checks and avoided opening every matching file.
+The qualified call still took several seconds despite zero byte batches.
+These two runs cannot isolate the effect of OS caches or concurrent load.
