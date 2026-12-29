@@ -1,6 +1,9 @@
 use std::collections::BTreeSet;
 mod assembly;
+mod render;
+mod report;
 use assembly::Sealed;
+pub(crate) use assembly::destroy_index;
 use std::sync::Arc;
 
 use napi::Result;
@@ -38,14 +41,12 @@ unsafe extern "C" {
 const RESULT_LIMIT: usize = 256;
 
 #[napi(object, object_from_js = false)]
-#[derive(Clone)]
 pub struct NotRead {
     pub path: String,
     pub reason: String,
 }
 
 #[napi(object, object_from_js = false)]
-#[derive(Clone)]
 pub struct Coverage {
     pub not_read: Vec<NotRead>,
     pub state: String,
@@ -88,13 +89,11 @@ pub struct Impact {
     pub coverage: Coverage,
 }
 
+#[repr(C)]
 pub(crate) struct Generation {
-    id: String,
-    // Absent when no source could be read. A seal needs at least one language,
-    // but the caller still needs the reason each file was left out.
-    sealed: Option<Sealed>,
     prepared: Roster,
-    coverage: Coverage,
+    sealed: Sealed,
+    report: report::Report,
 }
 
 /// Replace the previous generation with one that has only omissions.
@@ -131,17 +130,17 @@ fn unread_generation(
         result_limit_reached: false,
     };
     let indexed = Indexed {
-        generation: id.clone(),
+        generation: id,
         head_commit: snapshot.source_revision.as_ref().map(ToString::to_string),
         partial_paths: Vec::new(),
-        coverage: coverage.clone(),
+        coverage,
     };
+    let report = report::Report::new(&indexed)?;
     Ok((
         Generation {
-            id,
-            sealed: None,
             prepared,
-            coverage,
+            sealed: Sealed::empty(),
+            report,
         },
         indexed,
     ))
@@ -310,8 +309,7 @@ pub(crate) fn build_generation(
     let generation_scope = CodeIndexGenerationScopeV1::for_snapshot(&snapshot);
     let owner = CodeIndexProductionOwnerV1::new(config).map_err(native_error)?;
     let previous_index = previous
-        .and_then(|prior| prior.sealed.as_ref())
-        .map(Sealed::index)
+        .and_then(|prior| prior.sealed.as_index())
         .filter(|index| owner.can_reuse(&index.sealed, &generation_scope));
     control.checkpoint()?;
     let mut snapshot = Some(snapshot);
@@ -335,7 +333,9 @@ pub(crate) fn build_generation(
         }
         Some(value) => value,
     };
-    let index = assembled.index();
+    let index = assembled
+        .as_index()
+        .ok_or_else(|| native_error("missing sealed index"))?;
     let test_attribution_limited = index.tests.limited();
     let sealed = &index.sealed;
     let provider = sealed.test_attribution_read();
@@ -380,22 +380,23 @@ pub(crate) fn build_generation(
         .map(|(path, _)| path.to_owned())
         .collect();
     partial_paths.sort_unstable();
+    let generation = sealed.manifest().generation_id.to_string();
     let indexed = Indexed {
-        generation: sealed.manifest().generation_id.to_string(),
+        generation,
         head_commit: sealed
             .snapshot()
             .source_revision
             .as_ref()
             .map(ToString::to_string),
         partial_paths,
-        coverage: coverage.clone(),
+        coverage,
     };
+    let report = report::Report::new(&indexed)?;
     Ok((
         Generation {
-            id: indexed.generation.clone(),
-            sealed: Some(assembled),
             prepared,
-            coverage,
+            sealed: assembled,
+            report,
         },
         indexed,
     ))
@@ -403,8 +404,8 @@ pub(crate) fn build_generation(
 
 impl Generation {
     pub(crate) fn facts(&self, control: &Control, resolve_imports: bool) -> Result<Facts> {
-        match &self.sealed {
-            Some(sealed) => facts::read(sealed.index(), &self.prepared, control, resolve_imports),
+        match self.sealed.as_index() {
+            Some(index) => facts::read(index, &self.prepared, control, resolve_imports),
             None => Ok(Facts::default()),
         }
     }
@@ -412,23 +413,23 @@ impl Generation {
     pub(crate) fn syntax(&self, path: &str, control: &Control) -> Result<Syntax> {
         facts::syntax(
             self.sealed
-                .as_ref()
-                .filter(|sealed| sealed.index().admitted(path))
+                .as_index()
+                .filter(|index| index.admitted(path))
                 .and_then(|_| self.prepared.get(path)),
             control,
         )
     }
 
     pub(crate) fn select(&self, query: &Query, control: &Control) -> Result<Selection> {
-        match &self.sealed {
-            Some(sealed) => sealed.index().select(&self.prepared, query, control),
+        match self.sealed.as_index() {
+            Some(index) => index.select(&self.prepared, query, control),
             None => Ok(Selection::empty(Summary::default(), query.operation)),
         }
     }
 
     pub(crate) fn reached(&self, query: &Query, control: &Control) -> Result<Vec<Reached>> {
-        match &self.sealed {
-            Some(sealed) => sealed.index().reached(query, control),
+        match self.sealed.as_index() {
+            Some(index) => index.reached(query, control),
             None => Ok(Vec::new()),
         }
     }
@@ -442,9 +443,9 @@ impl Generation {
         hosted: Option<&[crate::words::CheckoutSource]>,
         control: &Control,
     ) -> Result<Account> {
-        match &self.sealed {
-            Some(sealed) => account(
-                sealed.index(),
+        match self.sealed.as_index() {
+            Some(index) => account(
+                index,
                 &self.prepared,
                 query,
                 sources,
@@ -466,17 +467,18 @@ impl Generation {
         name: Option<&str>,
         control: &Control,
     ) -> Result<Impact> {
+        let (generation, coverage) = self.report.render()?;
         let mut result = Impact {
-            generation: self.id.clone(),
+            generation,
             path: path.to_owned(),
             source_digest: None,
             selection: "file_not_indexed".to_owned(),
             symbols: Vec::new(),
             callers: Vec::new(),
             tests: Vec::new(),
-            coverage: self.coverage.clone(),
+            coverage,
         };
-        let Some(index) = self.sealed.as_ref().map(Sealed::index) else {
+        let Some(index) = self.sealed.as_index() else {
             return Ok(result);
         };
         let Some(file) = self

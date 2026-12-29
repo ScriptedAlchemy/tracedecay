@@ -1,0 +1,111 @@
+namespace engine
+
+// Two published symbols carry independent marker and test-file flags.
+// Reciprocal annotations and an unpublished endpoint exercise duplicate
+// collapse, endpoint filtering, and canonical root order.
+@derive(Copy)
+priv struct LimitedRoots {}
+
+impl verify.Model<u64, u64> for LimitedRoots {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        for bit in 0..6 {
+            if !present(state, bit) { out.push(1u64 << bit) }
+        }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state | action) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !correct_limited_roots(state) {
+            broken.push(verify.FailureId.invariant("limited roots", .Custom("incorrect test-root membership or order")))
+        }
+    }
+}
+
+priv fn correct_limited_roots(state: u64) -> bool {
+    let flags = [
+        (if present(state, 0) { 1u8 } else { 0u8 }) | (if present(state, 2) { 2u8 } else { 0u8 }),
+        (if present(state, 1) { 1u8 } else { 0u8 }) | (if present(state, 3) { 2u8 } else { 0u8 }),
+    ]
+    let active_01 = present(state, 4)
+    let active_10 = present(state, 5)
+    let edges = Vec.new<RelationInput>()
+    edges.push(RelationInput {
+        site: Site { source: 0, kind: if active_01 { 3 } else { 1 }, start: 0, end: 1 },
+        target: 1,
+        authority: 1,
+        role: if active_01 { 3 } else { 1 },
+    })
+    edges.push(RelationInput {
+        site: Site { source: 1, kind: if active_10 { 3 } else { 1 }, start: 2, end: 3 },
+        target: 0,
+        authority: 1,
+        role: if active_10 { 3 } else { 1 },
+    })
+    if active_01 {
+        edges.push(RelationInput {
+            site: Site { source: 0, kind: 3, start: 4, end: 5 },
+            target: 1,
+            authority: 1,
+            role: 3,
+        })
+    }
+    if active_10 {
+        edges.push(RelationInput {
+            site: Site { source: 1, kind: 3, start: 6, end: 7 },
+            target: 0,
+            authority: 1,
+            role: 3,
+        })
+    }
+    edges.push(RelationInput {
+        site: Site { source: 0, kind: 3, start: 8, end: 9 },
+        target: 2,
+        authority: 1,
+        role: 3,
+    })
+
+    let ids = Vec.new<u64>()
+    if !limited_roots(flags, edges, { => 1 }, mut ids) { return false }
+    for i in 1..ids.len() {
+        if ids[i - 1] >= ids[i] { return false }
+    }
+
+    let expected = [
+        present(state, 2) || (present(state, 1) && active_10),
+        present(state, 3) || (present(state, 0) && active_01),
+    ]
+    let at = 0u64
+    for id in 0..2 {
+        if expected[id] {
+            if at >= ids.len() || ids[at] != id { return false }
+            at += 1
+        }
+    }
+    at == ids.len()
+}
+
+test "limited roots preserve every marker, test-file, and annotation combination" {
+    let space = verify.spec<LimitedRoots, u64, u64>(LimitedRoots {}).explore(.{})
+    assert space.is_exhausted()
+    assert space.states_len() == 64
+}
+
+test "cancellation rejects limited root collection" {
+    let flags = [3u8, 3]
+    let edges = Vec.new<RelationInput>()
+    let ids = Vec.new<u64>()
+    let calls = 0u64
+    let complete = limited_roots(flags, edges, { =>
+        calls += 1
+        0
+    }, mut ids)
+    assert !complete && calls > 0 && ids.is_empty()
+}
+
+test "invalid flag bits are rejected" {
+    let flags = [4u8, 0]
+    let edges = Vec.new<RelationInput>()
+    let ids = Vec.new<u64>()
+    assert !limited_roots(flags, edges, { => 1 }, mut ids)
+    assert ids.is_empty()
+}

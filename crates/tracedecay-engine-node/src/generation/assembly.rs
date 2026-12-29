@@ -48,7 +48,7 @@ unsafe extern "C" {
     fn td_release_index(slots: *mut Sealed, destroy: usize);
 }
 
-unsafe extern "C" fn destroy(index: usize, lease: usize) {
+pub(crate) unsafe extern "C" fn destroy_index(index: usize, lease: usize) {
     // SAFETY: Blood detaches initialized slots before invoking this once.
     unsafe {
         ptr::drop_in_place(index as *mut GenerationIndex);
@@ -60,14 +60,18 @@ unsafe extern "C" fn destroy(index: usize, lease: usize) {
 
 impl Drop for Sealed {
     fn drop(&mut self) {
-        unsafe { td_release_index(self, destroy as *const () as usize) }
+        unsafe { td_release_index(self, destroy_index as *const () as usize) }
     }
 }
 
 impl Sealed {
-    pub(super) fn index(&self) -> &GenerationIndex {
+    pub(super) fn empty() -> Self {
+        Self { index: 0, lease: 0 }
+    }
+
+    pub(super) fn as_index(&self) -> Option<&GenerationIndex> {
         // SAFETY: only a fully initialized pair escapes build. Drop needs exclusive access.
-        unsafe { &*(self.index as *const GenerationIndex) }
+        (self.index != 0).then(|| unsafe { &*(self.index as *const GenerationIndex) })
     }
 }
 
@@ -195,7 +199,7 @@ pub(super) fn build(
     memory: &Arc<ProcessResidentMemoryV1>,
     control: &Control,
 ) -> Result<Option<Sealed>> {
-    let mut slots = Sealed { index: 0, lease: 0 };
+    let mut slots = Sealed::empty();
     let flags = prepared.plan_storage();
     let mut provider = Provider {
         owner,
@@ -220,7 +224,7 @@ pub(super) fn build(
             prepared.bytes(),
             ptr::from_mut(&mut provider) as usize,
             provide as *const () as usize,
-            destroy as *const () as usize,
+            destroy_index as *const () as usize,
         )
     };
     if let Some(error) = provider.error {

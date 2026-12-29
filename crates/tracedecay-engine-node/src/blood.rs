@@ -1,5 +1,6 @@
-//! Blood owns the two generation allocations in the engine record. Rust
-//! borrows the active payload only during synchronous provider calls.
+//! Blood owns generation storage and frees the index, lease, and prepared-row
+//! allocations behind it. Rust borrows the active payload only during
+//! synchronous provider calls.
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -7,7 +8,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use napi::Result;
 
-use crate::generation::Generation;
+use crate::capture::PreparedFile;
+use crate::generation::{Generation, destroy_index};
 use crate::{Control, Providers, cancelled, native_error, timed_out};
 
 // malloc on the supported 64-bit targets provides 16-byte alignment.
@@ -26,10 +28,21 @@ unsafe extern "C" fn drop_providers(address: u64) {
     unsafe { std::ptr::drop_in_place(address as *mut Providers) };
 }
 
-unsafe extern "C" fn destroy(address: u64) {
-    // SAFETY: Blood calls this once for each initialized allocation, after
-    // removing it from the engine and before freeing its storage.
-    unsafe { std::ptr::drop_in_place(address as *mut Generation) };
+unsafe extern "C" fn destroy(index: usize, lease: usize, rows: usize, count: usize) {
+    // SAFETY: Blood calls this once after detaching the generation. Each
+    // nonzero pointer names a live initialized value or row slice; Blood
+    // frees the allocations and drops the report separately.
+    unsafe {
+        if index != 0 {
+            destroy_index(index, lease);
+        }
+        if rows != 0 {
+            std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(
+                rows as *mut PreparedFile,
+                count,
+            ));
+        }
+    }
 }
 
 pub(super) struct Job {
@@ -591,6 +604,16 @@ unsafe extern "C" {
         result: *mut usize,
         size: usize,
     ) -> u32;
+    fn td_limited_roots(
+        flags: *const u8,
+        symbols: usize,
+        edges: *const crate::declarations::RelationInput,
+        edge_count: usize,
+        control: u64,
+        check: u64,
+        result: *mut usize,
+        len: usize,
+    ) -> u32;
     fn td_release_ordinals(bits: *mut u64);
 }
 
@@ -608,6 +631,32 @@ impl OrdinalSet {
             )
         })?;
         Self::from_result(symbols, status, result)
+    }
+
+    pub(crate) fn limited(
+        flags: &[u8],
+        edges: &[crate::declarations::RelationInput],
+        control: &Control,
+    ) -> Result<Self> {
+        let mut result = [0; 2];
+        // SAFETY: Blood borrows flags, edges, and control only for this
+        // synchronous call.
+        let status = checked(unsafe {
+            td_limited_roots(
+                flags.as_ptr(),
+                flags.len(),
+                edges.as_ptr(),
+                edges.len(),
+                std::ptr::from_ref(control) as u64,
+                check_control as *const () as u64,
+                result.as_mut_ptr(),
+                result.len(),
+            )
+        })?;
+        if status == 0 {
+            control.checkpoint()?;
+        }
+        Self::from_result(flags.len(), status, result)
     }
 
     fn from_result(symbols: usize, status: u32, result: [usize; 2]) -> Result<Self> {

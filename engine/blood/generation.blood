@@ -1,0 +1,41 @@
+namespace engine
+
+@repr(C) @derive(Copy)
+pub struct ReportCounts {
+    listed: u32
+    indexed: u32
+    partial: u32
+    unsupported: u32
+    abstentions: u32
+    limited: bool
+}
+
+@repr(C) @derive(Copy)
+pub struct ReportText {
+    address: u64
+    length: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct ReportOmission {
+    path: ReportText
+    reason: ReportText
+}
+
+priv struct GenerationReport {
+    counts: ReportCounts
+    id: Vec<u8>
+    provider: Vec<u8>
+    paths: Vec<Vec<u8>>
+    reasons: Vec<Vec<u8>>
+}
+
+// Generation is a borrowed header and must never duplicate its ownership
+// because it names the roster and sealed index reservations and the
+// self-contained report allocation. The report contains no pointers into Rust.
+@repr(C) @derive(Copy)
+priv struct Generation {
+    prepared: Roster
+    sealed: IndexStorage
+    report: u64
+}

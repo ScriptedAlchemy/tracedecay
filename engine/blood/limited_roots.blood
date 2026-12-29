@@ -1,0 +1,37 @@
+namespace engine
+
+priv fn limited_roots(flags: [u8], edges: [RelationInput], check: () -> u32,
+                      mut ids: Vec<u64>) -> bool {
+    let marked = Vec.filled<bool>(flags.len(), false)
+    for i in 0..flags.len() {
+        if i % 1024 == 0 && check() == 0 { return false }
+        if flags[i] > 3 { return false }
+        marked[i] = flags[i] & 2 != 0
+    }
+    for i in 0..edges.len() {
+        if i % 1024 == 0 && check() == 0 { return false }
+        let edge = edges[i]
+        if edge.role == 3 && edge.site.source < flags.len() &&
+            flags[edge.site.source] & 1 != 0 && edge.target < flags.len() {
+            marked[edge.target] = true
+        }
+    }
+    for i in 0..marked.len() {
+        if i % 1024 == 0 && check() == 0 { return false }
+        if marked[i] { ids.push(i) }
+    }
+    true
+}
+
+@export("td_limited_roots")
+pub fn build_limited_roots(flags: [u8], edges: [RelationInput], control: u64, check: u64,
+                           mut result: [u64]) -> u32 {
+    if result.len() != 2 || control == 0 || check == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { Graph } {
+            let ids = Vec.new<u64>()
+            if !limited_roots(flags, edges, { => Graph.check(check, control) }, mut ids) { return 0 }
+            build_ordinals(flags.len(), ids, mut result)
+        }
+    }
+}

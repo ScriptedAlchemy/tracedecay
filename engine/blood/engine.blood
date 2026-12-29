@@ -28,12 +28,28 @@ extern service Bridge {
     priv fn allocate(size: u64) -> u64 = "malloc";
     priv fn free(address: u64) = "free";
     @indirect priv fn destroy(callback: u64, address: u64);
+    @indirect priv fn drop_values(callback: u64, index: u64, lease: u64, rows: u64, count: u64);
     @indirect priv fn work(callback: u64, context: u64, providers: u64, source: u64, destination: u64,
                            workers: u32) -> u32;
 }
 
-priv fn dispose(address: u64, initialized: bool, destroy: u64) needs { Bridge } {
-    if initialized { Bridge.destroy(destroy, address) }
+priv fn retire_generation(row: Generation, destroy: (u64, u64, u64, u64) -> (),
+                          drop_metadata: u64 -> (), release: u64 -> ()) {
+    destroy(row.sealed.index, row.sealed.lease, row.prepared.address, row.prepared.count)
+    drop_metadata(row.report)
+    if row.sealed.lease != 0 { release(row.sealed.lease) }
+    if row.sealed.index != 0 { release(row.sealed.index) }
+    if row.prepared.address != 0 { release(row.prepared.address) }
+}
+
+priv fn dispose(address: u64, initialized: bool, destroy: u64) needs { Bridge, std.Unsafe } {
+    if initialized {
+        let row = std.ffi.Ptr.from_raw<Generation>(address).read()
+        retire_generation(row,
+            { index, lease, rows, count => Bridge.drop_values(destroy, index, lease, rows, count) },
+            { report => drop_report(report) },
+            { allocation => Bridge.free(allocation) })
+    }
     Bridge.free(address)
 }
 
@@ -134,14 +150,15 @@ requires valid(state) && available > 0
 pub fn dispatch(address: u64, operation: u32, available: u32, context: u64,
                 run: u64, cell: u64, load: u64, cas: u64, clock: u64, control: u64,
                 size: u64, destroy: u64) -> u32 {
-    if address == 0 || operation < READ || operation > DISCOVER || available == 0 || size == 0 { return 0 }
+    if address == 0 || operation < READ || operation > DISCOVER || available == 0 ||
+        size != std.mem.size_of<Generation>() { return 0 }
     provide { std.Unsafe } {
         provide { Bridge, ControlAtomics } {
             let state = std.ffi.Ptr.from_raw<Engine>(address).read()
             if !valid(state) { return 0 }
             let providers = provider_address(address)
             let Settlement { status, retired } = execute(mut state, operation, available,
-                { => Bridge.allocate(size) },
+                { => Bridge.allocate(std.mem.size_of<Generation>()) },
                 { source, destination, workers => Bridge.work(run, context, providers, source, destination, workers) },
                 { succeeded => finish_control(cell, load, cas, clock, control, succeeded) })
             std.ffi.MutPtr.from_raw<Engine>(address).write(state)

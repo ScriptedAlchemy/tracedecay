@@ -1,0 +1,72 @@
+namespace engine
+
+priv fn valid_report_span(span: ReportText) -> bool {
+    span.length <= std.i64.MAX.to_u64() &&
+        (span.length == 0 || span.address != 0)
+}
+
+priv fn copy_report_span(span: ReportText) -> Vec<u8> needs { std.Unsafe } {
+    let bytes = Vec.new<u8>()
+    if span.length == 0 { return bytes }
+    let source = std.ffi.Ptr.from_raw<u8>(span.address)
+    for i in 0..span.length {
+        bytes.push(source.read_at(i))
+    }
+    bytes
+}
+
+@export("td_store_report")
+pub fn store_report(
+    id: [u8],
+    provider: [u8],
+    counts: [ReportCounts],
+    omissions: [ReportOmission],
+) -> u64 {
+    if counts.len() != 1 || id.len() == 0 || provider.len() == 0 { return 0 }
+    for i in 0..omissions.len() {
+        let omission = omissions[i]
+        if !valid_report_span(omission.path) || !valid_report_span(omission.reason) { return 0 }
+    }
+
+    let stored_id = Vec.new<u8>()
+    for i in 0..id.len() {
+        stored_id.push(id[i])
+    }
+    let stored_provider = Vec.new<u8>()
+    for i in 0..provider.len() {
+        stored_provider.push(provider[i])
+    }
+
+    let paths = Vec.new<Vec<u8>>()
+    let reasons = Vec.new<Vec<u8>>()
+    provide { std.Unsafe } {
+        for i in 0..omissions.len() {
+            let omission = omissions[i]
+            let path = copy_report_span(omission.path)
+            let reason = copy_report_span(omission.reason)
+            paths.push(move path)
+            reasons.push(move reason)
+        }
+    }
+
+    let report = GenerationReport {
+        counts: counts[0],
+        id: stored_id,
+        provider: stored_provider,
+        paths: paths,
+        reasons: reasons,
+    }
+    match std.hot.try_box_new_shared<GenerationReport>(move report) {
+        .Ok(handle) => handle,
+        .Err(_) => 0,
+    }
+}
+
+priv fn drop_report(handle: u64) {
+    if handle != 0 { std.hot.box_drop<GenerationReport>(handle) }
+}
+
+@export("td_release_report")
+pub fn release_report(handle: u64) {
+    drop_report(handle)
+}

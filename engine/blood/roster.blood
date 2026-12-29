@@ -5,36 +5,39 @@ namespace engine
 @repr(C) @derive(Copy)
 pub struct Roster {
     address: u64
-    capacity: u64
+    capacity: u32
+    readable: u32
     count: u64
     remaining: u64
-    readable: u64
+    retained: u64
 }
 
 @derive(Copy)
 priv enum RosterError { Full, SourceLimit, InvalidStorage }
 
-priv fn admit_file(state: Roster, bytes: u64, readable: bool) -> Roster fails { RosterError } {
-    if state.address == 0 || state.readable > state.count { fail .InvalidStorage }
-    if state.count >= state.capacity { fail .Full }
+priv fn admit_file(state: Roster, bytes: u64, readable: bool, delta: u64) -> Roster fails { RosterError } {
+    if state.address == 0 || state.readable.to_u64() > state.count { fail .InvalidStorage }
+    if state.count >= state.capacity.to_u64() { fail .Full }
     if bytes > state.remaining { fail .SourceLimit }
     Roster {
         address: state.address,
         capacity: state.capacity,
         count: state.count + 1,
         remaining: state.remaining - bytes,
-        readable: state.readable + if readable { 1u64 } else { 0 },
+        readable: state.readable + if readable { 1u32 } else { 0 },
+        retained: state.retained + std.num.min(delta, std.u64.MAX - state.retained),
     }
 }
 
 @export("td_roster")
 pub fn roster(mut state: Roster, capacity: u64, stride: u64, budget: u64) -> u32 {
     if state.address != 0 || stride == 0 || stride >= std.i64.MAX.to_u64() { return 0 }
-    if capacity > std.i64.MAX.to_u64() / (stride + 1) { return 0 }
+    if capacity > std.u32.MAX.to_u64() || capacity > std.i64.MAX.to_u64() / (stride + 1) { return 0 }
     provide { IndexMemory } {
-        let address = IndexMemory.zeroed(1, std.num.max(1u64, capacity * (stride + 1)))
+        let retained = std.num.max(1u64, capacity * (stride + 1))
+        let address = IndexMemory.zeroed(1, retained)
         if address == 0 { return 0 }
-        state = Roster { address, capacity, count: 0, remaining: budget, readable: 0 }
+        state = Roster { address, capacity: capacity.to_u32(), count: 0, remaining: budget, readable: 0, retained }
         1
     }
 }
@@ -44,13 +47,14 @@ pub struct FileAdmission {
     bytes: u64
     readable: bool
     identical: bool
+    retained: u64
 }
 
 @export("td_append_file")
 pub fn append_file(mut state: Roster, mut flags: [u8], input: [FileAdmission]) -> u32 {
-    if flags.len() != state.capacity || input.len() != 1 { return 0 }
-    let FileAdmission { bytes, readable, identical } = input[0]
-    let next = admit_file(state, bytes, readable) catch {
+    if flags.len() != state.capacity.to_u64() || input.len() != 1 { return 0 }
+    let FileAdmission { bytes, readable, identical, retained } = input[0]
+    let next = admit_file(state, bytes, readable, retained) catch {
         RosterError.Full => return 0,
         RosterError.InvalidStorage => return 0,
         RosterError.SourceLimit => return 2,
@@ -64,22 +68,49 @@ pub fn append_file(mut state: Roster, mut flags: [u8], input: [FileAdmission]) -
 @export("td_release_roster")
 pub fn release_roster(mut state: Roster) {
     let address = state.address
-    state = Roster { address: 0, capacity: 0, count: 0, remaining: 0, readable: 0 }
+    state = Roster { address: 0, capacity: 0, count: 0, remaining: 0, readable: 0, retained: 0 }
     if address != 0 {
         provide { IndexMemory } { IndexMemory.release(address) }
     }
 }
 
 test "refused files leave capacity, prefix and budget available for the next file" {
-    let state = Roster { address: 0, capacity: 0, count: 0, remaining: 0, readable: 0 }
+    let state = Roster { address: 0, capacity: 0, count: 0, remaining: 0, readable: 0, retained: 0 }
     assert roster(mut state, 2, 8, 10) == 1
     let flags = [9u8; 2]
-    assert append_file(mut state, mut flags, [FileAdmission { bytes: 4, readable: false, identical: false }]) == 1
-    assert append_file(mut state, mut flags, [FileAdmission { bytes: 7, readable: true, identical: false }]) == 2
-    assert flags[1] == 9 && state.count == 1 && state.remaining == 6 && state.readable == 0
-    assert append_file(mut state, mut flags, [FileAdmission { bytes: 6, readable: true, identical: true }]) == 1
-    assert append_file(mut state, mut flags, [FileAdmission { bytes: 0, readable: false, identical: false }]) == 0
-    assert state.remaining == 0 && state.readable == 1 && flags[0] == 0 && flags[1] == 3
+    assert append_file(mut state, mut flags, [FileAdmission { bytes: 4, readable: false, identical: false, retained: 11 }]) == 1
+    assert append_file(mut state, mut flags, [FileAdmission { bytes: 7, readable: true, identical: false, retained: 13 }]) == 2
+    assert flags[1] == 9 && state.count == 1 && state.remaining == 6 && state.readable == 0 && state.retained == 29
+    assert append_file(mut state, mut flags, [FileAdmission { bytes: 6, readable: true, identical: true, retained: 17 }]) == 1
+    assert append_file(mut state, mut flags, [FileAdmission { bytes: 0, readable: false, identical: false, retained: 19 }]) == 0
+    assert state.remaining == 0 && state.readable == 1 && state.retained == 46 && flags[0] == 0 && flags[1] == 3
     release_roster(mut state)
-    assert state.address == 0 && state.count == 0
+    assert state.address == 0 && state.count == 0 && state.retained == 0
+}
+
+test "retained bytes saturate and refused files leave the state unchanged" {
+    let state = Roster {
+        address: 1,
+        capacity: 2,
+        count: 1,
+        remaining: 4,
+        readable: 0,
+        retained: std.u64.MAX - 2,
+    }
+    let flags = [9u8; 2]
+    assert append_file(mut state, mut flags, [FileAdmission { bytes: 1, readable: false, identical: false, retained: 5 }]) == 1
+    assert state.remaining == 3 && state.retained == std.u64.MAX && flags[1] == 0
+
+    let refused = Roster {
+        address: 1,
+        capacity: 2,
+        count: 1,
+        remaining: 3,
+        readable: 0,
+        retained: 7,
+    }
+    assert append_file(mut refused, mut flags, [FileAdmission { bytes: 4, readable: true, identical: true, retained: 9 }]) == 2
+    assert refused.address == 1 && refused.capacity == 2 && refused.count == 1
+    assert refused.remaining == 3 && refused.readable == 0 && refused.retained == 7
+    assert flags[1] == 0
 }

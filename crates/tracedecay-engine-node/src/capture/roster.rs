@@ -17,10 +17,11 @@ const _: fn() = || {
 #[repr(C)]
 pub(crate) struct Roster {
     address: usize,
-    capacity: usize,
+    capacity: u32,
+    readable: u32,
     count: usize,
     remaining: usize,
-    readable: usize,
+    retained: u64,
 }
 
 #[repr(C)]
@@ -28,6 +29,7 @@ struct FileAdmission {
     bytes: usize,
     readable: bool,
     identical: bool,
+    retained: u64,
 }
 
 unsafe extern "C" {
@@ -50,6 +52,7 @@ impl Roster {
             count: 0,
             remaining: 0,
             readable: 0,
+            retained: 0,
         };
         // SAFETY: Blood writes into an empty record and allocates a non-null
         // address even for an empty manifest.
@@ -69,7 +72,7 @@ impl Roster {
 
     fn flags(&self) -> *mut u8 {
         (self.address as *mut PreparedFile)
-            .wrapping_add(self.capacity)
+            .wrapping_add(self.capacity as usize)
             .cast()
     }
 
@@ -81,8 +84,10 @@ impl Roster {
             bytes: row.bytes,
             readable: row.captured.is_some(),
             identical,
+            retained: row.retained_source_bytes(),
         };
-        let status = unsafe { td_append_file(self, self.flags(), self.capacity, &input, 1) };
+        let status =
+            unsafe { td_append_file(self, self.flags(), self.capacity as usize, &input, 1) };
         if self.count > slot {
             unsafe { (self.address as *mut PreparedFile).add(slot).write(row) };
         }
@@ -102,10 +107,7 @@ impl Roster {
     }
 
     pub(crate) fn bytes(&self) -> u64 {
-        let storage = (self.capacity * (size_of::<PreparedFile>() + 1)).max(1);
-        self.rows().iter().fold(storage as u64, |n, row| {
-            n.saturating_add(row.retained_source_bytes())
-        })
+        self.retained
     }
 
     pub(crate) fn rows(&self) -> &[PreparedFile] {

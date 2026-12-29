@@ -1,0 +1,32 @@
+namespace engine
+
+extern service ReportSink {
+    @indirect priv fn header(callback: u64, context: u64, id: [u8], provider: [u8],
+                             counts: [ReportCounts], omissions: u64) -> u32;
+    @indirect priv fn omission(callback: u64, context: u64, path: [u8], reason: [u8]) -> u32;
+}
+
+priv fn emit_report(report: GenerationReport, header: ([u8], [u8], [ReportCounts], u64) -> u32,
+                    omission: ([u8], [u8]) -> u32) -> bool {
+    if report.paths.len() != report.reasons.len() { return false }
+    if header(report.id, report.provider, [report.counts], report.paths.len()) != 1 { return false }
+    for i in 0..report.paths.len() {
+        if omission(report.paths[i], report.reasons[i]) != 1 { return false }
+    }
+    true
+}
+
+@export("td_render_report")
+pub fn render_report(handle: u64, context: u64, header: u64, omission: u64) -> bool {
+    if handle == 0 || context == 0 || header == 0 || omission == 0 { return false }
+    provide { std.Unsafe } {
+        provide { ReportSink } {
+            std.hot.try_with_box<GenerationReport, bool>(handle, {
+                report => emit_report(report,
+                    { id, provider, counts, omissions =>
+                        ReportSink.header(header, context, id, provider, counts, omissions) },
+                    { path, reason => ReportSink.omission(omission, context, path, reason) })
+            }) ?? false
+        }
+    }
+}

@@ -1,0 +1,91 @@
+namespace engine
+
+test "report storage requires identity and counts and invalidates released handles" {
+    let counts = ReportCounts {
+        listed: 3,
+        indexed: 1,
+        partial: 0,
+        unsupported: 2,
+        abstentions: 0,
+        limited: false,
+    }
+
+    assert store_report([], [98u8], [counts], []) == 0
+    assert store_report([97u8], [98u8], [], []) == 0
+    let empty = ReportText { address: 0, length: 0 }
+    let invalid = ReportText { address: 0, length: 1 }
+    assert store_report([97u8], [98u8], [counts], [ReportOmission { path: invalid, reason: empty }]) == 0
+    assert store_report([97u8], [98u8], [counts], [ReportOmission { path: empty, reason: invalid }]) == 0
+
+    let handle = store_report([97u8], [98u8], [counts], [])
+    assert handle != 0
+    assert !render_report(handle, 0, 0, 0)
+    let stored = std.hot.try_with_box<GenerationReport, bool>(handle, { report =>
+        report.id.len() == 1 && report.id[0] == 97 &&
+            report.provider.len() == 1 && report.provider[0] == 98 &&
+            report.counts.listed == 3 && report.counts.indexed == 1 &&
+            report.counts.partial == 0 && report.counts.unsupported == 2 &&
+            report.counts.abstentions == 0 && !report.counts.limited &&
+            report.paths.len() == 0 && report.reasons.len() == 0
+    }) ?? false
+    assert stored
+
+    release_report(handle)
+    assert !(std.hot.try_with_box<GenerationReport, bool>(handle, { _ => true }) ?? false)
+}
+
+test "report emission validates its header and refuses a failed header sink" {
+    let counts = ReportCounts {
+        listed: 3,
+        indexed: 1,
+        partial: 0,
+        unsupported: 2,
+        abstentions: 0,
+        limited: false,
+    }
+    let empty = ReportText { address: 0, length: 0 }
+    let row = ReportOmission { path: empty, reason: empty }
+    let handle = store_report([97u8], [98u8], [counts], [row, row])
+    assert handle != 0
+
+    let header_seen = false
+    let seen = 0u64
+    let emitted = std.hot.try_with_box<GenerationReport, bool>(handle, { report =>
+        emit_report(report,
+            { id, provider, header_counts, omissions =>
+                header_seen = id.len() == 1 && id[0] == 97 &&
+                    provider.len() == 1 && provider[0] == 98 &&
+                    header_counts.len() == 1 &&
+                    header_counts[0].listed == 3 &&
+                    header_counts[0].indexed == 1 &&
+                    header_counts[0].partial == 0 &&
+                    header_counts[0].unsupported == 2 &&
+                    header_counts[0].abstentions == 0 &&
+                    !header_counts[0].limited &&
+                    omissions == 2
+                1
+            },
+            { path, reason =>
+                if path.len() != 0 || reason.len() != 0 { return 0 }
+                seen += 1
+                1
+            })
+    }) ?? false
+    assert emitted && header_seen && seen == 2
+
+    let refused = std.hot.try_with_box<GenerationReport, bool>(handle, { report =>
+        emit_report(report, { _, _, _, _ => 0 }, { _, _ => 1 })
+    }) ?? false
+    assert !refused
+
+    let attempts = 0u64
+    let accepted = std.hot.try_with_box<GenerationReport, bool>(handle, { report =>
+        emit_report(report, { _, _, _, _ => 1 }, { _, _ =>
+            attempts += 1
+            0
+        })
+    }) ?? false
+    assert !accepted && attempts == 1
+
+    release_report(handle)
+}

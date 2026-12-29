@@ -2,7 +2,7 @@ namespace engine
 
 // The extraction library produces canonical records. Blood owns both the
 // query index and its resident-memory reservation until generation retirement.
-@repr(C)
+@repr(C) @derive(Copy)
 pub struct IndexStorage {
     index: u64
     lease: u64

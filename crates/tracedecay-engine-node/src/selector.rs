@@ -284,18 +284,21 @@ impl GenerationIndex {
             sources.push((view.rank, source, Vec::new()));
         }
         let symbols = &sealed.symbols().symbols;
-        let mut markers = HashSet::new();
+        let mut flags = if limited {
+            vec![0; symbols.len()]
+        } else {
+            Vec::new()
+        };
         let mut ordinals = HashMap::with_capacity(symbols.len());
         let mut metadata = Vec::with_capacity(symbols.len());
         for (id, symbol) in symbols.iter().enumerate() {
             control.checkpoint()?;
             if limited && is_test_marker(symbol) {
-                markers.insert(&symbol.occurrence);
+                flags[id] = 1;
             }
             ordinals.insert(&symbol.occurrence, id);
             metadata.push(SymbolInfo::from(symbol.as_ref()));
         }
-        let mut roots = HashSet::new();
         for chunk in sealed.chunks().chunks() {
             control.checkpoint()?;
             let anchor = &chunk.anchor;
@@ -303,11 +306,11 @@ impl GenerationIndex {
                 let &(file, test_file) = paths
                     .get(&anchor.file_occurrence_id)
                     .ok_or_else(|| native_error("missing sealed file"))?;
-                if test_file {
-                    roots.insert(id);
-                }
                 // Only published symbols have ordinals in this generation.
                 if let Some(&ordinal) = ordinals.get(id) {
+                    if test_file {
+                        flags[ordinal] |= 2;
+                    }
                     sources[file]
                         .2
                         .push(Chunk::new(ordinal, anchor.source_span)?);
@@ -361,10 +364,6 @@ impl GenerationIndex {
                     RelationEdgeKindV1::Implements | RelationEdgeKindV1::Extends => 5,
                 },
             });
-            if edge.kind == RelationEdgeKindV1::Annotates && markers.contains(&edge.from_occurrence)
-            {
-                roots.insert(&edge.to_occurrence);
-            }
         }
         let mut references = Vec::new();
         for (_, row) in sealed.unresolved_references() {
@@ -377,17 +376,11 @@ impl GenerationIndex {
         }
         drop(ordinals);
         let (evidence, pending) = EvidenceTable::bind(symbols.len(), &edges, &references, control)?;
-        drop((edges, references));
-        let mut ids = Vec::new();
+        drop(references);
         let tests = if limited {
-            for (id, symbol) in symbols.iter().enumerate() {
-                control.checkpoint()?;
-                if roots.contains(&symbol.occurrence) {
-                    ids.push(id);
-                }
-            }
-            TestRoots::Limited(OrdinalSet::new(symbols.len(), &ids)?)
+            TestRoots::Limited(OrdinalSet::limited(&flags, &edges, control)?)
         } else {
+            let mut ids = Vec::new();
             let read = sealed.test_attribution_read();
             let evidence = read
                 .evidence
@@ -410,6 +403,7 @@ impl GenerationIndex {
             }
             TestRoots::Current(OrdinalSet::new(symbols.len(), &ids)?)
         };
+        drop(edges);
         let summary = Summary {
             nodes: u32::try_from(symbols.len()).map_err(native_error)?,
             edges: u32::try_from(sealed.edges().len()).map_err(native_error)?,
